@@ -179,6 +179,110 @@ def _build_solver_load_vector_with_element_loads(
             dst[elem_dof_pool[dof_offset + a]] += f_load[a]
 
 
+struct _NewmarkRowForces:
+    var resisting: Float64
+    var damping: Float64
+    var inertia: Float64
+
+    def __init__(out self):
+        self.resisting = 0.0
+        self.damping = 0.0
+        self.inertia = 0.0
+
+    @always_inline
+    def accumulate(
+        mut self,
+        slot: Int,
+        mats: TransientSparseMatrices,
+        u: List[Float64],
+        v: List[Float64],
+        a: List[Float64],
+    ):
+        var col = mats.pattern.col_index[slot]
+        self.accumulate_values(slot, mats, u[col], v[col], a[col])
+
+    @always_inline
+    def accumulate_values(
+        mut self, slot: Int, mats: TransientSparseMatrices, u: Float64, v: Float64, a: Float64
+    ):
+        self.resisting += mats.k_tangent[slot] * u
+        self.damping += mats.frozen_damping[slot] * v
+        self.inertia += mats.mass[slot] * a
+
+    @always_inline
+    def residual(self, load: Float64) -> Float64:
+        return load - self.resisting - self.damping - self.inertia
+
+
+def _newmark_row_pairs_share_columns(pattern: SparsePattern) -> List[Bool]:
+    var pairs: List[Bool] = []
+    for row in range(0, pattern.n - 1, 2):
+        var first = pattern.row_start[row]
+        var second = pattern.row_start[row + 1]
+        var after = pattern.row_start[row + 2]
+        var same = second - first == after - second
+        if same:
+            for offset in range(second - first):
+                if pattern.col_index[first + offset] != pattern.col_index[second + offset]:
+                    same = False
+                    break
+        pairs.append(same)
+    return pairs^
+
+
+def _newmark_residual_paired_rows(
+    mats: TransientSparseMatrices,
+    pairs_share_columns: List[Bool],
+    free: List[Int],
+    loads: List[Float64],
+    u: List[Float64],
+    v: List[Float64],
+    a: List[Float64],
+    mut residual: List[Float64],
+):
+    var n = mats.pattern.n
+    if n < 4:
+        mats.newmark_residual_frozen(free, loads, u, v, a, residual)
+        return
+
+    # Each row keeps its CSR traversal order. Alternating the rows exposes
+    # more independent loads and arithmetic to the CPU.
+    ref starts = mats.pattern.row_start
+    var paired = n - n % 2
+    for row in range(0, paired, 2):
+        var first = starts[row]
+        var second = starts[row + 1]
+        var after = starts[row + 2]
+        var common = min(second - first, after - second)
+        var forces0 = _NewmarkRowForces()
+        var forces1 = _NewmarkRowForces()
+        if pairs_share_columns[row // 2]:
+            # Degrees of freedom on the same node often share the CSR columns.
+            for offset in range(second - first):
+                var col = mats.pattern.col_index[first + offset]
+                var u_col = u[col]
+                var v_col = v[col]
+                var a_col = a[col]
+                forces0.accumulate_values(first + offset, mats, u_col, v_col, a_col)
+                forces1.accumulate_values(second + offset, mats, u_col, v_col, a_col)
+        else:
+            for offset in range(common):
+                forces0.accumulate(first + offset, mats, u, v, a)
+                forces1.accumulate(second + offset, mats, u, v, a)
+            for slot in range(first + common, second):
+                forces0.accumulate(slot, mats, u, v, a)
+            for slot in range(second + common, after):
+                forces1.accumulate(slot, mats, u, v, a)
+        residual[row] = forces0.residual(loads[free[row]])
+        residual[row + 1] = forces1.residual(loads[free[row + 1]])
+
+    if paired != n:
+        var forces = _NewmarkRowForces()
+        for slot in range(starts[paired], starts[n]):
+            forces.accumulate(slot, mats, u, v, a)
+        residual[paired] = forces.residual(loads[free[paired]])
+
+
 def _build_newmark_residual(
     free: List[Int],
     u_f: List[Float64],
@@ -186,6 +290,7 @@ def _build_newmark_residual(
     a_f: List[Float64],
     F_ext_step: List[Float64],
     mats: TransientSparseMatrices,
+    pairs_share_columns: List[Bool],
     beta: Float64,
     gamma: Float64,
     dt: Float64,
@@ -204,7 +309,9 @@ def _build_newmark_residual(
         v_predict[i] = velocity_scale * v_f[i] + velocity_accel_scale * a_f[i]
         a_predict[i] = accel_scale * a_f[i] + accel_velocity_scale * v_f[i]
     # The matrices do not change during a linear transient, so C is formed once.
-    mats.newmark_residual_frozen(free, F_ext_step, u_f, v_predict, a_predict, residual)
+    _newmark_residual_paired_rows(
+        mats, pairs_share_columns, free, F_ext_step, u_f, v_predict, a_predict, residual
+    )
 
 
 @always_inline
@@ -673,6 +780,7 @@ def run_transient_linear(
     var envelope_abs: List[List[Float64]] = []
 
     mats.freeze_damping()
+    var pairs_share_columns = _newmark_row_pairs_share_columns(mats.pattern)
     var t = analysis.start_time
     var F_zero_length_damp_committed = List[Float64]()
     var mpc_force_work = List[Float64]()
@@ -875,7 +983,19 @@ def run_transient_linear(
             F_solve_step,
         )
         _build_newmark_residual(
-            free, u_f, v_f, a_f, F_solve_step, mats, beta, gamma, dt, v_predict, a_predict, lu_rhs
+            free,
+            u_f,
+            v_f,
+            a_f,
+            F_solve_step,
+            mats,
+            pairs_share_columns,
+            beta,
+            gamma,
+            dt,
+            v_predict,
+            a_predict,
+            lu_rhs,
         )
         if has_zero_length_dampers:
             F_zero_length_damp_committed.resize(total_dofs, 0.0)

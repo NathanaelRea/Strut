@@ -1,5 +1,8 @@
+from std.algorithm import vectorize
 from std.collections import List
 from std.math import atan2, cos, sin
+
+from solver.simd_contiguous import FLOAT64_SIMD_WIDTH
 
 
 def _identity_matrix(n: Int) -> List[List[Float64]]:
@@ -20,6 +23,7 @@ def jacobi_symmetric_eigen(
     tol: Float64 = 1.0e-12,
 ):
     var n = len(A)
+    # Store eigenvectors as contiguous rows during the rotations.
     var V = _identity_matrix(n)
     if n == 0:
         eigenvalues.resize(0, 0.0)
@@ -35,13 +39,28 @@ def jacobi_symmetric_eigen(
         var p = 0
         var q = 1
         var max_off = abs(A[p][q])
+        comptime width = FLOAT64_SIMD_WIDTH
         for i in range(n):
-            for j in range(i + 1, n):
-                var v = abs(A[i][j])
+            var row = A[i].unsafe_ptr()
+            var j = i + 1
+            while j + width <= n:
+                var values = abs(row.unsafe_load[width=width](j))
+                if values.gt(SIMD[DType.float64, width](max_off)).reduce_or():
+                    # A strict comparison in row order preserves the first pivot on ties.
+                    for lane in range(width):
+                        var v = values[lane]
+                        if v > max_off:
+                            max_off = v
+                            p = i
+                            q = j + lane
+                j += width
+            while j < n:
+                var v = abs(row[unsafe_offset=j])
                 if v > max_off:
                     max_off = v
                     p = i
                     q = j
+                j += 1
         if max_off <= tol:
             break
 
@@ -67,11 +86,26 @@ def jacobi_symmetric_eigen(
         A[p][q] = 0.0
         A[q][p] = 0.0
 
-        for i in range(n):
-            var vip = V[i][p]
-            var viq = V[i][q]
-            V[i][p] = c * vip - s * viq
-            V[i][q] = s * vip + c * viq
+        var columns = V.unsafe_ptr()
+        var v_p = columns[unsafe_offset=p].unsafe_ptr()
+        var v_q = columns[unsafe_offset=q].unsafe_ptr()
+
+        def rotate[lanes: Int](i: Int) {imm}:
+            var vip = v_p.unsafe_load[width=lanes](i)
+            var viq = v_q.unsafe_load[width=lanes](i)
+            var cv = SIMD[DType.float64, lanes](c)
+            var sv = SIMD[DType.float64, lanes](s)
+            v_p.unsafe_store(i, cv * vip - sv * viq)
+            v_q.unsafe_store(i, sv * vip + cv * viq)
+
+        vectorize[width](n, rotate)
+
+    # Restore the column layout expected by callers.
+    for i in range(n):
+        for j in range(i):
+            var value = V[i][j]
+            V[i][j] = V[j][i]
+            V[j][i] = value
 
     eigenvalues.resize(n, 0.0)
     for i in range(n):

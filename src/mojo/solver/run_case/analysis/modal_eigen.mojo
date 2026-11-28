@@ -1,4 +1,5 @@
 from solver.assembly.shell_mass import add_shell_mass_reduced
+from std.algorithm import vectorize
 from std.collections import List
 from std.math import sqrt
 from std.os import abort
@@ -8,6 +9,7 @@ from solver.assembly.surface_cache import SurfaceAssemblyCache
 from solver.assembly import assemble_global_stiffness_typed
 from solver.dof import node_dof_index, require_dof_in_range
 from solver.eigen import jacobi_symmetric_eigen
+from solver.parallel import unsafe_untrack
 from solver.run_case.input_types import (
     ElementInput,
     MaterialInput,
@@ -25,6 +27,7 @@ from solver.run_case.helpers import (
     _enforce_mpc_values,
     _format_values_line,
 )
+from solver.simd_contiguous import FLOAT64_SIMD_WIDTH
 from tag_types import RecorderTypeTag
 
 
@@ -49,27 +52,106 @@ def _sorted_indices_ascending(values: List[Float64]) -> List[Int]:
     return idx^
 
 
-def _cholesky_factor_dense_spd(matrix: List[List[Float64]]) -> List[List[Float64]]:
-    var n = len(matrix)
-    var factor: List[List[Float64]] = []
-    for _ in range(n):
+def _zero_dense_matrix(rows: Int, cols: Int) -> List[List[Float64]]:
+    var out: List[List[Float64]] = []
+    for _ in range(rows):
         var row: List[Float64] = []
-        row.resize(n, 0.0)
-        factor.append(row^)
+        row.resize(cols, 0.0)
+        out.append(row^)
+    return out^
 
-    var eps = 1.0e-18
+
+@always_inline
+def _divide_dense_row(mut row: List[Float64], start: Int, divisor: Float64):
+    var ptr = row.unsafe_ptr()
+
+    def divide[width: Int](i: Int) {imm}:
+        var offset = start + i
+        var value = ptr.unsafe_load[width=width](offset)
+        ptr.unsafe_store(offset, value / SIMD[DType.float64, width](divisor))
+
+    vectorize[FLOAT64_SIMD_WIDTH](len(row) - start, divide)
+
+
+@always_inline
+def _update_dense_row[
+    subtract: Bool, scale_first: Bool = True
+](
+    dst_ptr: MutPointer[Float64, _],
+    src_ptr: Pointer[Float64, _],
+    start: Int,
+    end: Int,
+    scale: Float64,
+):
+    def update[width: Int](i: Int) {imm}:
+        var offset = start + i
+        var current = dst_ptr.unsafe_load[width=width](offset)
+        var values = src_ptr.unsafe_load[width=width](offset)
+        var scales = SIMD[DType.float64, width](scale)
+        var product: SIMD[DType.float64, width]
+        comptime if scale_first:
+            product = scales * values
+        else:
+            product = values * scales
+        comptime if subtract:
+            dst_ptr.unsafe_store(offset, current - product)
+        else:
+            dst_ptr.unsafe_store(offset, current + product)
+
+    vectorize[FLOAT64_SIMD_WIDTH](end - start, update)
+
+
+def _cholesky_factor_dense_spd(matrix: List[List[Float64]]) -> List[List[Float64]]:
+    # Store L transposed so independent rows of a column update are contiguous.
+    var n = len(matrix)
+    var factor_t = _zero_dense_matrix(n, n)
     for i in range(n):
         for j in range(i + 1):
-            var value = matrix[i][j]
-            for k in range(j):
-                value -= factor[i][k] * factor[j][k]
-            if i == j:
-                if value <= eps:
-                    abort("modal_eigen matrix is not positive definite")
-                factor[i][j] = sqrt(value)
-            else:
-                factor[i][j] = value / factor[j][j]
-    return factor^
+            factor_t[j][i] = matrix[i][j]
+
+    for k in range(n):
+        var value = factor_t[k][k]
+        if value <= 1.0e-18:
+            abort("modal_eigen matrix is not positive definite")
+        var diagonal = sqrt(value)
+        factor_t[k][k] = diagonal
+        _divide_dense_row(factor_t[k], k + 1, diagonal)
+        # Each pending entry still subtracts its products in ascending k order.
+        var rows = factor_t.unsafe_ptr()
+        # The source column k and each destination column j > k are disjoint.
+        var source = unsafe_untrack(rows[unsafe_offset=k].unsafe_ptr())
+        for j in range(k + 1, n):
+            _update_dense_row[True, False](
+                rows[unsafe_offset=j].unsafe_ptr(), source, j, n, source[unsafe_offset=j]
+            )
+    # The modal damping caller also consumes this factor in lower-triangular form.
+    for i in range(n):
+        for j in range(i):
+            factor_t[i][j] = factor_t[j][i]
+            factor_t[j][i] = 0.0
+    return factor_t^
+
+
+def _invert_lower_triangular(lower: List[List[Float64]]) -> List[List[Float64]]:
+    var n = len(lower)
+    var inverse = _zero_dense_matrix(n, n)
+    var rows = inverse.unsafe_ptr()
+    for i in range(n):
+        rows[unsafe_offset=i][i] = 1.0
+        # Solve all identity right-hand sides, in SIMD lanes across columns.
+        var factor_row = lower[i].unsafe_ptr()
+        var destination = rows[unsafe_offset=i].unsafe_ptr()
+        for k in range(i):
+            # Previously solved row k is disjoint from destination row i.
+            _update_dense_row[True](
+                destination,
+                unsafe_untrack(rows[unsafe_offset=k].unsafe_ptr()),
+                0,
+                n,
+                factor_row[unsafe_offset=k],
+            )
+        _divide_dense_row(rows[unsafe_offset=i], 0, factor_row[unsafe_offset=i])
+    return inverse^
 
 
 def _solve_lower_triangular(lower: List[List[Float64]], rhs: List[Float64]) -> List[Float64]:
@@ -103,45 +185,60 @@ def _multiply_dense_matrices(
 ) -> List[List[Float64]]:
     var rows = len(left)
     var inner = len(right)
-    var cols = 0
-    if inner > 0:
-        cols = len(right[0])
-    var out: List[List[Float64]] = []
-    for _ in range(rows):
-        var row: List[Float64] = []
-        row.resize(cols, 0.0)
-        out.append(row^)
-
+    var cols = len(right[0]) if inner > 0 else 0
+    var out = _zero_dense_matrix(rows, cols)
     for i in range(rows):
+        var destination = out[i].unsafe_ptr()
         for k in range(inner):
             var left_ik = left[i][k]
             if left_ik == 0.0:
                 continue
-            for j in range(cols):
-                out[i][j] += left_ik * right[k][j]
+            _update_dense_row[False](destination, right[k].unsafe_ptr(), 0, cols, left_ik)
     return out^
 
 
 def _multiply_dense_by_transpose(
     left: List[List[Float64]], right: List[List[Float64]]
 ) -> List[List[Float64]]:
-    var rows = len(left)
+    comptime width = FLOAT64_SIMD_WIDTH
+    comptime block = 4 * width
     var cols = len(right)
-    var inner = 0
-    if len(right) > 0:
-        inner = len(right[0])
-    var out: List[List[Float64]] = []
-    for _ in range(rows):
-        var row: List[Float64] = []
-        row.resize(cols, 0.0)
-        out.append(row^)
+    var inner = len(right[0]) if cols > 0 else 0
+    var blocks = (cols + block - 1) // block
+    var packed: List[Float64] = []
+    packed.resize(blocks * inner * block, 0.0)
+    var packed_ptr = packed.unsafe_ptr()
+    # Pack each tile of output columns together for contiguous SIMD loads.
+    for j in range(cols):
+        var offset = (j // block) * inner * block + j % block
+        var src = right[j].unsafe_ptr()
+        for k in range(inner):
+            packed_ptr[unsafe_offset=offset + k * block] = src[unsafe_offset=k]
 
-    for i in range(rows):
-        for j in range(cols):
-            var value = 0.0
+    var out = _zero_dense_matrix(len(left), blocks * block)
+    for i in range(len(left)):
+        var dst = out[i].unsafe_ptr()
+        var src = left[i].unsafe_ptr()
+        for b in range(blocks):
+            var tile = packed_ptr.unsafe_offset(b * inner * block)
+            var sum0 = SIMD[DType.float64, width](0.0)
+            var sum1 = SIMD[DType.float64, width](0.0)
+            var sum2 = SIMD[DType.float64, width](0.0)
+            var sum3 = SIMD[DType.float64, width](0.0)
+            # A lane holds one output's entire sum, in the original k order.
             for k in range(inner):
-                value += left[i][k] * right[j][k]
-            out[i][j] = value
+                var x = SIMD[DType.float64, width](src[unsafe_offset=k])
+                var offset = k * block
+                sum0 += x * tile.unsafe_load[width=width](offset)
+                sum1 += x * tile.unsafe_load[width=width](offset + width)
+                sum2 += x * tile.unsafe_load[width=width](offset + 2 * width)
+                sum3 += x * tile.unsafe_load[width=width](offset + 3 * width)
+            var offset = b * block
+            dst.unsafe_store(offset, sum0)
+            dst.unsafe_store(offset + width, sum1)
+            dst.unsafe_store(offset + 2 * width, sum2)
+            dst.unsafe_store(offset + 3 * width, sum3)
+        out[i].resize(cols, 0.0)
     return out^
 
 
@@ -231,11 +328,7 @@ def run_modal_eigen(
     if modal_num_modes > free_count:
         abort("modal_eigen num_modes exceeds free dof count")
 
-    var K_ff: List[List[Float64]] = []
-    for _ in range(free_count):
-        var row: List[Float64] = []
-        row.resize(free_count, 0.0)
-        K_ff.append(row^)
+    var K_ff = _zero_dense_matrix(free_count, free_count)
     for i in range(free_count):
         for j in range(free_count):
             K_ff[i][j] = K[free[i]][free[j]]
@@ -313,18 +406,7 @@ def run_modal_eigen(
                 M_ff[i][i] = M_f[i]
             factor = _cholesky_factor_dense_spd(M_ff)
             matrix = K_ff^
-        var inverse_factor: List[List[Float64]] = []
-        for _ in range(free_count):
-            var row: List[Float64] = []
-            row.resize(free_count, 0.0)
-            inverse_factor.append(row^)
-        for col in range(free_count):
-            var basis: List[Float64] = []
-            basis.resize(free_count, 0.0)
-            basis[col] = 1.0
-            var inverse_col = _solve_lower_triangular(factor, basis)
-            for row in range(free_count):
-                inverse_factor[row][col] = inverse_col[row]
+        var inverse_factor = _invert_lower_triangular(factor)
 
         var A = _multiply_dense_matrices(inverse_factor, matrix)
         A = _multiply_dense_by_transpose(A, inverse_factor)
