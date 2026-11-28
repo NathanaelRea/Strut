@@ -723,100 +723,21 @@ class TclStrutBuilder:
         analysis_constraints = self.constraints_handler or "Plain"
         if analysis_constraints == "Plain":
             analysis_constraints = self._analysis_constraints_name()
-        case = self._build_case(
+        if self.has_complex_transient_excitation:
+            # This legacy conversion drops excitation that the solver cannot
+            # represent. The parity comparator rejects the whole case.
+            print(
+                f"{self.entry_path}: unsupported transient excitation; disabling parity for all recorders",
+                file=sys.stderr,
+            )
+            for recorder in self.recorders:
+                recorder["parity"] = False
+        return self._build_case(
             self.analysis_stages,
             analysis_constraints,
             self.recorders,
             equal_dof_as_mp=True,
         )
-        normalized_stages = case.analysis.stages
-        # Soil-spring cases use the standard parity tolerances.
-        has_nonlinear_material = any(
-            material["type"] not in {"Elastic", "PySimple1", "TzSimple1", "QzSimple1"}
-            for material in self.materials
-        )
-        has_force_beam = any(
-            element["type"] == "forceBeamColumn2d" for element in self.elements
-        )
-        has_transient_stage = any(
-            stage.analysis.data.get("type", "").startswith("transient")
-            for stage in normalized_stages
-        )
-        has_long_displacement_control_push = False
-        for stage in normalized_stages:
-            analysis_data = stage.analysis.data
-            if analysis_data.get("type") != "static_nonlinear":
-                continue
-            integrator_data = analysis_data.get("integrator", {})
-            if not isinstance(integrator_data, dict):
-                continue
-            if integrator_data.get("type") != "DisplacementControl":
-                continue
-            has_long_displacement_control_push = True
-            break
-        if has_force_beam and has_transient_stage:
-            for recorder in self.recorders:
-                if recorder.get("type") in {
-                    "node_reaction",
-                    "element_local_force",
-                    "section_force",
-                }:
-                    recorder["parity"] = False
-        if self.has_complex_transient_excitation:
-            for recorder in self.recorders:
-                recorder["parity"] = False
-        has_plastic_hinge_material = any(
-            material["type"] in {"Bilin", "Hysteretic", "ModIMKPeakOriented"}
-            for material in self.materials
-        )
-        has_coupled_soil = self._has_coupled_soil()
-        if (
-            (has_nonlinear_material or has_force_beam)
-            and not has_plastic_hinge_material
-            and not has_coupled_soil
-        ):
-            # Nonlinear direct-Tcl parity is sensitive to algorithmic/path
-            # differences; use intentionally loose tolerances.
-            case.parity_tolerance = {"rtol": 0.5, "atol": 5.0e-3}
-            case.parity_tolerance_by_category = {
-                "displacement": {"rtol": 0.5, "atol": 5.0e-3},
-                "velocity": {"rtol": 0.5, "atol": 5.0e-3},
-                "acceleration": {"rtol": 0.75, "atol": 1.0e-2},
-                "force": {"rtol": 0.75, "atol": 1.0e-2},
-                "deformation": {"rtol": 0.75, "atol": 1.0e-2},
-            }
-            case.parity_tolerance_by_recorder = {
-                "element_force": {"rtol": 0.75, "atol": 1.0e-2},
-                "element_local_force": {"rtol": 1.0, "atol": 3.0e-2},
-                "element_basic_force": {"rtol": 0.75, "atol": 1.0e-2},
-                "element_deformation": {"rtol": 0.75, "atol": 1.0e-2},
-                "section_force": {"rtol": 0.75, "atol": 3.0e-2},
-                "section_deformation": {"rtol": 0.75, "atol": 1.0e-2},
-            }
-            if has_long_displacement_control_push:
-                case.parity_tolerance = {"rtol": 2.0, "atol": 1.0e-1}
-                case.parity_mode = "max_abs"
-                case.parity_tolerance_by_category = {
-                    "displacement": {"rtol": 50.0, "atol": 1.0e-1},
-                    "velocity": {"rtol": 50.0, "atol": 1.0e-1},
-                    "acceleration": {"rtol": 50.0, "atol": 1.0e-1},
-                    "force": {"rtol": 5.0, "atol": 1.0e-1},
-                    "deformation": {"rtol": 100.0, "atol": 1.0e-1},
-                }
-                case.parity_tolerance_by_recorder = {
-                    "node_displacement": {"rtol": 50.0, "atol": 1.0e-1},
-                    "node_reaction": {"rtol": 5.0, "atol": 1.0e-1},
-                    "drift": {"rtol": 100.0, "atol": 1.0e-1},
-                    "element_force": {"rtol": 5.0, "atol": 1.0e-1},
-                    "element_local_force": {"rtol": 5.0, "atol": 1.0e-1},
-                    "element_basic_force": {"rtol": 5.0, "atol": 1.0e-1},
-                    "element_deformation": {"rtol": 100.0, "atol": 1.0e-1},
-                    "section_force": {"rtol": 5.0, "atol": 1.0e-1},
-                    "section_deformation": {"rtol": 100.0, "atol": 1.0e-1},
-                }
-            if has_transient_stage:
-                case.parity_mode = "max_abs"
-        return case
 
     def _build_case(
         self,
@@ -5307,6 +5228,13 @@ class TclStrutBuilder:
             return ""
         first = len(self.recorders)
         self._add_recorder(*args)
+        if len(self.recorders) == first:
+            location = self._current_location("recorder", list(args))
+            print(
+                f"recorder has no comparable output at {location.file}:{location.line}: "
+                + " ".join(args),
+                file=sys.stderr,
+            )
         tag = self.next_recorder_tag
         self.next_recorder_tag += 1
         self.active_recorders[tag] = self.recorders[first:]
@@ -5448,8 +5376,6 @@ class TclStrutBuilder:
                 for elem_id in (options.get("ele") or [])
                 if elem_id in known_elements
             ]
-            if not elements:
-                return
             if not remainder:
                 raise self._error(
                     "Element recorder response is required", "recorder", args

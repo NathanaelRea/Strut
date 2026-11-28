@@ -832,7 +832,7 @@ def test_convert_typed_case_returns_dataclass_model(tmp_path: Path):
     )
 
 
-def test_convert_ex5_disables_transient_force_beam_local_force_parity(tmp_path: Path):
+def test_convert_ex5_keeps_transient_force_beam_recorders_in_parity(tmp_path: Path):
     # Originally read Ex5.Frame2D.complete.Dynamic.EQ.Uniform.tcl from the wiki's
     # Ex5Fram2DEQ.zip, which no longer exists. The manifest sources the same
     # build + EQ-uniform analysis scripts. The Tcl's ReadSMDFile proc opens
@@ -880,32 +880,11 @@ def test_convert_ex5_disables_transient_force_beam_local_force_parity(tmp_path: 
         key = (recorder["type"], recorder.get("output"))
         recorders[key] = recorder
 
-    assert recorders[("node_reaction", "RBase")]["parity"] is False
-    assert recorders[("element_local_force", "Fel1")]["parity"] is False
-    assert recorders[("section_force", "ForceEle1sec1")]["parity"] is False
-    assert recorders[("section_force", "ForceEle1sec5")]["parity"] is False
-    assert (
-        recorders[("section_deformation", "DefoEle1sec1")].get("parity", True) is True
-    )
-    assert (
-        recorders[("section_deformation", "DefoEle1sec5")].get("parity", True) is True
-    )
-    assert case["parity_tolerance"] == {
-        "rtol": pytest.approx(0.5),
-        "atol": pytest.approx(5.0e-3),
-    }
-    assert case["parity_tolerance_by_category"]["force"] == {
-        "rtol": pytest.approx(0.75),
-        "atol": pytest.approx(1.0e-2),
-    }
-    assert case["parity_tolerance_by_recorder"]["element_local_force"] == {
-        "rtol": pytest.approx(1.0),
-        "atol": pytest.approx(3.0e-2),
-    }
-    assert case["parity_tolerance_by_recorder"]["section_force"] == {
-        "rtol": pytest.approx(0.75),
-        "atol": pytest.approx(3.0e-2),
-    }
+    assert all(recorder.get("parity", True) for recorder in recorders.values())
+    assert "parity_tolerance" not in case
+    assert "parity_tolerance_by_category" not in case
+    assert "parity_tolerance_by_recorder" not in case
+    assert "parity_mode" not in case
 
 
 def test_convert_ex9_2d_aggregator_moment_curvature_wrapper(tmp_path: Path):
@@ -1022,24 +1001,15 @@ def test_convert_ex4_static_push_uses_solver_chain_and_continuation_policy():
     }
 
 
-def test_convert_ex5_static_push_uses_very_loose_parity_tolerances():
+def test_convert_ex5_static_push_uses_default_parity():
     case = _convert_direct_tcl_manifest(
         "opensees_example_ex5_frame2d_analyze_static_push"
     )
 
-    assert case["parity_mode"] == "max_abs"
-    assert case["parity_tolerance"] == {
-        "rtol": pytest.approx(2.0),
-        "atol": pytest.approx(1.0e-1),
-    }
-    assert case["parity_tolerance_by_category"]["deformation"] == {
-        "rtol": pytest.approx(100.0),
-        "atol": pytest.approx(1.0e-1),
-    }
-    assert case["parity_tolerance_by_recorder"]["drift"] == {
-        "rtol": pytest.approx(100.0),
-        "atol": pytest.approx(1.0e-1),
-    }
+    assert "parity_mode" not in case
+    assert "parity_tolerance" not in case
+    assert "parity_tolerance_by_category" not in case
+    assert "parity_tolerance_by_recorder" not in case
 
 
 def test_convert_ex4_static_cycle_uses_solver_chain_per_step():

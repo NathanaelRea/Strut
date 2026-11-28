@@ -4,7 +4,7 @@
   "tcl_source_version": "3.7.1",
   "source_url": "https://github.com/OpenSees/OpenSees/blob/v3.7.1/EXAMPLES/verification/AISC25.tcl",
   "enabled": false,
-  "disabled_reason": "The CBDI sweep runs. The free-end moment in element-force query row 38 differs from OpenSees by 1.99e-8, above the default 1e-8 absolute tolerance.",
+  "disabled_reason": "Strut returns -3 from analyze on CBDI sweep rows 37–40 while OpenSees 3.8.0 converges. At row 37, OpenSees records 0.6559507209454665 tip displacement and Strut records zero after rollback. The earlier row-38 free-end moment discrepancy was on a near-zero component.",
   "parity_tolerance": {},
   "parity_tolerance_by_category": {},
   "parity_tolerance_by_recorder": {},

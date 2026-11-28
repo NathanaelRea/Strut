@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 import argparse
+from dataclasses import dataclass
+from itertools import zip_longest
 import json
-import os
 import math
+import os
 from pathlib import Path
 import sys
 
@@ -16,23 +18,25 @@ ABS_TOL = 1e-8
 REL_TOL = 1e-5
 
 DEFAULT_RECORDER_CATEGORY_TOLERANCES = {
-    "displacement": {"atol": 1e-9, "rtol": 1e-5},
+    "displacement": {"atol": 1e-9, "rtol": 1e-6},
+    "reaction": {"atol": 1e-9, "rtol": 1e-6},
     "velocity": {"atol": 1e-8, "rtol": 1e-5},
     "acceleration": {"atol": 1e-8, "rtol": 1e-5},
     "force": {"atol": 1e-8, "rtol": 1e-5},
     "deformation": {"atol": 1e-8, "rtol": 1e-5},
+    "envelope": {"atol": 1e-8, "rtol": 1e-5},
     "modal": {"atol": 1e-8, "rtol": 1e-5},
 }
 
 RECORDER_TOLERANCE_CATEGORIES = {
     "node_displacement": "displacement",
-    "envelope_node_displacement": "displacement",
+    "envelope_node_displacement": "envelope",
     "drift": "displacement",
     "node_velocity": "velocity",
     "envelope_node_velocity": "velocity",
     "node_acceleration": "acceleration",
     "envelope_node_acceleration": "acceleration",
-    "node_reaction": "force",
+    "node_reaction": "reaction",
     "element_force": "force",
     "element_local_force": "force",
     "element_basic_force": "force",
@@ -51,6 +55,15 @@ DEFAULT_RECORDER_TOLERANCES = {
 # Preserve legacy per-recorder defaults that were intentionally tighter.
 DEFAULT_RECORDER_TOLERANCES["section_deformation"] = {"atol": 1e-9, "rtol": 1e-6}
 
+REPLAY_QUERY_RECORDER_TYPES = {
+    "__strut_query_nodeDisp.out": "node_displacement",
+    "__strut_query_nodeReaction.out": "node_reaction",
+    "__strut_query_nodeVel.out": "node_velocity",
+    "__strut_query_nodeAccel.out": "node_acceleration",
+    "__strut_query_eleForce.out": "element_force",
+    "__strut_query_eigen.out": "modal_eigen",
+}
+
 
 def _isclose(a, b, rtol=REL_TOL, atol=ABS_TOL):
     return abs(a - b) <= (atol + rtol * abs(b))
@@ -67,18 +80,31 @@ def _parse_line(line: str):
     return [float(p) for p in parts]
 
 
-def _load_last_values(path: Path):
-    lines = [ln for ln in path.read_text().splitlines() if ln.strip()]
-    if not lines:
-        raise ValueError(f"empty output file: {path}")
-    return _parse_line(lines[-1])
-
-
-def _load_all_values(path: Path):
-    lines = [ln for ln in path.read_text().splitlines() if ln.strip()]
-    if not lines:
-        raise ValueError(f"empty output file: {path}")
-    return [_parse_line(ln) for ln in lines]
+def _read_rows(stream, path, *, time_layout=None):
+    for line_number, line in enumerate(stream, start=1):
+        try:
+            row = _parse_line(line)
+        except ValueError as exc:
+            raise ValueError(
+                f"invalid numeric recorder row in {path}, line {line_number}"
+            ) from exc
+        if not row:
+            continue
+        if not all(math.isfinite(value) for value in row):
+            raise ValueError(f"non-finite recorder value in {path}, line {line_number}")
+        if time_layout == "first":
+            if len(row) == 1:
+                raise ValueError(
+                    f"no response columns after dropping time in {path}, line {line_number}"
+                )
+            row = row[1:]
+        elif time_layout == "pairs":
+            if len(row) % 2:
+                raise ValueError(
+                    f"expected time/response pairs in {path}, line {line_number}"
+                )
+            row = row[1::2]
+        yield row
 
 
 def _compare_vectors(ref, got, rtol=REL_TOL, atol=ABS_TOL):
@@ -113,152 +139,140 @@ def _compare_mode_shape_vectors(ref, got, rtol=REL_TOL, atol=ABS_TOL):
     return _compare_vectors(ref_unit, got_unit, rtol=rtol, atol=atol)
 
 
-def _max_abs_vector(rows):
-    if not rows:
-        raise ValueError("empty transient series")
-    width = len(rows[0])
-    peaks = [0.0] * width
-    for row in rows:
-        if len(row) != width:
-            raise ValueError("transient series row width mismatch")
-        for i, value in enumerate(row):
-            mag = abs(value)
-            if mag > peaks[i]:
-                peaks[i] = mag
-    return peaks
+@dataclass(frozen=True)
+class OutputCoverage:
+    output: str
+    rows: int
+    values: int
+    atol_only: bool
+    near_zero_history: bool
+    mode: str
 
 
-def _load_history_envelope(path: Path):
-    minimum = []
-    maximum = []
+def _compare_output_file(
+    ref_file,
+    strut_file,
+    label,
+    failures,
+    rtol,
+    atol,
+    mode,
+    *,
+    time_layout=None,
+    variable_width=False,
+    expected_width=None,
+):
+    for path, engine in ((ref_file, "reference"), (strut_file, "strut")):
+        if not path.is_file():
+            failures.append(f"missing {engine} output: {path}")
+            return None
+
+    compare = _compare_mode_shape_vectors if mode == "mode shape" else _compare_vectors
     count = 0
-    with path.open() as stream:
-        for line in stream:
-            row = _parse_line(line)
-            if not row:
-                continue
-            if not all(math.isfinite(value) for value in row):
-                raise ValueError(
-                    f"non-finite recorder value in {path}, row {count + 1}"
-                )
-            if count == 0:
-                minimum = row.copy()
-                maximum = row.copy()
-            elif len(row) != len(minimum):
-                raise ValueError(f"recorder width mismatch in {path}, row {count + 1}")
-            else:
-                for i, value in enumerate(row):
-                    minimum[i] = min(minimum[i], value)
-                    maximum[i] = max(maximum[i], value)
-            count += 1
-    if count == 0:
-        raise ValueError(f"empty output file: {path}")
-    peak = [max(abs(lo), abs(hi)) for lo, hi in zip(minimum, maximum)]
-    return count, (minimum, maximum, peak)
+    values = 0
+    peak_ref = 0.0
+    peak_history = 0.0
+    ref_width = expected_width
+    numerical_failure = []
 
-
-def _compare_history_files(ref_file, strut_file, label, failures, rtol, atol, mode):
-    if mode != "envelope":
-        _compare_transient_rows(
-            _load_all_values(ref_file),
-            _load_all_values(strut_file),
-            label,
-            failures,
-            rtol,
-            atol,
-            mode,
-        )
-        return
+    def check(ref, got, where):
+        nonlocal values, peak_ref
+        peak_ref = max(peak_ref, max(map(abs, ref)))
+        if not numerical_failure:
+            values += len(ref)
+            ok, errors = compare(ref, got, rtol=rtol, atol=atol)
+            if not ok:
+                numerical_failure.extend([where, *(f"  {err}" for err in errors)])
 
     try:
-        ref_count, ref_envelope = _load_history_envelope(ref_file)
-        strut_count, strut_envelope = _load_history_envelope(strut_file)
+        with ref_file.open() as ref_stream, strut_file.open() as got_stream:
+            ref_rows = _read_rows(ref_stream, ref_file, time_layout=time_layout)
+            got_rows = _read_rows(got_stream, strut_file)
+            for step, (ref, got) in enumerate(zip_longest(ref_rows, got_rows), start=1):
+                if ref is None or got is None:
+                    if count == 0:
+                        path = ref_file if ref is None else strut_file
+                        raise ValueError(f"empty output file: {path}")
+                    ref_count = (
+                        count if ref is None else step + sum(1 for _ in ref_rows)
+                    )
+                    got_count = (
+                        count if got is None else step + sum(1 for _ in got_rows)
+                    )
+                    raise ValueError(f"step count mismatch: {ref_count} != {got_count}")
+
+                if ref_width is None:
+                    ref_width = len(ref)
+                width = len(ref) if variable_width else ref_width
+                if len(ref) != width or len(got) != width:
+                    raise ValueError(
+                        f"column count mismatch at row {step}: reference {len(ref)}, "
+                        f"strut {len(got)}, expected {width}"
+                    )
+                count = step
+                peak_history = max(peak_history, max(map(abs, ref)))
+
+                if mode == "step":
+                    check(ref, got, f"{label} mismatch at step {step}")
+                elif mode in {"max_abs", "envelope"}:
+                    if step == 1:
+                        ref_min, ref_max = ref.copy(), ref.copy()
+                        got_min, got_max = got.copy(), got.copy()
+                    else:
+                        for i, (r, g) in enumerate(zip(ref, got)):
+                            ref_min[i], ref_max[i] = (
+                                min(ref_min[i], r),
+                                max(ref_max[i], r),
+                            )
+                            got_min[i], got_max[i] = (
+                                min(got_min[i], g),
+                                max(got_max[i], g),
+                            )
+                else:
+                    ref_last, got_last = ref, got
+
+        if count == 0:
+            raise ValueError(f"empty output files: {ref_file}, {strut_file}")
+        if mode in {"max_abs", "envelope"}:
+            ref_peak = [max(abs(lo), abs(hi)) for lo, hi in zip(ref_min, ref_max)]
+            got_peak = [max(abs(lo), abs(hi)) for lo, hi in zip(got_min, got_max)]
+            if mode == "envelope":
+                check(ref_min, got_min, f"{label} envelope minimum mismatch")
+                check(ref_max, got_max, f"{label} envelope maximum mismatch")
+                check(ref_peak, got_peak, f"{label} envelope peak absolute mismatch")
+            else:
+                check(ref_peak, got_peak, f"{label} max-abs mismatch")
+        elif mode != "step":
+            if mode == "mode shape" and count != 1:
+                raise ValueError(f"expected one mode shape row, got {count}")
+            check(ref_last, got_last, f"{label} mismatch")
     except ValueError as exc:
-        failures.append(f"{label}: {exc}")
-        return
-    if ref_count != strut_count:
-        failures.append(f"{label} step count mismatch: {ref_count} != {strut_count}")
-        return
-    for statistic, ref, got in zip(
-        ("minimum", "maximum", "peak absolute"), ref_envelope, strut_envelope
-    ):
-        ok, errors = _compare_vectors(ref, got, rtol=rtol, atol=atol)
-        if not ok:
-            failures.append(f"{label} envelope {statistic} mismatch")
-            failures.extend(f"  {err}" for err in errors)
+        failures.append(f"{label} {exc}")
+        return None
 
-
-def _compare_transient_rows(
-    ref_vals, strut_vals, label, failures, rtol, atol, parity_mode
-):
-    if parity_mode == "max_abs":
-        if len(ref_vals) != len(strut_vals):
-            shared_steps = min(len(ref_vals), len(strut_vals))
-            if shared_steps == 0:
-                failures.append(
-                    f"{label} step count mismatch: {len(ref_vals)} != {len(strut_vals)}"
-                )
-                return
-            ref_vals = ref_vals[:shared_steps]
-            strut_vals = strut_vals[:shared_steps]
-        ref_peak = _max_abs_vector(ref_vals)
-        strut_peak = _max_abs_vector(strut_vals)
-        ok, errors = _compare_vectors(ref_peak, strut_peak, rtol=rtol, atol=atol)
-        if not ok:
-            failures.append(f"{label} max-abs mismatch")
-            failures.extend([f"  {err}" for err in errors])
-        return
-    if len(ref_vals) != len(strut_vals):
-        failures.append(
-            f"{label} step count mismatch: {len(ref_vals)} != {len(strut_vals)}"
-        )
-        return
-
-    for step, (rvec, gvec) in enumerate(zip(ref_vals, strut_vals), start=1):
-        ok, errors = _compare_vectors(rvec, gvec, rtol=rtol, atol=atol)
-        if not ok:
-            failures.append(f"{label} mismatch at step {step}")
-            failures.extend([f"  {err}" for err in errors])
-            break
+    failures.extend(numerical_failure)
+    zero_threshold = 1e-20 if mode == "mode shape" else atol
+    return count, values, peak_ref <= zero_threshold, peak_history <= zero_threshold
 
 
 def _resolve_recorder_tolerance(
     rec_type: str,
-    global_rtol: float,
-    global_atol: float,
-    has_global_override: bool,
+    global_override: dict,
     per_category_overrides: dict,
     per_recorder_overrides: dict,
 ):
     category = RECORDER_TOLERANCE_CATEGORIES.get(rec_type)
-    default_entry = DEFAULT_RECORDER_TOLERANCES.get(rec_type)
-    if default_entry is None and category is not None:
-        default_entry = DEFAULT_RECORDER_CATEGORY_TOLERANCES.get(category, {})
-    if default_entry is None:
-        default_entry = {}
-    rtol = float(default_entry.get("rtol", REL_TOL))
-    atol = float(default_entry.get("atol", ABS_TOL))
-
-    if has_global_override:
-        # Case-level parity_tolerance is a global override for all recorders unless a
-        # recorder-specific override is provided.
-        rtol = float(global_rtol)
-        atol = float(global_atol)
-
-    if category is not None:
-        category_override = per_category_overrides.get(category, {})
-        if isinstance(category_override, dict):
-            if "rtol" in category_override:
-                rtol = float(category_override["rtol"])
-            if "atol" in category_override:
-                atol = float(category_override["atol"])
-
-    override = per_recorder_overrides.get(rec_type, {})
-    if isinstance(override, dict):
-        if "rtol" in override:
-            rtol = float(override["rtol"])
-        if "atol" in override:
-            atol = float(override["atol"])
+    defaults = DEFAULT_RECORDER_TOLERANCES.get(rec_type, {})
+    rtol = defaults.get("rtol", REL_TOL)
+    atol = defaults.get("atol", ABS_TOL)
+    for override in (
+        global_override,
+        per_category_overrides.get(category, {}),
+        per_recorder_overrides.get(rec_type, {}),
+    ):
+        if isinstance(override, dict):
+            rtol = float(override.get("rtol", rtol))
+            atol = float(override.get("atol", atol))
     return rtol, atol
 
 
@@ -326,7 +340,15 @@ def _load_direct_tcl_case_data(
         return {
             **manifest,
             "recorders": [
-                {"type": "raw_table", "file": path, **recorder, "replay": True}
+                {
+                    **recorder,
+                    "type": "raw_table",
+                    "file": path,
+                    "category": REPLAY_QUERY_RECORDER_TYPES.get(
+                        path, recorder.get("category", "raw_table")
+                    ),
+                    "replay": True,
+                }
                 for path, recorder in outputs.items()
             ],
         }
@@ -338,7 +360,14 @@ def _load_direct_tcl_case_data(
                 for path in manifest["compare_files"]
             ],
         }
-        for key in ("parity_tolerance", "parity_tolerance_by_recorder", "comparison"):
+        for key in (
+            "parity_tolerance",
+            "parity_tolerance_by_category",
+            "parity_tolerance_by_recorder",
+            "parity_tolerance_reason",
+            "comparison",
+            "parity_mode",
+        ):
             if key in manifest:
                 data[key] = manifest[key]
         return data
@@ -374,6 +403,7 @@ def _load_direct_tcl_case_data(
         "parity_tolerance",
         "parity_tolerance_by_category",
         "parity_tolerance_by_recorder",
+        "parity_tolerance_reason",
         "parity_mode",
         "comparison",
         "parity_history",
@@ -383,7 +413,13 @@ def _load_direct_tcl_case_data(
     return data
 
 
-def _compare_output_dirs(data: dict, ref_dir: Path, strut_dir: Path) -> list[str]:
+def _compare_output_dirs(
+    data: dict,
+    ref_dir: Path,
+    strut_dir: Path,
+    *,
+    coverage: list[OutputCoverage] | None = None,
+) -> list[str]:
     recorders = data.get("recorders", [])
     comparison = data.get("comparison")
     parity_mode = str(data.get("parity_mode", "step")).strip().lower()
@@ -398,9 +434,6 @@ def _compare_output_dirs(data: dict, ref_dir: Path, strut_dir: Path) -> list[str
             )
         parity_mode = comparison
     tol = {} if comparison == "envelope" else data.get("parity_tolerance", {})
-    rtol = tol.get("rtol", REL_TOL)
-    atol = tol.get("atol", ABS_TOL)
-    has_global_tol_override = isinstance(tol, dict) and ("rtol" in tol or "atol" in tol)
     tol_by_recorder = (
         {} if comparison == "envelope" else data.get("parity_tolerance_by_recorder", {})
     )
@@ -418,386 +451,170 @@ def _compare_output_dirs(data: dict, ref_dir: Path, strut_dir: Path) -> list[str
     )
 
     failures = []
+    compared_outputs = 0
+    mode = parity_mode if compare_history else "final"
+    reason = data.get("parity_tolerance_reason")
     for rec in recorders:
         if rec.get("parity", True) is False:
             continue
         rec_type = rec["type"]
+        tolerance_type = rec.get("category", rec_type)
         rec_rtol, rec_atol = _resolve_recorder_tolerance(
-            rec.get("category", rec_type),
-            rtol,
-            atol,
-            has_global_tol_override,
+            tolerance_type,
+            tol,
             tol_by_category,
             tol_by_recorder,
         )
-        if rec_type == "raw_table":
-            rel_file = rec["file"]
-            ref_file = ref_dir / rel_file
-            strut_file = strut_dir / rel_file
-            if not ref_file.exists():
-                failures.append(f"missing reference output: {ref_file}")
-                continue
-            if not strut_file.exists():
-                failures.append(f"missing strut output: {strut_file}")
-                continue
-            if parity_mode == "envelope":
-                _compare_history_files(
-                    ref_file,
-                    strut_file,
-                    rel_file,
-                    failures,
-                    rec_rtol,
-                    rec_atol,
-                    parity_mode,
-                )
-                continue
-            if rec.get("replay"):
-                ref_vals = [
-                    _parse_line(row)
-                    for row in ref_file.read_text().splitlines()
-                    if row.strip()
-                ]
-                strut_vals = [
-                    _parse_line(row)
-                    for row in strut_file.read_text().splitlines()
-                    if row.strip()
-                ]
-                if rec.get("include_time"):
-                    ref_vals = [row[1:] for row in ref_vals]
-                if not ref_vals and not strut_vals:
-                    continue
-            else:
-                ref_vals = _load_all_values(ref_file)
-                strut_vals = _load_all_values(strut_file)
-            if not ref_vals:
-                failures.append(f"empty reference output: {ref_file}")
-                continue
-            if len(ref_vals) != len(strut_vals):
-                failures.append(
-                    f"{rel_file} row count mismatch: {len(ref_vals)} != {len(strut_vals)}"
-                )
-                continue
-            for row_idx, (rvec, gvec) in enumerate(zip(ref_vals, strut_vals), start=1):
-                ok, errors = _compare_vectors(rvec, gvec, rtol=rec_rtol, atol=rec_atol)
-                if not ok:
-                    failures.append(f"{rel_file} mismatch at row {row_idx}")
-                    failures.extend([f"  {err}" for err in errors])
-                    break
-        elif rec_type in ("node_displacement", "node_velocity", "node_acceleration"):
-            default_output = {
-                "node_displacement": "node_disp",
-                "node_velocity": "node_velocity",
-                "node_acceleration": "node_accel",
-            }[rec_type]
-            output = rec.get("output", default_output)
-            for node_id in rec["nodes"]:
-                ref_file = ref_dir / f"{output}_node{node_id}.out"
-                strut_file = strut_dir / f"{output}_node{node_id}.out"
-                if not ref_file.exists():
-                    failures.append(f"missing reference output: {ref_file}")
-                    continue
-                if not strut_file.exists():
-                    failures.append(f"missing strut output: {strut_file}")
-                    continue
-                if compare_history:
-                    _compare_history_files(
-                        ref_file,
-                        strut_file,
-                        f"node {node_id}",
-                        failures,
-                        rec_rtol,
-                        rec_atol,
-                        parity_mode,
-                    )
-                else:
-                    ref_vals = _load_last_values(ref_file)
-                    strut_vals = _load_last_values(strut_file)
-                    # Compare 3D displacements in their original units, including
-                    # near-zero displacements at supports enforced by Penalty.
-                    compare_vectors = (
-                        _compare_vectors
-                        if data.get("model", {}).get("ndm") == 3
-                        else _compare_mode_shape_vectors
-                    )
-                    ok, errors = compare_vectors(
-                        ref_vals, strut_vals, rtol=rec_rtol, atol=rec_atol
-                    )
-                    if not ok:
-                        failures.append(f"node {node_id} mismatch")
-                        failures.extend([f"  {err}" for err in errors])
-        elif rec_type == "element_force":
-            output = rec.get("output", "element_force")
-            for elem_id in rec["elements"]:
-                ref_file = ref_dir / f"{output}_ele{elem_id}.out"
-                strut_file = strut_dir / f"{output}_ele{elem_id}.out"
-                if not ref_file.exists():
-                    failures.append(f"missing reference output: {ref_file}")
-                    continue
-                if not strut_file.exists():
-                    failures.append(f"missing strut output: {strut_file}")
-                    continue
-                if compare_history:
-                    _compare_history_files(
-                        ref_file,
-                        strut_file,
-                        f"element {elem_id}",
-                        failures,
-                        rec_rtol,
-                        rec_atol,
-                        parity_mode,
-                    )
-                else:
-                    ref_vals = _load_last_values(ref_file)
-                    strut_vals = _load_last_values(strut_file)
-                    ok, errors = _compare_vectors(
-                        ref_vals, strut_vals, rtol=rec_rtol, atol=rec_atol
-                    )
-                    if not ok:
-                        failures.append(f"element {elem_id} mismatch")
-                        failures.extend([f"  {err}" for err in errors])
-        elif rec_type == "node_reaction":
-            output = rec.get("output", "reaction")
-            for node_id in rec["nodes"]:
-                ref_file = ref_dir / f"{output}_node{node_id}.out"
-                strut_file = strut_dir / f"{output}_node{node_id}.out"
-                if not ref_file.exists():
-                    failures.append(f"missing reference output: {ref_file}")
-                    continue
-                if not strut_file.exists():
-                    failures.append(f"missing strut output: {strut_file}")
-                    continue
-                if compare_history:
-                    _compare_history_files(
-                        ref_file,
-                        strut_file,
-                        f"reaction node {node_id}",
-                        failures,
-                        rec_rtol,
-                        rec_atol,
-                        parity_mode,
-                    )
-                else:
-                    ref_vals = _load_last_values(ref_file)
-                    strut_vals = _load_last_values(strut_file)
-                    ok, errors = _compare_vectors(
-                        ref_vals, strut_vals, rtol=rec_rtol, atol=rec_atol
-                    )
-                    if not ok:
-                        failures.append(f"reaction node {node_id} mismatch")
-                        failures.extend([f"  {err}" for err in errors])
-        elif rec_type == "drift":
-            output = rec.get("output", "drift")
-            i_node = int(rec["i_node"])
-            j_node = int(rec["j_node"])
-            ref_file = ref_dir / f"{output}_i{i_node}_j{j_node}.out"
-            strut_file = strut_dir / f"{output}_i{i_node}_j{j_node}.out"
-            if not ref_file.exists():
-                failures.append(f"missing reference output: {ref_file}")
-                continue
-            if not strut_file.exists():
-                failures.append(f"missing strut output: {strut_file}")
-                continue
-            if compare_history:
-                _compare_history_files(
-                    ref_file,
-                    strut_file,
-                    f"drift i{i_node}-j{j_node}",
-                    failures,
-                    rec_rtol,
-                    rec_atol,
-                    parity_mode,
-                )
-            else:
-                ref_vals = _load_last_values(ref_file)
-                strut_vals = _load_last_values(strut_file)
-                ok, errors = _compare_vectors(
-                    ref_vals, strut_vals, rtol=rec_rtol, atol=rec_atol
-                )
-                if not ok:
-                    failures.append(f"drift i{i_node}-j{j_node} mismatch")
-                    failures.extend([f"  {err}" for err in errors])
-        elif rec_type in (
-            "element_force",
-            "element_local_force",
-            "element_basic_force",
-            "element_deformation",
-            "quad_stress",
-            "quad_strain",
-            "quad_state",
-            "contact_secondary_force",
-            "contact_friction_force",
-            "contact_scalar_force",
-            "contact_primary_force",
-        ):
-            default_output = rec_type
-            output = rec.get("output", default_output)
-            for elem_id in rec["elements"]:
-                ref_file = ref_dir / f"{output}_ele{elem_id}.out"
-                strut_file = strut_dir / f"{output}_ele{elem_id}.out"
-                if not ref_file.exists():
-                    failures.append(f"missing reference output: {ref_file}")
-                    continue
-                if not strut_file.exists():
-                    failures.append(f"missing strut output: {strut_file}")
-                    continue
-                if compare_history:
-                    _compare_history_files(
-                        ref_file,
-                        strut_file,
-                        f"{rec_type} element {elem_id}",
-                        failures,
-                        rec_rtol,
-                        rec_atol,
-                        parity_mode,
-                    )
-                else:
-                    ref_vals = _load_last_values(ref_file)
-                    strut_vals = _load_last_values(strut_file)
-                    ok, errors = _compare_vectors(
-                        ref_vals, strut_vals, rtol=rec_rtol, atol=rec_atol
-                    )
-                    if not ok:
-                        failures.append(f"{rec_type} element {elem_id} mismatch")
-                        failures.extend([f"  {err}" for err in errors])
-        elif rec_type in (
-            "envelope_element_force",
-            "envelope_element_local_force",
-            "envelope_node_displacement",
-            "envelope_node_acceleration",
-        ):
-            output = rec.get("output", rec_type)
-            item_label = "element"
-            item_ids = rec.get("elements", [])
-            filename_template = "{output}_ele{item_id}.out"
-            if rec_type.startswith("envelope_node_"):
-                item_label = "node"
-                item_ids = rec.get("nodes", [])
-                filename_template = "{output}_node{item_id}.out"
-            for item_id in item_ids:
-                ref_file = ref_dir / filename_template.format(
-                    output=output, item_id=item_id
-                )
-                strut_file = strut_dir / filename_template.format(
-                    output=output, item_id=item_id
-                )
-                if not ref_file.exists():
-                    failures.append(f"missing reference output: {ref_file}")
-                    continue
-                if not strut_file.exists():
-                    failures.append(f"missing strut output: {strut_file}")
-                    continue
-                ref_vals = _load_all_values(ref_file)
-                strut_vals = _load_all_values(strut_file)
-                if len(ref_vals) != len(strut_vals):
-                    failures.append(
-                        f"envelope {item_label} {item_id} row count mismatch: {len(ref_vals)} != {len(strut_vals)}"
-                    )
-                    continue
-                for row_idx, (rvec, gvec) in enumerate(
-                    zip(ref_vals, strut_vals), start=1
-                ):
-                    ok, errors = _compare_vectors(
-                        rvec, gvec, rtol=rec_rtol, atol=rec_atol
-                    )
-                    if not ok:
-                        failures.append(
-                            f"envelope {item_label} {item_id} mismatch at row {row_idx}"
-                        )
-                        failures.extend([f"  {err}" for err in errors])
-                        break
-        elif rec_type in ("section_force", "section_deformation"):
-            default_output = (
-                "section_force"
-                if rec_type == "section_force"
-                else "section_deformation"
+        if not all(math.isfinite(tol) and tol >= 0 for tol in (rec_rtol, rec_atol)):
+            raise ValueError(f"{rec_type} tolerances must be finite and nonnegative")
+        defaults = DEFAULT_RECORDER_TOLERANCES.get(tolerance_type, {})
+        if (
+            rec_rtol > defaults.get("rtol", REL_TOL)
+            or rec_atol > defaults.get("atol", ABS_TOL)
+        ) and (not isinstance(reason, str) or not reason.strip()):
+            raise ValueError(
+                f"{tolerance_type} relaxed tolerance requires parity_tolerance_reason"
             )
-            output = rec.get("output", default_output)
-            sections = rec.get("sections")
-            if sections is None:
-                if "section" not in rec:
-                    failures.append(f"{rec_type} recorder missing section/sections")
-                    continue
-                sections = [rec["section"]]
-            for elem_id in rec["elements"]:
-                for sec_no in sections:
-                    ref_file = ref_dir / f"{output}_ele{elem_id}_sec{sec_no}.out"
-                    strut_file = strut_dir / f"{output}_ele{elem_id}_sec{sec_no}.out"
-                    if not ref_file.exists():
-                        failures.append(f"missing reference output: {ref_file}")
-                        continue
-                    if not strut_file.exists():
-                        failures.append(f"missing strut output: {strut_file}")
-                        continue
-                    if compare_history:
-                        _compare_history_files(
-                            ref_file,
-                            strut_file,
-                            f"{rec_type} element {elem_id} section {sec_no}",
-                            failures,
-                            rec_rtol,
-                            rec_atol,
-                            parity_mode,
-                        )
-                    else:
-                        ref_vals = _load_last_values(ref_file)
-                        strut_vals = _load_last_values(strut_file)
-                        ok, errors = _compare_vectors(
-                            ref_vals, strut_vals, rtol=rec_rtol, atol=rec_atol
-                        )
-                        if not ok:
-                            failures.append(
-                                f"{rec_type} element {elem_id} section {sec_no} mismatch"
-                            )
-                            failures.extend([f"  {err}" for err in errors])
-        elif rec_type == "modal_eigen":
-            output = rec.get("output", "modal")
-            modes = rec.get("modes", [])
-            if not modes:
-                failures.append("modal_eigen recorder missing modes")
-                continue
-            eig_ref = ref_dir / f"{output}_eigenvalues.out"
-            eig_strut = strut_dir / f"{output}_eigenvalues.out"
-            if not eig_ref.exists():
-                failures.append(f"missing reference output: {eig_ref}")
-                continue
-            if not eig_strut.exists():
-                failures.append(f"missing strut output: {eig_strut}")
-                continue
-            ref_rows = _load_all_values(eig_ref)
-            strut_rows = _load_all_values(eig_strut)
-            ref_vals = [row[0] for row in ref_rows]
-            strut_vals = [row[0] for row in strut_rows]
-            ok, errors = _compare_vectors(
-                ref_vals, strut_vals, rtol=rec_rtol, atol=rec_atol
-            )
-            if not ok:
-                failures.append("modal eigenvalue mismatch")
-                failures.extend([f"  {err}" for err in errors])
 
-            for mode in modes:
-                mode_no = int(mode)
-                for node_id in rec["nodes"]:
-                    ref_file = ref_dir / f"{output}_mode{mode_no}_node{node_id}.out"
-                    strut_file = strut_dir / f"{output}_mode{mode_no}_node{node_id}.out"
-                    if not ref_file.exists():
-                        failures.append(f"missing reference output: {ref_file}")
-                        continue
-                    if not strut_file.exists():
-                        failures.append(f"missing strut output: {strut_file}")
-                        continue
-                    ref_vals = _load_last_values(ref_file)
-                    strut_vals = _load_last_values(strut_file)
-                    ok, errors = _compare_mode_shape_vectors(
-                        ref_vals, strut_vals, rtol=rec_rtol, atol=rec_atol
-                    )
-                    if not ok:
-                        failures.append(
-                            f"modal mode shape mismatch mode={mode_no} node={node_id}"
+        outputs = list(_recorder_outputs(rec, mode))
+        if not outputs:
+            failures.append(f"{rec_type} recorder has no output targets")
+        for filename, label, file_mode, options in outputs:
+            result = _compare_output_file(
+                ref_dir / filename,
+                strut_dir / filename,
+                label,
+                failures,
+                rec_rtol,
+                rec_atol,
+                file_mode,
+                **options,
+            )
+            if result is not None:
+                compared_outputs += 1
+                if coverage is not None:
+                    rows, values, atol_only, near_zero_history = result
+                    coverage.append(
+                        OutputCoverage(
+                            filename,
+                            rows,
+                            values,
+                            atol_only,
+                            near_zero_history,
+                            file_mode,
                         )
-                        failures.extend([f"  {err}" for err in errors])
-        else:
-            raise ValueError(f"unsupported recorder type: {rec_type}")
+                    )
+
+    if compared_outputs == 0:
+        failures.append("case compared no nonempty output")
     return failures
+
+
+_NODE_OUTPUTS = {
+    "node_displacement": "node_disp",
+    "node_velocity": "node_velocity",
+    "node_acceleration": "node_accel",
+    "node_reaction": "node_reaction",
+    "envelope_node_displacement": "envelope_node_displacement",
+    "envelope_node_velocity": "envelope_node_velocity",
+    "envelope_node_acceleration": "envelope_node_acceleration",
+}
+_ELEMENT_OUTPUTS = {
+    "element_force",
+    "element_local_force",
+    "element_basic_force",
+    "element_deformation",
+    "envelope_element_force",
+    "envelope_element_local_force",
+    "quad_stress",
+    "quad_strain",
+    "quad_state",
+    "contact_secondary_force",
+    "contact_friction_force",
+    "contact_scalar_force",
+    "contact_primary_force",
+}
+
+
+def _recorder_outputs(rec, mode):
+    rec_type = rec["type"]
+    output = rec.get("output", _NODE_OUTPUTS.get(rec_type, rec_type))
+    if rec_type.startswith("envelope_"):
+        mode = "step"
+    if rec_type == "raw_table":
+        filename = rec["file"]
+        file_mode = "step" if mode == "final" else mode
+        time_layout = None
+        if rec.get("replay") and rec.get("include_time"):
+            time_layout = (
+                "pairs" if rec.get("category", "").startswith("envelope_") else "first"
+            )
+        options = {
+            "time_layout": time_layout,
+            # Queries of the same Tcl command can request different responses.
+            "variable_width": bool(
+                rec.get("replay")
+                and filename.startswith("__strut_query_")
+                and file_mode == "step"
+            ),
+        }
+        yield filename, filename, file_mode, options
+    elif rec_type in _NODE_OUTPUTS:
+        width = len(rec["dofs"]) if "dofs" in rec else None
+        for node_id in rec["nodes"]:
+            yield (
+                f"{output}_node{node_id}.out",
+                f"node {node_id}",
+                mode,
+                {"expected_width": width},
+            )
+    elif rec_type in _ELEMENT_OUTPUTS:
+        for elem_id in rec["elements"]:
+            yield (
+                f"{output}_ele{elem_id}.out",
+                f"{rec_type} element {elem_id}",
+                mode,
+                {},
+            )
+    elif rec_type == "drift":
+        i_node, j_node = rec["i_node"], rec["j_node"]
+        yield (
+            f"{output}_i{i_node}_j{j_node}.out",
+            f"drift i{i_node}-j{j_node}",
+            mode,
+            {"expected_width": 1},
+        )
+    elif rec_type in {"section_force", "section_deformation"}:
+        sections = rec.get("sections", [rec["section"]] if "section" in rec else [])
+        for elem_id in rec["elements"]:
+            for sec_no in sections:
+                yield (
+                    f"{output}_ele{elem_id}_sec{sec_no}.out",
+                    f"{rec_type} element {elem_id} section {sec_no}",
+                    mode,
+                    {},
+                )
+    elif rec_type == "modal_eigen":
+        output = rec.get("output", "modal")
+        if not rec.get("modes") or not rec.get("nodes"):
+            return
+        yield (
+            f"{output}_eigenvalues.out",
+            "modal eigenvalue",
+            "step",
+            {"expected_width": 1},
+        )
+        width = len(rec["dofs"]) if "dofs" in rec else None
+        for mode_no in rec["modes"]:
+            for node_id in rec["nodes"]:
+                yield (
+                    f"{output}_mode{int(mode_no)}_node{node_id}.out",
+                    f"modal mode shape mode={mode_no} node={node_id}",
+                    "mode shape",
+                    {"expected_width": width},
+                )
+    else:
+        raise ValueError(f"unsupported recorder type: {rec_type}")
 
 
 def main():

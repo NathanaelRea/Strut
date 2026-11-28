@@ -85,7 +85,9 @@ def _selected_case_paths():
             selected.append((repo_root / item).resolve())
         else:
             selected.append(_resolve_named_case_path(item))
-    return selected
+    if not selected:
+        raise ValueError("STRUT_PARITY_CASES selected no parity cases")
+    return list(dict.fromkeys(path.resolve() for path in selected))
 
 
 def _fixture_bundle(case_path: Path):
@@ -114,7 +116,12 @@ def _case_params():
     for case_path in _selected_case_paths():
         bundle = _fixture_bundle(case_path)
         marks = [] if bundle is None else [pytest.mark.requires_pinned_fixtures(bundle)]
-        params.append(pytest.param(case_path, marks=marks))
+        case_id = (
+            case_path.parent.name if case_path.suffix == ".json" else case_path.stem
+        )
+        params.append(pytest.param(case_path, id=case_id, marks=marks))
+    if not params:
+        raise ValueError("no parity cases were collected")
     return params
 
 
@@ -124,6 +131,11 @@ def test_parity_case(case_path: Path):
         pytest.fail(f"missing parity case: {case_path}")
 
     try:
-        subprocess.check_call(["scripts/run_case.py", str(case_path)])
+        # Collection has already applied the enabled filter. Explicitly selected
+        # and --all cases must run even when their manifest is disabled.
+        subprocess.check_call(
+            ["scripts/run_case.py", str(case_path)],
+            env={**os.environ, "STRUT_FORCE_CASE": "1"},
+        )
     except subprocess.CalledProcessError as exc:
         pytest.fail(f"parity failed for {case_path.name} (exit {exc.returncode})")

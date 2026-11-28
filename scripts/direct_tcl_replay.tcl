@@ -35,6 +35,8 @@ namespace eval ::strut_replay {
                     close $input
                     close $stream
                 }
+            } else {
+                error "missing OpenSees recorder output in domain $domain: $name"
             }
         }
         set recorderFiles {}

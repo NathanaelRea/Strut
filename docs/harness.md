@@ -387,19 +387,22 @@ Modal eigen outputs are written as:
 
 Default recorder tolerances in `scripts/compare_case.py`:
 
-- `node_displacement`: `atol=1e-9`, `rtol=1e-6`
-- `node_reaction`: `atol=1e-9`, `rtol=1e-6`
-- `drift`: `atol=1e-9`, `rtol=1e-6`
-- `element_force`: `atol=1e-8`, `rtol=1e-5`
-- `envelope_element_force`: `atol=1e-8`, `rtol=1e-5`
-- `section_force`: `atol=1e-8`, `rtol=1e-5`
-- `section_deformation`: `atol=1e-9`, `rtol=1e-6`
-- `modal_eigen`: `atol=1e-8`, `rtol=1e-5`
+- Nodal displacement, nodal reaction, drift, and section deformation use `atol=1e-9` and `rtol=1e-6`.
+- Element and section forces, envelope recorders, modal outputs, and other recorders use `atol=1e-8` and `rtol=1e-5`.
 
-Per-case overrides:
+The component-wise test is `abs(strut - reference) <= atol + rtol * abs(reference)`.
+The OpenSees parity runner writes text recorder values at a minimum of 17
+significant digits so output rounding cannot consume the error budget. For
+converted Tcl cases, Strut is compared directly against the original OpenSees
+run after the harness separately checks the generated Tcl.
 
-- Global override: `parity_tolerance: { atol, rtol }`
-- Recorder-specific override: `parity_tolerance_by_recorder: { "<recorder_type>": { atol, rtol } }`
+The fixture manifest can override `atol` or `rtol` for the case with
+`parity_tolerance`, for a category with `parity_tolerance_by_category`, or for
+a recorder type with `parity_tolerance_by_recorder`, in that order of
+precedence. Put a `parity_tolerance_reason` string next to any override that
+relaxes a default. Include the measured error, the affected response, and
+the cause. The Tcl converter uses the defaults and the manifest controls any
+exceptions.
 
 Set `"comparison": "envelope"` in a direct-Tcl manifest when the reference
 response is sensitive to equation numbering. For each recorded component, the
@@ -407,6 +410,12 @@ comparator checks the minimum, maximum, and peak absolute value across the
 entire history using the default recorder tolerances. Both engines must
 provide the same number of samples. Modal and native envelope recorders
 retain their usual comparisons.
+
+Every selected case must compare at least one nonempty output. Each included
+recorder must exist on both sides and have matching row and column counts and
+finite values, including when comparing the final step or a history summary.
+An all-zero reference still checks the absolute tolerance. A static
+displacement is checked in its original units and sign.
 
 ## Notes
 

@@ -1835,7 +1835,9 @@ def _force_beam_column2d_element_force_global(
         var q_offset = force_basic_offsets[elem_index]
         if q_offset >= 0 and q_offset + 2 < len(force_basic_q):
             var f_local = _beam2d_force_global_to_local(node1, node2, f_global_elastic)
-            force_basic_q[q_offset] = f_local[0]
+            # The local axial end force at node J is the basic axial force.
+            # Node I also carries the element-load reaction.
+            force_basic_q[q_offset] = f_local[3]
             force_basic_q[q_offset + 1] = f_local[2]
             force_basic_q[q_offset + 2] = f_local[5]
         return f_global_elastic^
@@ -2484,8 +2486,6 @@ def _force_beam_column2d_section_response_from_basic_state(
 
     if want_deformation:
         return [eps0, kappa]
-    if sec.type == "ElasticSection2d":
-        axial_force = -axial_force
     return [axial_force, moment_z]
 
 

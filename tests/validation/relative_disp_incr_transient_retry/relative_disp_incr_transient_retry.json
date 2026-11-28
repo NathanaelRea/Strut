@@ -119,10 +119,6 @@
       }
     ]
   },
-  "parity_tolerance": {
-    "atol": 1e-08,
-    "rtol": 1e-05
-  },
   "recorders": [
     {
       "type": "node_displacement",

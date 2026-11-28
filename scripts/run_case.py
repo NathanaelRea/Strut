@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -277,9 +278,17 @@ def _prepare_opensees_compat_entry(
                 "}",
                 "# Keep GUI recorders out of headless parity runs.",
                 "rename recorder __strut_builtin_recorder",
-                "proc recorder {args} {",
-                "    if {[lindex $args 0] in {display plot plotDifferent}} {return}",
-                "    return [uplevel 1 [linsert $args 0 __strut_builtin_recorder]]",
+                "proc recorder {type args} {",
+                "    if {$type in {display plot plotDifferent}} {return}",
+                "    if {$type in {Node Element Drift EnvelopeNode EnvelopeElement EnvelopeDrift} && [lsearch -exact $args -file] >= 0} {",
+                "        set idx [lsearch -exact $args -precision]",
+                "        if {$idx < 0} {",
+                "            set args [linsert $args 0 -precision 17]",
+                "        } elseif {[lindex $args [expr {$idx + 1}]] < 17} {",
+                "            set args [lreplace $args [expr {$idx + 1}] [expr {$idx + 1}] 17]",
+                "        }",
+                "    }",
+                "    return [uplevel 1 [list __strut_builtin_recorder $type {*}$args]]",
                 "}",
                 "foreach command {prp vrp vpn vup plane projection fill port display viewWindow} {",
                 "    proc $command {args} {}",
@@ -416,10 +425,20 @@ def _normalize_reference_outputs(case_data: dict | Path, reference_dir: Path):
                 continue
             raise SystemExit(f"missing raw OpenSees recorder output: {raw_path}")
         normalized_rows = []
-        for line in source.read_text(encoding="utf-8").splitlines():
+        for line_number, line in enumerate(
+            source.read_text(encoding="utf-8").splitlines(), start=1
+        ):
             if not line.strip():
                 continue
-            parts = line.replace(",", " ").split()
+            parts = (
+                [part.strip() for part in line.split(",")]
+                if "," in line
+                else line.split()
+            )
+            if not all(parts):
+                raise SystemExit(
+                    f"empty recorder column in {source}, line {line_number}"
+                )
             if (
                 group_layout
                 and group_layout.get("type", "").startswith("envelope_")
@@ -427,7 +446,15 @@ def _normalize_reference_outputs(case_data: dict | Path, reference_dir: Path):
             ):
                 normalized_rows.append(parts)
                 continue
-            if strip_time and parts:
+            if strip_time:
+                if len(parts) < 2:
+                    raise SystemExit(
+                        f"no response columns after dropping time in {source}, line {line_number}"
+                    )
+                if not math.isfinite(float(parts[0])):
+                    raise SystemExit(
+                        f"non-finite recorder time in {source}, line {line_number}"
+                    )
                 parts = parts[1:]
             normalized_rows.append(parts)
 
@@ -455,6 +482,8 @@ def _normalize_reference_outputs(case_data: dict | Path, reference_dir: Path):
                         stride = 1
                     elif strip_time and len(parts) == 2 * expected:
                         stride = 2
+                        if not all(math.isfinite(float(time)) for time in parts[::2]):
+                            raise SystemExit(f"non-finite recorder time in {source}")
                     elif preserve_existing_targets:
                         payloads = []
                         break
@@ -519,6 +548,7 @@ def _merge_direct_tcl_manifest_metadata(
         "parity_tolerance",
         "parity_tolerance_by_category",
         "parity_tolerance_by_recorder",
+        "parity_tolerance_reason",
         "parity_mode",
         "comparison",
         "parity_history",
@@ -639,8 +669,8 @@ def _validate_generated_tcl_matches_original(
 ) -> None:
     import compare_case
 
-    original_reference_dir = case_root / "reference-original"
-    generated_reference_dir = case_root / "reference"
+    original_reference_dir = case_root / "reference"
+    generated_reference_dir = case_root / "generated" / "reference"
     generated_reference_tcl = _prepare_opensees_compat_entry(generated_tcl)
     parser_check_path = case_root / ".parser-check"
     needs_original = refresh_reference or not _canonical_reference_ready(
@@ -712,6 +742,7 @@ def main():
         SCRIPT_DIR / "opensees" / "opensees-linux-64.lock",
         Path(__file__),
         Path(direct_tcl_support.__file__),
+        SCRIPT_DIR / "compare_case.py",
         SCRIPT_DIR / "json_to_tcl.py",
     ]
     override = os.getenv("OPENSEES_BIN")
@@ -824,6 +855,8 @@ def main():
             verbose,
         )
         case_data = json.loads(case_json.read_text(encoding="utf-8"))
+        tcl_out = _prepare_opensees_compat_entry(tcl_out)
+        hash_inputs.append(tcl_out)
 
     refresh_reference = os.getenv("STRUT_REFRESH_REFERENCE") == "1"
     ref_hash_file = case_root / "reference" / ".ref_hash"
@@ -851,6 +884,7 @@ def main():
             )
         except (OSError, ValueError, subprocess.CalledProcessError, SystemExit) as exc:
             use_generated_direct_tcl = False
+            refresh_reference = True
             _clear_parser_check(case_root)
             if verbose:
                 print(
@@ -866,12 +900,7 @@ def main():
 
     if is_tcl and not use_generated_direct_tcl:
         if refresh_reference:
-            if replay_mode:
-                reference_dir = case_root / "reference"
-                shutil.rmtree(reference_dir / "__strut_domains", ignore_errors=True)
-                for path in reference_dir.glob("__strut_query_*.out"):
-                    path.unlink()
-                (reference_dir / "__strut_replay_complete.out").unlink(missing_ok=True)
+            ensure_clean_dir(case_root / "reference")
             run(
                 [
                     str(repo_root / "scripts" / "run_opensees.sh"),
@@ -890,6 +919,7 @@ def main():
             _compute_combined_hash(hash_inputs) + "\n", encoding="utf-8"
         )
     elif refresh_reference and not is_tcl:
+        ensure_clean_dir(case_root / "reference")
         run(
             [
                 str(repo_root / "scripts" / "run_opensees.sh"),
@@ -911,6 +941,7 @@ def main():
             _compute_combined_hash(hash_inputs) + "\n", encoding="utf-8"
         )
 
+    ensure_clean_dir(case_root / "strut")
     strut_cmd = [
         uv,
         "run",

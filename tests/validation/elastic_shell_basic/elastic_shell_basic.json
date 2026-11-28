@@ -5,7 +5,7 @@
     "name": "elastic_shell_basic",
     "units": "SI"
   },
-  "notes": "Minimal 4-node elastic shell patch for future shell element support.",
+  "notes": "Minimal 4-node elastic shell patch with an in-plane force and a bending moment.",
   "model": {
     "ndm": 3,
     "ndf": 6
@@ -90,10 +90,6 @@
   "analysis": {
     "type": "static_linear",
     "steps": 1
-  },
-  "parity_tolerance": {
-    "rtol": 0.25,
-    "atol": 5.0e-8
   },
   "recorders": [
     {
