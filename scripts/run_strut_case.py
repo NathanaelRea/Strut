@@ -1,49 +1,17 @@
 #!/usr/bin/env python3
 import argparse
 import json
-import os
 import math
-import shutil
-import subprocess
+import os
+import sys
 import tempfile
 from pathlib import Path
-import sys
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-
-def run(cmd, env=None, verbose=False):
-    if verbose:
-        print("+", " ".join(cmd))
-    subprocess.check_call(cmd, env=env)
-
-
-def _solver_environment() -> dict[str, str]:
-    env = os.environ.copy()
-    if env.get("MOJO_PYTHON") or env.get("MOJO_PYTHON_LIBRARY"):
-        return env
-
-    import sysconfig
-
-    lib_dir = sysconfig.get_config_var("LIBDIR")
-    lib_name = sysconfig.get_config_var("INSTSONAME")
-    if lib_dir and lib_name:
-        library = Path(lib_dir) / lib_name
-        if library.is_file():
-            # Mojo otherwise launches Python to discover its shared library.
-            env["MOJO_PYTHON_LIBRARY"] = str(library)
-    return env
-
-
-def _profile_build_requested() -> bool:
-    return os.getenv("STRUT_PROFILE") == "1"
-
-
-def _default_solver_path(repo_root: Path) -> Path:
-    solver_name = "strut_profile" if _profile_build_requested() else "strut"
-    return repo_root / "build" / "strut" / solver_name
+from solver_runner import find_solver, lower_one_dimensional_case, run_solver
 
 
 def _resolve_optional_repo_path(path_text, repo_root: Path):
@@ -205,39 +173,16 @@ def _warn_zero_length_node_separation(case_data: dict) -> None:
             )
 
 
-def _lower_one_dimensional_case(case_data: dict) -> bool:
-    """Constrain the unused transverse DOF in the planar solver."""
-    model = case_data.get("model")
-    if model != {"ndm": 1, "ndf": 1}:
-        return False
-    for element in case_data["elements"]:
-        if element["type"] not in {"truss", "corotTruss", "zeroLength"}:
-            raise ValueError(f"unsupported 1D element {element['type']}")
-        if any(direction != 1 for direction in element.get("dirs", [])):
-            raise ValueError("1D zeroLength requires direction 1")
-        if element["type"] == "zeroLength" and "orient" in element:
-            x = element["orient"]["x"]
-            norm = math.sqrt(sum(component * component for component in x))
-            cosine = x[0] / norm
-            element["orient"] = {
-                "x": [cosine, math.sqrt(max(0.0, 1.0 - cosine * cosine)), 0.0],
-                "y": [-math.sqrt(max(0.0, 1.0 - cosine * cosine)), cosine, 0.0],
-            }
-    case_data["model"] = {"ndm": 2, "ndf": 2}
-    for node in case_data["nodes"]:
-        node["y"] = 0.0
-        node.pop("ndf", None)
-        node["constraints"] = [*node.get("constraints", []), 2]
-    return True
-
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--input")
     parser.add_argument("--input-tcl")
     parser.add_argument("--interactive-tcl")
     parser.add_argument("--replay-mode", choices=("domains", "live"))
-    parser.add_argument("--output", required=True)
+    parser.add_argument(
+        "--output",
+        help="output directory (defaults to the Tcl filename stem for --input-tcl)",
+    )
     parser.add_argument("--compute-only", action="store_true")
     args = parser.parse_args()
     provided_inputs = sum(
@@ -247,45 +192,18 @@ def main():
         raise SystemExit(
             "exactly one of --input, --input-tcl, or --interactive-tcl is required"
         )
+    if args.input_tcl:
+        from run_tcl import run_tcl_case
 
-    repo_root = Path(__file__).resolve().parents[1]
-    uv = shutil.which("uv")
-    if uv is None:
-        raise SystemExit("uv executable not found on PATH; required to run solver.")
+        run_tcl_case(Path(args.input_tcl), args.output, compute_only=args.compute_only)
+        return
 
+    if args.output is None:
+        parser.error("--output is required with --input or --interactive-tcl")
+
+    repo_root = SCRIPT_DIR.parent
     verbose = os.getenv("STRUT_VERBOSE") == "1"
-    solver_bin = os.getenv("STRUT_MOJO_BIN")
-    if solver_bin:
-        solver_path = Path(solver_bin)
-    else:
-        solver_path = _default_solver_path(repo_root)
-
-    rebuild = not solver_path.exists()
-    if not rebuild and not solver_bin:
-        src_dir = repo_root / "src" / "mojo"
-        latest_src = max(
-            (p.stat().st_mtime for p in src_dir.rglob("*.mojo")),
-            default=0.0,
-        )
-        if solver_path.stat().st_mtime < latest_src:
-            rebuild = True
-
-    if rebuild and not solver_bin:
-        solver_path.parent.mkdir(parents=True, exist_ok=True)
-        build_env = None
-        if _profile_build_requested():
-            build_env = os.environ.copy()
-            build_env["STRUT_PROFILE"] = "1"
-        run(
-            [
-                uv,
-                "run",
-                "python",
-                str(repo_root / "scripts" / "build_mojo_solver.py"),
-            ],
-            env=build_env,
-            verbose=verbose,
-        )
+    solver_path = find_solver(repo_root, verbose=verbose)
 
     if args.interactive_tcl:
         import interactive_tcl_runner
@@ -299,32 +217,13 @@ def main():
         )
         return
 
-    if args.input_tcl:
-        from tcl_to_strut import convert_tcl_to_solver_input
-
-        input_tcl = Path(args.input_tcl).resolve()
-        case_data = convert_tcl_to_solver_input(input_tcl, repo_root, args.compute_only)
-        _lower_one_dimensional_case(case_data)
-        cmd = [str(solver_path), "--input", "-", "--output", args.output]
-        if args.compute_only:
-            cmd.append("--compute-only")
-        if verbose:
-            print("+", " ".join(cmd))
-        subprocess.run(
-            cmd,
-            input=json.dumps(case_data).encode() + b"\n",
-            env=_solver_environment(),
-            check=True,
-        )
-        return
-
     input_path = Path(args.input).resolve()
     case_data = json.loads(input_path.read_text(encoding="utf-8"))
     _warn_zero_length_node_separation(case_data)
     normalized_input = input_path
     tmp_path = None
     paths_changed = _normalize_time_series_paths(case_data, input_path, repo_root)
-    if _lower_one_dimensional_case(case_data) or paths_changed:
+    if lower_one_dimensional_case(case_data) or paths_changed:
         tmp = tempfile.NamedTemporaryFile(
             mode="w",
             suffix=".json",
@@ -343,11 +242,13 @@ def main():
             print(f"+ normalized time_series values_path(s) in {tmp_path}")
 
     try:
-        cmd = [str(solver_path), "--input", str(normalized_input)]
-        if args.compute_only:
-            cmd.append("--compute-only")
-        cmd += ["--output", args.output]
-        run(cmd, env=_solver_environment(), verbose=verbose)
+        run_solver(
+            solver_path,
+            str(normalized_input),
+            args.output,
+            compute_only=args.compute_only,
+            verbose=verbose,
+        )
     finally:
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Sequence, TextIO
 
 import run_strut_case
+import solver_runner
 import tcl_to_strut
 
 QUERY_COMMANDS = (
@@ -84,7 +85,7 @@ class _SolverSession:
             self.process = subprocess.Popen(
                 [str(solver), "--session"],
                 cwd=work_dir,
-                env=run_strut_case._solver_environment(),
+                env=solver_runner.solver_environment(),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=self.diagnostics,
@@ -831,7 +832,7 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
             run_strut_case._normalize_time_series_paths(
                 case, self.entry_path, self.repo_root
             )
-            run_strut_case._lower_one_dimensional_case(case)
+            solver_runner.lower_one_dimensional_case(case)
             try:
                 worker = self._session_worker()
                 worker.open_domain(case, self.entry_path)
@@ -1167,7 +1168,7 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
         run_strut_case._normalize_time_series_paths(
             case, self.entry_path, self.repo_root
         )
-        run_strut_case._lower_one_dimensional_case(case)
+        solver_runner.lower_one_dimensional_case(case)
         input_path = solve_dir / "case.json"
         input_path.write_text(json.dumps(case), encoding="utf-8")
         mode = "hs-window" if hs_window else "progress" if progress else "1"
@@ -1175,7 +1176,7 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
             [str(self._solver_path), "--input", str(input_path), "--output", str(out)],
             cwd=self._work_dir,
             env={
-                **run_strut_case._solver_environment(),
+                **solver_runner.solver_environment(),
                 "STRUT_TCL_REPLAY": mode,
                 "STRUT_TCL_LOAD_CONTROL_FAILURE": str(
                     out / "__strut_load_control_failure.out"
@@ -1384,7 +1385,7 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
                 str(out_dir),
             ],
             cwd=self._work_dir,
-            env=run_strut_case._solver_environment(),
+            env=solver_runner.solver_environment(),
             check=True,
         )
         self._cached_solve_dir = out_dir
@@ -1753,7 +1754,7 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
         run_strut_case._normalize_time_series_paths(
             case, self.entry_path, self.repo_root
         )
-        run_strut_case._lower_one_dimensional_case(case)
+        solver_runner.lower_one_dimensional_case(case)
         try:
             out = self._session_worker().solve(case, self.entry_path)
         except (OSError, _SessionUnavailable) as exc:
