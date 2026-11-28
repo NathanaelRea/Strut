@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_geo_pdmy02_plastic_hold_bifurcation",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/pdmy02_plastic_hold_bifurcation.tcl",
+  "enabled": false,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "disabled_reason": "Zero-strain-increment isLoadReversal bifurcation in PDMY02 during zero-load plastic hold: OpenSees PressureDependMultiYield02.cpp:832-836 lacks a zero-increment guard, so O(1e-16) deviator+volume reconstruction noise flips (trialStress-currentStress).normal < 0 and resets activeSurfaceNum to 0 (elastic tangent) while Strut pressure_depend_multi_yield.mojo:516-520 guards exact zero increment and stays on activeSurfaceNum=k (elastoplastic tangent). First mismatch at step 9 (first shear step after 4-step hold): disp.out col 2 OpenSees=-0.000348484 vs Strut=-0.000348684 (rel=5.74e-4); stress.out col 1 OpenSees=-59.5575 vs Strut=-59.587365 (rel=5.01e-4, peak rel=8.92e-4). A 1e-12 vertical load perturbation in OpenSees flips OpenSees onto Strut's exact branch.",
+  "notes": "Minimal 1-element (1-GP) 3D SSPbrickUP PDMY02 reproducer of the zero-strain-increment plastic-hold bifurcation."
+}

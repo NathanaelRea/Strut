@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_fsam_single_panel",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/fsam_single_panel.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Single-panel (m=1) SFI_MVLEM/FSAM panel with ConcreteCM + elastic steel under axial compression and cyclic shear through 1st crack, reversal, and 2nd crack (disp, globalForce)."
+}

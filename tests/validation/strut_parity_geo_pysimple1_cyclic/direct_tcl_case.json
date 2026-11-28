@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_pysimple1_cyclic",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/pysimple1_cyclic.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "PySimple1 cyclic zeroLength tests covering both soilType=1 (clay) and soilType=2 (sand) with disp and element force recorders."
+}

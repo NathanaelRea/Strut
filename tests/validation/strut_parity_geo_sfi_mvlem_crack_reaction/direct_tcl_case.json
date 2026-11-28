@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_geo_sfi_mvlem_crack_reaction",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/sfi_mvlem_crack_reaction.tcl",
+  "enabled": false,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "disabled_reason": "Strut bug in src/mojo/elements/sfi_mvlem.mojo:55-57: sfi_mvlem_response(..., committed=True) returns pre-commit panel.converged_stress for nodal reactions and element forces, whereas OpenSees Domain::calculateNodalReactions() invokes SFI_MVLEM::getResistingForce() after FSAM::commitState() initiates a crack and overwrites stress_vec with Stage2/Stage3 post-commit stress (also updating SFI_MVLEMR). First mismatch at step 10 (1st crack initiation) in reaction.out and force.out col 1: OpenSees=-42.5472, Strut=-42.286211 (rel=6.13e-3); 2nd crack at step 23: OpenSees R_x=17.0264, R_y=20.1859 vs Strut R_x=16.6979, R_y=20.0 (rel=1.93e-2). OpenSees RCM vs Plain matches identically; disp.out passes all 39 steps.",
+  "notes": "Minimal single-panel SFI_MVLEM/FSAM reproducer with reaction recorder exposing post-commit crack-initiation reaction/force bug."
+}

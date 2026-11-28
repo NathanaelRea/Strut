@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_drucker_prager_single_brick",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/drucker_prager_single_brick.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Single 3D stdBrick with DruckerPrager (non-associative + isotropic/kinematic hardening): vertical confinement then cyclic horizontal shear (disp, stress, strain)."
+}
