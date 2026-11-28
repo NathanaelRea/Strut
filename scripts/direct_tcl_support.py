@@ -224,6 +224,8 @@ def _patch_direct_tcl_compatibility(
     original_tcl: Path,
     recorder_sample_dt: float | None = None,
     transient_step_cap: dict | None = None,
+    *,
+    standalone: bool = False,
 ) -> None:
     try:
         text = mirrored_tcl.read_text(encoding="utf-8")
@@ -267,6 +269,51 @@ def _patch_direct_tcl_compatibility(
         # series and remote PeerNGA lookup are outside this validation case.
         text = re.sub(r"(?m)^set records \[searchPeerNGA[^\n]*\]\s*\n", "", text)
         text = re.sub(r'(?m)^lappend seriesCommands "(?!Path\s)[^\n]*\n', "", text)
+
+    if (
+        original_tcl.parent.name == "opensees_example_9_build_analyze_a_section_example"
+        and original_tcl.name in {"MomentCurvature2D.tcl", "MomentCurvature3D.tcl"}
+    ):
+        # The retry branch prints a format string and unit label before the
+        # source defines them. Preserve its intended nonzero return to Tcl.
+        text = re.sub(
+            r'(?m)^(\s*)puts \[format \$fmt1 "PROBLEM" [^\n]*\](?=\s*\n\s*return -1)',
+            r'\1puts "Moment-curvature analysis did not converge"',
+            text,
+        )
+        # Mphi.out's time column is the applied moment. Record the matching
+        # reaction explicitly so replay also checks the moment at each step.
+        dof = 3 if original_tcl.name == "MomentCurvature2D.tcl" else 6
+        text = re.sub(
+            r"(?m)^([ \t]*)(recorder Node -file data/Mphi\.out)",
+            rf"\1recorder Node -file data/MomentReaction.out -node 1001 -dof {dof} reaction\n\1\2",
+            text,
+        )
+
+    if original_tcl.parts[-2:] == (
+        "reinforced_concrete_frame_gravity_analysis",
+        "RCFrameGravity.tcl",
+    ):
+        # The source checks nodes 3 and 4 with print. Capture those DOFs on
+        # every gravity step so the fixture has an observable on both engines.
+        text = re.sub(
+            r"(?m)^analyze 10$",
+            "recorder Node -file strut_gravity_disp.out -node 3 4 -dof 1 2 3 disp\n"
+            "analyze 10",
+            text,
+        )
+
+    if standalone and re.fullmatch(
+        r"Ex(?:7\.Frame3D|8\.genericFrame3D)\.build\.(?:RCsec|Wsec)\.tcl",
+        original_tcl.name,
+    ):
+        # The source suggests Transformation for these diaphragm models.
+        # Use it on both engines so gravity does not include the reference
+        # wrapper's finite-penalty displacement at nominally fixed supports.
+        text = text.replace(
+            "variable constraintsTypeGravity Lagrange",
+            "variable constraintsTypeGravity Transformation",
+        )
 
     if original_tcl.parts[-2:] == (
         "excavation_supported_by_cantilevered_sheet_pile_wall",
@@ -1057,6 +1104,16 @@ def prepare_direct_tcl_entry(
     tcl_source_version = None
     if manifest_path is not None:
         manifest = load_direct_tcl_manifest(manifest_path)
+        if (
+            manifest.get("replay_tcl") == "live"
+            and script_dir.name == "opensees_example_9_build_analyze_a_section_example"
+        ):
+            helpers = {
+                "Ex9.analyze.MomentCurvature2D.tcl": "MomentCurvature2D.tcl",
+                "Ex9.analyze.MomentCurvature3D.tcl": "MomentCurvature3D.tcl",
+            }
+            if entry_path.name in helpers:
+                patch_sources.append(script_dir / helpers[entry_path.name])
         transient_step_cap = manifest.get("transient_step_cap")
         if "tcl_source_version" in manifest:
             tcl_source_version = manifest["tcl_source_version"]
@@ -1077,6 +1134,7 @@ def prepare_direct_tcl_entry(
             source_path,
             recorder_sample_dt,
             transient_step_cap if source_path == entry_path else None,
+            standalone=source_path == entry_path and len(resolved_sources) == 1,
         )
     prelude_lines, postlude_lines, manifest_hash_inputs = _apply_manifest_runtime_setup(
         mirrored_script_dir, manifest_path

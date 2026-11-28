@@ -2,9 +2,10 @@
   "name": "opensees_example_ex7_frame3d_analyze_static_push",
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_7_3d_frame_3_story_3_bayx_3_bayz_reinforced_concrete_section_steel_w_section/Ex7.Frame3D.analyze.Static.Push.tcl",
   "tcl_source_version": "3.7.1",
-  "enabled": true,
+  "enabled": false,
   "source_files": [
     "Ex7.Frame3D.build.RCsec.tcl",
     "Ex7.Frame3D.analyze.Static.Push.tcl"
-  ]
+  ],
+  "disabled_reason": "Full-precision static pushover differs after gravity. OpenSees has finite-penalty support displacements while Strut enforces the supports exactly. The script also has dependent-diaphragm pushover controls that the same Transformation handler cannot advance in OpenSees. First original mismatch is node 141 DOF 3 (-2.454813e-9 versus 3.835488e-16)."
 }

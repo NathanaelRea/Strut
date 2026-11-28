@@ -216,10 +216,57 @@ def test_strut_conversion_rejects_unsupported_commands(tmp_path, command):
 def test_replay_requires_registered_reference_recorder_files(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     interp = tkinter.Tcl()
-    interp.eval("proc recorder {args} {return 1}; proc wipe {} {}")
+    interp.eval("proc recorder {args} {return 1}; proc wipe {} {}; proc exit {} {}")
     interp.eval(
         (Path(compare_case.__file__).with_name("direct_tcl_replay.tcl")).read_text()
     )
     interp.call("recorder", "Node", "-file", "missing.out", "disp")
     with pytest.raises(tkinter.TclError, match="missing OpenSees recorder output"):
         interp.call("::strut_replay::snapshot")
+
+
+def test_recorder_precision_survives_substitution_and_duplicate_options():
+    interp = tkinter.Tcl()
+    interp.eval("namespace eval ::strut {proc _native_recorder {args} {return $args}}")
+    interp.eval(Path(run_case.__file__).with_name("parity_recorders.tcl").read_text())
+    interp.eval("set file {node data.out}")
+    assert interp.tk.splitlist(interp.eval("recorder Node -file $file disp")) == (
+        "Node",
+        "-precision",
+        "17",
+        "-file",
+        "node data.out",
+        "disp",
+    )
+    assert interp.tk.splitlist(
+        interp.eval("recorder Element -precision 19 -precision 6 -file force.out force")
+    ) == (
+        "Element",
+        "-precision",
+        "19",
+        "-precision",
+        "17",
+        "-file",
+        "force.out",
+        "force",
+    )
+
+
+@pytest.mark.parametrize("history", [False, True])
+def test_zero_floor_uses_full_reference_history_and_same_component(outputs, history):
+    assert outputs("1 0\n0 0\n", "1 0\n8e-9 0\n", parity_history=history) == []
+    assert outputs("1 0\n0 0\n", "1 0\n0 8e-9\n", parity_history=history)
+    assert outputs("0 0\n0 0\n", "1 0\n8e-9 0\n", parity_history=history)
+
+
+def test_zero_floor_leaves_resolved_sign_and_single_ppm_errors_visible(outputs):
+    assert outputs("1\n0.001\n", "1\n-0.001\n", parity_history=True)
+    assert outputs("1\n0\n", "1\n1e-6\n", parity_history=True)
+    assert outputs("1000000\n0.02\n", "1000000\n-0.02\n", parity_history=True)
+
+
+def test_zero_floor_groups_translations_but_excludes_rotations(outputs):
+    recorder = {"type": "node_displacement", "nodes": [1], "dofs": [1, 2, 3]}
+    common = {"model": {"ndm": 2, "ndf": 3}, "recorder": recorder}
+    assert outputs("1 0 0\n", "1 8e-9 0\n", **common) == []
+    assert outputs("1 0 0\n", "1 0 8e-9\n", **common)

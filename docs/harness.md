@@ -266,6 +266,22 @@ successive domains that write the same filename. As with ordinary direct Tcl
 recorders, parity compares response columns after dropping the optional time
 column. Explicit `getTime` queries are compared separately.
 
+Live replay compares the return status of each `analyze` call and records the
+steps that committed. Static `initialize` and explicit `record` also sample the
+supported displacement and element-force recorders at the committed state.
+Tcl `recorder Node ... "eigen 1"` samples the cached mode shape at `record` or
+an analysis commit. `eigen 0` samples all modes. For each row, parity compares
+the unit-normalized shape and aligns its sign across the whole selected set of
+nodes and DOFs. Eigenvalues are checked in the Tcl query output.
+
+The live Ex9 section cases record the control-node curvature and the restrained
+node's moment reaction through the published cutback loops. The latter checks
+the physical quantity written to the original `Mphi.out` pseudo-time column.
+The standalone Ex7 and Ex8 frame builds use the source's suggested
+Transformation handler on both engines. This enforces fixed supports and
+diaphragm constraints without the reference wrapper's finite penalty
+displacement.
+
 In live mode, Strut starts a Mojo solver process when an analysis or eigenvalue
 query first needs it.
 Each `analyze` advances the committed domain.
@@ -391,10 +407,22 @@ Default recorder tolerances in `scripts/compare_case.py`:
 - Element and section forces, envelope recorders, modal outputs, and other recorders use `atol=1e-8` and `rtol=1e-5`.
 
 The component-wise test is `abs(strut - reference) <= atol + rtol * abs(reference)`.
-The OpenSees parity runner writes text recorder values at a minimum of 17
-significant digits so output rounding cannot consume the error budget. For
-converted Tcl cases, Strut is compared directly against the original OpenSees
-run after the harness separately checks the generated Tcl.
+For a typed recorder history, the comparator also accepts a near-zero pair
+when both magnitudes and their difference fit within `1e-8 * peak_ref` for the
+same column over the whole reference history. When the model and recorder
+identify quantities of the same kind in one output, those columns share a
+peak. For example, translations can share with translations, and beam end
+moments with other beam end moments. Rotation, translation, force, and moment
+scales stay separate. The same rule applies to a final-step check.
+The floor is 100 times smaller than a one-part-per-million error measured
+against that response's peak. A zero history retains the regular absolute
+tolerance. Modal outputs and Tcl queries use their unscaled tests.
+
+The shared Tcl recorder wrapper sets a minimum of 17 significant digits after
+Tcl expands recorder arguments on either engine. Strut's solver files use
+round-trip double formatting. For converted Tcl cases, Strut is compared
+directly against the original OpenSees run after the harness separately checks
+the generated Tcl.
 
 The fixture manifest can override `atol` or `rtol` for the case with
 `parity_tolerance`, for a category with `parity_tolerance_by_category`, or for

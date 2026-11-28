@@ -149,11 +149,7 @@ def _prepare_opensees_compat_entry(
                 replay_setup.append(
                     f"trace add execution {name} leave [list ::strut_replay::query {name}]"
                 )
-        replay_finish = [
-            "remove recorders",
-            "::strut_replay::snapshot",
-            "close [open __strut_replay_complete.out w]",
-        ]
+        replay_finish = ["::strut_replay::finish"]
     wrapper_path.write_text(
         "\n".join(
             [
@@ -276,20 +272,9 @@ def _prepare_opensees_compat_entry(
                 "        return -options $opts $result",
                 "    }",
                 "}",
-                "# Keep GUI recorders out of headless parity runs.",
-                "rename recorder __strut_builtin_recorder",
-                "proc recorder {type args} {",
-                "    if {$type in {display plot plotDifferent}} {return}",
-                "    if {$type in {Node Element Drift EnvelopeNode EnvelopeElement EnvelopeDrift} && [lsearch -exact $args -file] >= 0} {",
-                "        set idx [lsearch -exact $args -precision]",
-                "        if {$idx < 0} {",
-                "            set args [linsert $args 0 -precision 17]",
-                "        } elseif {[lindex $args [expr {$idx + 1}]] < 17} {",
-                "            set args [lreplace $args [expr {$idx + 1}] [expr {$idx + 1}] 17]",
-                "        }",
-                "    }",
-                "    return [uplevel 1 [list __strut_builtin_recorder $type {*}$args]]",
-                "}",
+                "namespace eval ::strut {}",
+                "rename recorder ::strut::_native_recorder",
+                (SCRIPT_DIR / "parity_recorders.tcl").read_text(),
                 "foreach command {prp vrp vpn vup plane projection fill port display viewWindow} {",
                 "    proc $command {args} {}",
                 "}",

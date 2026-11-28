@@ -577,7 +577,10 @@ class TclStrutBuilder:
         self.interp.createcommand("block2D", self._wrap_command(self._cmd_block_2d))
         self.interp.createcommand("block3D", self._wrap_command(self._cmd_block_3d))
         self.interp.createcommand("element", self._wrap_command(self._cmd_element))
-        self.interp.createcommand("recorder", self._wrap_command(self._cmd_recorder))
+        self.interp.createcommand(
+            "::strut::_native_recorder", self._wrap_command(self._cmd_recorder)
+        )
+        self.interp.eval((SCRIPT_DIR / "parity_recorders.tcl").read_text())
         self.interp.createcommand(
             "InitialStateAnalysis", self._wrap_command(self._cmd_initial_state_analysis)
         )
@@ -894,6 +897,9 @@ class TclStrutBuilder:
             "imposedMotion",
             "imposedSupportMotion",
             "integrator",
+            "linsert",
+            "lreplace",
+            "lsearch",
             "initialize",
             "InitialStateAnalysis",
             "load",

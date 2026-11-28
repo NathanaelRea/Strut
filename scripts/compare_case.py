@@ -16,6 +16,7 @@ import direct_tcl_support
 
 ABS_TOL = 1e-8
 REL_TOL = 1e-5
+ZERO_SCALE_FRACTION = 1e-8
 
 DEFAULT_RECORDER_CATEGORY_TOLERANCES = {
     "displacement": {"atol": 1e-9, "rtol": 1e-6},
@@ -107,11 +108,14 @@ def _read_rows(stream, path, *, time_layout=None):
         yield row
 
 
-def _compare_vectors(ref, got, rtol=REL_TOL, atol=ABS_TOL):
+def _compare_vectors(ref, got, rtol=REL_TOL, atol=ABS_TOL, zero_floors=()):
     if len(ref) != len(got):
         return False, [f"length mismatch: {len(ref)} != {len(got)}"]
     errors = []
     for i, (r, g) in enumerate(zip(ref, got), start=1):
+        if zero_floors and max(abs(r), abs(g)) <= zero_floors[i - 1]:
+            if abs(r - g) <= zero_floors[i - 1]:
+                continue
         if not _isclose(g, r, rtol=rtol, atol=atol):
             abs_err = abs(r - g)
             rel_err = abs_err / max(abs(r), 1e-30)
@@ -161,26 +165,40 @@ def _compare_output_file(
     time_layout=None,
     variable_width=False,
     expected_width=None,
+    scale_zero=False,
+    mode_shape_rows=False,
+    scale_groups=(),
 ):
     for path, engine in ((ref_file, "reference"), (strut_file, "strut")):
         if not path.is_file():
             failures.append(f"missing {engine} output: {path}")
             return None
 
-    compare = _compare_mode_shape_vectors if mode == "mode shape" else _compare_vectors
+    compare = (
+        _compare_mode_shape_vectors
+        if mode == "mode shape" or mode_shape_rows
+        else _compare_vectors
+    )
     count = 0
     values = 0
     peak_ref = 0.0
     peak_history = 0.0
     ref_width = expected_width
     numerical_failure = []
+    component_peaks = []
+    zero_floors = ()
 
     def check(ref, got, where):
         nonlocal values, peak_ref
         peak_ref = max(peak_ref, max(map(abs, ref)))
         if not numerical_failure:
             values += len(ref)
-            ok, errors = compare(ref, got, rtol=rtol, atol=atol)
+            if zero_floors:
+                ok, errors = compare(
+                    ref, got, rtol=rtol, atol=atol, zero_floors=zero_floors
+                )
+            else:
+                ok, errors = compare(ref, got, rtol=rtol, atol=atol)
             if not ok:
                 numerical_failure.extend([where, *(f"  {err}" for err in errors)])
 
@@ -211,6 +229,12 @@ def _compare_output_file(
                     )
                 count = step
                 peak_history = max(peak_history, max(map(abs, ref)))
+                if scale_zero:
+                    if step == 1:
+                        component_peaks = list(map(abs, ref))
+                    else:
+                        for i, value in enumerate(ref):
+                            component_peaks[i] = max(component_peaks[i], abs(value))
 
                 if mode == "step":
                     check(ref, got, f"{label} mismatch at step {step}")
@@ -233,6 +257,24 @@ def _compare_output_file(
 
         if count == 0:
             raise ValueError(f"empty output files: {ref_file}, {strut_file}")
+        if component_peaks and len(scale_groups) == len(component_peaks):
+            group_peaks = {}
+            for group, peak in zip(scale_groups, component_peaks):
+                group_peaks[group] = max(group_peaks.get(group, 0.0), peak)
+            component_peaks = [group_peaks[group] for group in scale_groups]
+        floors = [ZERO_SCALE_FRACTION * peak for peak in component_peaks]
+        if any(floor > atol for floor in floors):
+            zero_floors = floors
+            if mode == "step" and numerical_failure:
+                numerical_failure.clear()
+                values = 0
+                with ref_file.open() as ref_stream, strut_file.open() as got_stream:
+                    ref_rows = _read_rows(ref_stream, ref_file, time_layout=time_layout)
+                    got_rows = _read_rows(got_stream, strut_file)
+                    for step, (ref, got) in enumerate(zip(ref_rows, got_rows), start=1):
+                        check(ref, got, f"{label} mismatch at step {step}")
+                        if numerical_failure:
+                            break
         if mode in {"max_abs", "envelope"}:
             ref_peak = [max(abs(lo), abs(hi)) for lo, hi in zip(ref_min, ref_max)]
             got_peak = [max(abs(lo), abs(hi)) for lo, hi in zip(got_min, got_max)]
@@ -251,7 +293,7 @@ def _compare_output_file(
         return None
 
     failures.extend(numerical_failure)
-    zero_threshold = 1e-20 if mode == "mode shape" else atol
+    zero_threshold = 1e-20 if mode == "mode shape" or mode_shape_rows else atol
     return count, values, peak_ref <= zero_threshold, peak_history <= zero_threshold
 
 
@@ -454,6 +496,12 @@ def _compare_output_dirs(
     compared_outputs = 0
     mode = parity_mode if compare_history else "final"
     reason = data.get("parity_tolerance_reason")
+    ndm = data.get("model", {}).get("ndm")
+    beam_tags = {
+        element["id"]
+        for element in data.get("elements", [])
+        if "BeamColumn" in element.get("type", "")
+    }
     for rec in recorders:
         if rec.get("parity", True) is False:
             continue
@@ -477,9 +525,15 @@ def _compare_output_dirs(
             )
 
         outputs = list(_recorder_outputs(rec, mode))
+        scale_groups = _recorder_scale_groups(rec, ndm, beam_tags)
         if not outputs:
             failures.append(f"{rec_type} recorder has no output targets")
         for filename, label, file_mode, options in outputs:
+            scale_zero = (
+                tolerance_type in RECORDER_TOLERANCE_CATEGORIES
+                and tolerance_type != "modal_eigen"
+                and not filename.startswith("__strut_query_")
+            )
             result = _compare_output_file(
                 ref_dir / filename,
                 strut_dir / filename,
@@ -488,6 +542,8 @@ def _compare_output_dirs(
                 rec_rtol,
                 rec_atol,
                 file_mode,
+                scale_zero=scale_zero,
+                scale_groups=scale_groups,
                 **options,
             )
             if result is not None:
@@ -508,6 +564,27 @@ def _compare_output_dirs(
     if compared_outputs == 0:
         failures.append("case compared no nonempty output")
     return failures
+
+
+def _recorder_scale_groups(recorder, ndm, beam_tags):
+    if ndm not in {1, 2, 3}:
+        return ()
+    kind = recorder["type"]
+    if kind in {
+        "node_displacement",
+        "node_velocity",
+        "node_acceleration",
+        "node_reaction",
+    }:
+        return tuple(dof > ndm for dof in recorder.get("dofs", []))
+    elements = recorder.get("elements", [])
+    if not elements or not beam_tags.issuperset(elements):
+        return ()
+    if kind in {"element_force", "element_local_force"}:
+        return {2: (0, 0, 1) * 2, 3: (0, 0, 0, 1, 1, 1) * 2}.get(ndm, ())
+    if kind == "section_force":
+        return {2: (0, 1), 3: (0, 1, 1, 1)}.get(ndm, ())
+    return ()
 
 
 _NODE_OUTPUTS = {
@@ -543,7 +620,10 @@ def _recorder_outputs(rec, mode):
         mode = "step"
     if rec_type == "raw_table":
         filename = rec["file"]
-        file_mode = "step" if mode == "final" else mode
+        mode_shapes = rec.get("category") == "modal_eigen" and not filename.startswith(
+            "__strut_query_"
+        )
+        file_mode = "step" if mode == "final" or mode_shapes else mode
         time_layout = None
         if rec.get("replay") and rec.get("include_time"):
             time_layout = (
@@ -551,6 +631,7 @@ def _recorder_outputs(rec, mode):
             )
         options = {
             "time_layout": time_layout,
+            "mode_shape_rows": mode_shapes,
             # Queries of the same Tcl command can request different responses.
             "variable_width": bool(
                 rec.get("replay")

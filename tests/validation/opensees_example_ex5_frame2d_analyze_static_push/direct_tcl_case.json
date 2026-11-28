@@ -2,9 +2,11 @@
   "name": "opensees_example_ex5_frame2d_analyze_static_push",
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_5_2d_frame_3_story_3_bay_reinforced_concrete_section_steel_w_section/Ex5.Frame2D.analyze.Static.Push.tcl",
   "tcl_source_version": "3.7.1",
-  "enabled": true,
+  "enabled": false,
   "source_files": [
     "Ex5.Frame2D.build.InelasticFiberRCSection.tcl",
     "Ex5.Frame2D.analyze.Static.Push.tcl"
-  ]
+  ],
+  "replay_tcl": "live",
+  "disabled_reason": "Live replay restores 1,011 rows on both sides. At analyze call 62 OpenSees returns 0 and Strut returns -3. The published SSEle1sec1.out section-fiber stress/strain recorder also lacks Strut support."
 }

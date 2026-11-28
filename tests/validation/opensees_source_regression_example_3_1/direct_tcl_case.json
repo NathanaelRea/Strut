@@ -7,5 +7,6 @@
   "parity_tolerance": {},
   "parity_tolerance_by_category": {},
   "parity_tolerance_by_recorder": {},
-  "parity_mode": "step"
+  "parity_mode": "step",
+  "replay_tcl": "live"
 }

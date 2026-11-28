@@ -27,6 +27,36 @@ def _run_live(tmp_path, script):
     return out
 
 
+def test_static_initialize_and_record_sample_the_committed_state(tmp_path):
+    script = tmp_path / "record.tcl"
+    script.write_text(
+        """model basic -ndm 1 -ndf 1
+node 1 0
+node 2 0
+fix 1 1
+uniaxialMaterial Elastic 1 10
+element zeroLength 1 1 2 -mat 1 -dir 1
+pattern Plain 1 Linear {load 2 1}
+recorder Node -file disp.out -node 2 -dof 1 disp
+constraints Plain
+numberer Plain
+system BandGeneral
+algorithm Newton
+integrator LoadControl 1
+analysis Static
+initialize
+analyze 1
+record
+analyze 1
+record
+""",
+        encoding="utf-8",
+    )
+    out = _run_live(tmp_path, script)
+    rows = (out / "__strut_domains/1/disp.out").read_text().split()
+    assert list(map(float, rows)) == pytest.approx([0, 0.1, 0.1, 0.2, 0.2])
+
+
 def test_session_keeps_successful_prefix_and_retries_failed_load_step(tmp_path):
     script = tmp_path / "model.tcl"
     script.write_text(
