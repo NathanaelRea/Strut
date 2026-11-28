@@ -1,0 +1,13 @@
+{
+  "name": "strut_parity_analysis_test_rel_norm_disp_incr",
+  "entry_tcl": "tests/fixtures/strut_parity/analysis_nonlinear_benchmark.tcl",
+  "tcl_source_version": "3.7.1",
+  "tcl_prelude": [
+    "set algoCmd {algorithm Newton}",
+    "set testCmd {test RelativeNormDispIncr 1.0e-5 60 0}"
+  ],
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "replay_tcl": "live"
+}

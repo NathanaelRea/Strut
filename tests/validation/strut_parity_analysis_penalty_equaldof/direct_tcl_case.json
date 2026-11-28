@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_analysis_penalty_equaldof",
+  "entry_tcl": "tests/fixtures/strut_parity/analysis_penalty_equaldof.tcl",
+  "tcl_source_version": "3.7.1",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true
+}

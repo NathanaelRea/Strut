@@ -1057,12 +1057,24 @@ def prepare_direct_tcl_entry(
                 ignored.add(excluded_root.name)
         return ignored
 
-    shutil.copytree(script_parent, mirrored_parent, dirs_exist_ok=True, ignore=_ignore)
-    mirrored_script_dir = mirrored_parent / script_dir.name
-    shared_asset_inputs = _copy_direct_tcl_shared_assets(script_dir, mirrored_parent)
-    compat_alias_inputs = _ensure_direct_tcl_compat_aliases(
-        mirrored_parent, mirrored_script_dir
-    )
+    if script_dir.name == "strut_parity" and script_parent.name == "fixtures":
+        mirrored_script_dir = mirrored_parent / script_dir.name
+        shutil.copytree(
+            script_dir, mirrored_script_dir, dirs_exist_ok=True, ignore=_ignore
+        )
+        shared_asset_inputs = []
+        compat_alias_inputs = []
+    else:
+        shutil.copytree(
+            script_parent, mirrored_parent, dirs_exist_ok=True, ignore=_ignore
+        )
+        mirrored_script_dir = mirrored_parent / script_dir.name
+        shared_asset_inputs = _copy_direct_tcl_shared_assets(
+            script_dir, mirrored_parent
+        )
+        compat_alias_inputs = _ensure_direct_tcl_compat_aliases(
+            mirrored_parent, mirrored_script_dir
+        )
     if entry_path.parts[-3:] == _RC_FRAME_EARTHQUAKE_PATH:
         source_examples = (
             script_parent.parent / "OpenSeesSource/EXAMPLES/ExampleScripts"

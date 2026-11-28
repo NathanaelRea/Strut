@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_uniaxial_minmax",
+  "entry_tcl": "tests/fixtures/strut_parity/uniaxial_minmax.tcl",
+  "enabled": false,
+  "disabled_reason": "element_deformation mismatch after MinMax material failure: OpenSees ZeroLength deformation recorder reads material->getStrain() which freezes at last pre-failure strain when MinMax fails (ele 1 step 46: ref=1.300000e-02 got=1.400000e-02; ele 2 step 79: ref=-1.000000e-02 got=-1.100000e-02), whereas Strut reports current nodal relative displacement. Displacements, reactions, and element forces match.",
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "parity_mode": "step",
+  "parity_history": true
+}
