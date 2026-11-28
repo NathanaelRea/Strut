@@ -969,61 +969,19 @@ def _force_beam_column2d_try_increment(
         scratch.section_fs_subdivide01[ip] = resp_trial.f01
         scratch.section_fs_subdivide11[ip] = resp_trial.f11
 
-    # Start each local solve from the current tangent predictor, matching
-    # OpenSees' SeTrial = Se + kv * dvTrial initialization.
-    var predictor_f00 = 0.0
-    var predictor_f01 = 0.0
-    var predictor_f02 = 0.0
-    var predictor_f10 = 0.0
-    var predictor_f11 = 0.0
-    var predictor_f12 = 0.0
-    var predictor_f20 = 0.0
-    var predictor_f21 = 0.0
-    var predictor_f22 = 0.0
-    var t_flex_start = 0
-    if runtime_metrics.enabled:
-        t_flex_start = Int(perf_counter_ns())
-    for ip in range(num_int_pts):
-        var xi = xis[ip]
-        var weight = weights[ip]
-        var wL = weight * L
-        var b_mi = xi - 1.0
-        var b_mj = xi
-        var sec_f00 = scratch.section_fs00[ip]
-        var sec_f01 = scratch.section_fs01[ip]
-        var sec_f10 = sec_f01
-        var sec_f11 = scratch.section_fs11[ip]
-        predictor_f00 += wL * sec_f00
-        predictor_f01 += wL * sec_f01 * b_mi
-        predictor_f02 += wL * sec_f01 * b_mj
-        predictor_f10 += wL * b_mi * sec_f10
-        predictor_f11 += wL * b_mi * sec_f11 * b_mi
-        predictor_f12 += wL * b_mi * sec_f11 * b_mj
-        predictor_f20 += wL * b_mj * sec_f10
-        predictor_f21 += wL * b_mj * sec_f11 * b_mi
-        predictor_f22 += wL * b_mj * sec_f11 * b_mj
-    if runtime_metrics.enabled:
-        runtime_metrics.local_flexibility_accumulation_ns += Int(perf_counter_ns()) - t_flex_start
-    var t_solve3_start = 0
-    if runtime_metrics.enabled:
-        t_solve3_start = Int(perf_counter_ns())
-    var predictor_k = _invert_3x3_values(
-        predictor_f00,
-        predictor_f01,
-        predictor_f02,
-        predictor_f10,
-        predictor_f11,
-        predictor_f12,
-        predictor_f20,
-        predictor_f21,
-        predictor_f22,
-    )
-    if runtime_metrics.enabled:
-        runtime_metrics.local_3x3_solve_ns += Int(perf_counter_ns()) - t_solve3_start
-    if predictor_k[0]:
-        q0 += predictor_k[1] * dv_trial0 + predictor_k[2] * dv_trial1 + predictor_k[3] * dv_trial2
-        q1 += predictor_k[4] * dv_trial0 + predictor_k[5] * dv_trial1 + predictor_k[6] * dv_trial2
-        q2 += predictor_k[7] * dv_trial0 + predictor_k[8] * dv_trial1 + predictor_k[9] * dv_trial2
+    # Use the basic tangent from the last accepted element update for
+    # SeTrial = Se + kv * dvTrial, including between local subdivisions.
+    var tangent_offset = kappa_offset + num_int_pts + 3
+    var kv00 = force_basic_q_state[tangent_offset]
+    var kv01 = force_basic_q_state[tangent_offset + 1]
+    var kv02 = force_basic_q_state[tangent_offset + 2]
+    var kv10 = force_basic_q_state[tangent_offset + 3]
+    var kv11 = force_basic_q_state[tangent_offset + 4]
+    var kv12 = force_basic_q_state[tangent_offset + 5]
+    var kv22 = force_basic_q_state[tangent_offset + 6]
+    q0 += kv00 * dv_trial0 + kv01 * dv_trial1 + kv02 * dv_trial2
+    q1 += kv10 * dv_trial0 + kv11 * dv_trial1 + kv12 * dv_trial2
+    q2 += kv02 * dv_trial0 + kv12 * dv_trial1 + kv22 * dv_trial2
 
     var num_elem_iters = max_elem_iters
     if use_initial_section_flexibility == 1:
@@ -1118,7 +1076,7 @@ def _force_beam_column2d_try_increment(
                 Int(perf_counter_ns()) - t_corrector_eval_start
             )
             runtime_metrics.section_evaluations += len(scratch.section_batch_points)
-        t_flex_start = 0
+        var t_flex_start = 0
         if runtime_metrics.enabled:
             t_flex_start = Int(perf_counter_ns())
         for ip in range(num_int_pts):
@@ -1168,7 +1126,7 @@ def _force_beam_column2d_try_increment(
             runtime_metrics.local_flexibility_accumulation_ns += (
                 Int(perf_counter_ns()) - t_flex_start
             )
-        t_solve3_start = 0
+        var t_solve3_start = 0
         if runtime_metrics.enabled:
             t_solve3_start = Int(perf_counter_ns())
         var k_inv = _invert_3x3_values(f00, f01, f02, f10, f11, f12, f20, f21, f22)
@@ -1206,6 +1164,13 @@ def _force_beam_column2d_try_increment(
             force_basic_q_state[force_basic_q_offset] = q0
             force_basic_q_state[force_basic_q_offset + 1] = q1
             force_basic_q_state[force_basic_q_offset + 2] = q2
+            force_basic_q_state[tangent_offset] = k00
+            force_basic_q_state[tangent_offset + 1] = k01
+            force_basic_q_state[tangent_offset + 2] = k02
+            force_basic_q_state[tangent_offset + 3] = k10
+            force_basic_q_state[tangent_offset + 4] = k11
+            force_basic_q_state[tangent_offset + 5] = k12
+            force_basic_q_state[tangent_offset + 6] = k22
             for ip in range(num_int_pts):
                 force_basic_q_state[eps0_offset + ip] = scratch.section_vs_subdivide_eps0[ip]
                 force_basic_q_state[kappa_offset + ip] = scratch.section_vs_subdivide_kappa[ip]

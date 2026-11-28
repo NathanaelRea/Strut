@@ -27,6 +27,7 @@ from sections.fiber2d import (
     fiber_section2d_runtime_alloc_instances,
     fiber_section2d_set_trial,
     fiber_section2d_set_trial_from_offset,
+    fiber_section2d_trial_resultants,
 )
 from sections.fiber3d import (
     FiberSection3dDef,

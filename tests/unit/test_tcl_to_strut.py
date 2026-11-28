@@ -2131,7 +2131,7 @@ def test_convert_imports_zero_length_section(tmp_path: Path):
     ]
 
 
-def test_convert_imports_block2d_quad_and_fallback_eigen(tmp_path: Path):
+def test_convert_imports_block2d_quad_and_solves_eigen(tmp_path: Path):
     script = tmp_path / "case.tcl"
     script.write_text(
         "\n".join(
@@ -2197,6 +2197,9 @@ def test_convert_imports_block2d_quad_and_fallback_eigen(tmp_path: Path):
         }
     ]
     assert len(case["analysis"]["stages"]) == 2
+    assert case["analysis"]["stages"][1]["rayleigh"]["betaKComm"] == pytest.approx(
+        0.0677788242279052, rel=1e-12
+    )
 
 
 def test_convert_imports_block2d_curved_quad_geometry(tmp_path: Path):

@@ -2,7 +2,7 @@ from solver.run_case.analysis.transient_state import TransientState
 from solver.run_case.session import SessionProgress
 from solver.run_case.nonlinear_convergence import RelativeNormDispIncrOptions
 from std.collections import List
-from solver.run_case.analysis.penalty import PenaltyConstraints, append_penalty_pairs
+from solver.run_case.analysis.penalty import PenaltyConstraints, PenaltyMPRows
 from elements import (
     ForceBeamColumn2dScratch,
     reset_force_beam_column2d_scratch,
@@ -322,7 +322,7 @@ def _static_load_control_residual(
     mpc_dof_pool: List[Int],
     mpc_coeff_pool: List[Float64],
     mut residual: List[Float64],
-) raises:
+) raises -> List[Float64]:
     var F_int = assemble_internal_forces_typed_soa(
         typed_nodes,
         typed_elements,
@@ -380,11 +380,14 @@ def _static_load_control_residual(
         force_beam_column2d_scratch,
         force_beam_column3d_scratch,
     )
+    var reduced: List[Float64] = []
     if has_transformation_mpc:
-        F_int = _collapse_vector_by_mpc(F_int, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool)
+        reduced = _collapse_vector_by_mpc(F_int, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool)
+    ref forces = reduced if has_transformation_mpc else F_int
     for i in range(free_count):
         var row_i = free[i]
-        residual[i] = F_step[row_i] - F_int[row_i]
+        residual[i] = F_step[row_i] - forces[row_i]
+    return F_int^
 
 
 def _static_displacement_control_residual(
@@ -807,7 +810,7 @@ def run_static_nonlinear_load_control(
     prescribed_dofs: List[Int],
     prescribed_values: List[Float64],
     penalty_sp_dofs: List[Int],
-    penalty_mp_dofs: List[Int],
+    penalty_mp_rows: PenaltyMPRows,
     penalty_sp_values: List[Float64],
     base_free: List[Int],
     base_free_index: List[Int],
@@ -992,10 +995,10 @@ def run_static_nonlinear_load_control(
         var no_mass: List[Float64] = []
         var penalty_offsets: List[Int] = []
         var penalty_pool: List[Int] = []
-        if use_penalty and len(penalty_mp_dofs) > 0:
+        if use_penalty and len(penalty_mp_rows.dofs) > 0:
             penalty_offsets = elem_dof_offsets.copy()
             penalty_pool = elem_dof_pool.copy()
-            append_penalty_pairs(penalty_offsets, penalty_pool, penalty_mp_dofs)
+            penalty_mp_rows.append_pattern(penalty_offsets, penalty_pool)
         sparse_assembler = build_sparse_assembler(
             penalty_offsets if len(penalty_offsets) > 0 else elem_dof_offsets,
             penalty_pool if len(penalty_pool) > 0 else elem_dof_pool,
@@ -1014,7 +1017,7 @@ def run_static_nonlinear_load_control(
                 sparse_pattern,
                 free_index,
                 penalty_sp_dofs,
-                penalty_mp_dofs,
+                penalty_mp_rows,
                 analysis.penalty_sp,
                 analysis.penalty_mp,
                 penalty_sp_values,
@@ -1230,6 +1233,9 @@ def run_static_nonlinear_load_control(
     var krylov_factor_work: List[Float64] = []
     var krylov_rhs_work: List[Float64] = []
     var krylov_base_direction: List[Float64] = []
+    var record_updated_shell_reactions = len(
+        shell_cache.shell.nonlinear
+    ) > 0 and _has_recorder_type(recorders, RecorderTypeTag.NodeReaction)
     var step_limit = steps
     var step = 0
     while step < step_limit:
@@ -1338,7 +1344,9 @@ def run_static_nonlinear_load_control(
         var attempt_krylov_max_dim = primary_krylov_max_dim
         var step_converged_iters = 0
         var completed_updates = 0
+        var F_int_reaction: List[Float64] = []
         for attempt in range(retry_attempt_count):
+            F_int_reaction.clear()
             if attempt > 0:
                 for i in range(total_dofs):
                     u[i] = u_base[i]
@@ -1855,17 +1863,30 @@ def run_static_nonlinear_load_control(
                         mpc_coeff_pool,
                         len(prescribed_dofs) > 0,
                     )
-                if attempt_algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch:
+                var line_search = attempt_algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
+                var check_energy = attempt_test_mode == 3
+                F_int_reaction.clear()
+                if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
+                    broyden_prev_residual = _copy_vector(F_f, free_count)
+                    has_broyden_prev_residual = True
+                if line_search or check_energy:
                     var line_search_tol = _default_line_search_tol(attempt_line_search_eta)
                     var probe_norm = 0.0
                     var s0 = -dot_float64_contiguous(u_f, F_f, free_count)
-                    if abs(s0) > 0.0 and (
-                        attempt_test_mode != NonlinearTestTypeTag.RelativeNormDispIncr
-                        or not relative_disp_test.accepts(
-                            relative_disp_test.norm(u_f, free_count), probe_norm, 1, 10, attempt_tol
+                    if check_energy or (
+                        abs(s0) > 0.0
+                        and (
+                            attempt_test_mode != NonlinearTestTypeTag.RelativeNormDispIncr
+                            or not relative_disp_test.accepts(
+                                relative_disp_test.norm(u_f, free_count),
+                                probe_norm,
+                                1,
+                                10,
+                                attempt_tol,
+                            )
                         )
                     ):
-                        _static_load_control_residual(
+                        F_int_reaction = _static_load_control_residual(
                             typed_nodes,
                             typed_elements,
                             node_x,
@@ -1932,7 +1953,7 @@ def run_static_nonlinear_load_control(
                         if use_penalty:
                             penalty.subtract_force(u, F_f, free)
                         var s = -dot_float64_contiguous(u_f, F_f, free_count)
-                        var r0 = abs(s / s0)
+                        var r0 = abs(s / s0) if line_search and s0 != 0.0 else 0.0
                         var r = r0
                         var eta_prev = 1.0
                         var line_search_iter = 0
@@ -1954,7 +1975,7 @@ def run_static_nonlinear_load_control(
                                     mpc_coeff_pool,
                                     len(prescribed_dofs) > 0,
                                 )
-                            _static_load_control_residual(
+                            F_int_reaction = _static_load_control_residual(
                                 typed_nodes,
                                 typed_elements,
                                 node_x,
@@ -2027,13 +2048,10 @@ def run_static_nonlinear_load_control(
                             u_f[i] *= eta_prev
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                     broyden_history_s.append(_copy_vector(u_f, free_count))
-                    broyden_prev_residual = _copy_vector(F_f, free_count)
-                    has_broyden_prev_residual = True
                 elif attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
                     krylov_history.push(krylov_base_direction, u_f, free_count)
                 completed_updates += 1
                 var disp_incr_norm = sqrt(sum_sq_float64_contiguous(u_f, free_count))
-                var energy_incr = abs(dot_float64_contiguous(u_f, F_f, free_count))
                 var converged_iter = not checks_residual and max_diff <= attempt_tol
                 if attempt_test_mode == 1:
                     converged_iter = disp_incr_norm <= attempt_tol
@@ -2050,7 +2068,14 @@ def run_static_nonlinear_load_control(
                         attempt_tol,
                     )
                 elif attempt_test_mode == 3:
-                    converged_iter = energy_incr <= attempt_tol
+                    ref correction = (
+                        krylov_base_direction if attempt_algorithm_tag
+                        == AnalysisAlgorithmTag.KrylovNewton else u_f
+                    )
+                    converged_iter = (
+                        0.5 * abs(dot_float64_contiguous(correction, F_f, free_count))
+                        <= attempt_tol
+                    )
                 if do_profile:
                     var t_iter_end = Int(perf_counter_ns())
                     var iter_end_us = (t_iter_end - t0) // 1000
@@ -2096,88 +2121,94 @@ def run_static_nonlinear_load_control(
             if step_converged_iters < 1:
                 step_converged_iters = step_target_iters
             last_step_iters = step_converged_iters
-        var F_int_reaction = assemble_internal_forces_typed_soa(
-            typed_nodes,
-            typed_elements,
-            node_x,
-            node_y,
-            node_z,
-            elem_dof_offsets,
-            elem_dof_pool,
-            elem_node_offsets,
-            elem_node_pool,
-            elem_primary_material_ids,
-            elem_type_tags,
-            elem_geom_tags,
-            elem_section_ids,
-            elem_integration_tags,
-            elem_num_int_pts,
-            elem_area,
-            elem_thickness,
-            frame2d_elem_indices,
-            frame3d_elem_indices,
-            truss_elem_indices,
-            zero_length_elem_indices,
-            two_node_link_elem_indices,
-            zero_length_section_elem_indices,
-            quad_elem_indices,
-            shell_elem_indices,
-            active_element_load_state.element_loads,
-            active_element_load_state.elem_load_offsets,
-            active_element_load_state.elem_load_pool,
-            1.0,
-            typed_sections_by_id,
-            typed_materials_by_id,
-            id_to_index,
-            node_count,
-            ndf,
-            ndm,
-            u,
-            uniaxial_defs,
-            uniaxial_state_defs,
-            uniaxial_states,
-            elem_uniaxial_offsets,
-            elem_uniaxial_counts,
-            elem_uniaxial_state_ids,
-            force_basic_offsets,
-            force_basic_counts,
-            force_basic_q,
-            fiber_section_defs,
-            fiber_section_cells,
-            fiber_section_index_by_id,
-            fiber_section3d_defs,
-            fiber_section3d_cells,
-            fiber_section3d_index_by_id,
-            layered_shell_section_defs,
-            shell_cache,
-            force_beam_column2d_scratch,
-            force_beam_column3d_scratch,
-        )
-        if do_profile:
-            var t_commit_start = Int(perf_counter_ns())
-            var commit_start_us = (t_commit_start - t0) // 1000
-            _append_event(
-                events,
-                events_need_comma,
-                "O",
-                frame_uniaxial_commit_all,
-                commit_start_us,
-            )
-        _uniaxial_commit_active_states(uniaxial_states, elem_uniaxial_state_ids)
-        shell_cache.commit()
-        force_beam_column3d_scratch.commit_corotational()
-        fiber_section2d_commit_runtime_all(fiber_section_defs)
-        fiber_section3d_commit_runtime_all(fiber_section3d_defs)
-        if do_profile:
-            var t_commit_end = Int(perf_counter_ns())
-            var commit_end_us = (t_commit_end - t0) // 1000
-            _append_event(
-                events,
-                events_need_comma,
-                "C",
-                frame_uniaxial_commit_all,
-                commit_end_us,
-            )
+        # ShellNLDKGQ projects its newly committed geometry when a reaction
+        # recorder requests resisting forces after the step.
+        for evaluation in range(2 if record_updated_shell_reactions else 1):
+            if len(F_int_reaction) == 0 or evaluation > 0:
+                F_int_reaction = assemble_internal_forces_typed_soa(
+                    typed_nodes,
+                    typed_elements,
+                    node_x,
+                    node_y,
+                    node_z,
+                    elem_dof_offsets,
+                    elem_dof_pool,
+                    elem_node_offsets,
+                    elem_node_pool,
+                    elem_primary_material_ids,
+                    elem_type_tags,
+                    elem_geom_tags,
+                    elem_section_ids,
+                    elem_integration_tags,
+                    elem_num_int_pts,
+                    elem_area,
+                    elem_thickness,
+                    frame2d_elem_indices,
+                    frame3d_elem_indices,
+                    truss_elem_indices,
+                    zero_length_elem_indices,
+                    two_node_link_elem_indices,
+                    zero_length_section_elem_indices,
+                    quad_elem_indices,
+                    shell_elem_indices,
+                    active_element_load_state.element_loads,
+                    active_element_load_state.elem_load_offsets,
+                    active_element_load_state.elem_load_pool,
+                    1.0,
+                    typed_sections_by_id,
+                    typed_materials_by_id,
+                    id_to_index,
+                    node_count,
+                    ndf,
+                    ndm,
+                    u,
+                    uniaxial_defs,
+                    uniaxial_state_defs,
+                    uniaxial_states,
+                    elem_uniaxial_offsets,
+                    elem_uniaxial_counts,
+                    elem_uniaxial_state_ids,
+                    force_basic_offsets,
+                    force_basic_counts,
+                    force_basic_q,
+                    fiber_section_defs,
+                    fiber_section_cells,
+                    fiber_section_index_by_id,
+                    fiber_section3d_defs,
+                    fiber_section3d_cells,
+                    fiber_section3d_index_by_id,
+                    layered_shell_section_defs,
+                    shell_cache,
+                    force_beam_column2d_scratch,
+                    force_beam_column3d_scratch,
+                )
+            if evaluation > 0:
+                break
+            if do_profile:
+                var t_commit_start = Int(perf_counter_ns())
+                var commit_start_us = (t_commit_start - t0) // 1000
+                _append_event(
+                    events,
+                    events_need_comma,
+                    "O",
+                    frame_uniaxial_commit_all,
+                    commit_start_us,
+                )
+            _uniaxial_commit_active_states(uniaxial_states, elem_uniaxial_state_ids)
+            shell_cache.commit()
+            force_beam_column3d_scratch.commit_corotational()
+            fiber_section2d_commit_runtime_all(fiber_section_defs)
+            fiber_section3d_commit_runtime_all(fiber_section3d_defs)
+            if do_profile:
+                var t_commit_end = Int(perf_counter_ns())
+                var commit_end_us = (t_commit_end - t0) // 1000
+                _append_event(
+                    events,
+                    events_need_comma,
+                    "C",
+                    frame_uniaxial_commit_all,
+                    commit_end_us,
+                )
         _sync_force_beam_column2d_committed_basic_states(
             typed_nodes,
             typed_elements,
@@ -2604,6 +2635,9 @@ def run_static_nonlinear_load_control(
                                 1.0,
                                 typed_nodes,
                                 typed_sections_by_id,
+                                fiber_section_defs,
+                                fiber_section_index_by_id,
+                                elem_uniaxial_offsets,
                                 force_basic_offsets,
                                 force_basic_counts,
                                 force_basic_q,
@@ -2923,11 +2957,6 @@ def run_static_nonlinear_displacement_control(
         )
 
     var hs_active = analysis.integrator_tag == IntegratorTypeTag.HSConstraint
-    var has_sfi_mvlem = False
-    for elem_type in elem_type_tags:
-        if elem_type == ElementTypeTag.SFIMVLEM:
-            has_sfi_mvlem = True
-            break
     var hs = analysis.hs_constraint
     var write_hs_window_times = (
         hs_active
@@ -3870,11 +3899,10 @@ def run_static_nonlinear_displacement_control(
                                 for i in range(free_count):
                                     sol_aug[i] = aug_rhs_solve[i] + dl * aug_load_solve[i]
                         else:
-                            if is_predictor and has_sfi_mvlem:
+                            if is_predictor:
                                 # DisplacementControl::newStep advances in
                                 # the reference-load direction. The first
-                                # corrector resolves the residual that can
-                                # arise when an FSAM panel cracks at commit.
+                                # corrector resolves the residual.
                                 for i in range(free_count):
                                     R_f[i] = 0.0
                             solved = _solve_displacement_control_augmented_from_factorized_backend(
@@ -3987,7 +4015,7 @@ def run_static_nonlinear_displacement_control(
                             iteration_algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
                         )
                         var check_energy = attempt_test_mode == 3 and not is_predictor
-                        if line_search or (check_energy and adaptive_du):
+                        if line_search or check_energy:
                             _static_displacement_control_residual(
                                 typed_nodes,
                                 typed_elements,
@@ -4194,11 +4222,9 @@ def run_static_nonlinear_displacement_control(
                                 attempt_tol,
                             )
                         elif attempt_test_mode == 3:
-                            # Adaptive DisplacementControl uses the iteration count
-                            # from OpenSees' energy test on the updated unbalance.
-                            ref energy_rhs = updated_rhs_aug if adaptive_du else rhs_aug
                             converged_iter = check_energy and (
-                                0.5 * abs(dot_float64_contiguous(sol_aug, energy_rhs, free_count))
+                                0.5
+                                * abs(dot_float64_contiguous(sol_aug, updated_rhs_aug, free_count))
                                 <= attempt_tol
                             )
                         if do_profile:
@@ -4430,7 +4456,7 @@ def run_static_nonlinear_displacement_control(
             )
         var F_int_reaction: List[Float64] = []
         if has_reaction_recorder:
-            if len(committed_F_int) == total_dofs:
+            if len(committed_F_int) == total_dofs and len(shell_cache.shell.nonlinear) == 0:
                 F_int_reaction = committed_F_int^
             else:
                 F_int_reaction = assemble_internal_forces_typed_soa(
@@ -4855,6 +4881,9 @@ def run_static_nonlinear_displacement_control(
                                 1.0,
                                 typed_nodes,
                                 typed_sections_by_id,
+                                fiber_section_defs,
+                                fiber_section_index_by_id,
+                                elem_uniaxial_offsets,
                                 force_basic_offsets,
                                 force_basic_counts,
                                 force_basic_q,

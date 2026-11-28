@@ -1,6 +1,11 @@
 from solver.run_case.session import SessionProgress, transient_pattern_scale
 from solver.run_case.nonlinear_convergence import RelativeNormDispIncrOptions
-from solver.assembly.shell_mass import add_shell_mass_sparse, shell_excitation_mass
+from elements.shell_mass import ShellMass
+from solver.assembly.shell_mass import (
+    add_shell_excitation_mass,
+    add_shell_mass_sparse,
+    shell_excitation_mass,
+)
 from solver.run_case.analysis.transient_state import TransientState
 from std.algorithm import vectorize
 from std.collections import Dict, List
@@ -62,7 +67,7 @@ from solver.sparse_pattern import (
     zero_values,
 )
 from solver.run_case.analysis.modal_damping import build_modal_damping
-from solver.run_case.analysis.penalty import append_penalty_pairs
+from solver.run_case.analysis.penalty import PenaltyMPRows
 from solver.run_case.analysis.support_motion import SupportKinematics
 from solver.run_case.analysis.transient_sparse import TransientSparseMatrices
 from solver.run_case.analysis.regional_rayleigh import assemble_regional_rayleigh
@@ -550,9 +555,43 @@ def _transient_residual(
             raw_force, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool, mpc_force_work
         )
     ref force = (Pointer(to=mpc_force_work) if has_transformation_mpc else Pointer(to=raw_force))[]
+    if len(mats.updating_shell_masses) > 0:
+        _update_nonlinear_shell_mass(mats, shell_cache, u)
     _assemble_transient_residual(
         mats, P_ext_f, force, free, F_zero_length_damp_f, v_trial, a_trial, u_f, R_f
     )
+
+
+def _update_nonlinear_shell_mass(
+    mut mats: TransientSparseMatrices, shell_cache: SurfaceAssemblyCache, u: List[Float64]
+):
+    var deltas: List[ShellMass] = []
+    for i in range(len(mats.updating_shell_masses)):
+        ref mass = mats.updating_shell_masses[i]
+        ref entry = shell_cache.shell.entries[shell_cache.shell.entry_by_element[mass.element]]
+        ref state = shell_cache.shell.nonlinear[entry.nonlinear_index]
+        var weights = state.mass_weights(u, mass.dofs, mass.rho_area)
+        var delta = mass.copy()
+        var changed = False
+        for j in range(16):
+            delta.weights[j] = weights[j] - mass.weights[j]
+            changed = changed or delta.weights[j] != 0.0
+        if changed:
+            deltas.append(delta^)
+            mass.weights = weights^
+    if len(deltas) == 0:
+        return
+    var tangent_support = mats.assembler.support_values.copy()
+    zero_values(mats.assembler.support_values, len(tangent_support))
+    add_shell_mass_sparse(deltas, mats.assembler, mats.mass)
+    for i in range(len(mats.support_mass)):
+        mats.support_mass[i] += mats.assembler.support_values[i]
+    if len(mats.mass_rayleigh) > 0:
+        zero_values(mats.assembler.support_values, len(tangent_support))
+        add_shell_mass_sparse(deltas, mats.assembler, mats.mass_rayleigh)
+        for i in range(len(mats.support_mass_rayleigh)):
+            mats.support_mass_rayleigh[i] += mats.assembler.support_values[i]
+    mats.assembler.support_values = tangent_support^
 
 
 def _assemble_transient_residual(
@@ -1037,7 +1076,7 @@ def run_transient_nonlinear(
     mut transient_state: TransientState,
     prescribed_pressures: List[PrescribedPressureInput],
     penalty_sp_dofs: List[Int],
-    penalty_mp_dofs: List[Int],
+    penalty_mp_rows: PenaltyMPRows,
     penalty_sp_values: List[Float64],
     steps: Int,
     ts_index: Int,
@@ -1225,7 +1264,13 @@ def run_transient_nonlinear(
         abort("Penalty coefficients must be positive")
     var has_coupled_elements = shell_cache.has_coupled_elements()
     var has_soil_materials = shell_cache.has_soil_materials()
-    var incremental_newmark = has_soil_materials or (ndm == 3 and ndf == 6)
+    var has_viscous_damper = False
+    for i in range(len(uniaxial_defs)):
+        if uniaxial_defs[i].mat_type == UniMaterialTypeTag.ViscousDamper:
+            has_viscous_damper = True
+            break
+
+    var incremental_newmark = has_viscous_damper or has_soil_materials or (ndm == 3 and ndf == 6)
     var use_opensees_numbering = (
         has_coupled_elements or has_soil_materials
     ) and analysis.numberer_tag == NumbererTag.RCM
@@ -1287,8 +1332,9 @@ def run_transient_nonlinear(
             active[index] = False
         var node_order: List[Int] = []
         if use_opensees_numbering:
-            var no_extra_edges: List[Int] = []
-            ref extra_edges = penalty_mp_dofs if use_penalty else no_extra_edges
+            var extra_edges: List[Int] = []
+            if use_penalty:
+                extra_edges = penalty_mp_rows.reordering_edges()
             node_order = opensees_rcm_node_order(typed_elements, node_count, extra_edges, ndf)
         else:
             for i in range(node_count):
@@ -1317,12 +1363,12 @@ def run_transient_nonlinear(
         M_rayleigh_for_pattern = M_rayleigh_total.copy()
     var penalty_offsets: List[Int] = []
     var penalty_pool: List[Int] = []
-    if use_penalty and len(penalty_mp_dofs) > 0:
+    if use_penalty and len(penalty_mp_rows.dofs) > 0:
         # The penalty terms need pattern entries even when the two nodes
         # never appear in the same element.
         penalty_offsets = elem_dof_offsets.copy()
         penalty_pool = elem_dof_pool.copy()
-        append_penalty_pairs(penalty_offsets, penalty_pool, penalty_mp_dofs)
+        penalty_mp_rows.append_pattern(penalty_offsets, penalty_pool)
     var has_modal_damping = len(analysis.supplemental.modal_damping) > 0
     if has_modal_damping:
         if len(penalty_offsets) == 0:
@@ -1353,7 +1399,7 @@ def run_transient_nonlinear(
             mats.pattern,
             free_index,
             penalty_sp_dofs,
-            penalty_mp_dofs,
+            penalty_mp_rows,
             analysis.penalty_sp,
             analysis.penalty_mp,
             penalty_sp_values,
@@ -1434,6 +1480,20 @@ def run_transient_nonlinear(
             excitation_mass = shell_excitation_mass(shell_cache.shell.masses, excitation_mass)
         else:
             excitation_mass = shell_excitation_mass(shell_cache.shell.masses, M_total)
+    var fixed_excitation_mass: List[Float64] = []
+    if len(shell_cache.shell.nonlinear) > 0:
+        for mass in shell_cache.shell.masses:
+            if (
+                shell_cache.shell.entries[
+                    shell_cache.shell.entry_by_element[mass.element]
+                ].nonlinear_index
+                >= 0
+            ):
+                mats.updating_shell_masses.append(mass.copy())
+        if len(excitation_mass) > 0 and len(mats.updating_shell_masses) > 0:
+            fixed_excitation_mass = excitation_mass.copy()
+            add_shell_excitation_mass(mats.updating_shell_masses, fixed_excitation_mass, -1.0)
+        _update_nonlinear_shell_mass(mats, shell_cache, u)
     if not sparse_values_any_nonzero(mats.mass):
         abort("transient_nonlinear requires masses on free dofs")
     if rayleigh.has_regional_damping():
@@ -1792,12 +1852,6 @@ def run_transient_nonlinear(
     var lu_rhs: List[Float64] = []
     lu_rhs.resize(free_count, 0.0)
 
-    var has_viscous_damper = False
-    for i in range(len(uniaxial_defs)):
-        if uniaxial_defs[i].mat_type == UniMaterialTypeTag.ViscousDamper:
-            has_viscous_damper = True
-            break
-
     var record_reactions = _has_recorder_type(recorders, RecorderTypeTag.NodeReaction)
     var record_any_element_force = _has_recorder_type(
         recorders, RecorderTypeTag.ElementForce
@@ -2106,10 +2160,7 @@ def run_transient_nonlinear(
             _copy_uniaxial_states(uniaxial_states_base, uniaxial_states)
 
         var committed_time = t
-        if incremental_newmark:
-            t += dt
-        else:
-            t = analysis.start_time + Float64(step + 1) * dt
+        t += dt
         if len(mats.supports.dofs) > 0:
             mats.supports.update(t, time_series, time_series_values, time_series_times)
             if not use_penalty:
@@ -2124,6 +2175,9 @@ def run_transient_nonlinear(
                 t, factor, time_series, time_series_values, time_series_times
             )
         if pattern_type_tag == PatternTypeTag.UniformExcitation:
+            if len(fixed_excitation_mass) > 0:
+                copy_values(excitation_mass, fixed_excitation_mass)
+                add_shell_excitation_mass(mats.updating_shell_masses, excitation_mass, 1.0)
             if has_coupled_elements:
                 _update_active_nodal_load[True](F_const, F_pattern, 1.0, F_ext_step)
             else:
@@ -2561,6 +2615,8 @@ def run_transient_nonlinear(
                     for i in range(free_count):
                         F_zero_length_damp_f[i] = 0.0
 
+                if len(mats.updating_shell_masses) > 0:
+                    _update_nonlinear_shell_mass(mats, shell_cache, u)
                 _assemble_transient_residual(
                     mats,
                     P_ext_f,
@@ -2758,11 +2814,11 @@ def run_transient_nonlinear(
                 # OpenSees keeps the linear correction in the SOE during the
                 # Krylov update. CTestNormDispIncr reads that correction.
                 ref test_update = (
-                    krylov_base_direction if has_coupled_elements
-                    and attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton else du_f
+                    krylov_base_direction if attempt_algorithm_tag
+                    == AnalysisAlgorithmTag.KrylovNewton else du_f
                 )
                 var disp_incr_norm = sqrt(sum_sq_float64_contiguous(test_update, free_count))
-                var energy_incr = abs(dot_float64_contiguous(du_f, R_f, free_count))
+                var energy_incr = 0.0
 
                 for i in range(free_count):
                     u_f[i] += du_f[i]
@@ -2801,18 +2857,13 @@ def run_transient_nonlinear(
                         )
                 var line_search = attempt_algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
                 # OpenSees tests half the work against the residual after the update.
-                var use_updated_energy = (
-                    (ndm == 3 and ndf == 6) or has_coupled_elements
-                ) and attempt_test_mode == 3
+                var use_updated_energy = attempt_test_mode == 3
                 # That residual evaluates every element at the updated
                 # displacement. Assemble the tangent with it, as OpenSees forms
                 # both from one state determination, so the next iteration does
                 # not evaluate the same state again.
                 var reuse_updated_assembly = (
-                    use_updated_energy
-                    and not line_search
-                    and not has_viscous_damper
-                    and not has_zero_length_dampers
+                    use_updated_energy and not line_search and not has_zero_length_dampers
                 )
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                     broyden_prev_residual = _copy_vector(R_f, free_count)
@@ -3072,7 +3123,7 @@ def run_transient_nonlinear(
                     broyden_history_s.append(_copy_vector(du_f, free_count))
                 elif attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
                     krylov_history.push(krylov_base_direction, du_f, free_count)
-                reaction_internal_current = False
+                reaction_internal_current = assembled_at_trial
 
                 if attempt_test_mode == 1 or relative_disp_mode:
                     var passes_disp_test = disp_incr_norm <= attempt_tol
@@ -3221,99 +3272,100 @@ def run_transient_nonlinear(
             or has_soil_materials
             or len(shell_cache.continuum.nonlinear) > 0
         ):
-            if do_profile:
-                var t_asm_post_start = Int(perf_counter_ns())
-                var asm_start_us = (t_asm_post_start - t0) // 1000
-                _append_event(
+            if not reaction_internal_current:
+                if do_profile:
+                    var t_asm_post_start = Int(perf_counter_ns())
+                    var asm_start_us = (t_asm_post_start - t0) // 1000
+                    _append_event(
+                        events,
+                        events_need_comma,
+                        "O",
+                        frame_assemble_stiffness,
+                        asm_start_us,
+                    )
+                assemble_global_stiffness_and_internal_native_soa(
+                    typed_nodes,
+                    typed_elements,
+                    node_x,
+                    node_y,
+                    node_z,
+                    elem_dof_offsets,
+                    elem_dof_pool,
+                    elem_dof_offsets,
+                    elem_free_pool,
+                    elem_node_offsets,
+                    elem_node_pool,
+                    elem_primary_material_ids,
+                    elem_type_tags,
+                    elem_geom_tags,
+                    elem_section_ids,
+                    elem_integration_tags,
+                    elem_num_int_pts,
+                    elem_area,
+                    elem_thickness,
+                    frame2d_elem_indices,
+                    frame3d_elem_indices,
+                    truss_elem_indices,
+                    zero_length_elem_indices,
+                    two_node_link_elem_indices,
+                    zero_length_section_elem_indices,
+                    quad_elem_indices,
+                    shell_elem_indices,
+                    active_element_load_state.element_loads,
+                    active_element_load_state.elem_load_offsets,
+                    active_element_load_state.elem_load_pool,
+                    1.0,
+                    typed_sections_by_id,
+                    typed_materials_by_id,
+                    id_to_index,
+                    node_count,
+                    ndf,
+                    ndm,
+                    u,
+                    uniaxial_defs,
+                    uniaxial_state_defs,
+                    uniaxial_states,
+                    elem_uniaxial_offsets,
+                    elem_uniaxial_counts,
+                    elem_uniaxial_state_ids,
+                    force_basic_offsets,
+                    force_basic_counts,
+                    force_basic_q,
+                    fiber_section_defs,
+                    fiber_section_cells,
+                    fiber_section_index_by_id,
+                    fiber_section3d_defs,
+                    fiber_section3d_cells,
+                    fiber_section3d_index_by_id,
+                    layered_shell_section_defs,
+                    shell_cache,
+                    force_beam_column2d_scratch,
+                    force_beam_column3d_scratch,
+                    asm_dof_map6,
+                    asm_dof_map12,
+                    asm_u_elem6,
+                    mats.assembler,
+                    F_int,
+                    do_profile,
+                    t0,
                     events,
                     events_need_comma,
-                    "O",
-                    frame_assemble_stiffness,
-                    asm_start_us,
+                    frame_assemble_uniaxial,
+                    frame_assemble_fiber,
+                    runtime_metrics,
+                    v,
+                    dt,
                 )
-            assemble_global_stiffness_and_internal_native_soa(
-                typed_nodes,
-                typed_elements,
-                node_x,
-                node_y,
-                node_z,
-                elem_dof_offsets,
-                elem_dof_pool,
-                elem_dof_offsets,
-                elem_free_pool,
-                elem_node_offsets,
-                elem_node_pool,
-                elem_primary_material_ids,
-                elem_type_tags,
-                elem_geom_tags,
-                elem_section_ids,
-                elem_integration_tags,
-                elem_num_int_pts,
-                elem_area,
-                elem_thickness,
-                frame2d_elem_indices,
-                frame3d_elem_indices,
-                truss_elem_indices,
-                zero_length_elem_indices,
-                two_node_link_elem_indices,
-                zero_length_section_elem_indices,
-                quad_elem_indices,
-                shell_elem_indices,
-                active_element_load_state.element_loads,
-                active_element_load_state.elem_load_offsets,
-                active_element_load_state.elem_load_pool,
-                1.0,
-                typed_sections_by_id,
-                typed_materials_by_id,
-                id_to_index,
-                node_count,
-                ndf,
-                ndm,
-                u,
-                uniaxial_defs,
-                uniaxial_state_defs,
-                uniaxial_states,
-                elem_uniaxial_offsets,
-                elem_uniaxial_counts,
-                elem_uniaxial_state_ids,
-                force_basic_offsets,
-                force_basic_counts,
-                force_basic_q,
-                fiber_section_defs,
-                fiber_section_cells,
-                fiber_section_index_by_id,
-                fiber_section3d_defs,
-                fiber_section3d_cells,
-                fiber_section3d_index_by_id,
-                layered_shell_section_defs,
-                shell_cache,
-                force_beam_column2d_scratch,
-                force_beam_column3d_scratch,
-                asm_dof_map6,
-                asm_dof_map12,
-                asm_u_elem6,
-                mats.assembler,
-                F_int,
-                do_profile,
-                t0,
-                events,
-                events_need_comma,
-                frame_assemble_uniaxial,
-                frame_assemble_fiber,
-                runtime_metrics,
-                v,
-                dt,
-            )
-            if do_profile:
-                var t_asm_post_end = Int(perf_counter_ns())
-                var asm_end_us = (t_asm_post_end - t0) // 1000
-                _append_event(
-                    events,
-                    events_need_comma,
-                    "C",
-                    frame_assemble_stiffness,
-                    asm_end_us,
-                )
+                if do_profile:
+                    var t_asm_post_end = Int(perf_counter_ns())
+                    var asm_end_us = (t_asm_post_end - t0) // 1000
+                    _append_event(
+                        events,
+                        events_need_comma,
+                        "C",
+                        frame_assemble_stiffness,
+                        asm_end_us,
+                    )
             reaction_internal_current = True
             if need_comm_tangent:
                 copy_values(mats.k_comm, mats.assembler.values)
@@ -3358,6 +3410,8 @@ def run_transient_nonlinear(
                 frame_uniaxial_commit_all,
                 commit_start_us,
             )
+        if len(mats.updating_shell_masses) > 0:
+            _update_nonlinear_shell_mass(mats, shell_cache, u)
         _uniaxial_commit_active_states(uniaxial_states, elem_uniaxial_state_ids)
         shell_cache.commit()
         force_beam_column3d_scratch.commit_corotational()
@@ -3391,7 +3445,7 @@ def run_transient_nonlinear(
         var F_int_reaction: List[Float64] = []
         var use_solver_internal_for_reaction = False
         if record_reactions:
-            if reaction_internal_current:
+            if reaction_internal_current and len(shell_cache.shell.nonlinear) == 0:
                 use_solver_internal_for_reaction = True
             else:
                 F_int_reaction = assemble_internal_forces_typed_soa(
@@ -3451,6 +3505,8 @@ def run_transient_nonlinear(
                     force_beam_column2d_scratch,
                     force_beam_column3d_scratch,
                 )
+                if len(mats.updating_shell_masses) > 0:
+                    _update_nonlinear_shell_mass(mats, shell_cache, u)
         if record_any_element_force:
             for i in range(elem_count):
                 elem_force_cached[i] = False
@@ -3844,6 +3900,9 @@ def run_transient_nonlinear(
                                 1.0,
                                 typed_nodes,
                                 typed_sections_by_id,
+                                fiber_section_defs,
+                                fiber_section_index_by_id,
+                                elem_uniaxial_offsets,
                                 force_basic_offsets,
                                 force_basic_counts,
                                 force_basic_q,

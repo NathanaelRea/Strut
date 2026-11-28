@@ -30,6 +30,7 @@ from solver.run_case.linear_solver_backend import (
     load_pattern_values,
 )
 from solver.sparse_pattern import SparseAssembler, SparsePattern
+from elements.shell_mass import ShellMass
 
 
 struct TransientSparseMatrices(Movable):
@@ -47,6 +48,7 @@ struct TransientSparseMatrices(Movable):
     var k_comm_damp: List[Float64]
     var mass: List[Float64]
     var mass_rayleigh: List[Float64]
+    var updating_shell_masses: List[ShellMass]
     var c_zero_length: List[Float64]
     var c_coupled: List[Float64]
     var penalty: PenaltyConstraints
@@ -91,6 +93,7 @@ struct TransientSparseMatrices(Movable):
         self.k_comm_damp = []
         self.mass = []
         self.mass_rayleigh = []
+        self.updating_shell_masses = []
         self.c_zero_length = []
         self.c_coupled = []
         self.penalty = PenaltyConstraints()
