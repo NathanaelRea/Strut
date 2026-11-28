@@ -2,6 +2,5 @@
   "name": "opensees_example_ex5_frame2d_build_inelasticsection",
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_5_2d_frame_3_story_3_bay_reinforced_concrete_section_steel_w_section/Ex5.Frame2D.build.InelasticSection.tcl",
   "tcl_source_version": "3.7.1",
-  "enabled": false,
-  "disabled_reason": "Full-precision element_local_force element 111 mismatch, component 1. OpenSees 7.184127e+01, Strut 7.104327e+01, absolute error 7.980e-01, relative error 1.111e-02."
+  "enabled": true
 }

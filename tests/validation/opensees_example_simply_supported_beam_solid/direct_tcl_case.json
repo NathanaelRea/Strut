@@ -2,7 +2,6 @@
   "name": "opensees_example_simply_supported_beam_solid",
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesBasic/simply_supported_beam_modeled_with_two_dimensional_solid_elements/Example6_4.tcl",
   "tcl_source_version": "3.7.1",
-  "enabled": false,
-  "benchmark_size": "medium",
-  "disabled_reason": "Full-precision node 9 mismatch at step 11, component 1. OpenSees -3.845525e-01, Strut -3.822109e-01, absolute error 2.342e-03, relative error 6.089e-03."
+  "enabled": true,
+  "benchmark_size": "medium"
 }

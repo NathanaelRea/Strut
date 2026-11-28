@@ -2,7 +2,6 @@
   "name": "opensees_example_ex2c_canti2d_inelastic_fiber",
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_2c_nonlinear_cantilever_column_inelastic_uniaxial_materials_in_fiber_section/Ex2c.Canti2D.InelasticFiberSection.EQ.tcl",
   "tcl_source_version": "3.7.1",
-  "enabled": false,
-  "benchmark_size": "medium",
-  "disabled_reason": "Full-precision node 2 mismatch at step 22, component 1. OpenSees 5.757610e-06, Strut 5.758719e-06, absolute error 1.109e-09, relative error 1.926e-04."
+  "enabled": true,
+  "benchmark_size": "medium"
 }

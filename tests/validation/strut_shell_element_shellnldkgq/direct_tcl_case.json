@@ -6,7 +6,6 @@
     "set shellType ShellNLDKGQ",
     "set shellOptions {}"
   ],
-  "enabled": false,
-  "parity_mode": "step",
-  "disabled_reason": "Full-precision node 2 mismatch at step 3, component 1. OpenSees 3.507551e-04, Strut 3.507534e-04, absolute error 1.727e-09, relative error 4.922e-06."
+  "enabled": true,
+  "parity_mode": "step"
 }

@@ -2,10 +2,9 @@
   "name": "opensees_example_ex4_portal2d_analyze_dynamic_sine_uniform",
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_4_portal_frame/Ex4.Portal2D.analyze.Dynamic.sine.Uniform.tcl",
   "tcl_source_version": "3.7.1",
-  "enabled": false,
+  "enabled": true,
   "source_files": [
     "Ex4.Portal2D.build.InelasticFiberSection.tcl",
     "Ex4.Portal2D.analyze.Dynamic.sine.Uniform.tcl"
-  ],
-  "disabled_reason": "Full-precision node 3 mismatch at step 11, component 1. OpenSees -2.024766e-04, Strut -2.024935e-04, absolute error 1.694e-08, relative error 8.367e-05."
+  ]
 }

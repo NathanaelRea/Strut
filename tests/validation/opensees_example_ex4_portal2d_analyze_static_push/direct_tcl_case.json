@@ -2,10 +2,9 @@
   "name": "opensees_example_ex4_portal2d_analyze_static_push",
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_4_portal_frame/Ex4.Portal2D.analyze.Static.Push.tcl",
   "tcl_source_version": "3.7.1",
-  "enabled": false,
+  "enabled": true,
   "source_files": [
     "Ex4.Portal2D.build.InelasticFiberSection.tcl",
     "Ex4.Portal2D.analyze.Static.Push.tcl"
-  ],
-  "disabled_reason": "Full-precision node 1 mismatch, component 3. OpenSees 4.427936e-09, Strut 3.004348e-11, absolute error 4.398e-09, relative error 9.932e-01. Node 2 rotation and element 2 end moment differ by 9.299e-6, beyond the near-zero floor."
+  ]
 }
