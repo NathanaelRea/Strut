@@ -3,7 +3,8 @@
 from std.collections import Array, List
 
 from elements.shell4 import SHELL4_DOFS, SHELL4_GEOMETRY_SIZE, shell4_layered_stiffness_and_residual
-from elements.shell_discrete_kirchhoff import discrete_kirchhoff_updated_geometry
+from elements.shell_discrete_kirchhoff import _dk_basis, discrete_kirchhoff_updated_geometry
+from elements.shell_mass import _shell_quad_mass_projected
 from materials import UniMaterialDef, UniMaterialState
 from materials.concrete_s import ConcreteSState
 from sections import LayeredShellSectionDef
@@ -47,6 +48,24 @@ struct ShellNLDKGQState(Copyable, Movable):
     def revert(mut self):
         self.trial_u = self.committed_u.copy()
         self.trial_e = self.committed_e.copy()
+
+    def mass_weights(
+        self, u: List[Float64], dofs: Array[Int, 4], rho_area: Float64
+    ) -> Array[Float64, 16]:
+        # OpenSees integrates mass over the committed coordinates projected
+        # onto the plane defined by the current trial displacement.
+        var trial_positions = self.reference.copy()
+        var x: List[Float64] = []
+        var y: List[Float64] = []
+        var z: List[Float64] = []
+        for i in range(4):
+            var dof = dofs[i]
+            trial_positions[i] += _Point(u[dof], u[dof + 1], u[dof + 2], 0.0)
+            x.append(self.reference[i][0] + self.committed_u[6 * i])
+            y.append(self.reference[i][1] + self.committed_u[6 * i + 1])
+            z.append(self.reference[i][2] + self.committed_u[6 * i + 2])
+        var normal = _dk_basis(trial_positions, 4)[2]
+        return _shell_quad_mass_projected(x, y, z, rho_area, normal[0], normal[1], normal[2])
 
     def evaluate[
         tangent: Bool

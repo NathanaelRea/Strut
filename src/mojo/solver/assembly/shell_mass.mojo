@@ -28,14 +28,18 @@ def shell_excitation_mass(masses: List[ShellMass], diagonal: List[Float64]) -> L
     # Every node has the same translational influence vector under
     # UniformExcitation, so its force uses the full element mass row sum.
     var out = diagonal.copy()
+    add_shell_excitation_mass(masses, out, 1.0)
+    return out^
+
+
+def add_shell_excitation_mass(masses: List[ShellMass], mut diagonal: List[Float64], scale: Float64):
     for mass in masses:
         for i in range(mass.node_count):
             var row_sum = 0.0
             for j in range(mass.node_count):
                 row_sum += mass.weights[4 * i + j]
             for d in range(3):
-                out[mass.dofs[i] + d] += row_sum
-    return out^
+                diagonal[mass.dofs[i] + d] += scale * row_sum
 
 
 def add_shell_mass_reduced(

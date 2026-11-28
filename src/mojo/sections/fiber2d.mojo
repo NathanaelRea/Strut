@@ -3690,6 +3690,46 @@ def fiber_section2d_init_states(
     return used_nonelastic
 
 
+def fiber_section2d_trial_resultants(
+    sec_def: FiberSection2dDef, section_state_offset: Int, eps0: Float64, kappa: Float64
+) -> List[Float64]:
+    var local_offset = _fiber_section2d_runtime_local_offset(
+        sec_def, section_state_offset, sec_def.fiber_count
+    )
+    var elastic = _fiber_section2d_elastic_response_simd[FLOAT64_SIMD_WIDTH](
+        sec_def.elastic_y_rel,
+        sec_def.elastic_area,
+        sec_def.elastic_modulus,
+        sec_def.elastic_count,
+        eps0,
+        kappa,
+    )
+    var axial = elastic[0]
+    var moment = elastic[1]
+    var other_slot = (local_offset // sec_def.fiber_count) * len(sec_def.other_nonlinear_indices)
+    for i in range(sec_def.nonlinear_count):
+        ref mat = sec_def.nonlinear_mat_defs[i]
+        var stress: Float64
+        if sec_def.steel02_family_position_by_nonlinear_index[i] >= 0:
+            var slot = _fiber_section2d_runtime_steel02_slot(sec_def, local_offset, i)
+            stress = sec_def.runtime_s2_sig_t[slot]
+        elif sec_def.concrete02_family_position_by_nonlinear_index[i] >= 0:
+            var slot = _fiber_section2d_runtime_concrete02_slot(sec_def, local_offset, i)
+            stress = sec_def.runtime_c2_sig_t[slot]
+        elif not mat.strain_limits and (
+            mat.mat_type == UniMaterialTypeTag.Steel01
+            or mat.mat_type == UniMaterialTypeTag.Concrete01
+        ):
+            stress = sec_def.runtime_sig_t[local_offset + sec_def.elastic_count + i]
+        else:
+            stress = sec_def.runtime_other_states[other_slot].sig_t
+            other_slot += 1
+        var force = stress * sec_def.nonlinear_area[i]
+        axial += force
+        moment -= force * sec_def.nonlinear_y_rel[i]
+    return [axial, moment]
+
+
 def fiber_section2d_set_trial_from_offset(
     mut sec_def: FiberSection2dDef,
     mut uniaxial_states: List[UniMaterialState],

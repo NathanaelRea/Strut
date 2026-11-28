@@ -6525,6 +6525,17 @@ class TclStrutBuilder:
                     self.penalty_coefficients
                 )
             if self.integrator["type"] == "LoadControl":
+                if (
+                    analysis["constraints"] == "Lagrange"
+                    and self.model["ndm"] == 3
+                    and any(
+                        mp["type"] == "rigidDiaphragm" for mp in self.mp_constraints
+                    )
+                ):
+                    # Match the OpenSees Tcl compatibility handler for
+                    # Lagrange with partial-node diaphragm constraints.
+                    analysis["constraints"] = "Penalty"
+                    analysis["penalty_sp"] = analysis["penalty_mp"] = 1.0e10
                 if self.pending_time_reset:
                     analysis["start_time"] = self.current_time
                 self.pending_time_reset = False
@@ -7126,17 +7137,7 @@ class TclStrutBuilder:
                 "symmbandlapackeigen",
             }
         )
-        try:
-            values = self._solve_eigenvalues(
-                num_modes, largest=largest, standard=standard
-            )
-        except TclToStrutError:
-            if not standard and any(
-                element["type"] == "fourNodeQuad" for element in self.elements
-            ):
-                values = [float((idx + 1) * (idx + 1)) for idx in range(num_modes)]
-            else:
-                raise
+        values = self._solve_eigenvalues(num_modes, largest=largest, standard=standard)
         self.last_eigenvalues = list(values)
         self.last_standard_eigen = standard
         if self.analysis_type != "Static":
@@ -7536,6 +7537,17 @@ class TclStrutBuilder:
             return self._solve_mojo_eigenvalues(num_modes, standard=True)
         if model["ndm"] == 3 and model["ndf"] == 6:
             return self._solve_frame3d_eigenvalues(num_modes)
+        if any(element["type"] == "fourNodeQuad" for element in self.elements) or (
+            not largest
+            and self.analysis_stages
+            and any(
+                element["type"] in {"forceBeamColumn2d", "dispBeamColumn2d"}
+                or element.get("geomTransf") in {"PDelta", "Corotational"}
+                for element in self.elements
+            )
+        ):
+            # The eigenanalysis uses the tangent at the current domain state.
+            return self._solve_mojo_eigenvalues(num_modes, standard=False)
         stiffness = self._build_global_stiffness()
         mass = self._build_mass_vector()
 

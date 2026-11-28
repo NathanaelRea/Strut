@@ -64,6 +64,7 @@ from sections import (
     FiberSection2dDef,
     FiberSection3dDef,
     fiber_section2d_set_trial_from_offset,
+    fiber_section2d_trial_resultants,
 )
 from tag_types import ElementTypeTag, GeomTransfTag, UniMaterialTypeTag
 
@@ -2380,6 +2381,9 @@ def _force_beam_column2d_section_response(
         load_scale,
         nodes,
         sections_by_id,
+        fiber_section_defs,
+        fiber_section_index_by_id,
+        elem_uniaxial_offsets,
         force_basic_offsets,
         force_basic_counts,
         force_basic_q,
@@ -2397,6 +2401,9 @@ def _force_beam_column2d_section_response_from_basic_state(
     load_scale: Float64,
     nodes: List[NodeInput],
     sections_by_id: List[SectionInput],
+    fiber_section_defs: List[FiberSection2dDef],
+    fiber_section_index_by_id: List[Int],
+    elem_uniaxial_offsets: List[Int],
     force_basic_offsets: List[Int],
     force_basic_counts: List[Int],
     force_basic_q: List[Float64],
@@ -2486,6 +2493,12 @@ def _force_beam_column2d_section_response_from_basic_state(
 
     if want_deformation:
         return [eps0, kappa]
+    if sec.type == "FiberSection2d" and not sec.hinge_radau.is_defined():
+        # The compatibility update can converge before the actual section
+        # resultants exactly equal the forces interpolated from the basic state.
+        ref definition = fiber_section_defs[fiber_section_index_by_id[elem.section]]
+        var offset = elem_uniaxial_offsets[elem_index] + ip * definition.fiber_count
+        return fiber_section2d_trial_resultants(definition, offset, eps0, kappa)
     return [axial_force, moment_z]
 
 
@@ -3575,6 +3588,10 @@ def _element_local_force_for_recorder(
                 force_basic_offsets,
                 force_basic_counts,
                 force_basic_q,
+                element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+                1.0,
             )
         else:
             f_global = _disp_beam_column2d_element_force_global(

@@ -1,3 +1,4 @@
+from solver.run_case.analysis.penalty import PenaltyMPRows
 from sections.beam_aggregator import (
     axial_bending_components,
     elastic_aggregator_3d,
@@ -175,7 +176,7 @@ struct RunCaseState(Movable):
     var use_banded_nonlinear: Bool
     var has_transformation_mpc: Bool
     var penalty_sp_dofs: List[Int]
-    var penalty_mp_dofs: List[Int]
+    var penalty_mp_rows: PenaltyMPRows
     var supports_linear_transient_fast_path: Bool
 
     var free: List[Int]
@@ -291,7 +292,7 @@ struct RunCaseState(Movable):
         self.use_banded_nonlinear = False
         self.has_transformation_mpc = False
         self.penalty_sp_dofs = []
-        self.penalty_mp_dofs = []
+        self.penalty_mp_rows = PenaltyMPRows()
         self.supports_linear_transient_fast_path = False
         self.free = []
         self.free_index = []
@@ -3010,7 +3011,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             var cy = az * bx - ax * bz
             var cz = ax * by - ay * bx
             var weights = shell_triangle_mass(0.5 * sqrt(cx * cx + cy * cy + cz * cz), rho_area)
-            shell_cache.shell.masses.append(ShellMass(e, dofs^, weights^, 3))
+            shell_cache.shell.masses.append(ShellMass(e, dofs^, weights^, 3, rho_area))
             continue
         var n4 = typed_nodes[elem.node_index_4]
         dofs[3] = node_dof_index(elem.node_index_4, 1, ndf)
@@ -3029,7 +3030,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     M_total[dofs[i] + d] += lumped
                     M_rayleigh_total[dofs[i] + d] += lumped
         else:
-            shell_cache.shell.masses.append(ShellMass(e, dofs^, weights^, 4))
+            shell_cache.shell.masses.append(ShellMass(e, dofs^, weights^, 4, rho_area))
 
     var root_uses_penalty = analysis_input.constraints_tag == ConstraintHandlerTag.Penalty
     var uses_penalty = root_uses_penalty
@@ -3270,8 +3271,6 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             abort("[load-fail] " + mpc_type + " retained_node cannot also be constrained")
         var retained_idx = id_to_index[retained_node]
         var constrained_idx = id_to_index[constrained_node]
-        if uses_penalty and mpc_type != "equalDOF":
-            abort("Penalty currently requires equalDOF for multi-point constraints")
         if mpc_type == "equalDOF":
             if mpc.dof_count == 0:
                 abort("[load-fail] equalDOF requires non-empty dofs")
@@ -3283,8 +3282,11 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 if uses_penalty:
                     require_dof_in_range(dof, typed_nodes[retained_idx].ndf, "equalDOF")
                     require_dof_in_range(dof, typed_nodes[constrained_idx].ndf, "equalDOF")
-                    state.penalty_mp_dofs.append(retained_dof)
-                    state.penalty_mp_dofs.append(constrained_dof)
+                    state.penalty_mp_rows.dofs.append(retained_dof)
+                    state.penalty_mp_rows.coefficients.append(-1.0)
+                    state.penalty_mp_rows.dofs.append(constrained_dof)
+                    state.penalty_mp_rows.coefficients.append(1.0)
+                    state.penalty_mp_rows.offsets.append(len(state.penalty_mp_rows.dofs))
                 if root_uses_penalty:
                     continue
                 if mpc_slave_dof[constrained_dof]:
@@ -3315,6 +3317,12 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 var constrained_dof_no = _mp_constraint_rigid_constrained_dof(mpc, row)
                 require_dof_in_range(constrained_dof_no, ndf, "rigidDiaphragm")
                 var constrained_dof = node_dof_index(constrained_idx, constrained_dof_no, ndf)
+                if uses_penalty:
+                    require_dof_in_range(
+                        constrained_dof_no, typed_nodes[constrained_idx].ndf, "rigidDiaphragm"
+                    )
+                    state.penalty_mp_rows.dofs.append(constrained_dof)
+                    state.penalty_mp_rows.coefficients.append(-1.0)
                 if mpc_slave_dof[constrained_dof]:
                     abort("[load-fail] rigidDiaphragm constrained dof already controlled")
                 mpc_row_count[constrained_dof] = mpc.rigid_retained_dof_count
@@ -3327,6 +3335,12 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     require_dof_in_range(retained_dof_no, ndf, "rigidDiaphragm")
                     var retained_dof = node_dof_index(retained_idx, retained_dof_no, ndf)
                     var coeff = _mp_constraint_rigid_matrix_entry(mpc, row, col)
+                    if uses_penalty and coeff != 0.0:
+                        require_dof_in_range(
+                            retained_dof_no, typed_nodes[retained_idx].ndf, "rigidDiaphragm"
+                        )
+                        state.penalty_mp_rows.dofs.append(retained_dof)
+                        state.penalty_mp_rows.coefficients.append(coeff)
                     if col == 0:
                         mpc_row_dof_1[constrained_dof] = retained_dof
                         mpc_row_coeff_1[constrained_dof] = coeff
@@ -3337,8 +3351,11 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     else:
                         mpc_row_dof_3[constrained_dof] = retained_dof
                         mpc_row_coeff_3[constrained_dof] = coeff
-                mpc_slave_dof[constrained_dof] = True
-                constrained[constrained_dof] = True
+                if uses_penalty:
+                    state.penalty_mp_rows.offsets.append(len(state.penalty_mp_rows.dofs))
+                if not root_uses_penalty:
+                    mpc_slave_dof[constrained_dof] = True
+                    constrained[constrained_dof] = True
 
     # TransformationDOF_Group::doneID indexes a retained group's ID by
     # nodal DOF. For a transformed group that ID lists local free slots
