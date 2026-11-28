@@ -32,24 +32,9 @@ xychart-beta
 | 3D fiber frame, displacement-based with P-Delta, 1,728 DOFs | 5.65 s | 1.30 s (**4.3x**) | 0.82 s (**6.9x**) |
 | 233 OpenSees example and validation scripts, total | 127.0 s | 48.2 s (**2.6x**) | 16.8 s (**7.6x**) |
 
-Analysis time against OpenSees 3.8.0 on the same machine (Ryzen 7 9800X3D). Every case is in the [full benchmarks](./docs/benchmark-opensees-examples.md), which also time each script end to end. Strut takes about 45 ms to start against about 6 ms for OpenSees, so a short script finishes sooner in OpenSees.
+Every case is in the [full benchmarks](./docs/benchmark-opensees-examples.md), which also time each script end to end.
 
-## Why Strut
-
-- **Studies that run the model many times become practical.** When a run drops from minutes to seconds, incremental dynamic analysis, fragility curves, Monte Carlo sampling, design optimization, and ML training sets fit on a workstation instead of a cluster.
-- **Parallel without rewriting the model.** OpenSeesMP needs the script split up by hand and OpenSeesSP needs MPI. Strut runs the same script on every core: it threads the element loops and the sparse factorization.
-- **Same answers.** Solved to a tight tolerance, the mega-tall and both 3D frames match OpenSees to within 10 parts per million. See [how that is checked](./benchmark/README.md#do-the-large-models-match-opensees).
-- **Closer to the converged answer.** With the solver settings the mega-tall model ships with, OpenSees stops 2.5% to 4.5% from its own converged answer. Strut stops about 0.1% from it.
-- **Bring your OpenSees models.** The Tcl reader runs OpenSees scripts as written, including staged analyses and recorders. A script that calls `analyze` in a loop and reads results between steps drives one solver process that keeps its state. Strut also has its own JSON model format.
-- **Compiled for your CPU.** Mojo builds the solver on your machine for your processor's instruction set, so a newer CPU gets wider SIMD (AVX2, AVX-512) automatically instead of a lowest-common-denominator binary.
-- **Tested against OpenSees on every run.** Over 270 comparisons: the OpenSees examples manual, the practical and geotechnical examples, the source examples and verification scripts, the STAIRlab gallery, and slices cut from the mega-tall building.
-
-> [!NOTE]
-> Strut is new and has not yet been used on a real design or research project. As with any structural analysis software, validate it for your own use before relying on it. What it has today is close agreement with OpenSees on everything in the test suite.
-
-## Quick start
-
-Place your `Example_1.tcl` script in the repository root.
+## Easy as 1, 2, 3
 
 ```bash
 uv sync
@@ -57,9 +42,15 @@ uv run python scripts/build_mojo_solver.py
 uv run scripts/run_tcl.py Example_1.tcl
 ```
 
-Results go to `Example_1/`. Use `--output` to choose a different directory.
+## Why Strut
 
-See [test setup](./docs/setup.md) and the [benchmark guide](./benchmark/README.md).
+- **Bring your OpenSees models.** The Tcl reader runs OpenSees scripts as written, including staged analyses and recorders. A script that calls `analyze` in a loop and reads results between steps drives one solver process that keeps its state. Strut also has its own JSON model format.
+- **Parallel without rewriting the model.** OpenSeesMP needs the script split up by hand and OpenSeesSP needs MPI. Strut runs the same script on every core: it threads the element loops and the sparse factorization.
+- **Same answers.** Solved to a tight tolerance, the mega-tall and both 3D frames match OpenSees to within 10 parts per million. See [how that is checked](./benchmark/README.md#do-the-large-models-match-opensees).
+- **Compiled for your CPU.** Mojo builds the solver on your machine for your processor's instruction set, so a newer CPU gets wider SIMD (AVX2, AVX-512) automatically instead of a lowest-common-denominator binary.
+
+> [!NOTE]
+> Strut is new and has not yet been used on a real design or research project. As with any structural analysis software, validate it for your own use before relying on it. What it has today is close agreement with OpenSees on everything in the test suite.
 
 ## What it supports
 
