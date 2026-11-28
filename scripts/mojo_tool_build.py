@@ -1,4 +1,4 @@
-"""Build small Mojo tool binaries safely under concurrent callers.
+"""Build auxiliary Mojo binaries safely under concurrent callers.
 
 pytest-xdist workers call the path runners in parallel. Building straight to
 the output path lets one worker exec the binary while another is still writing
@@ -12,8 +12,9 @@ import fcntl
 import os
 import subprocess
 from pathlib import Path
+from urllib.parse import quote
 
-from mojo_target import MOJO_FP_MODE_ARGS, mojo_target_args
+import mojo_target
 
 
 def _latest_mtime(sources: list[Path]) -> float:
@@ -41,12 +42,21 @@ def ensure_built(
     bin_path: Path,
     sources: list[Path],
     verbose: bool = False,
+    *,
+    extra_args: tuple[str, ...] = (),
+    cwd: Path | None = None,
 ) -> Path:
-    """Return the tool for the selected architecture, rebuilding if stale."""
-    target_args = mojo_target_args()
+    """Return the tool for the selected architecture and assertion mode."""
+    target_args = mojo_target.mojo_target_args()
     if target_args:
         arch = target_args[0].removeprefix("--march=")
         bin_path = bin_path.with_name(f"{bin_path.name}-{arch}")
+    assert_mode = mojo_target.mojo_assert_mode()
+    if assert_mode != "none":
+        bin_path = bin_path.with_name(
+            f"{bin_path.name}-assert-{quote(assert_mode, safe='')}"
+        )
+    sources = [*sources, Path(mojo_target.__file__)]
     if not _is_stale(bin_path, sources):
         return bin_path
     bin_path.parent.mkdir(parents=True, exist_ok=True)
@@ -63,7 +73,8 @@ def ensure_built(
             "mojo",
             "build",
             *target_args,
-            *MOJO_FP_MODE_ARGS,
+            *mojo_target.mojo_build_args(),
+            *extra_args,
             str(entry),
             "-o",
             str(tmp_path),
@@ -71,7 +82,7 @@ def ensure_built(
         if verbose:
             print("+", " ".join(cmd))
         try:
-            subprocess.check_call(cmd)
+            subprocess.check_call(cmd, cwd=cwd)
             os.replace(tmp_path, bin_path)
         finally:
             tmp_path.unlink(missing_ok=True)
