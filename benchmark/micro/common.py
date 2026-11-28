@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -16,6 +15,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import direct_tcl_support
 from compare_case import _load_direct_tcl_case_data
+from mojo_tool_build import ensure_built
 
 
 DEFAULT_CASE = (
@@ -62,30 +62,4 @@ def build_mojo_binary(source_name: str, binary_name: str) -> Path:
         REPO_ROOT / "src" / "mojo" / "materials",
         REPO_ROOT / "src" / "mojo" / "solver",
     ]
-    rebuild = not bin_path.exists()
-    latest_src = 0.0
-    for src in src_roots:
-        if src.is_dir():
-            latest_src = max(
-                latest_src,
-                max((p.stat().st_mtime for p in src.rglob("*.mojo")), default=0.0),
-            )
-        else:
-            latest_src = max(latest_src, src.stat().st_mtime)
-    if not rebuild:
-        rebuild = bin_path.stat().st_mtime < latest_src
-    if rebuild:
-        bin_path.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.check_call(
-            [
-                uv,
-                "run",
-                "mojo",
-                "build",
-                str(REPO_ROOT / "src" / "mojo" / source_name),
-                "-o",
-                str(bin_path),
-            ],
-            cwd=REPO_ROOT,
-        )
-    return bin_path
+    return ensure_built(uv, src_roots[0], bin_path, src_roots, cwd=REPO_ROOT)

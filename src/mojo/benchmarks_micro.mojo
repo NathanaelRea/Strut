@@ -1,7 +1,7 @@
-from collections import List
+from std.collections import List
 from materials import UniMaterialState
-from os import abort
-from python import Python
+from std.os import abort
+from std.python import Python
 from solver.run_case.loader import RunCaseState, load_case_state_from_input
 from solver.run_case.input_types import parse_case_input_native_from_source
 from solver.simd_contiguous import FLOAT64_SIMD_WIDTH
@@ -18,10 +18,10 @@ from sections.fiber2d import (
     _fiber_section2d_apply_steel02_range,
 )
 from strut_io import case_source_from_path, load_json_native
-from sys.arg import argv
+from std.sys.arg import argv
 
 
-alias SCENARIO_COUNT: Int = 3
+comptime SCENARIO_COUNT: Int = 3
 
 
 struct BenchScenario(Movable):
@@ -29,7 +29,7 @@ struct BenchScenario(Movable):
     var target_eps0: Float64
     var target_kappa: Float64
 
-    fn __init__(out self, name: String, target_eps0: Float64, target_kappa: Float64):
+    def __init__(out self, name: String, target_eps0: Float64, target_kappa: Float64):
         self.name = name
         self.target_eps0 = target_eps0
         self.target_kappa = target_kappa
@@ -42,7 +42,7 @@ struct BenchArgs(Movable):
     var iterations: Int
     var samples: Int
 
-    fn __init__(
+    def __init__(
         out self,
         input_path: String,
         section_id: Int,
@@ -57,8 +57,8 @@ struct BenchArgs(Movable):
         self.samples = samples
 
 
-fn _arg_value(
-    args: VariadicList[StringSlice[StaticConstantOrigin]], name: String, default_value: String
+def _arg_value(
+    args: Span[StaticString, ImmStaticOrigin], name: String, default_value: String
 ) -> String:
     for i in range(len(args) - 1):
         if String(args[i]) == name:
@@ -66,7 +66,7 @@ fn _arg_value(
     return default_value
 
 
-fn _parse_args() raises -> BenchArgs:
+def _parse_args() raises -> BenchArgs:
     var args = argv()
     var input_path = _arg_value(args, "--input", "")
     var section_id = -1
@@ -96,7 +96,7 @@ fn _parse_args() raises -> BenchArgs:
     return BenchArgs(input_path, section_id, target_fibers, iterations, samples)
 
 
-fn _scenario_definition(index: Int) -> BenchScenario:
+def _scenario_definition(index: Int) -> BenchScenario:
     if index == 0:
         return BenchScenario("high_push", -0.012, 1.2e-3)
     if index == 1:
@@ -104,10 +104,9 @@ fn _scenario_definition(index: Int) -> BenchScenario:
     if index == 2:
         return BenchScenario("post_12x_reversal", -0.008, 1.4e-3)
     abort("scenario index out of range")
-    return BenchScenario("", 0.0, 0.0)
 
 
-fn _apply_preload_history(
+def _apply_preload_history(
     mut sec_def: FiberSection2dDef,
     mut uniaxial_states: List[UniMaterialState],
     base_offset: Int,
@@ -115,7 +114,7 @@ fn _apply_preload_history(
     scenario_index: Int,
 ):
     @always_inline
-    fn apply_step(
+    def apply_step(
         mut sec_def: FiberSection2dDef,
         mut uniaxial_states: List[UniMaterialState],
         base_offset: Int,
@@ -173,12 +172,12 @@ fn _apply_preload_history(
         )
 
 
-fn _time_ns() raises -> Int:
+def _time_ns() raises -> Int:
     var time = Python.import_module("time")
-    return Int(time.perf_counter_ns())
+    return Int(py=time.perf_counter_ns())
 
 
-fn _print_sample(
+def _print_sample(
     section_id: Int,
     section_index: Int,
     section_name: String,
@@ -231,7 +230,7 @@ fn _print_sample(
     )
 
 
-fn _run_full_section_bench(
+def _run_full_section_bench(
     section_id: Int,
     section_index: Int,
     section_name: String,
@@ -282,7 +281,7 @@ fn _run_full_section_bench(
         )
 
 
-fn _run_family_bench(
+def _run_family_bench(
     section_id: Int,
     section_index: Int,
     section_name: String,
@@ -362,7 +361,7 @@ fn _run_family_bench(
         )
 
 
-fn _run_material_scalar_bench(
+def _run_material_scalar_bench(
     section_id: Int,
     section_index: Int,
     section_name: String,
@@ -430,7 +429,7 @@ fn _run_material_scalar_bench(
         )
 
 
-fn _run_section_benchmarks(
+def _run_section_benchmarks(
     section_id: Int,
     section_index: Int,
     state: RunCaseState,
@@ -508,12 +507,12 @@ fn _run_section_benchmarks(
         )
 
 
-fn main() raises:
+def main() raises:
     var args = _parse_args()
     var source_info = case_source_from_path(args.input_path)
     var doc = load_json_native(args.input_path)
     var input = parse_case_input_native_from_source(doc, source_info)
-    var state = load_case_state_from_input(input)
+    var state = load_case_state_from_input(input^, "")
     print(
         "section_id,section_index,section_name,fiber_count,elastic_count,"
         "steel02_count,steel02_padded_count,concrete02_count,concrete02_padded_count,"

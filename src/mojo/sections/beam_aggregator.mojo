@@ -1,21 +1,21 @@
-from collections import List
-from os import abort
+from std.collections import List
+from std.os import abort
 
 from materials import UniMaterialDef, uni_mat_initial_tangent, uni_mat_is_elastic
 from solver.run_case.input_types import SectionInput
 
 
-fn _uniaxial_component(material: Int, definitions_by_id: List[Int], response: String) -> Int:
+def _uniaxial_component(material: Int, definitions_by_id: List[Int], response: String) -> Int:
     if material < 0 or material >= len(definitions_by_id) or definitions_by_id[material] < 0:
         abort("section aggregator requires a uniaxial material for " + response)
     return definitions_by_id[material]
 
 
-fn axial_bending_components(
+def axial_bending_components(
     section: SectionInput,
     sections: List[SectionInput],
     definitions_by_id: List[Int],
-) -> (Int, Int):
+) -> Tuple[Int, Int]:
     var sec = section
     if sec.base_section >= 0:
         ref base = sections[sec.base_section]
@@ -37,7 +37,7 @@ fn axial_bending_components(
     )
 
 
-fn elastic_aggregator_3d(
+def elastic_aggregator_3d(
     mut sec: SectionInput,
     definitions: List[UniMaterialDef],
     definitions_by_id: List[Int],
@@ -68,7 +68,7 @@ fn elastic_aggregator_3d(
     return sec
 
 
-fn fiber_aggregated_shear_flexibility(
+def fiber_aggregated_shear_flexibility(
     material: Int, definitions: List[UniMaterialDef], definitions_by_id: List[Int]
 ) -> Float64:
     if material < 0:

@@ -1,4 +1,4 @@
-fn _abs(x: Float64) -> Float64:
+def _abs(x: Float64) -> Float64:
     if x < 0.0:
         return -x
     return x
@@ -70,7 +70,7 @@ struct PyTzQzState(Defaultable, ImplicitlyCopyable, Movable):
     # QzSimple1 evolves Elast in place during getNearField (not reverted on commit/revert in OpenSees)
     var qz_elast: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.py_reference_power = 0.0
         self.c_p_raw = 0.0
         self.c_nf_pinr = 0.0
@@ -123,7 +123,7 @@ struct PyTzQzState(Defaultable, ImplicitlyCopyable, Movable):
         self.t_far_tang = 0.0
         self.qz_elast = 0.0
 
-    fn commit(mut self):
+    def commit(mut self):
         self.c_p_raw = self.t_p_raw
         self.c_nf_pinr = self.t_nf_pinr
         self.c_nf_pinl = self.t_nf_pinl
@@ -149,7 +149,7 @@ struct PyTzQzState(Defaultable, ImplicitlyCopyable, Movable):
         self.c_far_p = self.t_far_p
         self.c_far_tang = self.t_far_tang
 
-    fn revert_trial(mut self):
+    def revert_trial(mut self):
         self.t_p_raw = self.c_p_raw
         self.t_nf_pinr = self.c_nf_pinr
         self.t_nf_pinl = self.c_nf_pinl

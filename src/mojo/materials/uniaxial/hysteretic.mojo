@@ -2,10 +2,10 @@
 # Copyright 1999, The Regents of the University of California. See the
 # OpenSees COPYRIGHT file for usage and redistribution terms.
 
-from collections import InlineArray
-from math import exp, log
+from std.collections import Array
+from std.math import exp, log
 from materials.uniaxial.core import _sign, UniMaterialDefinition, UniMaterialPointState
-from os import abort
+from std.os import abort
 
 
 struct HystereticBackbone(ImplicitlyCopyable, Movable):
@@ -21,7 +21,7 @@ struct HystereticBackbone(ImplicitlyCopyable, Movable):
     var slope3: Float64
     var unload: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.force1 = 0.0
         self.strain1 = 0.0
         self.force2 = 0.0
@@ -33,7 +33,7 @@ struct HystereticBackbone(ImplicitlyCopyable, Movable):
         self.slope3 = 0.0
         self.unload = 0.0
 
-    fn __init__(out self, values: InlineArray[Float64, 24], offset: Int, direction: Float64):
+    def __init__(out self, values: Array[Float64, 24], offset: Int, direction: Float64):
         self.force1 = direction * values[offset]
         self.strain1 = direction * values[offset + 1]
         self.force2 = direction * values[offset + 2]
@@ -47,14 +47,14 @@ struct HystereticBackbone(ImplicitlyCopyable, Movable):
         self.slope3 = (self.force3 - self.force2) / (self.strain3 - self.strain2)
         self.unload = max(self.slope1, self.slope2, self.slope3)
 
-    fn energy(self) -> Float64:
+    def energy(self) -> Float64:
         return (
             self.strain1 * self.force1
             + (self.strain2 - self.strain1) * (self.force2 + self.force1)
             + (self.strain3 - self.strain2) * (self.force3 + self.force2)
         )
 
-    fn stress(self, strain: Float64) -> Float64:
+    def stress(self, strain: Float64) -> Float64:
         if strain <= 0.0:
             return 0.0
         if strain <= self.strain1:
@@ -65,7 +65,7 @@ struct HystereticBackbone(ImplicitlyCopyable, Movable):
             return self.force2 + self.slope3 * (strain - self.strain2)
         return self.force3
 
-    fn tangent(self, strain: Float64) -> Float64:
+    def tangent(self, strain: Float64) -> Float64:
         if strain < 0.0:
             return self.slope1 * 1.0e-9
         if strain <= self.strain1:
@@ -76,7 +76,7 @@ struct HystereticBackbone(ImplicitlyCopyable, Movable):
             return self.slope3
         return self.slope1 * 1.0e-9
 
-    fn zero_stress_limit(self, strain: Float64) -> Float64:
+    def zero_stress_limit(self, strain: Float64) -> Float64:
         var limit = Float64(1.0e16)
         if strain > self.strain1 and strain <= self.strain2 and self.slope2 < 0.0:
             limit = self.strain1 - self.force1 / self.slope2
@@ -97,7 +97,7 @@ struct HystereticParameters(ImplicitlyCopyable, Movable):
     var beta: Float64
     var envelope_energy: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.positive = HystereticBackbone()
         self.negative = HystereticBackbone()
         self.pinch_x = 0.0
@@ -107,7 +107,7 @@ struct HystereticParameters(ImplicitlyCopyable, Movable):
         self.beta = 0.0
         self.envelope_energy = 0.0
 
-    fn __init__(out self, values: InlineArray[Float64, 24]):
+    def __init__(out self, values: Array[Float64, 24]):
         self.positive = HystereticBackbone(values, 0, 1.0)
         self.negative = HystereticBackbone(values, 6, -1.0)
         self.pinch_x = values[12]
@@ -126,7 +126,7 @@ struct HystereticHistory(ImplicitlyCopyable, Movable):
     var energy: Float64
     var direction: Int
 
-    fn __init__(out self):
+    def __init__(out self):
         self.strain_max = 0.0
         self.strain_min = 0.0
         self.unload_positive = 0.0
@@ -134,14 +134,14 @@ struct HystereticHistory(ImplicitlyCopyable, Movable):
         self.energy = 0.0
         self.direction = 0
 
-    fn increment(
+    def increment(
         mut self,
         params: HystereticParameters,
         direction: Int,
         committed_strain: Float64,
         committed_stress: Float64,
         strain: Float64,
-    ) -> (Float64, Float64):
+    ) -> Tuple[Float64, Float64]:
         var sign = Float64(direction)
         var loading = params.positive if direction == 1 else params.negative
         var unloading = params.negative if direction == 1 else params.positive
@@ -205,7 +205,7 @@ struct HystereticHistory(ImplicitlyCopyable, Movable):
 
 
 # OpenSees 3.7.1 HystereticSmooth::setTrialStrain.
-fn hysteretic_smooth_set_trial(
+def hysteretic_smooth_set_trial(
     material: UniMaterialDefinition, mut state: UniMaterialPointState, strain: Float64
 ):
     var ka = material.p0
@@ -250,7 +250,7 @@ fn hysteretic_smooth_set_trial(
 
 
 # OpenSees 3.7.1 HystereticAsym::setTrialStrain.
-fn hysteretic_asym_set_trial(
+def hysteretic_asym_set_trial(
     material: UniMaterialDefinition, mut state: UniMaterialPointState, strain: Float64
 ):
     var ka = material.p0

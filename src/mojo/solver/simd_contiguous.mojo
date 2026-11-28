@@ -1,64 +1,64 @@
-from algorithm import vectorize
-from collections import List
-from sys import align_of, simd_width_of, size_of
+from std.algorithm import vectorize
+from std.collections import List
+from std.sys import align_of, simd_width_of, size_of
 
 
-alias FLOAT64_SIMD_WIDTH = simd_width_of[DType.float64]()
-
-
-@always_inline
-fn load_float64_ptr_contiguous_simd[
-    width: Int
-](ptr: UnsafePointer[Float64], start: Int) -> SIMD[DType.float64, width]:
-    alias alignment = align_of[SIMD[DType.float64, width]]()
-    var byte_offset = start * size_of[DType.float64]()
-    if (Int(ptr) + byte_offset) % alignment == 0:
-        return ptr.load[width=width, alignment=alignment](start)
-    return ptr.load[width=width, alignment=1](start)
+comptime FLOAT64_SIMD_WIDTH = simd_width_of[DType.float64]()
 
 
 @always_inline
-fn store_float64_ptr_contiguous_simd[
+def load_float64_ptr_contiguous_simd[
     width: Int
-](ptr: UnsafePointer[Float64], start: Int, vec: SIMD[DType.float64, width]):
-    alias alignment = align_of[SIMD[DType.float64, width]]()
+](ptr: Pointer[Float64, _], start: Int) -> SIMD[DType.float64, width]:
+    comptime alignment = align_of[SIMD[DType.float64, width]]()
     var byte_offset = start * size_of[DType.float64]()
     if (Int(ptr) + byte_offset) % alignment == 0:
-        ptr.store[width=width, alignment=alignment](start, vec)
+        return ptr.unsafe_load[width=width, alignment=alignment](start)
+    return ptr.unsafe_load[width=width, alignment=1](start)
+
+
+@always_inline
+def store_float64_ptr_contiguous_simd[
+    width: Int
+](ptr: MutPointer[Float64, _], start: Int, vec: SIMD[DType.float64, width]):
+    comptime alignment = align_of[SIMD[DType.float64, width]]()
+    var byte_offset = start * size_of[DType.float64]()
+    if (Int(ptr) + byte_offset) % alignment == 0:
+        ptr.unsafe_store[width=width, alignment=alignment](start, vec)
         return
-    ptr.store[width=width, alignment=1](start, vec)
+    ptr.unsafe_store[width=width, alignment=1](start, vec)
 
 
 @always_inline
-fn load_float64_contiguous_simd[
+def load_float64_contiguous_simd[
     width: Int
 ](values: List[Float64], start: Int) -> SIMD[DType.float64, width]:
     return load_float64_ptr_contiguous_simd[width](values.unsafe_ptr(), start)
 
 
 @always_inline
-fn store_float64_contiguous_simd[
+def store_float64_contiguous_simd[
     width: Int
 ](mut values: List[Float64], start: Int, vec: SIMD[DType.float64, width]):
     store_float64_ptr_contiguous_simd[width](values.unsafe_ptr(), start, vec)
 
 
 @always_inline
-fn load_float64_contiguous(
+def load_float64_contiguous(
     values: List[Float64], start: Int
 ) -> SIMD[DType.float64, FLOAT64_SIMD_WIDTH]:
     return load_float64_contiguous_simd[FLOAT64_SIMD_WIDTH](values, start)
 
 
 @always_inline
-fn store_float64_contiguous(
+def store_float64_contiguous(
     mut values: List[Float64], start: Int, vec: SIMD[DType.float64, FLOAT64_SIMD_WIDTH]
 ):
     store_float64_contiguous_simd[FLOAT64_SIMD_WIDTH](values, start, vec)
 
 
 @always_inline
-fn vectorize_contiguous_unary_map_float64_simd[
+def vectorize_contiguous_unary_map_float64_simd[
     simd_width: Int
 ](
     mut dst: List[Float64],
@@ -78,19 +78,18 @@ fn vectorize_contiguous_unary_map_float64_simd[
     var scale_value = scale
     var bias_value = bias
 
-    @parameter
-    fn map_values[width: Int](i: Int):
+    def map_values[width: Int](i: Int) {ref}:
         var src_vec = load_float64_ptr_contiguous_simd[width](src_ptr, src_offset + i)
         var mapped_vec = src_vec * SIMD[DType.float64, width](scale_value) + SIMD[
             DType.float64, width
         ](bias_value)
         store_float64_ptr_contiguous_simd[width](dst_ptr, dst_offset + i, mapped_vec)
 
-    vectorize[map_values, simd_width](count)
+    vectorize[simd_width](count, map_values)
 
 
 @always_inline
-fn vectorize_contiguous_unary_map_inplace_float64_simd[
+def vectorize_contiguous_unary_map_inplace_float64_simd[
     simd_width: Int
 ](mut values: List[Float64], start: Int, count: Int, scale: Float64, bias: Float64,):
     if count <= 0:
@@ -100,19 +99,18 @@ fn vectorize_contiguous_unary_map_inplace_float64_simd[
     var scale_value = scale
     var bias_value = bias
 
-    @parameter
-    fn map_values[width: Int](i: Int):
+    def map_values[width: Int](i: Int) {ref}:
         var value_vec = load_float64_ptr_contiguous_simd[width](value_ptr, value_start + i)
         var mapped_vec = value_vec * SIMD[DType.float64, width](scale_value) + SIMD[
             DType.float64, width
         ](bias_value)
         store_float64_ptr_contiguous_simd[width](value_ptr, value_start + i, mapped_vec)
 
-    vectorize[map_values, simd_width](count)
+    vectorize[simd_width](count, map_values)
 
 
 @always_inline
-fn vectorize_contiguous_binary_map_float64_simd[
+def vectorize_contiguous_binary_map_float64_simd[
     simd_width: Int
 ](
     mut dst: List[Float64],
@@ -138,8 +136,7 @@ fn vectorize_contiguous_binary_map_float64_simd[
     var rhs_scale_value = rhs_scale
     var bias_value = bias
 
-    @parameter
-    fn map_values[width: Int](i: Int):
+    def map_values[width: Int](i: Int) {ref}:
         var lhs_vec = load_float64_ptr_contiguous_simd[width](lhs_ptr, lhs_offset + i)
         var rhs_vec = load_float64_ptr_contiguous_simd[width](rhs_ptr, rhs_offset + i)
         var mapped_vec = (
@@ -149,11 +146,11 @@ fn vectorize_contiguous_binary_map_float64_simd[
         )
         store_float64_ptr_contiguous_simd[width](dst_ptr, dst_offset + i, mapped_vec)
 
-    vectorize[map_values, simd_width](count)
+    vectorize[simd_width](count, map_values)
 
 
 @always_inline
-fn vectorize_contiguous_binary_map_accumulate_float64_simd[
+def vectorize_contiguous_binary_map_accumulate_float64_simd[
     simd_width: Int
 ](
     mut dst: List[Float64],
@@ -173,8 +170,7 @@ fn vectorize_contiguous_binary_map_accumulate_float64_simd[
     var src_scale_value = src_scale
     var bias_value = bias
 
-    @parameter
-    fn map_values[width: Int](i: Int):
+    def map_values[width: Int](i: Int) {ref}:
         var dst_vec = load_float64_ptr_contiguous_simd[width](dst_ptr, dst_offset + i)
         var src_vec = load_float64_ptr_contiguous_simd[width](src_ptr, src_offset + i)
         var mapped_vec = (
@@ -184,11 +180,11 @@ fn vectorize_contiguous_binary_map_accumulate_float64_simd[
         )
         store_float64_ptr_contiguous_simd[width](dst_ptr, dst_offset + i, mapped_vec)
 
-    vectorize[map_values, simd_width](count)
+    vectorize[simd_width](count, map_values)
 
 
 @always_inline
-fn vectorize_contiguous_binary_map_reduce_float64_simd[
+def vectorize_contiguous_binary_map_reduce_float64_simd[
     simd_width: Int
 ](
     lhs: List[Float64],
@@ -207,62 +203,63 @@ fn vectorize_contiguous_binary_map_reduce_float64_simd[
     var rhs_offset = rhs_start
     var factor_value = factor
 
-    @parameter
-    fn reduce_values[width: Int](i: Int):
+    def reduce_values[width: Int](i: Int) {ref}:
         var lhs_vec = load_float64_ptr_contiguous_simd[width](lhs_ptr, lhs_offset + i)
         var rhs_vec = load_float64_ptr_contiguous_simd[width](rhs_ptr, rhs_offset + i)
         sum += ((lhs_vec * rhs_vec) * SIMD[DType.float64, width](factor_value)).reduce_add()
 
-    vectorize[reduce_values, simd_width](count)
+    vectorize[simd_width](count, reduce_values)
     return sum
 
 
 @always_inline
-fn copy_float64_contiguous_simd[width: Int](mut dst: List[Float64], src: List[Float64], count: Int):
+def copy_float64_contiguous_simd[
+    width: Int
+](mut dst: List[Float64], src: List[Float64], count: Int):
     vectorize_contiguous_unary_map_float64_simd[width](dst, 0, src, 0, count, 1.0, 0.0)
 
 
 @always_inline
-fn copy_float64_contiguous(mut dst: List[Float64], src: List[Float64], count: Int):
+def copy_float64_contiguous(mut dst: List[Float64], src: List[Float64], count: Int):
     copy_float64_contiguous_simd[FLOAT64_SIMD_WIDTH](dst, src, count)
 
 
 @always_inline
-fn dot_float64_contiguous_simd[
+def dot_float64_contiguous_simd[
     width: Int
 ](lhs: List[Float64], rhs: List[Float64], count: Int) -> Float64:
     return vectorize_contiguous_binary_map_reduce_float64_simd[width](lhs, 0, rhs, 0, count)
 
 
 @always_inline
-fn dot_float64_contiguous(lhs: List[Float64], rhs: List[Float64], count: Int) -> Float64:
+def dot_float64_contiguous(lhs: List[Float64], rhs: List[Float64], count: Int) -> Float64:
     return dot_float64_contiguous_simd[FLOAT64_SIMD_WIDTH](lhs, rhs, count)
 
 
 @always_inline
-fn sum_sq_float64_contiguous_simd[width: Int](values: List[Float64], count: Int) -> Float64:
+def sum_sq_float64_contiguous_simd[width: Int](values: List[Float64], count: Int) -> Float64:
     return vectorize_contiguous_binary_map_reduce_float64_simd[width](values, 0, values, 0, count)
 
 
 @always_inline
-fn sum_sq_float64_contiguous(values: List[Float64], count: Int) -> Float64:
+def sum_sq_float64_contiguous(values: List[Float64], count: Int) -> Float64:
     return sum_sq_float64_contiguous_simd[FLOAT64_SIMD_WIDTH](values, count)
 
 
 @always_inline
-fn scale_float64_segment_simd[
+def scale_float64_segment_simd[
     width: Int
 ](mut values: List[Float64], start: Int, count: Int, scale: Float64):
     vectorize_contiguous_unary_map_inplace_float64_simd[width](values, start, count, scale, 0.0)
 
 
 @always_inline
-fn scale_float64_segment(mut values: List[Float64], start: Int, count: Int, scale: Float64):
+def scale_float64_segment(mut values: List[Float64], start: Int, count: Int, scale: Float64):
     scale_float64_segment_simd[FLOAT64_SIMD_WIDTH](values, start, count, scale)
 
 
 @always_inline
-fn axpy_float64_segments_simd[
+def axpy_float64_segments_simd[
     width: Int
 ](
     mut dst: List[Float64],
@@ -278,7 +275,7 @@ fn axpy_float64_segments_simd[
 
 
 @always_inline
-fn axpy_float64_segments(
+def axpy_float64_segments(
     mut dst: List[Float64],
     dst_start: Int,
     src: List[Float64],
@@ -290,7 +287,7 @@ fn axpy_float64_segments(
 
 
 @always_inline
-fn dot_float64_segments_simd[
+def dot_float64_segments_simd[
     width: Int
 ](lhs: List[Float64], lhs_start: Int, rhs: List[Float64], rhs_start: Int, count: Int,) -> Float64:
     return vectorize_contiguous_binary_map_reduce_float64_simd[width](
@@ -299,7 +296,7 @@ fn dot_float64_segments_simd[
 
 
 @always_inline
-fn dot_float64_segments(
+def dot_float64_segments(
     lhs: List[Float64],
     lhs_start: Int,
     rhs: List[Float64],

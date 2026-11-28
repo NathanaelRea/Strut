@@ -18,7 +18,8 @@ What gets installed:
   compact tables under ``scripts/``.
 * ``git``: source trees cloned at a pinned commit into the cache and linked
   from ``docs/agent-reference/<path>``. These are OpenSees (matching the locked
-  binary) and Modular (matching the Mojo version). An entry's ``links`` map
+  binary) and Modular (the ``mojo/v1.2.0`` tag, matching the Mojo toolchain).
+  An entry's ``links`` map
   adds extra ``docs/agent-reference/<name>`` links to files inside the tree.
 
 Fixture data is copied, not linked, because the harness writes recorder

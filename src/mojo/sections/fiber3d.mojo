@@ -4,11 +4,11 @@ from sections.patch_cells import (
     circ_layer_effective_angles,
     quad_cell_centroid,
 )
-from algorithm import parallelize
-from collections import List
-from math import acos, cos, sin
-from os import abort
-from python import PythonObject
+from solver.parallel import strut_parallelize, unsafe_untrack
+from std.collections import List
+from std.math import acos, cos, sin
+from std.os import abort
+from std.python import PythonObject
 
 from materials import (
     UniMaterialDef,
@@ -209,7 +209,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
     var added_shear_flexibility_y: Float64
     var added_shear_flexibility_z: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.fiber_offset = 0
         self.fiber_count = 0
         self.y_bar = 0.0
@@ -347,150 +347,150 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_s1_alpha_t = []
         self.runtime_other_states = []
 
-    fn __init__(out self, fiber_offset: Int, fiber_count: Int, y_bar: Float64, z_bar: Float64):
+    def __init__(out self, fiber_offset: Int, fiber_count: Int, y_bar: Float64, z_bar: Float64):
         self = Self()
         self.fiber_offset = fiber_offset
         self.fiber_count = fiber_count
         self.y_bar = y_bar
         self.z_bar = z_bar
 
-    fn __copyinit__(out self, existing: Self):
-        self.fiber_offset = existing.fiber_offset
-        self.fiber_count = existing.fiber_count
-        self.y_bar = existing.y_bar
-        self.z_bar = existing.z_bar
-        self.added_shear_flexibility_y = existing.added_shear_flexibility_y
-        self.added_shear_flexibility_z = existing.added_shear_flexibility_z
-        self.elastic_count = existing.elastic_count
-        self.nonlinear_count = existing.nonlinear_count
-        self.has_nonelastic = existing.has_nonelastic
-        self.all_def_indices = existing.all_def_indices.copy()
-        self.elastic_k11 = existing.elastic_k11
-        self.elastic_k12 = existing.elastic_k12
-        self.elastic_k13 = existing.elastic_k13
-        self.elastic_k22 = existing.elastic_k22
-        self.elastic_k23 = existing.elastic_k23
-        self.elastic_k33 = existing.elastic_k33
-        self.elastic_f12 = existing.elastic_f12
-        self.elastic_f13 = existing.elastic_f13
-        self.steel02_count = existing.steel02_count
-        self.steel02_padded_count = existing.steel02_padded_count
-        self.steel02_instance_stride = existing.steel02_instance_stride
-        self.steel02_single_definition = existing.steel02_single_definition
-        self.steel02_only_single_def = existing.steel02_only_single_def
-        self.steel02_single_mat_def = existing.steel02_single_mat_def
-        self.steel02_y_rel = existing.steel02_y_rel.copy()
-        self.steel02_z_rel = existing.steel02_z_rel.copy()
-        self.steel02_area = existing.steel02_area.copy()
-        self.steel02_group_offsets = existing.steel02_group_offsets.copy()
-        self.steel02_group_counts = existing.steel02_group_counts.copy()
-        self.steel02_group_padded_counts = existing.steel02_group_padded_counts.copy()
-        self.steel02_group_mat_defs = existing.steel02_group_mat_defs.copy()
-        self.concrete02_count = existing.concrete02_count
-        self.concrete02_padded_count = existing.concrete02_padded_count
-        self.concrete02_instance_stride = existing.concrete02_instance_stride
-        self.concrete02_single_definition = existing.concrete02_single_definition
-        self.concrete02_single_mat_def = existing.concrete02_single_mat_def
-        self.concrete02_y_rel = existing.concrete02_y_rel.copy()
-        self.concrete02_z_rel = existing.concrete02_z_rel.copy()
-        self.concrete02_area = existing.concrete02_area.copy()
-        self.concrete02_group_offsets = existing.concrete02_group_offsets.copy()
-        self.concrete02_group_counts = existing.concrete02_group_counts.copy()
-        self.concrete02_group_padded_counts = existing.concrete02_group_padded_counts.copy()
-        self.concrete02_group_mat_defs = existing.concrete02_group_mat_defs.copy()
-        self.concrete01_count = existing.concrete01_count
-        self.concrete01_padded_count = existing.concrete01_padded_count
-        self.concrete01_instance_stride = existing.concrete01_instance_stride
-        self.concrete01_single_definition = existing.concrete01_single_definition
-        self.concrete01_single_mat_def = existing.concrete01_single_mat_def
-        self.concrete01_y_rel = existing.concrete01_y_rel.copy()
-        self.concrete01_z_rel = existing.concrete01_z_rel.copy()
-        self.concrete01_area = existing.concrete01_area.copy()
-        self.concrete01_group_offsets = existing.concrete01_group_offsets.copy()
-        self.concrete01_group_counts = existing.concrete01_group_counts.copy()
-        self.concrete01_group_padded_counts = existing.concrete01_group_padded_counts.copy()
-        self.concrete01_group_mat_defs = existing.concrete01_group_mat_defs.copy()
-        self.steel01_count = existing.steel01_count
-        self.steel01_padded_count = existing.steel01_padded_count
-        self.steel01_instance_stride = existing.steel01_instance_stride
-        self.steel01_single_definition = existing.steel01_single_definition
-        self.steel01_single_mat_def = existing.steel01_single_mat_def
-        self.steel01_y_rel = existing.steel01_y_rel.copy()
-        self.steel01_z_rel = existing.steel01_z_rel.copy()
-        self.steel01_area = existing.steel01_area.copy()
-        self.steel01_group_offsets = existing.steel01_group_offsets.copy()
-        self.steel01_group_counts = existing.steel01_group_counts.copy()
-        self.steel01_group_padded_counts = existing.steel01_group_padded_counts.copy()
-        self.steel01_group_mat_defs = existing.steel01_group_mat_defs.copy()
-        self.other_count = existing.other_count
-        self.other_y_rel = existing.other_y_rel.copy()
-        self.other_z_rel = existing.other_z_rel.copy()
-        self.other_area = existing.other_area.copy()
-        self.other_mat_defs = existing.other_mat_defs.copy()
-        self.runtime_state_offset_base = existing.runtime_state_offset_base
-        self.runtime_state_count = existing.runtime_state_count
-        self.runtime_instance_count = existing.runtime_instance_count
-        self.runtime_s2_state_count = existing.runtime_s2_state_count
-        self.runtime_s2_eps_c = existing.runtime_s2_eps_c.copy()
-        self.runtime_s2_sig_c = existing.runtime_s2_sig_c.copy()
-        self.runtime_s2_tangent_c = existing.runtime_s2_tangent_c.copy()
-        self.runtime_s2_epsmin_c = existing.runtime_s2_epsmin_c.copy()
-        self.runtime_s2_epsmax_c = existing.runtime_s2_epsmax_c.copy()
-        self.runtime_s2_epspl_c = existing.runtime_s2_epspl_c.copy()
-        self.runtime_s2_epss0_c = existing.runtime_s2_epss0_c.copy()
-        self.runtime_s2_sigs0_c = existing.runtime_s2_sigs0_c.copy()
-        self.runtime_s2_epsr_c = existing.runtime_s2_epsr_c.copy()
-        self.runtime_s2_sigr_c = existing.runtime_s2_sigr_c.copy()
-        self.runtime_s2_kon_c = existing.runtime_s2_kon_c.copy()
-        self.runtime_s2_eps_t = existing.runtime_s2_eps_t.copy()
-        self.runtime_s2_sig_t = existing.runtime_s2_sig_t.copy()
-        self.runtime_s2_tangent_t = existing.runtime_s2_tangent_t.copy()
-        self.runtime_s2_epsmin_t = existing.runtime_s2_epsmin_t.copy()
-        self.runtime_s2_epsmax_t = existing.runtime_s2_epsmax_t.copy()
-        self.runtime_s2_epspl_t = existing.runtime_s2_epspl_t.copy()
-        self.runtime_s2_epss0_t = existing.runtime_s2_epss0_t.copy()
-        self.runtime_s2_sigs0_t = existing.runtime_s2_sigs0_t.copy()
-        self.runtime_s2_epsr_t = existing.runtime_s2_epsr_t.copy()
-        self.runtime_s2_sigr_t = existing.runtime_s2_sigr_t.copy()
-        self.runtime_s2_kon_t = existing.runtime_s2_kon_t.copy()
-        self.runtime_c2_committed_in_trial_bank = existing.runtime_c2_committed_in_trial_bank.copy()
-        self.runtime_c2_has_trial = existing.runtime_c2_has_trial.copy()
-        self.runtime_c2_state_count = existing.runtime_c2_state_count
-        self.runtime_c2_eps_c = existing.runtime_c2_eps_c.copy()
-        self.runtime_c2_sig_c = existing.runtime_c2_sig_c.copy()
-        self.runtime_c2_tangent_c = existing.runtime_c2_tangent_c.copy()
-        self.runtime_c2_ecmin_c = existing.runtime_c2_ecmin_c.copy()
-        self.runtime_c2_dept_c = existing.runtime_c2_dept_c.copy()
-        self.runtime_c2_eps_t = existing.runtime_c2_eps_t.copy()
-        self.runtime_c2_sig_t = existing.runtime_c2_sig_t.copy()
-        self.runtime_c2_tangent_t = existing.runtime_c2_tangent_t.copy()
-        self.runtime_c2_ecmin_t = existing.runtime_c2_ecmin_t.copy()
-        self.runtime_c2_dept_t = existing.runtime_c2_dept_t.copy()
-        self.runtime_c1_state_count = existing.runtime_c1_state_count
-        self.runtime_c1_eps_c = existing.runtime_c1_eps_c.copy()
-        self.runtime_c1_sig_c = existing.runtime_c1_sig_c.copy()
-        self.runtime_c1_tangent_c = existing.runtime_c1_tangent_c.copy()
-        self.runtime_c1_min_strain_c = existing.runtime_c1_min_strain_c.copy()
-        self.runtime_c1_end_strain_c = existing.runtime_c1_end_strain_c.copy()
-        self.runtime_c1_unload_slope_c = existing.runtime_c1_unload_slope_c.copy()
-        self.runtime_c1_eps_t = existing.runtime_c1_eps_t.copy()
-        self.runtime_c1_sig_t = existing.runtime_c1_sig_t.copy()
-        self.runtime_c1_tangent_t = existing.runtime_c1_tangent_t.copy()
-        self.runtime_c1_min_strain_t = existing.runtime_c1_min_strain_t.copy()
-        self.runtime_c1_end_strain_t = existing.runtime_c1_end_strain_t.copy()
-        self.runtime_c1_unload_slope_t = existing.runtime_c1_unload_slope_t.copy()
-        self.runtime_s1_state_count = existing.runtime_s1_state_count
-        self.runtime_s1_eps_c = existing.runtime_s1_eps_c.copy()
-        self.runtime_s1_sig_c = existing.runtime_s1_sig_c.copy()
-        self.runtime_s1_tangent_c = existing.runtime_s1_tangent_c.copy()
-        self.runtime_s1_eps_p_c = existing.runtime_s1_eps_p_c.copy()
-        self.runtime_s1_alpha_c = existing.runtime_s1_alpha_c.copy()
-        self.runtime_s1_eps_t = existing.runtime_s1_eps_t.copy()
-        self.runtime_s1_sig_t = existing.runtime_s1_sig_t.copy()
-        self.runtime_s1_tangent_t = existing.runtime_s1_tangent_t.copy()
-        self.runtime_s1_eps_p_t = existing.runtime_s1_eps_p_t.copy()
-        self.runtime_s1_alpha_t = existing.runtime_s1_alpha_t.copy()
-        self.runtime_other_states = existing.runtime_other_states.copy()
+    def __init__(out self, *, copy: Self):
+        self.fiber_offset = copy.fiber_offset
+        self.fiber_count = copy.fiber_count
+        self.y_bar = copy.y_bar
+        self.z_bar = copy.z_bar
+        self.added_shear_flexibility_y = copy.added_shear_flexibility_y
+        self.added_shear_flexibility_z = copy.added_shear_flexibility_z
+        self.elastic_count = copy.elastic_count
+        self.nonlinear_count = copy.nonlinear_count
+        self.has_nonelastic = copy.has_nonelastic
+        self.all_def_indices = copy.all_def_indices.copy()
+        self.elastic_k11 = copy.elastic_k11
+        self.elastic_k12 = copy.elastic_k12
+        self.elastic_k13 = copy.elastic_k13
+        self.elastic_k22 = copy.elastic_k22
+        self.elastic_k23 = copy.elastic_k23
+        self.elastic_k33 = copy.elastic_k33
+        self.elastic_f12 = copy.elastic_f12
+        self.elastic_f13 = copy.elastic_f13
+        self.steel02_count = copy.steel02_count
+        self.steel02_padded_count = copy.steel02_padded_count
+        self.steel02_instance_stride = copy.steel02_instance_stride
+        self.steel02_single_definition = copy.steel02_single_definition
+        self.steel02_only_single_def = copy.steel02_only_single_def
+        self.steel02_single_mat_def = copy.steel02_single_mat_def
+        self.steel02_y_rel = copy.steel02_y_rel.copy()
+        self.steel02_z_rel = copy.steel02_z_rel.copy()
+        self.steel02_area = copy.steel02_area.copy()
+        self.steel02_group_offsets = copy.steel02_group_offsets.copy()
+        self.steel02_group_counts = copy.steel02_group_counts.copy()
+        self.steel02_group_padded_counts = copy.steel02_group_padded_counts.copy()
+        self.steel02_group_mat_defs = copy.steel02_group_mat_defs.copy()
+        self.concrete02_count = copy.concrete02_count
+        self.concrete02_padded_count = copy.concrete02_padded_count
+        self.concrete02_instance_stride = copy.concrete02_instance_stride
+        self.concrete02_single_definition = copy.concrete02_single_definition
+        self.concrete02_single_mat_def = copy.concrete02_single_mat_def
+        self.concrete02_y_rel = copy.concrete02_y_rel.copy()
+        self.concrete02_z_rel = copy.concrete02_z_rel.copy()
+        self.concrete02_area = copy.concrete02_area.copy()
+        self.concrete02_group_offsets = copy.concrete02_group_offsets.copy()
+        self.concrete02_group_counts = copy.concrete02_group_counts.copy()
+        self.concrete02_group_padded_counts = copy.concrete02_group_padded_counts.copy()
+        self.concrete02_group_mat_defs = copy.concrete02_group_mat_defs.copy()
+        self.concrete01_count = copy.concrete01_count
+        self.concrete01_padded_count = copy.concrete01_padded_count
+        self.concrete01_instance_stride = copy.concrete01_instance_stride
+        self.concrete01_single_definition = copy.concrete01_single_definition
+        self.concrete01_single_mat_def = copy.concrete01_single_mat_def
+        self.concrete01_y_rel = copy.concrete01_y_rel.copy()
+        self.concrete01_z_rel = copy.concrete01_z_rel.copy()
+        self.concrete01_area = copy.concrete01_area.copy()
+        self.concrete01_group_offsets = copy.concrete01_group_offsets.copy()
+        self.concrete01_group_counts = copy.concrete01_group_counts.copy()
+        self.concrete01_group_padded_counts = copy.concrete01_group_padded_counts.copy()
+        self.concrete01_group_mat_defs = copy.concrete01_group_mat_defs.copy()
+        self.steel01_count = copy.steel01_count
+        self.steel01_padded_count = copy.steel01_padded_count
+        self.steel01_instance_stride = copy.steel01_instance_stride
+        self.steel01_single_definition = copy.steel01_single_definition
+        self.steel01_single_mat_def = copy.steel01_single_mat_def
+        self.steel01_y_rel = copy.steel01_y_rel.copy()
+        self.steel01_z_rel = copy.steel01_z_rel.copy()
+        self.steel01_area = copy.steel01_area.copy()
+        self.steel01_group_offsets = copy.steel01_group_offsets.copy()
+        self.steel01_group_counts = copy.steel01_group_counts.copy()
+        self.steel01_group_padded_counts = copy.steel01_group_padded_counts.copy()
+        self.steel01_group_mat_defs = copy.steel01_group_mat_defs.copy()
+        self.other_count = copy.other_count
+        self.other_y_rel = copy.other_y_rel.copy()
+        self.other_z_rel = copy.other_z_rel.copy()
+        self.other_area = copy.other_area.copy()
+        self.other_mat_defs = copy.other_mat_defs.copy()
+        self.runtime_state_offset_base = copy.runtime_state_offset_base
+        self.runtime_state_count = copy.runtime_state_count
+        self.runtime_instance_count = copy.runtime_instance_count
+        self.runtime_s2_state_count = copy.runtime_s2_state_count
+        self.runtime_s2_eps_c = copy.runtime_s2_eps_c.copy()
+        self.runtime_s2_sig_c = copy.runtime_s2_sig_c.copy()
+        self.runtime_s2_tangent_c = copy.runtime_s2_tangent_c.copy()
+        self.runtime_s2_epsmin_c = copy.runtime_s2_epsmin_c.copy()
+        self.runtime_s2_epsmax_c = copy.runtime_s2_epsmax_c.copy()
+        self.runtime_s2_epspl_c = copy.runtime_s2_epspl_c.copy()
+        self.runtime_s2_epss0_c = copy.runtime_s2_epss0_c.copy()
+        self.runtime_s2_sigs0_c = copy.runtime_s2_sigs0_c.copy()
+        self.runtime_s2_epsr_c = copy.runtime_s2_epsr_c.copy()
+        self.runtime_s2_sigr_c = copy.runtime_s2_sigr_c.copy()
+        self.runtime_s2_kon_c = copy.runtime_s2_kon_c.copy()
+        self.runtime_s2_eps_t = copy.runtime_s2_eps_t.copy()
+        self.runtime_s2_sig_t = copy.runtime_s2_sig_t.copy()
+        self.runtime_s2_tangent_t = copy.runtime_s2_tangent_t.copy()
+        self.runtime_s2_epsmin_t = copy.runtime_s2_epsmin_t.copy()
+        self.runtime_s2_epsmax_t = copy.runtime_s2_epsmax_t.copy()
+        self.runtime_s2_epspl_t = copy.runtime_s2_epspl_t.copy()
+        self.runtime_s2_epss0_t = copy.runtime_s2_epss0_t.copy()
+        self.runtime_s2_sigs0_t = copy.runtime_s2_sigs0_t.copy()
+        self.runtime_s2_epsr_t = copy.runtime_s2_epsr_t.copy()
+        self.runtime_s2_sigr_t = copy.runtime_s2_sigr_t.copy()
+        self.runtime_s2_kon_t = copy.runtime_s2_kon_t.copy()
+        self.runtime_c2_committed_in_trial_bank = copy.runtime_c2_committed_in_trial_bank.copy()
+        self.runtime_c2_has_trial = copy.runtime_c2_has_trial.copy()
+        self.runtime_c2_state_count = copy.runtime_c2_state_count
+        self.runtime_c2_eps_c = copy.runtime_c2_eps_c.copy()
+        self.runtime_c2_sig_c = copy.runtime_c2_sig_c.copy()
+        self.runtime_c2_tangent_c = copy.runtime_c2_tangent_c.copy()
+        self.runtime_c2_ecmin_c = copy.runtime_c2_ecmin_c.copy()
+        self.runtime_c2_dept_c = copy.runtime_c2_dept_c.copy()
+        self.runtime_c2_eps_t = copy.runtime_c2_eps_t.copy()
+        self.runtime_c2_sig_t = copy.runtime_c2_sig_t.copy()
+        self.runtime_c2_tangent_t = copy.runtime_c2_tangent_t.copy()
+        self.runtime_c2_ecmin_t = copy.runtime_c2_ecmin_t.copy()
+        self.runtime_c2_dept_t = copy.runtime_c2_dept_t.copy()
+        self.runtime_c1_state_count = copy.runtime_c1_state_count
+        self.runtime_c1_eps_c = copy.runtime_c1_eps_c.copy()
+        self.runtime_c1_sig_c = copy.runtime_c1_sig_c.copy()
+        self.runtime_c1_tangent_c = copy.runtime_c1_tangent_c.copy()
+        self.runtime_c1_min_strain_c = copy.runtime_c1_min_strain_c.copy()
+        self.runtime_c1_end_strain_c = copy.runtime_c1_end_strain_c.copy()
+        self.runtime_c1_unload_slope_c = copy.runtime_c1_unload_slope_c.copy()
+        self.runtime_c1_eps_t = copy.runtime_c1_eps_t.copy()
+        self.runtime_c1_sig_t = copy.runtime_c1_sig_t.copy()
+        self.runtime_c1_tangent_t = copy.runtime_c1_tangent_t.copy()
+        self.runtime_c1_min_strain_t = copy.runtime_c1_min_strain_t.copy()
+        self.runtime_c1_end_strain_t = copy.runtime_c1_end_strain_t.copy()
+        self.runtime_c1_unload_slope_t = copy.runtime_c1_unload_slope_t.copy()
+        self.runtime_s1_state_count = copy.runtime_s1_state_count
+        self.runtime_s1_eps_c = copy.runtime_s1_eps_c.copy()
+        self.runtime_s1_sig_c = copy.runtime_s1_sig_c.copy()
+        self.runtime_s1_tangent_c = copy.runtime_s1_tangent_c.copy()
+        self.runtime_s1_eps_p_c = copy.runtime_s1_eps_p_c.copy()
+        self.runtime_s1_alpha_c = copy.runtime_s1_alpha_c.copy()
+        self.runtime_s1_eps_t = copy.runtime_s1_eps_t.copy()
+        self.runtime_s1_sig_t = copy.runtime_s1_sig_t.copy()
+        self.runtime_s1_tangent_t = copy.runtime_s1_tangent_t.copy()
+        self.runtime_s1_eps_p_t = copy.runtime_s1_eps_p_t.copy()
+        self.runtime_s1_alpha_t = copy.runtime_s1_alpha_t.copy()
+        self.runtime_other_states = copy.runtime_other_states.copy()
 
 
 struct FiberSection3dResponse(Defaultable, ImplicitlyCopyable, Movable):
@@ -504,7 +504,7 @@ struct FiberSection3dResponse(Defaultable, ImplicitlyCopyable, Movable):
     var k23: Float64
     var k33: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.axial_force = 0.0
         self.moment_y = 0.0
         self.moment_z = 0.0
@@ -515,7 +515,7 @@ struct FiberSection3dResponse(Defaultable, ImplicitlyCopyable, Movable):
         self.k23 = 0.0
         self.k33 = 0.0
 
-    fn __init__(
+    def __init__(
         out self,
         axial_force: Float64,
         moment_y: Float64,
@@ -538,7 +538,7 @@ struct FiberSection3dResponse(Defaultable, ImplicitlyCopyable, Movable):
         self.k33 = k33
 
 
-fn _resolve_uniaxial_def_index(mat_id: Int, uniaxial_def_by_id: List[Int]) -> Int:
+def _resolve_uniaxial_def_index(mat_id: Int, uniaxial_def_by_id: List[Int]) -> Int:
     if mat_id < 0:
         abort("FiberSection3d material id must be >= 0")
     if mat_id >= len(uniaxial_def_by_id) or uniaxial_def_by_id[mat_id] < 0:
@@ -546,7 +546,7 @@ fn _resolve_uniaxial_def_index(mat_id: Int, uniaxial_def_by_id: List[Int]) -> In
     return uniaxial_def_by_id[mat_id]
 
 
-fn _fiber_section3d_pack_grouped_family(
+def _fiber_section3d_pack_grouped_family(
     raw_def_indices: List[Int],
     raw_y_rel: List[Float64],
     raw_z_rel: List[Float64],
@@ -559,7 +559,7 @@ fn _fiber_section3d_pack_grouped_family(
     mut group_counts: List[Int],
     mut group_padded_counts: List[Int],
     mut group_mat_defs: List[UniMaterialDef],
-) -> (Int, Int, Bool, UniMaterialDef):
+) -> Tuple[Int, Int, Bool, UniMaterialDef]:
     var raw_count = len(raw_def_indices)
     if raw_count <= 0:
         return (0, 0, False, UniMaterialDef())
@@ -609,7 +609,7 @@ fn _fiber_section3d_pack_grouped_family(
     return (raw_count, padded_count, is_single, single_def)
 
 
-fn _build_fiber_section3d_def(
+def _build_fiber_section3d_def(
     fiber_offset: Int,
     fiber_count: Int,
     y_bar: Float64,
@@ -821,7 +821,7 @@ fn _build_fiber_section3d_def(
     return sec_def^
 
 
-fn fiber_section3d_runtime_reserve_instances(mut sec_def: FiberSection3dDef, total_instances: Int):
+def fiber_section3d_runtime_reserve_instances(mut sec_def: FiberSection3dDef, total_instances: Int):
     if total_instances <= 0:
         return
     if sec_def.steel02_instance_stride > 0:
@@ -892,7 +892,7 @@ fn fiber_section3d_runtime_reserve_instances(mut sec_def: FiberSection3dDef, tot
         sec_def.runtime_other_states.reserve(total_instances * sec_def.other_count)
 
 
-fn fiber_section3d_runtime_alloc_instances(
+def fiber_section3d_runtime_alloc_instances(
     mut sec_def: FiberSection3dDef, instance_count: Int
 ) -> Int:
     if instance_count <= 0:
@@ -983,17 +983,17 @@ fn fiber_section3d_runtime_alloc_instances(
                     var base = old_s2 + inst * stride + g_off
                     for k in range(g_pad):
                         var slot = base + k
-                        tan_c_ptr[slot] = e0
-                        tan_t_ptr[slot] = e0
-                        emin_c_ptr[slot] = -epsy
-                        emin_t_ptr[slot] = -epsy
-                        emax_c_ptr[slot] = epsy
-                        emax_t_ptr[slot] = epsy
+                        tan_c_ptr[unsafe_offset=slot] = e0
+                        tan_t_ptr[unsafe_offset=slot] = e0
+                        emin_c_ptr[unsafe_offset=slot] = -epsy
+                        emin_t_ptr[unsafe_offset=slot] = -epsy
+                        emax_c_ptr[unsafe_offset=slot] = epsy
+                        emax_t_ptr[unsafe_offset=slot] = epsy
                         if has_sigini:
-                            eps_c_ptr[slot] = epsini
-                            eps_t_ptr[slot] = epsini
-                            sig_c_ptr[slot] = sigini
-                            sig_t_ptr[slot] = sigini
+                            eps_c_ptr[unsafe_offset=slot] = epsini
+                            eps_t_ptr[unsafe_offset=slot] = epsini
+                            sig_c_ptr[unsafe_offset=slot] = sigini
+                            sig_t_ptr[unsafe_offset=slot] = sigini
         sec_def.runtime_s2_state_count = new_s2
 
     if sec_def.concrete02_instance_stride > 0:
@@ -1034,8 +1034,8 @@ fn fiber_section3d_runtime_alloc_instances(
                 for inst in range(instance_count):
                     var base = old_c2 + inst * stride + g_off
                     for k in range(g_pad):
-                        tan_c_ptr[base + k] = ec0
-                        tan_t_ptr[base + k] = ec0
+                        tan_c_ptr[unsafe_offset=base + k] = ec0
+                        tan_t_ptr[unsafe_offset=base + k] = ec0
         sec_def.runtime_c2_committed_in_trial_bank.resize(
             sec_def.runtime_instance_count + instance_count, False
         )
@@ -1086,10 +1086,10 @@ fn fiber_section3d_runtime_alloc_instances(
                 for inst in range(instance_count):
                     var base = old_c1 + inst * stride + g_off
                     for k in range(g_pad):
-                        tan_c_ptr[base + k] = ec0
-                        tan_t_ptr[base + k] = ec0
-                        us_c_ptr[base + k] = ec0
-                        us_t_ptr[base + k] = ec0
+                        tan_c_ptr[unsafe_offset=base + k] = ec0
+                        tan_t_ptr[unsafe_offset=base + k] = ec0
+                        us_c_ptr[unsafe_offset=base + k] = ec0
+                        us_t_ptr[unsafe_offset=base + k] = ec0
         sec_def.runtime_c1_state_count = new_c1
 
     if sec_def.steel01_instance_stride > 0:
@@ -1130,8 +1130,8 @@ fn fiber_section3d_runtime_alloc_instances(
                 for inst in range(instance_count):
                     var base = old_s1 + inst * stride + g_off
                     for k in range(g_pad):
-                        tan_c_ptr[base + k] = e0
-                        tan_t_ptr[base + k] = e0
+                        tan_c_ptr[unsafe_offset=base + k] = e0
+                        tan_t_ptr[unsafe_offset=base + k] = e0
         sec_def.runtime_s1_state_count = new_s1
 
     if sec_def.other_count > 0:
@@ -1147,7 +1147,7 @@ fn fiber_section3d_runtime_alloc_instances(
 # These arrays can start at any SIMD alignment. Use unaligned accesses
 # directly to keep the alignment checks out of the material-point loops.
 @always_inline
-fn _fiber_section3d_runtime_apply_steel02_group_simd[
+def _fiber_section3d_runtime_apply_steel02_group_simd[
     width: Int
 ](
     mut sec_def: FiberSection3dDef,
@@ -1237,23 +1237,23 @@ fn _fiber_section3d_runtime_apply_steel02_group_simd[
     while i < count:
         var fi = family_offset + i
         var slot = slot_start + i
-        var y_vec = y_ptr.load[width=width, alignment=1](fi)
-        var z_vec = z_ptr.load[width=width, alignment=1](fi)
-        var area_vec = area_ptr.load[width=width, alignment=1](fi)
+        var y_vec = y_ptr.unsafe_load[width=width, alignment=1](fi)
+        var z_vec = z_ptr.unsafe_load[width=width, alignment=1](fi)
+        var area_vec = area_ptr.unsafe_load[width=width, alignment=1](fi)
         var trial_eps = eps0_vec + z_vec * ky_vec - y_vec * kz_vec
 
         var step = _steel02_eval_simd_step[width](
             trial_eps,
-            eps_c_ptr.load[width=width, alignment=1](slot),
-            sig_c_ptr.load[width=width, alignment=1](slot),
-            tan_c_ptr.load[width=width, alignment=1](slot),
-            emin_c_ptr.load[width=width, alignment=1](slot),
-            emax_c_ptr.load[width=width, alignment=1](slot),
-            epl_c_ptr.load[width=width, alignment=1](slot),
-            es0_c_ptr.load[width=width, alignment=1](slot),
-            ss0_c_ptr.load[width=width, alignment=1](slot),
-            er_c_ptr.load[width=width, alignment=1](slot),
-            sr_c_ptr.load[width=width, alignment=1](slot),
+            eps_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            sig_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            tan_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            emin_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            emax_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            epl_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            es0_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            ss0_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            er_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            sr_c_ptr.unsafe_load[width=width, alignment=1](slot),
             load_int32_ptr_contiguous_simd[width](kon_c_ptr, slot),
             fy,
             e0,
@@ -1270,16 +1270,16 @@ fn _fiber_section3d_runtime_apply_steel02_group_simd[
             pos_inv_denom,
             neg_inv_denom,
         )
-        eps_t_ptr.store[width=width, alignment=1](slot, step[0])
-        sig_t_ptr.store[width=width, alignment=1](slot, step[1])
-        tan_t_ptr.store[width=width, alignment=1](slot, step[2])
-        emin_t_ptr.store[width=width, alignment=1](slot, step[3])
-        emax_t_ptr.store[width=width, alignment=1](slot, step[4])
-        epl_t_ptr.store[width=width, alignment=1](slot, step[5])
-        es0_t_ptr.store[width=width, alignment=1](slot, step[6])
-        ss0_t_ptr.store[width=width, alignment=1](slot, step[7])
-        er_t_ptr.store[width=width, alignment=1](slot, step[8])
-        sr_t_ptr.store[width=width, alignment=1](slot, step[9])
+        eps_t_ptr.unsafe_store[width=width, alignment=1](slot, step[0])
+        sig_t_ptr.unsafe_store[width=width, alignment=1](slot, step[1])
+        tan_t_ptr.unsafe_store[width=width, alignment=1](slot, step[2])
+        emin_t_ptr.unsafe_store[width=width, alignment=1](slot, step[3])
+        emax_t_ptr.unsafe_store[width=width, alignment=1](slot, step[4])
+        epl_t_ptr.unsafe_store[width=width, alignment=1](slot, step[5])
+        es0_t_ptr.unsafe_store[width=width, alignment=1](slot, step[6])
+        ss0_t_ptr.unsafe_store[width=width, alignment=1](slot, step[7])
+        er_t_ptr.unsafe_store[width=width, alignment=1](slot, step[8])
+        sr_t_ptr.unsafe_store[width=width, alignment=1](slot, step[9])
         store_int32_ptr_contiguous_simd[width](kon_t_ptr, slot, step[10])
 
         var fs = step[1] * area_vec
@@ -1309,7 +1309,7 @@ fn _fiber_section3d_runtime_apply_steel02_group_simd[
 
 
 @always_inline
-fn _fiber_section3d_runtime_apply_concrete02_group_simd[
+def _fiber_section3d_runtime_apply_concrete02_group_simd[
     width: Int
 ](
     mut sec_def: FiberSection3dDef,
@@ -1357,17 +1357,17 @@ fn _fiber_section3d_runtime_apply_concrete02_group_simd[
     var y_ptr = sec_def.concrete02_y_rel.unsafe_ptr()
     var z_ptr = sec_def.concrete02_z_rel.unsafe_ptr()
     var area_ptr = sec_def.concrete02_area.unsafe_ptr()
-    var eps_c_ptr: UnsafePointer[Float64] = sec_def.runtime_c2_eps_c.unsafe_ptr()
-    var sig_c_ptr: UnsafePointer[Float64] = sec_def.runtime_c2_sig_c.unsafe_ptr()
-    var tan_c_ptr: UnsafePointer[Float64] = sec_def.runtime_c2_tangent_c.unsafe_ptr()
-    var ecmin_c_ptr: UnsafePointer[Float64] = sec_def.runtime_c2_ecmin_c.unsafe_ptr()
-    var dept_c_ptr: UnsafePointer[Float64] = sec_def.runtime_c2_dept_c.unsafe_ptr()
+    var eps_c_ptr = unsafe_untrack(sec_def.runtime_c2_eps_c.unsafe_ptr())
+    var sig_c_ptr = unsafe_untrack(sec_def.runtime_c2_sig_c.unsafe_ptr())
+    var tan_c_ptr = unsafe_untrack(sec_def.runtime_c2_tangent_c.unsafe_ptr())
+    var ecmin_c_ptr = unsafe_untrack(sec_def.runtime_c2_ecmin_c.unsafe_ptr())
+    var dept_c_ptr = unsafe_untrack(sec_def.runtime_c2_dept_c.unsafe_ptr())
 
-    var eps_t_ptr: UnsafePointer[Float64] = sec_def.runtime_c2_eps_t.unsafe_ptr()
-    var sig_t_ptr: UnsafePointer[Float64] = sec_def.runtime_c2_sig_t.unsafe_ptr()
-    var tan_t_ptr: UnsafePointer[Float64] = sec_def.runtime_c2_tangent_t.unsafe_ptr()
-    var ecmin_t_ptr: UnsafePointer[Float64] = sec_def.runtime_c2_ecmin_t.unsafe_ptr()
-    var dept_t_ptr: UnsafePointer[Float64] = sec_def.runtime_c2_dept_t.unsafe_ptr()
+    var eps_t_ptr = unsafe_untrack(sec_def.runtime_c2_eps_t.unsafe_ptr())
+    var sig_t_ptr = unsafe_untrack(sec_def.runtime_c2_sig_t.unsafe_ptr())
+    var tan_t_ptr = unsafe_untrack(sec_def.runtime_c2_tangent_t.unsafe_ptr())
+    var ecmin_t_ptr = unsafe_untrack(sec_def.runtime_c2_ecmin_t.unsafe_ptr())
+    var dept_t_ptr = unsafe_untrack(sec_def.runtime_c2_dept_t.unsafe_ptr())
     if committed_in_trial_bank:
         swap(eps_c_ptr, eps_t_ptr)
         swap(sig_c_ptr, sig_t_ptr)
@@ -1389,18 +1389,18 @@ fn _fiber_section3d_runtime_apply_concrete02_group_simd[
     while i < count:
         var fi = family_offset + i
         var slot = slot_start + i
-        var y_vec = y_ptr.load[width=width, alignment=1](fi)
-        var z_vec = z_ptr.load[width=width, alignment=1](fi)
-        var area_vec = area_ptr.load[width=width, alignment=1](fi)
+        var y_vec = y_ptr.unsafe_load[width=width, alignment=1](fi)
+        var z_vec = z_ptr.unsafe_load[width=width, alignment=1](fi)
+        var area_vec = area_ptr.unsafe_load[width=width, alignment=1](fi)
         var strain = eps0_vec + z_vec * ky_vec - y_vec * kz_vec
 
         var step = _concrete02_eval_simd_step[width](
             strain,
-            eps_c_ptr.load[width=width, alignment=1](slot),
-            sig_c_ptr.load[width=width, alignment=1](slot),
-            tan_c_ptr.load[width=width, alignment=1](slot),
-            ecmin_c_ptr.load[width=width, alignment=1](slot),
-            dept_c_ptr.load[width=width, alignment=1](slot),
+            eps_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            sig_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            tan_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            ecmin_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            dept_c_ptr.unsafe_load[width=width, alignment=1](slot),
             fc,
             epsc0,
             fcu,
@@ -1413,11 +1413,11 @@ fn _fiber_section3d_runtime_apply_concrete02_group_simd[
             epsr,
             sigmr,
         )
-        eps_t_ptr.store[width=width, alignment=1](slot, strain)
-        sig_t_ptr.store[width=width, alignment=1](slot, step[0])
-        tan_t_ptr.store[width=width, alignment=1](slot, step[1])
-        ecmin_t_ptr.store[width=width, alignment=1](slot, step[2])
-        dept_t_ptr.store[width=width, alignment=1](slot, step[3])
+        eps_t_ptr.unsafe_store[width=width, alignment=1](slot, strain)
+        sig_t_ptr.unsafe_store[width=width, alignment=1](slot, step[0])
+        tan_t_ptr.unsafe_store[width=width, alignment=1](slot, step[1])
+        ecmin_t_ptr.unsafe_store[width=width, alignment=1](slot, step[2])
+        dept_t_ptr.unsafe_store[width=width, alignment=1](slot, step[3])
 
         var fs = step[0] * area_vec
         var ks = step[1] * area_vec
@@ -1446,7 +1446,7 @@ fn _fiber_section3d_runtime_apply_concrete02_group_simd[
 
 
 @always_inline
-fn _fiber_section3d_runtime_apply_concrete01_group_simd[
+def _fiber_section3d_runtime_apply_concrete01_group_simd[
     width: Int
 ](
     mut sec_def: FiberSection3dDef,
@@ -1519,19 +1519,19 @@ fn _fiber_section3d_runtime_apply_concrete01_group_simd[
     while i < count:
         var fi = family_offset + i
         var slot = slot_start + i
-        var y_vec = y_ptr.load[width=width, alignment=1](fi)
-        var z_vec = z_ptr.load[width=width, alignment=1](fi)
-        var area_vec = area_ptr.load[width=width, alignment=1](fi)
+        var y_vec = y_ptr.unsafe_load[width=width, alignment=1](fi)
+        var z_vec = z_ptr.unsafe_load[width=width, alignment=1](fi)
+        var area_vec = area_ptr.unsafe_load[width=width, alignment=1](fi)
         var strain = eps0_vec + z_vec * ky_vec - y_vec * kz_vec
 
         var step = _concrete01_eval_simd_step[width](
             strain,
-            eps_c_ptr.load[width=width, alignment=1](slot),
-            sig_c_ptr.load[width=width, alignment=1](slot),
-            tan_c_ptr.load[width=width, alignment=1](slot),
-            min_c_ptr.load[width=width, alignment=1](slot),
-            end_c_ptr.load[width=width, alignment=1](slot),
-            us_c_ptr.load[width=width, alignment=1](slot),
+            eps_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            sig_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            tan_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            min_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            end_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            us_c_ptr.unsafe_load[width=width, alignment=1](slot),
             fpc,
             epsc0,
             fpcu,
@@ -1539,12 +1539,12 @@ fn _fiber_section3d_runtime_apply_concrete01_group_simd[
             ec0,
             softening_tangent,
         )
-        eps_t_ptr.store[width=width, alignment=1](slot, strain)
-        sig_t_ptr.store[width=width, alignment=1](slot, step[0])
-        tan_t_ptr.store[width=width, alignment=1](slot, step[1])
-        min_t_ptr.store[width=width, alignment=1](slot, step[2])
-        end_t_ptr.store[width=width, alignment=1](slot, step[3])
-        us_t_ptr.store[width=width, alignment=1](slot, step[4])
+        eps_t_ptr.unsafe_store[width=width, alignment=1](slot, strain)
+        sig_t_ptr.unsafe_store[width=width, alignment=1](slot, step[0])
+        tan_t_ptr.unsafe_store[width=width, alignment=1](slot, step[1])
+        min_t_ptr.unsafe_store[width=width, alignment=1](slot, step[2])
+        end_t_ptr.unsafe_store[width=width, alignment=1](slot, step[3])
+        us_t_ptr.unsafe_store[width=width, alignment=1](slot, step[4])
 
         var fs = step[0] * area_vec
         var ks = step[1] * area_vec
@@ -1573,7 +1573,7 @@ fn _fiber_section3d_runtime_apply_concrete01_group_simd[
 
 
 @always_inline
-fn _fiber_section3d_runtime_apply_steel01_group_simd[
+def _fiber_section3d_runtime_apply_steel01_group_simd[
     width: Int
 ](
     mut sec_def: FiberSection3dDef,
@@ -1642,26 +1642,26 @@ fn _fiber_section3d_runtime_apply_steel01_group_simd[
     while i < count:
         var fi = family_offset + i
         var slot = slot_start + i
-        var y_vec = y_ptr.load[width=width, alignment=1](fi)
-        var z_vec = z_ptr.load[width=width, alignment=1](fi)
-        var area_vec = area_ptr.load[width=width, alignment=1](fi)
+        var y_vec = y_ptr.unsafe_load[width=width, alignment=1](fi)
+        var z_vec = z_ptr.unsafe_load[width=width, alignment=1](fi)
+        var area_vec = area_ptr.unsafe_load[width=width, alignment=1](fi)
         var strain = eps0_vec + z_vec * ky_vec - y_vec * kz_vec
 
         var step = _steel01_eval_simd_step[width](
             strain,
-            eps_p_c_ptr.load[width=width, alignment=1](slot),
-            alpha_c_ptr.load[width=width, alignment=1](slot),
+            eps_p_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            alpha_c_ptr.unsafe_load[width=width, alignment=1](slot),
             fy,
             e0,
             h,
             inv_e0_plus_h,
             e_ep,
         )
-        eps_t_ptr.store[width=width, alignment=1](slot, strain)
-        sig_t_ptr.store[width=width, alignment=1](slot, step[0])
-        tan_t_ptr.store[width=width, alignment=1](slot, step[1])
-        eps_p_t_ptr.store[width=width, alignment=1](slot, step[2])
-        alpha_t_ptr.store[width=width, alignment=1](slot, step[3])
+        eps_t_ptr.unsafe_store[width=width, alignment=1](slot, strain)
+        sig_t_ptr.unsafe_store[width=width, alignment=1](slot, step[0])
+        tan_t_ptr.unsafe_store[width=width, alignment=1](slot, step[1])
+        eps_p_t_ptr.unsafe_store[width=width, alignment=1](slot, step[2])
+        alpha_t_ptr.unsafe_store[width=width, alignment=1](slot, step[3])
 
         var fs = step[0] * area_vec
         var ks = step[1] * area_vec
@@ -1690,7 +1690,7 @@ fn _fiber_section3d_runtime_apply_steel01_group_simd[
 
 
 @always_inline
-fn _fiber_section3d_commit_steel02_range_simd[
+def _fiber_section3d_commit_steel02_range_simd[
     width: Int
 ](mut sec_def: FiberSection3dDef, slot_start: Int, count: Int):
     if count <= 0:
@@ -1755,7 +1755,7 @@ fn _fiber_section3d_commit_steel02_range_simd[
 
 
 @always_inline
-fn _fiber_section3d_revert_steel02_range_simd[
+def _fiber_section3d_revert_steel02_range_simd[
     width: Int
 ](mut sec_def: FiberSection3dDef, slot_start: Int, count: Int):
     if count <= 0:
@@ -1820,22 +1820,20 @@ fn _fiber_section3d_revert_steel02_range_simd[
 
 
 @always_inline
-fn _fiber_section3d_finish_concrete02_trial[
+def _fiber_section3d_finish_concrete02_trial[
     commit: Bool
 ](mut sec_def: FiberSection3dDef, first: Int, end: Int):
     var committed = sec_def.runtime_c2_committed_in_trial_bank.unsafe_ptr()
     var has_trial = sec_def.runtime_c2_has_trial.unsafe_ptr()
     for inst in range(first, end):
-
-        @parameter
-        if commit:
-            if has_trial[inst]:
-                committed[inst] = not committed[inst]
-        has_trial[inst] = False
+        comptime if commit:
+            if has_trial[unsafe_offset=inst]:
+                committed[unsafe_offset=inst] = not committed[unsafe_offset=inst]
+        has_trial[unsafe_offset=inst] = False
 
 
 @always_inline
-fn _fiber_section3d_commit_concrete01_range_simd[
+def _fiber_section3d_commit_concrete01_range_simd[
     width: Int
 ](mut sec_def: FiberSection3dDef, slot_start: Int, count: Int):
     if count <= 0:
@@ -1877,7 +1875,7 @@ fn _fiber_section3d_commit_concrete01_range_simd[
 
 
 @always_inline
-fn _fiber_section3d_revert_concrete01_range_simd[
+def _fiber_section3d_revert_concrete01_range_simd[
     width: Int
 ](mut sec_def: FiberSection3dDef, slot_start: Int, count: Int):
     if count <= 0:
@@ -1919,7 +1917,7 @@ fn _fiber_section3d_revert_concrete01_range_simd[
 
 
 @always_inline
-fn _fiber_section3d_commit_steel01_range_simd[
+def _fiber_section3d_commit_steel01_range_simd[
     width: Int
 ](mut sec_def: FiberSection3dDef, slot_start: Int, count: Int):
     if count <= 0:
@@ -1954,7 +1952,7 @@ fn _fiber_section3d_commit_steel01_range_simd[
 
 
 @always_inline
-fn _fiber_section3d_revert_steel01_range_simd[
+def _fiber_section3d_revert_steel01_range_simd[
     width: Int
 ](mut sec_def: FiberSection3dDef, slot_start: Int, count: Int):
     if count <= 0:
@@ -1988,7 +1986,7 @@ fn _fiber_section3d_revert_steel01_range_simd[
     )
 
 
-fn _append_rect_patch_cells(
+def _append_rect_patch_cells(
     patch: PythonObject,
     uniaxial_def_by_id: List[Int],
     mut fibers: List[FiberCell],
@@ -2039,7 +2037,7 @@ fn _append_rect_patch_cells(
             qz_sum += area * y
 
 
-fn _append_quadr_patch_cells(
+def _append_quadr_patch_cells(
     patch: PythonObject,
     uniaxial_def_by_id: List[Int],
     mut fibers: List[FiberCell],
@@ -2142,7 +2140,7 @@ fn _append_quadr_patch_cells(
             qz_sum += area * yc
 
 
-fn _append_straight_layer_cells(
+def _append_straight_layer_cells(
     layer: PythonObject,
     uniaxial_def_by_id: List[Int],
     mut fibers: List[FiberCell],
@@ -2183,7 +2181,7 @@ fn _append_straight_layer_cells(
         qz_sum += bar_area * y
 
 
-fn _append_circ_patch_cells(
+def _append_circ_patch_cells(
     patch: PythonObject,
     uniaxial_def_by_id: List[Int],
     mut fibers: List[FiberCell],
@@ -2231,7 +2229,7 @@ fn _append_circ_patch_cells(
             qz_sum += cell_area * y
 
 
-fn _append_circ_layer_cells(
+def _append_circ_layer_cells(
     layer: PythonObject,
     uniaxial_def_by_id: List[Int],
     mut fibers: List[FiberCell],
@@ -2266,7 +2264,7 @@ fn _append_circ_layer_cells(
         qz_sum += bar_area * y
 
 
-fn append_fiber_section3d_from_json(
+def append_fiber_section3d_from_json(
     sec: PythonObject,
     uniaxial_def_by_id: List[Int],
     uniaxial_defs: List[UniMaterialDef],
@@ -2326,7 +2324,7 @@ fn append_fiber_section3d_from_json(
     )
 
 
-fn _append_rect_patch_cells_input(
+def _append_rect_patch_cells_input(
     patch: FiberPatchInput,
     uniaxial_def_by_id: List[Int],
     mut fibers: List[FiberCell],
@@ -2377,7 +2375,7 @@ fn _append_rect_patch_cells_input(
             qz_sum += area * y
 
 
-fn _append_quadr_patch_cells_input(
+def _append_quadr_patch_cells_input(
     patch: FiberPatchInput,
     uniaxial_def_by_id: List[Int],
     mut fibers: List[FiberCell],
@@ -2480,7 +2478,7 @@ fn _append_quadr_patch_cells_input(
             qz_sum += area * yc
 
 
-fn _append_straight_layer_cells_input(
+def _append_straight_layer_cells_input(
     layer: FiberLayerInput,
     uniaxial_def_by_id: List[Int],
     mut fibers: List[FiberCell],
@@ -2521,7 +2519,7 @@ fn _append_straight_layer_cells_input(
         qz_sum += bar_area * y
 
 
-fn _append_direct_fibers_input(
+def _append_direct_fibers_input(
     section_fibers: List[FiberInput],
     fiber_offset: Int,
     fiber_count: Int,
@@ -2542,7 +2540,7 @@ fn _append_direct_fibers_input(
         qz_sum += fiber.area * fiber.y
 
 
-fn _append_circ_patch_cells_input(
+def _append_circ_patch_cells_input(
     patch: FiberPatchInput,
     uniaxial_def_by_id: List[Int],
     mut fibers: List[FiberCell],
@@ -2583,7 +2581,7 @@ fn _append_circ_patch_cells_input(
             qz_sum += cell_area * y
 
 
-fn _append_circ_layer_cells_input(
+def _append_circ_layer_cells_input(
     layer: FiberLayerInput,
     uniaxial_def_by_id: List[Int],
     mut fibers: List[FiberCell],
@@ -2611,7 +2609,7 @@ fn _append_circ_layer_cells_input(
         qz_sum += layer.bar_area * y
 
 
-fn append_fiber_section3d_from_input(
+def append_fiber_section3d_from_input(
     sec: SectionInput,
     fiber_patches: List[FiberPatchInput],
     fiber_layers: List[FiberLayerInput],
@@ -2685,7 +2683,7 @@ fn append_fiber_section3d_from_input(
     )
 
 
-fn fiber_section3d_init_states(
+def fiber_section3d_init_states(
     mut defs: List[FiberSection3dDef],
     fibers: List[FiberCell],
     uniaxial_defs: List[UniMaterialDef],
@@ -2716,7 +2714,7 @@ fn fiber_section3d_init_states(
 
 
 @always_inline
-fn _fiber_section3d_runtime_instance_index(
+def _fiber_section3d_runtime_instance_index(
     sec_def: FiberSection3dDef, section_state_offset: Int, section_state_count: Int
 ) -> Int:
     if section_state_count != sec_def.fiber_count:
@@ -2727,7 +2725,7 @@ fn _fiber_section3d_runtime_instance_index(
     return local_offset // sec_def.fiber_count
 
 
-fn fiber_section3d_set_trial_from_offset(
+def fiber_section3d_set_trial_from_offset(
     mut sec_def: FiberSection3dDef,
     mut uniaxial_states: List[UniMaterialState],
     section_state_offset: Int,
@@ -2742,7 +2740,7 @@ fn fiber_section3d_set_trial_from_offset(
     return fiber_section3d_set_trial_instance(sec_def, inst, eps0, kappa_y, kappa_z)
 
 
-fn fiber_section3d_set_trial_instance(
+def fiber_section3d_set_trial_instance(
     mut sec_def: FiberSection3dDef,
     inst: Int,
     eps0: Float64,
@@ -3043,7 +3041,7 @@ fn fiber_section3d_set_trial_instance(
     )
 
 
-fn fiber_section3d_set_trial(
+def fiber_section3d_set_trial(
     section_index: Int,
     mut defs: List[FiberSection3dDef],
     section_uniaxial_offsets: List[Int],
@@ -3077,7 +3075,7 @@ fn fiber_section3d_set_trial(
     )
 
 
-fn fiber_section3d_commit_from_offset(
+def fiber_section3d_commit_from_offset(
     mut sec_def: FiberSection3dDef,
     mut uniaxial_states: List[UniMaterialState],
     section_state_offset: Int,
@@ -3112,7 +3110,7 @@ fn fiber_section3d_commit_from_offset(
             uniaxial_commit(sec_def.runtime_other_states[other_base + i])
 
 
-fn fiber_section3d_revert_trial_from_offset(
+def fiber_section3d_revert_trial_from_offset(
     mut sec_def: FiberSection3dDef,
     mut uniaxial_states: List[UniMaterialState],
     section_state_offset: Int,
@@ -3147,7 +3145,7 @@ fn fiber_section3d_revert_trial_from_offset(
             uniaxial_revert_trial(sec_def.runtime_other_states[other_base + i])
 
 
-fn fiber_section3d_commit(
+def fiber_section3d_commit(
     section_index: Int,
     mut defs: List[FiberSection3dDef],
     section_uniaxial_offsets: List[Int],
@@ -3165,7 +3163,7 @@ fn fiber_section3d_commit(
     fiber_section3d_commit_from_offset(sec_def, uniaxial_states, offset, count)
 
 
-fn fiber_section3d_revert_trial(
+def fiber_section3d_revert_trial(
     section_index: Int,
     mut defs: List[FiberSection3dDef],
     section_uniaxial_offsets: List[Int],
@@ -3183,7 +3181,7 @@ fn fiber_section3d_revert_trial(
     fiber_section3d_revert_trial_from_offset(sec_def, uniaxial_states, offset, count)
 
 
-fn fiber_section3d_commit_all(
+def fiber_section3d_commit_all(
     mut defs: List[FiberSection3dDef],
     section_uniaxial_offsets: List[Int],
     section_uniaxial_counts: List[Int],
@@ -3195,7 +3193,7 @@ fn fiber_section3d_commit_all(
         )
 
 
-fn fiber_section3d_revert_trial_all(
+def fiber_section3d_revert_trial_all(
     mut defs: List[FiberSection3dDef],
     section_uniaxial_offsets: List[Int],
     section_uniaxial_counts: List[Int],
@@ -3207,7 +3205,7 @@ fn fiber_section3d_revert_trial_all(
         )
 
 
-fn _fiber_section3d_store_runtime[commit: Bool](mut defs: List[FiberSection3dDef]):
+def _fiber_section3d_store_runtime[commit: Bool](mut defs: List[FiberSection3dDef]):
     var threads = 0
     for s in range(len(defs)):
         ref sec_def = defs[s]
@@ -3225,18 +3223,16 @@ fn _fiber_section3d_store_runtime[commit: Bool](mut defs: List[FiberSection3dDef
         if work == 0:
             continue
         var workers = element_worker_count(instances, work, 8192, threads)
-        var section = UnsafePointer(to=sec_def)
+        var section = unsafe_untrack(Pointer(to=sec_def))
 
-        @parameter
-        fn run(worker: Int):
+        def run(worker: Int) {imm}:
             # Start and end at instance boundaries to keep SIMD padding private.
             var start = worker * instances // workers
             var count = (worker + 1) * instances // workers - start
             ref data = section[]
             var s2_stride = data.steel02_instance_stride
 
-            @parameter
-            if commit:
+            comptime if commit:
                 _fiber_section3d_commit_steel02_range_simd[FLOAT64_SIMD_WIDTH](
                     data, start * s2_stride, count * s2_stride
                 )
@@ -3246,8 +3242,7 @@ fn _fiber_section3d_store_runtime[commit: Bool](mut defs: List[FiberSection3dDef
                 )
             var c1_stride = data.concrete01_instance_stride
 
-            @parameter
-            if commit:
+            comptime if commit:
                 _fiber_section3d_commit_concrete01_range_simd[FLOAT64_SIMD_WIDTH](
                     data, start * c1_stride, count * c1_stride
                 )
@@ -3257,8 +3252,7 @@ fn _fiber_section3d_store_runtime[commit: Bool](mut defs: List[FiberSection3dDef
                 )
             var s1_stride = data.steel01_instance_stride
 
-            @parameter
-            if commit:
+            comptime if commit:
                 _fiber_section3d_commit_steel01_range_simd[FLOAT64_SIMD_WIDTH](
                     data, start * s1_stride, count * s1_stride
                 )
@@ -3267,9 +3261,7 @@ fn _fiber_section3d_store_runtime[commit: Bool](mut defs: List[FiberSection3dDef
                     data, start * s1_stride, count * s1_stride
                 )
             for i in range(start * data.other_count, (start + count) * data.other_count):
-
-                @parameter
-                if commit:
+                comptime if commit:
                     uniaxial_commit(data.runtime_other_states[i])
                 else:
                     uniaxial_revert_trial(data.runtime_other_states[i])
@@ -3277,12 +3269,12 @@ fn _fiber_section3d_store_runtime[commit: Bool](mut defs: List[FiberSection3dDef
         if workers == 1:
             run(0)
         else:
-            parallelize[run](workers, workers)
+            strut_parallelize(run, workers)
 
 
-fn fiber_section3d_commit_runtime_all(mut defs: List[FiberSection3dDef]):
+def fiber_section3d_commit_runtime_all(mut defs: List[FiberSection3dDef]):
     _fiber_section3d_store_runtime[True](defs)
 
 
-fn fiber_section3d_revert_trial_runtime_all(mut defs: List[FiberSection3dDef]):
+def fiber_section3d_revert_trial_runtime_all(mut defs: List[FiberSection3dDef]):
     _fiber_section3d_store_runtime[False](defs)

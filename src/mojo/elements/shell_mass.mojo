@@ -1,20 +1,26 @@
 """Consistent translational mass for shell elements."""
 
-from collections import InlineArray, List
-from math import sqrt
+from std.collections import Array, List
+from std.math import sqrt
 
 
 @fieldwise_init
 struct ShellMass(ImplicitlyCopyable, Movable):
     var element: Int
-    var dofs: InlineArray[Int, 4]
-    var weights: InlineArray[Float64, 16]
+    var dofs: Array[Int, 4]
+    var weights: Array[Float64, 16]
     var node_count: Int
 
+    def __init__(out self, *, copy: Self):
+        self.element = copy.element
+        self.dofs = copy.dofs.copy()
+        self.weights = copy.weights.copy()
+        self.node_count = copy.node_count
 
-fn shell_quad_mass(
+
+def shell_quad_mass(
     x: List[Float64], y: List[Float64], z: List[Float64], rho_area: Float64
-) -> InlineArray[Float64, 16]:
+) -> Array[Float64, 16]:
     # The determinant projected onto the ShellMITC4 reference plane equals
     # the dot product of its unit normal with the natural-coordinate tangents.
     var ax = x[2] + x[1] - x[3] - x[0]
@@ -31,7 +37,7 @@ fn shell_quad_mass(
     var cy = y[0] - y[1] + y[2] - y[3]
     var cz = z[0] - z[1] + z[2] - z[3]
     var g = 1.0 / sqrt(3.0)
-    var weights = InlineArray[Float64, 16](fill=0.0)
+    var weights = Array[Float64, 16](fill=0.0)
     for s in [-g, g]:
         for t in [-g, g]:
             var dx = ax + cx * t
@@ -43,7 +49,7 @@ fn shell_quad_mass(
             var weight = scale * (
                 nx * (dy * ez - dz * ey) + ny * (dz * ex - dx * ez) + nz * (dx * ey - dy * ex)
             )
-            var shape = [
+            var shape: List[_] = [
                 0.25 * (1.0 - s) * (1.0 - t),
                 0.25 * (1.0 + s) * (1.0 - t),
                 0.25 * (1.0 + s) * (1.0 + t),
@@ -55,8 +61,8 @@ fn shell_quad_mass(
     return weights^
 
 
-fn shell_triangle_mass(area: Float64, rho_area: Float64) -> InlineArray[Float64, 16]:
-    var weights = InlineArray[Float64, 16](fill=0.0)
+def shell_triangle_mass(area: Float64, rho_area: Float64) -> Array[Float64, 16]:
+    var weights = Array[Float64, 16](fill=0.0)
     var scale = rho_area * area / 12.0
     for i in range(3):
         for j in range(3):

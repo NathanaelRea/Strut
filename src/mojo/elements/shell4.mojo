@@ -1,28 +1,28 @@
-from collections import InlineArray, List
-from math import atan2, cos, sin, sqrt
+from std.collections import Array, List
+from std.math import atan2, cos, sin, sqrt
 from materials import UniMaterialDef, UniMaterialState
 from materials.concrete_s import ConcreteSState
-from os import abort
-from sys import simd_width_of
+from std.os import abort
+from std.sys import simd_width_of
 
 from elements.utils import _cross, _dot, _normalize, _zero_matrix
 from sections import LayeredShellSectionDef, layered_shell_set_trial_from_offset
 
 
-alias SHELL4_DOFS = 24
-alias SHELL4_MATRIX_SIZE = SHELL4_DOFS * SHELL4_DOFS
-alias SHELL4_POINT_SIZE = 8 * SHELL4_DOFS + SHELL4_DOFS + 1
-alias SHELL4_GEOMETRY_SIZE = 4 * SHELL4_POINT_SIZE
+comptime SHELL4_DOFS = 24
+comptime SHELL4_MATRIX_SIZE = SHELL4_DOFS * SHELL4_DOFS
+comptime SHELL4_POINT_SIZE = 8 * SHELL4_DOFS + SHELL4_DOFS + 1
+comptime SHELL4_GEOMETRY_SIZE = 4 * SHELL4_POINT_SIZE
 # Section scratch only. The assembler owns the displacement and output buffers.
-alias SHELL4_SCRATCH_SIZE = 8 + 8 + 64
-alias _WIDTH = min(8, simd_width_of[DType.float64]())
+comptime SHELL4_SCRATCH_SIZE = 8 + 8 + 64
+comptime _WIDTH = min(8, simd_width_of[DType.float64]())
 
 
-fn shell4_precompute_geometry(
+def shell4_precompute_geometry(
     x: List[Float64],
     y: List[Float64],
     z: List[Float64],
-    out_geometry: UnsafePointer[Float64],
+    out_geometry: MutPointer[Float64, _],
 ):
     """Write four Gauss blocks of row-major B, a drilling row, and dvol.
 
@@ -127,11 +127,11 @@ fn shell4_precompute_geometry(
     Rot[1][0] = -cos(beta)
     Rot[1][1] = cos(alph)
 
-    var sg = [-1.0 / sqrt(3.0), 1.0 / sqrt(3.0), 1.0 / sqrt(3.0), -1.0 / sqrt(3.0)]
-    var tg = [-1.0 / sqrt(3.0), -1.0 / sqrt(3.0), 1.0 / sqrt(3.0), 1.0 / sqrt(3.0)]
-    var wg = [1.0, 1.0, 1.0, 1.0]
-    var s = [-0.5, 0.5, 0.5, -0.5]
-    var t = [-0.5, -0.5, 0.5, 0.5]
+    var sg: List[_] = [-1.0 / sqrt(3.0), 1.0 / sqrt(3.0), 1.0 / sqrt(3.0), -1.0 / sqrt(3.0)]
+    var tg: List[_] = [-1.0 / sqrt(3.0), -1.0 / sqrt(3.0), 1.0 / sqrt(3.0), 1.0 / sqrt(3.0)]
+    var wg: List[_] = [1.0, 1.0, 1.0, 1.0]
+    var s: List[_] = [-0.5, 0.5, 0.5, -0.5]
+    var t: List[_] = [-0.5, -0.5, 0.5, 0.5]
 
     var shp = _zero_matrix(3, 4)
     var xs = _zero_matrix(2, 2)
@@ -197,10 +197,10 @@ fn shell4_precompute_geometry(
             shp[1][i] = shp[0][i] * sx01 + shp[1][i] * sx11
             shp[0][i] = temp
 
-        var point = out_geometry + gp * SHELL4_POINT_SIZE
-        point[216] = wg[gp] * xsj
+        var point = out_geometry.unsafe_offset(gp * SHELL4_POINT_SIZE)
+        point[unsafe_offset=216] = wg[gp] * xsj
         for i in range(192):
-            point[i] = 0.0
+            point[unsafe_offset=i] = 0.0
 
         for i in range(2):
             for j in range(4):
@@ -271,94 +271,89 @@ fn shell4_precompute_geometry(
 
             for p in range(3):
                 for q in range(3):
-                    point[p * 24 + j * 6 + q] = BmemShell[p][q]
-                    point[(p + 3) * 24 + j * 6 + q + 3] = BbendShell[p][q]
+                    point[unsafe_offset=p * 24 + j * 6 + q] = BmemShell[p][q]
+                    point[unsafe_offset=(p + 3) * 24 + j * 6 + q + 3] = BbendShell[p][q]
             for p in range(2):
                 for q in range(6):
-                    point[(p + 6) * 24 + j * 6 + q] = BshearShell[p][q]
+                    point[unsafe_offset=(p + 6) * 24 + j * 6 + q] = BshearShell[p][q]
 
             var B1 = -0.5 * shp[1][j]
             var B2 = 0.5 * shp[0][j]
             var B6 = -shp[2][j]
-            var drill = point + 192 + j * 6
-            drill[0] = B1 * g1x + B2 * g2x
-            drill[1] = B1 * g1y + B2 * g2y
-            drill[2] = B1 * g1z + B2 * g2z
-            drill[3] = B6 * g3x
-            drill[4] = B6 * g3y
-            drill[5] = B6 * g3z
+            var drill = point.unsafe_offset(192).unsafe_offset(j * 6)
+            drill[unsafe_offset=0] = B1 * g1x + B2 * g2x
+            drill[unsafe_offset=1] = B1 * g1y + B2 * g2y
+            drill[unsafe_offset=2] = B1 * g1z + B2 * g2z
+            drill[unsafe_offset=3] = B6 * g3x
+            drill[unsafe_offset=4] = B6 * g3y
+            drill[unsafe_offset=5] = B6 * g3z
 
 
 @always_inline
-fn shell4_dot_row(row: UnsafePointer[Float64], u: UnsafePointer[Float64]) -> Float64:
+def shell4_dot_row(row: Pointer[Float64, _], u: Pointer[Float64, _]) -> Float64:
     var sum = SIMD[DType.float64, _WIDTH](0.0)
 
-    @parameter
-    for col in range(0, 24, _WIDTH):
-        sum += row.load[width=_WIDTH](col) * u.load[width=_WIDTH](col)
+    comptime for col in range(0, 24, _WIDTH):
+        sum += row.unsafe_load[width=_WIDTH](col) * u.unsafe_load[width=_WIDTH](col)
     return sum.reduce_add()
 
 
 @always_inline
-fn _clear_matrix(matrix: UnsafePointer[Float64]):
+def _clear_matrix(matrix: MutPointer[Float64, _]):
     for i in range(0, SHELL4_MATRIX_SIZE, _WIDTH):
-        matrix.store(i, SIMD[DType.float64, _WIDTH](0.0))
+        matrix.unsafe_store(i, SIMD[DType.float64, _WIDTH](0.0))
 
 
 @always_inline
-fn _add_gauss_tangent(
-    b: UnsafePointer[Float64],
-    d: UnsafePointer[Float64],
-    matrix: UnsafePointer[Float64],
+def _add_gauss_tangent(
+    b: Pointer[Float64, _],
+    d: MutPointer[Float64, _],
+    matrix: MutPointer[Float64, _],
     ktt: Float64,
     dvol: Float64,
 ):
-    var drill = b + 192
+    var drill = b.unsafe_offset(192)
     for row in range(24):
         # OpenSees negates the bending rows on the left for equilibrium.
         var left_d = SIMD[DType.float64, 8](0.0)
 
-        @parameter
-        for j in range(8):
-            var left = b[j * 24 + row]
+        comptime for j in range(8):
+            var left = b[unsafe_offset=j * 24 + row]
 
-            @parameter
-            if 3 <= j and j < 6:
+            comptime if 3 <= j and j < 6:
                 left = -left
-            left_d += left * (d.load[width=8](j * 8) * dvol)
+            left_d += left * (d.unsafe_load[width=8](j * 8) * dvol)
 
-        var drill_left = drill[row] * ktt * dvol
+        var drill_left = drill[unsafe_offset=row] * ktt * dvol
 
-        @parameter
-        for col in range(0, 24, _WIDTH):
+        comptime for col in range(0, 24, _WIDTH):
             var value = SIMD[DType.float64, _WIDTH](0.0)
 
-            @parameter
-            for j in range(8):
-                value += left_d[j] * b.load[width=_WIDTH](j * 24 + col)
-            value += drill_left * drill.load[width=_WIDTH](col)
+            comptime for j in range(8):
+                value += left_d[j] * b.unsafe_load[width=_WIDTH](j * 24 + col)
+            value += drill_left * drill.unsafe_load[width=_WIDTH](col)
             var index = row * 24 + col
-            matrix.store(index, matrix.load[width=_WIDTH](index) + value)
+            matrix.unsafe_store(index, matrix.unsafe_load[width=_WIDTH](index) + value)
 
 
-fn shell4_mindlin_stiffness(
+def shell4_mindlin_stiffness(
     E: Float64,
     nu: Float64,
     h: Float64,
-    geometry: UnsafePointer[Float64],
-    matrix: UnsafePointer[Float64],
+    geometry: Pointer[Float64, _],
+    matrix: MutPointer[Float64, _],
     plate_mod: Float64 = 1.0,
 ):
     """Fill the constant elastic shell stiffness during model setup."""
     var d = elastic_membrane_plate_tangent(E, nu, h, plate_mod)
     var drill = E / (2.0 * (1.0 + nu)) * h
-    shell4_integrate_tangent(UnsafePointer(to=d[0]), geometry, matrix, drill)
+    shell4_integrate_tangent(Pointer(to=d[0]), geometry, matrix, drill)
 
 
-fn elastic_membrane_plate_tangent(
+def elastic_membrane_plate_tangent(
     E: Float64, nu: Float64, h: Float64, plate_mod: Float64
-) -> InlineArray[Float64, 64]:
-    var d = InlineArray[Float64, 64](fill=0.0)
+) -> Array[Float64, 64]:
+    var d = Array[Float64, 64](fill=0.0)
     var factor = E / (1.0 - nu * nu)
     var bend_factor = E * plate_mod * h * h * h / (12.0 * (1.0 - nu * nu))
     var G = E / (2.0 * (1.0 + nu))
@@ -377,70 +372,73 @@ fn elastic_membrane_plate_tangent(
     return d^
 
 
-fn shell4_integrate_tangent(
-    tangent: UnsafePointer[Float64],
-    geometry: UnsafePointer[Float64],
-    matrix: UnsafePointer[Float64],
+def shell4_integrate_tangent(
+    tangent: MutPointer[Float64, _],
+    geometry: Pointer[Float64, _],
+    matrix: MutPointer[Float64, _],
     drill_stiffness: Float64,
 ):
     _clear_matrix(matrix)
     for gp in range(4):
-        var point = geometry + gp * SHELL4_POINT_SIZE
-        _add_gauss_tangent(point, tangent, matrix, drill_stiffness, point[216])
+        var point = geometry.unsafe_offset(gp * SHELL4_POINT_SIZE)
+        _add_gauss_tangent(point, tangent, matrix, drill_stiffness, point[unsafe_offset=216])
 
 
-fn compact_shell_matrix(matrix: UnsafePointer[Float64], dof_count: Int):
+def compact_shell_matrix(matrix: MutPointer[Float64, _], dof_count: Int):
     # Assembly consumes a packed square block, while the Gauss kernel uses
     # the same 24-column strides for both element shapes.
     for row in range(1, dof_count):
         for col in range(dof_count):
-            matrix[row * dof_count + col] = matrix[row * SHELL4_DOFS + col]
+            matrix[unsafe_offset=row * dof_count + col] = matrix[
+                unsafe_offset=row * SHELL4_DOFS + col
+            ]
 
 
-fn shell4_layered_stiffness_and_residual[
+def shell4_layered_stiffness_and_residual[
     tangent: Bool,
     incremental: Bool = False,
 ](
     sec_def: LayeredShellSectionDef,
-    uniaxial_defs: UnsafePointer[UniMaterialDef],
-    states: UnsafePointer[UniMaterialState],
-    concrete_states: UnsafePointer[ConcreteSState],
-    geometry: UnsafePointer[Float64],
-    u: UnsafePointer[Float64],
-    matrix: UnsafePointer[Float64],
-    force: UnsafePointer[Float64],
-    scratch: UnsafePointer[Float64],
-    committed_strain: UnsafePointer[Float64] = UnsafePointer[Float64](),
-    trial_strain: UnsafePointer[Float64] = UnsafePointer[Float64](),
-    geometric: UnsafePointer[Float64] = UnsafePointer[Float64](),
+    uniaxial_defs: Pointer[UniMaterialDef, _],
+    states: MutPointer[UniMaterialState, _],
+    concrete_states: MutPointer[ConcreteSState, _],
+    geometry: Pointer[Float64, _],
+    u: Pointer[Float64, _],
+    matrix: MutPointer[Float64, _],
+    force: MutPointer[Float64, _],
+    scratch: MutPointer[Float64, _],
+    committed_strain: MutPointer[Float64, _] = Pointer[
+        Float64, MutUntrackedOrigin
+    ].unsafe_dangling(),
+    trial_strain: MutPointer[Float64, _] = Pointer[Float64, MutUntrackedOrigin].unsafe_dangling(),
+    geometric: MutPointer[Float64, _] = Pointer[Float64, MutUntrackedOrigin].unsafe_dangling(),
 ):
-    var strain = scratch
-    var stress = scratch + 8
-    var d = scratch + 16
+    # Strain, stress and tangent occupy disjoint slices of the workspace.
+    var strain = scratch.unsafe_origin_cast[MutUntrackedOrigin]()
+    var stress = strain.unsafe_offset(8)
+    var d = strain.unsafe_offset(16)
 
-    @parameter
-    if tangent:
+    comptime if tangent:
         _clear_matrix(matrix)
     for col in range(0, 24, _WIDTH):
-        force.store(col, SIMD[DType.float64, _WIDTH](0.0))
+        force.unsafe_store(col, SIMD[DType.float64, _WIDTH](0.0))
 
     var ktt = sec_def.drill_stiffness
     for gp in range(4):
-        var point = geometry + gp * SHELL4_POINT_SIZE
-        var drill = point + 192
-        var dvol = point[216]
+        var point = geometry.unsafe_offset(gp * SHELL4_POINT_SIZE)
+        var drill = point.unsafe_offset(192)
+        var dvol = point[unsafe_offset=216]
         for row in range(8):
-            strain[row] = shell4_dot_row(point + row * 24, u)
+            strain[unsafe_offset=row] = shell4_dot_row(point.unsafe_offset(row * 24), u)
 
-            @parameter
-            if incremental:
-                strain[row] += committed_strain[gp * 8 + row]
-                trial_strain[gp * 8 + row] = strain[row]
+            comptime if incremental:
+                strain[unsafe_offset=row] += committed_strain[unsafe_offset=gp * 8 + row]
+                trial_strain[unsafe_offset=gp * 8 + row] = strain[unsafe_offset=row]
         layered_shell_set_trial_from_offset[tangent](
             sec_def,
             uniaxial_defs,
-            states + gp * len(sec_def.rebars),
-            concrete_states + gp * len(sec_def.concretes),
+            states.unsafe_offset(gp * len(sec_def.rebars)),
+            concrete_states.unsafe_offset(gp * len(sec_def.concretes)),
             strain,
             stress,
             d,
@@ -449,27 +447,31 @@ fn shell4_layered_stiffness_and_residual[
         for col in range(0, 24, _WIDTH):
             var value = SIMD[DType.float64, _WIDTH](0.0)
 
-            @parameter
-            for row in range(8):
-                var stress_component = stress[row] * dvol
+            comptime for row in range(8):
+                var stress_component = stress[unsafe_offset=row] * dvol
 
-                @parameter
-                if 3 <= row and row < 6:
+                comptime if 3 <= row and row < 6:
                     stress_component = -stress_component
-                value += stress_component * point.load[width=_WIDTH](row * 24 + col)
-            value += tau_drill * drill.load[width=_WIDTH](col)
-            force.store(col, force.load[width=_WIDTH](col) + value)
+                value += stress_component * point.unsafe_load[width=_WIDTH](row * 24 + col)
+            value += tau_drill * drill.unsafe_load[width=_WIDTH](col)
+            force.unsafe_store(col, force.unsafe_load[width=_WIDTH](col) + value)
 
-        @parameter
-        if tangent:
+        comptime if tangent:
             _add_gauss_tangent(point, d, matrix, ktt, dvol)
 
-            @parameter
-            if incremental:
-                var dx = geometric + gp * 48
-                var dy = dx + 24
+            comptime if incremental:
+                var dx = geometric.unsafe_offset(gp * 48)
+                var dy = dx.unsafe_offset(24)
                 for i in range(24):
-                    var nx = dvol * (dx[i] * stress[0] + dy[i] * stress[2])
-                    var ny = dvol * (dx[i] * stress[2] + dy[i] * stress[1])
+                    var nx = dvol * (
+                        dx[unsafe_offset=i] * stress[unsafe_offset=0]
+                        + dy[unsafe_offset=i] * stress[unsafe_offset=2]
+                    )
+                    var ny = dvol * (
+                        dx[unsafe_offset=i] * stress[unsafe_offset=2]
+                        + dy[unsafe_offset=i] * stress[unsafe_offset=1]
+                    )
                     for j in range(24):
-                        matrix[i * 24 + j] += nx * dx[j] + ny * dy[j]
+                        matrix[unsafe_offset=i * 24 + j] += (
+                            nx * dx[unsafe_offset=j] + ny * dy[unsafe_offset=j]
+                        )

@@ -1,4 +1,4 @@
-from math import sqrt
+from std.math import sqrt
 from materials.multi_yield import SoilTensor, SoilVector, _add_scaled, _dot, _equivalent, _scaled
 from simd_math import pow_nonneg
 
@@ -13,7 +13,7 @@ struct PressureDependMultiYield02Parameters(ImplicitlyCopyable, Movable):
     var liquefy1: Float64
     var liquefy2: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.enabled = False
         self.contraction2 = 0.0
         self.contraction3 = 0.0
@@ -32,7 +32,7 @@ struct PressureDependMultiYield02History(ImplicitlyCopyable, Movable):
     var center: SoilTensor
     var pivot_rate: SoilVector
 
-    fn __init__(out self):
+    def __init__(out self):
         self.on_zone = -1
         self.dilative_strain = 0.0
         self.max_dilative_strain = 0.0
@@ -42,7 +42,7 @@ struct PressureDependMultiYield02History(ImplicitlyCopyable, Movable):
         self.center = SoilTensor()
         self.pivot_rate = SoilVector(fill=0.0)
 
-    fn translate(
+    def translate(
         mut self,
         material: PressureDependMultiYield02Parameters,
         strain: SoilTensor,
@@ -59,7 +59,7 @@ struct PressureDependMultiYield02History(ImplicitlyCopyable, Movable):
             self.translation, damage * material.liquefy2 * shift.octahedral_strain()
         )
 
-    fn dilate(
+    def dilate(
         mut self,
         material: PressureDependMultiYield02Parameters,
         strain: SoilTensor,
@@ -107,7 +107,7 @@ struct PressureDependMultiYield02History(ImplicitlyCopyable, Movable):
                 self.translate(material, strain, reversed, damage)
             self.on_zone = 1
 
-    fn plastic_potential(
+    def plastic_potential(
         mut self,
         material: PressureDependMultiYield02Parameters,
         contraction: Float64,

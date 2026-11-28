@@ -1,10 +1,10 @@
-from testing import assert_equal, assert_raises, assert_true
-from testing import TestSuite
+from std.testing import assert_equal, assert_raises, assert_true
+from std.testing import TestSuite
 
 from json_native import JsonValueTag, load_json_native, parse_json_native
 
 
-def test_parse_basic_object_and_array():
+def test_parse_basic_object_and_array() raises:
     var doc = parse_json_native(
         '{"flag":true,"count":12,"name":"beam","items":[null,false,1.25e3]}'
     )
@@ -35,7 +35,7 @@ def test_parse_basic_object_and_array():
     assert_equal(doc.node_number(doc.array_item(items_index, 2)), 1250.0)
 
 
-def test_parse_string_escapes_and_unicode():
+def test_parse_string_escapes_and_unicode() raises:
     var doc = parse_json_native(
         '{"text":"line\\nquote: \\"x\\" slash: \\\\ greek: \\u03B1 fire: \\uD83D\\uDD25"}'
     )
@@ -48,7 +48,7 @@ def test_parse_string_escapes_and_unicode():
     )
 
 
-def test_parse_existing_case_file():
+def test_parse_existing_case_file() raises:
     var doc = load_json_native(
         "tests/validation/elastic_beam_cantilever/elastic_beam_cantilever.json"
     )
@@ -68,7 +68,7 @@ def test_parse_existing_case_file():
     )
 
 
-def test_parse_error_reports_line_column_and_context():
+def test_parse_error_reports_line_column_and_context() raises:
     with assert_raises(contains="JSON parse error at line 2, column 18"):
         _ = parse_json_native('{\n  "items": [1, 2,],\n  "ok": true\n}')
 
@@ -85,5 +85,5 @@ def test_parse_error_reports_line_column_and_context():
         _ = parse_json_native('{"ok":true} []')
 
 
-def main():
+def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

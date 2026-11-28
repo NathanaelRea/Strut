@@ -1,5 +1,5 @@
 # Asymmetric Menegotto–Pinto–Filippou steel from OpenSees 3.7.1 SteelMPF.cpp.
-from sys.ffi import external_call
+from std.ffi import external_call
 
 
 struct SteelMPFParameters(Defaultable, ImplicitlyCopyable, Movable):
@@ -16,7 +16,7 @@ struct SteelMPFParameters(Defaultable, ImplicitlyCopyable, Movable):
     var a5: Float64
     var a6: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.fyp = 0.0
         self.fyn = 0.0
         self.E0 = 0.0
@@ -35,11 +35,11 @@ struct SteelMPFPoint(Defaultable, ImplicitlyCopyable, Movable):
     var strain: Float64
     var stress: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.strain = 0.0
         self.stress = 0.0
 
-    fn __init__(out self, strain: Float64, stress: Float64):
+    def __init__(out self, strain: Float64, stress: Float64):
         self.strain = strain
         self.stress = stress
 
@@ -49,17 +49,17 @@ struct SteelMPFCurve(Defaultable, ImplicitlyCopyable, Movable):
     var intersection: SteelMPFPoint
     var curvature: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.reversal = SteelMPFPoint()
         self.intersection = SteelMPFPoint()
         self.curvature = 0.0
 
-    fn __init__(out self, yield_strain: Float64, yield_stress: Float64, curvature: Float64):
+    def __init__(out self, yield_strain: Float64, yield_stress: Float64, curvature: Float64):
         self.reversal = SteelMPFPoint()
         self.intersection = SteelMPFPoint(yield_strain, yield_stress)
         self.curvature = curvature
 
-    fn evaluate(self, strain: Float64, hardening: Float64) -> (Float64, Float64):
+    def evaluate(self, strain: Float64, hardening: Float64) -> Tuple[Float64, Float64]:
         var delta_strain = self.intersection.strain - self.reversal.strain
         var delta_stress = self.intersection.stress - self.reversal.stress
         var normalized = (strain - self.reversal.strain) / delta_strain
@@ -83,19 +83,19 @@ struct SteelMPFBranch(Defaultable, ImplicitlyCopyable, Movable):
     var reversal_extreme: Float64
     var outside_previous: Bool
 
-    fn __init__(out self):
+    def __init__(out self):
         self.current = SteelMPFCurve()
         self.previous = SteelMPFCurve()
         self.reversal_extreme = 0.0
         self.outside_previous = True
 
-    fn __init__(out self, curve: SteelMPFCurve):
+    def __init__(out self, curve: SteelMPFCurve):
         self.current = curve
         self.previous = curve
         self.reversal_extreme = 0.0
         self.outside_previous = True
 
-    fn update(
+    def update(
         mut self,
         params: SteelMPFParameters,
         direction: Int,
@@ -144,9 +144,9 @@ struct SteelMPFBranch(Defaultable, ImplicitlyCopyable, Movable):
         var previous_response = self.previous.evaluate(reversal.strain, hardening)
         self.outside_previous = sign * reversal.stress > sign * previous_response[0]
 
-    fn evaluate(
+    def evaluate(
         mut self, strain: Float64, hardening: Float64, direction: Int
-    ) -> (Float64, Float64):
+    ) -> Tuple[Float64, Float64]:
         var response = self.current.evaluate(strain, hardening)
         var sign = Float64(direction)
         if (
@@ -166,18 +166,18 @@ struct SteelMPFHistory(Defaultable, ImplicitlyCopyable, Movable):
     var direction: Int
     var reversals: Int
 
-    fn __init__(out self):
+    def __init__(out self):
         self.positive = SteelMPFBranch()
         self.negative = SteelMPFBranch()
         self.direction = 0
         self.reversals = 0
 
-    fn evaluate(
+    def evaluate(
         mut self,
         params: SteelMPFParameters,
         committed: SteelMPFPoint,
         strain: Float64,
-    ) -> (Float64, Float64):
+    ) -> Tuple[Float64, Float64]:
         if self.direction == 0:
             self.positive = SteelMPFBranch(
                 SteelMPFCurve(params.fyp / params.E0, params.fyp, params.R0)

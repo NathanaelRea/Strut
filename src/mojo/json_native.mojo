@@ -1,30 +1,30 @@
-from collections import List
-from pathlib import Path
+from std.collections import List
+from std.pathlib import Path
 
 
 struct JsonValueTag:
-    alias Null = 0
-    alias Bool = 1
-    alias Number = 2
-    alias String = 3
-    alias Array = 4
-    alias Object = 5
+    comptime Null = 0
+    comptime Bool = 1
+    comptime Number = 2
+    comptime String = 3
+    comptime Array = 4
+    comptime Object = 5
 
 
 struct JsonTokenTag:
-    alias Invalid = 0
-    alias LeftBrace = 1
-    alias RightBrace = 2
-    alias LeftBracket = 3
-    alias RightBracket = 4
-    alias Colon = 5
-    alias Comma = 6
-    alias String = 7
-    alias Number = 8
-    alias TrueLit = 9
-    alias FalseLit = 10
-    alias NullLit = 11
-    alias EOF = 12
+    comptime Invalid = 0
+    comptime LeftBrace = 1
+    comptime RightBrace = 2
+    comptime LeftBracket = 3
+    comptime RightBracket = 4
+    comptime Colon = 5
+    comptime Comma = 6
+    comptime String = 7
+    comptime Number = 8
+    comptime TrueLit = 9
+    comptime FalseLit = 10
+    comptime NullLit = 11
+    comptime EOF = 12
 
 
 struct JsonParseDiagnostic(ImplicitlyCopyable, Movable):
@@ -35,7 +35,7 @@ struct JsonParseDiagnostic(ImplicitlyCopyable, Movable):
     var context: String
     var caret_column: Int
 
-    fn __init__(out self):
+    def __init__(out self):
         self.message = ""
         self.offset = 0
         self.line = 1
@@ -43,7 +43,7 @@ struct JsonParseDiagnostic(ImplicitlyCopyable, Movable):
         self.context = ""
         self.caret_column = 1
 
-    fn render(self) -> String:
+    def render(self) -> String:
         var rendered = (
             "JSON parse error at line "
             + String(self.line)
@@ -52,7 +52,7 @@ struct JsonParseDiagnostic(ImplicitlyCopyable, Movable):
             + ": "
             + self.message
         )
-        if len(self.context) == 0:
+        if self.context.byte_length() == 0:
             return rendered
         rendered += "\n"
         rendered += self.context
@@ -72,7 +72,7 @@ struct JsonToken(ImplicitlyCopyable, Movable):
     var has_escape: Bool
     var number_is_integer: Bool
 
-    fn __init__(out self):
+    def __init__(out self):
         self.tag = JsonTokenTag.Invalid
         self.start = 0
         self.end = 0
@@ -87,7 +87,7 @@ struct JsonObjectEntry(ImplicitlyCopyable, Movable):
     var value_index: Int
     var key_offset: Int
 
-    fn __init__(out self, key: String, value_index: Int, key_offset: Int):
+    def __init__(out self, key: String, value_index: Int, key_offset: Int):
         self.key = key
         self.value_index = value_index
         self.key_offset = key_offset
@@ -104,7 +104,7 @@ struct JsonNode(ImplicitlyCopyable, Movable):
     var child_offset: Int
     var child_count: Int
 
-    fn __init__(out self):
+    def __init__(out self):
         self.tag = JsonValueTag.Null
         self.start = 0
         self.end = 0
@@ -123,30 +123,30 @@ struct JsonDocument(Movable):
     var array_items: List[Int]
     var root_index: Int
 
-    fn __init__(out self):
+    def __init__(out self):
         self.text = ""
         self.nodes = List[JsonNode]()
         self.object_entries = List[JsonObjectEntry]()
         self.array_items = List[Int]()
         self.root_index = -1
 
-    fn __init__(out self, text: String):
+    def __init__(out self, text: String):
         self.text = String(text)
         self.nodes = List[JsonNode]()
         self.object_entries = List[JsonObjectEntry]()
         self.array_items = List[Int]()
         self.root_index = -1
 
-    fn add_node(mut self, node: JsonNode) -> Int:
+    def add_node(mut self, node: JsonNode) -> Int:
         self.nodes.append(node)
         return len(self.nodes) - 1
 
-    fn root(self) raises -> JsonNode:
+    def root(self) raises -> JsonNode:
         if self.root_index < 0:
             raise Error("JSON document has no root node")
         return self.nodes[self.root_index]
 
-    fn object_find(self, node_index: Int, key: StringSlice) raises -> Int:
+    def object_find(self, node_index: Int, key: StringSpan) raises -> Int:
         var node = self.nodes[node_index]
         if node.tag != JsonValueTag.Object:
             raise Error("JSON node is not an object")
@@ -156,7 +156,7 @@ struct JsonDocument(Movable):
                 return entry.value_index
         return -1
 
-    fn object_entry(self, node_index: Int, item_index: Int) raises -> JsonObjectEntry:
+    def object_entry(self, node_index: Int, item_index: Int) raises -> JsonObjectEntry:
         var node = self.nodes[node_index]
         if node.tag != JsonValueTag.Object:
             raise Error("JSON node is not an object")
@@ -164,7 +164,7 @@ struct JsonDocument(Movable):
             raise Error("JSON object entry index out of range")
         return self.object_entries[node.child_offset + item_index]
 
-    fn array_item(self, node_index: Int, item_index: Int) raises -> Int:
+    def array_item(self, node_index: Int, item_index: Int) raises -> Int:
         var node = self.nodes[node_index]
         if node.tag != JsonValueTag.Array:
             raise Error("JSON node is not an array")
@@ -172,29 +172,29 @@ struct JsonDocument(Movable):
             raise Error("JSON array index out of range")
         return self.array_items[node.child_offset + item_index]
 
-    fn raw_slice(self, start: Int, end: Int) -> String:
-        return String(StringSlice(unsafe_from_utf8=self.text.as_bytes()[start:end]))
+    def raw_slice(self, start: Int, end: Int) -> String:
+        return String(StringSpan(unsafe_from_utf8=self.text.as_bytes()[start:end]))
 
-    fn node_text(self, node_index: Int) -> String:
+    def node_text(self, node_index: Int) -> String:
         return self.nodes[node_index].text_value
 
-    fn node_number(self, node_index: Int) -> Float64:
+    def node_number(self, node_index: Int) -> Float64:
         return self.nodes[node_index].number_value
 
-    fn node_bool(self, node_index: Int) -> Bool:
+    def node_bool(self, node_index: Int) -> Bool:
         return self.nodes[node_index].bool_value
 
-    fn node_len(self, node_index: Int) -> Int:
+    def node_len(self, node_index: Int) -> Int:
         return self.nodes[node_index].child_count
 
-    fn node_tag(self, node_index: Int) -> Int:
+    def node_tag(self, node_index: Int) -> Int:
         return self.nodes[node_index].tag
 
-    fn node_offset(self, node_index: Int) -> Int:
+    def node_offset(self, node_index: Int) -> Int:
         return self.nodes[node_index].start
 
 
-fn _is_whitespace(ch: Byte) -> Bool:
+def _is_whitespace(ch: Byte) -> Bool:
     return (
         ch == Byte(ord(" "))
         or ch == Byte(ord("\n"))
@@ -203,11 +203,11 @@ fn _is_whitespace(ch: Byte) -> Bool:
     )
 
 
-fn _is_digit(ch: Byte) -> Bool:
+def _is_digit(ch: Byte) -> Bool:
     return ch >= Byte(ord("0")) and ch <= Byte(ord("9"))
 
 
-fn _is_hex_digit(ch: Byte) -> Bool:
+def _is_hex_digit(ch: Byte) -> Bool:
     return (
         _is_digit(ch)
         or (ch >= Byte(ord("a")) and ch <= Byte(ord("f")))
@@ -215,7 +215,7 @@ fn _is_hex_digit(ch: Byte) -> Bool:
     )
 
 
-fn _hex_value(ch: Byte) -> Int:
+def _hex_value(ch: Byte) -> Int:
     if ch >= Byte(ord("0")) and ch <= Byte(ord("9")):
         return Int(ch) - ord("0")
     if ch >= Byte(ord("a")) and ch <= Byte(ord("f")):
@@ -225,10 +225,10 @@ fn _hex_value(ch: Byte) -> Int:
     return -1
 
 
-fn _append_utf8_segment(mut out: String, text: String, start: Int, end: Int):
+def _append_utf8_segment(mut out: String, text: String, start: Int, end: Int):
     if end <= start:
         return
-    out += String(StringSlice(unsafe_from_utf8=text.as_bytes()[start:end]))
+    out += String(StringSpan(unsafe_from_utf8=text.as_bytes()[start:end]))
 
 
 struct JsonParser(Movable):
@@ -236,12 +236,12 @@ struct JsonParser(Movable):
     var position: Int
     var current: JsonToken
 
-    fn __init__(out self, text: String):
+    def __init__(out self, text: String):
         self.text = String(text)
         self.position = 0
         self.current = JsonToken()
 
-    fn _make_diagnostic(self, offset: Int, message: String) -> JsonParseDiagnostic:
+    def _make_diagnostic(self, offset: Int, message: String) -> JsonParseDiagnostic:
         var diagnostic = JsonParseDiagnostic()
         diagnostic.message = message
         diagnostic.offset = offset
@@ -271,21 +271,21 @@ struct JsonParser(Movable):
             if bytes[i] == Byte(ord("\n")):
                 line_end = i
                 break
-        diagnostic.context = String(StringSlice(unsafe_from_utf8=bytes[line_start:line_end]))
+        diagnostic.context = String(StringSpan(unsafe_from_utf8=bytes[line_start:line_end]))
         diagnostic.caret_column = column
         return diagnostic^
 
-    fn _error_at(self, offset: Int, message: String) raises:
+    def _error_at(self, offset: Int, message: String) raises:
         raise Error(self._make_diagnostic(offset, message).render())
 
-    fn _advance(mut self) raises:
+    def _advance(mut self) raises:
         self.current = self._scan_next_token()
 
-    fn _expect(mut self, tag: Int, message: String) raises:
+    def _expect(mut self, tag: Int, message: String) raises:
         if self.current.tag != tag:
             self._error_at(self.current.start, message)
 
-    fn _scan_next_token(mut self) raises -> JsonToken:
+    def _scan_next_token(mut self) raises -> JsonToken:
         var bytes = self.text.as_bytes()
         while self.position < len(bytes) and _is_whitespace(bytes[self.position]):
             self.position += 1
@@ -345,22 +345,22 @@ struct JsonParser(Movable):
         self._error_at(self.position, "unexpected token")
         return token^
 
-    fn _scan_literal_token(mut self, literal: StringLiteral, tag: Int) raises -> JsonToken:
+    def _scan_literal_token(mut self, literal: StringLiteral, tag: Int) raises -> JsonToken:
         var bytes = self.text.as_bytes()
         var token = JsonToken()
         token.tag = tag
         token.start = self.position
         token.value_start = self.position
-        for i in range(len(literal)):
+        for i in range(literal.byte_length()):
             var idx = self.position + i
-            if idx >= len(bytes) or bytes[idx] != Byte(ord(literal[i : i + 1])):
+            if idx >= len(bytes) or bytes[idx] != Byte(ord(literal[byte = i : i + 1])):
                 self._error_at(self.position, "invalid literal")
             token.value_end = idx + 1
-        token.end = self.position + len(literal)
+        token.end = self.position + literal.byte_length()
         self.position = token.end
         return token^
 
-    fn _scan_string_token(mut self) raises -> JsonToken:
+    def _scan_string_token(mut self) raises -> JsonToken:
         var bytes = self.text.as_bytes()
         var token = JsonToken()
         token.tag = JsonTokenTag.String
@@ -408,7 +408,7 @@ struct JsonParser(Movable):
         self._error_at(token.start, "unterminated string")
         return token^
 
-    fn _scan_number_token(mut self) raises -> JsonToken:
+    def _scan_number_token(mut self) raises -> JsonToken:
         var bytes = self.text.as_bytes()
         var token = JsonToken()
         token.tag = JsonTokenTag.Number
@@ -456,9 +456,9 @@ struct JsonParser(Movable):
         self.position = i
         return token^
 
-    fn _decode_unicode_scalar(
+    def _decode_unicode_scalar(
         self, token: JsonToken, start: Int, mut next_index: Int
-    ) raises -> (Int, Int):
+    ) raises -> Tuple[Int, Int]:
         var bytes = self.text.as_bytes()
         var value = 0
         for i in range(4):
@@ -484,10 +484,10 @@ struct JsonParser(Movable):
             self._error_at(start - 2, "low surrogate without preceding high surrogate")
         return (value, next_index)
 
-    fn _decode_string(self, token: JsonToken) raises -> String:
+    def _decode_string(self, token: JsonToken) raises -> String:
         if not token.has_escape:
             return String(
-                StringSlice(
+                StringSpan(
                     unsafe_from_utf8=self.text.as_bytes()[token.value_start : token.value_end]
                 )
             )
@@ -534,19 +534,19 @@ struct JsonParser(Movable):
         _append_utf8_segment(decoded, self.text, segment_start, token.value_end)
         return decoded^
 
-    fn _parse_number_node(self, token: JsonToken) raises -> JsonNode:
+    def _parse_number_node(self, token: JsonToken) raises -> JsonNode:
         var node = JsonNode()
         node.tag = JsonValueTag.Number
         node.start = token.start
         node.end = token.end
         node.number_is_integer = token.number_is_integer
         node.text_value = String(
-            StringSlice(unsafe_from_utf8=self.text.as_bytes()[token.value_start : token.value_end])
+            StringSpan(unsafe_from_utf8=self.text.as_bytes()[token.value_start : token.value_end])
         )
-        node.number_value = atof(StringSlice(node.text_value))
+        node.number_value = atof(StringSpan(node.text_value))
         return node^
 
-    fn _parse_value(mut self, mut doc: JsonDocument) raises -> Int:
+    def _parse_value(mut self, mut doc: JsonDocument) raises -> Int:
         if self.current.tag == JsonTokenTag.String:
             var token = self.current
             self._advance()
@@ -600,7 +600,7 @@ struct JsonParser(Movable):
         self._error_at(self.current.start, "expected JSON value")
         return -1
 
-    fn _parse_array(mut self, mut doc: JsonDocument) raises -> Int:
+    def _parse_array(mut self, mut doc: JsonDocument) raises -> Int:
         var start = self.current.start
         self._advance()
 
@@ -641,7 +641,7 @@ struct JsonParser(Movable):
         self._error_at(self.current.start, "invalid array state")
         return -1
 
-    fn _parse_object(mut self, mut doc: JsonDocument) raises -> Int:
+    def _parse_object(mut self, mut doc: JsonDocument) raises -> Int:
         var start = self.current.start
         self._advance()
 
@@ -689,7 +689,7 @@ struct JsonParser(Movable):
         self._error_at(self.current.start, "invalid object state")
         return -1
 
-    fn parse(mut self) raises -> JsonDocument:
+    def parse(mut self) raises -> JsonDocument:
         var doc = JsonDocument(self.text)
         self._advance()
         doc.root_index = self._parse_value(doc)
@@ -698,11 +698,11 @@ struct JsonParser(Movable):
         return doc^
 
 
-fn parse_json_native(text: String) raises -> JsonDocument:
+def parse_json_native(text: String) raises -> JsonDocument:
     var owned_text = String(text)
     var parser = JsonParser(owned_text)
     return parser.parse()
 
 
-fn load_json_native(path: String) raises -> JsonDocument:
+def load_json_native(path: String) raises -> JsonDocument:
     return parse_json_native(Path(path).read_text())

@@ -1,4 +1,4 @@
-from collections import List
+from std.collections import List
 from elements.continuum import (
     ContinuumElement,
     ContinuumVector,
@@ -6,10 +6,11 @@ from elements.continuum import (
     prepare_continuum,
 )
 from materials.elastic_cross_anisotropic import cross_anisotropic_tangent
+from solver.parallel import unsafe_untrack
 from solver.assembly.parallel_elements import ParallelElementWork
 from solver.run_case.input_types import ElementInput, MaterialInput, NodeInput
 from solver.sparse_pattern import ElementMatrixSink, SparseAssembler
-from os import abort
+from std.os import abort
 
 
 @fieldwise_init
@@ -18,13 +19,13 @@ struct ContinuumAssemblyEntry(Copyable, Movable):
     var dofs: List[Int]
     var element: ContinuumElement
 
-    fn gather(self, u: List[Float64]) -> List[Float64]:
+    def gather(self, u: List[Float64]) -> List[Float64]:
         var local: List[Float64] = []
         for d in self.dofs:
             local.append(u[d])
         return local^
 
-    fn add_force(mut self, u: List[Float64], tangent: Bool, mut force: List[Float64]):
+    def add_force(mut self, u: List[Float64], tangent: Bool, mut force: List[Float64]):
         var local = self.element.evaluate(self.gather(u), tangent)
         for a in range(len(self.dofs)):
             force[self.dofs[a]] += local[a]
@@ -32,24 +33,24 @@ struct ContinuumAssemblyEntry(Copyable, Movable):
 
 @fieldwise_init
 struct _ContinuumComputeContext(ImplicitlyCopyable):
-    var entries: UnsafePointer[ContinuumAssemblyEntry]
-    var u: UnsafePointer[List[Float64]]
+    var entries: Pointer[ContinuumAssemblyEntry, MutUntrackedOrigin]
+    var u: Pointer[List[Float64], ImmUntrackedOrigin]
     var tangent: Bool
 
 
-fn _compute_continuum(
+def _compute_continuum(
     ctx: _ContinuumComputeContext,
     i: Int,
     _worker: Int,
-    _matrix: UnsafePointer[Float64],
-    force: UnsafePointer[Float64],
-    _scratch: UnsafePointer[Float64],
+    _matrix: Pointer[Float64, MutUntrackedOrigin],
+    force: Pointer[Float64, MutUntrackedOrigin],
+    _scratch: Pointer[Float64, MutUntrackedOrigin],
 ):
-    ref entry = ctx.entries[i]
+    ref entry = ctx.entries[unsafe_offset=i]
     var local = entry.element.evaluate(entry.gather(ctx.u[]), ctx.tangent)
     var values = local.unsafe_ptr()
     for a in range(entry.element.dofs):
-        force[a] = values[a]
+        force[unsafe_offset=a] = values[unsafe_offset=a]
 
 
 struct ContinuumAssemblyCache(Movable):
@@ -58,13 +59,13 @@ struct ContinuumAssemblyCache(Movable):
     var entries: List[ContinuumAssemblyEntry]
     var work: ParallelElementWork
 
-    fn __init__(out self):
+    def __init__(out self):
         self.nonlinear = []
         self.index_by_element = []
         self.entries = []
         self.work = ParallelElementWork()
 
-    fn prepare(
+    def prepare(
         mut self,
         indices: List[Int],
         elements: List[ElementInput],
@@ -98,7 +99,7 @@ struct ContinuumAssemblyCache(Movable):
                 mat.E, mat.nu, components, elem.formulation == "PlaneStrain"
             )
             if mat.type == "ElasticCrossAnisotropic":
-                var p = mat.cross_anisotropic
+                var p = mat.cross_anisotropic.copy()
                 if p[0] <= 0.0 or p[1] <= 0.0 or p[4] <= 0.0:
                     abort("ElasticCrossAnisotropic requires positive moduli")
                 tangent = cross_anisotropic_tangent(p[0], p[1], p[2], p[3], p[4])
@@ -130,16 +131,16 @@ struct ContinuumAssemblyCache(Movable):
                 work += 6 * len(solid.strains) * matrix_entries
             self.work.plan.append(work)
 
-    fn commit(mut self):
+    def commit(mut self):
         for i in self.nonlinear:
             self.entries[i].element.commit()
 
-    fn contains(self, index: Int) -> Bool:
+    def contains(self, index: Int) -> Bool:
         return (
             index >= 0 and index < len(self.index_by_element) and self.index_by_element[index] >= 0
         )
 
-    fn assemble_native[
+    def assemble_native[
         S: ElementMatrixSink
     ](
         mut self,
@@ -164,15 +165,19 @@ struct ContinuumAssemblyCache(Movable):
                         entry.element.stiffness,
                     )
             return
-        var ctx = _ContinuumComputeContext(self.entries.unsafe_ptr(), UnsafePointer(to=u), tangent)
+        var ctx = _ContinuumComputeContext(
+            unsafe_untrack(self.entries.unsafe_ptr()), unsafe_untrack(Pointer(to=u)), tangent
+        )
         for start in range(0, length, self.work.capacity):
             var count = min(length - start, self.work.capacity)
             self.work.compute[_ContinuumComputeContext, _compute_continuum](ctx, start, count)
             for i in range(count):
                 ref entry = self.entries[start + i]
-                var local_force = self.work.forces.unsafe_ptr() + i * self.work.force_size
+                var local_force = self.work.forces.unsafe_ptr().unsafe_offset(
+                    i * self.work.force_size
+                )
                 for a in range(entry.element.dofs):
-                    force[entry.dofs[a]] += local_force[a]
+                    force[entry.dofs[a]] += local_force[unsafe_offset=a]
                 if tangent:
                     sink.add_element_matrix_flat(
                         entry.index,
@@ -182,7 +187,7 @@ struct ContinuumAssemblyCache(Movable):
                         entry.element.stiffness,
                     )
 
-    fn assemble_dense_element(
+    def assemble_dense_element(
         mut self,
         index: Int,
         u: List[Float64],
@@ -196,7 +201,7 @@ struct ContinuumAssemblyCache(Movable):
             for b in range(count):
                 K[entry.dofs[a]][entry.dofs[b]] += entry.element.stiffness[a * count + b]
 
-    fn assemble_dense(
+    def assemble_dense(
         mut self, u: List[Float64], mut K: List[List[Float64]], mut force: List[Float64]
     ):
         var length = len(self.entries)
@@ -204,21 +209,25 @@ struct ContinuumAssemblyCache(Movable):
             for i in range(length):
                 self.assemble_dense_element(self.entries[i].index, u, K, force)
             return
-        var ctx = _ContinuumComputeContext(self.entries.unsafe_ptr(), UnsafePointer(to=u), True)
+        var ctx = _ContinuumComputeContext(
+            unsafe_untrack(self.entries.unsafe_ptr()), unsafe_untrack(Pointer(to=u)), True
+        )
         for start in range(0, length, self.work.capacity):
             var count = min(length - start, self.work.capacity)
             self.work.compute[_ContinuumComputeContext, _compute_continuum](ctx, start, count)
             for i in range(count):
                 ref entry = self.entries[start + i]
                 var dofs = entry.element.dofs
-                var local_force = self.work.forces.unsafe_ptr() + i * self.work.force_size
+                var local_force = self.work.forces.unsafe_ptr().unsafe_offset(
+                    i * self.work.force_size
+                )
                 for a in range(dofs):
-                    force[entry.dofs[a]] += local_force[a]
+                    force[entry.dofs[a]] += local_force[unsafe_offset=a]
                 for a in range(dofs):
                     for b in range(dofs):
                         K[entry.dofs[a]][entry.dofs[b]] += entry.element.stiffness[a * dofs + b]
 
-    fn accumulate_lumped_mass(self, mut mass: List[Float64], mut rayleigh: List[Float64]):
+    def accumulate_lumped_mass(self, mut mass: List[Float64], mut rayleigh: List[Float64]):
         for i in range(len(self.entries)):
             ref entry = self.entries[i]
             for a in range(len(entry.dofs)):
@@ -227,7 +236,7 @@ struct ContinuumAssemblyCache(Movable):
                 mass[d] += value
                 rayleigh[d] += value
 
-    fn add_consistent_mass(
+    def add_consistent_mass(
         self,
         mut assembler: SparseAssembler,
         mut mass: List[Float64],
@@ -249,13 +258,13 @@ struct ContinuumAssemblyCache(Movable):
                 )
         swap(assembler.values, mass)
 
-    fn resisting_force(self, index: Int, u: List[Float64]) -> List[Float64]:
+    def resisting_force(self, index: Int, u: List[Float64]) -> List[Float64]:
         ref entry = self.entries[self.index_by_element[index]]
         if entry.element.drucker_prager:
             return entry.element.trial_force.copy()
         return entry.element.resisting_force(entry.gather(u))
 
-    fn add_modal_mass(
+    def add_modal_mass(
         self,
         free_index: List[Int],
         row_offsets: List[Int],
@@ -284,7 +293,7 @@ struct ContinuumAssemblyCache(Movable):
                             if c >= 0:
                                 mass[r][c] += value * coeff_pool[ia] * coeff_pool[ib]
 
-    fn response(
+    def response(
         self,
         index: Int,
         point: Int,

@@ -1,6 +1,6 @@
-from collections import List
-from math import cos, exp, log, sin, sqrt
-from os import abort
+from std.collections import List
+from std.math import cos, exp, log, sin, sqrt
+from std.os import abort
 from simd_math import pow_nonneg
 from materials.pressure_depend_multi_yield_02 import (
     PressureDependMultiYield02History,
@@ -25,10 +25,10 @@ from materials.multi_yield import (
 
 
 # Constitutive algorithm of OpenSees PressureDependMultiYield (see COPYRIGHT.md).
-alias _LOCK_STRESS = 1.0e30
+comptime _LOCK_STRESS = 1.0e30
 
 
-fn _divide(vector: SoilVector, divisor: Float64) -> SoilVector:
+def _divide(vector: SoilVector, divisor: Float64) -> SoilVector:
     var result = vector
     for i in range(6):
         result[i] /= divisor
@@ -59,7 +59,7 @@ struct PressureDependMultiYieldDef(Copyable, Movable):
     var surfaces: List[_Surface]
     var variant_02: PressureDependMultiYield02Parameters
 
-    fn __init__(
+    def __init__(
         out self,
         shear: Float64,
         bulk: Float64,
@@ -174,22 +174,22 @@ struct PressureDependMultiYieldDef(Copyable, Movable):
                     abort("PressureDependMultiYield invalid reduction curve plastic modulus")
             self.surfaces.append(_Surface(ratio1, max(0.0, modulus)))
 
-    fn modulus_factor(self, pressure: Float64) -> Float64:
+    def modulus_factor(self, pressure: Float64) -> Float64:
         var ratio = (self.residual_pressure - pressure) / (
             self.reference_pressure + self.residual_pressure
         )
         return max(1.0e-10, pow_nonneg(ratio, self.pressure_exponent))
 
-    fn stress_ratio(self, stress: SoilTensor) -> Float64:
+    def stress_ratio(self, stress: SoilTensor) -> Float64:
         return _equivalent(stress.deviator) / (abs(stress.mean) + self.residual_pressure)
 
-    fn yield_value(self, stress: SoilTensor, surface: _Surface) -> Float64:
+    def yield_value(self, stress: SoilTensor, surface: _Surface) -> Float64:
         var height = stress.mean - self.residual_pressure
         var offset = _add_scaled(stress.deviator, surface.center, -height)
         var radius = surface.size * height
         return 1.5 * _dot(offset, offset) - radius * radius
 
-    fn normal(self, stress: SoilTensor, surface: _Surface) -> SoilTensor:
+    def normal(self, stress: SoilTensor, surface: _Surface) -> SoilTensor:
         var height = stress.mean - self.residual_pressure
         var center = surface.center
         var size = surface.size
@@ -201,13 +201,13 @@ struct PressureDependMultiYieldDef(Copyable, Movable):
         var vector = tensor.vector()
         return SoilTensor(_divide(vector, max(_LOW, sqrt(_dot(vector, vector)))))
 
-    fn zone_limit(self, pressure: Float64) -> Float64:
+    def zone_limit(self, pressure: Float64) -> Float64:
         if -pressure >= self.liquefy_pressure:
             return 0.0
         var cosine = cos(-pressure * _PI / self.liquefy_pressure / 2.0)
         return self.liquefy_size * cosine * cosine * cosine
 
-    fn critical_void_ratio(self, pressure: Float64) -> Float64:
+    def critical_void_ratio(self, pressure: Float64) -> Float64:
         var p = abs(-pressure / self.atmospheric_pressure)
         if self.vol_limit3 == 0.0:
             return self.vol_limit1 - self.vol_limit2 * log(p)
@@ -228,7 +228,7 @@ struct _PhaseHistory(ImplicitlyCopyable, Movable):
     var center: SoilTensor
     var locked_stress: SoilTensor
 
-    fn __init__(out self):
+    def __init__(out self):
         self.pressure = 0.0
         self.reversal = SoilTensor()
         self.on_zone = -1
@@ -242,7 +242,7 @@ struct _PhaseHistory(ImplicitlyCopyable, Movable):
         self.center = SoilTensor()
         self.locked_stress = SoilTensor()
 
-    fn translate(
+    def translate(
         mut self, material: PressureDependMultiYieldDef, pressure: Float64, strain: SoilTensor
     ):
         if material.liquefy_pressure == 0.0:
@@ -257,7 +257,7 @@ struct _PhaseHistory(ImplicitlyCopyable, Movable):
             max_translation *= self.dilative_strain / self.max_dilative_strain
         self.translation = min(self.translation, max_translation)
 
-    fn update(
+    def update(
         mut self,
         material: PressureDependMultiYieldDef,
         contact: SoilTensor,
@@ -342,7 +342,7 @@ struct PressureDependMultiYieldState(Copyable, Movable):
     var _max_compression: Float64
     var _factor: Float64
 
-    fn __init__(out self, material: PressureDependMultiYieldDef):
+    def __init__(out self, material: PressureDependMultiYieldDef):
         self.stress_c = SoilTensor()
         self.strain_c = SoilTensor()
         self.stress_t = SoilTensor()
@@ -363,7 +363,7 @@ struct PressureDependMultiYieldState(Copyable, Movable):
         self._max_compression = 0.0
         self._factor = 1.0
 
-    fn _initialize_plasticity(mut self, material: PressureDependMultiYieldDef):
+    def _initialize_plasticity(mut self, material: PressureDependMultiYieldDef):
         self._plastic_initialized = True
         if material.variant_02.enabled:
             self._initial_pressure = self.stress_c.mean
@@ -391,7 +391,7 @@ struct PressureDependMultiYieldState(Copyable, Movable):
         self._active_t = self._active_c
         self._surfaces_t[self._active_t] = self._surfaces_c[self._active_c]
 
-    fn _scale_deviator(
+    def _scale_deviator(
         self,
         material: PressureDependMultiYieldDef,
         stress: SoilTensor,
@@ -416,7 +416,7 @@ struct PressureDependMultiYieldState(Copyable, Movable):
                 diff = material.yield_value(result, surface)
         return result
 
-    fn _elastic_factor(mut self, material: PressureDependMultiYieldDef, stage: Int) -> Float64:
+    def _elastic_factor(mut self, material: PressureDependMultiYieldDef, stage: Int) -> Float64:
         if stage == 2:
             if self._initial_pressure == -material.reference_pressure:
                 self._initial_pressure = self.stress_c.mean
@@ -430,7 +430,7 @@ struct PressureDependMultiYieldState(Copyable, Movable):
             return material.modulus_factor(self.stress_c.mean)
         return 1.0
 
-    fn _bulk_modulus(
+    def _bulk_modulus(
         self, material: PressureDependMultiYieldDef, factor: Float64, strain_mean: Float64
     ) -> Float64:
         var bulk = material.bulk * factor
@@ -441,7 +441,7 @@ struct PressureDependMultiYieldState(Copyable, Movable):
             bulk = bulk * plastic / (bulk + plastic)
         return bulk
 
-    fn _predict(
+    def _predict(
         mut self, material: PressureDependMultiYieldDef, stress: SoilTensor, increment: SoilTensor
     ):
         self._factor = material.modulus_factor(stress.mean)
@@ -451,7 +451,9 @@ struct PressureDependMultiYieldState(Copyable, Movable):
         )
         self.stress_t = SoilTensor(dev, min(0.0, stress.mean + increment.mean * 3.0 * bulk))
 
-    fn _reverse_if_unloading(mut self, material: PressureDependMultiYieldDef, previous: SoilTensor):
+    def _reverse_if_unloading(
+        mut self, material: PressureDependMultiYieldDef, previous: SoilTensor
+    ):
         if self._active_t == 0:
             return
         var active = self._surfaces_t[self._active_t]
@@ -468,13 +470,13 @@ struct PressureDependMultiYieldState(Copyable, Movable):
             )
         self._active_t = 0
 
-    fn _crosses_next(self, material: PressureDependMultiYieldDef) -> Bool:
+    def _crosses_next(self, material: PressureDependMultiYieldDef) -> Bool:
         return (
             self._active_t + 1 < len(self._surfaces_t)
             and material.yield_value(self.stress_t, self._surfaces_t[self._active_t + 1]) > 0.0
         )
 
-    fn _subdivisions(self, material: PressureDependMultiYieldDef, increment: SoilTensor) -> Int:
+    def _subdivisions(self, material: PressureDependMultiYieldDef, increment: SoilTensor) -> Int:
         var failure = len(self._surfaces_t) - 1
         if self._active_t == failure and not material.variant_02.enabled:
             return 1
@@ -495,7 +497,7 @@ struct PressureDependMultiYieldState(Copyable, Movable):
         subdivisions = max(subdivisions, Int(increment.octahedral_strain() / octahedral_limit))
         return max(subdivisions, Int(increment.mean / 1.0e-5))
 
-    fn set_trial_strain(
+    def set_trial_strain(
         mut self, material: PressureDependMultiYieldDef, stage: Int, engineering_strain: SoilVector
     ):
         var strain = engineering_strain
@@ -550,7 +552,7 @@ struct PressureDependMultiYieldState(Copyable, Movable):
                 self._translate_surface(material)
             previous = self.stress_t
 
-    fn _critical_state(
+    def _critical_state(
         self, material: PressureDependMultiYieldDef, contact: SoilTensor, strain: SoilTensor
     ) -> Bool:
         var trial_volume = 3.0 * strain.mean
@@ -569,7 +571,7 @@ struct PressureDependMultiYieldState(Copyable, Movable):
             or (committed_void > committed_limit and trial_void > trial_limit)
         )
 
-    fn _plastic_potential(
+    def _plastic_potential(
         mut self,
         material: PressureDependMultiYieldDef,
         contact: SoilTensor,
@@ -647,7 +649,7 @@ struct PressureDependMultiYieldState(Copyable, Movable):
             return 0.0
         return potential
 
-    fn _correct_stress(
+    def _correct_stress(
         mut self, material: PressureDependMultiYieldDef, strain: SoilTensor, increment: SoilTensor
     ) -> Bool:
         var crossed = False
@@ -708,7 +710,7 @@ struct PressureDependMultiYieldState(Copyable, Movable):
             self._active_t += 1
             crossed = True
 
-    fn _translate_surface(mut self, material: PressureDependMultiYieldDef):
+    def _translate_surface(mut self, material: PressureDependMultiYieldDef):
         if self._active_t == len(self._surfaces_t) - 1:
             return
         var active = self._surfaces_t[self._active_t]
@@ -747,7 +749,7 @@ struct PressureDependMultiYieldState(Copyable, Movable):
         var distance = _positive_root(height * height * direction_sq, b, c)
         self._surfaces_t[self._active_t].center = _add_scaled(active.center, direction, -distance)
 
-    fn tangent(
+    def tangent(
         mut self,
         material: PressureDependMultiYieldDef,
         stage: Int,
@@ -801,7 +803,7 @@ struct PressureDependMultiYieldState(Copyable, Movable):
                 matrix[6 * i + j] = value
         return matrix
 
-    fn commit(mut self, stage: Int):
+    def commit(mut self, stage: Int):
         self.stress_c = self.stress_t
         self.strain_c = self.strain_t
         if stage == 1:
@@ -813,7 +815,7 @@ struct PressureDependMultiYieldState(Copyable, Movable):
                 self._surfaces_c[i] = self._surfaces_t[i]
             self._max_compression = min(self._max_compression, self.stress_c.mean)
 
-    fn revert(mut self):
+    def revert(mut self):
         self.stress_t = self.stress_c
         self.strain_t = self.strain_c
         self._active_t = self._active_c
@@ -824,7 +826,7 @@ struct PressureDependMultiYieldState(Copyable, Movable):
         for i in range(1, len(self._surfaces_c)):
             self._surfaces_t[i] = self._surfaces_c[i]
 
-    fn committed_stress_ratio(self, material: PressureDependMultiYieldDef, stage: Int) -> Float64:
+    def committed_stress_ratio(self, material: PressureDependMultiYieldDef, stage: Int) -> Float64:
         if stage != 1:
             return 0.0
         return (

@@ -1,4 +1,4 @@
-from sys.arg import argv
+from std.sys.arg import argv
 
 from materials.pressure_independ_multi_yield import (
     PressureIndependMultiYieldDef,
@@ -7,7 +7,7 @@ from materials.pressure_independ_multi_yield import (
 )
 
 
-def main():
+def main() raises:
     var args = argv()
     var material = PressureIndependMultiYieldDef(
         1.8, 50000.0, 100000.0, 25.0, 0.1, atof(args[1]), 100.0, 0.5, 20, []
@@ -27,7 +27,7 @@ def main():
         for component in range(4):
             row += " " + String(stress[component])
         row += " " + String(point.committed_stress_ratio(stage))
-        var plane_strain_components = [0, 1, 3]
+        var plane_strain_components: List[_] = [0, 1, 3]
         for a in plane_strain_components:
             for b in plane_strain_components:
                 row += " " + String(tangent[6 * a + b])

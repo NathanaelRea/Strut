@@ -1,11 +1,11 @@
 """Fiber cell geometry shared by the 2D and 3D fiber sections."""
 
-from collections import InlineArray
-from math import acos, cos, sin
+from std.collections import Array
+from std.math import acos, cos, sin
 
 
 @always_inline
-fn quad_cell_centroid(
+def quad_cell_centroid(
     y0: Float64,
     z0: Float64,
     y1: Float64,
@@ -14,7 +14,7 @@ fn quad_cell_centroid(
     z2: Float64,
     y3: Float64,
     z3: Float64,
-) -> (Float64, Float64):
+) -> Tuple[Float64, Float64]:
     """Area centroid of one quadrilateral cell, vertices in order around it.
 
     OpenSees puts each fiber of a `patch quad` at its cell's area centroid
@@ -22,8 +22,8 @@ fn quad_cell_centroid(
     parametric center unless the cell is a parallelogram. The operation order
     follows OpenSees.
     """
-    var y = InlineArray[Float64, 4](fill=y0)
-    var z = InlineArray[Float64, 4](fill=z0)
+    var y = Array[Float64, 4](fill=y0)
+    var z = Array[Float64, 4](fill=z0)
     y[1] = y1
     y[2] = y2
     y[3] = y3
@@ -48,14 +48,14 @@ fn quad_cell_centroid(
 
 
 @always_inline
-fn circ_cell_area_and_centroid(
+def circ_cell_area_and_centroid(
     r1: Float64,
     r2: Float64,
     alpha: Float64,
     theta_mid: Float64,
     y_center: Float64,
     z_center: Float64,
-) -> (Float64, Float64, Float64):
+) -> Tuple[Float64, Float64, Float64]:
     """Area and centroid (y, z) of one circular sector cell, matching OpenSees CircSectionCell."""
     var a = alpha / 2.0
     var at = a * r2 * r2
@@ -70,9 +70,9 @@ fn circ_cell_area_and_centroid(
 
 
 @always_inline
-fn circ_layer_effective_angles(
+def circ_layer_effective_angles(
     num_bars: Int, start_ang: Float64, end_ang: Float64, has_angles: Bool
-) -> (Float64, Float64):
+) -> Tuple[Float64, Float64]:
     """Return (init_ang_rad, dtheta_rad) matching OpenSees CircReinfLayer."""
     var init_deg = start_ang
     var final_deg = end_ang

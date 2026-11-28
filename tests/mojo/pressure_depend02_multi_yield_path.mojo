@@ -1,4 +1,4 @@
-from sys.arg import argv
+from std.sys.arg import argv
 
 from materials.multi_yield import SoilVector
 from materials.pressure_depend_multi_yield import (
@@ -10,7 +10,7 @@ from materials.pressure_depend_multi_yield import (
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
 
 
-def main():
+def main() raises:
     var args = argv()
     var material = PressureDependMultiYieldDef(
         50000.0,
@@ -58,7 +58,7 @@ def main():
         for component in range(4):
             row += " " + String(stress[component])
         row += " " + String(point.committed_stress_ratio(material, stage))
-        var plane_strain_components = [0, 1, 3]
+        var plane_strain_components: List[_] = [0, 1, 3]
         for a in plane_strain_components:
             for b in plane_strain_components:
                 row += " " + String(tangent[6 * a + b])

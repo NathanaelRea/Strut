@@ -1,15 +1,15 @@
-from collections import List
-from os import abort
-from utils import StaticTuple
+from std.collections import List
+from std.os import abort
+from std.utils import StaticTuple
 
 from elements.utils import _zero_matrix
 from materials.multi_yield import SoilVector, SoilTangent
 
 
-alias QuadVector = StaticTuple[Float64, 8]
-alias QuadMatrix = InlineArray[Float64, 64]
-alias PlaneMatrix = StaticTuple[Float64, 9]
-alias PlaneVector = StaticTuple[Float64, 3]
+comptime QuadVector = StaticTuple[Float64, 8]
+comptime QuadMatrix = Array[Float64, 64]
+comptime PlaneMatrix = StaticTuple[Float64, 9]
+comptime PlaneVector = StaticTuple[Float64, 3]
 
 
 struct QuadPoint(ImplicitlyCopyable, Movable):
@@ -18,7 +18,7 @@ struct QuadPoint(ImplicitlyCopyable, Movable):
     var dy: StaticTuple[Float64, 4]
     var weight: Float64
 
-    fn __init__(
+    def __init__(
         out self, xi: Float64, eta: Float64, t: Float64, x: List[Float64], y: List[Float64]
     ):
         var xm = 1.0 - xi
@@ -54,7 +54,7 @@ struct QuadPoint(ImplicitlyCopyable, Movable):
             -y_xi * yp + y_eta * xm,
         )
 
-    fn strain(self, u: QuadVector) -> SoilVector:
+    def strain(self, u: QuadVector) -> SoilVector:
         var strain = SoilVector(fill=0.0)
         for i in range(4):
             strain[0] += self.dx[i] * u[2 * i]
@@ -62,14 +62,14 @@ struct QuadPoint(ImplicitlyCopyable, Movable):
             strain[3] += self.dy[i] * u[2 * i] + self.dx[i] * u[2 * i + 1]
         return strain
 
-    fn add_force(self, stress: SoilVector, bx: Float64, by: Float64, mut force: QuadVector):
+    def add_force(self, stress: SoilVector, bx: Float64, by: Float64, mut force: QuadVector):
         for i in range(4):
             force[2 * i] += self.weight * (self.dx[i] * stress[0] + self.dy[i] * stress[3])
             force[2 * i + 1] += self.weight * (self.dy[i] * stress[1] + self.dx[i] * stress[3])
             force[2 * i] -= self.weight * (self.shape[i] * bx)
             force[2 * i + 1] -= self.weight * (self.shape[i] * by)
 
-    fn add_stiffness(self, tangent: PlaneMatrix, mut matrix: QuadMatrix):
+    def add_stiffness(self, tangent: PlaneMatrix, mut matrix: QuadMatrix):
         for j in range(4):
             var x = self.dx[j]
             var y = self.dy[j]
@@ -89,7 +89,7 @@ struct QuadPoint(ImplicitlyCopyable, Movable):
                 matrix[index + 9] += b * d11 + a * d21
 
 
-fn quad4_points(x: List[Float64], y: List[Float64], thickness: Float64) -> List[QuadPoint]:
+def quad4_points(x: List[Float64], y: List[Float64], thickness: Float64) -> List[QuadPoint]:
     if len(x) != 4 or len(y) != 4:
         abort("quad4 requires 4 nodes")
     var g = 0.5773502691896258
@@ -101,7 +101,7 @@ fn quad4_points(x: List[Float64], y: List[Float64], thickness: Float64) -> List[
     ]
 
 
-fn quad4_plane_tangent(tangent: SoilTangent) -> PlaneMatrix:
+def quad4_plane_tangent(tangent: SoilTangent) -> PlaneMatrix:
     var result = PlaneMatrix(fill=0.0)
     var axes = StaticTuple[Int, 3](0, 1, 3)
     for i in range(3):
@@ -110,7 +110,7 @@ fn quad4_plane_tangent(tangent: SoilTangent) -> PlaneMatrix:
     return result
 
 
-fn quad4_elastic_tangent(E: Float64, nu: Float64, plane_strain: Bool) -> PlaneMatrix:
+def quad4_elastic_tangent(E: Float64, nu: Float64, plane_strain: Bool) -> PlaneMatrix:
     var D = PlaneMatrix(fill=0.0)
     D[8] = E / (2.0 * (1.0 + nu))
     if plane_strain:
@@ -124,7 +124,7 @@ fn quad4_elastic_tangent(E: Float64, nu: Float64, plane_strain: Bool) -> PlaneMa
     return D
 
 
-fn quad4_plane_stress_stiffness(
+def quad4_plane_stress_stiffness(
     E: Float64, nu: Float64, t: Float64, x: List[Float64], y: List[Float64]
 ) -> List[List[Float64]]:
     var tangent = quad4_elastic_tangent(E, nu, False)

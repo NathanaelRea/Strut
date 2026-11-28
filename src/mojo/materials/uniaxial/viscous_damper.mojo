@@ -1,4 +1,4 @@
-from math import sqrt
+from std.math import sqrt
 
 from materials.uniaxial.core import _abs, _sign, UniMaterialDefinition, UniMaterialPointState
 from simd_math import pow_nonneg
@@ -9,18 +9,18 @@ struct _VDStepResult(Defaultable, ImplicitlyCopyable, Movable):
     var eps: Float64
     var error: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.yt = 0.0
         self.eps = 0.0
         self.error = 0.0
 
-    fn __init__(out self, yt: Float64, eps: Float64, error: Float64):
+    def __init__(out self, yt: Float64, eps: Float64, error: Float64):
         self.yt = yt
         self.eps = eps
         self.error = error
 
 
-fn _vd_f(K: Float64, C: Float64, Alpha: Float64, v: Float64, fd: Float64) -> Float64:
+def _vd_f(K: Float64, C: Float64, Alpha: Float64, v: Float64, fd: Float64) -> Float64:
     var abs_fd = _abs(fd)
     var rate = 0.0
     if abs_fd > 0.0:
@@ -28,7 +28,7 @@ fn _vd_f(K: Float64, C: Float64, Alpha: Float64, v: Float64, fd: Float64) -> Flo
     return (v - _sign(fd) * rate) * K
 
 
-fn _vd_dormand_prince(
+def _vd_dormand_prince(
     K: Float64,
     C: Float64,
     Alpha: Float64,
@@ -112,7 +112,7 @@ fn _vd_dormand_prince(
     return _VDStepResult(yt, eps, error)
 
 
-fn _vd_abm6(
+def _vd_abm6(
     K: Float64,
     C: Float64,
     Alpha: Float64,
@@ -158,7 +158,7 @@ fn _vd_abm6(
     return _VDStepResult(y6, eps, error)
 
 
-fn _vd_ros(
+def _vd_ros(
     K: Float64,
     C: Float64,
     Alpha: Float64,
@@ -188,7 +188,7 @@ fn _vd_ros(
     return _VDStepResult(y2, eps, error)
 
 
-fn _viscous_damper_set_trial(
+def _viscous_damper_set_trial(
     mat_def: UniMaterialDefinition,
     mut state: UniMaterialPointState,
     strain: Float64,

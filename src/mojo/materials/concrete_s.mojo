@@ -1,9 +1,9 @@
-from math import atan2, cos, exp, sin, sqrt
-from utils import StaticTuple
+from std.math import atan2, cos, exp, sin, sqrt
+from std.utils import StaticTuple
 
 
-alias PlaneStressVector = StaticTuple[Float64, 3]
-alias PlaneStressTangent = StaticTuple[Float64, 9]
+comptime PlaneStressVector = StaticTuple[Float64, 3]
+comptime PlaneStressTangent = StaticTuple[Float64, 9]
 
 
 struct ConcreteSDef(ImplicitlyCopyable, Movable):
@@ -15,7 +15,7 @@ struct ConcreteSDef(ImplicitlyCopyable, Movable):
     var beta: Float64
     var initial_tangent: PlaneStressTangent
 
-    fn __init__(out self, E: Float64, nu: Float64, fc: Float64, ft: Float64, Es: Float64):
+    def __init__(out self, E: Float64, nu: Float64, fc: Float64, ft: Float64, Es: Float64):
         self.E = E
         self.fc = abs(fc)
         self.ft = ft
@@ -39,7 +39,7 @@ struct ConcreteSState(ImplicitlyCopyable, Movable):
     var effective_stress_c: PlaneStressVector
     var crack_strain_c: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.strain_t = PlaneStressVector(fill=0.0)
         self.effective_stress_t = PlaneStressVector(fill=0.0)
         self.crack_strain_t = 0.0
@@ -47,14 +47,14 @@ struct ConcreteSState(ImplicitlyCopyable, Movable):
         self.effective_stress_c = self.effective_stress_t
         self.crack_strain_c = 0.0
 
-    fn commit(mut self):
+    def commit(mut self):
         self.strain_c = self.strain_t
         self.effective_stress_c = self.effective_stress_t
         self.crack_strain_c = self.crack_strain_t
 
 
 @always_inline
-fn _elastic_product(
+def _elastic_product(
     tangent: PlaneStressTangent, x: Float64, y: Float64, xy: Float64
 ) -> PlaneStressVector:
     var result = PlaneStressVector(fill=0.0)
@@ -65,7 +65,7 @@ fn _elastic_product(
 
 
 @always_inline
-fn _principal_to_global(
+def _principal_to_global(
     major: Float64, minor: Float64, c: Float64, s: Float64
 ) -> PlaneStressVector:
     var mean = 0.5 * (major + minor)
@@ -78,7 +78,7 @@ fn _principal_to_global(
     return result
 
 
-fn concrete_s_set_trial_strain(
+def concrete_s_set_trial_strain(
     material: ConcreteSDef,
     mut state: ConcreteSState,
     x: Float64,

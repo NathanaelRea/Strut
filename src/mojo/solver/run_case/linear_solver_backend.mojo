@@ -1,8 +1,8 @@
-from algorithm import vectorize
-from collections import List
-from math import isfinite, sqrt
-from sys import simd_width_of
-from os import abort, getenv
+from std.algorithm import vectorize
+from std.collections import List
+from std.math import isfinite, sqrt
+from std.sys import simd_width_of
+from std.os import abort, getenv
 
 from solver.profile import RuntimeProfileMetrics
 from solver.reorder import min_degree_order, rcm_order
@@ -39,7 +39,7 @@ struct _SparseLU(Copyable, Movable):
     var state: Int
     var active: Bool
 
-    fn __init__(out self):
+    def __init__(out self):
         self.lower_start = []
         self.lower_row = []
         self.lower_value = []
@@ -58,7 +58,7 @@ struct _SparseLU(Copyable, Movable):
         self.state = 0
         self.active = False
 
-    fn analyze(mut self, n: Int, nnz: Int):
+    def analyze(mut self, n: Int, nnz: Int):
         self.state = -1
         # Leave very large patterns to the sparse fallback. Within this bound,
         # reserve enough for the dense triangle on small systems, or a bounded
@@ -85,7 +85,7 @@ struct _SparseLU(Copyable, Movable):
         self.touched.resize(n, 0)
         self.state = 1
 
-    fn factorize(
+    def factorize(
         mut self,
         col_start: List[Int],
         row_index: List[Int],
@@ -94,7 +94,7 @@ struct _SparseLU(Copyable, Movable):
         pivot_rows: Bool,
     ) -> Bool:
         # Left-looking LU with an accumulator and bounded factor storage.
-        alias drop_tol = 1.0e-14
+        comptime drop_tol = 1.0e-14
         var n = len(order)
         var capacity = len(self.lower_row)
         var l_end = 0
@@ -202,7 +202,7 @@ struct _SparseLU(Copyable, Movable):
             self.lower_start[k + 1] = l_end
         return True
 
-    fn solve(
+    def solve(
         self,
         order: List[Int],
         rhs: List[Float64],
@@ -293,7 +293,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     var pattern_transpose: List[Int]
     var sparse_lu: List[_SparseLU]
 
-    fn __init__(out self):
+    def __init__(out self):
         self.system_tag = AnalysisSystemTag.Unknown
         self.free_count = 0
         self.initialized = False
@@ -352,10 +352,10 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
         self.pattern_transpose = []
         self.sparse_lu = []
 
-    fn zero_matrix(mut self):
+    def zero_matrix(mut self):
         zero_loaded_matrix(self)
 
-    fn add_element_matrix(
+    def add_element_matrix(
         mut self,
         elem_index: Int,
         elem_free_pool: List[Int],
@@ -365,7 +365,7 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
     ):
         add_element_matrix_from_pool(self, elem_free_pool, free_offset, dof_count, k_elem)
 
-    fn add_element_matrix_flat(
+    def add_element_matrix_flat(
         mut self,
         elem_index: Int,
         elem_free_pool: List[Int],
@@ -378,25 +378,25 @@ struct LinearSolverBackend(ElementMatrixSink, Movable):
             self, elem_free_pool, free_offset, dof_count, k_flat, k_offset=k_offset
         )
 
-    fn add_element_matrix_borrowed(
+    def add_element_matrix_borrowed(
         mut self,
         elem_index: Int,
         elem_free_pool: List[Int],
         free_offset: Int,
         dof_count: Int,
-        matrix: UnsafePointer[Float64],
+        matrix: Pointer[Float64, _],
         matrix_size: Int,
     ):
         _add_element_matrix_borrowed_from_pool(
             self, elem_free_pool, free_offset, dof_count, matrix, matrix_size, 1.0
         )
 
-    fn accepts_element_matrices(self) -> Bool:
+    def accepts_element_matrices(self) -> Bool:
         return True
 
 
 @always_inline
-fn _entries_asymmetric(
+def _entries_asymmetric(
     lower: Float64, upper: Float64, diag_row: Float64, diag_col: Float64
 ) -> Bool:
     """True when two mirrored entries differ by more than roundoff.
@@ -409,13 +409,13 @@ fn _entries_asymmetric(
     return abs(lower - upper) > 1.0e-10 + 1.0e-9 * scale
 
 
-fn _reset_sparse_factors(mut backend: LinearSolverBackend):
+def _reset_sparse_factors(mut backend: LinearSolverBackend):
     backend.sparse_ldlt_state = 0
     backend.sparse_ldlt_active = False
     backend.sparse_lu.clear()
 
 
-fn _ensure_square_storage(mut mat: List[List[Float64]], n: Int):
+def _ensure_square_storage(mut mat: List[List[Float64]], n: Int):
     if len(mat) != n:
         mat.clear()
         for _ in range(n):
@@ -428,42 +428,42 @@ fn _ensure_square_storage(mut mat: List[List[Float64]], n: Int):
             mat[i].resize(n, 0.0)
 
 
-fn _zero_square_storage(mut mat: List[List[Float64]], n: Int):
+def _zero_square_storage(mut mat: List[List[Float64]], n: Int):
     _ensure_square_storage(mat, n)
     for i in range(n):
         for j in range(n):
             mat[i][j] = 0.0
 
 
-fn _ensure_vector_storage(mut vec: List[Float64], n: Int):
+def _ensure_vector_storage(mut vec: List[Float64], n: Int):
     if len(vec) != n:
         vec.resize(n, 0.0)
 
 
-fn _dense_flat_index(n: Int, row: Int, col: Int) -> Int:
+def _dense_flat_index(n: Int, row: Int, col: Int) -> Int:
     return row * n + col
 
 
-fn _ensure_dense_flat_storage(mut values: List[Float64], n: Int):
+def _ensure_dense_flat_storage(mut values: List[Float64], n: Int):
     var size = n * n
     if len(values) != size:
         values.resize(size, 0.0)
 
 
-fn _zero_dense_flat_storage(mut values: List[Float64], n: Int):
+def _zero_dense_flat_storage(mut values: List[Float64], n: Int):
     _ensure_dense_flat_storage(values, n)
     for i in range(n * n):
         values[i] = 0.0
 
 
-fn _load_dense_flat_from_square_matrix(mut values: List[Float64], A: List[List[Float64]], n: Int):
+def _load_dense_flat_from_square_matrix(mut values: List[Float64], A: List[List[Float64]], n: Int):
     _ensure_dense_flat_storage(values, n)
     for row in range(n):
         for col in range(n):
             values[_dense_flat_index(n, row, col)] = A[row][col]
 
 
-fn _load_dense_flat_from_full_matrix(
+def _load_dense_flat_from_full_matrix(
     mut values: List[Float64], K_full: List[List[Float64]], free: List[Int], n: Int
 ):
     _ensure_dense_flat_storage(values, n)
@@ -473,7 +473,7 @@ fn _load_dense_flat_from_full_matrix(
             values[_dense_flat_index(n, row, col)] = K_full[src_row][free[col]]
 
 
-fn _swap_dense_flat_rows(mut values: List[Float64], n: Int, first: Int, second: Int):
+def _swap_dense_flat_rows(mut values: List[Float64], n: Int, first: Int, second: Int):
     if first == second:
         return
     var first_base = first * n
@@ -486,7 +486,7 @@ fn _swap_dense_flat_rows(mut values: List[Float64], n: Int, first: Int, second: 
         values[slot_second] = tmp
 
 
-fn _validate_square_matrix_shape(A: List[List[Float64]], n: Int):
+def _validate_square_matrix_shape(A: List[List[Float64]], n: Int):
     if len(A) != n:
         abort("linear solver backend matrix row count mismatch")
     for i in range(n):
@@ -494,7 +494,7 @@ fn _validate_square_matrix_shape(A: List[List[Float64]], n: Int):
             abort("linear solver backend matrix column count mismatch")
 
 
-fn _try_factorize_dense_unsymmetric_loaded(mut backend: LinearSolverBackend) -> Bool:
+def _try_factorize_dense_unsymmetric_loaded(mut backend: LinearSolverBackend) -> Bool:
     var n = backend.free_count
     if len(backend.lu_pivots) != n:
         backend.lu_pivots.resize(n, 0)
@@ -535,13 +535,13 @@ fn _try_factorize_dense_unsymmetric_loaded(mut backend: LinearSolverBackend) -> 
     return True
 
 
-fn _factorize_unsymmetric(mut backend: LinearSolverBackend, A: List[List[Float64]]):
+def _factorize_unsymmetric(mut backend: LinearSolverBackend, A: List[List[Float64]]):
     _load_dense_flat_from_square_matrix(backend.dense_matrix_flat, A, backend.free_count)
     if not _try_factorize_dense_unsymmetric_loaded(backend):
         abort("FullGeneral matrix is singular or near-singular")
 
 
-fn _solve_dense_unsymmetric(
+def _solve_dense_unsymmetric(
     mut backend: LinearSolverBackend, rhs: List[Float64], mut solution_out: List[Float64]
 ):
     var n = backend.free_count
@@ -560,7 +560,7 @@ fn _solve_dense_unsymmetric(
         solution_out[i] = s / backend.dense_matrix_flat[_dense_flat_index(n, i, i)]
 
 
-fn _solve_spd(
+def _solve_spd(
     mut backend: LinearSolverBackend, rhs: List[Float64], mut solution_out: List[Float64]
 ):
     var n = backend.free_count
@@ -585,7 +585,7 @@ fn _solve_spd(
         solution_out[i] = sum / diag
 
 
-fn _symmetric_entry(row: Int, col: Int, A: List[List[Float64]]) -> Float64:
+def _symmetric_entry(row: Int, col: Int, A: List[List[Float64]]) -> Float64:
     var lower = A[row][col]
     var upper = A[col][row]
     if abs(lower - upper) > 1.0e-10:
@@ -593,14 +593,14 @@ fn _symmetric_entry(row: Int, col: Int, A: List[List[Float64]]) -> Float64:
     return lower
 
 
-fn _append_unique_int(mut values: List[Int], candidate: Int):
+def _append_unique_int(mut values: List[Int], candidate: Int):
     for i in range(len(values)):
         if values[i] == candidate:
             return
     values.append(candidate)
 
 
-fn _insert_sorted_unique_int(mut values: List[Int], candidate: Int):
+def _insert_sorted_unique_int(mut values: List[Int], candidate: Int):
     for i in range(len(values)):
         if values[i] == candidate:
             return
@@ -617,7 +617,7 @@ fn _insert_sorted_unique_int(mut values: List[Int], candidate: Int):
     values.append(candidate)
 
 
-fn _identity_permutation(n: Int) -> List[Int]:
+def _identity_permutation(n: Int) -> List[Int]:
     var out: List[Int] = []
     out.resize(n, 0)
     for i in range(n):
@@ -625,7 +625,7 @@ fn _identity_permutation(n: Int) -> List[Int]:
     return out^
 
 
-fn _is_valid_permutation(perm: List[Int], n: Int) -> Bool:
+def _is_valid_permutation(perm: List[Int], n: Int) -> Bool:
     if len(perm) != n:
         return False
     var seen: List[Bool] = []
@@ -640,13 +640,13 @@ fn _is_valid_permutation(perm: List[Int], n: Int) -> Bool:
     return True
 
 
-fn _sparse_entry_is_structural(row: Int, col: Int, value: Float64) -> Bool:
+def _sparse_entry_is_structural(row: Int, col: Int, value: Float64) -> Bool:
     if row == col:
         return True
     return value != 0.0
 
 
-fn _sparse_symmetric_entry_is_structural(
+def _sparse_symmetric_entry_is_structural(
     row: Int, col: Int, lower_value: Float64, upper_value: Float64
 ) -> Bool:
     if row == col:
@@ -654,7 +654,7 @@ fn _sparse_symmetric_entry_is_structural(
     return lower_value != 0.0 or upper_value != 0.0
 
 
-fn _detect_general_band_half_width(A: List[List[Float64]]) -> Int:
+def _detect_general_band_half_width(A: List[List[Float64]]) -> Int:
     var n = len(A)
     var max_bw = 0
     for row in range(n):
@@ -669,7 +669,7 @@ fn _detect_general_band_half_width(A: List[List[Float64]]) -> Int:
     return max_bw
 
 
-fn _detect_symmetric_band_half_width(A: List[List[Float64]]) -> Int:
+def _detect_symmetric_band_half_width(A: List[List[Float64]]) -> Int:
     var n = len(A)
     var max_bw = 0
     for row in range(n):
@@ -682,28 +682,28 @@ fn _detect_symmetric_band_half_width(A: List[List[Float64]]) -> Int:
     return max_bw
 
 
-fn _ensure_banded_general_storage(mut backend: LinearSolverBackend, n: Int, half_bw: Int):
+def _ensure_banded_general_storage(mut backend: LinearSolverBackend, n: Int, half_bw: Int):
     var width = half_bw * 2 + 1
     var size = n * width
     if len(backend.band_general_values) != size:
         backend.band_general_values.resize(size, 0.0)
 
 
-fn _ensure_banded_spd_storage(mut backend: LinearSolverBackend, n: Int, half_bw: Int):
+def _ensure_banded_spd_storage(mut backend: LinearSolverBackend, n: Int, half_bw: Int):
     var width = half_bw + 1
     var size = n * width
     if len(backend.band_spd_values) != size:
         backend.band_spd_values.resize(size, 0.0)
 
 
-fn _band_general_slot(half_bw: Int, row: Int, col: Int) -> Int:
+def _band_general_slot(half_bw: Int, row: Int, col: Int) -> Int:
     var offset = col - row + half_bw
     if offset < 0 or offset > half_bw * 2:
         return -1
     return row * (half_bw * 2 + 1) + offset
 
 
-fn _band_spd_slot(half_bw: Int, row: Int, col: Int) -> Int:
+def _band_spd_slot(half_bw: Int, row: Int, col: Int) -> Int:
     if col > row:
         return -1
     var offset = row - col
@@ -712,27 +712,27 @@ fn _band_spd_slot(half_bw: Int, row: Int, col: Int) -> Int:
     return row * (half_bw + 1) + offset
 
 
-fn _zero_banded_general_storage(mut backend: LinearSolverBackend):
+def _zero_banded_general_storage(mut backend: LinearSolverBackend):
     for i in range(len(backend.band_general_values)):
         backend.band_general_values[i] = 0.0
 
 
-fn _zero_banded_spd_storage(mut backend: LinearSolverBackend):
+def _zero_banded_spd_storage(mut backend: LinearSolverBackend):
     for i in range(len(backend.band_spd_values)):
         backend.band_spd_values[i] = 0.0
 
 
-fn _zero_profile_storage(mut backend: LinearSolverBackend):
+def _zero_profile_storage(mut backend: LinearSolverBackend):
     for i in range(len(backend.profile_values)):
         backend.profile_values[i] = 0.0
 
 
-fn _zero_sparse_storage(mut backend: LinearSolverBackend):
+def _zero_sparse_storage(mut backend: LinearSolverBackend):
     for i in range(len(backend.sparse_values)):
         backend.sparse_values[i] = 0.0
 
 
-fn _update_banded_general_values_from_dense(
+def _update_banded_general_values_from_dense(
     mut backend: LinearSolverBackend, A: List[List[Float64]]
 ):
     var n = len(A)
@@ -750,7 +750,7 @@ fn _update_banded_general_values_from_dense(
             backend.band_general_values[slot] = A[i][j]
 
 
-fn _update_banded_spd_values_from_dense(mut backend: LinearSolverBackend, A: List[List[Float64]]):
+def _update_banded_spd_values_from_dense(mut backend: LinearSolverBackend, A: List[List[Float64]]):
     var n = len(A)
     var half_bw = backend.band_spd_half_bandwidth
     _zero_banded_spd_storage(backend)
@@ -763,14 +763,14 @@ fn _update_banded_spd_values_from_dense(mut backend: LinearSolverBackend, A: Lis
             backend.band_spd_values[slot] = _symmetric_entry(i, j, A)
 
 
-fn _profile_first_row_for_col(A: List[List[Float64]], col: Int) -> Int:
+def _profile_first_row_for_col(A: List[List[Float64]], col: Int) -> Int:
     for row in range(col):
         if _sparse_symmetric_entry_is_structural(col, row, A[col][row], A[row][col]):
             return row
     return col
 
 
-fn _build_profile_symbolic(mut backend: LinearSolverBackend, A: List[List[Float64]]):
+def _build_profile_symbolic(mut backend: LinearSolverBackend, A: List[List[Float64]]):
     var n = len(A)
     backend.profile_col_start.resize(n + 1, 0)
     backend.profile_first_row.resize(n, 0)
@@ -783,7 +783,7 @@ fn _build_profile_symbolic(mut backend: LinearSolverBackend, A: List[List[Float6
     backend.profile_symbolic_ready = True
 
 
-fn _dense_matches_profile_pattern(
+def _dense_matches_profile_pattern(
     A: List[List[Float64]], col_start: List[Int], first_row: List[Int]
 ) -> Bool:
     var n = len(A)
@@ -803,7 +803,7 @@ fn _dense_matches_profile_pattern(
     return True
 
 
-fn _ensure_profile_symbolic(mut backend: LinearSolverBackend, A: List[List[Float64]]):
+def _ensure_profile_symbolic(mut backend: LinearSolverBackend, A: List[List[Float64]]):
     var needs_symbolic = not backend.profile_symbolic_ready
     if not needs_symbolic:
         needs_symbolic = not _dense_matches_profile_pattern(
@@ -813,7 +813,7 @@ fn _ensure_profile_symbolic(mut backend: LinearSolverBackend, A: List[List[Float
         _build_profile_symbolic(backend, A)
 
 
-fn _profile_value_index(col_start: List[Int], first_row: List[Int], col: Int, row: Int) -> Int:
+def _profile_value_index(col_start: List[Int], first_row: List[Int], col: Int, row: Int) -> Int:
     if col < 0 or col >= len(first_row):
         abort("profile index out of range")
     var first = first_row[col]
@@ -822,7 +822,7 @@ fn _profile_value_index(col_start: List[Int], first_row: List[Int], col: Int, ro
     return col_start[col] + (row - first)
 
 
-fn _update_profile_values_from_dense(mut backend: LinearSolverBackend, A: List[List[Float64]]):
+def _update_profile_values_from_dense(mut backend: LinearSolverBackend, A: List[List[Float64]]):
     var n = len(A)
     if len(backend.profile_col_start) != n + 1:
         abort("profile symbolic layout mismatch")
@@ -836,7 +836,7 @@ fn _update_profile_values_from_dense(mut backend: LinearSolverBackend, A: List[L
             backend.profile_values[idx] = _symmetric_entry(col, row, A)
 
 
-fn _factorize_profile_spd_loaded(mut backend: LinearSolverBackend):
+def _factorize_profile_spd_loaded(mut backend: LinearSolverBackend):
     if backend.profile_uses_ldlt:
         factor_profile_ldlt(
             backend.profile_first_row,
@@ -875,13 +875,13 @@ fn _factorize_profile_spd_loaded(mut backend: LinearSolverBackend):
         values[diagonal] = pivot
 
 
-fn _factorize_profile_spd(mut backend: LinearSolverBackend, A: List[List[Float64]]):
+def _factorize_profile_spd(mut backend: LinearSolverBackend, A: List[List[Float64]]):
     _ensure_profile_symbolic(backend, A)
     _update_profile_values_from_dense(backend, A)
     _factorize_profile_spd_loaded(backend)
 
 
-fn _solve_profile_spd(
+def _solve_profile_spd(
     mut backend: LinearSolverBackend, rhs: List[Float64], mut solution_out: List[Float64]
 ):
     if backend.profile_uses_ldlt:
@@ -924,7 +924,7 @@ fn _solve_profile_spd(
         solution_out[row] = sum
 
 
-fn _copy_band_general_values_to_dense_flat(
+def _copy_band_general_values_to_dense_flat(
     mut backend: LinearSolverBackend, band_values: List[Float64]
 ):
     var n = backend.free_count
@@ -943,7 +943,7 @@ fn _copy_band_general_values_to_dense_flat(
                 backend.dense_matrix_flat[_dense_flat_index(n, row, col)] = band_values[slot]
 
 
-fn _factorize_band_general_loaded(mut backend: LinearSolverBackend):
+def _factorize_band_general_loaded(mut backend: LinearSolverBackend):
     var n = backend.free_count
     var half_bw = backend.band_general_half_bandwidth
     var pivot_tol = 1.0e-14
@@ -995,58 +995,56 @@ fn _factorize_band_general_loaded(mut backend: LinearSolverBackend):
 
 
 @always_inline
-fn _band_row_axpy(ptr: UnsafePointer[Float64], dst: Int, src: Int, factor: Float64, count: Int):
+def _band_row_axpy(ptr: MutPointer[Float64, _], dst: Int, src: Int, factor: Float64, count: Int):
     """ptr[dst + j] -= factor * ptr[src + j] for j < count (non-overlapping rows)."""
-    alias width = simd_width_of[DType.float64]()
+    comptime width = simd_width_of[DType.float64]()
 
-    @parameter
-    fn body[w: Int](j: Int):
-        var d = ptr.load[width=w](dst + j)
-        var s = ptr.load[width=w](src + j)
-        ptr.store(dst + j, d - SIMD[DType.float64, w](factor) * s)
+    def body[w: Int](j: Int) {imm}:
+        var d = ptr.unsafe_load[width=w](dst + j)
+        var s = ptr.unsafe_load[width=w](src + j)
+        ptr.unsafe_store(dst + j, d - SIMD[DType.float64, w](factor) * s)
 
-    vectorize[body, width](count)
+    vectorize[width](count, body)
 
 
 @always_inline
-fn _vector_axpy_from(
-    dst_ptr: UnsafePointer[Float64],
+def _vector_axpy_from(
+    dst_ptr: MutPointer[Float64, _],
     dst: Int,
-    src_ptr: UnsafePointer[Float64],
+    src_ptr: MutPointer[Float64, _],
     src: Int,
     factor: Float64,
     count: Int,
 ):
     """dst_ptr[dst + j] -= src_ptr[src + j] * factor for j < count."""
-    alias width = simd_width_of[DType.float64]()
+    comptime width = simd_width_of[DType.float64]()
 
-    @parameter
-    fn body[w: Int](j: Int):
-        var d = dst_ptr.load[width=w](dst + j)
-        var s = src_ptr.load[width=w](src + j)
-        dst_ptr.store(dst + j, d - s * SIMD[DType.float64, w](factor))
+    def body[w: Int](j: Int) {imm}:
+        var d = dst_ptr.unsafe_load[width=w](dst + j)
+        var s = src_ptr.unsafe_load[width=w](src + j)
+        dst_ptr.unsafe_store(dst + j, d - s * SIMD[DType.float64, w](factor))
 
-    vectorize[body, width](count)
+    vectorize[width](count, body)
 
 
 @always_inline
-fn _vector_dot(
-    a_ptr: UnsafePointer[Float64], a: Int, b_ptr: UnsafePointer[Float64], b: Int, count: Int
+def _vector_dot(
+    a_ptr: MutPointer[Float64, _], a: Int, b_ptr: MutPointer[Float64, _], b: Int, count: Int
 ) -> Float64:
-    alias width = simd_width_of[DType.float64]()
+    comptime width = simd_width_of[DType.float64]()
     var acc = SIMD[DType.float64, width](0.0)
     var j = 0
     while j + width <= count:
-        acc += a_ptr.load[width=width](a + j) * b_ptr.load[width=width](b + j)
+        acc += a_ptr.unsafe_load[width=width](a + j) * b_ptr.unsafe_load[width=width](b + j)
         j += width
     var sum = acc.reduce_add()
     while j < count:
-        sum += a_ptr[a + j] * b_ptr[b + j]
+        sum += a_ptr[unsafe_offset=a + j] * b_ptr[unsafe_offset=b + j]
         j += 1
     return sum
 
 
-fn _factorize_band_general_pivoted(
+def _factorize_band_general_pivoted(
     mut backend: LinearSolverBackend, original_values: List[Float64]
 ):
     """Banded LU with partial pivoting (LAPACK dgbtrf scheme).
@@ -1118,7 +1116,7 @@ fn _factorize_band_general_pivoted(
     backend.band_general_pivoted = True
 
 
-fn _solve_band_general_pivoted(
+def _solve_band_general_pivoted(
     mut backend: LinearSolverBackend, rhs: List[Float64], mut solution_out: List[Float64]
 ):
     var n = backend.free_count
@@ -1161,14 +1159,14 @@ fn _solve_band_general_pivoted(
         solution_out[i] = sum / backend.band_lu_values[i * width + kl]
 
 
-fn _factorize_band_general(mut backend: LinearSolverBackend, A: List[List[Float64]]):
+def _factorize_band_general(mut backend: LinearSolverBackend, A: List[List[Float64]]):
     backend.band_general_half_bandwidth = _detect_general_band_half_width(A)
     _ensure_banded_general_storage(backend, backend.free_count, backend.band_general_half_bandwidth)
     _update_banded_general_values_from_dense(backend, A)
     _factorize_band_general_loaded(backend)
 
 
-fn _factorize_band_spd_loaded(mut backend: LinearSolverBackend):
+def _factorize_band_spd_loaded(mut backend: LinearSolverBackend):
     var n = backend.free_count
     var half_bw = backend.band_spd_half_bandwidth
     for row in range(n):
@@ -1207,14 +1205,14 @@ fn _factorize_band_spd_loaded(mut backend: LinearSolverBackend):
         backend.band_spd_values[_band_spd_slot(half_bw, row, row)] = sqrt(diag_sum)
 
 
-fn _factorize_band_spd(mut backend: LinearSolverBackend, A: List[List[Float64]]):
+def _factorize_band_spd(mut backend: LinearSolverBackend, A: List[List[Float64]]):
     backend.band_spd_half_bandwidth = _detect_symmetric_band_half_width(A)
     _ensure_banded_spd_storage(backend, backend.free_count, backend.band_spd_half_bandwidth)
     _update_banded_spd_values_from_dense(backend, A)
     _factorize_band_spd_loaded(backend)
 
 
-fn _solve_band_general(
+def _solve_band_general(
     mut backend: LinearSolverBackend, rhs: List[Float64], mut solution_out: List[Float64]
 ):
     var n = backend.free_count
@@ -1251,7 +1249,7 @@ fn _solve_band_general(
         solution_out[i] = sum / diag
 
 
-fn _solve_band_spd(
+def _solve_band_spd(
     mut backend: LinearSolverBackend, rhs: List[Float64], mut solution_out: List[Float64]
 ):
     var n = backend.free_count
@@ -1293,7 +1291,7 @@ fn _solve_band_spd(
             solution_out[col] -= backend.band_spd_values[slot] * x
 
 
-fn _build_csc_pattern_from_dense(
+def _build_csc_pattern_from_dense(
     A: List[List[Float64]], mut col_start: List[Int], mut row_indices: List[Int]
 ):
     var n = len(A)
@@ -1316,7 +1314,7 @@ fn _build_csc_pattern_from_dense(
                 write_idx += 1
 
 
-fn _build_symmetric_csc_pattern_from_dense(
+def _build_symmetric_csc_pattern_from_dense(
     A: List[List[Float64]], mut col_start: List[Int], mut row_indices: List[Int]
 ):
     var n = len(A)
@@ -1339,7 +1337,7 @@ fn _build_symmetric_csc_pattern_from_dense(
                 write_idx += 1
 
 
-fn _dense_matches_csc_pattern(
+def _dense_matches_csc_pattern(
     A: List[List[Float64]], col_start: List[Int], row_indices: List[Int]
 ) -> Bool:
     var n = len(A)
@@ -1364,7 +1362,7 @@ fn _dense_matches_csc_pattern(
     return read_idx == len(row_indices)
 
 
-fn _dense_matches_symmetric_csc_pattern(
+def _dense_matches_symmetric_csc_pattern(
     A: List[List[Float64]], col_start: List[Int], row_indices: List[Int]
 ) -> Bool:
     var n = len(A)
@@ -1389,7 +1387,7 @@ fn _dense_matches_symmetric_csc_pattern(
     return read_idx == len(row_indices)
 
 
-fn _build_symmetric_adjacency_from_csc(
+def _build_symmetric_adjacency_from_csc(
     n: Int, col_start: List[Int], row_indices: List[Int]
 ) -> List[List[Int]]:
     var adjacency: List[List[Int]] = []
@@ -1407,7 +1405,7 @@ fn _build_symmetric_adjacency_from_csc(
     return adjacency^
 
 
-fn _build_superlu_column_permutation(
+def _build_superlu_column_permutation(
     backend: LinearSolverBackend, n: Int, col_start: List[Int], row_indices: List[Int]
 ) -> List[Int]:
     var perm_spec = backend.superlu_perm_spec
@@ -1439,7 +1437,7 @@ fn _build_superlu_column_permutation(
     return permutation^
 
 
-fn _build_umfpack_column_permutation(
+def _build_umfpack_column_permutation(
     backend: LinearSolverBackend, n: Int, col_start: List[Int], row_indices: List[Int]
 ) -> List[Int]:
     var adjacency = _build_symmetric_adjacency_from_csc(n, col_start, row_indices)
@@ -1455,7 +1453,7 @@ fn _build_umfpack_column_permutation(
     return permutation^
 
 
-fn _build_sparse_sym_column_permutation(
+def _build_sparse_sym_column_permutation(
     backend: LinearSolverBackend, n: Int, col_start: List[Int], row_indices: List[Int]
 ) -> List[Int]:
     var ordering = backend.sparse_sym_ordering
@@ -1477,7 +1475,7 @@ fn _build_sparse_sym_column_permutation(
     return _identity_permutation(n)
 
 
-fn _ensure_sparse_col_permutation(mut backend: LinearSolverBackend):
+def _ensure_sparse_col_permutation(mut backend: LinearSolverBackend):
     """Build the fill-reducing column order for the elimination fallback.
 
     Deferred to first use: the LDL^T path has its own ordering, and the
@@ -1504,7 +1502,7 @@ fn _ensure_sparse_col_permutation(mut backend: LinearSolverBackend):
         backend.sparse_col_permutation = _identity_permutation(n)
 
 
-fn _build_sparse_symbolic(mut backend: LinearSolverBackend, A: List[List[Float64]]):
+def _build_sparse_symbolic(mut backend: LinearSolverBackend, A: List[List[Float64]]):
     if backend.system_tag == AnalysisSystemTag.SparseSYM:
         _build_symmetric_csc_pattern_from_dense(
             A, backend.sparse_col_start, backend.sparse_row_indices
@@ -1521,7 +1519,7 @@ fn _build_sparse_symbolic(mut backend: LinearSolverBackend, A: List[List[Float64
     _reset_sparse_factors(backend)
 
 
-fn _ensure_sparse_symbolic(mut backend: LinearSolverBackend, A: List[List[Float64]]):
+def _ensure_sparse_symbolic(mut backend: LinearSolverBackend, A: List[List[Float64]]):
     var needs_symbolic = not backend.sparse_symbolic_ready
     if not needs_symbolic:
         if backend.system_tag == AnalysisSystemTag.SparseSYM:
@@ -1536,7 +1534,7 @@ fn _ensure_sparse_symbolic(mut backend: LinearSolverBackend, A: List[List[Float6
         _build_sparse_symbolic(backend, A)
 
 
-fn _update_sparse_values_from_dense(mut backend: LinearSolverBackend, A: List[List[Float64]]):
+def _update_sparse_values_from_dense(mut backend: LinearSolverBackend, A: List[List[Float64]]):
     var n = len(A)
     if len(backend.sparse_col_start) != n + 1:
         abort("sparse symbolic layout mismatch")
@@ -1561,7 +1559,7 @@ fn _update_sparse_values_from_dense(mut backend: LinearSolverBackend, A: List[Li
             backend.sparse_values[idx] = A[row][col]
 
 
-fn _sparse_value_index(backend: LinearSolverBackend, row: Int, col: Int) -> Int:
+def _sparse_value_index(backend: LinearSolverBackend, row: Int, col: Int) -> Int:
     if col < 0 or col + 1 >= len(backend.sparse_col_start):
         abort("sparse symbolic column out of range")
     for idx in range(backend.sparse_col_start[col], backend.sparse_col_start[col + 1]):
@@ -1571,10 +1569,9 @@ fn _sparse_value_index(backend: LinearSolverBackend, row: Int, col: Int) -> Int:
         if stored_row > row:
             break
     abort("sparse symbolic layout missing structural entry")
-    return -1
 
 
-fn _build_inverse_permutation(permutation: List[Int], n: Int) -> List[Int]:
+def _build_inverse_permutation(permutation: List[Int], n: Int) -> List[Int]:
     var inverse: List[Int] = []
     inverse.resize(n, -1)
     for i in range(n):
@@ -1587,14 +1584,14 @@ fn _build_inverse_permutation(permutation: List[Int], n: Int) -> List[Int]:
     return inverse^
 
 
-fn _append_sparse_row_value(
+def _append_sparse_row_value(
     mut row_cols: List[Int], mut row_vals: List[Float64], col: Int, value: Float64
 ):
     row_cols.append(col)
     row_vals.append(value)
 
 
-fn _insert_sparse_row_value_sorted(
+def _insert_sparse_row_value_sorted(
     mut row_cols: List[Int], mut row_vals: List[Float64], col: Int, value: Float64
 ):
     var out_cols: List[Int] = []
@@ -1624,7 +1621,7 @@ fn _insert_sparse_row_value_sorted(
     row_vals = out_vals^
 
 
-fn _sparse_row_value(cols: List[Int], vals: List[Float64], col: Int) -> Float64:
+def _sparse_row_value(cols: List[Int], vals: List[Float64], col: Int) -> Float64:
     for i in range(len(cols)):
         var current = cols[i]
         if current == col:
@@ -1634,7 +1631,7 @@ fn _sparse_row_value(cols: List[Int], vals: List[Float64], col: Int) -> Float64:
     return 0.0
 
 
-fn _swap_sparse_factor_rows(
+def _swap_sparse_factor_rows(
     mut row_cols_rows: List[List[Int]],
     mut row_vals_rows: List[List[Float64]],
     first: Int,
@@ -1650,7 +1647,7 @@ fn _swap_sparse_factor_rows(
     row_vals_rows[second] = vals_tmp^
 
 
-fn _sparse_row_eliminate_with_pivot(
+def _sparse_row_eliminate_with_pivot(
     pivot_col: Int,
     factor: Float64,
     pivot_cols: List[Int],
@@ -1702,7 +1699,7 @@ fn _sparse_row_eliminate_with_pivot(
     row_vals = out_vals^
 
 
-fn _build_sparse_rows_from_csc(
+def _build_sparse_rows_from_csc(
     mut backend: LinearSolverBackend,
     mut row_cols_rows: List[List[Int]],
     mut row_vals_rows: List[List[Float64]],
@@ -1756,7 +1753,7 @@ fn _build_sparse_rows_from_csc(
             )
 
 
-fn _flatten_sparse_factor_rows(
+def _flatten_sparse_factor_rows(
     mut backend: LinearSolverBackend,
     row_cols_rows: List[List[Int]],
     row_vals_rows: List[List[Float64]],
@@ -1789,7 +1786,7 @@ fn _flatten_sparse_factor_rows(
     backend.sparse_factor_row_start[n] = write_idx
 
 
-fn _factorize_sparse_unsymmetric_loaded(mut backend: LinearSolverBackend):
+def _factorize_sparse_unsymmetric_loaded(mut backend: LinearSolverBackend):
     _ensure_sparse_col_permutation(backend)
     # OpenSees configures UMFPACK with a pivot tolerance of 1.0. The
     # symmetric LDLᵀ path is tried before this unsymmetric factorization.
@@ -1853,13 +1850,13 @@ fn _factorize_sparse_unsymmetric_loaded(mut backend: LinearSolverBackend):
     _flatten_sparse_factor_rows(backend, row_cols_rows, row_vals_rows, row_permutation)
 
 
-fn _factorize_sparse_unsymmetric(mut backend: LinearSolverBackend, A: List[List[Float64]]):
+def _factorize_sparse_unsymmetric(mut backend: LinearSolverBackend, A: List[List[Float64]]):
     _ensure_sparse_symbolic(backend, A)
     _update_sparse_values_from_dense(backend, A)
     _factorize_sparse_unsymmetric_loaded(backend)
 
 
-fn _factorize_sparse_symmetric_loaded(mut backend: LinearSolverBackend):
+def _factorize_sparse_symmetric_loaded(mut backend: LinearSolverBackend):
     _ensure_sparse_col_permutation(backend)
     var row_cols_rows: List[List[Int]] = []
     var row_vals_rows: List[List[Float64]] = []
@@ -1886,13 +1883,13 @@ fn _factorize_sparse_symmetric_loaded(mut backend: LinearSolverBackend):
     _flatten_sparse_factor_rows(backend, row_cols_rows, row_vals_rows, row_permutation)
 
 
-fn _factorize_sparse_symmetric(mut backend: LinearSolverBackend, A: List[List[Float64]]):
+def _factorize_sparse_symmetric(mut backend: LinearSolverBackend, A: List[List[Float64]]):
     _ensure_sparse_symbolic(backend, A)
     _update_sparse_values_from_dense(backend, A)
     _factorize_sparse_symmetric_loaded(backend)
 
 
-fn _solve_sparse_unsymmetric(
+def _solve_sparse_unsymmetric(
     mut backend: LinearSolverBackend, rhs: List[Float64], mut solution_out: List[Float64]
 ):
     var n = backend.free_count
@@ -1941,7 +1938,7 @@ fn _solve_sparse_unsymmetric(
         solution_out[src_col] = backend.sparse_solution_work[perm_col]
 
 
-fn _solve_sparse_symmetric(
+def _solve_sparse_symmetric(
     mut backend: LinearSolverBackend, rhs: List[Float64], mut solution_out: List[Float64]
 ):
     var n = backend.free_count
@@ -1988,7 +1985,7 @@ fn _solve_sparse_symmetric(
         solution_out[src_col] = backend.sparse_solution_work[perm_col]
 
 
-fn _validate_full_matrix_and_free(K_full: List[List[Float64]], free: List[Int], free_count: Int):
+def _validate_full_matrix_and_free(K_full: List[List[Float64]], free: List[Int], free_count: Int):
     if len(free) != free_count:
         abort("linear solver backend free index size mismatch")
     var total_dofs = len(K_full)
@@ -2001,11 +1998,11 @@ fn _validate_full_matrix_and_free(K_full: List[List[Float64]], free: List[Int], 
             abort("linear solver backend free index out of range")
 
 
-fn _free_matrix_entry(K_full: List[List[Float64]], free: List[Int], row: Int, col: Int) -> Float64:
+def _free_matrix_entry(K_full: List[List[Float64]], free: List[Int], row: Int, col: Int) -> Float64:
     return K_full[free[row]][free[col]]
 
 
-fn _detect_band_half_width_from_elem_free_map(
+def _detect_band_half_width_from_elem_free_map(
     elem_free_offsets: List[Int], elem_free_pool: List[Int]
 ) -> Int:
     if len(elem_free_offsets) == 0:
@@ -2033,7 +2030,7 @@ fn _detect_band_half_width_from_elem_free_map(
     return max_bw
 
 
-fn _build_profile_symbolic_from_elem_free_map(
+def _build_profile_symbolic_from_elem_free_map(
     free_count: Int,
     elem_free_offsets: List[Int],
     elem_free_pool: List[Int],
@@ -2068,7 +2065,7 @@ fn _build_profile_symbolic_from_elem_free_map(
         col_start[col + 1] = col_start[col] + (col - first_row[col] + 1)
 
 
-fn _build_csc_pattern_from_elem_free_map(
+def _build_csc_pattern_from_elem_free_map(
     free_count: Int,
     elem_free_offsets: List[Int],
     elem_free_pool: List[Int],
@@ -2116,7 +2113,7 @@ fn _build_csc_pattern_from_elem_free_map(
             write_idx += 1
 
 
-fn initialize_symbolic_from_element_free_map(
+def initialize_symbolic_from_element_free_map(
     mut backend: LinearSolverBackend,
     elem_free_offsets: List[Int],
     elem_free_pool: List[Int],
@@ -2176,7 +2173,7 @@ fn initialize_symbolic_from_element_free_map(
         _reset_sparse_factors(backend)
 
 
-fn initialize_symbolic_from_element_dof_map(
+def initialize_symbolic_from_element_dof_map(
     mut backend: LinearSolverBackend,
     elem_dof_offsets: List[Int],
     elem_dof_pool: List[Int],
@@ -2191,13 +2188,15 @@ fn initialize_symbolic_from_element_dof_map(
     initialize_symbolic_from_element_free_map(backend, elem_dof_offsets, elem_free_pool)
 
 
-fn _force_refactor_every_solve(backend: LinearSolverBackend) -> Bool:
+def _force_refactor_every_solve(backend: LinearSolverBackend) -> Bool:
     if backend.system_tag == AnalysisSystemTag.UmfPack:
         return not backend.umfpack_factor_once
     return False
 
 
-fn initialize_structure(mut backend: LinearSolverBackend, analysis: AnalysisInput, free_count: Int):
+def initialize_structure(
+    mut backend: LinearSolverBackend, analysis: AnalysisInput, free_count: Int
+):
     backend.system_tag = analysis.system_tag
     backend.free_count = free_count
     backend.initialized = True
@@ -2253,7 +2252,7 @@ fn initialize_structure(mut backend: LinearSolverBackend, analysis: AnalysisInpu
     backend.pattern_transpose.clear()
 
 
-fn _extract_free_submatrix(K_full: List[List[Float64]], free: List[Int]) -> List[List[Float64]]:
+def _extract_free_submatrix(K_full: List[List[Float64]], free: List[Int]) -> List[List[Float64]]:
     var n = len(free)
     var A: List[List[Float64]] = []
     for i in range(n):
@@ -2266,7 +2265,7 @@ fn _extract_free_submatrix(K_full: List[List[Float64]], free: List[Int]) -> List
     return A^
 
 
-fn _update_banded_general_values_from_full_matrix(
+def _update_banded_general_values_from_full_matrix(
     mut backend: LinearSolverBackend,
     K_full: List[List[Float64]],
     free: List[Int],
@@ -2287,7 +2286,7 @@ fn _update_banded_general_values_from_full_matrix(
             backend.band_general_values[slot] = K_full[src_row][free[col]]
 
 
-fn _update_banded_spd_values_from_full_matrix(
+def _update_banded_spd_values_from_full_matrix(
     mut backend: LinearSolverBackend,
     K_full: List[List[Float64]],
     free: List[Int],
@@ -2309,7 +2308,7 @@ fn _update_banded_spd_values_from_full_matrix(
             backend.band_spd_values[slot] = lower
 
 
-fn _update_profile_values_from_full_matrix(
+def _update_profile_values_from_full_matrix(
     mut backend: LinearSolverBackend,
     K_full: List[List[Float64]],
     free: List[Int],
@@ -2330,7 +2329,7 @@ fn _update_profile_values_from_full_matrix(
             backend.profile_values[idx] = lower
 
 
-fn _update_sparse_values_from_full_matrix(
+def _update_sparse_values_from_full_matrix(
     mut backend: LinearSolverBackend,
     K_full: List[List[Float64]],
     free: List[Int],
@@ -2360,7 +2359,7 @@ fn _update_sparse_values_from_full_matrix(
             backend.sparse_values[idx] = K_full[free[row]][src_col]
 
 
-fn _load_from_full_matrix(
+def _load_from_full_matrix(
     mut backend: LinearSolverBackend, K_full: List[List[Float64]], free: List[Int]
 ):
     if backend.system_tag == AnalysisSystemTag.BandGeneral:
@@ -2397,7 +2396,7 @@ fn _load_from_full_matrix(
     backend.factorized = False
 
 
-fn load_reduced_matrix(mut backend: LinearSolverBackend, A: List[List[Float64]]):
+def load_reduced_matrix(mut backend: LinearSolverBackend, A: List[List[Float64]]):
     if not backend.initialized:
         abort("linear solver backend not initialized")
     _validate_square_matrix_shape(A, backend.free_count)
@@ -2434,7 +2433,7 @@ fn load_reduced_matrix(mut backend: LinearSolverBackend, A: List[List[Float64]])
     backend.factorized = False
 
 
-fn add_reduced_matrix(
+def add_reduced_matrix(
     mut backend: LinearSolverBackend, A: List[List[Float64]], scale: Float64 = 1.0
 ):
     if not backend.initialized:
@@ -2506,7 +2505,7 @@ fn add_reduced_matrix(
     backend.factorized = False
 
 
-fn zero_loaded_matrix(mut backend: LinearSolverBackend):
+def zero_loaded_matrix(mut backend: LinearSolverBackend):
     if not backend.initialized:
         abort("linear solver backend not initialized")
     if backend.system_tag == AnalysisSystemTag.BandGeneral:
@@ -2530,19 +2529,18 @@ fn zero_loaded_matrix(mut backend: LinearSolverBackend):
 
 
 @always_inline
-fn _element_entry[
+def _element_entry[
     flat: Bool
 ](
-    k_elem: List[List[Float64]], k_flat: UnsafePointer[Float64], dof_count: Int, a: Int, b: Int
+    k_elem: List[List[Float64]], k_flat: Pointer[Float64, _], dof_count: Int, a: Int, b: Int
 ) -> Float64:
-    @parameter
-    if flat:
-        return k_flat[a * dof_count + b]
+    comptime if flat:
+        return k_flat[unsafe_offset=a * dof_count + b]
     else:
         return k_elem[a][b]
 
 
-fn add_element_matrix_from_pool(
+def add_element_matrix_from_pool(
     mut backend: LinearSolverBackend,
     elem_free_pool: List[Int],
     offset: Int,
@@ -2556,11 +2554,17 @@ fn add_element_matrix_from_pool(
         if len(k_elem[row]) != dof_count:
             abort("linear solver backend element matrix column count mismatch")
     _add_element_matrix_impl[False](
-        backend, elem_free_pool, offset, dof_count, k_elem, UnsafePointer[Float64](), scale
+        backend,
+        elem_free_pool,
+        offset,
+        dof_count,
+        k_elem,
+        Pointer[Float64, MutUntrackedOrigin].unsafe_dangling(),
+        scale,
     )
 
 
-fn add_element_matrix_flat_from_pool(
+def add_element_matrix_flat_from_pool(
     mut backend: LinearSolverBackend,
     elem_free_pool: List[Int],
     offset: Int,
@@ -2576,18 +2580,18 @@ fn add_element_matrix_flat_from_pool(
         elem_free_pool,
         offset,
         dof_count,
-        k_flat.unsafe_ptr() + k_offset,
+        k_flat.unsafe_ptr().unsafe_offset(k_offset),
         len(k_flat) - k_offset,
         scale,
     )
 
 
-fn _add_element_matrix_borrowed_from_pool(
+def _add_element_matrix_borrowed_from_pool(
     mut backend: LinearSolverBackend,
     elem_free_pool: List[Int],
     offset: Int,
     dof_count: Int,
-    matrix: UnsafePointer[Float64],
+    matrix: Pointer[Float64, _],
     matrix_size: Int,
     scale: Float64,
 ):
@@ -2605,7 +2609,7 @@ fn _add_element_matrix_borrowed_from_pool(
     )
 
 
-fn _add_element_matrix_impl[
+def _add_element_matrix_impl[
     flat: Bool
 ](
     mut backend: LinearSolverBackend,
@@ -2613,7 +2617,7 @@ fn _add_element_matrix_impl[
     offset: Int,
     dof_count: Int,
     k_elem: List[List[Float64]],
-    k_flat: UnsafePointer[Float64],
+    k_flat: Pointer[Float64, _],
     scale: Float64,
 ):
     if not backend.initialized:
@@ -2748,7 +2752,7 @@ fn _add_element_matrix_impl[
     backend.factorized = False
 
 
-fn add_diagonal(mut backend: LinearSolverBackend, diag: List[Float64], scale: Float64 = 1.0):
+def add_diagonal(mut backend: LinearSolverBackend, diag: List[Float64], scale: Float64 = 1.0):
     if not backend.initialized:
         abort("linear solver backend not initialized")
     if len(diag) != backend.free_count:
@@ -2796,7 +2800,7 @@ fn add_diagonal(mut backend: LinearSolverBackend, diag: List[Float64], scale: Fl
     backend.factorized = False
 
 
-fn _dump_lower_csc_pattern(path: String, n: Int, col_start: List[Int], rows: List[Int]):
+def _dump_lower_csc_pattern(path: String, n: Int, col_start: List[Int], rows: List[Int]):
     """Write a lower-triangular CSC pattern as text for offline ordering studies.
 
     Format: one line `n nnz`, then n + 1 column pointers (one per line), then
@@ -2815,7 +2819,7 @@ fn _dump_lower_csc_pattern(path: String, n: Int, col_start: List[Int], rows: Lis
         print("warning: could not write sparse pattern to " + path)
 
 
-fn _report_sparse_ldlt(backend: LinearSolverBackend, lower_nnz: Int):
+def _report_sparse_ldlt(backend: LinearSolverBackend, lower_nnz: Int):
     if getenv("STRUT_VERBOSE") != "1":
         return
     print(
@@ -2834,7 +2838,7 @@ fn _report_sparse_ldlt(backend: LinearSolverBackend, lower_nnz: Int):
     )
 
 
-fn _report_sparse_ldlt_rejection(
+def _report_sparse_ldlt_rejection(
     backend: LinearSolverBackend, lower_values: List[Float64], sparse_sym_layout: Bool
 ):
     """Explain why LDL^T declined a matrix (STRUT_VERBOSE=1): the fallback
@@ -2886,7 +2890,7 @@ fn _report_sparse_ldlt_rejection(
     )
 
 
-fn _analyze_sparse_ldlt(mut backend: LinearSolverBackend) -> Bool:
+def _analyze_sparse_ldlt(mut backend: LinearSolverBackend) -> Bool:
     """Run the one-time symbolic phase for the current sparse structure."""
     var n = backend.free_count
     if backend.system_tag == AnalysisSystemTag.SparseSYM:
@@ -2952,7 +2956,7 @@ fn _analyze_sparse_ldlt(mut backend: LinearSolverBackend) -> Bool:
     return True
 
 
-fn _try_factorize_sparse_ldlt(mut backend: LinearSolverBackend) -> Bool:
+def _try_factorize_sparse_ldlt(mut backend: LinearSolverBackend) -> Bool:
     """Factor the loaded sparse matrix with supernodal LDL^T when it applies.
 
     Returns False when the structure cannot be analyzed, the matrix is not
@@ -2998,7 +3002,7 @@ fn _try_factorize_sparse_ldlt(mut backend: LinearSolverBackend) -> Bool:
     return backend.sparse_ldlt_active
 
 
-fn factorize_loaded(mut backend: LinearSolverBackend, mut metrics: RuntimeProfileMetrics):
+def factorize_loaded(mut backend: LinearSolverBackend, mut metrics: RuntimeProfileMetrics):
     if not backend.initialized:
         abort("linear solver backend not initialized")
 
@@ -3029,7 +3033,7 @@ fn factorize_loaded(mut backend: LinearSolverBackend, mut metrics: RuntimeProfil
     _update_active_structure_metrics(backend, metrics)
 
 
-fn factorize_from_full_matrix(
+def factorize_from_full_matrix(
     mut backend: LinearSolverBackend,
     K_full: List[List[Float64]],
     free: List[Int],
@@ -3055,7 +3059,7 @@ fn factorize_from_full_matrix(
     factorize_loaded(backend, metrics)
 
 
-fn refactor_from_full_matrix_if_needed(
+def refactor_from_full_matrix_if_needed(
     mut backend: LinearSolverBackend,
     K_full: List[List[Float64]],
     free: List[Int],
@@ -3071,7 +3075,7 @@ fn refactor_from_full_matrix_if_needed(
     return needs_refactor
 
 
-fn _update_active_structure_metrics(
+def _update_active_structure_metrics(
     backend: LinearSolverBackend, mut metrics: RuntimeProfileMetrics
 ):
     if not metrics.enabled:
@@ -3093,7 +3097,7 @@ fn _update_active_structure_metrics(
         metrics.active_nnz = len(backend.sparse_row_indices)
 
 
-fn factorize(
+def factorize(
     mut backend: LinearSolverBackend,
     A: List[List[Float64]],
     mut metrics: RuntimeProfileMetrics,
@@ -3104,7 +3108,7 @@ fn factorize(
     factorize_loaded(backend, metrics)
 
 
-fn solve(mut backend: LinearSolverBackend, rhs: List[Float64], mut solution_out: List[Float64]):
+def solve(mut backend: LinearSolverBackend, rhs: List[Float64], mut solution_out: List[Float64]):
     if not backend.initialized:
         abort("linear solver backend not initialized")
     if not backend.factorized:
@@ -3142,7 +3146,7 @@ fn solve(mut backend: LinearSolverBackend, rhs: List[Float64], mut solution_out:
         abort("unsupported analysis system tag")
 
 
-fn refactor_if_needed(
+def refactor_if_needed(
     mut backend: LinearSolverBackend,
     A: List[List[Float64]],
     matrix_changed: Bool,
@@ -3157,7 +3161,7 @@ fn refactor_if_needed(
     return needs_refactor
 
 
-fn refactor_loaded_if_needed(
+def refactor_loaded_if_needed(
     mut backend: LinearSolverBackend,
     matrix_changed: Bool,
     mut metrics: RuntimeProfileMetrics,
@@ -3171,7 +3175,7 @@ fn refactor_loaded_if_needed(
     return needs_refactor
 
 
-fn clear(mut backend: LinearSolverBackend):
+def clear(mut backend: LinearSolverBackend):
     backend.system_tag = AnalysisSystemTag.Unknown
     backend.free_count = 0
     backend.initialized = False
@@ -3212,7 +3216,7 @@ fn clear(mut backend: LinearSolverBackend):
     backend.pattern_transpose.clear()
 
 
-fn _pattern_system_is_symmetric(system_tag: Int) -> Bool:
+def _pattern_system_is_symmetric(system_tag: Int) -> Bool:
     return (
         system_tag == AnalysisSystemTag.BandSPD
         or system_tag == AnalysisSystemTag.ProfileSPD
@@ -3220,7 +3224,7 @@ fn _pattern_system_is_symmetric(system_tag: Int) -> Bool:
     )
 
 
-fn initialize_symbolic_from_pattern(mut backend: LinearSolverBackend, pattern: SparsePattern):
+def initialize_symbolic_from_pattern(mut backend: LinearSolverBackend, pattern: SparsePattern):
     """Build the backend's symbolic storage from the shared reduced pattern.
 
     Every pattern slot gets a storage index in `pattern_slot_map` (computed
@@ -3348,7 +3352,7 @@ fn initialize_symbolic_from_pattern(mut backend: LinearSolverBackend, pattern: S
     abort("unsupported analysis system tag")
 
 
-fn load_pattern_values(
+def load_pattern_values(
     mut backend: LinearSolverBackend,
     pattern: SparsePattern,
     values: List[Float64],
@@ -3359,7 +3363,7 @@ fn load_pattern_values(
     add_pattern_values(backend, pattern, values, scale)
 
 
-fn add_pattern_values(
+def add_pattern_values(
     mut backend: LinearSolverBackend,
     pattern: SparsePattern,
     values: List[Float64],
@@ -3384,7 +3388,7 @@ fn add_pattern_values(
                         values[pattern.diag_slot[i]],
                         values[pattern.diag_slot[col_s]],
                     ):
-                        var where = (
+                        var pivot_detail = (
                             " matrix is not symmetric: entry ("
                             + String(i)
                             + ", "
@@ -3400,11 +3404,11 @@ fn add_pattern_values(
                             + ")"
                         )
                         if tag == AnalysisSystemTag.BandSPD:
-                            abort("BandSPD" + where)
+                            abort("BandSPD" + pivot_detail)
                         elif tag == AnalysisSystemTag.ProfileSPD:
-                            abort("ProfileSPD" + where)
+                            abort("ProfileSPD" + pivot_detail)
                         else:
-                            abort("SparseSYM" + where)
+                            abort("SparseSYM" + pivot_detail)
                     continue
                 var idx = backend.pattern_slot_map[s]
                 if idx < 0:
@@ -3434,7 +3438,7 @@ fn add_pattern_values(
     backend.factorized = False
 
 
-fn refactor_from_pattern_if_needed(
+def refactor_from_pattern_if_needed(
     mut backend: LinearSolverBackend,
     pattern: SparsePattern,
     values: List[Float64],

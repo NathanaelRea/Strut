@@ -8,21 +8,21 @@ struct WallMaterialHistory(ImplicitlyCopyable, Movable):
     var concrete: List[ConcreteCMHistory]
     var steel: List[SteelMPFHistory]
 
-    fn __init__(out self):
+    def __init__(out self):
         self.concrete = []
         self.steel = []
 
-    fn __copyinit__(out self, existing: Self):
-        self.concrete = existing.concrete.copy()
-        self.steel = existing.steel.copy()
+    def __init__(out self, *, copy: Self):
+        self.concrete = copy.concrete.copy()
+        self.steel = copy.steel.copy()
 
-    fn commit(mut self):
+    def commit(mut self):
         if len(self.concrete) != 0:
             self.concrete[0] = self.concrete[1]
         if len(self.steel) != 0:
             self.steel[0] = self.steel[1]
 
-    fn revert(mut self):
+    def revert(mut self):
         if len(self.concrete) != 0:
             self.concrete[1] = self.concrete[0]
         if len(self.steel) != 0:

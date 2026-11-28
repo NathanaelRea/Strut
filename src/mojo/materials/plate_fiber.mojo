@@ -1,8 +1,8 @@
-from collections import InlineArray
-from os import abort
+from std.collections import Array
+from std.os import abort
 
 
-fn elastic_plate_fiber_tangent(E: Float64, nu: Float64) -> InlineArray[Float64, 25]:
+def elastic_plate_fiber_tangent(E: Float64, nu: Float64) -> Array[Float64, 25]:
     """Elastic isotropic PlateFiber tangent after eliminating sigma_33.
 
     The retained Voigt components from PlateFiberMaterial are xx, yy, xy,
@@ -11,7 +11,7 @@ fn elastic_plate_fiber_tangent(E: Float64, nu: Float64) -> InlineArray[Float64, 
     """
     if E <= 0.0 or nu <= -1.0 or nu >= 0.5:
         abort("PlateFiber requires E > 0 and -1 < nu < 0.5")
-    var tangent = InlineArray[Float64, 25](fill=0.0)
+    var tangent = Array[Float64, 25](fill=0.0)
     var plane = E / (1.0 - nu * nu)
     tangent[0] = plane
     tangent[1] = nu * plane

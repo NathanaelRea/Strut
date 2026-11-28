@@ -1,5 +1,5 @@
-from os import abort
-from sys.arg import argv
+from std.os import abort
+from std.sys.arg import argv
 
 from materials import (
     UniMaterialDef,
@@ -11,7 +11,7 @@ from materials import (
 from tag_types import UniMaterialTypeTag
 
 
-def main():
+def main() raises:
     var args = argv()
     if len(args) < 8:
         abort("usage: py_tz_qz_path <type> <commit_interval> <p0> <p1> <p2> <p3> <p4> [eps|R ...]")

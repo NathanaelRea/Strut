@@ -1,12 +1,12 @@
 # Elastic catenary element from OpenSees 3.7.1 CatenaryCable.cpp.
-from collections import InlineArray
+from std.collections import Array
 from elements.utils import _invert_3x3_values
-from math import atan2, cos, cosh, isfinite, log, sin, sinh, sqrt
-from os import abort
+from std.math import atan2, cos, cosh, isfinite, log, sin, sinh, sqrt
+from std.os import abort
 
 
-alias CableVector = SIMD[DType.float64, 4]
-alias CableMatrix = InlineArray[CableVector, 3]
+comptime CableVector = SIMD[DType.float64, 4]
+comptime CableMatrix = Array[CableVector, 3]
 
 
 @fieldwise_init
@@ -22,20 +22,20 @@ struct CatenaryCable(ImplicitlyCopyable, Movable):
     var substeps: Int
     var mass_type: Int
 
-    fn __init__(out self):
+    def __init__(out self):
         self = CatenaryCable(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1, 0)
 
 
 @fieldwise_init
-struct CableResponse(ImplicitlyCopyable, Movable):
+struct CableResponse(Copyable, Movable):
     var start: CableVector
     var end: CableVector
     var stiffness: CableMatrix
 
-    fn force(self) -> List[Float64]:
+    def force(self) -> List[Float64]:
         return [self.start[0], self.start[1], self.start[2], self.end[0], self.end[1], self.end[2]]
 
-    fn tangent(self) -> List[List[Float64]]:
+    def tangent(self) -> List[List[Float64]]:
         var matrix = List[List[Float64]](capacity=6)
         for i in range(6):
             var row = List[Float64](capacity=6)
@@ -54,7 +54,7 @@ struct CableEquilibrium(ImplicitlyCopyable, Movable):
     var weight: CableVector
     var weight_norm: Float64
 
-    fn _log_ratio(
+    def _log_ratio(
         self,
         projection: Float64,
         t1: Float64,
@@ -65,7 +65,7 @@ struct CableEquilibrium(ImplicitlyCopyable, Movable):
             / (self.length * self.weight_norm + projection / self.weight_norm + t2)
         )
 
-    fn projected_chord(self, start: CableVector) -> CableVector:
+    def projected_chord(self, start: CableVector) -> CableVector:
         var w = self.weight_norm
         var projection = (start * self.weight).reduce_add()
         var end = -start - self.weight * self.length
@@ -81,7 +81,7 @@ struct CableEquilibrium(ImplicitlyCopyable, Movable):
             )
         )
 
-    fn inverse_flexibility(self, start: CableVector) -> CableMatrix:
+    def inverse_flexibility(self, start: CableVector) -> CableMatrix:
         var w = self.weight_norm
         var projection = (start * self.weight).reduce_add()
         var end = -start - self.weight * self.length
@@ -118,14 +118,14 @@ struct CableEquilibrium(ImplicitlyCopyable, Movable):
         )
         if not inverse[0]:
             abort("CatenaryCable flexibility is singular")
-        return CableMatrix(
+        return [
             CableVector(inverse[1], inverse[2], inverse[3], 0.0),
             CableVector(inverse[4], inverse[5], inverse[6], 0.0),
             CableVector(inverse[7], inverse[8], inverse[9], 0.0),
-        )
+        ]
 
 
-fn catenary_cable_response(
+def catenary_cable_response(
     cable: CatenaryCable, chord: CableVector, weight: CableVector
 ) -> CableResponse:
     var horizontal_sq = chord[0] * chord[0] + chord[1] * chord[1]
@@ -171,4 +171,4 @@ fn catenary_cable_response(
     if not isfinite(force[0]) or not isfinite(force[1]) or not isfinite(force[2]):
         abort("CatenaryCable produced a nonfinite end force")
     var tangent = equilibrium.inverse_flexibility(force)
-    return CableResponse(force, -force - weight * cable.length, tangent)
+    return CableResponse(force, -force - weight * cable.length, tangent^)

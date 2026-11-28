@@ -1,10 +1,10 @@
-from os import abort
+from std.os import abort
 
 from materials.uniaxial.py_tz_qz_state import _abs, PyTzQzState
 
 
-alias _QZ_TOLERANCE: Float64 = 1.0e-12
-alias _QZ_MAX_ITERATIONS: Int = 20
+comptime _QZ_TOLERANCE: Float64 = 1.0e-12
+comptime _QZ_MAX_ITERATIONS: Int = 20
 
 
 struct _QzParams(Copyable, Movable):
@@ -21,7 +21,7 @@ struct _QzParams(Copyable, Movable):
     var far_tang: Float64
     var nf_krig: Float64
 
-    fn __init__(
+    def __init__(
         out self,
         p0: Float64,
         p1: Float64,
@@ -66,12 +66,6 @@ struct _QzParams(Copyable, Movable):
             far_tang = 1.39 * qult / z50
         else:
             abort("QzSimple1 only accepts QzType of 1 or 2")
-            zref = 0.35 * z50
-            np = 1.2
-            init_elast = 0.2
-            max_elast = 0.7
-            nd = 1.0
-            far_tang = 0.0
 
         self.qz_type = qz_type
         self.qult = qult
@@ -87,7 +81,7 @@ struct _QzParams(Copyable, Movable):
         self.nf_krig = 10000.0 * qult / z50
 
 
-fn qz_simple1_initial_tangent(
+def qz_simple1_initial_tangent(
     p0: Float64, p1: Float64, p2: Float64, p3: Float64, p4: Float64
 ) -> Float64:
     var p = _QzParams(p0, p1, p2, p3, p4)
@@ -100,7 +94,7 @@ fn qz_simple1_initial_tangent(
     return (1.0 / gap_tang + 1.0 / nf_tang + 1.0 / p.far_tang) ** -1.0
 
 
-fn qz_simple1_init_state(
+def qz_simple1_init_state(
     p0: Float64,
     p1: Float64,
     p2: Float64,
@@ -148,7 +142,7 @@ fn qz_simple1_init_state(
     return (1.0 / s.t_gap_tang + 1.0 / s.t_nf_tang + 1.0 / s.t_far_tang) ** -1.0
 
 
-fn _qz_get_closure(p: _QzParams, mut s: PyTzQzState, zlast: Float64, dz: Float64):
+def _qz_get_closure(p: _QzParams, mut s: PyTzQzState, zlast: Float64, dz: Float64):
     s.t_close_y = zlast + dz
     if s.t_close_y <= 0.0:
         s.t_close_tang = 1000.0 * p.qult / p.z50
@@ -158,7 +152,7 @@ fn _qz_get_closure(p: _QzParams, mut s: PyTzQzState, zlast: Float64, dz: Float64
         s.t_close_p = s.t_close_y * s.t_close_tang
 
 
-fn _qz_get_suction(p: _QzParams, mut s: PyTzQzState, zlast: Float64, dz: Float64):
+def _qz_get_suction(p: _QzParams, mut s: PyTzQzState, zlast: Float64, dz: Float64):
     s.t_drag_y = zlast + dz
     var qmax = p.suction * p.qult
     var dz_total = s.t_drag_y - s.c_drag_y
@@ -209,7 +203,7 @@ fn _qz_get_suction(p: _QzParams, mut s: PyTzQzState, zlast: Float64, dz: Float64
         s.t_drag_tang = 1.0e-4 * p.qult / p.z50
 
 
-fn _qz_get_gap(p: _QzParams, mut s: PyTzQzState, zlast: Float64, dz_in: Float64):
+def _qz_get_gap(p: _QzParams, mut s: PyTzQzState, zlast: Float64, dz_in: Float64):
     var dz = dz_in
     if zlast > 0.0 and (zlast + dz) < -_QZ_TOLERANCE:
         dz = -_QZ_TOLERANCE - zlast
@@ -223,7 +217,7 @@ fn _qz_get_gap(p: _QzParams, mut s: PyTzQzState, zlast: Float64, dz_in: Float64)
     s.t_gap_tang = s.t_drag_tang + s.t_close_tang
 
 
-fn _qz_get_near_field(
+def _qz_get_near_field(
     p: _QzParams, mut s: PyTzQzState, zlast: Float64, dz_in: Float64, dz_old: Float64
 ):
     var dz = dz_in
@@ -314,7 +308,7 @@ fn _qz_get_near_field(
         s.t_nf_tang = 1.0e-4 * p.qult / p.z50
 
 
-fn qz_simple1_set_trial(
+def qz_simple1_set_trial(
     p0: Float64,
     p1: Float64,
     p2: Float64,

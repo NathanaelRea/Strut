@@ -1,7 +1,7 @@
 from materials.uniaxial.core import EndStrainSlope, StressTangent
 
 
-fn _concrete01_envelope(
+def _concrete01_envelope(
     fpc: Float64, epsc0: Float64, fpcu: Float64, epscu: Float64, strain: Float64
 ) -> StressTangent:
     if strain > epsc0:
@@ -18,7 +18,7 @@ fn _concrete01_envelope(
         return StressTangent(fpcu, 0.0)
 
 
-fn _concrete01_unload(
+def _concrete01_unload(
     fpc: Float64,
     epsc0: Float64,
     epscu: Float64,
@@ -46,7 +46,7 @@ fn _concrete01_unload(
         return EndStrainSlope(end_strain, Ec0)
 
 
-fn _concrete01_reload(
+def _concrete01_reload(
     fpc: Float64,
     epsc0: Float64,
     fpcu: Float64,

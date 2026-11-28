@@ -1,5 +1,5 @@
-from math import inf, nan
-from testing import assert_equal, assert_raises, assert_true, TestSuite
+from std.math import inf, nan
+from std.testing import assert_equal, assert_raises, assert_true, TestSuite
 
 from solver.sparse_ldlt import (
     estimate_sparse_ldlt_ordering,
@@ -18,7 +18,7 @@ from sparse_ldlt_bench import (
 )
 
 
-fn _matrix(
+def _matrix(
     n: Int, var col_ptr: List[Int], var rows: List[Int], var values: List[Float64]
 ) -> SparseBenchMatrix:
     var result = SparseBenchMatrix(n, 0, 0)
@@ -28,7 +28,7 @@ fn _matrix(
     return result^
 
 
-fn _check_modes(matrix: SparseBenchMatrix, negative: Int = 0, expected_nnz: Int = -1) raises:
+def _check_modes(matrix: SparseBenchMatrix, negative: Int = 0, expected_nnz: Int = -1) raises:
     var rhs = make_rhs(matrix.n)
     var a = SparseLDLT(1)
     var b = SparseLDLT(1)
@@ -53,17 +53,17 @@ fn _check_modes(matrix: SparseBenchMatrix, negative: Int = 0, expected_nnz: Int 
             assert_true(abs(xa[i] - xb[i]) <= 5.0e-13 * max(1.0, abs(xa[i])))
 
 
-def test_diagonal_and_empty():
+def test_diagonal_and_empty() raises:
     _check_modes(_matrix(0, [0], [], []), expected_nnz=0)
     _check_modes(_matrix(3, [0, 1, 2, 3], [0, 1, 2], [2.0, 3.0, 4.0]), expected_nnz=3)
 
 
-def test_tridiagonal():
+def test_tridiagonal() raises:
     _check_modes(make_banded(65, 1), expected_nnz=129)
     _check_modes(make_banded(145, 20), expected_nnz=2835)
 
 
-def test_arrow():
+def test_arrow() raises:
     var n = 259
     var matrix = SparseBenchMatrix(n, n - 1, 2 * n - 1)
     matrix.col_ptr.append(0)
@@ -77,16 +77,16 @@ def test_arrow():
     _check_modes(matrix, expected_nnz=2 * n - 1)
 
 
-def test_grid_2d_and_grid_3d():
+def test_grid_2d_and_grid_3d() raises:
     _check_modes(make_lattice(16, 14, 1))
     _check_modes(make_lattice(7, 6, 5))
 
 
-def test_dense_element_blocks():
+def test_dense_element_blocks() raises:
     _check_modes(make_lattice(4, 3, 6, 6))
 
 
-def test_indefinite_negative_pivots():
+def test_indefinite_negative_pivots() raises:
     _check_modes(
         _matrix(
             4,
@@ -98,7 +98,7 @@ def test_indefinite_negative_pivots():
     )
 
 
-def test_pivot_failures_and_retry():
+def test_pivot_failures_and_retry() raises:
     for mode in [SparseFactorMode.Simplicial, SparseFactorMode.Supernodal]:
         var solver = SparseLDLT()
         assert_true(not solver.factorize([]))
@@ -119,7 +119,7 @@ def test_pivot_failures_and_retry():
         assert_true(solver.factorize([1.0e-100]))
 
 
-def test_repeated_numeric_factorization():
+def test_repeated_numeric_factorization() raises:
     var matrix = make_lattice(5, 6, 3, 6)
     var rhs = make_rhs(matrix.n)
     for mode in [SparseFactorMode.Simplicial, SparseFactorMode.Supernodal]:
@@ -136,7 +136,7 @@ def test_repeated_numeric_factorization():
                 rhs[j] += 0.25
 
 
-def test_auto_uses_the_lower_predicted_fill():
+def test_auto_uses_the_lower_predicted_fill() raises:
     var matrix = make_lattice(20, 17, 1)
     var solver = SparseLDLT()
     solver.analyze(matrix.n, matrix.col_ptr, matrix.rows, SparseOrdering.AMD)
@@ -148,7 +148,7 @@ def test_auto_uses_the_lower_predicted_fill():
     assert_equal(solver.factor_nnz(), min(amd_nnz, rcm_nnz))
 
 
-fn _check_threaded(matrix: SparseBenchMatrix, permutation: List[Int] = []) raises:
+def _check_threaded(matrix: SparseBenchMatrix, permutation: List[Int] = []) raises:
     var rhs = make_rhs(matrix.n)
     var x1 = rhs.copy()
     var x8 = rhs.copy()
@@ -188,7 +188,7 @@ fn _check_threaded(matrix: SparseBenchMatrix, permutation: List[Int] = []) raise
         assert_equal(x8[i], repeat[i])
 
 
-def test_blocked_dense_reference():
+def test_blocked_dense_reference() raises:
     var n = 181
     var matrix = make_banded(n, n - 1)
     for j in range(0, n, 4):
@@ -197,11 +197,11 @@ def test_blocked_dense_reference():
     _check_modes(matrix, negative=(n + 3) // 4, expected_nnz=n * (n + 1) // 2)
 
 
-def test_parallel_dense_front():
+def test_parallel_dense_front() raises:
     _check_threaded(make_banded(504, 503))
 
 
-def test_threaded_failure_then_retry():
+def test_threaded_failure_then_retry() raises:
     var matrix = make_banded(504, 503)
     var solver = SparseLDLT(8)
     solver.analyze(matrix.n, matrix.col_ptr, matrix.rows)
@@ -216,13 +216,13 @@ def test_threaded_failure_then_retry():
     assert_true(relative_residual(matrix, x, rhs) <= 1.0e-10)
 
 
-def test_floor_masters_and_independent_subtrees():
+def test_floor_masters_and_independent_subtrees() raises:
     var matrix = make_lattice(12, 12, 8, 6, True)
     _check_threaded(matrix)
     _check_threaded(matrix, floor_dissection(12, 12, 8))
 
 
-def test_invalid_pattern_reports_error():
+def test_invalid_pattern_reports_error() raises:
     var solver = SparseLDLT()
     with assert_raises(contains="column pointers"):
         solver.analyze(1, [0], [0])
@@ -234,7 +234,7 @@ def test_invalid_pattern_reports_error():
         solver.analyze(2, [0, 2, 3], [0, 1, 1], permutation=[0, 0])
 
 
-def test_load_csc_pattern_and_score_ordering():
+def test_load_csc_pattern_and_score_ordering() raises:
     for scaled in [False, True]:
         var matrix = load_csc_pattern("tests/mojo/sparse_ldlt_pattern.txt", scaled)
         assert_equal(matrix.n, 4)
@@ -257,5 +257,5 @@ def test_load_csc_pattern_and_score_ordering():
             assert_true(relative_residual(matrix, x, rhs) <= 1.0e-10)
 
 
-def main():
+def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

@@ -11,7 +11,7 @@ def test_sparse_ldlt_mojo_suite():
             "uv",
             "run",
             "mojo",
-            "test",
+            "run",
             *mojo_target_args(),
             "-I",
             str(repo_root / "src" / "mojo"),

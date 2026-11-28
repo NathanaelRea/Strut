@@ -1,5 +1,5 @@
-from memory import ArcPointer
-from os import abort
+from std.memory import ArcPointer
+from std.os import abort
 
 from materials.uniaxial.core import (
     ParallelComponent,
@@ -11,7 +11,7 @@ from materials.uniaxial.min_max import StrainLimits
 from tag_types import UniMaterialTypeTag
 
 
-fn make_parallel_def(children: List[UniMaterialDef], factors: List[Float64]) -> UniMaterialDef:
+def make_parallel_def(children: List[UniMaterialDef], factors: List[Float64]) -> UniMaterialDef:
     if len(children) == 0 or len(children) != len(factors):
         abort("Parallel requires one factor per component")
     var components = List[ParallelComponent](capacity=len(children))
@@ -60,7 +60,7 @@ fn make_parallel_def(children: List[UniMaterialDef], factors: List[Float64]) -> 
     return result^
 
 
-fn add_strain_limits(mut limits: Optional[StrainLimits], new_limits: StrainLimits):
+def add_strain_limits(mut limits: Optional[StrainLimits], new_limits: StrainLimits):
     if limits:
         limits = limits.value().intersect(new_limits)
     else:

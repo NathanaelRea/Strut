@@ -1,4 +1,4 @@
-from sys.arg import argv
+from std.sys.arg import argv
 from materials.concrete_s import (
     ConcreteSDef,
     ConcreteSState,
@@ -8,7 +8,7 @@ from materials.concrete_s import (
 )
 
 
-def main():
+def main() raises:
     var args = argv()
     var material = ConcreteSDef(36e9, 0.2, -38.5e6, 2.85e6, -3.6e9)
     var state = ConcreteSState()

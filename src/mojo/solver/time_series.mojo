@@ -1,6 +1,6 @@
-from collections import List
-from math import asin, floor, sin
-from os import abort
+from std.collections import List
+from std.math import asin, floor, sin
+from std.os import abort
 from tag_types import TimeSeriesTypeTag
 
 
@@ -22,7 +22,7 @@ struct TimeSeriesInput(ImplicitlyCopyable, Movable):
     var phase_shift: Float64
     var zero_shift: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.tag = -1
         self.type_tag = TimeSeriesTypeTag.Unknown
         self.factor = 1.0
@@ -41,14 +41,14 @@ struct TimeSeriesInput(ImplicitlyCopyable, Movable):
         self.zero_shift = 0.0
 
 
-fn find_time_series_input(ts_list: List[TimeSeriesInput], tag: Int) -> Int:
+def find_time_series_input(ts_list: List[TimeSeriesInput], tag: Int) -> Int:
     for i in range(len(ts_list)):
         if ts_list[i].tag == tag:
             return i
     return -1
 
 
-fn _path_time_input(ts: TimeSeriesInput, idx: Int, path_time: List[Float64]) raises -> Float64:
+def _path_time_input(ts: TimeSeriesInput, idx: Int, path_time: List[Float64]) raises -> Float64:
     if ts.has_dt:
         return Float64(idx) * ts.dt
     if idx < 0 or idx >= ts.time_count:
@@ -56,7 +56,7 @@ fn _path_time_input(ts: TimeSeriesInput, idx: Int, path_time: List[Float64]) rai
     return path_time[ts.time_offset + idx]
 
 
-fn eval_time_series_input(
+def eval_time_series_input(
     ts: TimeSeriesInput,
     t: Float64,
     path_values: List[Float64],
@@ -128,4 +128,3 @@ fn eval_time_series_input(
             phi = ts.phase_shift - period / twopi * asin(ts.zero_shift / ts.factor)
         return ts.factor * sin(twopi * (t - ts.t_start) / period + phi) + ts.zero_shift
     abort("unsupported time_series type tag")
-    return 0.0

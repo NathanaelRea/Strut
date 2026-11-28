@@ -1,10 +1,10 @@
-from collections import List
+from std.collections import List
 
 from elements.shell_mass import ShellMass
 from solver.sparse_pattern import SparseAssembler
 
 
-fn add_shell_mass_sparse(
+def add_shell_mass_sparse(
     masses: List[ShellMass], mut assembler: SparseAssembler, mut values: List[Float64]
 ):
     if len(masses) == 0:
@@ -24,7 +24,7 @@ fn add_shell_mass_sparse(
     swap(assembler.values, values)
 
 
-fn shell_excitation_mass(masses: List[ShellMass], diagonal: List[Float64]) -> List[Float64]:
+def shell_excitation_mass(masses: List[ShellMass], diagonal: List[Float64]) -> List[Float64]:
     # Every node has the same translational influence vector under
     # UniformExcitation, so its force uses the full element mass row sum.
     var out = diagonal.copy()
@@ -38,7 +38,7 @@ fn shell_excitation_mass(masses: List[ShellMass], diagonal: List[Float64]) -> Li
     return out^
 
 
-fn add_shell_mass_reduced(
+def add_shell_mass_reduced(
     masses: List[ShellMass],
     free_index: List[Int],
     offsets: List[Int],

@@ -701,11 +701,8 @@
       "name": "modular",
       "path": "modular",
       "url": "https://github.com/modular/modular.git",
-      "ref": "modular/v25.6.1",
-      "commit": "1efd022715c5e433e186c6a46062e5e74851c667",
-      "links": {
-        "mojo.mdc": ".cursor/rules/mojo.mdc"
-      }
+      "ref": "mojo/v1.2.0",
+      "commit": "527d069ee11a41ac5320af1f9402db0a66b2b868"
     }
   ],
   "vendored_archives": {

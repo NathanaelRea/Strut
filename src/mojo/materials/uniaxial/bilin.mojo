@@ -16,7 +16,7 @@
 # Theodore Karavasilis, adapted by Filipe Ribeiro and Andre Barbosa.
 # The names of the history quantities follow Bilin.cpp for comparison.
 
-from collections import InlineArray
+from std.collections import Array
 
 
 struct BilinParameters(ImplicitlyCopyable, Movable):
@@ -45,10 +45,10 @@ struct BilinParameters(ImplicitlyCopyable, Movable):
     var PDNeg: Float64
     var nFactor: Float64
 
-    fn __init__(out self):
-        self = Self(InlineArray[Float64, 24](fill=0.0))
+    def __init__(out self):
+        self = Self(Array[Float64, 24](fill=0.0))
 
-    fn __init__(out self, values: InlineArray[Float64, 24]):
+    def __init__(out self, values: Array[Float64, 24]):
         self.Ke0 = values[0]
         self.AsPos = values[1]
         self.AsNeg = values[2]
@@ -146,7 +146,7 @@ struct BilinHistory(ImplicitlyCopyable, Movable):
     var Ke: Float64
     var prodBeta: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.U = 0.0
         self.Tangent = 0.0
         self.dNewLoadPos = 0.0
@@ -217,7 +217,7 @@ struct BilinHistory(ImplicitlyCopyable, Movable):
         self.Ke = 0.0
         self.prodBeta = 1.0
 
-    fn set_trial(
+    def set_trial(
         mut self,
         params: BilinParameters,
         committed_strain: Float64,
@@ -1077,7 +1077,7 @@ struct BilinHistory(ImplicitlyCopyable, Movable):
             self.interup = 0
         return
 
-    fn _positive_reload_intersection(mut self, params: BilinParameters):
+    def _positive_reload_intersection(mut self, params: BilinParameters):
         var Resid: Float64 = params.KPos * self.fyPos
         var dresid: Float64 = self.cpPos + (Resid - self.fCapPos) / (self.capSlope * self.Ke)
         var ekresid: Float64 = 1.0e-10
@@ -1156,7 +1156,7 @@ struct BilinHistory(ImplicitlyCopyable, Movable):
             self.sn = snResid
             self.resSn = resSnResid
 
-    fn _negative_reload_intersection(mut self, params: BilinParameters):
+    def _negative_reload_intersection(mut self, params: BilinParameters):
         var Resid: Float64 = params.KNeg * self.fyNeg
         self.dyNeg = self.fyNeg / self.Ke
         var dresid: Float64 = self.cpNeg + (Resid - self.fCapNeg) / (self.capSlopeNeg * self.Ke)
@@ -1235,7 +1235,7 @@ struct BilinHistory(ImplicitlyCopyable, Movable):
             self.sp = spResid
             self.resSp = resSpResid
 
-    fn _positive_bound(mut self) -> Float64:
+    def _positive_bound(mut self) -> Float64:
         var Resid: Float64 = 0.0
         var dBoundPos: Float64
         self.dyNeg = self.fyNeg / self.Ke
@@ -1264,7 +1264,7 @@ struct BilinHistory(ImplicitlyCopyable, Movable):
             dBoundPos = d2
         return dBoundPos
 
-    fn _negative_bound(mut self) -> Float64:
+    def _negative_bound(mut self) -> Float64:
         var Resid: Float64 = 0
         var dBoundNeg: Float64
         self.dyPos = self.fyPos / self.Ke
@@ -1293,7 +1293,7 @@ struct BilinHistory(ImplicitlyCopyable, Movable):
             dBoundNeg = d2
         return dBoundNeg
 
-    fn _check_force_sign_change(mut self, mut f: Float64):
+    def _check_force_sign_change(mut self, mut f: Float64):
         if self.fP > 0:
             if (f * self.fP) < 0:
                 f = 0
@@ -1308,7 +1308,7 @@ struct BilinHistory(ImplicitlyCopyable, Movable):
                 self.flagControlResponse = 1
 
 
-fn intersect_lines(
+def intersect_lines(
     mut xInt: Float64,
     mut yInt: Float64,
     x1: Float64,
@@ -1322,7 +1322,7 @@ fn intersect_lines(
     yInt = m1 * xInt - m1 * x1 + y1
 
 
-fn _positive_envelope(
+def _positive_envelope(
     mut flagControlResponse: Int,
     ultimate: Float64,
     fy: Float64,
@@ -1387,7 +1387,7 @@ fn _positive_envelope(
             flagControlResponse = 1
 
 
-fn _negative_envelope(
+def _negative_envelope(
     mut flagControlResponse: Int,
     ultimate: Float64,
     fy: Float64,

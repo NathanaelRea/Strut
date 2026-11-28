@@ -1,7 +1,7 @@
-from collections import List
-from math import atan2, hypot, sqrt
-from os import abort
-from time import perf_counter_ns
+from std.collections import List
+from std.math import atan2, hypot, sqrt
+from std.os import abort
+from std.time import perf_counter_ns
 
 from elements.beam_loads import beam2d_basic_fixed_end_and_reactions, beam2d_section_load_response
 from elements.beam_integration import BeamIntegrationCache, beam_integration_cache_ensure
@@ -72,7 +72,7 @@ struct ForceBeamColumn2dScratch(Copyable, Movable):
     var section_batch_results: List[FiberSection2dBatchResult]
     var section_batch_profile: FiberSection2dBatchProfile
 
-    fn __init__(out self):
+    def __init__(out self):
         self.integration_cache = BeamIntegrationCache()
         self.section_load_axial = []
         self.section_load_moment = []
@@ -106,7 +106,7 @@ struct ForceBeamColumn2dScratch(Copyable, Movable):
         self.section_batch_profile = FiberSection2dBatchProfile()
 
 
-fn reset_force_beam_column2d_scratch(mut scratch: ForceBeamColumn2dScratch):
+def reset_force_beam_column2d_scratch(mut scratch: ForceBeamColumn2dScratch):
     scratch.integration_cache.is_valid = False
     scratch.geometry_valid = []
     scratch.load_valid = []
@@ -137,12 +137,12 @@ fn reset_force_beam_column2d_scratch(mut scratch: ForceBeamColumn2dScratch):
     fiber_section2d_batch_profile_reset(scratch.section_batch_profile)
 
 
-fn invalidate_force_beam_column2d_load_cache(mut scratch: ForceBeamColumn2dScratch):
+def invalidate_force_beam_column2d_load_cache(mut scratch: ForceBeamColumn2dScratch):
     for i in range(len(scratch.load_valid)):
         scratch.load_valid[i] = False
 
 
-fn _ensure_force_beam_column2d_section_history_capacity(
+def _ensure_force_beam_column2d_section_history_capacity(
     mut scratch: ForceBeamColumn2dScratch, num_int_pts: Int
 ):
     scratch.section_vs_eps0.resize(num_int_pts, 0.0)
@@ -161,12 +161,12 @@ fn _ensure_force_beam_column2d_section_history_capacity(
     scratch.section_fs_subdivide11.resize(num_int_pts, 0.0)
 
 
-fn _clear_force_beam_column2d_section_batch(mut scratch: ForceBeamColumn2dScratch):
+def _clear_force_beam_column2d_section_batch(mut scratch: ForceBeamColumn2dScratch):
     scratch.section_batch_points.clear()
     scratch.section_batch_results.clear()
 
 
-fn _append_force_beam_column2d_section_batch_point(
+def _append_force_beam_column2d_section_batch_point(
     mut scratch: ForceBeamColumn2dScratch,
     section_state_offset: Int,
     section_state_count: Int,
@@ -196,7 +196,7 @@ fn _append_force_beam_column2d_section_batch_point(
     )
 
 
-fn _evaluate_force_beam_column2d_section_batch(
+def _evaluate_force_beam_column2d_section_batch(
     mut sec_def: FiberSection2dDef,
     hinges: HingeRadau2d,
     uniaxial_defs: List[UniMaterialDef],
@@ -245,7 +245,7 @@ fn _evaluate_force_beam_column2d_section_batch(
 
 
 @always_inline
-fn _beam2d_local_basic_map(col: Int, inv_L: Float64) -> (Float64, Float64, Float64):
+def _beam2d_local_basic_map(col: Int, inv_L: Float64) -> Tuple[Float64, Float64, Float64]:
     if col == 0:
         return (-1.0, 0.0, 0.0)
     if col == 1:
@@ -260,7 +260,7 @@ fn _beam2d_local_basic_map(col: Int, inv_L: Float64) -> (Float64, Float64, Float
 
 
 @always_inline
-fn _max_abs3(a: Float64, b: Float64, c: Float64) -> Float64:
+def _max_abs3(a: Float64, b: Float64, c: Float64) -> Float64:
     var max_val = abs(a)
     var abs_b = abs(b)
     if abs_b > max_val:
@@ -271,7 +271,7 @@ fn _max_abs3(a: Float64, b: Float64, c: Float64) -> Float64:
     return max_val
 
 
-fn _fiber_section2d_set_trial_from_offset(
+def _fiber_section2d_set_trial_from_offset(
     mut sec_def: FiberSection2dDef,
     mut uniaxial_states: List[UniMaterialState],
     section_state_offset: Int,
@@ -289,9 +289,9 @@ fn _fiber_section2d_set_trial_from_offset(
     )
 
 
-fn _fiber_section2d_initial_flexibility(
+def _fiber_section2d_initial_flexibility(
     sec_def: FiberSection2dDef,
-) -> (Bool, Float64, Float64, Float64):
+) -> Tuple[Bool, Float64, Float64, Float64]:
     if not sec_def.initial_flex_valid:
         return (False, 0.0, 0.0, 0.0)
     return (
@@ -302,9 +302,9 @@ fn _fiber_section2d_initial_flexibility(
     )
 
 
-fn _fiber_section2d_response_flexibility(
+def _fiber_section2d_response_flexibility(
     resp: FiberSection2dResponse,
-) -> (Bool, Float64, Float64, Float64):
+) -> Tuple[Bool, Float64, Float64, Float64]:
     var det = resp.k11 * resp.k22 - resp.k12 * resp.k12
     if abs(det) <= 1.0e-40:
         return (False, 0.0, 0.0, 0.0)
@@ -312,11 +312,11 @@ fn _fiber_section2d_response_flexibility(
     return (True, resp.k22 * inv_det, -resp.k12 * inv_det, resp.k11 * inv_det)
 
 
-fn _fiber_section2d_all_materials_elastic(sec_def: FiberSection2dDef) -> Bool:
+def _fiber_section2d_all_materials_elastic(sec_def: FiberSection2dDef) -> Bool:
     return sec_def.nonlinear_count == 0
 
 
-fn _restore_force_beam_column2d_predictor_state(
+def _restore_force_beam_column2d_predictor_state(
     mut force_basic_q_state: List[Float64],
     force_basic_q_offset: Int,
     num_int_pts: Int,
@@ -337,7 +337,7 @@ fn _restore_force_beam_column2d_predictor_state(
 
 
 @always_inline
-fn _set_force_beam_column2d_trial_basic_deformation(
+def _set_force_beam_column2d_trial_basic_deformation(
     mut force_basic_q_state: List[Float64],
     basic_state_offset: Int,
     v0: Float64,
@@ -349,7 +349,7 @@ fn _set_force_beam_column2d_trial_basic_deformation(
     force_basic_q_state[basic_state_offset + 2] = v2
 
 
-fn _ensure_force_beam_column2d_cache_slot(mut scratch: ForceBeamColumn2dScratch, elem_index: Int):
+def _ensure_force_beam_column2d_cache_slot(mut scratch: ForceBeamColumn2dScratch, elem_index: Int):
     if elem_index < 0:
         return
     var needed = elem_index + 1
@@ -370,7 +370,7 @@ fn _ensure_force_beam_column2d_cache_slot(mut scratch: ForceBeamColumn2dScratch,
             scratch.fixed_end_cache.append(List[Float64]())
 
 
-fn _ensure_force_beam_column2d_geometry_cache(
+def _ensure_force_beam_column2d_geometry_cache(
     elem_index: Int,
     x1: Float64,
     y1: Float64,
@@ -409,7 +409,7 @@ fn _ensure_force_beam_column2d_geometry_cache(
     scratch.geometry_valid[elem_index] = True
 
 
-fn _ensure_force_beam_column2d_load_cache(
+def _ensure_force_beam_column2d_load_cache(
     elem_index: Int,
     num_int_pts: Int,
     element_loads: List[ElementLoadInput],
@@ -458,7 +458,7 @@ fn _ensure_force_beam_column2d_load_cache(
     scratch.load_valid[elem_index] = True
 
 
-fn _force_beam_column2d_corotational_basic_to_global(
+def _force_beam_column2d_corotational_basic_to_global(
     L: Float64,
     c: Float64,
     s: Float64,
@@ -473,7 +473,7 @@ fn _force_beam_column2d_corotational_basic_to_global(
     k11: Float64,
     k12: Float64,
     k22: Float64,
-    fixed_end: (Float64, Float64, Float64, Float64, Float64, Float64),
+    fixed_end: Tuple[Float64, Float64, Float64, Float64, Float64, Float64],
     mut k_global_out: List[List[Float64]],
     mut f_global_out: List[Float64],
 ):
@@ -590,7 +590,7 @@ fn _force_beam_column2d_corotational_basic_to_global(
     _beam2d_transform_force_local_to_global_in_place(f_global_out, c, s)
 
 
-fn _force_beam_column2d_exact_elastic_state(
+def _force_beam_column2d_exact_elastic_state(
     L: Float64,
     xis: List[Float64],
     weights: List[Float64],
@@ -609,7 +609,7 @@ fn _force_beam_column2d_exact_elastic_state(
     target_v0: Float64,
     target_v1: Float64,
     target_v2: Float64,
-) -> (
+) -> Tuple[
     Bool,
     Float64,
     Float64,
@@ -621,7 +621,7 @@ fn _force_beam_column2d_exact_elastic_state(
     Float64,
     Float64,
     Float64,
-):
+]:
     var init_flex = _fiber_section2d_initial_flexibility(sec_def)
     if not init_flex[0]:
         return (False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
@@ -717,14 +717,14 @@ fn _force_beam_column2d_exact_elastic_state(
     )
 
 
-fn _force_beam_column2d_initial_basic_tangent(
+def _force_beam_column2d_initial_basic_tangent(
     L: Float64,
     xis: List[Float64],
     weights: List[Float64],
     mut sec_def: FiberSection2dDef,
     fibers: List[FiberCell],
     uniaxial_defs: List[UniMaterialDef],
-) -> (Bool, Float64, Float64, Float64, Float64, Float64, Float64, Float64, Float64,):
+) -> Tuple[Bool, Float64, Float64, Float64, Float64, Float64, Float64, Float64, Float64,]:
     var init_flex = _fiber_section2d_initial_flexibility(sec_def)
     if not init_flex[0]:
         return (False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
@@ -776,14 +776,14 @@ fn _force_beam_column2d_initial_basic_tangent(
     )
 
 
-fn force_beam_column2d_fiber_state_count(num_points: Int) -> Int:
+def force_beam_column2d_fiber_state_count(num_points: Int) -> Int:
     # Forces, section deformations, previous basic displacement, tangent, initialized.
     return 3 + 2 * num_points + 3 + 7 + 1
 
 
-fn force_beam_column2d_basic_displacement(
+def force_beam_column2d_basic_displacement(
     length: Float64, local_u: List[Float64], corotational: Bool
-) -> (Float64, Float64, Float64):
+) -> Tuple[Float64, Float64, Float64]:
     var axial = local_u[3] - local_u[0]
     var transverse = local_u[4] - local_u[1]
     var rotation = transverse / length
@@ -794,7 +794,7 @@ fn force_beam_column2d_basic_displacement(
     return (axial, local_u[2] - rotation, local_u[5] - rotation)
 
 
-fn force_beam_column2d_initial_global_stiffness(
+def force_beam_column2d_initial_global_stiffness(
     x1: Float64,
     y1: Float64,
     x2: Float64,
@@ -819,7 +819,7 @@ fn force_beam_column2d_initial_global_stiffness(
     )
     if not basic[0]:
         abort("forceBeamColumn2d initial flexibility is singular")
-    var zero = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    var zero: List[_] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     var force: List[Float64] = []
     _force_beam_column2d_corotational_basic_to_global(
         length,
@@ -842,7 +842,7 @@ fn force_beam_column2d_initial_global_stiffness(
     )
 
 
-fn _force_beam_column2d_try_increment(
+def _force_beam_column2d_try_increment(
     L: Float64,
     mut sec_def: FiberSection2dDef,
     hinges: HingeRadau2d,
@@ -864,7 +864,7 @@ fn _force_beam_column2d_try_increment(
     dv_trial2: Float64,
     use_initial_section_flexibility: Int,
     mut runtime_metrics: RuntimeProfileMetrics,
-) -> (
+) -> Tuple[
     Bool,
     Float64,
     Float64,
@@ -876,7 +876,7 @@ fn _force_beam_column2d_try_increment(
     Float64,
     Float64,
     Float64,
-):
+]:
     var q0 = force_basic_q_state[force_basic_q_offset]
     var q1 = force_basic_q_state[force_basic_q_offset + 1]
     var q2 = force_basic_q_state[force_basic_q_offset + 2]
@@ -1223,7 +1223,7 @@ fn _force_beam_column2d_try_increment(
     return (False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
 
-fn force_beam_column2d_global_tangent_and_internal(
+def force_beam_column2d_global_tangent_and_internal(
     x1: Float64,
     y1: Float64,
     x2: Float64,
@@ -1281,7 +1281,7 @@ fn force_beam_column2d_global_tangent_and_internal(
     )
 
 
-fn force_beam_column2d_global_tangent_and_internal(
+def force_beam_column2d_global_tangent_and_internal(
     x1: Float64,
     y1: Float64,
     x2: Float64,
@@ -1329,7 +1329,7 @@ fn force_beam_column2d_global_tangent_and_internal(
     )
 
 
-fn force_beam_column2d_global_tangent_and_internal(
+def force_beam_column2d_global_tangent_and_internal(
     elem_index: Int,
     x1: Float64,
     y1: Float64,
@@ -1391,7 +1391,7 @@ fn force_beam_column2d_global_tangent_and_internal(
     )
 
 
-fn force_beam_column2d_global_tangent_and_internal(
+def force_beam_column2d_global_tangent_and_internal(
     elem_index: Int,
     x1: Float64,
     y1: Float64,
@@ -1453,7 +1453,7 @@ fn force_beam_column2d_global_tangent_and_internal(
     )
 
 
-fn force_beam_column2d_global_tangent_and_internal(
+def force_beam_column2d_global_tangent_and_internal(
     elem_index: Int,
     x1: Float64,
     y1: Float64,
@@ -1931,7 +1931,7 @@ fn force_beam_column2d_global_tangent_and_internal(
     )
 
 
-fn _force_beam_column2d_basic_to_global(
+def _force_beam_column2d_basic_to_global(
     elem_index: Int,
     L: Float64,
     c: Float64,
@@ -1950,7 +1950,7 @@ fn _force_beam_column2d_basic_to_global(
     k20: Float64,
     k21: Float64,
     k22: Float64,
-    fixed_end: (Float64, Float64, Float64, Float64, Float64, Float64),
+    fixed_end: Tuple[Float64, Float64, Float64, Float64, Float64, Float64],
     basic_map_cache: List[List[Float64]],
     mut k_global_out: List[List[Float64]],
     mut f_global_out: List[Float64],
@@ -2037,7 +2037,7 @@ fn _force_beam_column2d_basic_to_global(
     _beam2d_transform_force_local_to_global_in_place(f_global_out, c, s)
 
 
-fn elastic_beam_column2d_global_tangent_and_internal(
+def elastic_beam_column2d_global_tangent_and_internal(
     elem_index: Int,
     x1: Float64,
     y1: Float64,
@@ -2056,7 +2056,7 @@ fn elastic_beam_column2d_global_tangent_and_internal(
     mut scratch: ForceBeamColumn2dScratch,
     mut k_global: List[List[Float64]],
     mut f_global: List[Float64],
-) -> (Float64, Float64, Float64):
+) -> Tuple[Float64, Float64, Float64]:
     var dx = x2 - x1
     var dy = y2 - y1
     var length = hypot(dx, dy)

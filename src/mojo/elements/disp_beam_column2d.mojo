@@ -1,6 +1,6 @@
-from collections import List
-from math import hypot
-from os import abort
+from std.collections import List
+from std.math import hypot
+from std.os import abort
 
 from elements.beam_loads import beam2d_basic_fixed_end_and_reactions, beam2d_thermal_load
 from elements.beam_integration import beam_integration_rule
@@ -23,7 +23,7 @@ from sections import (
 
 
 @always_inline
-fn _beam2d_axial_shape(idx: Int, inv_L: Float64) -> Float64:
+def _beam2d_axial_shape(idx: Int, inv_L: Float64) -> Float64:
     if idx == 0:
         return -inv_L
     if idx == 3:
@@ -32,7 +32,7 @@ fn _beam2d_axial_shape(idx: Int, inv_L: Float64) -> Float64:
 
 
 @always_inline
-fn _beam2d_curvature_shape(idx: Int, inv_L: Float64, inv_L_sq: Float64, xi: Float64) -> Float64:
+def _beam2d_curvature_shape(idx: Int, inv_L: Float64, inv_L_sq: Float64, xi: Float64) -> Float64:
     if idx == 1:
         return (-6.0 + 12.0 * xi) * inv_L_sq
     if idx == 2:
@@ -44,7 +44,7 @@ fn _beam2d_curvature_shape(idx: Int, inv_L: Float64, inv_L_sq: Float64, xi: Floa
     return 0.0
 
 
-fn _fiber_section2d_set_trial_from_offset(
+def _fiber_section2d_set_trial_from_offset(
     mut sec_def: FiberSection2dDef,
     mut uniaxial_states: List[UniMaterialState],
     section_state_offset: Int,
@@ -64,7 +64,7 @@ fn _fiber_section2d_set_trial_from_offset(
     )
 
 
-fn disp_beam_column2d_global_tangent_and_internal(
+def disp_beam_column2d_global_tangent_and_internal(
     x1: Float64,
     y1: Float64,
     x2: Float64,
@@ -112,7 +112,7 @@ fn disp_beam_column2d_global_tangent_and_internal(
     )
 
 
-fn disp_beam_column2d_global_tangent_and_internal(
+def disp_beam_column2d_global_tangent_and_internal(
     elem_index: Int,
     x1: Float64,
     y1: Float64,

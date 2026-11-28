@@ -1,4 +1,4 @@
-from math import sqrt
+from std.math import sqrt
 from materials.drucker_prager import (
     DruckerPragerDefinition,
     DruckerPragerHistory,
@@ -18,18 +18,18 @@ from elements.continuum import (
     prepare_continuum,
 )
 from materials.elastic_cross_anisotropic import cross_anisotropic_tangent
-from testing import assert_almost_equal, assert_equal, assert_true
+from std.testing import assert_almost_equal, assert_equal, assert_true
 
 
-fn test_continuum(kind: String) raises:
+def test_continuum(kind: String) raises:
     var ndf = continuum_dimension(kind)
     var count = continuum_nodes(kind)
     var brick = ndf == 3 and kind != "quad3d"
     var coords: List[ContinuumVector] = []
     for a in range(count):
-        var r = BRICK_R[a] if brick else QUAD_R[a]
-        var s = BRICK_S[a] if brick else QUAD_S[a]
-        var t = BRICK_T[a] if brick else -1
+        var r = materialize[BRICK_R]()[a] if brick else materialize[QUAD_R]()[a]
+        var s = materialize[BRICK_S]()[a] if brick else materialize[QUAD_S]()[a]
+        var t = materialize[BRICK_T]()[a] if brick else -1
         coords.append(ContinuumVector(Float64(r + 1), Float64(s + 1), Float64(t + 1), 0.0))
     if kind == "quad3d":
         for a in range(count):
@@ -85,7 +85,7 @@ fn test_continuum(kind: String) raises:
         assert_almost_equal(element.lumped_mass[8], 4.0 / 3.0, atol=1.0e-12)
     if kind == "SSPquad" or kind == "SSPbrick":
         for a in range(count):
-            u[ndf * a] = Float64(QUAD_R[a % 4] * QUAD_S[a % 4])
+            u[ndf * a] = Float64(materialize[QUAD_R]()[a % 4] * materialize[QUAD_S]()[a % 4])
         force = element.resisting_force(u)
         work = 0.0
         for i in range(element.dofs):
@@ -93,7 +93,7 @@ fn test_continuum(kind: String) raises:
         assert_true(work > 0.0)
 
 
-fn main() raises:
+def main() raises:
     test_drucker_prager_history()
     test_sspbrick_warped_mass()
     for kind in [
@@ -116,7 +116,7 @@ fn main() raises:
         assert_almost_equal(isotropic[i], anisotropic[i], atol=1.0e-12)
 
 
-fn test_drucker_prager_history() raises:
+def test_drucker_prager_history() raises:
     var material = DruckerPragerDefinition(
         27777.78, 9259.26, 5.0, 0.398, 0.398, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0
     )
@@ -131,7 +131,7 @@ fn test_drucker_prager_history() raises:
     assert_almost_equal(
         trial.stress[3], material.shear * (strain[3] - sqrt(2.0) * gamma), atol=1.0e-12
     )
-    var perturbation = strain
+    var perturbation = strain.copy()
     perturbation[3] -= 1.0e-7
     var unloaded = drucker_prager_trial(material, trial.history, perturbation)
     var retried = drucker_prager_trial(material, virgin, perturbation)
@@ -142,12 +142,12 @@ fn test_drucker_prager_history() raises:
     )
 
 
-fn test_sspbrick_warped_mass() raises:
+def test_sspbrick_warped_mass() raises:
     var coords: List[ContinuumVector] = []
     for a in range(8):
-        var r = Float64(BRICK_R[a])
-        var s = Float64(BRICK_S[a])
-        var t = Float64(BRICK_T[a])
+        var r = Float64(materialize[BRICK_R]()[a])
+        var s = Float64(materialize[BRICK_S]()[a])
+        var t = Float64(materialize[BRICK_T]()[a])
         coords.append(ContinuumVector(r * (2.0 + 0.2 * t), s * (1.0 + 0.3 * t), t, 0.0))
     # J = 2 + 0.8t + 0.06t². OpenSees omits the linear term and
     # weights the even term by the center determinant.

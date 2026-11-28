@@ -1,6 +1,6 @@
-from collections import InlineArray, List
+from std.collections import Array, List
 from materials.fsam import PanelVector
-from os import abort
+from std.os import abort
 
 from materials.uniaxial.concrete01 import _concrete01_reload
 from materials.uniaxial.concrete02 import _concrete02_set_trial
@@ -27,7 +27,7 @@ from materials.uniaxial.viscous_damper import _viscous_damper_set_trial
 from tag_types import UniMaterialTypeTag
 
 
-fn uniaxial_set_trial_strain_elastic(
+def uniaxial_set_trial_strain_elastic(
     mat_def: UniMaterialDefinition, mut state: UniMaterialPointState, eps: Float64
 ):
     if eps == state.eps_t:
@@ -41,7 +41,7 @@ fn uniaxial_set_trial_strain_elastic(
     return
 
 
-fn uniaxial_set_trial_strain_steel01(
+def uniaxial_set_trial_strain_steel01(
     mat_def: UniMaterialDefinition, mut state: UniMaterialPointState, eps: Float64
 ):
     if eps == state.eps_t:
@@ -73,7 +73,7 @@ fn uniaxial_set_trial_strain_steel01(
     return
 
 
-fn uniaxial_set_trial_strain_concrete01(
+def uniaxial_set_trial_strain_concrete01(
     mat_def: UniMaterialDefinition, mut state: UniMaterialPointState, eps: Float64
 ):
     if eps == state.eps_t:
@@ -130,7 +130,7 @@ fn uniaxial_set_trial_strain_concrete01(
     return
 
 
-fn uniaxial_set_trial_strain_steel02(
+def uniaxial_set_trial_strain_steel02(
     mat_def: UniMaterialDefinition, mut state: UniMaterialPointState, eps: Float64
 ):
     if eps == state.eps_t:
@@ -138,7 +138,7 @@ fn uniaxial_set_trial_strain_steel02(
     _steel02_set_trial(mat_def, state, eps)
 
 
-fn uniaxial_set_trial_strain_concrete02(
+def uniaxial_set_trial_strain_concrete02(
     mat_def: UniMaterialDefinition, mut state: UniMaterialPointState, eps: Float64
 ):
     if eps == state.eps_t:
@@ -146,7 +146,7 @@ fn uniaxial_set_trial_strain_concrete02(
     _concrete02_set_trial(mat_def, state, eps)
 
 
-fn uniaxial_set_trial_strain_py_simple1(
+def uniaxial_set_trial_strain_py_simple1(
     mat_def: UniMaterialDefinition, mut state: UniMaterialPointState, eps: Float64
 ):
     py_simple1_set_trial(
@@ -163,7 +163,7 @@ fn uniaxial_set_trial_strain_py_simple1(
     )
 
 
-fn uniaxial_set_trial_strain_tz_simple1(
+def uniaxial_set_trial_strain_tz_simple1(
     mat_def: UniMaterialDefinition, mut state: UniMaterialPointState, eps: Float64
 ):
     tz_simple1_set_trial(
@@ -179,7 +179,7 @@ fn uniaxial_set_trial_strain_tz_simple1(
     )
 
 
-fn uniaxial_set_trial_strain_qz_simple1(
+def uniaxial_set_trial_strain_qz_simple1(
     mat_def: UniMaterialDefinition, mut state: UniMaterialPointState, eps: Float64
 ):
     qz_simple1_set_trial(
@@ -196,7 +196,7 @@ fn uniaxial_set_trial_strain_qz_simple1(
     )
 
 
-fn uniaxial_set_trial_strain_viscous_damper(
+def uniaxial_set_trial_strain_viscous_damper(
     mat_def: UniMaterialDefinition,
     mut state: UniMaterialPointState,
     eps: Float64,
@@ -206,7 +206,7 @@ fn uniaxial_set_trial_strain_viscous_damper(
     _viscous_damper_set_trial(mat_def, state, eps, strain_rate, dt)
 
 
-fn _set_trial_component(
+def _set_trial_component(
     mat_def: UniMaterialDefinition, mut state: UniMaterialPointState, eps: Float64
 ):
     if mat_def.mat_type == UniMaterialTypeTag.Elastic:
@@ -314,7 +314,7 @@ fn _set_trial_component(
     abort("unsupported uniaxial material")
 
 
-fn _hysteretic_set_trial(
+def _hysteretic_set_trial(
     mat_def: UniMaterialDefinition, mut state: UniMaterialPointState, eps: Float64
 ):
     if state.hysteretic_t.direction == 0 and eps == 0.0:
@@ -346,13 +346,13 @@ fn _hysteretic_set_trial(
     trial.energy += 0.5 * (state.sig_c + state.sig_t) * delta
 
 
-fn _accept_trial(mut state: UniMaterialPointState, eps: Float64) -> Bool:
+def _accept_trial(mut state: UniMaterialPointState, eps: Float64) -> Bool:
     if state.min_max:
         return state.min_max.value().set_trial(eps, state.sig_t, state.tangent_t)
     return True
 
 
-fn _set_trial_material(mat_def: UniMaterialDef, mut state: UniMaterialState, eps: Float64):
+def _set_trial_material(mat_def: UniMaterialDef, mut state: UniMaterialState, eps: Float64):
     if mat_def.mat_type != UniMaterialTypeTag.Parallel:
         _set_trial_component(mat_def, state, eps)
         return
@@ -370,12 +370,12 @@ fn _set_trial_material(mat_def: UniMaterialDef, mut state: UniMaterialState, eps
         state.tangent_t += component.factor * child.tangent_t
 
 
-fn uniaxial_set_trial_strain(mat_def: UniMaterialDef, mut state: UniMaterialState, eps: Float64):
+def uniaxial_set_trial_strain(mat_def: UniMaterialDef, mut state: UniMaterialState, eps: Float64):
     if _accept_trial(state, eps):
         _set_trial_material(mat_def, state, eps)
 
 
-fn uniaxial_set_trial_strain_rate(
+def uniaxial_set_trial_strain_rate(
     mat_def: UniMaterialDef,
     mut state: UniMaterialState,
     eps: Float64,
@@ -389,7 +389,7 @@ fn uniaxial_set_trial_strain_rate(
     uniaxial_set_trial_strain(mat_def, state, eps)
 
 
-fn _commit_point(mut state: UniMaterialPointState):
+def _commit_point(mut state: UniMaterialPointState):
     if state.fatigue.params.enabled:
         if state.fatigue.failed:
             return
@@ -436,7 +436,7 @@ fn _commit_point(mut state: UniMaterialPointState):
     state.vd_nugr_c = state.vd_nugr_t
 
 
-fn _revert_point(mut state: UniMaterialPointState):
+def _revert_point(mut state: UniMaterialPointState):
     if state.fatigue.failed or state.retain_trial_response:
         return
     if state.ratchet:
@@ -477,12 +477,12 @@ fn _revert_point(mut state: UniMaterialPointState):
     state.vd_nugr_t = state.vd_nugr_c
 
 
-fn fsam_set_trial_strain(mut state: UniMaterialState, strain: PanelVector):
+def fsam_set_trial_strain(mut state: UniMaterialState, strain: PanelVector):
     ref panel = state.fsam[0]
     panel.set_strain(strain)
     ref definitions = state.fsam_components.value()[]
     ref children = state.components.value()
-    var tangents = InlineArray[Float64, 8](fill=0.0)
+    var tangents = Array[Float64, 8](fill=0.0)
     var concrete_start = 2 if panel.crack_count == 0 else 4
     var concrete_end = 4 + 2 * panel.crack_count
     for i in range(concrete_start, concrete_end):
@@ -496,28 +496,29 @@ fn fsam_set_trial_strain(mut state: UniMaterialState, strain: PanelVector):
     panel.set_response(tangents)
 
 
-fn _commit_fsam(mut state: UniMaterialState):
-    ref panel = state.fsam[0]
-    panel.converged_stress = panel.trial.stress
-    var strain = panel.trial.strain
+def _commit_fsam(mut state: UniMaterialState):
+    state.fsam[0].converged_stress = state.fsam[0].trial.stress
+    var strain = state.fsam[0].trial.strain
     fsam_set_trial_strain(state, strain)
-    var crack_count = panel.crack_count
-    if crack_count == 0 and panel.try_first_crack():
-        panel.cracks[0] = panel.trial_cracks[0]
+    var crack_count = state.fsam[0].crack_count
+    if crack_count == 0 and state.fsam[0].try_first_crack():
+        state.fsam[0].cracks[0] = state.fsam[0].trial_cracks[0]
         fsam_set_trial_strain(state, strain)
     ref children = state.components.value()
     for i in range(len(children)):
         _commit_point(children[i])
-    panel.cracks = panel.trial_cracks
+    ref panel = state.fsam[0]
+    panel.cracks = panel.trial_cracks.copy()
     if crack_count == 1 and panel.try_second_crack(children[5].wall_history.concrete[0].eunp):
         fsam_set_trial_strain(state, strain)
-        for i in range(len(children)):
-            _commit_point(children[i])
-        panel.cracks = panel.trial_cracks
-    panel.committed = panel.trial
+        ref updated_children = state.components.value()
+        for i in range(len(updated_children)):
+            _commit_point(updated_children[i])
+        state.fsam[0].cracks = state.fsam[0].trial_cracks.copy()
+    state.fsam[0].committed = state.fsam[0].trial
 
 
-fn _commit_material_point(mut state: UniMaterialPointState) -> Bool:
+def _commit_material_point(mut state: UniMaterialPointState) -> Bool:
     if state.min_max:
         ref limits = state.min_max.value()
         limits.committed_failed = limits.trial_failed
@@ -527,7 +528,7 @@ fn _commit_material_point(mut state: UniMaterialPointState) -> Bool:
     return True
 
 
-fn _revert_material_point(mut state: UniMaterialPointState) -> Bool:
+def _revert_material_point(mut state: UniMaterialPointState) -> Bool:
     if state.min_max:
         ref limits = state.min_max.value()
         if limits.committed_failed:
@@ -541,7 +542,7 @@ fn _revert_material_point(mut state: UniMaterialPointState) -> Bool:
     return True
 
 
-fn uniaxial_commit(mut state: UniMaterialState):
+def uniaxial_commit(mut state: UniMaterialState):
     if len(state.fsam) != 0:
         _commit_fsam(state)
         return
@@ -554,7 +555,7 @@ fn uniaxial_commit(mut state: UniMaterialState):
             _ = _commit_material_point(children[i])
 
 
-fn uniaxial_revert_trial(mut state: UniMaterialState):
+def uniaxial_revert_trial(mut state: UniMaterialState):
     if len(state.fsam) != 0:
         state.fsam[0].revert()
     if _revert_material_point(state) and state.components:
@@ -563,13 +564,13 @@ fn uniaxial_revert_trial(mut state: UniMaterialState):
             _ = _revert_material_point(children[i])
 
 
-fn uniaxial_commit_all(mut states: List[UniMaterialState]):
+def uniaxial_commit_all(mut states: List[UniMaterialState]):
     for i in range(len(states)):
         ref state = states[i]
         uniaxial_commit(state)
 
 
-fn uniaxial_revert_trial_all(mut states: List[UniMaterialState]):
+def uniaxial_revert_trial_all(mut states: List[UniMaterialState]):
     for i in range(len(states)):
         ref state = states[i]
         uniaxial_revert_trial(state)

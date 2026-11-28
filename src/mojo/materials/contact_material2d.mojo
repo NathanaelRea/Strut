@@ -11,7 +11,7 @@ struct ContactMaterial2D(ImplicitlyCopyable, Movable):
     var shear_tangent: Float64
     var normal_coupling: Float64
 
-    fn __init__(
+    def __init__(
         out self, friction: Float64, stiffness: Float64, cohesion: Float64, tension: Float64
     ):
         self.friction = friction
@@ -25,7 +25,7 @@ struct ContactMaterial2D(ImplicitlyCopyable, Movable):
         self.shear_tangent = self.stiffness
         self.normal_coupling = 0.0
 
-    fn reset(mut self):
+    def reset(mut self):
         self.committed_slip = 0.0
         self.elastic_slip = 0.0
         self.normal_force = 0.0
@@ -33,7 +33,7 @@ struct ContactMaterial2D(ImplicitlyCopyable, Movable):
         self.shear_tangent = self.stiffness
         self.normal_coupling = 0.0
 
-    fn evaluate(mut self, slip: Float64, normal: Float64, friction_enabled: Bool):
+    def evaluate(mut self, slip: Float64, normal: Float64, friction_enabled: Bool):
         var mu = self.friction if friction_enabled else 0.0
         var cohesion = self.cohesion if friction_enabled else 0.0
         var tension = min(self.tension, cohesion / mu) if mu != 0.0 else 0.0
@@ -50,5 +50,5 @@ struct ContactMaterial2D(ImplicitlyCopyable, Movable):
             self.normal_coupling = direction * mu
         self.shear_force = self.stiffness * self.elastic_slip
 
-    fn commit(mut self):
+    def commit(mut self):
         self.committed_slip = self.elastic_slip

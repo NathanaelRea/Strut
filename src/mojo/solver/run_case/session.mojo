@@ -26,76 +26,86 @@ from solver.run_case.load_state import (
 )
 from solver.time_series import TimeSeriesInput, eval_time_series_input
 from tag_types import PatternTypeTag
-from sys.ffi import external_call
+from std.ffi import c_int, c_ssize_t, external_call
+from std.sys._libc import close, dup, fclose, fdopen, FILE_ptr
 
 
-alias SessionBorrow[T: AnyType] = UnsafePointer[T, mut=False, origin=ImmutableAnyOrigin]
+comptime SessionBorrow[T: AnyType] = Pointer[T, ImmUntrackedOrigin]
 
 
 struct SessionProtocol(Movable):
-    var input: UnsafePointer[NoneType]
-    var line: UnsafePointer[UInt8]
+    var input: FILE_ptr
+    var line: Optional[Pointer[UInt8, MutUntrackedOrigin]]
     var line_capacity: Int
 
-    fn __init__(out self, enabled: Bool) raises:
-        self.input = UnsafePointer[NoneType]()
-        self.line = UnsafePointer[UInt8]()
+    def __init__(out self, enabled: Bool) raises:
+        self.input = None
+        self.line = None
         self.line_capacity = 0
         if enabled:
             var mode = String("r")
-            var fd = external_call["dup", Int32](Int32(0))
+            var fd = dup(0)
             if fd < 0:
                 raise Error("cannot duplicate solver session stdin")
-            self.input = external_call["fdopen", UnsafePointer[NoneType]](
-                fd, mode.unsafe_cstr_ptr()
-            )
+            self.input = fdopen(fd, mode.as_c_string_span())
             if not self.input:
-                _ = external_call["close", Int32](Int(fd))
+                _ = close(fd)
                 raise Error("cannot open solver session stdin")
 
-    fn __del__(deinit self):
+    def __deinit__(deinit self):
         if self.input:
-            _ = external_call["fclose", Int32](self.input)
+            _ = fclose(self.input)
         if self.line:
-            _ = external_call["free", NoneType](self.line)
+            # getline allocates through libc, so use libc's free.
+            external_call["free", NoneType](self.line.unsafe_value())
 
-    fn _receive(mut self) -> Int:
+    def _receive(mut self) -> Int:
         return external_call["getline", Int](
-            UnsafePointer(to=self.line), UnsafePointer(to=self.line_capacity), self.input
+            Pointer(to=self.line), Pointer(to=self.line_capacity), self.input
         )
 
-    fn _line_text(self, size: Int) -> String:
-        if size < 0:
+    def _line_text(self, size: Int) -> String:
+        if size <= 0:
             return ""
-        return String(StringSlice(unsafe_from_utf8=Span(ptr=self.line, length=size)))
+        return String(
+            StringSpan(unsafe_from_utf8=Span(unsafe_ptr=self.line.unsafe_value(), length=size))
+        )
 
-    fn read_line(mut self) -> String:
+    def read_line(mut self) -> String:
         var size = self._receive()
         return self._line_text(size)
 
-    fn read_driver_command(mut self) -> (Bool, String):
+    def read_driver_command(mut self) -> Tuple[Bool, String]:
         var size = self._receive()
-        if size == 2 and self.line[0] == UInt8(ord("r")) and self.line[1] == UInt8(ord("\n")):
+        if (
+            size == 2
+            and self.line.unsafe_value()[unsafe_offset=0] == UInt8(ord("r"))
+            and self.line.unsafe_value()[unsafe_offset=1] == UInt8(ord("\n"))
+        ):
             return (True, "")
         return (False, self._line_text(size))
 
-    fn decode(self, line: String) raises -> JsonDocument:
+    def decode(self, line: String) raises -> JsonDocument:
         if line == "":
             return parse_json_native('{"op":"close"}')
         return parse_json_native(line)
 
-    fn reply(self, json: String) raises:
+    def reply(self, json: String) raises:
         var line = json + "\n"
         var bytes = line.as_bytes()
-        self.write_reply(bytes.unsafe_ptr().bitcast[UInt8](), len(bytes))
+        self.write_reply(bytes.unsafe_ptr().unsafe_bitcast[UInt8](), len(bytes))
 
-    fn reply_binary(self, words: List[Float64]) raises:
-        self.write_reply(words.unsafe_ptr().bitcast[UInt8](), len(words) * 8)
+    def reply_binary(self, words: List[Float64]) raises:
+        self.write_reply(words.unsafe_ptr().unsafe_bitcast[UInt8](), len(words) * 8)
 
-    fn write_reply(self, data: UnsafePointer[UInt8], size: Int) raises:
+    def write_reply(self, data: Pointer[UInt8, _], size: Int) raises:
         var offset = 0
         while offset < size:
-            var written = Int(external_call["write", Int32](1, data + offset, size - offset))
+            var written = Int(
+                external_call["write", c_ssize_t](
+                    c_int(1), data.unsafe_offset(offset), size - offset
+                )
+            )
             if written <= 0:
                 raise Error("cannot write solver session reply")
             offset += written
@@ -123,7 +133,7 @@ struct SessionProgress(Movable):
     var hs_reference: List[Float64]
 
     # The staged dispatcher binds these borrows only for the duration of a
-    # command. Model fields the drivers mutate are supplied by the caller.
+    # command. These fields are dereferenced only once bound. Model fields the drivers mutate are supplied by the caller.
     var model: SessionBorrow[RunCaseState]
     var const_F: SessionBorrow[List[Float64]]
     var pattern_F: SessionBorrow[List[Float64]]
@@ -132,7 +142,7 @@ struct SessionProgress(Movable):
     var uniform_excitations: SessionBorrow[List[UniformExcitationInput]]
     var pattern_type_tag: Int
 
-    fn __init__(out self, enabled: Bool) raises:
+    def __init__(out self, enabled: Bool) raises:
         self.enabled = enabled
         self.protocol = SessionProtocol(enabled)
         self.pending = JsonDocument()
@@ -152,21 +162,21 @@ struct SessionProgress(Movable):
         self.displacement_iterations = 0
         self.hs_increment = 0.0
         self.hs_reference = []
-        self.model = SessionBorrow[RunCaseState]()
-        self.const_F = SessionBorrow[List[Float64]]()
-        self.pattern_F = SessionBorrow[List[Float64]]()
-        self.const_element_loads = SessionBorrow[List[ElementLoadInput]]()
-        self.pattern_element_loads = SessionBorrow[List[ElementLoadInput]]()
-        self.uniform_excitations = SessionBorrow[List[UniformExcitationInput]]()
+        self.model = SessionBorrow[RunCaseState].unsafe_dangling()
+        self.const_F = SessionBorrow[List[Float64]].unsafe_dangling()
+        self.pattern_F = SessionBorrow[List[Float64]].unsafe_dangling()
+        self.const_element_loads = SessionBorrow[List[ElementLoadInput]].unsafe_dangling()
+        self.pattern_element_loads = SessionBorrow[List[ElementLoadInput]].unsafe_dangling()
+        self.uniform_excitations = SessionBorrow[List[UniformExcitationInput]].unsafe_dangling()
         self.pattern_type_tag = PatternTypeTag.Plain
 
-    fn reset_static_integrator(mut self):
+    def reset_static_integrator(mut self):
         self.displacement_increment = 0.0
         self.displacement_iterations = 0
         self.hs_increment = 0.0
         self.hs_reference.clear()
 
-    fn bind_loads(
+    def bind_loads(
         mut self,
         const_F: List[Float64],
         pattern_F: List[Float64],
@@ -175,21 +185,27 @@ struct SessionProgress(Movable):
         uniform_excitations: List[UniformExcitationInput],
         pattern_type_tag: Int,
     ):
-        self.const_F = UnsafePointer(to=const_F)
-        self.pattern_F = UnsafePointer(to=pattern_F)
-        self.const_element_loads = UnsafePointer(to=const_element_loads)
-        self.pattern_element_loads = UnsafePointer(to=pattern_element_loads)
-        self.uniform_excitations = UnsafePointer(to=uniform_excitations)
+        self.const_F = Pointer(to=const_F).unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.pattern_F = Pointer(to=pattern_F).unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.const_element_loads = Pointer(to=const_element_loads).unsafe_origin_cast[
+            ImmUntrackedOrigin
+        ]()
+        self.pattern_element_loads = Pointer(to=pattern_element_loads).unsafe_origin_cast[
+            ImmUntrackedOrigin
+        ]()
+        self.uniform_excitations = Pointer(to=uniform_excitations).unsafe_origin_cast[
+            ImmUntrackedOrigin
+        ]()
         self.pattern_type_tag = pattern_type_tag
 
-    fn read(mut self) raises -> JsonDocument:
+    def read(mut self) raises -> JsonDocument:
         if self.pending.root_index >= 0:
             var command = JsonDocument()
             swap(command, self.pending)
             return command^
         return self.protocol.decode(self.protocol.read_line())
 
-    fn begin_command(mut self, steps: Int, start_step: Int, binary_reply: Bool):
+    def begin_command(mut self, steps: Int, start_step: Int, binary_reply: Bool):
         self.requested_steps = steps
         self.command_start_step = start_step
         self.replied = False
@@ -197,7 +213,7 @@ struct SessionProgress(Movable):
         self.failed = False
         self.binary_reply = binary_reply
 
-    fn begin(mut self, command: JsonDocument, steps: Int, start_step: Int = 0) raises:
+    def begin(mut self, command: JsonDocument, steps: Int, start_step: Int = 0) raises:
         self.begin_command(steps, start_step, False)
         self.observed_nodes.clear()
         var nodes = command.object_find(command.root_index, "nodes_to_observe")
@@ -210,7 +226,7 @@ struct SessionProgress(Movable):
                     node = ids[tag]
                 self.observed_nodes.append(node)
 
-    fn fail(mut self, steps: Int, time: Float64, increment: Float64 = 0.0, iterations: Int = 0):
+    def fail(mut self, steps: Int, time: Float64, increment: Float64 = 0.0, iterations: Int = 0):
         self.failed = True
         self.has_driver_time = True
         self.steps = steps - self.command_start_step
@@ -218,7 +234,7 @@ struct SessionProgress(Movable):
         self.increment = increment
         self.iterations = iterations
 
-    fn reply_result(
+    def reply_result(
         mut self,
         time: Float64,
         u: List[Float64],
@@ -257,7 +273,7 @@ struct SessionProgress(Movable):
             observations += "]"
         self.protocol.reply(self.result(self.requested_steps, time, observations))
 
-    fn continue_steps(
+    def continue_steps(
         mut self,
         completed_steps: Int,
         time: Float64,
@@ -314,7 +330,7 @@ struct SessionProgress(Movable):
             self.pending = command^
             return 0
 
-    fn answer_query(
+    def answer_query(
         self,
         command: JsonDocument,
         op: String,
@@ -577,7 +593,7 @@ struct SessionProgress(Movable):
             return True
         return False
 
-    fn result(self, steps: Int, time: Float64, extra: String) -> String:
+    def result(self, steps: Int, time: Float64, extra: String) -> String:
         if self.failed:
             return (
                 '{"status":-3,"steps":'
@@ -594,7 +610,7 @@ struct SessionProgress(Movable):
         return '{"status":0,"steps":' + String(steps) + ',"time":' + String(time) + extra + "}"
 
 
-fn append_session_values(mut json: String, values: List[Float64], start: Int, count: Int):
+def append_session_values(mut json: String, values: List[Float64], start: Int, count: Int):
     json += "["
     for i in range(count):
         if i > 0:
@@ -603,7 +619,7 @@ fn append_session_values(mut json: String, values: List[Float64], start: Int, co
     json += "]"
 
 
-fn append_session_node(
+def append_session_node(
     mut json: String,
     node: Int,
     ndf: Int,
@@ -620,7 +636,7 @@ fn append_session_node(
     json += "]"
 
 
-fn transient_pattern_scale(
+def transient_pattern_scale(
     pattern_type_tag: Int,
     ts_index: Int,
     time: Float64,

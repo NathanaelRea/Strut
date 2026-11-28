@@ -35,8 +35,8 @@ rows ascending). For a symmetric matrix the value of lower entry `(i, j)` is
 pattern slots, so a factorization can read `values[slot[p]]` directly.
 """
 
-from collections import List
-from os import abort
+from std.collections import List
+from std.os import abort
 
 
 trait ElementMatrixSink:
@@ -48,13 +48,13 @@ trait ElementMatrixSink:
     only `elem_index`.
     """
 
-    fn accepts_element_matrices(self) -> Bool:
+    def accepts_element_matrices(self) -> Bool:
         ...
 
-    fn zero_matrix(mut self):
+    def zero_matrix(mut self):
         ...
 
-    fn add_element_matrix(
+    def add_element_matrix(
         mut self,
         elem_index: Int,
         elem_free_pool: List[Int],
@@ -64,7 +64,7 @@ trait ElementMatrixSink:
     ):
         ...
 
-    fn add_element_matrix_flat(
+    def add_element_matrix_flat(
         mut self,
         elem_index: Int,
         elem_free_pool: List[Int],
@@ -76,13 +76,13 @@ trait ElementMatrixSink:
         """`k_flat[k_offset + a * dof_count + b]` is local entry (a, b)."""
         ...
 
-    fn add_element_matrix_borrowed(
+    def add_element_matrix_borrowed(
         mut self,
         elem_index: Int,
         elem_free_pool: List[Int],
         free_offset: Int,
         dof_count: Int,
-        matrix: UnsafePointer[Float64],
+        matrix: Pointer[Float64, _],
         matrix_size: Int,
     ):
         """Scatter a row-major tangent synchronously, without retaining its storage."""
@@ -95,17 +95,17 @@ struct SparsePattern(Copyable, Movable):
     var col_index: List[Int]
     var diag_slot: List[Int]
 
-    fn __init__(out self):
+    def __init__(out self):
         self.n = 0
         self.row_start = [0]
         self.col_index = []
         self.diag_slot = []
 
     @always_inline
-    fn nnz(self) -> Int:
+    def nnz(self) -> Int:
         return len(self.col_index)
 
-    fn find_slot(self, row: Int, col: Int) -> Int:
+    def find_slot(self, row: Int, col: Int) -> Int:
         """Binary search for `(row, col)`; returns -1 when not stored."""
         var lo = self.row_start[row]
         var hi = self.row_start[row + 1] - 1
@@ -120,14 +120,14 @@ struct SparsePattern(Copyable, Movable):
                 hi = mid - 1
         return -1
 
-    fn require_slot(self, row: Int, col: Int) -> Int:
+    def require_slot(self, row: Int, col: Int) -> Int:
         var slot = self.find_slot(row, col)
         if slot < 0:
             abort("sparse pattern missing structural entry")
         return slot
 
 
-fn build_transpose_slots(pattern: SparsePattern) -> List[Int]:
+def build_transpose_slots(pattern: SparsePattern) -> List[Int]:
     """`out[s]` is the slot of `(j, i)` for slot `s` at `(i, j)`. O(nnz)."""
     var n = pattern.n
     var cursor: List[Int] = []
@@ -147,7 +147,7 @@ fn build_transpose_slots(pattern: SparsePattern) -> List[Int]:
     return out^
 
 
-fn build_lower_csc(
+def build_lower_csc(
     pattern: SparsePattern,
     mut col_start: List[Int],
     mut row_index: List[Int],
@@ -197,7 +197,7 @@ struct ElementScatterMap(Movable):
     var unit_terms: Bool
     var elem_unit_terms: List[Bool]
 
-    fn __init__(out self):
+    def __init__(out self):
         self.elem_count = 0
         self.elem_dof_start = [0]
         self.dof_term_start = [0]
@@ -218,16 +218,16 @@ struct NullMatrixSink(ElementMatrixSink, Movable):
     assembly without allocating or filling a global matrix.
     """
 
-    fn __init__(out self):
+    def __init__(out self):
         pass
 
-    fn accepts_element_matrices(self) -> Bool:
+    def accepts_element_matrices(self) -> Bool:
         return False
 
-    fn zero_matrix(mut self):
+    def zero_matrix(mut self):
         pass
 
-    fn add_element_matrix(
+    def add_element_matrix(
         mut self,
         elem_index: Int,
         elem_free_pool: List[Int],
@@ -237,7 +237,7 @@ struct NullMatrixSink(ElementMatrixSink, Movable):
     ):
         pass
 
-    fn add_element_matrix_flat(
+    def add_element_matrix_flat(
         mut self,
         elem_index: Int,
         elem_free_pool: List[Int],
@@ -248,13 +248,13 @@ struct NullMatrixSink(ElementMatrixSink, Movable):
     ):
         pass
 
-    fn add_element_matrix_borrowed(
+    def add_element_matrix_borrowed(
         mut self,
         elem_index: Int,
         elem_free_pool: List[Int],
         free_offset: Int,
         dof_count: Int,
-        matrix: UnsafePointer[Float64],
+        matrix: Pointer[Float64, _],
         matrix_size: Int,
     ):
         pass
@@ -273,7 +273,7 @@ struct SparseAssembler(ElementMatrixSink, Movable):
     var support_values: List[Float64]
     var support_count: Int
 
-    fn __init__(out self, var scatter: ElementScatterMap, nnz: Int):
+    def __init__(out self, var scatter: ElementScatterMap, nnz: Int):
         self.scatter = scatter^
         self.values = []
         self.values.resize(nnz, 0.0)
@@ -281,7 +281,7 @@ struct SparseAssembler(ElementMatrixSink, Movable):
         self.support_values = []
         self.support_count = 0
 
-    fn prepare_support_columns(
+    def prepare_support_columns(
         mut self, elem_dof_pool: List[Int], dofs: List[Int], free_count: Int
     ):
         self.support_count = len(dofs)
@@ -293,24 +293,24 @@ struct SparseAssembler(ElementMatrixSink, Movable):
                     self.support_columns[i] = j
                     break
 
-    fn add_support_entry(mut self, dof: Int, col: Int, value: Float64):
+    def add_support_entry(mut self, dof: Int, col: Int, value: Float64):
         for term in range(self.scatter.dof_term_start[dof], self.scatter.dof_term_start[dof + 1]):
             var row = self.scatter.term_free[term]
             self.support_values[row * self.support_count + col] += (
                 self.scatter.term_coeff[term] * value
             )
 
-    fn accepts_element_matrices(self) -> Bool:
+    def accepts_element_matrices(self) -> Bool:
         return True
 
-    fn zero_matrix(mut self):
+    def zero_matrix(mut self):
         for i in range(len(self.values)):
             self.values[i] = 0.0
         for i in range(len(self.support_values)):
             self.support_values[i] = 0.0
 
     @always_inline
-    fn _check(self, elem_index: Int, dof_count: Int):
+    def _check(self, elem_index: Int, dof_count: Int):
         if elem_index < 0 or elem_index >= self.scatter.elem_count:
             abort("sparse assembler element index out of range")
         if (
@@ -319,7 +319,7 @@ struct SparseAssembler(ElementMatrixSink, Movable):
         ):
             abort("sparse assembler element dof count mismatch")
 
-    fn add_element_matrix(
+    def add_element_matrix(
         mut self,
         elem_index: Int,
         elem_free_pool: List[Int],
@@ -369,7 +369,7 @@ struct SparseAssembler(ElementMatrixSink, Movable):
                             ca_value * self.scatter.term_coeff[tb]
                         )
 
-    fn add_element_matrix_flat(
+    def add_element_matrix_flat(
         mut self,
         elem_index: Int,
         elem_free_pool: List[Int],
@@ -385,17 +385,17 @@ struct SparseAssembler(ElementMatrixSink, Movable):
             elem_free_pool,
             free_offset,
             dof_count,
-            k_flat.unsafe_ptr() + k_offset,
+            k_flat.unsafe_ptr().unsafe_offset(k_offset),
             len(k_flat) - k_offset,
         )
 
-    fn add_element_matrix_borrowed(
+    def add_element_matrix_borrowed(
         mut self,
         elem_index: Int,
         elem_free_pool: List[Int],
         free_offset: Int,
         dof_count: Int,
-        matrix: UnsafePointer[Float64],
+        matrix: Pointer[Float64, _],
         matrix_size: Int,
     ):
         self._check(elem_index, dof_count)
@@ -409,53 +409,61 @@ struct SparseAssembler(ElementMatrixSink, Movable):
                 var col = self.support_columns[dof0 + b]
                 if col >= 0:
                     for a in range(dof_count):
-                        self.add_support_entry(dof0 + a, col, matrix[a * dof_count + b])
+                        self.add_support_entry(
+                            dof0 + a, col, matrix[unsafe_offset=a * dof_count + b]
+                        )
         var elem_slot = self.scatter.elem_slot_start[elem_index]
-        var slots = self.scatter.slots.unsafe_ptr() + elem_slot
+        var slots = self.scatter.slots.unsafe_ptr().unsafe_offset(elem_slot)
         var values = self.values.unsafe_ptr()
-        var terms = self.scatter.dof_term_start.unsafe_ptr() + dof0
+        var terms = self.scatter.dof_term_start.unsafe_ptr().unsafe_offset(dof0)
         if self.scatter.elem_unit_terms[elem_index]:
             if t_count == dof_count:
                 # Every local DOF is active. The row-major slots and matrix
                 # entries have the same layout, including repeated equations.
                 for i in range(dof_count * dof_count):
-                    values[Int(slots[i])] += matrix[i]
+                    values[unsafe_offset=Int(slots[unsafe_offset=i])] += matrix[unsafe_offset=i]
                 return
             for a in range(dof_count):
-                var ta = terms[a]
-                if ta == terms[a + 1]:
+                var ta = terms[unsafe_offset=a]
+                if ta == terms[unsafe_offset=a + 1]:
                     continue
-                var row_slots = slots + (ta - t_base) * t_count
-                var row_values = matrix + a * dof_count
+                var row_slots = slots.unsafe_offset((ta - t_base) * t_count)
+                var row_values = matrix.unsafe_offset(a * dof_count)
                 for b in range(dof_count):
-                    var tb = terms[b]
-                    if tb != terms[b + 1]:
-                        values[Int(row_slots[tb - t_base])] += row_values[b]
+                    var tb = terms[unsafe_offset=b]
+                    if tb != terms[unsafe_offset=b + 1]:
+                        values[
+                            unsafe_offset=Int(row_slots[unsafe_offset=tb - t_base])
+                        ] += row_values[unsafe_offset=b]
             return
 
         # Constrained element: expand each local DOF into its reduced terms.
         var coeff = self.scatter.term_coeff.unsafe_ptr()
         for a in range(dof_count):
-            var ta0 = terms[a]
-            var ta1 = terms[a + 1]
+            var ta0 = terms[unsafe_offset=a]
+            var ta1 = terms[unsafe_offset=a + 1]
             if ta0 == ta1:
                 continue
-            var row_values = matrix + a * dof_count
+            var row_values = matrix.unsafe_offset(a * dof_count)
             for b in range(dof_count):
-                var tb0 = terms[b]
-                var tb1 = terms[b + 1]
+                var tb0 = terms[unsafe_offset=b]
+                var tb1 = terms[unsafe_offset=b + 1]
                 if tb0 == tb1:
                     continue
-                var value = row_values[b]
+                var value = row_values[unsafe_offset=b]
                 for ta in range(ta0, ta1):
-                    var ca_value = coeff[ta] * value
-                    var row_slots = slots + (ta - t_base) * t_count - t_base
+                    var ca_value = coeff[unsafe_offset=ta] * value
+                    var row_slots = slots.unsafe_offset((ta - t_base) * t_count).unsafe_offset(
+                        -(t_base)
+                    )
                     for tb in range(tb0, tb1):
-                        values[Int(row_slots[tb])] += ca_value * coeff[tb]
+                        values[unsafe_offset=Int(row_slots[unsafe_offset=tb])] += (
+                            ca_value * coeff[unsafe_offset=tb]
+                        )
 
 
 @always_inline
-fn _append_dof_terms(
+def _append_dof_terms(
     dof: Int,
     use_mpc: Bool,
     free_index: List[Int],
@@ -479,7 +487,7 @@ fn _append_dof_terms(
         term_coeff.append(1.0)
 
 
-fn build_sparse_assembler(
+def build_sparse_assembler(
     elem_dof_offsets: List[Int],
     elem_dof_pool: List[Int],
     free_index: List[Int],
@@ -647,7 +655,7 @@ fn build_sparse_assembler(
     return SparseAssembler(scatter^, pattern.nnz())
 
 
-fn build_reduced_mass_values(
+def build_reduced_mass_values(
     pattern: SparsePattern,
     mass_diag: List[Float64],
     free_index: List[Int],
@@ -685,14 +693,14 @@ fn build_reduced_mass_values(
     return values^
 
 
-fn sparse_values_any_nonzero(values: List[Float64]) -> Bool:
+def sparse_values_any_nonzero(values: List[Float64]) -> Bool:
     for i in range(len(values)):
         if values[i] != 0.0:
             return True
     return False
 
 
-fn sparse_matvec(
+def sparse_matvec(
     pattern: SparsePattern, values: List[Float64], x: List[Float64], mut y: List[Float64]
 ):
     """y = A x."""
@@ -703,21 +711,21 @@ fn sparse_matvec(
         y[i] = sum
 
 
-fn copy_values(mut dst: List[Float64], src: List[Float64]):
+def copy_values(mut dst: List[Float64], src: List[Float64]):
     if len(dst) != len(src):
         dst.resize(len(src), 0.0)
     for i in range(len(src)):
         dst[i] = src[i]
 
 
-fn zero_values(mut values: List[Float64], nnz: Int):
+def zero_values(mut values: List[Float64], nnz: Int):
     if len(values) != nnz:
         values.resize(nnz, 0.0)
     for i in range(nnz):
         values[i] = 0.0
 
 
-fn link_filtered_values(
+def link_filtered_values(
     mut dst: List[Float64],
     k_values: List[Float64],
     link_all: List[Float64],
@@ -730,7 +738,7 @@ fn link_filtered_values(
         dst[s] = k_values[s] - link_all[s] + link_rayleigh[s]
 
 
-fn build_elem_free_pool(elem_dof_pool: List[Int], free_index: List[Int]) -> List[Int]:
+def build_elem_free_pool(elem_dof_pool: List[Int], free_index: List[Int]) -> List[Int]:
     """Element DOF pool mapped to reduced equations (-1 when not free)."""
     var out: List[Int] = []
     out.resize(len(elem_dof_pool), -1)

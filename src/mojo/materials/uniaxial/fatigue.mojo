@@ -9,7 +9,7 @@ struct FatigueParameters(Defaultable, ImplicitlyCopyable, Movable):
     var min_strain: Float64
     var max_strain: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.enabled = False
         self.dmax = 1.0
         self.e0 = 0.191
@@ -17,7 +17,7 @@ struct FatigueParameters(Defaultable, ImplicitlyCopyable, Movable):
         self.min_strain = -1.0e16
         self.max_strain = 1.0e16
 
-    fn __init__(
+    def __init__(
         out self,
         dmax: Float64,
         e0: Float64,
@@ -33,11 +33,11 @@ struct FatigueParameters(Defaultable, ImplicitlyCopyable, Movable):
         self.max_strain = max_strain
 
 
-fn _cycle_damage(params: FatigueParameters, strain_range: Float64, cycles: Float64) -> Float64:
+def _cycle_damage(params: FatigueParameters, strain_range: Float64, cycles: Float64) -> Float64:
     return cycles / abs(pow_nonneg(strain_range / params.e0, 1.0 / params.slope))
 
 
-fn _residual_damage(params: FatigueParameters, strain_range: Float64, cycles: Float64) -> Float64:
+def _residual_damage(params: FatigueParameters, strain_range: Float64, cycles: Float64) -> Float64:
     if strain_range < 1.0e-10:
         return 0.0
     return _cycle_damage(params, strain_range, cycles)
@@ -59,7 +59,7 @@ struct FatigueHistory(Defaultable, ImplicitlyCopyable, Movable):
     var trial_strain: Float64
     var initial_tangent: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.params = FatigueParameters()
         self.failed = False
         self.started = False
@@ -75,7 +75,7 @@ struct FatigueHistory(Defaultable, ImplicitlyCopyable, Movable):
         self.trial_strain = 0.0
         self.initial_tangent = 0.0
 
-    fn _count_peak(mut self):
+    def _count_peak(mut self):
         var peak = self.previous_strain
         if not self.has_second_peak:
             self.second_peak = peak
@@ -105,7 +105,7 @@ struct FatigueHistory(Defaultable, ImplicitlyCopyable, Movable):
             self.second_peak = peak
         self.previous_range = current_range
 
-    fn commit(mut self, stress: Float64):
+    def commit(mut self, stress: Float64):
         if (
             self.trial_strain >= self.params.max_strain
             or self.trial_strain <= self.params.min_strain

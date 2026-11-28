@@ -7,7 +7,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from mojo_target import mojo_target_args
+from mojo_target import mojo_build_args, mojo_target_args
 
 
 def _run_capture_output(cmd: list[str]) -> tuple[int, str]:
@@ -68,7 +68,7 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     out_name = "strut"
-    target_args = mojo_target_args()
+    target_args = [*mojo_target_args(), *mojo_build_args()]
     build_cmd = [
         "uv",
         "run",

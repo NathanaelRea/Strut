@@ -1,4 +1,4 @@
-from collections import List
+from std.collections import List
 
 from solver.run_case.input_types import RecorderInput
 
@@ -9,7 +9,7 @@ struct TransientState(Movable):
     var next_sample_times: List[Float64]
     var stage: Int
 
-    fn __init__(out self, dofs: Int, recorders: Int):
+    def __init__(out self, dofs: Int, recorders: Int):
         self.velocity = []
         self.velocity.resize(dofs, 0.0)
         self.acceleration = []
@@ -18,7 +18,7 @@ struct TransientState(Movable):
         self.next_sample_times.resize(recorders, 0.0)
         self.stage = 0
 
-    fn should_sample(mut self, recorder: RecorderInput, index: Int, time: Float64) -> Bool:
+    def should_sample(mut self, recorder: RecorderInput, index: Int, time: Float64) -> Bool:
         if self.stage < recorder.start_stage or self.stage >= recorder.end_stage:
             return False
         if recorder.delta_t <= 0.0:

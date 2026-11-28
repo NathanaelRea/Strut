@@ -1,6 +1,6 @@
-from collections import InlineArray, List
+from std.collections import Array, List
 from linalg import lu_factorize_into, lu_solve_into
-from math import sqrt
+from std.math import sqrt
 from materials.drucker_prager import (
     DruckerPragerDefinition,
     DruckerPragerHistory,
@@ -8,28 +8,106 @@ from materials.drucker_prager import (
     DruckerPragerVector,
     drucker_prager_trial,
 )
-from os import abort
+from std.os import abort
 
-alias ContinuumVector = SIMD[DType.float64, 4]
-alias ContinuumTangent = InlineArray[Float64, 36]
-alias Jacobian = InlineArray[Float64, 9]
+comptime ContinuumVector = SIMD[DType.float64, 4]
+comptime ContinuumTangent = Array[Float64, 36]
+comptime Jacobian = Array[Float64, 9]
 
-alias QUAD_R = InlineArray[Int, 9](-1, 1, 1, -1, 0, 1, 0, -1, 0)
-alias QUAD_S = InlineArray[Int, 9](-1, -1, 1, 1, -1, 0, 1, 0, 0)
-alias BRICK_R = InlineArray[Int, 27](
-    -1, 1, 1, -1, -1, 1, 1, -1, -1, 1, 1, -1, 0, 1, 0, -1, 0, 1, 0, -1, 0, 1, 0, -1, 0, 0, 0
-)
-alias BRICK_S = InlineArray[Int, 27](
-    -1, -1, 1, 1, -1, -1, 1, 1, -1, -1, 1, 1, -1, 0, 1, 0, -1, 0, 1, 0, -1, 0, 1, 0, 0, 0, 0
-)
-alias BRICK_T = InlineArray[Int, 27](
-    -1, -1, -1, -1, 1, 1, 1, 1, 0, 0, 0, 0, -1, -1, -1, -1, 1, 1, 1, 1, 0, 0, 0, 0, -1, 1, 0
-)
-alias GAUSS_2 = 0.5773502691896258
-alias GAUSS_3 = 0.7745966692414834
+comptime QUAD_R: Array[Int, 9] = [-1, 1, 1, -1, 0, 1, 0, -1, 0]
+comptime QUAD_S: Array[Int, 9] = [-1, -1, 1, 1, -1, 0, 1, 0, 0]
+comptime BRICK_R: Array[Int, 27] = [
+    -1,
+    1,
+    1,
+    -1,
+    -1,
+    1,
+    1,
+    -1,
+    -1,
+    1,
+    1,
+    -1,
+    0,
+    1,
+    0,
+    -1,
+    0,
+    1,
+    0,
+    -1,
+    0,
+    1,
+    0,
+    -1,
+    0,
+    0,
+    0,
+]
+comptime BRICK_S: Array[Int, 27] = [
+    -1,
+    -1,
+    1,
+    1,
+    -1,
+    -1,
+    1,
+    1,
+    -1,
+    -1,
+    1,
+    1,
+    -1,
+    0,
+    1,
+    0,
+    -1,
+    0,
+    1,
+    0,
+    -1,
+    0,
+    1,
+    0,
+    0,
+    0,
+    0,
+]
+comptime BRICK_T: Array[Int, 27] = [
+    -1,
+    -1,
+    -1,
+    -1,
+    1,
+    1,
+    1,
+    1,
+    0,
+    0,
+    0,
+    0,
+    -1,
+    -1,
+    -1,
+    -1,
+    1,
+    1,
+    1,
+    1,
+    0,
+    0,
+    0,
+    0,
+    -1,
+    1,
+    0,
+]
+comptime GAUSS_2 = 0.5773502691896258
+comptime GAUSS_3 = 0.7745966692414834
 
 
-fn continuum_nodes(kind: String) -> Int:
+def continuum_nodes(kind: String) -> Int:
     if (
         kind == "quad8n"
         or kind == "stdBrick"
@@ -47,7 +125,7 @@ fn continuum_nodes(kind: String) -> Int:
     return 0
 
 
-fn continuum_dimension(kind: String) -> Int:
+def continuum_dimension(kind: String) -> Int:
     if (
         kind == "stdBrick"
         or kind == "bbarBrick"
@@ -60,7 +138,7 @@ fn continuum_dimension(kind: String) -> Int:
     return 2
 
 
-fn isotropic_continuum_tangent(
+def isotropic_continuum_tangent(
     E: Float64, nu: Float64, components: Int, plane_strain: Bool
 ) -> ContinuumTangent:
     var tangent = ContinuumTangent(fill=0.0)
@@ -71,7 +149,7 @@ fn isotropic_continuum_tangent(
         tangent[1] = nu * tangent[0]
         tangent[6] = tangent[1]
         tangent[14] = shear
-        return tangent
+        return tangent^
     var lame = 2.0 * shear * nu / (1.0 - 2.0 * nu)
     var normals = 3 if components == 6 else 2
     for i in range(normals):
@@ -80,10 +158,10 @@ fn isotropic_continuum_tangent(
         tangent[7 * i] += 2.0 * shear
     for i in range(normals, components):
         tangent[7 * i] = shear
-    return tangent
+    return tangent^
 
 
-fn _basis(x: Float64, sign: Int, quadratic: Bool) -> Tuple[Float64, Float64]:
+def _basis(x: Float64, sign: Int, quadratic: Bool) -> Tuple[Float64, Float64]:
     var s = Float64(sign)
     if not quadratic:
         return (0.5 * (1.0 + s * x), 0.5 * s)
@@ -92,9 +170,9 @@ fn _basis(x: Float64, sign: Int, quadratic: Bool) -> Tuple[Float64, Float64]:
     return (0.5 * x * (x + s), x + 0.5 * s)
 
 
-fn _quadrilateral_shape(r: Float64, s: Float64, a: Int, count: Int) -> ContinuumVector:
-    var i = QUAD_R[a]
-    var j = QUAD_S[a]
+def _quadrilateral_shape(r: Float64, s: Float64, a: Int, count: Int) -> ContinuumVector:
+    var i = materialize[QUAD_R]()[a]
+    var j = materialize[QUAD_S]()[a]
     if count == 8 and a < 4:
         var x = Float64(i)
         var y = Float64(j)
@@ -109,11 +187,11 @@ fn _quadrilateral_shape(r: Float64, s: Float64, a: Int, count: Int) -> Continuum
     return ContinuumVector(rx[0] * sy[0], rx[1] * sy[0], rx[0] * sy[1], 0.0)
 
 
-fn _brick_shape(r: Float64, s: Float64, t: Float64, a: Int, count: Int) -> ContinuumVector:
+def _brick_shape(r: Float64, s: Float64, t: Float64, a: Int, count: Int) -> ContinuumVector:
     var quadratic = count == 27
-    var rx = _basis(r, BRICK_R[a], quadratic)
-    var sy = _basis(s, BRICK_S[a], quadratic)
-    var tz = _basis(t, BRICK_T[a], quadratic)
+    var rx = _basis(r, materialize[BRICK_R]()[a], quadratic)
+    var sy = _basis(s, materialize[BRICK_S]()[a], quadratic)
+    var tz = _basis(t, materialize[BRICK_T]()[a], quadratic)
     return ContinuumVector(
         rx[0] * sy[0] * tz[0], rx[1] * sy[0] * tz[0], rx[0] * sy[1] * tz[0], rx[0] * sy[0] * tz[1]
     )
@@ -129,9 +207,9 @@ struct ContinuumPoint(Copyable, Movable):
     var natural: ContinuumVector
 
 
-fn _point(
+def _point(
     coords: List[ContinuumVector],
-    axes: InlineArray[Int, 3],
+    axes: Array[Int, 3],
     dim: Int,
     r: Float64,
     s: Float64,
@@ -178,14 +256,14 @@ fn _point(
             for j in range(dim):
                 shape[a][i + 1] += value[j + 1] * inverse[3 * j + i]
     return ContinuumPoint(
-        weight * abs(det), shape^, jacobian, inverse, det, ContinuumVector(r, s, t, 0.0)
+        weight * abs(det), shape^, jacobian^, inverse^, det, ContinuumVector(r, s, t, 0.0)
     )
 
 
-fn _points(
+def _points(
     kind: String,
     coords: List[ContinuumVector],
-    axes: InlineArray[Int, 3],
+    axes: Array[Int, 3],
     dim: Int,
     thickness: Float64,
 ) -> List[ContinuumPoint]:
@@ -194,8 +272,8 @@ fn _points(
         var order = 9 if len(coords) > 4 else 4
         var g = GAUSS_3 if order == 9 else GAUSS_2
         for i in range(order):
-            var r = g * Float64(QUAD_R[i])
-            var s = g * Float64(QUAD_S[i])
+            var r = g * Float64(materialize[QUAD_R]()[i])
+            var s = g * Float64(materialize[QUAD_S]()[i])
             var weight = thickness
             if order == 9:
                 weight *= (8.0 / 9.0 if r == 0.0 else 5.0 / 9.0) * (
@@ -204,8 +282,8 @@ fn _points(
             points.append(_point(coords, axes, dim, r, s, 0.0, weight, kind == "quad3d"))
     else:
         var order = 3 if kind == "Brick8N" or kind == "Brick27N" or kind == "SSPbrick" else 2
-        var gauss = [-GAUSS_2, GAUSS_2] if order == 2 else [-GAUSS_3, 0.0, GAUSS_3]
-        var weights = [1.0, 1.0] if order == 2 else [5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0]
+        var gauss: List[Float64] = [-GAUSS_2, GAUSS_2] if order == 2 else [-GAUSS_3, 0.0, GAUSS_3]
+        var weights: List[Float64] = [1.0, 1.0] if order == 2 else [5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0]
         for i in range(order):
             for j in range(order):
                 for k in range(order):
@@ -223,7 +301,7 @@ fn _points(
     return points^
 
 
-fn _strain_column(
+def _strain_column(
     mut B: List[Float64],
     width: Int,
     column: Int,
@@ -243,13 +321,13 @@ fn _strain_column(
     return
 
 
-fn _zeros(size: Int) -> List[Float64]:
+def _zeros(size: Int) -> List[Float64]:
     var values: List[Float64] = []
     values.resize(size, 0.0)
     return values^
 
 
-fn _add_energy(
+def _add_energy(
     mut K: List[Float64],
     B: List[Float64],
     tangent: ContinuumTangent,
@@ -272,7 +350,7 @@ fn _add_energy(
                     K[a * width + b] += value * cb[i * width + b]
 
 
-fn _condensation(K: List[Float64], retained: Int, internal: Int) -> List[Float64]:
+def _condensation(K: List[Float64], retained: Int, internal: Int) -> List[Float64]:
     var width = retained + internal
     var kee: List[List[Float64]] = []
     for i in range(retained, width):
@@ -311,15 +389,15 @@ struct ContinuumElement(Copyable, Movable):
     var trial: List[DruckerPragerTrial]
     var trial_force: List[Float64]
 
-    fn set_drucker_prager(mut self, definition: DruckerPragerDefinition):
+    def set_drucker_prager(mut self, definition: DruckerPragerDefinition):
         self.drucker_prager = definition
         self.committed.resize(len(self.strains), DruckerPragerHistory())
 
-    fn commit(mut self):
+    def commit(mut self):
         for p in range(len(self.trial)):
             self.committed[p] = self.trial[p].history
 
-    fn evaluate(mut self, u: List[Float64], tangent: Bool) -> List[Float64]:
+    def evaluate(mut self, u: List[Float64], tangent: Bool) -> List[Float64]:
         if not self.drucker_prager:
             return self.resisting_force(u)
         var force = self.body_force.copy()
@@ -347,7 +425,7 @@ struct ContinuumElement(Copyable, Movable):
         self.trial_force = force.copy()
         return force^
 
-    fn resisting_force(self, u: List[Float64]) -> List[Float64]:
+    def resisting_force(self, u: List[Float64]) -> List[Float64]:
         var result = self.body_force.copy()
         for i in range(self.dofs):
             result[i] = -result[i]
@@ -355,7 +433,7 @@ struct ContinuumElement(Copyable, Movable):
                 result[i] += self.stiffness[i * self.dofs + j] * u[j]
         return result^
 
-    fn response(
+    def response(
         self, u: List[Float64], point: Int, stress: Bool, state: Bool = False
     ) -> List[Float64]:
         if point < 0 or point >= len(self.strains):
@@ -385,7 +463,7 @@ struct ContinuumElement(Copyable, Movable):
         return result^
 
 
-fn _add_quad_stabilization(
+def _add_quad_stabilization(
     mut stiffness: List[Float64],
     coords: List[ContinuumVector],
     center: ContinuumPoint,
@@ -393,28 +471,28 @@ fn _add_quad_stabilization(
     thickness: Float64,
 ):
     var hourglass = coords[0] - coords[1] + coords[2] - coords[3]
-    var gamma = InlineArray[Float64, 4](fill=0.0)
+    var gamma = Array[Float64, 4](fill=0.0)
     for a in range(4):
         gamma[a] = 0.25 * (
-            Float64(QUAD_R[a] * QUAD_S[a])
+            Float64(materialize[QUAD_R]()[a] * materialize[QUAD_S]()[a])
             - hourglass[0] * center.shape[a][1]
             - hourglass[1] * center.shape[a][2]
         )
-    var j = center.jacobian
+    var j = center.jacobian.copy()
     var g1 = ContinuumVector(j[0], j[3], 0.0, 0.0) / sqrt(j[0] * j[0] + j[3] * j[3])
     var g2 = ContinuumVector(j[1], j[4], 0.0, 0.0) / sqrt(j[1] * j[1] + j[4] * j[4])
     var scale = thickness * center.determinant / 3.0
     var ixx = scale * (g1[0] * g1[0] + g2[0] * g2[0])
     var ixy = scale * (g1[0] * g1[1] + g2[0] * g2[1])
     var iyy = scale * (g1[1] * g1[1] + g2[1] * g2[1])
-    var inv = center.inverse
+    var inv = center.inverse.copy()
     var hss = ixx * inv[3] * inv[3] + ixy * inv[0] * inv[3] + iyy * inv[0] * inv[0]
     var htt = ixx * inv[4] * inv[4] + ixy * inv[1] * inv[4] + iyy * inv[1] * inv[1]
     var hst = (
         ixx * inv[4] * inv[3] + ixy * (inv[3] * inv[1] + inv[4] * inv[0]) + iyy * inv[1] * inv[0]
     )
     var modulus = tangent[0] + tangent[7] - tangent[1] - tangent[6]
-    var fcf = InlineArray[Float64, 4](modulus * hss, -modulus * hst, -modulus * hst, modulus * htt)
+    var fcf: Array[Float64, 4] = [modulus * hss, -modulus * hst, -modulus * hst, modulus * htt]
     for a in range(4):
         for b in range(4):
             for i in range(2):
@@ -422,7 +500,7 @@ fn _add_quad_stabilization(
                     stiffness[(2 * a + i) * 8 + 2 * b + k] += gamma[a] * fcf[2 * i + k] * gamma[b]
 
 
-fn _det(a: ContinuumVector, b: ContinuumVector, c: ContinuumVector) -> Float64:
+def _det(a: ContinuumVector, b: ContinuumVector, c: ContinuumVector) -> Float64:
     return (
         a[0] * (b[1] * c[2] - b[2] * c[1])
         + a[1] * (b[2] * c[0] - b[0] * c[2])
@@ -430,12 +508,12 @@ fn _det(a: ContinuumVector, b: ContinuumVector, c: ContinuumVector) -> Float64:
     )
 
 
-fn _ssp_brick_linear_jacobian(coords: List[ContinuumVector]) -> ContinuumVector:
-    var map = InlineArray[ContinuumVector, 7](fill=ContinuumVector(0.0))
+def _ssp_brick_linear_jacobian(coords: List[ContinuumVector]) -> ContinuumVector:
+    var map = Array[ContinuumVector, 7](fill=ContinuumVector(0.0))
     for a in range(8):
-        var r = Float64(BRICK_R[a])
-        var s = Float64(BRICK_S[a])
-        var t = Float64(BRICK_T[a])
+        var r = Float64(materialize[BRICK_R]()[a])
+        var s = Float64(materialize[BRICK_S]()[a])
+        var t = Float64(materialize[BRICK_T]()[a])
         var x = 0.125 * (coords[a] - coords[0])
         map[0] += r * x
         map[1] += s * x
@@ -451,7 +529,7 @@ fn _ssp_brick_linear_jacobian(coords: List[ContinuumVector]) -> ContinuumVector:
     )
 
 
-fn _add_brick_stabilization(
+def _add_brick_stabilization(
     mut stiffness: List[Float64],
     coords: List[ContinuumVector],
     points: List[ContinuumPoint],
@@ -466,10 +544,10 @@ fn _add_brick_stabilization(
     for mode in range(4):
         var projected_coords = ContinuumVector(0.0)
         for a in range(8):
-            var r = BRICK_R[a]
-            var s = BRICK_S[a]
-            var t = BRICK_T[a]
-            var signs = InlineArray[Int, 4](r * s, s * t, r * t, r * s * t)
+            var r = materialize[BRICK_R]()[a]
+            var s = materialize[BRICK_S]()[a]
+            var t = materialize[BRICK_T]()[a]
+            var signs: Array[Int, 4] = [r * s, s * t, r * t, r * s * t]
             projection[mode * 8 + a] = 0.125 * Float64(signs[mode])
             projected_coords += projection[mode * 8 + a] * (coords[a] - coords[0])
         for a in range(8):
@@ -482,7 +560,7 @@ fn _add_brick_stabilization(
         var r = point.natural[0]
         var s = point.natural[1]
         var t = point.natural[2]
-        var derivatives = InlineArray[ContinuumVector, 7](
+        var derivatives: Array[ContinuumVector, 7] = [
             ContinuumVector(s, r, 0.0, 0.0),
             ContinuumVector(0.0, t, s, 0.0),
             ContinuumVector(t, 0.0, r, 0.0),
@@ -490,7 +568,7 @@ fn _add_brick_stabilization(
             ContinuumVector(r, 0.0, 0.0, 0.0),
             ContinuumVector(0.0, s, 0.0, 0.0),
             ContinuumVector(0.0, 0.0, t, 0.0),
-        )
+        ]
         var B = _zeros(6 * 21)
         for mode in range(7):
             var gradient = ContinuumVector(0.0)
@@ -527,10 +605,10 @@ fn _add_brick_stabilization(
                     )
 
 
-fn _apply_quad_pressure(
+def _apply_quad_pressure(
     mut body_force: List[Float64],
     coords: List[ContinuumVector],
-    axes: InlineArray[Int, 3],
+    axes: Array[Int, 3],
     ndf: Int,
     pressure: Float64,
 ):
@@ -554,7 +632,7 @@ fn _apply_quad_pressure(
             body_force[b * ndf + axes[1]] -= pressure * (dx - dx_am) / 3.0
 
 
-fn prepare_continuum(
+def prepare_continuum(
     kind: String,
     coords: List[ContinuumVector],
     thickness: Float64,
@@ -564,7 +642,7 @@ fn prepare_continuum(
     tangent: ContinuumTangent,
 ) -> ContinuumElement:
     var ndf = continuum_dimension(kind)
-    var axes = InlineArray[Int, 3](0, 1, 2)
+    var axes: Array[Int, 3] = [0, 1, 2]
     var dim = ndf
     if kind == "quad3d":
         dim = 2
@@ -622,7 +700,13 @@ fn prepare_continuum(
                 nodal_weight = 0.0
                 if i == a:
                     var corner = _point(
-                        coords, axes, dim, Float64(QUAD_R[a]), Float64(QUAD_S[a]), 0.0, thickness
+                        coords,
+                        axes,
+                        dim,
+                        Float64(materialize[QUAD_R]()[a]),
+                        Float64(materialize[QUAD_S]()[a]),
+                        0.0,
+                        thickness,
                     )
                     nodal_weight = corner.weight
             for d in range(dim):
@@ -706,5 +790,17 @@ fn prepare_continuum(
     elif ssp_brick:
         _add_brick_stabilization(K, coords, points, center, average, tangent)
     return ContinuumElement(
-        dofs, components, K^, mass^, lumped^, force^, strains^, tangent, weights^, None, [], [], []
+        dofs,
+        components,
+        K^,
+        mass^,
+        lumped^,
+        force^,
+        strains^,
+        tangent.copy(),
+        weights^,
+        None,
+        [],
+        [],
+        [],
     )

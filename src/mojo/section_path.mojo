@@ -1,7 +1,7 @@
-from collections import List
-from os import abort
-from pathlib import Path
-from sys.arg import argv
+from std.collections import List
+from std.os import abort
+from std.pathlib import Path
+from std.sys.arg import argv
 
 from json_native import JsonDocument, JsonValueTag
 from materials import UniMaterialDef, UniMaterialState
@@ -29,14 +29,14 @@ from strut_io import load_json_native
 from tag_types import UniMaterialTypeTag
 
 
-fn arg_value(args: VariadicList[StringSlice[StaticConstantOrigin]], name: String) -> String:
+def arg_value(args: Span[StaticString, ImmStaticOrigin], name: String) -> String:
     for i in range(len(args) - 1):
         if String(args[i]) == name:
             return String(args[i + 1])
     return ""
 
 
-fn _json_key(doc: JsonDocument, object_index: Int, key: StringSlice) raises -> Int:
+def _json_key(doc: JsonDocument, object_index: Int, key: StringSpan) raises -> Int:
     if object_index < 0:
         return -1
     if doc.node_tag(object_index) != JsonValueTag.Object:
@@ -44,41 +44,41 @@ fn _json_key(doc: JsonDocument, object_index: Int, key: StringSlice) raises -> I
     return doc.object_find(object_index, key)
 
 
-fn _json_has_value(doc: JsonDocument, node_index: Int) -> Bool:
+def _json_has_value(doc: JsonDocument, node_index: Int) -> Bool:
     return node_index >= 0 and doc.node_tag(node_index) != JsonValueTag.Null
 
 
-fn _json_require_key(doc: JsonDocument, object_index: Int, key: StringSlice) raises -> Int:
+def _json_require_key(doc: JsonDocument, object_index: Int, key: StringSpan) raises -> Int:
     var node_index = _json_key(doc, object_index, key)
     if node_index < 0:
         abort("missing required key: " + String(key))
     return node_index
 
 
-fn _json_expect_array_len(doc: JsonDocument, array_index: Int, field: String) -> Int:
+def _json_expect_array_len(doc: JsonDocument, array_index: Int, field: String) -> Int:
     if doc.node_tag(array_index) != JsonValueTag.Array:
         abort(field + " must be an array")
     return doc.node_len(array_index)
 
 
-fn _json_number_value(doc: JsonDocument, node_index: Int, field: String) -> Float64:
+def _json_number_value(doc: JsonDocument, node_index: Int, field: String) -> Float64:
     if doc.node_tag(node_index) != JsonValueTag.Number:
         abort(field + " must be a number")
     return doc.node_number(node_index)
 
 
-fn _json_int_value(doc: JsonDocument, node_index: Int, field: String) -> Int:
+def _json_int_value(doc: JsonDocument, node_index: Int, field: String) -> Int:
     return Int(_json_number_value(doc, node_index, field))
 
 
-fn _json_string_value(doc: JsonDocument, node_index: Int, field: String) -> String:
+def _json_string_value(doc: JsonDocument, node_index: Int, field: String) -> String:
     if doc.node_tag(node_index) != JsonValueTag.String:
         abort(field + " must be a string")
     return doc.node_text(node_index)
 
 
-fn _json_get_int(
-    doc: JsonDocument, object_index: Int, key: StringSlice, default: Int
+def _json_get_int(
+    doc: JsonDocument, object_index: Int, key: StringSpan, default: Int
 ) raises -> Int:
     var node_index = _json_key(doc, object_index, key)
     if node_index < 0:
@@ -86,8 +86,8 @@ fn _json_get_int(
     return _json_int_value(doc, node_index, String(key))
 
 
-fn _json_get_float(
-    doc: JsonDocument, object_index: Int, key: StringSlice, default: Float64
+def _json_get_float(
+    doc: JsonDocument, object_index: Int, key: StringSpan, default: Float64
 ) raises -> Float64:
     var node_index = _json_key(doc, object_index, key)
     if node_index < 0:
@@ -95,8 +95,8 @@ fn _json_get_float(
     return _json_number_value(doc, node_index, String(key))
 
 
-fn _json_get_string(
-    doc: JsonDocument, object_index: Int, key: StringSlice, default: String
+def _json_get_string(
+    doc: JsonDocument, object_index: Int, key: StringSpan, default: String
 ) raises -> String:
     var node_index = _json_key(doc, object_index, key)
     if node_index < 0:
@@ -104,7 +104,7 @@ fn _json_get_string(
     return _json_string_value(doc, node_index, String(key))
 
 
-fn _parse_material_input(doc: JsonDocument, material_index: Int) raises -> MaterialInput:
+def _parse_material_input(doc: JsonDocument, material_index: Int) raises -> MaterialInput:
     var parsed = MaterialInput()
     var params_index = _json_key(doc, material_index, "params")
     parsed.id = _json_get_int(doc, material_index, "id", -1)
@@ -153,7 +153,7 @@ fn _parse_material_input(doc: JsonDocument, material_index: Int) raises -> Mater
     return parsed^
 
 
-fn make_uniaxial_def(material: MaterialInput) -> UniMaterialDef:
+def make_uniaxial_def(material: MaterialInput) -> UniMaterialDef:
     var mat_type = material.type
     if mat_type == "Elastic":
         var E = material.E
@@ -267,10 +267,9 @@ fn make_uniaxial_def(material: MaterialInput) -> UniMaterialDef:
         )
 
     abort("unsupported material type for section path: " + mat_type)
-    return UniMaterialDef()
 
 
-fn _parse_section_input(
+def _parse_section_input(
     doc: JsonDocument,
     section_index: Int,
     mut section: SectionInput,
@@ -353,7 +352,7 @@ fn _parse_section_input(
     _ = section
 
 
-def run_section_path():
+def run_section_path() raises:
     var args = argv()
     var input_path = arg_value(args, "--input")
     var output_path = arg_value(args, "--output")
@@ -568,7 +567,7 @@ def run_section_path():
     Path(output_path).write_text(out)
 
 
-fn main():
+def main():
     try:
         run_section_path()
     except:

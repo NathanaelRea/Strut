@@ -1,36 +1,36 @@
-from python import Python, PythonObject
-from sys import is_defined
+from std.python import Python, PythonObject
+from std.sys import is_defined
 from tag_types import ElementTypeTag
 
-alias PROFILE_FRAME_TOTAL: Int = 0
-alias PROFILE_FRAME_ASSEMBLE: Int = 1
-alias PROFILE_FRAME_SOLVE: Int = 2
-alias PROFILE_FRAME_OUTPUT: Int = 3
-alias PROFILE_FRAME_ASSEMBLE_STIFFNESS: Int = 4
-alias PROFILE_FRAME_KFF_EXTRACT: Int = 5
-alias PROFILE_FRAME_SOLVE_LINEAR: Int = 6
-alias PROFILE_FRAME_SOLVE_NONLINEAR: Int = 7
-alias PROFILE_FRAME_NONLINEAR_STEP: Int = 8
-alias PROFILE_FRAME_NONLINEAR_ITER: Int = 9
-alias PROFILE_FRAME_TIME_SERIES_EVAL: Int = 10
-alias PROFILE_FRAME_CONSTRAINTS: Int = 11
-alias PROFILE_FRAME_RECORDERS: Int = 12
-alias PROFILE_FRAME_FACTORIZE: Int = 13
-alias PROFILE_FRAME_TRANSIENT_STEP: Int = 14
-alias PROFILE_FRAME_CASE_LOAD_PARSE: Int = 15
-alias PROFILE_FRAME_MODEL_BUILD_DOF_MAP: Int = 16
-alias PROFILE_FRAME_ASSEMBLE_UNIAXIAL: Int = 17
-alias PROFILE_FRAME_ASSEMBLE_FIBER: Int = 18
-alias PROFILE_FRAME_UNIAXIAL_REVERT_ALL: Int = 19
-alias PROFILE_FRAME_UNIAXIAL_COMMIT_ALL: Int = 20
-alias PROFILE_FRAME_ASSEMBLE_FIBER_GEOMETRY: Int = 21
-alias PROFILE_FRAME_ASSEMBLE_FIBER_SECTION_RESPONSE: Int = 22
-alias PROFILE_FRAME_ASSEMBLE_FIBER_MATRIX_SCATTER: Int = 23
-alias PROFILE_FRAME_ASSEMBLE_FIBER_INTERNAL_FORCE: Int = 24
-alias PROFILE_FRAME_UNIAXIAL_TRIAL_UPDATE: Int = 25
-alias PROFILE_FRAME_UNIAXIAL_COPY_RESET: Int = 26
+comptime PROFILE_FRAME_TOTAL: Int = 0
+comptime PROFILE_FRAME_ASSEMBLE: Int = 1
+comptime PROFILE_FRAME_SOLVE: Int = 2
+comptime PROFILE_FRAME_OUTPUT: Int = 3
+comptime PROFILE_FRAME_ASSEMBLE_STIFFNESS: Int = 4
+comptime PROFILE_FRAME_KFF_EXTRACT: Int = 5
+comptime PROFILE_FRAME_SOLVE_LINEAR: Int = 6
+comptime PROFILE_FRAME_SOLVE_NONLINEAR: Int = 7
+comptime PROFILE_FRAME_NONLINEAR_STEP: Int = 8
+comptime PROFILE_FRAME_NONLINEAR_ITER: Int = 9
+comptime PROFILE_FRAME_TIME_SERIES_EVAL: Int = 10
+comptime PROFILE_FRAME_CONSTRAINTS: Int = 11
+comptime PROFILE_FRAME_RECORDERS: Int = 12
+comptime PROFILE_FRAME_FACTORIZE: Int = 13
+comptime PROFILE_FRAME_TRANSIENT_STEP: Int = 14
+comptime PROFILE_FRAME_CASE_LOAD_PARSE: Int = 15
+comptime PROFILE_FRAME_MODEL_BUILD_DOF_MAP: Int = 16
+comptime PROFILE_FRAME_ASSEMBLE_UNIAXIAL: Int = 17
+comptime PROFILE_FRAME_ASSEMBLE_FIBER: Int = 18
+comptime PROFILE_FRAME_UNIAXIAL_REVERT_ALL: Int = 19
+comptime PROFILE_FRAME_UNIAXIAL_COMMIT_ALL: Int = 20
+comptime PROFILE_FRAME_ASSEMBLE_FIBER_GEOMETRY: Int = 21
+comptime PROFILE_FRAME_ASSEMBLE_FIBER_SECTION_RESPONSE: Int = 22
+comptime PROFILE_FRAME_ASSEMBLE_FIBER_MATRIX_SCATTER: Int = 23
+comptime PROFILE_FRAME_ASSEMBLE_FIBER_INTERNAL_FORCE: Int = 24
+comptime PROFILE_FRAME_UNIAXIAL_TRIAL_UPDATE: Int = 25
+comptime PROFILE_FRAME_UNIAXIAL_COPY_RESET: Int = 26
 
-alias PROFILE_ELEMENT_TYPE_CAPACITY: Int = 16
+comptime PROFILE_ELEMENT_TYPE_CAPACITY: Int = 16
 
 
 struct RuntimeProfileMetrics(Movable):
@@ -50,10 +50,10 @@ struct RuntimeProfileMetrics(Movable):
     var local_commit_revert_ns: Int
     var shell_compute_ns: Int
     var shell_scatter_ns: Int
-    var element_type_call_counts: InlineArray[Int, PROFILE_ELEMENT_TYPE_CAPACITY]
-    var element_type_total_ns: InlineArray[Int, PROFILE_ELEMENT_TYPE_CAPACITY]
+    var element_type_call_counts: Array[Int, PROFILE_ELEMENT_TYPE_CAPACITY]
+    var element_type_total_ns: Array[Int, PROFILE_ELEMENT_TYPE_CAPACITY]
 
-    fn __init__(out self):
+    def __init__(out self):
         self.enabled = False
         self.global_nonlinear_iterations = 0
         self.local_force_beam_column_iterations = 0
@@ -70,12 +70,12 @@ struct RuntimeProfileMetrics(Movable):
         self.local_commit_revert_ns = 0
         self.shell_compute_ns = 0
         self.shell_scatter_ns = 0
-        self.element_type_call_counts = InlineArray[Int, PROFILE_ELEMENT_TYPE_CAPACITY](fill=0)
-        self.element_type_total_ns = InlineArray[Int, PROFILE_ELEMENT_TYPE_CAPACITY](fill=0)
+        self.element_type_call_counts = Array[Int, PROFILE_ELEMENT_TYPE_CAPACITY](fill=0)
+        self.element_type_total_ns = Array[Int, PROFILE_ELEMENT_TYPE_CAPACITY](fill=0)
 
 
 @always_inline
-fn _profile_metrics_note_element_timing(
+def _profile_metrics_note_element_timing(
     mut metrics: RuntimeProfileMetrics, element_type: Int, elapsed_ns: Int
 ):
     if not metrics.enabled:
@@ -86,7 +86,7 @@ fn _profile_metrics_note_element_timing(
     metrics.element_type_total_ns[element_type] += elapsed_ns
 
 
-fn _profile_metrics_element_type_name(element_type: Int) -> String:
+def _profile_metrics_element_type_name(element_type: Int) -> String:
     if element_type == ElementTypeTag.ElasticBeamColumn2d:
         return "elasticBeamColumn2d"
     if element_type == ElementTypeTag.ForceBeamColumn2d:
@@ -122,22 +122,21 @@ fn _profile_metrics_element_type_name(element_type: Int) -> String:
     return ""
 
 
-fn _profile_enabled(profile_path: String) -> Bool:
-    @parameter
-    if is_defined["STRUT_PROFILE"]():
+def _profile_enabled(profile_path: String) -> Bool:
+    comptime if is_defined["STRUT_PROFILE"]():
         return profile_path != ""
     else:
         return False
 
 
-fn _append_frame(mut frames: String, mut need_comma: Bool, name: String):
+def _append_frame(mut frames: String, mut need_comma: Bool, name: String):
     if need_comma:
         frames += ","
     frames += '{"name":"' + name + '"}'
     need_comma = True
 
 
-fn _append_event(
+def _append_event(
     mut events: String, mut need_comma: Bool, event_type: String, frame: Int, at_us: Int
 ):
     if need_comma:
@@ -148,7 +147,7 @@ fn _append_event(
     need_comma = True
 
 
-def _write_speedscope(profile_path: String, frames: String, events: String, total_us: Int):
+def _write_speedscope(profile_path: String, frames: String, events: String, total_us: Int) raises:
     var json = String()
     json += "{"
     json += '"$schema":"https://www.speedscope.app/file-format-schema.json",'

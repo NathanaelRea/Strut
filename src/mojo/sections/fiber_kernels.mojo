@@ -1,8 +1,8 @@
-from algorithm import vectorize
-from collections import List
-from sys import align_of, size_of
+from std.algorithm import vectorize
+from std.collections import List
+from std.sys import align_of, size_of
 
-from memory import memcpy
+from std.memory import unsafe_memcpy
 from materials import UniMaterialDef
 from materials.uniaxial.concrete01 import _concrete01_reload
 from materials.uniaxial.core import _abs, _sign
@@ -16,14 +16,14 @@ from solver.simd_contiguous import (
 
 
 @always_inline
-fn _fiber_padded_family_count(count: Int) -> Int:
+def _fiber_padded_family_count(count: Int) -> Int:
     if count <= 0:
         return 0
     return ((count + FLOAT64_SIMD_WIDTH - 1) // FLOAT64_SIMD_WIDTH) * FLOAT64_SIMD_WIDTH
 
 
 @always_inline
-fn _fiber_copy_float64_range_simd[
+def _fiber_copy_float64_range_simd[
     width: Int
 ](mut dst: List[Float64], dst_start: Int, src: List[Float64], src_start: Int, count: Int,):
     if count <= 0:
@@ -31,22 +31,25 @@ fn _fiber_copy_float64_range_simd[
     # Bulk committed/trial copies are disjoint. Keep the short section copies
     # inlined and use the platform's copy loop for long ranges.
     if count >= 1024:
-        memcpy(dst.unsafe_ptr() + dst_start, src.unsafe_ptr() + src_start, count)
+        unsafe_memcpy(
+            dest=dst.unsafe_ptr().unsafe_offset(dst_start),
+            src=src.unsafe_ptr().unsafe_offset(src_start),
+            count=count,
+        )
         return
     if dst_start == 0 and src_start == 0:
         copy_float64_contiguous_simd[width](dst, src, count)
         return
 
-    @parameter
-    fn copy_chunk[chunk: Int](i: Int):
+    def copy_chunk[chunk: Int](i: Int) {imm, mut dst}:
         var value_vec = load_float64_contiguous_simd[chunk](src, src_start + i)
         store_float64_contiguous_simd[chunk](dst, dst_start + i, value_vec)
 
-    vectorize[copy_chunk, width](count)
+    vectorize[width](count, copy_chunk)
 
 
 @always_inline
-fn _fiber_copy_int_range(
+def _fiber_copy_int_range(
     mut dst: List[Int], dst_start: Int, src: List[Int], src_start: Int, count: Int
 ):
     for i in range(count):
@@ -54,30 +57,30 @@ fn _fiber_copy_int_range(
 
 
 @always_inline
-fn load_int32_ptr_contiguous_simd[
+def load_int32_ptr_contiguous_simd[
     width: Int
-](ptr: UnsafePointer[Int32], start: Int) -> SIMD[DType.int32, width]:
-    alias alignment = align_of[SIMD[DType.int32, width]]()
+](ptr: Pointer[Int32, _], start: Int) -> SIMD[DType.int32, width]:
+    comptime alignment = align_of[SIMD[DType.int32, width]]()
     var byte_offset = start * size_of[Int32]()
     if (Int(ptr) + byte_offset) % alignment == 0:
-        return ptr.load[width=width, alignment=alignment](start)
-    return ptr.load[width=width, alignment=1](start)
+        return ptr.unsafe_load[width=width, alignment=alignment](start)
+    return ptr.unsafe_load[width=width, alignment=1](start)
 
 
 @always_inline
-fn store_int32_ptr_contiguous_simd[
+def store_int32_ptr_contiguous_simd[
     width: Int
-](ptr: UnsafePointer[Int32], start: Int, vec: SIMD[DType.int32, width]):
-    alias alignment = align_of[SIMD[DType.int32, width]]()
+](ptr: MutPointer[Int32, _], start: Int, vec: SIMD[DType.int32, width]):
+    comptime alignment = align_of[SIMD[DType.int32, width]]()
     var byte_offset = start * size_of[Int32]()
     if (Int(ptr) + byte_offset) % alignment == 0:
-        ptr.store[width=width, alignment=alignment](start, vec)
+        ptr.unsafe_store[width=width, alignment=alignment](start, vec)
         return
-    ptr.store[width=width, alignment=1](start, vec)
+    ptr.unsafe_store[width=width, alignment=1](start, vec)
 
 
 @always_inline
-fn _fiber_copy_int32_range_simd[
+def _fiber_copy_int32_range_simd[
     width: Int
 ](mut dst: List[Int32], dst_start: Int, src: List[Int32], src_start: Int, count: Int,):
     if count <= 0:
@@ -87,21 +90,20 @@ fn _fiber_copy_int32_range_simd[
     var dst_offset = dst_start
     var src_offset = src_start
 
-    @parameter
-    fn copy_chunk[chunk: Int](i: Int):
+    def copy_chunk[chunk: Int](i: Int) {imm}:
         var value_vec = load_int32_ptr_contiguous_simd[chunk](src_ptr, src_offset + i)
         store_int32_ptr_contiguous_simd[chunk](dst_ptr, dst_offset + i, value_vec)
 
-    vectorize[copy_chunk, width](count)
+    vectorize[width](count, copy_chunk)
 
 
 @always_inline
-fn _simd_abs_float64[width: Int](x: SIMD[DType.float64, width]) -> SIMD[DType.float64, width]:
+def _simd_abs_float64[width: Int](x: SIMD[DType.float64, width]) -> SIMD[DType.float64, width]:
     return x.lt(0.0).select(-x, x)
 
 
 @always_inline
-fn _concrete02_compr_envlp_simd[
+def _concrete02_compr_envlp_simd[
     width: Int
 ](
     fc: SIMD[DType.float64, width],
@@ -109,13 +111,13 @@ fn _concrete02_compr_envlp_simd[
     fcu: SIMD[DType.float64, width],
     epscu: SIMD[DType.float64, width],
     strain: SIMD[DType.float64, width],
-) -> (SIMD[DType.float64, width], SIMD[DType.float64, width]):
+) -> Tuple[SIMD[DType.float64, width], SIMD[DType.float64, width]]:
     var ec0 = (SIMD[DType.float64, width](2.0) * fc) / epsc0
     return _concrete02_compr_envlp_precomputed_ec0_simd[width](fc, epsc0, fcu, epscu, ec0, strain)
 
 
 @always_inline
-fn _concrete02_compr_envlp_precomputed_ec0_simd[
+def _concrete02_compr_envlp_precomputed_ec0_simd[
     width: Int
 ](
     fc: SIMD[DType.float64, width],
@@ -124,7 +126,7 @@ fn _concrete02_compr_envlp_precomputed_ec0_simd[
     epscu: SIMD[DType.float64, width],
     ec0: SIMD[DType.float64, width],
     strain: SIMD[DType.float64, width],
-) -> (SIMD[DType.float64, width], SIMD[DType.float64, width]):
+) -> Tuple[SIMD[DType.float64, width], SIMD[DType.float64, width]]:
     var rat = strain / epsc0
     var sig = fc * rat * (SIMD[DType.float64, width](2.0) - rat)
     var tangent = ec0 * (SIMD[DType.float64, width](1.0) - rat)
@@ -142,7 +144,7 @@ fn _concrete02_compr_envlp_precomputed_ec0_simd[
 
 
 @always_inline
-fn _concrete02_tens_envlp_simd[
+def _concrete02_tens_envlp_simd[
     width: Int
 ](
     fc: SIMD[DType.float64, width],
@@ -150,7 +152,7 @@ fn _concrete02_tens_envlp_simd[
     ft: SIMD[DType.float64, width],
     ets: SIMD[DType.float64, width],
     strain: SIMD[DType.float64, width],
-) -> (SIMD[DType.float64, width], SIMD[DType.float64, width]):
+) -> Tuple[SIMD[DType.float64, width], SIMD[DType.float64, width]]:
     var ec0 = (SIMD[DType.float64, width](2.0) * fc) / epsc0
     var eps0 = ft / ec0
     var epsu = ft * (SIMD[DType.float64, width](1.0) / ets + SIMD[DType.float64, width](1.0) / ec0)
@@ -158,7 +160,7 @@ fn _concrete02_tens_envlp_simd[
 
 
 @always_inline
-fn _concrete02_tens_envlp_precomputed_simd[
+def _concrete02_tens_envlp_precomputed_simd[
     width: Int
 ](
     ft: SIMD[DType.float64, width],
@@ -167,7 +169,7 @@ fn _concrete02_tens_envlp_precomputed_simd[
     eps0: SIMD[DType.float64, width],
     epsu: SIMD[DType.float64, width],
     strain: SIMD[DType.float64, width],
-) -> (SIMD[DType.float64, width], SIMD[DType.float64, width]):
+) -> Tuple[SIMD[DType.float64, width], SIMD[DType.float64, width]]:
     var sig = strain * ec0
     var tangent = ec0
 
@@ -183,7 +185,7 @@ fn _concrete02_tens_envlp_precomputed_simd[
 
 
 @always_inline
-fn _concrete02_eval_simd_step[
+def _concrete02_eval_simd_step[
     width: Int
 ](
     strain: SIMD[DType.float64, width],
@@ -203,12 +205,12 @@ fn _concrete02_eval_simd_step[
     epsu_tension: SIMD[DType.float64, width],
     epsr: SIMD[DType.float64, width],
     sigmr: SIMD[DType.float64, width],
-) -> (
+) -> Tuple[
     SIMD[DType.float64, width],
     SIMD[DType.float64, width],
     SIMD[DType.float64, width],
     SIMD[DType.float64, width],
-):
+]:
     var deps = strain - eps_c
     var tol = SIMD[DType.float64, width](2.220446049250313e-16)
     var sig_t = sig_c
@@ -283,7 +285,7 @@ fn _concrete02_eval_simd_step[
 
 
 @always_inline
-fn _steel02_eval_simd_step[
+def _steel02_eval_simd_step[
     width: Int
 ](
     trial_eps: SIMD[DType.float64, width],
@@ -312,7 +314,7 @@ fn _steel02_eval_simd_step[
     sigini_over_e0: SIMD[DType.float64, width],
     pos_inv_denom: SIMD[DType.float64, width],
     neg_inv_denom: SIMD[DType.float64, width],
-) -> (
+) -> Tuple[
     SIMD[DType.float64, width],
     SIMD[DType.float64, width],
     SIMD[DType.float64, width],
@@ -324,7 +326,7 @@ fn _steel02_eval_simd_step[
     SIMD[DType.float64, width],
     SIMD[DType.float64, width],
     SIMD[DType.int32, width],
-):
+]:
     var eps = sigini.ne(0.0).select(trial_eps + sigini_over_e0, trial_eps)
     var deps = eps - eps_c
 
@@ -440,12 +442,12 @@ fn _steel02_eval_simd_step[
 
 
 @always_inline
-fn _steel01_eval_scalar(
+def _steel01_eval_scalar(
     mat_def: UniMaterialDef,
     eps_p_c: Float64,
     alpha_c: Float64,
     eps: Float64,
-) -> (Float64, Float64, Float64, Float64):
+) -> Tuple[Float64, Float64, Float64, Float64]:
     var Fy = mat_def.p0
     var E0 = mat_def.p1
     var b = mat_def.p2
@@ -466,7 +468,7 @@ fn _steel01_eval_scalar(
 
 
 @always_inline
-fn _concrete01_eval_scalar(
+def _concrete01_eval_scalar(
     mat_def: UniMaterialDef,
     eps_c: Float64,
     sig_c: Float64,
@@ -475,7 +477,7 @@ fn _concrete01_eval_scalar(
     end_strain_c: Float64,
     unload_slope_c: Float64,
     eps: Float64,
-) -> (Float64, Float64, Float64, Float64, Float64):
+) -> Tuple[Float64, Float64, Float64, Float64, Float64]:
     var fpc = mat_def.p0
     var epsc0 = mat_def.p1
     var fpcu = mat_def.p2
@@ -512,7 +514,7 @@ fn _concrete01_eval_scalar(
 
 
 @always_inline
-fn _concrete01_eval_simd_step[
+def _concrete01_eval_simd_step[
     width: Int
 ](
     eps: SIMD[DType.float64, width],
@@ -528,13 +530,13 @@ fn _concrete01_eval_simd_step[
     epscu: SIMD[DType.float64, width],
     ec0: SIMD[DType.float64, width],
     softening_tangent: SIMD[DType.float64, width],
-) -> (
+) -> Tuple[
     SIMD[DType.float64, width],
     SIMD[DType.float64, width],
     SIMD[DType.float64, width],
     SIMD[DType.float64, width],
     SIMD[DType.float64, width],
-):
+]:
     var zero = SIMD[DType.float64, width](0.0)
     var d_strain = eps - eps_c
     var sig_t = sig_c
@@ -621,7 +623,7 @@ fn _concrete01_eval_simd_step[
 
 
 @always_inline
-fn _steel01_eval_simd_step[
+def _steel01_eval_simd_step[
     width: Int
 ](
     eps: SIMD[DType.float64, width],
@@ -632,12 +634,12 @@ fn _steel01_eval_simd_step[
     h: SIMD[DType.float64, width],
     inv_e0_plus_h: SIMD[DType.float64, width],
     e_ep: SIMD[DType.float64, width],
-) -> (
+) -> Tuple[
     SIMD[DType.float64, width],
     SIMD[DType.float64, width],
     SIMD[DType.float64, width],
     SIMD[DType.float64, width],
-):
+]:
     var sigma_trial = e0 * (eps - eps_p_c)
     var xi = sigma_trial - alpha_c
     var f = _simd_abs_float64[width](xi) - fy

@@ -1,5 +1,5 @@
-from collections import List
-from os import abort
+from std.collections import List
+from std.os import abort
 
 from elements.ssp_brick_up import (
     BrickCoordinates,
@@ -15,7 +15,7 @@ from materials.pressure_depend_multi_yield import (
 from solver.run_case.input_types import ElementInput, MaterialInput, NodeInput
 
 
-fn _elastic_solid_tangent(E: Float64, nu: Float64) -> SoilTangent:
+def _elastic_solid_tangent(E: Float64, nu: Float64) -> SoilTangent:
     var result = SoilTangent(fill=0.0)
     var shear = E / (2.0 * (1.0 + nu))
     var lame = 2.0 * shear * nu / (1.0 - 2.0 * nu)
@@ -26,7 +26,7 @@ fn _elastic_solid_tangent(E: Float64, nu: Float64) -> SoilTangent:
     return result
 
 
-fn _solid_stress(tangent: SoilTangent, strain: SoilVector) -> SoilVector:
+def _solid_stress(tangent: SoilTangent, strain: SoilVector) -> SoilVector:
     var result = SoilVector(fill=0.0)
     for i in range(6):
         for j in range(6):
@@ -50,7 +50,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
     var solid_mass: List[Float64]
     var damping: List[Float64]
 
-    fn __init__(
+    def __init__(
         out self,
         element: Int,
         elem: ElementInput,
@@ -117,7 +117,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
                 )
         self._form_fluid_terms()
 
-    fn _form_fluid_terms(mut self):
+    def _form_fluid_terms(mut self):
         for i in range(8):
             var row = 4 * i + 3
             self.external_force[row] = 0.0
@@ -141,7 +141,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
                         )
                 self.damping[32 * row + 4 * j + 3] = coefficient
 
-    fn update_permeability(mut self, axis: String, value: Float64):
+    def update_permeability(mut self, axis: String, value: Float64):
         if value < 0.0:
             abort("permeability must be nonnegative")
         if axis == "x":
@@ -154,7 +154,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
             abort("permeability axis must be x, y, or z")
         self._form_fluid_terms()
 
-    fn evaluate(
+    def evaluate(
         mut self,
         definitions: List[PressureDependMultiYieldDef],
         u: BrickUPVector,
@@ -177,7 +177,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
             force[i] = -self.external_force[i]
         self.geometry.add_solid_response(stress, tangent, u, form_tangent, force, matrix)
 
-    fn record(
+    def record(
         self,
         want_stress: Bool,
         components: Int,
@@ -203,6 +203,6 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
             )
         return result^
 
-    fn commit(mut self):
+    def commit(mut self):
         if self.pdmy_definition >= 0:
             self.pdmy[0].commit(self.stage)

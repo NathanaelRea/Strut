@@ -2,8 +2,8 @@ from elements.beam_contact2d import BeamContact2D, ContactDofs, ContactVector, P
 from tag_types import ElementTypeTag
 from solver.assembly.continuum_cache import ContinuumAssemblyCache
 from solver.assembly.parallel_elements import ParallelElementWork
-from collections import List
-from os import abort
+from std.collections import List
+from std.os import abort
 from materials.initial_state_analysis import InitialStateAnalysisPoint
 
 from elements.quad4 import (
@@ -48,7 +48,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
     var pressure_force: QuadVector
     var mass: QuadVector
 
-    fn __init__(
+    def __init__(
         out self,
         elem: ElementInput,
         nodes: List[NodeInput],
@@ -56,13 +56,13 @@ struct QuadAssemblyEntry(Copyable, Movable):
         soil_definitions: List[PressureIndependMultiYieldDef],
         pressure_dependent_definitions: List[PressureDependMultiYieldDef],
     ):
-        var x = [
+        var x: List[_] = [
             nodes[elem.node_index_1].x,
             nodes[elem.node_index_2].x,
             nodes[elem.node_index_3].x,
             nodes[elem.node_index_4].x,
         ]
-        var y = [
+        var y: List[_] = [
             nodes[elem.node_index_1].y,
             nodes[elem.node_index_2].y,
             nodes[elem.node_index_3].y,
@@ -113,7 +113,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
                 self.mass[2 * i] += mass
                 self.mass[2 * i + 1] += mass
 
-    fn evaluate(
+    def evaluate(
         mut self,
         soil_definitions: List[PressureIndependMultiYieldDef],
         pressure_dependent_definitions: List[PressureDependMultiYieldDef],
@@ -153,7 +153,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
             if form_tangent:
                 point.add_stiffness(tangent, matrix)
 
-    fn record(
+    def record(
         self,
         point: Int,
         want_stress: Bool,
@@ -200,7 +200,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
             D[8] * strain[3],
         ]
 
-    fn commit(mut self):
+    def commit(mut self):
         for i in range(len(self.soil)):
             self.soil[i].commit(self.stage)
         for i in range(len(self.pressure_dependent_soil)):
@@ -223,7 +223,7 @@ struct SurfaceAssemblyCache(Movable):
     var pimy_definitions: List[PressureIndependMultiYieldDef]
     var pdmy_definitions: List[PressureDependMultiYieldDef]
 
-    fn __init__(out self):
+    def __init__(out self):
         self.shell = ShellAssemblyCache()
         self.continuum = ContinuumAssemblyCache()
         self.quad_work = ParallelElementWork()
@@ -239,7 +239,7 @@ struct SurfaceAssemblyCache(Movable):
         self.pimy_definitions = []
         self.pdmy_definitions = []
 
-    fn prepare_quads(
+    def prepare_quads(
         mut self,
         indices: List[Int],
         elements: List[ElementInput],
@@ -346,14 +346,14 @@ struct SurfaceAssemblyCache(Movable):
                 work += 256 * len(self.up_bricks[self.up_brick_index[e]].pdmy)
             self.quad_work.plan.append(work)
 
-    fn evaluate_contact(
+    def evaluate_contact(
         mut self, element: Int, u: List[Float64], form_tangent: Bool, mut tangent: List[Float64]
     ) -> ContactVector:
         return self.contacts[self.contact_index[element]].evaluate(
             u, self.contact_friction, form_tangent, tangent
         )
 
-    fn evaluate_up(
+    def evaluate_up(
         mut self,
         element: Int,
         dof_offset: Int,
@@ -371,7 +371,7 @@ struct SurfaceAssemblyCache(Movable):
             self.pimy_definitions, self.pdmy_definitions, local_u, tangent, force, matrix
         )
 
-    fn evaluate_brick_up(
+    def evaluate_brick_up(
         mut self,
         element: Int,
         dof_offset: Int,
@@ -387,7 +387,7 @@ struct SurfaceAssemblyCache(Movable):
             local_u[i] = u[dof_pool[dof_offset + i]]
         entry.evaluate(self.pdmy_definitions, local_u, tangent, force, matrix)
 
-    fn add_up_transient_matrices(
+    def add_up_transient_matrices(
         self,
         mut assembler: SparseAssembler,
         dof_offsets: List[Int],
@@ -436,7 +436,7 @@ struct SurfaceAssemblyCache(Movable):
             )
         damping = assembler.values.copy()
 
-    fn add_up_excitation_mass(
+    def add_up_excitation_mass(
         self, dof_offsets: List[Int], dof_pool: List[Int], mut mass: List[Float64]
     ):
         for entry in self.up_quads:
@@ -447,7 +447,7 @@ struct SurfaceAssemblyCache(Movable):
             for i in range(32):
                 mass[dof_pool[dof_offsets[brick.element] + i]] += brick.solid_mass[32 * i + i]
 
-    fn replace_quad_up_stiffness_with_initial(
+    def replace_quad_up_stiffness_with_initial(
         mut self,
         mut assembler: SparseAssembler,
         dof_offsets: List[Int],
@@ -463,7 +463,7 @@ struct SurfaceAssemblyCache(Movable):
                 entry.element, free_dof_pool, dof_offsets[entry.element], entry.dofs, difference
             )
 
-    fn add_up_prescribed_pressure_load(
+    def add_up_prescribed_pressure_load(
         self,
         dof_offsets: List[Int],
         dof_pool: List[Int],
@@ -494,13 +494,13 @@ struct SurfaceAssemblyCache(Movable):
                 force,
             )
 
-    fn has_coupled_elements(self) -> Bool:
+    def has_coupled_elements(self) -> Bool:
         return len(self.up_quads) > 0 or len(self.up_bricks) > 0
 
-    fn has_soil_materials(self) -> Bool:
+    def has_soil_materials(self) -> Bool:
         return len(self.pimy_definitions) > 0 or len(self.pdmy_definitions) > 0
 
-    fn capture_initial_state(mut self):
+    def capture_initial_state(mut self):
         for i in range(len(self.quads)):
             ref quad = self.quads[i]
             for gp in range(len(quad.initial_state_points)):
@@ -512,7 +512,7 @@ struct SurfaceAssemblyCache(Movable):
                         strain[j] *= 2.0
                 quad.initial_state_points[gp].capture(strain)
 
-    fn commit(mut self):
+    def commit(mut self):
         for i in range(len(self.contacts)):
             if not self.contacts[i].removed:
                 self.contacts[i].commit()
@@ -526,7 +526,7 @@ struct SurfaceAssemblyCache(Movable):
             for i in range(len(self.up_bricks)):
                 self.up_bricks[i].commit()
 
-    fn record_quad(
+    def record_quad(
         self,
         element: Int,
         point: Int,
@@ -569,7 +569,7 @@ struct SurfaceAssemblyCache(Movable):
             point, want_stress, stress_components, local_u, self.pdmy_definitions
         )
 
-    fn update_material_stage(mut self, material: Int, stage: Int):
+    def update_material_stage(mut self, material: Int, stage: Int):
         for i in range(len(self.quads)):
             if self.quads[i].material == material:
                 self.quads[i].stage = stage
@@ -581,7 +581,7 @@ struct SurfaceAssemblyCache(Movable):
                 self.up_bricks[i].stage = stage
 
 
-fn _subtract_prescribed_pressure_force(
+def _subtract_prescribed_pressure_force(
     offset: Int,
     dof_pool: List[Int],
     dof_count: Int,

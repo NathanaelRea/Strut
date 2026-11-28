@@ -1,11 +1,11 @@
-from testing import assert_equal
-from testing import TestSuite
+from std.testing import assert_equal
+from std.testing import TestSuite
 
 from json_native import JsonValueTag, parse_json_native
 from strut_io import CaseSourceInfo, load_json_cache, write_json_cache
 
 
-def test_json_cache_round_trips_document_and_source_info():
+def test_json_cache_round_trips_document_and_source_info() raises:
     var doc = parse_json_native('{"model":{"ndm":2,"ndf":3},"items":[true,1.25,"beam"]}')
     var cache_path = "/tmp/strut_test_case_cache.bin"
     var source_info = CaseSourceInfo("/tmp/example_case.json", "/tmp")
@@ -28,5 +28,5 @@ def test_json_cache_round_trips_document_and_source_info():
     assert_equal(loaded.doc.node_text(loaded.doc.array_item(items, 2)), "beam")
 
 
-def main():
+def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

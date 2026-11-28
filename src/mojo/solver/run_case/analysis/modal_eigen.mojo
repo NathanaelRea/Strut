@@ -1,7 +1,7 @@
 from solver.assembly.shell_mass import add_shell_mass_reduced
-from collections import List
-from math import sqrt
-from os import abort
+from std.collections import List
+from std.math import sqrt
+from std.os import abort
 
 from materials import UniMaterialDef, UniMaterialState
 from solver.assembly.surface_cache import SurfaceAssemblyCache
@@ -28,7 +28,7 @@ from solver.run_case.helpers import (
 from tag_types import RecorderTypeTag
 
 
-fn _sorted_indices_ascending(values: List[Float64]) -> List[Int]:
+def _sorted_indices_ascending(values: List[Float64]) -> List[Int]:
     var n = len(values)
     var idx: List[Int] = []
     idx.resize(n, 0)
@@ -49,7 +49,7 @@ fn _sorted_indices_ascending(values: List[Float64]) -> List[Int]:
     return idx^
 
 
-fn _cholesky_factor_dense_spd(matrix: List[List[Float64]]) -> List[List[Float64]]:
+def _cholesky_factor_dense_spd(matrix: List[List[Float64]]) -> List[List[Float64]]:
     var n = len(matrix)
     var factor: List[List[Float64]] = []
     for _ in range(n):
@@ -72,7 +72,7 @@ fn _cholesky_factor_dense_spd(matrix: List[List[Float64]]) -> List[List[Float64]
     return factor^
 
 
-fn _solve_lower_triangular(lower: List[List[Float64]], rhs: List[Float64]) -> List[Float64]:
+def _solve_lower_triangular(lower: List[List[Float64]], rhs: List[Float64]) -> List[Float64]:
     var n = len(lower)
     var solution: List[Float64] = []
     solution.resize(n, 0.0)
@@ -84,7 +84,7 @@ fn _solve_lower_triangular(lower: List[List[Float64]], rhs: List[Float64]) -> Li
     return solution^
 
 
-fn _solve_upper_from_lower_transpose(
+def _solve_upper_from_lower_transpose(
     lower: List[List[Float64]], rhs: List[Float64]
 ) -> List[Float64]:
     var n = len(lower)
@@ -98,7 +98,7 @@ fn _solve_upper_from_lower_transpose(
     return solution^
 
 
-fn _multiply_dense_matrices(
+def _multiply_dense_matrices(
     left: List[List[Float64]], right: List[List[Float64]]
 ) -> List[List[Float64]]:
     var rows = len(left)
@@ -122,7 +122,7 @@ fn _multiply_dense_matrices(
     return out^
 
 
-fn _multiply_dense_by_transpose(
+def _multiply_dense_by_transpose(
     left: List[List[Float64]], right: List[List[Float64]]
 ) -> List[List[Float64]]:
     var rows = len(left)
@@ -145,7 +145,7 @@ fn _multiply_dense_by_transpose(
     return out^
 
 
-fn run_modal_eigen(
+def run_modal_eigen(
     modal_num_modes: Int,
     typed_nodes: List[NodeInput],
     typed_elements: List[ElementInput],

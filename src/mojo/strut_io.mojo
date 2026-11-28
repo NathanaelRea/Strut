@@ -1,8 +1,8 @@
-from os import abort, mkdir
-from os.path import dirname, realpath
-from pathlib import Path
-from python import PythonObject
-from sys.arg import argv
+from std.os import abort, mkdir
+from std.os.path import dirname, realpath
+from std.pathlib import Path
+from std.python import PythonObject
+from std.sys.arg import argv
 
 from json_native import (
     JsonDocument,
@@ -17,11 +17,11 @@ struct CaseSourceInfo(ImplicitlyCopyable, Movable):
     var json_path: String
     var case_dir: String
 
-    fn __init__(out self):
+    def __init__(out self):
         self.json_path = ""
         self.case_dir = ""
 
-    fn __init__(out self, json_path: String, case_dir: String):
+    def __init__(out self, json_path: String, case_dir: String):
         self.json_path = json_path
         self.case_dir = case_dir
 
@@ -30,27 +30,27 @@ struct NativeCaseDocument(Movable):
     var doc: JsonDocument
     var source_info: CaseSourceInfo
 
-    fn __init__(out self):
+    def __init__(out self):
         self.doc = JsonDocument()
         self.source_info = CaseSourceInfo()
 
 
-fn arg_value(args: VariadicList[StringSlice[StaticConstantOrigin]], name: String) -> String:
+def arg_value(args: Span[StaticString, ImmStaticOrigin], name: String) -> String:
     for i in range(len(args) - 1):
         if String(args[i]) == name:
             return String(args[i + 1])
     return ""
 
 
-fn py_len(obj: PythonObject) raises -> Int:
+def py_len(obj: PythonObject) raises -> Int:
     return Int(obj.__len__())
 
 
-fn read_text_native(path: String) raises -> String:
+def read_text_native(path: String) raises -> String:
     return Path(path).read_text()
 
 
-fn make_output_dir(path: String) raises:
+def make_output_dir(path: String) raises:
     if path == "" or Path(path).is_dir():
         return
     make_output_dir(dirname(path))
@@ -61,25 +61,25 @@ fn make_output_dir(path: String) raises:
             raise e
 
 
-fn output_file_path(directory: Path, filename: String) -> Path:
+def output_file_path(directory: Path, filename: String) -> Path:
     # Preserve absolute recorder output paths accepted by the input schema.
     if filename.startswith("/"):
         return Path(filename)
     return directory / filename
 
 
-fn load_json_native(path: String) raises -> JsonDocument:
+def load_json_native(path: String) raises -> JsonDocument:
     return load_json_document_native(path)
 
 
-fn _append_cache_block(mut out: String, value: String):
+def _append_cache_block(mut out: String, value: String):
     out += String(len(value.as_bytes()))
     out += "\n"
     out += value
     out += "\n"
 
 
-fn _read_cache_line(text: String, position: Int) -> (String, Int):
+def _read_cache_line(text: String, position: Int) -> Tuple[String, Int]:
     var bytes = text.as_bytes()
     var start = position
     var end = position
@@ -88,12 +88,12 @@ fn _read_cache_line(text: String, position: Int) -> (String, Int):
     if end >= len(bytes):
         abort("invalid native input cache: truncated line")
     return (
-        String(StringSlice(unsafe_from_utf8=bytes[start:end])),
+        String(StringSpan(unsafe_from_utf8=bytes[start:end])),
         end + 1,
     )
 
 
-fn _read_cache_block(text: String, position: Int, block_len: Int) -> (String, Int):
+def _read_cache_block(text: String, position: Int, block_len: Int) -> Tuple[String, Int]:
     var bytes = text.as_bytes()
     if block_len < 0:
         abort("invalid native input cache: negative block length")
@@ -104,12 +104,12 @@ fn _read_cache_block(text: String, position: Int, block_len: Int) -> (String, In
     if block_end >= len(bytes) or bytes[block_end] != Byte(ord("\n")):
         abort("invalid native input cache: missing block terminator")
     return (
-        String(StringSlice(unsafe_from_utf8=bytes[block_start:block_end])),
+        String(StringSpan(unsafe_from_utf8=bytes[block_start:block_end])),
         block_end + 1,
     )
 
 
-fn _next_tab_field(line: String, field_start: Int) -> (String, Int):
+def _next_tab_field(line: String, field_start: Int) -> Tuple[String, Int]:
     var bytes = line.as_bytes()
     var start = field_start
     var end = field_start
@@ -119,21 +119,21 @@ fn _next_tab_field(line: String, field_start: Int) -> (String, Int):
     if next < len(bytes) and bytes[next] == Byte(ord("\t")):
         next += 1
     return (
-        String(StringSlice(unsafe_from_utf8=bytes[start:end])),
+        String(StringSpan(unsafe_from_utf8=bytes[start:end])),
         next,
     )
 
 
-fn _case_source_from_path(path: String) raises -> CaseSourceInfo:
+def _case_source_from_path(path: String) raises -> CaseSourceInfo:
     var resolved = realpath(Path(path))
     return CaseSourceInfo(resolved, dirname(resolved))
 
 
-fn case_source_from_path(path: String) raises -> CaseSourceInfo:
+def case_source_from_path(path: String) raises -> CaseSourceInfo:
     return _case_source_from_path(path)
 
 
-fn write_json_cache(path: String, doc: JsonDocument, source_info: CaseSourceInfo) raises:
+def write_json_cache(path: String, doc: JsonDocument, source_info: CaseSourceInfo) raises:
     var serialized = String("STRUT_JSON_CACHE_V1\n")
     _append_cache_block(serialized, source_info.json_path)
     _append_cache_block(serialized, source_info.case_dir)
@@ -180,7 +180,7 @@ fn write_json_cache(path: String, doc: JsonDocument, source_info: CaseSourceInfo
     Path(path).write_text(serialized)
 
 
-fn load_json_cache(path: String) raises -> NativeCaseDocument:
+def load_json_cache(path: String) raises -> NativeCaseDocument:
     var serialized = Path(path).read_text()
     var position = 0
     var (magic, next_position) = _read_cache_line(serialized, position)
@@ -248,8 +248,8 @@ fn load_json_cache(path: String) raises -> NativeCaseDocument:
         node.child_offset = Int(child_offset_field)
         node.child_count = Int(child_count_field)
         node.text_value = text_value
-        if node.tag == JsonValueTag.Number and len(node.text_value) > 0:
-            node.number_value = atof(StringSlice(node.text_value))
+        if node.tag == JsonValueTag.Number and node.text_value.byte_length() > 0:
+            node.number_value = atof(StringSpan(node.text_value))
         doc.nodes.append(node)
     var (entry_count_line, entry_count_position) = _read_cache_line(serialized, position)
     position = entry_count_position
@@ -279,7 +279,7 @@ fn load_json_cache(path: String) raises -> NativeCaseDocument:
     return loaded^
 
 
-fn load_case_document(
+def load_case_document(
     input_path: String, input_bin_path: String, write_input_bin_path: String
 ) raises -> NativeCaseDocument:
     var sources = 0
@@ -306,7 +306,7 @@ fn load_case_document(
     return loaded^
 
 
-fn parse_args() -> (String, String, String, String, String, String, Bool, Bool):
+def parse_args() -> Tuple[String, String, String, String, String, String, Bool, Bool]:
     var args = argv()
     var input_path = arg_value(args, "--input")
     var input_bin_path = arg_value(args, "--input-bin")

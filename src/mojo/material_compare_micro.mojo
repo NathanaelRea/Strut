@@ -1,4 +1,4 @@
-from collections import List
+from std.collections import List
 from materials import UniMaterialDef, UniMaterialState, uniaxial_commit
 from materials.uniaxial import (
     uniaxial_set_trial_strain_concrete01,
@@ -7,8 +7,8 @@ from materials.uniaxial import (
 )
 from materials.uniaxial.concrete02 import _concrete02_set_trial
 from materials.uniaxial.steel02 import _steel02_set_trial
-from os import abort
-from python import Python
+from std.os import abort
+from std.python import Python
 from sections import FiberSection2dDef
 from sections.fiber2d import (
     _fiber_section2d_runtime_apply_concrete01,
@@ -18,24 +18,24 @@ from sections.fiber2d import (
 )
 from solver.run_case.input_types import MaterialInput, parse_case_input_native_from_source
 from strut_io import case_source_from_path, load_json_native
-from sys.arg import argv
+from std.sys.arg import argv
 from tag_types import UniMaterialTypeTag
 
 
-alias IMPL_ELASTIC_UNIAXIAL: Int = 1
-alias IMPL_ELASTIC_FIBER_SCALAR: Int = 2
-alias IMPL_STEEL01_UNIAXIAL: Int = 3
-alias IMPL_STEEL01_FIBER_SCALAR: Int = 4
-alias IMPL_CONCRETE01_UNIAXIAL: Int = 5
-alias IMPL_CONCRETE01_FIBER_SCALAR: Int = 6
-alias IMPL_STEEL02_UNIAXIAL: Int = 7
-alias IMPL_STEEL02_FIBER_SCALAR: Int = 8
-alias IMPL_CONCRETE02_UNIAXIAL: Int = 9
-alias IMPL_CONCRETE02_FIBER_SCALAR: Int = 10
+comptime IMPL_ELASTIC_UNIAXIAL: Int = 1
+comptime IMPL_ELASTIC_FIBER_SCALAR: Int = 2
+comptime IMPL_STEEL01_UNIAXIAL: Int = 3
+comptime IMPL_STEEL01_FIBER_SCALAR: Int = 4
+comptime IMPL_CONCRETE01_UNIAXIAL: Int = 5
+comptime IMPL_CONCRETE01_FIBER_SCALAR: Int = 6
+comptime IMPL_STEEL02_UNIAXIAL: Int = 7
+comptime IMPL_STEEL02_FIBER_SCALAR: Int = 8
+comptime IMPL_CONCRETE02_UNIAXIAL: Int = 9
+comptime IMPL_CONCRETE02_FIBER_SCALAR: Int = 10
 
-alias DEFAULT_ATOL: Float64 = 1.0e-10
-alias DEFAULT_RTOL: Float64 = 1.0e-9
-alias SCENARIO_COUNT: Int = 5
+comptime DEFAULT_ATOL: Float64 = 1.0e-10
+comptime DEFAULT_RTOL: Float64 = 1.0e-9
+comptime SCENARIO_COUNT: Int = 5
 
 
 struct CompareArgs(Movable):
@@ -46,7 +46,7 @@ struct CompareArgs(Movable):
     var steps: Int
     var samples: Int
 
-    fn __init__(
+    def __init__(
         out self,
         input_path: String,
         left_impl: String,
@@ -63,8 +63,8 @@ struct CompareArgs(Movable):
         self.samples = samples
 
 
-fn _arg_value(
-    args: VariadicList[StringSlice[StaticConstantOrigin]], name: String, default_value: String
+def _arg_value(
+    args: Span[StaticString, ImmStaticOrigin], name: String, default_value: String
 ) -> String:
     for i in range(len(args) - 1):
         if String(args[i]) == name:
@@ -72,7 +72,7 @@ fn _arg_value(
     return default_value
 
 
-fn _parse_args() raises -> CompareArgs:
+def _parse_args() raises -> CompareArgs:
     var args = argv()
     var input_path = _arg_value(args, "--input", "")
     var left_impl = _arg_value(args, "--left-impl", "")
@@ -100,7 +100,7 @@ fn _parse_args() raises -> CompareArgs:
     return CompareArgs(input_path, left_impl, right_impl, states, steps, samples)
 
 
-fn _scenario_name(index: Int) -> String:
+def _scenario_name(index: Int) -> String:
     if index == 0:
         return "monotonic_compression"
     if index == 1:
@@ -112,10 +112,9 @@ fn _scenario_name(index: Int) -> String:
     if index == 4:
         return "random_walk_extreme"
     abort("scenario index out of range")
-    return ""
 
 
-fn _impl_id(name: String) -> Int:
+def _impl_id(name: String) -> Int:
     if name == "elastic_uniaxial":
         return IMPL_ELASTIC_UNIAXIAL
     if name == "elastic_fiber_scalar":
@@ -139,7 +138,7 @@ fn _impl_id(name: String) -> Int:
     return 0
 
 
-fn _impl_name(impl_id: Int) -> String:
+def _impl_name(impl_id: Int) -> String:
     if impl_id == IMPL_ELASTIC_UNIAXIAL:
         return "elastic_uniaxial"
     if impl_id == IMPL_ELASTIC_FIBER_SCALAR:
@@ -163,7 +162,7 @@ fn _impl_name(impl_id: Int) -> String:
     return ""
 
 
-fn _impl_material_type(impl_id: Int) -> Int:
+def _impl_material_type(impl_id: Int) -> Int:
     if impl_id == IMPL_ELASTIC_UNIAXIAL or impl_id == IMPL_ELASTIC_FIBER_SCALAR:
         return UniMaterialTypeTag.Elastic
     if impl_id == IMPL_STEEL01_UNIAXIAL or impl_id == IMPL_STEEL01_FIBER_SCALAR:
@@ -177,7 +176,7 @@ fn _impl_material_type(impl_id: Int) -> Int:
     return -1
 
 
-fn _material_type_name(material_type: Int) -> String:
+def _material_type_name(material_type: Int) -> String:
     if material_type == UniMaterialTypeTag.Elastic:
         return "Elastic"
     if material_type == UniMaterialTypeTag.Steel01:
@@ -191,7 +190,7 @@ fn _material_type_name(material_type: Int) -> String:
     return ""
 
 
-fn _material_input_to_def(mat: MaterialInput) -> UniMaterialDef:
+def _material_input_to_def(mat: MaterialInput) -> UniMaterialDef:
     if mat.type == "Elastic":
         return UniMaterialDef(UniMaterialTypeTag.Elastic, mat.E, 0.0, 0.0, 0.0)
     if mat.type == "Steel01":
@@ -282,22 +281,21 @@ fn _material_input_to_def(mat: MaterialInput) -> UniMaterialDef:
             0.0,
         )
     abort("unsupported material type for compare harness")
-    return UniMaterialDef()
 
 
-fn _lcg_next(mut state: Int) -> Int:
+def _lcg_next(mut state: Int) -> Int:
     state = (state * 1103515245 + 12345) % 2147483647
     if state <= 0:
         state += 2147483646
     return state
 
 
-fn _rand_unit(mut state: Int) -> Float64:
+def _rand_unit(mut state: Int) -> Float64:
     state = _lcg_next(state)
     return Float64(state) / 2147483647.0
 
 
-fn _generate_strains_for_scenario(
+def _generate_strains_for_scenario(
     material_type: Int,
     material_id: Int,
     state_count: Int,
@@ -367,7 +365,7 @@ fn _generate_strains_for_scenario(
     return strains^
 
 
-fn _init_steel02_candidate(
+def _init_steel02_candidate(
     mut sec_def: FiberSection2dDef, mat_def: UniMaterialDef, state_count: Int
 ):
     sec_def.runtime_s2_eps_c.resize(state_count, 0.0)
@@ -418,7 +416,7 @@ fn _init_steel02_candidate(
         sec_def.runtime_s2_kon_t[i] = state.s2_kon_t
 
 
-fn _init_concrete02_candidate(
+def _init_concrete02_candidate(
     mut sec_def: FiberSection2dDef, mat_def: UniMaterialDef, state_count: Int
 ):
     sec_def.runtime_c2_eps_c.resize(state_count, 0.0)
@@ -445,7 +443,7 @@ fn _init_concrete02_candidate(
         sec_def.runtime_c2_dept_t[i] = state.c2_dept_t
 
 
-fn _init_runtime_scalar_candidate(
+def _init_runtime_scalar_candidate(
     mut sec_def: FiberSection2dDef, mat_def: UniMaterialDef, state_count: Int
 ):
     sec_def.runtime_eps_c.resize(state_count, 0.0)
@@ -484,7 +482,7 @@ fn _init_runtime_scalar_candidate(
         sec_def.runtime_unload_slope_t[i] = state.unload_slope_t
 
 
-fn _impl_uses_runtime_scalar_slot(impl_id: Int) -> Bool:
+def _impl_uses_runtime_scalar_slot(impl_id: Int) -> Bool:
     return (
         impl_id == IMPL_ELASTIC_FIBER_SCALAR
         or impl_id == IMPL_STEEL01_FIBER_SCALAR
@@ -492,7 +490,7 @@ fn _impl_uses_runtime_scalar_slot(impl_id: Int) -> Bool:
     )
 
 
-fn _apply_impl(
+def _apply_impl(
     impl_id: Int,
     mat_def: UniMaterialDef,
     mut uni_states: List[UniMaterialState],
@@ -540,7 +538,7 @@ fn _apply_impl(
     abort("unknown implementation id")
 
 
-fn _commit_impl(
+def _commit_impl(
     impl_id: Int,
     mut uni_states: List[UniMaterialState],
     mut sec_def: FiberSection2dDef,
@@ -604,7 +602,7 @@ fn _commit_impl(
         return
 
 
-fn _trial_stress(
+def _trial_stress(
     impl_id: Int, uni_states: List[UniMaterialState], sec_def: FiberSection2dDef, slot: Int
 ) -> Float64:
     if (
@@ -622,7 +620,7 @@ fn _trial_stress(
     return sec_def.runtime_s2_sig_t[slot]
 
 
-fn _trial_tangent(
+def _trial_tangent(
     impl_id: Int, uni_states: List[UniMaterialState], sec_def: FiberSection2dDef, slot: Int
 ) -> Float64:
     if (
@@ -640,7 +638,7 @@ fn _trial_tangent(
     return sec_def.runtime_s2_tangent_t[slot]
 
 
-fn _state_field_count(material_type: Int) -> Int:
+def _state_field_count(material_type: Int) -> Int:
     if material_type == UniMaterialTypeTag.Elastic:
         return 1
     if material_type == UniMaterialTypeTag.Steel01:
@@ -654,7 +652,7 @@ fn _state_field_count(material_type: Int) -> Int:
     return 0
 
 
-fn _state_field_value(
+def _state_field_value(
     material_type: Int,
     field_index: Int,
     impl_id: Int,
@@ -745,7 +743,7 @@ fn _state_field_value(
     return Float64(sec_def.runtime_s2_kon_t[slot])
 
 
-fn _in_tolerance(diff: Float64, lhs: Float64, rhs: Float64) -> Bool:
+def _in_tolerance(diff: Float64, lhs: Float64, rhs: Float64) -> Bool:
     var scale = 1.0
     var lhs_abs = lhs
     if lhs_abs < 0.0:
@@ -760,12 +758,12 @@ fn _in_tolerance(diff: Float64, lhs: Float64, rhs: Float64) -> Bool:
     return diff <= DEFAULT_ATOL + DEFAULT_RTOL * scale
 
 
-fn _time_ns() raises -> Int:
+def _time_ns() raises -> Int:
     var time = Python.import_module("time")
-    return Int(time.perf_counter_ns())
+    return Int(py=time.perf_counter_ns())
 
 
-fn _print_validation_row(
+def _print_validation_row(
     compare_name: String,
     scenario_name: String,
     left_impl: String,
@@ -807,7 +805,7 @@ fn _print_validation_row(
     )
 
 
-fn _print_benchmark_row(
+def _print_benchmark_row(
     compare_name: String,
     scenario_name: String,
     left_impl: String,
@@ -850,7 +848,7 @@ fn _print_benchmark_row(
     )
 
 
-fn _run_validation(
+def _run_validation(
     material_id: Int,
     material_type: Int,
     mat_def: UniMaterialDef,
@@ -946,7 +944,7 @@ fn _run_validation(
     )
 
 
-fn _run_benchmark_impl(
+def _run_benchmark_impl(
     material_id: Int,
     material_type: Int,
     mat_def: UniMaterialDef,
@@ -997,7 +995,7 @@ fn _run_benchmark_impl(
         )
 
 
-fn _run_compare_for_material(
+def _run_compare_for_material(
     material_id: Int,
     mat_def: UniMaterialDef,
     left_impl_id: Int,
@@ -1054,7 +1052,7 @@ fn _run_compare_for_material(
     )
 
 
-fn _run_default_pair_for_material(
+def _run_default_pair_for_material(
     material_id: Int,
     mat_def: UniMaterialDef,
     states: Int,
@@ -1123,7 +1121,7 @@ fn _run_default_pair_for_material(
             )
 
 
-fn main() raises:
+def main() raises:
     var args = _parse_args()
     var source_info = case_source_from_path(args.input_path)
     var doc = load_json_native(args.input_path)

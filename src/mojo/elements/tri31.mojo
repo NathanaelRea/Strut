@@ -1,10 +1,10 @@
-from collections import List
-from os import abort
+from std.collections import List
+from std.os import abort
 
 from elements.utils import _zero_matrix
 
 
-fn tri31_elastic_stiffness(
+def tri31_elastic_stiffness(
     E: Float64,
     nu: Float64,
     thickness: Float64,
@@ -21,8 +21,8 @@ fn tri31_elastic_stiffness(
     if det_jacobian <= 0.0:
         abort("tri31 requires positive area with counterclockwise node order")
 
-    var dx = [dy_23 / det_jacobian, -dy_13 / det_jacobian, 0.0]
-    var dy = [-dx_23 / det_jacobian, dx_13 / det_jacobian, 0.0]
+    var dx: List[_] = [dy_23 / det_jacobian, -dy_13 / det_jacobian, 0.0]
+    var dy: List[_] = [-dx_23 / det_jacobian, dx_13 / det_jacobian, 0.0]
     dx[2] = -dx[0] - dx[1]
     dy[2] = -dy[0] - dy[1]
 

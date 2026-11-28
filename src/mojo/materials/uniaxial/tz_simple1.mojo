@@ -1,10 +1,10 @@
-from os import abort
+from std.os import abort
 
 from materials.uniaxial.py_tz_qz_state import _abs, PyTzQzState
 
 
-alias _TZ_TOLERANCE: Float64 = 1.0e-12
-alias _TZ_MAX_ITERATIONS: Int = 20
+comptime _TZ_TOLERANCE: Float64 = 1.0e-12
+comptime _TZ_MAX_ITERATIONS: Int = 20
 
 
 struct _TzParams(Copyable, Movable):
@@ -16,7 +16,7 @@ struct _TzParams(Copyable, Movable):
     var np: Float64
     var far_tang: Float64
 
-    fn __init__(out self, p0: Float64, p1: Float64, p2: Float64, p3: Float64):
+    def __init__(out self, p0: Float64, p1: Float64, p2: Float64, p3: Float64):
         var tz_type = Int(p0)
         var tult = p1
         var z50 = p2
@@ -43,9 +43,6 @@ struct _TzParams(Copyable, Movable):
             far_tang = 2.0504 * tult / z50
         else:
             abort("TzSimple1 only accepts tzType of 1 or 2")
-            zref = 0.5 * z50
-            np = 1.5
-            far_tang = 0.0
 
         self.tz_type = tz_type
         self.tult = tult
@@ -56,13 +53,13 @@ struct _TzParams(Copyable, Movable):
         self.far_tang = far_tang
 
 
-fn tz_simple1_initial_tangent(p0: Float64, p1: Float64, p2: Float64, p3: Float64) -> Float64:
+def tz_simple1_initial_tangent(p0: Float64, p1: Float64, p2: Float64, p3: Float64) -> Float64:
     var p = _TzParams(p0, p1, p2, p3)
     var nf_tang = p.np * p.tult * (p.zref**p.np) * (p.zref ** (-p.np - 1.0))
     return (1.0 / nf_tang + 1.0 / p.far_tang) ** -1.0
 
 
-fn tz_simple1_init_state(
+def tz_simple1_init_state(
     p0: Float64,
     p1: Float64,
     p2: Float64,
@@ -88,7 +85,7 @@ fn tz_simple1_init_state(
     return (1.0 / s.t_nf_tang + 1.0 / s.t_far_tang) ** -1.0
 
 
-fn _tz_get_near_field(
+def _tz_get_near_field(
     p: _TzParams, mut s: PyTzQzState, zlast: Float64, dz_in: Float64, dz_old: Float64
 ):
     var dz = dz_in
@@ -144,7 +141,7 @@ fn _tz_get_near_field(
         s.t_nf_tang = 1.0e-4 * p.tult / p.z50
 
 
-fn tz_simple1_set_trial(
+def tz_simple1_set_trial(
     p0: Float64,
     p1: Float64,
     p2: Float64,

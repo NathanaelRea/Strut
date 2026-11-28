@@ -19,11 +19,11 @@ and the effective Newmark matrix is
     K_eff = k_tangent (+ k_zero_length_damp) (+ a1 * C) + a0 * mass.
 """
 
-from collections import List
+from std.collections import List
 
 from solver.run_case.analysis.penalty import PenaltyConstraints
 from solver.run_case.analysis.support_motion import SupportKinematics
-from os import abort
+from std.os import abort
 
 from solver.run_case.linear_solver_backend import (
     LinearSolverBackend,
@@ -79,7 +79,7 @@ struct TransientSparseMatrices(Movable):
     var has_c_zero_length: Bool
     var has_effective_damping: Bool
 
-    fn __init__(out self, var pattern: SparsePattern, var assembler: SparseAssembler):
+    def __init__(out self, var pattern: SparsePattern, var assembler: SparseAssembler):
         self.pattern = pattern^
         self.assembler = assembler^
         self.k_tangent = []
@@ -123,11 +123,11 @@ struct TransientSparseMatrices(Movable):
         self.inertia_force.resize(self.pattern.n, 0.0)
 
     @always_inline
-    fn nnz(self) -> Int:
+    def nnz(self) -> Int:
         return self.pattern.nnz()
 
     @always_inline
-    fn damping_value(self, s: Int, use_trial_stiffness: Bool = False) -> Float64:
+    def damping_value(self, s: Int, use_trial_stiffness: Bool = False) -> Float64:
         var c = 0.0
         if self.alpha_m != 0.0:
             c = self.alpha_m * self.mass_rayleigh[s]
@@ -158,7 +158,7 @@ struct TransientSparseMatrices(Movable):
             c += self.modal_damping[s]
         return c
 
-    fn compute_damping_force(mut self, v: List[Float64]):
+    def compute_damping_force(mut self, v: List[Float64]):
         """damping_force = C v (zero when there is no effective damping)."""
         var n = self.pattern.n
         if not self.has_effective_damping:
@@ -171,7 +171,7 @@ struct TransientSparseMatrices(Movable):
                 sum += self.damping_value(s, True) * v[self.pattern.col_index[s]]
             self.damping_force[i] = sum
 
-    fn freeze_damping(mut self):
+    def freeze_damping(mut self):
         """Form C slot-wise once, for `newmark_residual_frozen`."""
         var nnz = self.pattern.nnz()
         self.frozen_damping.resize(nnz, 0.0)
@@ -180,7 +180,7 @@ struct TransientSparseMatrices(Movable):
                 s, True
             ) if self.has_effective_damping else 0.0
 
-    fn newmark_residual_frozen(
+    def newmark_residual_frozen(
         self,
         free: List[Int],
         F_ext: List[Float64],
@@ -206,7 +206,7 @@ struct TransientSparseMatrices(Movable):
                 inertia += self.mass[s] * a[col]
             residual[i] = F_ext[free[i]] - resisting - damping - inertia
 
-    fn compute_inertia_force(mut self, a: List[Float64]):
+    def compute_inertia_force(mut self, a: List[Float64]):
         """inertia_force = M a."""
         for i in range(self.pattern.n):
             var sum = 0.0
@@ -214,7 +214,7 @@ struct TransientSparseMatrices(Movable):
                 sum += self.mass[s] * a[self.pattern.col_index[s]]
             self.inertia_force[i] = sum
 
-    fn load_effective(
+    def load_effective(
         mut self,
         mut backend: LinearSolverBackend,
         a0: Float64,

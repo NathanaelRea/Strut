@@ -1,18 +1,18 @@
 """Spatial beam transformation using the nodal triads of CorotCrdTransf3d."""
 
-from math import asin, cos, sin, sqrt, tan
-from os import abort
-from utils import StaticTuple
+from std.math import asin, cos, sin, sqrt, tan
+from std.os import abort
+from std.utils import StaticTuple
 
 
-alias _Vector = SIMD[DType.float64, 4]
-alias _Mat3 = StaticTuple[_Vector, 3]
-alias _Jacobian = InlineArray[_Vector, 24]
+comptime _Vector = SIMD[DType.float64, 4]
+comptime _Mat3 = StaticTuple[_Vector, 3]
+comptime _Jacobian = Array[_Vector, 24]
 # Row major, with four three-DOF column blocks per row.
-alias _Tangent = InlineArray[_Vector, 48]
+comptime _Tangent = Array[_Vector, 48]
 
 
-fn _cross(a: _Vector, b: _Vector) -> _Vector:
+def _cross(a: _Vector, b: _Vector) -> _Vector:
     return _Vector(
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -21,18 +21,18 @@ fn _cross(a: _Vector, b: _Vector) -> _Vector:
     )
 
 
-fn _dot(a: _Vector, b: _Vector) -> Float64:
+def _dot(a: _Vector, b: _Vector) -> Float64:
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
 
-fn _outer(a: _Vector, b: _Vector) -> _Mat3:
+def _outer(a: _Vector, b: _Vector) -> _Mat3:
     var result = _Mat3(fill=_Vector(0.0))
     for j in range(3):
         result[j] = b[j] * a
     return result
 
 
-fn _skew(a: _Vector) -> _Mat3:
+def _skew(a: _Vector) -> _Mat3:
     var result = _Mat3(fill=_Vector(0.0))
     result[0] = _Vector(0.0, a[2], -a[1], 0.0)
     result[1] = _Vector(-a[2], 0.0, a[0], 0.0)
@@ -40,18 +40,18 @@ fn _skew(a: _Vector) -> _Mat3:
     return result
 
 
-fn _apply(a: _Mat3, b: _Vector) -> _Vector:
+def _apply(a: _Mat3, b: _Vector) -> _Vector:
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
 
-fn _matmul(a: _Mat3, b: _Mat3) -> _Mat3:
+def _matmul(a: _Mat3, b: _Mat3) -> _Mat3:
     var result = _Mat3(fill=_Vector(0.0))
     for j in range(3):
         result[j] = _apply(a, b[j])
     return result
 
 
-fn _combine(a: _Mat3, b: _Mat3, sa: Float64, sb: Float64) -> _Mat3:
+def _combine(a: _Mat3, b: _Mat3, sa: Float64, sb: Float64) -> _Mat3:
     var result = _Mat3(fill=_Vector(0.0))
     for j in range(3):
         result[j] = sa * a[j] + sb * b[j]
@@ -59,17 +59,16 @@ fn _combine(a: _Mat3, b: _Mat3, sa: Float64, sb: Float64) -> _Mat3:
 
 
 @always_inline
-fn _add_block[
+def _add_block[
     transpose: Bool = False
 ](mut tangent: _Tangent, a: _Mat3, row: Int, col: Int, scale: Float64):
-    @parameter
-    for i in range(3):
+    comptime for i in range(3):
         var values = a[i] if transpose else _Vector(a[0][i], a[1][i], a[2][i], 0.0)
         tangent[4 * (row + i) + col // 3] += scale * values
 
 
 @always_inline
-fn _add_translation_block(mut tangent: _Tangent, a: _Mat3, scale: Float64):
+def _add_translation_block(mut tangent: _Tangent, a: _Mat3, scale: Float64):
     _add_block(tangent, a, 0, 0, scale)
     _add_block(tangent, a, 0, 6, -scale)
     _add_block(tangent, a, 6, 0, -scale)
@@ -77,14 +76,16 @@ fn _add_translation_block(mut tangent: _Tangent, a: _Mat3, scale: Float64):
 
 
 @always_inline
-fn _add_translation_rotation_blocks(mut tangent: _Tangent, a: _Mat3, rotation: Int, scale: Float64):
+def _add_translation_rotation_blocks(
+    mut tangent: _Tangent, a: _Mat3, rotation: Int, scale: Float64
+):
     _add_block(tangent, a, 0, rotation, scale)
     _add_block(tangent, a, 6, rotation, -scale)
     _add_block[True](tangent, a, rotation, 0, scale)
     _add_block[True](tangent, a, rotation, 6, -scale)
 
 
-fn _quaternion(spin: _Vector) -> _Vector:
+def _quaternion(spin: _Vector) -> _Vector:
     var theta = sqrt(_dot(spin, spin))
     var q = _Vector(0.0)
     if theta != 0.0:
@@ -93,13 +94,13 @@ fn _quaternion(spin: _Vector) -> _Vector:
     return q
 
 
-fn _quaternion_product(a: _Vector, b: _Vector) -> _Vector:
+def _quaternion_product(a: _Vector, b: _Vector) -> _Vector:
     var q = a[3] * b + b[3] * a + _cross(a, b)
     q[3] = a[3] * b[3] - _dot(a, b)
     return q
 
 
-fn _rotate(q: _Vector, axis: _Vector) -> _Vector:
+def _rotate(q: _Vector, axis: _Vector) -> _Vector:
     var qs = q[3]
     var qv = q
     qv[3] = 0.0
@@ -113,7 +114,7 @@ struct _NodalTriads(ImplicitlyCopyable, Movable):
     var q_i: _Vector
     var q_j: _Vector
 
-    fn __init__(out self):
+    def __init__(out self):
         var identity = _Vector(0.0, 0.0, 0.0, 1.0)
         self = _NodalTriads(_Vector(0.0), _Vector(0.0), identity, identity)
 
@@ -122,11 +123,11 @@ struct Corotational3dState(ImplicitlyCopyable, Movable):
     var trial: _NodalTriads
     var committed: _NodalTriads
 
-    fn __init__(out self):
+    def __init__(out self):
         self.trial = _NodalTriads()
         self.committed = _NodalTriads()
 
-    fn update(mut self, u: List[Float64]):
+    def update(mut self, u: List[Float64]):
         var spin_i = _Vector(u[3], u[4], u[5], 0.0)
         var spin_j = _Vector(u[9], u[10], u[11], 0.0)
         self.trial.q_i = _quaternion_product(
@@ -138,10 +139,10 @@ struct Corotational3dState(ImplicitlyCopyable, Movable):
         self.trial.spin_i = spin_i
         self.trial.spin_j = spin_j
 
-    fn commit(mut self):
+    def commit(mut self):
         self.committed = self.trial
 
-    fn revert(mut self):
+    def revert(mut self):
         self.trial = self.committed
 
 
@@ -154,11 +155,11 @@ struct Corotational3dTrial(Copyable, Movable):
     var e2: _Vector
     var e3: _Vector
     var midpoint: _Vector
-    var denominators: InlineArray[Float64, 6]
-    var angles: InlineArray[Float64, 6]
-    var basic: InlineArray[Float64, 6]
+    var denominators: Array[Float64, 6]
+    var angles: Array[Float64, 6]
+    var basic: Array[Float64, 6]
 
-    fn __init__(
+    def __init__(
         out self,
         reference_axes: StaticTuple[Float64, 9],
         length: Float64,
@@ -196,15 +197,14 @@ struct Corotational3dTrial(Copyable, Movable):
         self.midpoint = 0.5 * (self.e1 + self.mean_axes[0])
         self.e2 = self.mean_axes[1] - _dot(self.mean_axes[1], self.e1) * self.midpoint
         self.e3 = self.mean_axes[2] - _dot(self.mean_axes[2], self.e1) * self.midpoint
-        self.basic = InlineArray[Float64, 6](fill=0.0)
-        self.angles = InlineArray[Float64, 6](fill=0.0)
-        self.denominators = InlineArray[Float64, 6](fill=0.0)
+        self.basic = Array[Float64, 6](fill=0.0)
+        self.angles = Array[Float64, 6](fill=0.0)
+        self.denominators = Array[Float64, 6](fill=0.0)
         self.basic[0] = _dot(2.0 * reference_chord + delta, delta) / (
             self.length + sqrt(_dot(reference_chord, reference_chord))
         )
 
-        @parameter
-        for end in range(2):
+        comptime for end in range(2):
             var axes = self.axes_i.copy() if end == 0 else self.axes_j.copy()
             var a1 = axes[0]
             var a2 = axes[1]
@@ -223,7 +223,7 @@ struct Corotational3dTrial(Copyable, Movable):
             self.basic[1 + end] = self.angles[3 * end + 1]
             self.basic[3 + end] = -self.angles[3 * end + 2]
 
-    fn _jacobian(self) -> _Jacobian:
+    def _jacobian(self) -> _Jacobian:
         var jacobian = _Jacobian(fill=_Vector(0.0))
         jacobian[0] = -self.e1
         jacobian[2] = self.e1
@@ -233,21 +233,18 @@ struct Corotational3dTrial(Copyable, Movable):
         var r2_along_chord = _dot(r2, self.e1)
         var r3_along_chord = _dot(r3, self.e1)
 
-        @parameter
-        for end in range(2):
+        comptime for end in range(2):
             var axes = self.axes_i.copy() if end == 0 else self.axes_j.copy()
             var a1 = axes[0]
             var a2 = axes[1]
             var a3 = axes[2]
             var torsion_sign = -1.0 if end == 0 else 1.0
 
-            @parameter
-            for j in range(3):
+            comptime for j in range(3):
                 var basis = _Vector(0.0)
                 basis[j] = 1.0
 
-                @parameter
-                for block in range(4):
+                comptime for block in range(4):
                     var de1 = _Vector(0.0)
                     var dr1 = _Vector(0.0)
                     var dr2 = _Vector(0.0)
@@ -256,8 +253,7 @@ struct Corotational3dTrial(Copyable, Movable):
                     var da2 = _Vector(0.0)
                     var da3 = _Vector(0.0)
 
-                    @parameter
-                    if block % 2 == 0:
+                    comptime if block % 2 == 0:
                         var sign = -1.0 if block == 0 else 1.0
                         de1 = (sign / self.length) * (basis - _dot(basis, self.e1) * self.e1)
                     else:
@@ -267,8 +263,7 @@ struct Corotational3dTrial(Copyable, Movable):
                         dr2 = 0.5 * _cross(basis, r2)
                         dr3 = 0.5 * _cross(basis, r3)
 
-                        @parameter
-                        if block == 2 * end + 1:
+                        comptime if block == 2 * end + 1:
                             da1 = _cross(basis, a1)
                             da2 = _cross(basis, a2)
                             da3 = _cross(basis, a3)
@@ -297,7 +292,7 @@ struct Corotational3dTrial(Copyable, Movable):
 
         return jacobian^
 
-    fn geometric_tangent(
+    def geometric_tangent(
         self,
         q: StaticTuple[Float64, 6],
         jacobian: _Jacobian,
@@ -341,8 +336,7 @@ struct Corotational3dTrial(Copyable, Movable):
         var skew_e2 = _skew(e2)
         var skew_e3 = _skew(e3)
 
-        @parameter
-        for end in range(2):
+        comptime for end in range(2):
             var axes = i_axes.copy() if end == 0 else j_axes.copy()
             var rotation = 3 + 6 * end
             var torsion = m[3] if end == 0 else -m[3]
@@ -392,8 +386,7 @@ struct Corotational3dTrial(Copyable, Movable):
         )
 
         # The derivative of asin contributes the diagonal terms in T^T D T.
-        @parameter
-        for end in range(2):
+        comptime for end in range(2):
             var weight_x = local_force[3 * end] * tan(self.angles[3 * end])
             var weight_z = local_force[3 * end + 1] * tan(self.angles[3 * end + 1])
             var weight_y = local_force[3 * end + 2] * tan(self.angles[3 * end + 2])
@@ -411,9 +404,9 @@ struct Corotational3dTrial(Copyable, Movable):
                         + y * jacobian[4 * (3 + end) + block]
                     )
 
-    fn _end_torsion_jacobian[
+    def _end_torsion_jacobian[
         end: Int
-    ](self, l2: (_Mat3, _Mat3), l3: (_Mat3, _Mat3)) -> StaticTuple[_Vector, 4]:
+    ](self, l2: Tuple[_Mat3, _Mat3], l3: Tuple[_Mat3, _Mat3]) -> StaticTuple[_Vector, 4]:
         var axes = self.axes_i.copy() if end == 0 else self.axes_j.copy()
         var denominator = self.denominators[3 * end]
         var row = StaticTuple[_Vector, 4](fill=_Vector(0.0))
@@ -425,7 +418,9 @@ struct Corotational3dTrial(Copyable, Movable):
         return row
 
 
-fn _mean_axis_blocks(r1: _Vector, axis: _Vector, e1: _Vector, projection: _Mat3) -> (_Mat3, _Mat3):
+def _mean_axis_blocks(
+    r1: _Vector, axis: _Vector, e1: _Vector, projection: _Mat3
+) -> Tuple[_Mat3, _Mat3]:
     var along_chord = _dot(axis, e1)
     var chord_plus_axis = e1 + r1
     var skew_axis = _skew(axis)
@@ -440,7 +435,7 @@ fn _mean_axis_blocks(r1: _Vector, axis: _Vector, e1: _Vector, projection: _Mat3)
     return (translation, rotation)
 
 
-fn _add_mean_axis_geometric_tangent(
+def _add_mean_axis_geometric_tangent(
     mut tangent: _Tangent,
     projection: _Mat3,
     length: Float64,
@@ -488,7 +483,7 @@ fn _add_mean_axis_geometric_tangent(
             _add_block(tangent, rotational, 3 + 6 * i, 3 + 6 * j, scale)
 
 
-fn corotational3d_resisting_force_and_tangent(
+def corotational3d_resisting_force_and_tangent(
     trial: Corotational3dTrial,
     q: StaticTuple[Float64, 6],
     k_axial_bending: StaticTuple[Float64, 25],
@@ -498,7 +493,7 @@ fn corotational3d_resisting_force_and_tangent(
 ):
     var jacobian = trial._jacobian()
     # Form K T once. Every row of T^T uses the same weighted columns.
-    var weighted = InlineArray[_Vector, 20](fill=_Vector(0.0))
+    var weighted = Array[_Vector, 20](fill=_Vector(0.0))
     for a in range(5):
         for block in range(4):
             var value = _Vector(0.0)
@@ -527,6 +522,5 @@ fn corotational3d_resisting_force_and_tangent(
         for block in range(4):
             var entries = stiffness[4 * i + block]
 
-            @parameter
-            for lane in range(3):
+            comptime for lane in range(3):
                 row[3 * block + lane] = entries[lane]

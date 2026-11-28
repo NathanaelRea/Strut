@@ -13,10 +13,9 @@ jobs:
   check:
     runs-on: ubuntu-latest
     env:
-      # Mojo 0.25.6 can target CPU features masked by the runner's VM.
-      # https://github.com/modular/modular/issues/6565
-      # x86-64-v3 includes AVX2 and avoids AVX-512.
+      # Target AVX2 without requiring AVX-512 on the runner.
       STRUT_MOJO_ARCH: x86-64-v3
+      STRUT_MOJO_ASSERT: safe
     steps:
       - uses: actions/checkout@v7
 
@@ -41,7 +40,7 @@ jobs:
           path: |
             build/strut/strut
             build/strut/strut.src-sha256
-          key: mojo-check-build-${{ runner.os }}-${{ env.STRUT_MOJO_ARCH }}-${{ hashFiles('uv.lock', 'scripts/build_mojo_solver.py', 'scripts/mojo_target.py', 'src/mojo/**/*.mojo') }}
+          key: mojo-check-build-${{ runner.os }}-${{ env.STRUT_MOJO_ARCH }}-${{ env.STRUT_MOJO_ASSERT }}-${{ hashFiles('uv.lock', 'scripts/build_mojo_solver.py', 'scripts/mojo_target.py', 'src/mojo/**/*.mojo') }}
 
       # Compiles the solver (type-checks Mojo) and fails on any compiler warning.
       - name: Build Mojo solver

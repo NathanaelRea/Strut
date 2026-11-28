@@ -1,8 +1,8 @@
 from elements.fiber_beam_shear_3d import FiberBeamShear3D
 from elements.force_beam_column_cbdi import CbdiSettings, cbdi_elastic_basic_state
-from collections import List
-from math import sqrt
-from os import abort
+from std.collections import List
+from std.math import sqrt
+from std.os import abort
 
 from elements.corotational3d import (
     Corotational3dState,
@@ -29,18 +29,18 @@ from sections import (
     FiberSection3dResponse,
     fiber_section3d_set_trial_instance,
 )
-from utils import StaticTuple
+from std.utils import StaticTuple
 
 
-alias Beam3dMat3 = StaticTuple[Float64, 9]
-alias Beam3dVec10 = StaticTuple[Float64, 10]
-alias Beam3dMat5 = StaticTuple[Float64, 25]
-alias Beam3dVec5 = StaticTuple[Float64, 5]
-alias Beam3dMat12 = InlineArray[Float64, 144]
-alias Beam3dVec12 = StaticTuple[Float64, 12]
+comptime Beam3dMat3 = StaticTuple[Float64, 9]
+comptime Beam3dVec10 = StaticTuple[Float64, 10]
+comptime Beam3dMat5 = StaticTuple[Float64, 25]
+comptime Beam3dVec5 = StaticTuple[Float64, 5]
+comptime Beam3dMat12 = Array[Float64, 144]
+comptime Beam3dVec12 = StaticTuple[Float64, 12]
 
 
-fn force_beam_column3d_fiber_state_count(num_points: Int) -> Int:
+def force_beam_column3d_fiber_state_count(num_points: Int) -> Int:
     # Basic forces, section deformations, previous basic displacement, tangent, initialized.
     return 5 + 3 * num_points + 6 + 25 + 1
 
@@ -106,7 +106,7 @@ struct ForceBeamColumn3dScratch(Copyable, Movable):
     var section_init_fs23: List[Float64]
     var section_init_fs33: List[Float64]
 
-    fn __init__(out self):
+    def __init__(out self):
         self.corotational_states = []
         self.integration_cache = BeamIntegrationCache()
         self.R = Beam3dMat3(fill=0.0)
@@ -167,7 +167,7 @@ struct ForceBeamColumn3dScratch(Copyable, Movable):
         self.section_init_fs23 = []
         self.section_init_fs33 = []
 
-    fn corotational_trial(mut self, elem_index: Int, u: List[Float64]) -> Corotational3dState:
+    def corotational_trial(mut self, elem_index: Int, u: List[Float64]) -> Corotational3dState:
         if elem_index < 0:
             var state = Corotational3dState()
             state.update(u)
@@ -178,7 +178,7 @@ struct ForceBeamColumn3dScratch(Copyable, Movable):
         return self.corotational_states[elem_index]
 
 
-fn reset_force_beam_column3d_scratch(mut scratch: ForceBeamColumn3dScratch):
+def reset_force_beam_column3d_scratch(mut scratch: ForceBeamColumn3dScratch):
     scratch.integration_cache.is_valid = False
     scratch.geometry_valid.clear()
     scratch.load_valid.clear()
@@ -194,34 +194,34 @@ fn reset_force_beam_column3d_scratch(mut scratch: ForceBeamColumn3dScratch):
     scratch.fixed_end_cache.clear()
 
 
-fn invalidate_force_beam_column3d_load_cache(mut scratch: ForceBeamColumn3dScratch):
+def invalidate_force_beam_column3d_load_cache(mut scratch: ForceBeamColumn3dScratch):
     var ptr = scratch.load_valid.unsafe_ptr()
     for i in range(len(scratch.load_valid)):
-        ptr[i] = False
+        ptr[unsafe_offset=i] = False
 
 
 @always_inline
-fn _mat3_index(row: Int, col: Int) -> Int:
+def _mat3_index(row: Int, col: Int) -> Int:
     return row * 3 + col
 
 
 @always_inline
-fn _mat5_index(row: Int, col: Int) -> Int:
+def _mat5_index(row: Int, col: Int) -> Int:
     return row * 5 + col
 
 
 @always_inline
-fn _mat12_index(row: Int, col: Int) -> Int:
+def _mat12_index(row: Int, col: Int) -> Int:
     return row * 12 + col
 
 
 @always_inline
-fn _zero_static_tuple[size: Int](mut values: StaticTuple[Float64, size]):
+def _zero_static_tuple[size: Int](mut values: StaticTuple[Float64, size]):
     for i in range(size):
         values[i] = 0.0
 
 
-fn _beam3d_rotation_into_static(
+def _beam3d_rotation_into_static(
     x1: Float64,
     y1: Float64,
     z1: Float64,
@@ -233,7 +233,7 @@ fn _beam3d_rotation_into_static(
     _beam3d_rotation_into_static(x1, y1, z1, x2, y2, z2, False, 0.0, 0.0, 0.0, R)
 
 
-fn _beam3d_rotation_into_static(
+def _beam3d_rotation_into_static(
     x1: Float64,
     y1: Float64,
     z1: Float64,
@@ -284,7 +284,7 @@ fn _beam3d_rotation_into_static(
     R[8] = zz
 
 
-fn _element_rotation_into_static(
+def _element_rotation_into_static(
     x1: Float64,
     y1: Float64,
     z1: Float64,
@@ -312,7 +312,7 @@ fn _element_rotation_into_static(
     )
 
 
-fn _element_rotation_into_static(
+def _element_rotation_into_static(
     x1: Float64,
     y1: Float64,
     z1: Float64,
@@ -353,7 +353,7 @@ fn _element_rotation_into_static(
 
 
 @always_inline
-fn _beam3d_transform_u_global_to_local_static(
+def _beam3d_transform_u_global_to_local_static(
     R: Beam3dMat3, u_global: List[Float64], mut u_local: Beam3dVec12
 ):
     var r00 = R[0]
@@ -368,16 +368,16 @@ fn _beam3d_transform_u_global_to_local_static(
     var ug = u_global.unsafe_ptr()
     for block in range(4):
         var offset = 3 * block
-        var g0 = ug[offset]
-        var g1 = ug[offset + 1]
-        var g2 = ug[offset + 2]
+        var g0 = ug[unsafe_offset=offset]
+        var g1 = ug[unsafe_offset=offset + 1]
+        var g2 = ug[unsafe_offset=offset + 2]
         u_local[offset] = r00 * g0 + r01 * g1 + r02 * g2
         u_local[offset + 1] = r10 * g0 + r11 * g1 + r12 * g2
         u_local[offset + 2] = r20 * g0 + r21 * g1 + r22 * g2
 
 
 @always_inline
-fn _beam3d_transform_f_local_to_global_static(
+def _beam3d_transform_f_local_to_global_static(
     R: Beam3dMat3, f_local: Beam3dVec12, mut f_global: List[Float64]
 ):
     if len(f_global) != 12:
@@ -397,13 +397,13 @@ fn _beam3d_transform_f_local_to_global_static(
         var l0 = f_local[offset]
         var l1 = f_local[offset + 1]
         var l2 = f_local[offset + 2]
-        out[offset] = r00 * l0 + r10 * l1 + r20 * l2
-        out[offset + 1] = r01 * l0 + r11 * l1 + r21 * l2
-        out[offset + 2] = r02 * l0 + r12 * l1 + r22 * l2
+        out[unsafe_offset=offset] = r00 * l0 + r10 * l1 + r20 * l2
+        out[unsafe_offset=offset + 1] = r01 * l0 + r11 * l1 + r21 * l2
+        out[unsafe_offset=offset + 2] = r02 * l0 + r12 * l1 + r22 * l2
 
 
 @always_inline
-fn _beam3d_transform_stiffness_local_to_global_flat(
+def _beam3d_transform_stiffness_local_to_global_flat(
     R: Beam3dMat3,
     k_local: Beam3dMat12,
     mut work: Beam3dMat12,
@@ -423,43 +423,45 @@ fn _beam3d_transform_stiffness_local_to_global_flat(
     var r0_v4 = SIMD[DType.float64, 4](r00, r01, r02, 0.0)
     var r1_v4 = SIMD[DType.float64, 4](r10, r11, r12, 0.0)
     var r2_v4 = SIMD[DType.float64, 4](r20, r21, r22, 0.0)
-    var local = UnsafePointer(to=k_local[0])
-    var temp = UnsafePointer(to=work[0])
+    var local = Pointer(to=k_local[0])
+    var temp = Pointer(to=work[0])
     # K R, with R applied independently to the four column triples.
     for row in range(12):
         var row_base = row * 12
 
-        @parameter
-        for col_block in range(4):
+        comptime for col_block in range(4):
             var base = row_base + 3 * col_block
-            var out = r0_v4 * local[base] + r1_v4 * local[base + 1] + r2_v4 * local[base + 2]
-            temp[base] = out[0]
-            temp[base + 1] = out[1]
-            temp[base + 2] = out[2]
+            var out = (
+                r0_v4 * local[unsafe_offset=base]
+                + r1_v4 * local[unsafe_offset=base + 1]
+                + r2_v4 * local[unsafe_offset=base + 2]
+            )
+            temp[unsafe_offset=base] = out[0]
+            temp[unsafe_offset=base + 1] = out[1]
+            temp[unsafe_offset=base + 2] = out[2]
 
     # R transpose times the intermediate. Load whole contiguous row slices
     # instead of extracting individual lanes through a runtime tuple index.
     for row_block in range(4):
         var row = 3 * row_block
-        var w0 = temp + row * 12
-        var w1 = w0 + 12
-        var w2 = w1 + 12
-        var w0_lo = w0.load[width=8]()
-        var w1_lo = w1.load[width=8]()
-        var w2_lo = w2.load[width=8]()
-        var w0_hi = w0.load[width=4](8)
-        var w1_hi = w1.load[width=4](8)
-        var w2_hi = w2.load[width=4](8)
+        var w0 = temp.unsafe_offset(row * 12)
+        var w1 = w0.unsafe_offset(12)
+        var w2 = w1.unsafe_offset(12)
+        var w0_lo = w0.unsafe_load[width=8]()
+        var w1_lo = w1.unsafe_load[width=8]()
+        var w2_lo = w2.unsafe_load[width=8]()
+        var w0_hi = w0.unsafe_load[width=4](8)
+        var w1_hi = w1.unsafe_load[width=4](8)
+        var w2_hi = w2.unsafe_load[width=4](8)
 
-        @parameter
-        for i in range(3):
+        comptime for i in range(3):
             var dst = k_global[row + i].unsafe_ptr()
-            dst.store(0, R[i] * w0_lo + R[3 + i] * w1_lo + R[6 + i] * w2_lo)
-            dst.store(8, R[i] * w0_hi + R[3 + i] * w1_hi + R[6 + i] * w2_hi)
+            dst.unsafe_store(0, R[i] * w0_lo + R[3 + i] * w1_lo + R[6 + i] * w2_lo)
+            dst.unsafe_store(8, R[i] * w0_hi + R[3 + i] * w1_hi + R[6 + i] * w2_hi)
 
 
 @always_inline
-fn _beam3d_write_local_stiffness_col_pair(
+def _beam3d_write_local_stiffness_col_pair(
     col: Int,
     neg_col: Int,
     m0: Float64,
@@ -501,7 +503,7 @@ fn _beam3d_write_local_stiffness_col_pair(
 
 
 @always_inline
-fn _beam3d_write_local_stiffness_col_single(
+def _beam3d_write_local_stiffness_col_single(
     col: Int,
     m0: Float64,
     m1: Float64,
@@ -529,7 +531,7 @@ fn _beam3d_write_local_stiffness_col_single(
 
 
 @always_inline
-fn _beam3d_assemble_local_stiffness_from_basic(
+def _beam3d_assemble_local_stiffness_from_basic(
     k_basic: Beam3dMat5,
     inv_L: Float64,
     torsion_k: Float64,
@@ -604,7 +606,7 @@ fn _beam3d_assemble_local_stiffness_from_basic(
 
 
 @always_inline
-fn _beam3d_assemble_local_force_from_basic(
+def _beam3d_assemble_local_force_from_basic(
     q0: Float64,
     q1: Float64,
     q2: Float64,
@@ -631,7 +633,7 @@ fn _beam3d_assemble_local_force_from_basic(
 
 
 @always_inline
-fn _beam3d_add_axial_geometric_stiffness_flat(
+def _beam3d_add_axial_geometric_stiffness_flat(
     mut k_local: Beam3dMat12, axial_force: Float64, inv_L: Float64
 ):
     var N_over_L = axial_force * inv_L
@@ -646,7 +648,7 @@ fn _beam3d_add_axial_geometric_stiffness_flat(
 
 
 @always_inline
-fn _beam3d_add_axial_geometric_force(
+def _beam3d_add_axial_geometric_force(
     mut f_local: Beam3dVec12, u_local: Beam3dVec12, axial_force: Float64, inv_L: Float64
 ):
     """Add the P-Delta shears of an axial force acting through the chord drift.
@@ -665,7 +667,7 @@ fn _beam3d_add_axial_geometric_force(
 
 
 @always_inline
-fn _invert_3x3_values(
+def _invert_3x3_values(
     a: Float64,
     b: Float64,
     c: Float64,
@@ -675,7 +677,7 @@ fn _invert_3x3_values(
     g: Float64,
     h: Float64,
     i: Float64,
-) -> (Bool, Float64, Float64, Float64, Float64, Float64, Float64, Float64, Float64, Float64,):
+) -> Tuple[Bool, Float64, Float64, Float64, Float64, Float64, Float64, Float64, Float64, Float64,]:
     var co00 = e * i - f * h
     var co01 = -(d * i - f * g)
     var co02 = d * h - e * g
@@ -706,29 +708,27 @@ fn _invert_3x3_values(
 
 
 @always_inline
-fn _invert_5x5_flat_into(mut a: Beam3dMat5, mut inv_out: Beam3dMat5) -> Bool:
-    var a_rows = InlineArray[SIMD[DType.float64, 8], 5](
+def _invert_5x5_flat_into(mut a: Beam3dMat5, mut inv_out: Beam3dMat5) -> Bool:
+    var a_rows: Array[SIMD[DType.float64, 8], 5] = [
         SIMD[DType.float64, 8](a[0], a[1], a[2], a[3], a[4], 0.0, 0.0, 0.0),
         SIMD[DType.float64, 8](a[5], a[6], a[7], a[8], a[9], 0.0, 0.0, 0.0),
         SIMD[DType.float64, 8](a[10], a[11], a[12], a[13], a[14], 0.0, 0.0, 0.0),
         SIMD[DType.float64, 8](a[15], a[16], a[17], a[18], a[19], 0.0, 0.0, 0.0),
         SIMD[DType.float64, 8](a[20], a[21], a[22], a[23], a[24], 0.0, 0.0, 0.0),
-    )
-    var inv_rows = InlineArray[SIMD[DType.float64, 8], 5](
+    ]
+    var inv_rows: Array[SIMD[DType.float64, 8], 5] = [
         SIMD[DType.float64, 8](1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
         SIMD[DType.float64, 8](0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
         SIMD[DType.float64, 8](0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0),
         SIMD[DType.float64, 8](0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0),
         SIMD[DType.float64, 8](0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0),
-    )
+    ]
 
-    @parameter
-    for i in range(5):
+    comptime for i in range(5):
         var pivot = i
         var max_val = abs(a_rows[i][i])
 
-        @parameter
-        for r in range(i + 1, 5):
+        comptime for r in range(i + 1, 5):
             var abs_val = abs(a_rows[r][i])
             if abs_val > max_val:
                 max_val = abs_val
@@ -750,17 +750,13 @@ fn _invert_5x5_flat_into(mut a: Beam3dMat5, mut inv_out: Beam3dMat5) -> Bool:
         a_rows[i] = ai
         inv_rows[i] = invi
 
-        @parameter
-        for r in range(5):
-
-            @parameter
-            if r != i:
+        comptime for r in range(5):
+            comptime if r != i:
                 var factor = a_rows[r][i]
                 a_rows[r] -= factor * ai
                 inv_rows[r] -= factor * invi
 
-    @parameter
-    for r in range(5):
+    comptime for r in range(5):
         var row = inv_rows[r]
         var base = r * 5
         inv_out[base] = row[0]
@@ -771,15 +767,15 @@ fn _invert_5x5_flat_into(mut a: Beam3dMat5, mut inv_out: Beam3dMat5) -> Bool:
     return True
 
 
-fn _ensure_force_beam_column3d_cache_slot(mut scratch: ForceBeamColumn3dScratch, elem_index: Int):
+def _ensure_force_beam_column3d_cache_slot(mut scratch: ForceBeamColumn3dScratch, elem_index: Int):
     if elem_index < 0:
         return
     var needed = elem_index + 1
     if len(scratch.geometry_valid) < needed:
         # Elements arrive in index order, so grow capacity geometrically; the
         # lengths below stay exact because callers test them for cache hits.
-        if scratch.geometry_valid.capacity < needed:
-            var capacity = max(needed, 2 * scratch.geometry_valid.capacity)
+        if scratch.geometry_valid.capacity() < needed:
+            var capacity = max(needed, 2 * scratch.geometry_valid.capacity())
             scratch.geometry_valid.reserve(capacity)
             scratch.load_valid.reserve(capacity)
             scratch.load_has_nonzero.reserve(capacity)
@@ -800,7 +796,7 @@ fn _ensure_force_beam_column3d_cache_slot(mut scratch: ForceBeamColumn3dScratch,
             scratch.fixed_end_cache.append(Beam3dVec10(fill=0.0))
 
 
-fn _ensure_force_beam_column3d_geometry_cache(
+def _ensure_force_beam_column3d_geometry_cache(
     elem_index: Int,
     x1: Float64,
     y1: Float64,
@@ -815,7 +811,7 @@ fn _ensure_force_beam_column3d_geometry_cache(
     )
 
 
-fn _ensure_force_beam_column3d_geometry_cache(
+def _ensure_force_beam_column3d_geometry_cache(
     elem_index: Int,
     x1: Float64,
     y1: Float64,
@@ -851,7 +847,7 @@ fn _ensure_force_beam_column3d_geometry_cache(
     scratch.geometry_valid[elem_index] = True
 
 
-fn _ensure_force_beam_column3d_load_cache(
+def _ensure_force_beam_column3d_load_cache(
     elem_index: Int,
     integration: String,
     num_int_pts: Int,
@@ -902,9 +898,9 @@ fn _ensure_force_beam_column3d_load_cache(
             scratch.integration_cache.xis[ip] * L,
             L,
         )
-        axial_ptr[offset + ip] = loads[0]
-        my_ptr[offset + ip] = loads[1]
-        mz_ptr[offset + ip] = loads[2]
+        axial_ptr[unsafe_offset=offset + ip] = loads[0]
+        my_ptr[unsafe_offset=offset + ip] = loads[1]
+        mz_ptr[unsafe_offset=offset + ip] = loads[2]
 
     var fixed = beam3d_basic_fixed_end_and_reactions(
         element_loads, elem_load_offsets, elem_load_pool, elem_index, load_scale, L
@@ -925,9 +921,9 @@ fn _ensure_force_beam_column3d_load_cache(
 
 
 @always_inline
-fn _fiber_section3d_response_flexibility(
+def _fiber_section3d_response_flexibility(
     resp: FiberSection3dResponse,
-) -> (Bool, Float64, Float64, Float64, Float64, Float64, Float64):
+) -> Tuple[Bool, Float64, Float64, Float64, Float64, Float64, Float64]:
     var inv_sec = _invert_3x3_values(
         resp.k11,
         resp.k12,
@@ -953,7 +949,7 @@ fn _fiber_section3d_response_flexibility(
 
 
 @always_inline
-fn _accum_basic_flexibility_ip(
+def _accum_basic_flexibility_ip(
     mut f_basic: Beam3dMat5,
     wL: Float64,
     b_mi: Float64,
@@ -1016,7 +1012,7 @@ fn _accum_basic_flexibility_ip(
     f_basic[24] += wf22 * b_mj2
 
 
-fn _ensure_force_beam_column3d_section_history_capacity(
+def _ensure_force_beam_column3d_section_history_capacity(
     mut scratch: ForceBeamColumn3dScratch, num_int_pts: Int
 ):
     if len(scratch.section_vs_eps0) >= num_int_pts:
@@ -1053,7 +1049,7 @@ fn _ensure_force_beam_column3d_section_history_capacity(
     scratch.section_init_fs33.resize(num_int_pts, 0.0)
 
 
-fn _restore_force_beam_column3d_predictor_state(
+def _restore_force_beam_column3d_predictor_state(
     mut force_basic_q_state: List[Float64],
     force_basic_q_offset: Int,
     num_int_pts: Int,
@@ -1080,7 +1076,7 @@ fn _restore_force_beam_column3d_predictor_state(
         force_basic_q_state[kz_offset + ip] = section_kz[ip]
 
 
-fn _force_beam_column3d_try_increment[
+def _force_beam_column3d_try_increment[
     has_shear: Bool
 ](
     L: Float64,
@@ -1104,7 +1100,7 @@ fn _force_beam_column3d_try_increment[
     dv_trial4: Float64,
     shear: FiberBeamShear3D,
     use_initial_section_flexibility: Int,
-) -> (Bool, Float64, Float64, Float64, Float64, Float64):
+) -> Tuple[Bool, Float64, Float64, Float64, Float64, Float64]:
     var q0 = force_basic_q_state[force_basic_q_offset]
     var q1 = force_basic_q_state[force_basic_q_offset + 1]
     var q2 = force_basic_q_state[force_basic_q_offset + 2]
@@ -1190,8 +1186,7 @@ fn _force_beam_column3d_try_increment[
             predictor_f, wL, xi - 1.0, xi, sf11, sf12, sf13, sf22, sf23, sf33
         )
 
-    @parameter
-    if has_shear:
+    comptime if has_shear:
         shear.add_flexibility(predictor_f)
     var predictor_f_copy = predictor_f
     if _invert_5x5_flat_into(predictor_f_copy, scratch.k_basic_flat):
@@ -1339,8 +1334,7 @@ fn _force_beam_column3d_try_increment[
                 scratch.f_basic_flat, wL, b_mi, b_mj, sf11, sf12, sf13, sf22, sf23, sf33
             )
 
-        @parameter
-        if has_shear:
+        comptime if has_shear:
             shear.add_flexibility(scratch.f_basic_flat)
             var vy = shear.y_deformation(q1, q2)
             var vz = shear.z_deformation(q3, q4)
@@ -1431,9 +1425,9 @@ fn _force_beam_column3d_try_increment[
 
 
 @always_inline
-fn _force_beam_column3d_basic_state(
+def _force_beam_column3d_basic_state(
     u_local: Beam3dVec12, inv_L: Float64
-) -> (Float64, Float64, Float64, Float64, Float64, Float64):
+) -> Tuple[Float64, Float64, Float64, Float64, Float64, Float64]:
     var chord_z = (u_local[7] - u_local[1]) * inv_L
     var chord_y = (u_local[8] - u_local[2]) * inv_L
     return (
@@ -1446,7 +1440,7 @@ fn _force_beam_column3d_basic_state(
     )
 
 
-fn force_beam_column3d_global_tangent_and_internal(
+def force_beam_column3d_global_tangent_and_internal(
     x1: Float64,
     y1: Float64,
     z1: Float64,
@@ -1490,7 +1484,7 @@ fn force_beam_column3d_global_tangent_and_internal(
     )
 
 
-fn force_beam_column3d_global_tangent_and_internal(
+def force_beam_column3d_global_tangent_and_internal(
     x1: Float64,
     y1: Float64,
     z1: Float64,
@@ -1546,7 +1540,7 @@ fn force_beam_column3d_global_tangent_and_internal(
     )
 
 
-fn force_beam_column3d_global_tangent_and_internal(
+def force_beam_column3d_global_tangent_and_internal(
     x1: Float64,
     y1: Float64,
     z1: Float64,
@@ -1588,7 +1582,7 @@ fn force_beam_column3d_global_tangent_and_internal(
     )
 
 
-fn force_beam_column3d_global_tangent_and_internal(
+def force_beam_column3d_global_tangent_and_internal(
     x1: Float64,
     y1: Float64,
     z1: Float64,
@@ -1636,7 +1630,7 @@ fn force_beam_column3d_global_tangent_and_internal(
     )
 
 
-fn force_beam_column3d_global_tangent_and_internal(
+def force_beam_column3d_global_tangent_and_internal(
     elem_index: Int,
     x1: Float64,
     y1: Float64,
@@ -1688,7 +1682,7 @@ fn force_beam_column3d_global_tangent_and_internal(
     )
 
 
-fn force_beam_column3d_global_tangent_and_internal(
+def force_beam_column3d_global_tangent_and_internal(
     elem_index: Int,
     x1: Float64,
     y1: Float64,
@@ -1756,7 +1750,7 @@ fn force_beam_column3d_global_tangent_and_internal(
     )
 
 
-fn force_beam_column3d_global_tangent_and_internal(
+def force_beam_column3d_global_tangent_and_internal(
     elem_index: Int,
     x1: Float64,
     y1: Float64,
@@ -2052,7 +2046,7 @@ fn force_beam_column3d_global_tangent_and_internal(
     _beam3d_transform_f_local_to_global_static(scratch.R, scratch.f_local, f_global_out)
 
 
-fn _force_beam_column3d_corotational_response(
+def _force_beam_column3d_corotational_response(
     trial: Corotational3dTrial,
     q0: Float64,
     q1: Float64,
@@ -2094,13 +2088,13 @@ fn _force_beam_column3d_corotational_response(
         force[k + 6] += scratch.R[k + 3] * p2 + scratch.R[k + 6] * p4
 
 
-fn _elastic_bending_with_shear(
+def _elastic_bending_with_shear(
     length: Float64,
     ei: Float64,
     ga: Float64,
     quadrature: BeamIntegrationCache,
     load: StaticTuple[Float64, 3],
-) -> (Float64, Float64, Float64, Float64, Float64):
+) -> Tuple[Float64, Float64, Float64, Float64, Float64]:
     var f11 = 0.0
     var f12 = 0.0
     var f22 = 0.0
@@ -2123,7 +2117,7 @@ fn _elastic_bending_with_shear(
     return (k11, k12, k22, -k11 * v1 - k12 * v2, -k12 * v1 - k22 * v2)
 
 
-fn force_beam_column3d_fiber_global_tangent_and_internal(
+def force_beam_column3d_fiber_global_tangent_and_internal(
     x1: Float64,
     y1: Float64,
     z1: Float64,
@@ -2183,7 +2177,7 @@ fn force_beam_column3d_fiber_global_tangent_and_internal(
     )
 
 
-fn force_beam_column3d_fiber_global_tangent_and_internal(
+def force_beam_column3d_fiber_global_tangent_and_internal(
     x1: Float64,
     y1: Float64,
     z1: Float64,
@@ -2255,7 +2249,7 @@ fn force_beam_column3d_fiber_global_tangent_and_internal(
     )
 
 
-fn force_beam_column3d_fiber_global_tangent_and_internal(
+def force_beam_column3d_fiber_global_tangent_and_internal(
     x1: Float64,
     y1: Float64,
     z1: Float64,
@@ -2313,7 +2307,7 @@ fn force_beam_column3d_fiber_global_tangent_and_internal(
     )
 
 
-fn force_beam_column3d_fiber_global_tangent_and_internal(
+def force_beam_column3d_fiber_global_tangent_and_internal(
     x1: Float64,
     y1: Float64,
     z1: Float64,
@@ -2377,7 +2371,7 @@ fn force_beam_column3d_fiber_global_tangent_and_internal(
     )
 
 
-fn force_beam_column3d_fiber_global_tangent_and_internal(
+def force_beam_column3d_fiber_global_tangent_and_internal(
     elem_index: Int,
     x1: Float64,
     y1: Float64,
@@ -2445,7 +2439,7 @@ fn force_beam_column3d_fiber_global_tangent_and_internal(
     )
 
 
-fn force_beam_column3d_fiber_global_tangent_and_internal(
+def force_beam_column3d_fiber_global_tangent_and_internal(
     elem_index: Int,
     x1: Float64,
     y1: Float64,
@@ -2519,7 +2513,7 @@ fn force_beam_column3d_fiber_global_tangent_and_internal(
     )
 
 
-fn force_beam_column3d_fiber_global_tangent_and_internal(
+def force_beam_column3d_fiber_global_tangent_and_internal(
     elem_index: Int,
     x1: Float64,
     y1: Float64,
@@ -2631,7 +2625,7 @@ fn force_beam_column3d_fiber_global_tangent_and_internal(
         )
 
 
-fn _force_beam_column3d_fiber_with_section[
+def _force_beam_column3d_fiber_with_section[
     has_shear: Bool
 ](
     elem_index: Int,
@@ -2827,8 +2821,7 @@ fn _force_beam_column3d_fiber_with_section[
     _ensure_force_beam_column3d_section_history_capacity(scratch, num_int_pts)
     var shear = FiberBeamShear3D(0.0, 0.0, 0.0, 0.0)
 
-    @parameter
-    if has_shear:
+    comptime if has_shear:
         shear.flexibility_y = sec_def.added_shear_flexibility_y * inv_L
         shear.flexibility_z = sec_def.added_shear_flexibility_z * inv_L
         if has_elem_loads:
@@ -2851,8 +2844,7 @@ fn _force_beam_column3d_fiber_with_section[
     var accepted_q3 = force_basic_q_state[force_basic_q_offset + 3]
     var accepted_q4 = force_basic_q_state[force_basic_q_offset + 4]
 
-    @parameter
-    if has_shear:
+    comptime if has_shear:
         var previous_vy = shear.y_deformation(accepted_q1, accepted_q2)
         var previous_vz = shear.z_deformation(accepted_q3, accepted_q4)
         accepted_basic_1 += previous_vy
@@ -3066,7 +3058,7 @@ fn _force_beam_column3d_fiber_with_section[
     _beam3d_transform_f_local_to_global_static(scratch.R, scratch.f_local, f_global_out)
 
 
-fn force_beam_column3d_fiber_section_response(
+def force_beam_column3d_fiber_section_response(
     x1: Float64,
     y1: Float64,
     z1: Float64,
@@ -3124,7 +3116,7 @@ fn force_beam_column3d_fiber_section_response(
     )
 
 
-fn force_beam_column3d_fiber_section_response(
+def force_beam_column3d_fiber_section_response(
     x1: Float64,
     y1: Float64,
     z1: Float64,

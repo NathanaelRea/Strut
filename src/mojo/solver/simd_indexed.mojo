@@ -1,5 +1,5 @@
-from collections import List
-from sys import simd_width_of
+from std.collections import List
+from std.sys import simd_width_of
 
 from solver.simd_contiguous import (
     load_float64_contiguous_simd,
@@ -7,39 +7,37 @@ from solver.simd_contiguous import (
 )
 
 
-alias FLOAT64_SIMD_WIDTH = simd_width_of[DType.float64]()
+comptime FLOAT64_SIMD_WIDTH = simd_width_of[DType.float64]()
 
 
 @always_inline
-fn gather_float64_by_index_simd[
+def gather_float64_by_index_simd[
     width: Int
 ](indices: List[Int], start: Int, src: List[Float64]) -> SIMD[DType.float64, width]:
     var vec = SIMD[DType.float64, width](0.0)
 
-    @parameter
-    for lane in range(width):
+    comptime for lane in range(width):
         vec[lane] = src[indices[start + lane]]
     return vec
 
 
 @always_inline
-fn gather_float64_by_index(
+def gather_float64_by_index(
     indices: List[Int], start: Int, src: List[Float64]
 ) -> SIMD[DType.float64, FLOAT64_SIMD_WIDTH]:
     return gather_float64_by_index_simd[FLOAT64_SIMD_WIDTH](indices, start, src)
 
 
 @always_inline
-fn scatter_float64_by_index_simd[
+def scatter_float64_by_index_simd[
     width: Int
 ](indices: List[Int], start: Int, mut dst: List[Float64], vec: SIMD[DType.float64, width],):
-    @parameter
-    for lane in range(width):
+    comptime for lane in range(width):
         dst[indices[start + lane]] = vec[lane]
 
 
 @always_inline
-fn scatter_float64_by_index(
+def scatter_float64_by_index(
     indices: List[Int],
     start: Int,
     mut dst: List[Float64],
@@ -49,16 +47,15 @@ fn scatter_float64_by_index(
 
 
 @always_inline
-fn scatter_add_float64_by_index_simd[
+def scatter_add_float64_by_index_simd[
     width: Int
 ](indices: List[Int], start: Int, mut dst: List[Float64], vec: SIMD[DType.float64, width],):
-    @parameter
-    for lane in range(width):
+    comptime for lane in range(width):
         dst[indices[start + lane]] += vec[lane]
 
 
 @always_inline
-fn scatter_add_float64_by_index(
+def scatter_add_float64_by_index(
     indices: List[Int],
     start: Int,
     mut dst: List[Float64],
@@ -68,7 +65,7 @@ fn scatter_add_float64_by_index(
 
 
 @always_inline
-fn vectorize_indexed_gather_unary_map_to_contiguous_float64_simd[
+def vectorize_indexed_gather_unary_map_to_contiguous_float64_simd[
     simd_width: Int
 ](
     indices: List[Int],
@@ -96,7 +93,7 @@ fn vectorize_indexed_gather_unary_map_to_contiguous_float64_simd[
 
 
 @always_inline
-fn vectorize_contiguous_unary_map_to_indexed_scatter_float64_simd[
+def vectorize_contiguous_unary_map_to_indexed_scatter_float64_simd[
     simd_width: Int
 ](
     src: List[Float64],

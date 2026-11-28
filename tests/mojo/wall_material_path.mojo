@@ -1,11 +1,11 @@
-from collections import InlineArray
+from std.collections import Array
 from materials import UniMaterialDef, UniMaterialState, uniaxial_commit
 from materials import uniaxial_revert_trial, uniaxial_set_trial_strain
-from sys.arg import argv
+from std.sys.arg import argv
 from tag_types import UniMaterialTypeTag
 
 
-fn main() raises:
+def main() raises:
     var args = argv()
     var kind = String(args[1])
     var commit_interval = Int(String(args[2]))
@@ -29,7 +29,7 @@ fn main() raises:
     elif kind == "ModIMKPeakOriented":
         definition = UniMaterialDef(
             UniMaterialTypeTag.ModIMKPeakOriented,
-            InlineArray[Float64, 24](
+            [
                 15000.0,
                 0.01,
                 0.02,
@@ -54,7 +54,7 @@ fn main() raises:
                 1.0,
                 0.9,
                 2.0,
-            ),
+            ],
         )
     else:
         var gap_close = 1.0 if kind == "ConcreteCM-gap" else 0.0

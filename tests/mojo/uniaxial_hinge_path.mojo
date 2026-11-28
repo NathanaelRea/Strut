@@ -1,4 +1,4 @@
-from collections import InlineArray
+from std.collections import Array
 from materials import (
     UniMaterialDef,
     UniMaterialState,
@@ -7,16 +7,16 @@ from materials import (
     uniaxial_set_trial_strain,
 )
 from materials.uniaxial.min_max import StrainLimits
-from sys.arg import argv
+from std.sys.arg import argv
 from tag_types import UniMaterialTypeTag
-from testing import assert_equal
+from std.testing import assert_equal
 
 
-def main():
+def main() raises:
     var args = argv()
     var interval = atol(args[2])
     var param_count = atol(args[3])
-    var params = InlineArray[Float64, 24](fill=0.0)
+    var params = Array[Float64, 24](fill=0.0)
     for i in range(param_count):
         params[i] = atof(args[4 + i])
     var model = args[1]

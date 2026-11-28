@@ -1,7 +1,7 @@
 from materials.uniaxial.core import UniMaterialDefinition, UniMaterialPointState
 
 
-fn elastic_pp_set_trial(
+def elastic_pp_set_trial(
     material: UniMaterialDefinition, mut state: UniMaterialPointState, strain: Float64
 ):
     var E = material.p0

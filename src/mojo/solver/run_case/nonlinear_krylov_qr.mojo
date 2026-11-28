@@ -1,8 +1,8 @@
-from collections import List
-from math import sqrt
+from std.collections import List
+from std.math import sqrt
 
 
-fn krylov_apply_qr_acceleration(
+def krylov_apply_qr_acceleration(
     mut update: List[Float64],
     history_v: List[List[Float64]],
     mut history_av: List[List[Float64]],

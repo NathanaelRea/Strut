@@ -1,6 +1,6 @@
-from collections import InlineArray, List
-from math import atan2, hypot, sqrt
-from os import abort
+from std.collections import Array, List
+from std.math import atan2, hypot, sqrt
+from std.os import abort
 
 from solver.run_case.input_types import ElementLoadInput
 from tag_types import ElementLoadTypeTag
@@ -8,7 +8,7 @@ from tag_types import ElementLoadTypeTag
 from elements.utils import _zero_matrix
 
 
-fn _beam2d_transform_u_global_to_local(
+def _beam2d_transform_u_global_to_local(
     c: Float64, s: Float64, u_global: List[Float64]
 ) -> List[Float64]:
     var u_local: List[Float64] = []
@@ -22,20 +22,20 @@ fn _beam2d_transform_u_global_to_local(
     return u_local^
 
 
-fn _beam2d_transform_force_local_to_global_array(
-    c: Float64, s: Float64, f_local: InlineArray[Float64, 6]
-) -> InlineArray[Float64, 6]:
-    var f_global = InlineArray[Float64, 6](fill=0.0)
+def _beam2d_transform_force_local_to_global_array(
+    c: Float64, s: Float64, f_local: Array[Float64, 6]
+) -> Array[Float64, 6]:
+    var f_global = Array[Float64, 6](fill=0.0)
     f_global[0] = c * f_local[0] - s * f_local[1]
     f_global[1] = s * f_local[0] + c * f_local[1]
     f_global[2] = f_local[2]
     f_global[3] = c * f_local[3] - s * f_local[4]
     f_global[4] = s * f_local[3] + c * f_local[4]
     f_global[5] = f_local[5]
-    return f_global
+    return f_global^
 
 
-fn _beam2d_transform_force_local_to_global(
+def _beam2d_transform_force_local_to_global(
     c: Float64, s: Float64, f_local: List[Float64]
 ) -> List[Float64]:
     var f_global: List[Float64] = []
@@ -54,10 +54,10 @@ fn _beam2d_transform_force_local_to_global(
 # of a load step for a model with a handful of elements.
 
 
-fn _beam2d_local_stiffness_array(
+def _beam2d_local_stiffness_array(
     E: Float64, A: Float64, I: Float64, L: Float64
-) -> InlineArray[Float64, 36]:
-    var k = InlineArray[Float64, 36](fill=0.0)
+) -> Array[Float64, 36]:
+    var k = Array[Float64, 36](fill=0.0)
 
     var EA_L = E * A / L
     var EI = E * I
@@ -89,13 +89,13 @@ fn _beam2d_local_stiffness_array(
     k[34] = -6.0 * EI / L2
     k[35] = 4.0 * EI / L
 
-    return k
+    return k^
 
 
-fn _beam2d_rotate_stiffness_array(
-    c: Float64, s: Float64, k_local: InlineArray[Float64, 36]
-) -> InlineArray[Float64, 36]:
-    var tmp = InlineArray[Float64, 36](fill=0.0)
+def _beam2d_rotate_stiffness_array(
+    c: Float64, s: Float64, k_local: Array[Float64, 36]
+) -> Array[Float64, 36]:
+    var tmp = Array[Float64, 36](fill=0.0)
     for i in range(6):
         var row = i * 6
         var r0 = k_local[row]
@@ -109,7 +109,7 @@ fn _beam2d_rotate_stiffness_array(
         tmp[row + 4] = s * r3 + c * r4
         tmp[row + 5] = k_local[row + 5]
 
-    var k_global = InlineArray[Float64, 36](fill=0.0)
+    var k_global = Array[Float64, 36](fill=0.0)
     for j in range(6):
         var t0 = tmp[j]
         var t1 = tmp[6 + j]
@@ -122,10 +122,10 @@ fn _beam2d_rotate_stiffness_array(
         k_global[24 + j] = s * t3 + c * t4
         k_global[30 + j] = tmp[30 + j]
 
-    return k_global
+    return k_global^
 
 
-fn _beam2d_matrix_from_array(k: InlineArray[Float64, 36]) -> List[List[Float64]]:
+def _beam2d_matrix_from_array(k: Array[Float64, 36]) -> List[List[Float64]]:
     var out = List[List[Float64]](capacity=6)
     for i in range(6):
         var row = List[Float64](capacity=6)
@@ -135,17 +135,17 @@ fn _beam2d_matrix_from_array(k: InlineArray[Float64, 36]) -> List[List[Float64]]
     return out^
 
 
-fn _beam2d_transform_stiffness_local_to_global(
+def _beam2d_transform_stiffness_local_to_global(
     c: Float64, s: Float64, k_local: List[List[Float64]]
 ) -> List[List[Float64]]:
-    var flat = InlineArray[Float64, 36](fill=0.0)
+    var flat = Array[Float64, 36](fill=0.0)
     for i in range(6):
         for j in range(6):
             flat[i * 6 + j] = k_local[i][j]
     return _beam2d_matrix_from_array(_beam2d_rotate_stiffness_array(c, s, flat))
 
 
-fn _beam2d_global_stiffness_array(
+def _beam2d_global_stiffness_array(
     E: Float64,
     A: Float64,
     I: Float64,
@@ -153,7 +153,7 @@ fn _beam2d_global_stiffness_array(
     y1: Float64,
     x2: Float64,
     y2: Float64,
-) -> InlineArray[Float64, 36]:
+) -> Array[Float64, 36]:
     var dx = x2 - x1
     var dy = y2 - y1
     var L = hypot(dx, dy)
@@ -165,7 +165,7 @@ fn _beam2d_global_stiffness_array(
     return _beam2d_rotate_stiffness_array(c, s, _beam2d_local_stiffness_array(E, A, I, L))
 
 
-fn _beam2d_pdelta_global_stiffness_array(
+def _beam2d_pdelta_global_stiffness_array(
     E: Float64,
     A: Float64,
     I: Float64,
@@ -174,7 +174,7 @@ fn _beam2d_pdelta_global_stiffness_array(
     x2: Float64,
     y2: Float64,
     u_elem_global: List[Float64],
-) -> InlineArray[Float64, 36]:
+) -> Array[Float64, 36]:
     var dx = x2 - x1
     var dy = y2 - y1
     var L = hypot(dx, dy)
@@ -198,11 +198,11 @@ fn _beam2d_pdelta_global_stiffness_array(
     return _beam2d_rotate_stiffness_array(c, s, k_local)
 
 
-fn beam_local_stiffness(E: Float64, A: Float64, I: Float64, L: Float64) -> List[List[Float64]]:
+def beam_local_stiffness(E: Float64, A: Float64, I: Float64, L: Float64) -> List[List[Float64]]:
     return _beam2d_matrix_from_array(_beam2d_local_stiffness_array(E, A, I, L))
 
 
-fn beam_global_stiffness(
+def beam_global_stiffness(
     E: Float64,
     A: Float64,
     I: Float64,
@@ -214,7 +214,7 @@ fn beam_global_stiffness(
     return _beam2d_matrix_from_array(_beam2d_global_stiffness_array(E, A, I, x1, y1, x2, y2))
 
 
-fn beam2d_global_stiffness_flat(
+def beam2d_global_stiffness_flat(
     E: Float64,
     A: Float64,
     I: Float64,
@@ -230,7 +230,7 @@ fn beam2d_global_stiffness_flat(
         k_flat[i] = k[i]
 
 
-fn beam2d_pdelta_global_stiffness_flat(
+def beam2d_pdelta_global_stiffness_flat(
     E: Float64,
     A: Float64,
     I: Float64,
@@ -247,7 +247,7 @@ fn beam2d_pdelta_global_stiffness_flat(
         k_flat[i] = k[i]
 
 
-fn beam_uniform_load_global_2d(
+def beam_uniform_load_global_2d(
     x1: Float64,
     y1: Float64,
     x2: Float64,
@@ -275,7 +275,7 @@ fn beam_uniform_load_global_2d(
     return _beam2d_transform_force_local_to_global(c, s, f_local)
 
 
-fn beam_uniform_load_global(
+def beam_uniform_load_global(
     x1: Float64,
     y1: Float64,
     x2: Float64,
@@ -285,7 +285,7 @@ fn beam_uniform_load_global(
     return beam_uniform_load_global_2d(x1, y1, x2, y2, w, 0.0)
 
 
-fn beam2d_element_load_global_array(
+def beam2d_element_load_global_array(
     element_loads: List[ElementLoadInput],
     elem_load_offsets: List[Int],
     elem_load_pool: List[Int],
@@ -295,8 +295,8 @@ fn beam2d_element_load_global_array(
     y1: Float64,
     x2: Float64,
     y2: Float64,
-) -> InlineArray[Float64, 6]:
-    var f_local = InlineArray[Float64, 6](fill=0.0)
+) -> Array[Float64, 6]:
+    var f_local = Array[Float64, 6](fill=0.0)
     if load_scale == 0.0:
         return _beam2d_transform_force_local_to_global_array(1.0, 0.0, f_local)
 
@@ -337,7 +337,7 @@ fn beam2d_element_load_global_array(
     return _beam2d_transform_force_local_to_global_array(c, s, f_local)
 
 
-fn beam2d_element_load_global(
+def beam2d_element_load_global(
     element_loads: List[ElementLoadInput],
     elem_load_offsets: List[Int],
     elem_load_pool: List[Int],
@@ -357,7 +357,7 @@ fn beam2d_element_load_global(
     return out^
 
 
-fn beam2d_pdelta_global_stiffness(
+def beam2d_pdelta_global_stiffness(
     E: Float64,
     A: Float64,
     I: Float64,
@@ -372,7 +372,7 @@ fn beam2d_pdelta_global_stiffness(
     )
 
 
-fn beam2d_pdelta_global_internal_force(
+def beam2d_pdelta_global_internal_force(
     E: Float64,
     A: Float64,
     I: Float64,
@@ -408,7 +408,7 @@ fn beam2d_pdelta_global_internal_force(
     return _beam2d_transform_force_local_to_global(c, s, [-N, shear, m_i, N, -shear, m_j])
 
 
-fn beam2d_corotational_global_tangent_and_internal(
+def beam2d_corotational_global_tangent_and_internal(
     E: Float64,
     A: Float64,
     I: Float64,
@@ -550,7 +550,7 @@ fn beam2d_corotational_global_tangent_and_internal(
     f_global = _beam2d_transform_force_local_to_global(c, s, pl)
 
 
-fn beam2d_corotational_global_stiffness(
+def beam2d_corotational_global_stiffness(
     E: Float64,
     A: Float64,
     I: Float64,
@@ -577,7 +577,7 @@ fn beam2d_corotational_global_stiffness(
     return k_global^
 
 
-fn beam2d_corotational_global_internal_force(
+def beam2d_corotational_global_internal_force(
     E: Float64,
     A: Float64,
     I: Float64,

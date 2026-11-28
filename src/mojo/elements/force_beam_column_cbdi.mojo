@@ -8,11 +8,11 @@ struct CbdiSettings(ImplicitlyCopyable, Movable):
     var max_iters: Int
     var tolerance: Float64
 
-    fn enabled(self) -> Bool:
+    def enabled(self) -> Bool:
         return self.max_iters > 0
 
 
-fn _curvature_influence(xis: List[Float64], length: Float64) -> List[List[Float64]]:
+def _curvature_influence(xis: List[Float64], length: Float64) -> List[List[Float64]]:
     # Twice integrate the interpolating curvature polynomial and impose
     # zero transverse displacement at both element ends.
     var n = len(xis)
@@ -40,7 +40,7 @@ fn _curvature_influence(xis: List[Float64], length: Float64) -> List[List[Float6
     return influence^
 
 
-fn cbdi_elastic_curvature(
+def cbdi_elastic_curvature(
     length: Float64,
     ei: Float64,
     integration: String,
@@ -65,7 +65,7 @@ fn cbdi_elastic_curvature(
     return gaussian_elimination(matrix, moments)[point]
 
 
-fn cbdi_elastic_basic_state(
+def cbdi_elastic_basic_state(
     length: Float64,
     axial_rigidity: Float64,
     bending_rigidities: List[Float64],

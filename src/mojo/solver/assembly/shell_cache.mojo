@@ -10,7 +10,7 @@ from elements.shell_asd_transform import (
 )
 from elements.shell_discrete_kirchhoff import discrete_kirchhoff_geometry
 from sections.plate_fiber import elastic_plate_fiber_section_tangent
-from collections import InlineArray, List
+from std.collections import Array, List
 from elements.shell4 import (
     SHELL4_DOFS,
     SHELL4_GEOMETRY_SIZE,
@@ -25,7 +25,7 @@ from elements.shell4 import (
 from elements.shell_mass import ShellMass
 from elements.shell_nldkgq import ShellNLDKGQState
 from materials.concrete_s import ConcreteSState
-from os import abort
+from std.os import abort
 from sections import LayeredShellSectionDef
 from solver.assembly.parallel_elements import ParallelElementWork
 from solver.run_case.input_types import ElementInput, NodeInput, SectionInput
@@ -33,10 +33,10 @@ from tag_types import GeomTransfTag
 
 
 # Bound result storage to about 2.5 MB, even for very large models.
-alias _BATCH_SIZE = 512
+comptime _BATCH_SIZE = 512
 # The estimate charges for each Gauss point and its nonlinear layers, plus
 # the force and tangent work. Cached elastic shells only apply a matrix.
-alias _MINIMUM_WORK = 1024
+comptime _MINIMUM_WORK = 1024
 
 
 @fieldwise_init
@@ -50,7 +50,7 @@ struct ShellAssemblyEntry(ImplicitlyCopyable, Movable):
     var corotational_index: Int
 
     @always_inline
-    fn uses_cached_matrix(self) -> Bool:
+    def uses_cached_matrix(self) -> Bool:
         return self.section < 0 and self.nonlinear_index < 0 and self.corotational_index < 0
 
 
@@ -79,7 +79,7 @@ struct ShellAssemblyCache(Movable):
     var work: ParallelElementWork
     var has_alternative_shells: Bool
 
-    fn __init__(out self):
+    def __init__(out self):
         self.entry_by_element = []
         self.entries = []
         self.masses = []
@@ -91,7 +91,7 @@ struct ShellAssemblyCache(Movable):
         self.work = ParallelElementWork()
         self.has_alternative_shells = False
 
-    fn commit_layered_states(mut self):
+    def commit_layered_states(mut self):
         """Commit every ConcreteS trial state. Rebar states commit with the uniaxial list."""
         for i in range(len(self.concrete_states)):
             self.concrete_states[i].commit()
@@ -100,13 +100,13 @@ struct ShellAssemblyCache(Movable):
         for i in range(len(self.corotational)):
             self.corotational[i].commit()
 
-    fn revert_trial(mut self):
+    def revert_trial(mut self):
         for i in range(len(self.nonlinear)):
             self.nonlinear[i].revert()
         for i in range(len(self.corotational)):
             self.corotational[i].revert()
 
-    fn prepare(
+    def prepare(
         mut self,
         shell_indices: List[Int],
         elements: List[ElementInput],
@@ -156,7 +156,7 @@ struct ShellAssemblyCache(Movable):
 
         var layer_offset = 0
         var elastic_offset = 0
-        var geometry = InlineArray[Float64, SHELL4_GEOMETRY_SIZE](fill=0.0)
+        var geometry = Array[Float64, SHELL4_GEOMETRY_SIZE](fill=0.0)
         for e in shell_indices:
             ref elem = elements[e]
             ref sec = sections[elem.section]
@@ -199,7 +199,7 @@ struct ShellAssemblyCache(Movable):
                 self.nonlinear.append(state^)
             self.entry_by_element[e] = len(self.entries)
             if elem.type == "ASDShellQ4":
-                var tangent: InlineArray[Float64, 64]
+                var tangent: Array[Float64, 64]
                 if sec.type == "LayeredShellSection":
                     ref definition = layered_sections[section_index[elem.section]]
                     if len(definition.rebars) != 0 or len(definition.concretes) != 0:
@@ -215,16 +215,16 @@ struct ShellAssemblyCache(Movable):
                 var frame = ASDFrame(points)
                 var gp_geometry = asd_shell_elastic_geometry(
                     frame,
-                    UnsafePointer(to=tangent[0]),
+                    Pointer(to=tangent[0]),
                     elem.shell_eas,
                     max(0.0, min(1.0, elem.shell_drilling_stab)),
                 )
-                var matrix = self.elastic_matrices.unsafe_ptr() + elastic_offset
-                var local_stiffness = InlineArray[Float64, SHELL4_MATRIX_SIZE](fill=0.0)
-                var local = UnsafePointer(to=local_stiffness[0])
+                var matrix = self.elastic_matrices.unsafe_ptr().unsafe_offset(elastic_offset)
+                var local_stiffness = Array[Float64, SHELL4_MATRIX_SIZE](fill=0.0)
+                var local = Pointer(to=local_stiffness[0])
                 shell4_integrate_tangent(
-                    UnsafePointer(to=tangent[0]),
-                    UnsafePointer(to=gp_geometry[0]),
+                    Pointer(to=tangent[0]),
+                    Pointer(to=gp_geometry[0]),
                     local,
                     0.233 * tangent[18],
                 )
@@ -233,7 +233,7 @@ struct ShellAssemblyCache(Movable):
                     corotational_index = len(self.corotational)
                     self.corotational.append(ASDCorotational(points))
                     for i in range(SHELL4_MATRIX_SIZE):
-                        matrix[i] = local[i]
+                        matrix[unsafe_offset=i] = local[unsafe_offset=i]
                 else:
                     asd_linear_stiffness(local, frame, matrix)
                 self.entries.append(
@@ -266,7 +266,7 @@ struct ShellAssemblyCache(Movable):
                     )
                 )
                 if nonlinear_index < 0:
-                    var target = self.layered_geometry.unsafe_ptr() + layer_offset
+                    var target = self.layered_geometry.unsafe_ptr().unsafe_offset(layer_offset)
                     if is_discrete_kirchhoff:
                         discrete_kirchhoff_geometry(x, y, z, target)
                     else:
@@ -280,11 +280,11 @@ struct ShellAssemblyCache(Movable):
                 )
                 if nonlinear_index >= 0:
                     continue
-                var gp_geometry = UnsafePointer(to=geometry[0])
-                var matrix = self.elastic_matrices.unsafe_ptr() + elastic_offset
+                var gp_geometry = Pointer(to=geometry[0])
+                var matrix = self.elastic_matrices.unsafe_ptr().unsafe_offset(elastic_offset)
                 if is_discrete_kirchhoff:
                     for i in range(SHELL4_GEOMETRY_SIZE):
-                        gp_geometry[i] = 0.0
+                        gp_geometry[unsafe_offset=i] = 0.0
                     discrete_kirchhoff_geometry(x, y, z, gp_geometry)
                 else:
                     shell4_precompute_geometry(x, y, z, gp_geometry)
@@ -293,9 +293,7 @@ struct ShellAssemblyCache(Movable):
                     var drill = 0.0
                     if not is_discrete_kirchhoff:
                         drill = tangent[18]
-                    shell4_integrate_tangent(
-                        UnsafePointer(to=tangent[0]), gp_geometry, matrix, drill
-                    )
+                    shell4_integrate_tangent(Pointer(to=tangent[0]), gp_geometry, matrix, drill)
                 else:
                     # The DK Gauss blocks have zero independent drilling and shear rows.
                     shell4_mindlin_stiffness(

@@ -1,4 +1,4 @@
-from collections import List
+from std.collections import List
 
 from solver.run_case.input_types import ElementLoadInput
 
@@ -8,7 +8,7 @@ from elements.force_beam_column3d import (
 )
 
 
-fn disp_beam_column3d_global_tangent_and_internal(
+def disp_beam_column3d_global_tangent_and_internal(
     x1: Float64,
     y1: Float64,
     z1: Float64,
@@ -50,7 +50,7 @@ fn disp_beam_column3d_global_tangent_and_internal(
     )
 
 
-fn disp_beam_column3d_global_tangent_and_internal(
+def disp_beam_column3d_global_tangent_and_internal(
     x1: Float64,
     y1: Float64,
     z1: Float64,
@@ -104,7 +104,7 @@ fn disp_beam_column3d_global_tangent_and_internal(
     )
 
 
-fn disp_beam_column3d_global_tangent_and_internal(
+def disp_beam_column3d_global_tangent_and_internal(
     elem_index: Int,
     x1: Float64,
     y1: Float64,
@@ -156,7 +156,7 @@ fn disp_beam_column3d_global_tangent_and_internal(
     )
 
 
-fn disp_beam_column3d_global_tangent_and_internal(
+def disp_beam_column3d_global_tangent_and_internal(
     elem_index: Int,
     x1: Float64,
     y1: Float64,
@@ -212,7 +212,7 @@ fn disp_beam_column3d_global_tangent_and_internal(
     )
 
 
-fn disp_beam_column3d_global_tangent_and_internal(
+def disp_beam_column3d_global_tangent_and_internal(
     elem_index: Int,
     x1: Float64,
     y1: Float64,

@@ -5,10 +5,10 @@ from materials.fsam import FSAMParameters, FSAMState
 from materials.uniaxial.core import UniMaterialLeafState
 from materials.uniaxial.parallel import make_parallel_def
 from tag_types import UniMaterialTypeTag
-from testing import assert_almost_equal, assert_equal
+from std.testing import assert_almost_equal, assert_equal
 
 
-fn main() raises:
+def main() raises:
     var wall = MVLEMGeometry()
     wall.c = 0.4
     wall.fibers.append(MVLEMFiber(2.0, 1.0, 0.0, 1, -1))
@@ -42,9 +42,9 @@ fn main() raises:
         0.0, 0.01, 0.02, 0.4, 0.01, 3900.0, -0.002, 0.00013, 29000.0, 29000.0
     )
     point.fsam.append(FSAMState(params))
-    var states = [point^]
-    var dofs = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    var indices = [0]
+    var states: List[_] = [point^]
+    var dofs: List[_] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    var indices: List[_] = [0]
     var zero = sfi_mvlem_response(wall, dofs, 0, indices, states, initial_tangent=True)
     assert_almost_equal(zero.tangent[6][6], (3900.0 + 290.0) * 5.0)
     assert_almost_equal(zero.tangent[4][4], (3900.0 + 580.0) * 0.2)

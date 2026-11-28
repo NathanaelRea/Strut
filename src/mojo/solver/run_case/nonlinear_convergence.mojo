@@ -1,12 +1,12 @@
-from math import sqrt
-from os import abort
-from sys.ffi import external_call
+from std.math import sqrt
+from std.os import abort
+from std.ffi import external_call
 
 from solver.simd_contiguous import dot_float64_contiguous, sum_sq_float64_contiguous
 from tag_types import NonlinearTestTypeTag
 
 
-fn nonlinear_test_metric(
+def nonlinear_test_metric(
     test_type_tag: Int, label: String, solution: List[Float64], rhs: List[Float64], count: Int
 ) -> Float64:
     if test_type_tag == NonlinearTestTypeTag.NormDispIncr:
@@ -26,7 +26,7 @@ struct RelativeNormDispIncrOptions(ImplicitlyCopyable, Movable):
     var norm_type: Int
     var print_flag: Int
 
-    fn norm(self, solution: List[Float64], count: Int) -> Float64:
+    def norm(self, solution: List[Float64], count: Int) -> Float64:
         # OpenSees Vector::pNorm accumulates in equation order.
         var value = 0.0
         if self.norm_type == 2:
@@ -44,7 +44,7 @@ struct RelativeNormDispIncrOptions(ImplicitlyCopyable, Movable):
             value += external_call["pow", Float64](abs(solution[i]), power)
         return external_call["pow", Float64](value, 1.0 / power)
 
-    fn accepts(
+    def accepts(
         self,
         norm: Float64,
         mut first_norm: Float64,

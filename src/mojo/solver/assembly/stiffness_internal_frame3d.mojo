@@ -1,8 +1,8 @@
-from algorithm import parallelize
-from os.atomic import Atomic, Consistency
-from collections import List
-from os import abort
-from time import perf_counter_ns
+from solver.parallel import strut_parallelize, unsafe_untrack
+from std.atomic import Atomic, Ordering
+from std.collections import List
+from std.os import abort
+from std.time import perf_counter_ns
 
 from elements import (
     ForceBeamColumn3dScratch,
@@ -45,7 +45,7 @@ from sections import FiberCell, FiberSection3dDef
 from tag_types import ElementTypeTag, GeomTransfTag
 
 
-fn _frame3d_element_tangent_and_force(
+def _frame3d_element_tangent_and_force(
     e: Int,
     elements: List[ElementInput],
     node_x: List[Float64],
@@ -287,40 +287,40 @@ struct _Frame3dComputeContext(ImplicitlyCopyable):
     function that owns the borrows.
     """
 
-    var indices: UnsafePointer[Int]
-    var elements: UnsafePointer[List[ElementInput]]
-    var node_x: UnsafePointer[List[Float64]]
-    var node_y: UnsafePointer[List[Float64]]
-    var node_z: UnsafePointer[List[Float64]]
-    var elem_dof_offsets: UnsafePointer[List[Int]]
-    var elem_dof_pool: UnsafePointer[List[Int]]
-    var elem_node_offsets: UnsafePointer[List[Int]]
-    var elem_node_pool: UnsafePointer[List[Int]]
-    var elem_type_tags: UnsafePointer[List[Int]]
-    var elem_geom_tags: UnsafePointer[List[Int]]
-    var elem_section_ids: UnsafePointer[List[Int]]
-    var elem_integration_tags: UnsafePointer[List[Int]]
-    var elem_num_int_pts: UnsafePointer[List[Int]]
-    var element_loads: UnsafePointer[List[ElementLoadInput]]
-    var elem_load_offsets: UnsafePointer[List[Int]]
-    var elem_load_pool: UnsafePointer[List[Int]]
+    var indices: Pointer[Int, ImmUntrackedOrigin]
+    var elements: Pointer[List[ElementInput], ImmUntrackedOrigin]
+    var node_x: Pointer[List[Float64], ImmUntrackedOrigin]
+    var node_y: Pointer[List[Float64], ImmUntrackedOrigin]
+    var node_z: Pointer[List[Float64], ImmUntrackedOrigin]
+    var elem_dof_offsets: Pointer[List[Int], ImmUntrackedOrigin]
+    var elem_dof_pool: Pointer[List[Int], ImmUntrackedOrigin]
+    var elem_node_offsets: Pointer[List[Int], ImmUntrackedOrigin]
+    var elem_node_pool: Pointer[List[Int], ImmUntrackedOrigin]
+    var elem_type_tags: Pointer[List[Int], ImmUntrackedOrigin]
+    var elem_geom_tags: Pointer[List[Int], ImmUntrackedOrigin]
+    var elem_section_ids: Pointer[List[Int], ImmUntrackedOrigin]
+    var elem_integration_tags: Pointer[List[Int], ImmUntrackedOrigin]
+    var elem_num_int_pts: Pointer[List[Int], ImmUntrackedOrigin]
+    var element_loads: Pointer[List[ElementLoadInput], ImmUntrackedOrigin]
+    var elem_load_offsets: Pointer[List[Int], ImmUntrackedOrigin]
+    var elem_load_pool: Pointer[List[Int], ImmUntrackedOrigin]
     var load_scale: Float64
-    var sections_by_id: UnsafePointer[List[SectionInput]]
-    var u: UnsafePointer[List[Float64]]
-    var uniaxial_defs: UnsafePointer[List[UniMaterialDef]]
-    var uniaxial_states: UnsafePointer[List[UniMaterialState]]
-    var elem_uniaxial_offsets: UnsafePointer[List[Int]]
-    var elem_uniaxial_counts: UnsafePointer[List[Int]]
-    var elem_uniaxial_state_ids: UnsafePointer[List[Int]]
-    var force_basic_offsets: UnsafePointer[List[Int]]
-    var force_basic_counts: UnsafePointer[List[Int]]
-    var force_basic_q: UnsafePointer[List[Float64]]
-    var fiber_section3d_defs: UnsafePointer[List[FiberSection3dDef]]
-    var fiber_section3d_cells: UnsafePointer[List[FiberCell]]
-    var fiber_section3d_index_by_id: UnsafePointer[List[Int]]
+    var sections_by_id: Pointer[List[SectionInput], ImmUntrackedOrigin]
+    var u: Pointer[List[Float64], ImmUntrackedOrigin]
+    var uniaxial_defs: Pointer[List[UniMaterialDef], ImmUntrackedOrigin]
+    var uniaxial_states: Pointer[List[UniMaterialState], MutUntrackedOrigin]
+    var elem_uniaxial_offsets: Pointer[List[Int], ImmUntrackedOrigin]
+    var elem_uniaxial_counts: Pointer[List[Int], ImmUntrackedOrigin]
+    var elem_uniaxial_state_ids: Pointer[List[Int], ImmUntrackedOrigin]
+    var force_basic_offsets: Pointer[List[Int], ImmUntrackedOrigin]
+    var force_basic_counts: Pointer[List[Int], ImmUntrackedOrigin]
+    var force_basic_q: Pointer[List[Float64], MutUntrackedOrigin]
+    var fiber_section3d_defs: Pointer[List[FiberSection3dDef], MutUntrackedOrigin]
+    var fiber_section3d_cells: Pointer[List[FiberCell], ImmUntrackedOrigin]
+    var fiber_section3d_index_by_id: Pointer[List[Int], ImmUntrackedOrigin]
 
 
-fn _frame3d_compute_batch(
+def _frame3d_compute_batch(
     ctx: _Frame3dComputeContext,
     mut scratch: Frame3dAssemblyScratch,
     start: Int,
@@ -341,11 +341,10 @@ fn _frame3d_compute_batch(
     var forces = scratch.forces.unsafe_ptr()
     var cumulative = scratch.plan.cumulative.unsafe_ptr()
 
-    @parameter
-    fn evaluate(index: Int, worker: Int):
+    def evaluate(index: Int, worker: Int) {imm}:
         var local_idx = index - start
         _frame3d_element_tangent_and_force(
-            ctx.indices[index],
+            ctx.indices[unsafe_offset=index],
             ctx.elements[],
             ctx.node_x[],
             ctx.node_y[],
@@ -376,24 +375,23 @@ fn _frame3d_compute_batch(
             ctx.fiber_section3d_defs[],
             ctx.fiber_section3d_cells[],
             ctx.fiber_section3d_index_by_id[],
-            worker_scratch[worker],
-            worker_u[worker],
-            worker_k[worker],
-            worker_f[worker],
+            worker_scratch[unsafe_offset=worker],
+            worker_u[unsafe_offset=worker],
+            worker_k[unsafe_offset=worker],
+            worker_f[unsafe_offset=worker],
         )
-        var matrix = matrices + local_idx * FRAME3D_MATRIX_SIZE
+        var matrix = matrices.unsafe_offset(local_idx * FRAME3D_MATRIX_SIZE)
         for row in range(FRAME3D_DOFS):
-            var source = worker_k[worker][row].unsafe_ptr()
-            var destination = matrix + row * FRAME3D_DOFS
+            var source = worker_k[unsafe_offset=worker][row].unsafe_ptr()
+            var destination = matrix.unsafe_offset(row * FRAME3D_DOFS)
             for col in range(FRAME3D_DOFS):
-                destination[col] = source[col]
-        var force = forces + local_idx * FRAME3D_DOFS
-        var force_source = worker_f[worker].unsafe_ptr()
+                destination[unsafe_offset=col] = source[unsafe_offset=col]
+        var force = forces.unsafe_offset(local_idx * FRAME3D_DOFS)
+        var force_source = worker_f[unsafe_offset=worker].unsafe_ptr()
         for a in range(FRAME3D_DOFS):
-            force[a] = force_source[a]
+            force[unsafe_offset=a] = force_source[unsafe_offset=a]
 
-    @parameter
-    fn run(worker: Int):
+    def run(worker: Int) {imm}:
         var first = element_work_boundary(cumulative, start, count, worker, workers)
         var end = element_work_boundary(cumulative, start, count, worker + 1, workers)
         for index in range(first, end):
@@ -407,26 +405,21 @@ fn _frame3d_compute_batch(
         # Allow workers to take another element as soon as their current one
         # finishes. The queue assigns indices; scatter still follows source order.
         var next_index = Int64(start + workers)
-        var cursor = UnsafePointer(to=next_index)
+        var cursor = Pointer(to=next_index)
         var end = start + count
 
-        @parameter
-        fn run_small_batch(worker: Int):
+        def run_small_batch(worker: Int) {imm}:
             var index = start + worker
             while index < end:
                 evaluate(index, worker)
-                index = Int(
-                    Atomic[DType.int64].fetch_add[ordering = Consistency.MONOTONIC](
-                        cursor, Int64(1)
-                    )
-                )
+                index = Int(Atomic[Int64].fetch_add[ordering=Ordering.RELAXED](cursor, Int64(1)))
 
-        parallelize[run_small_batch](workers, workers)
+        strut_parallelize(run_small_batch, workers)
     else:
-        parallelize[run](workers, workers)
+        strut_parallelize(run, workers)
 
 
-fn _assemble_frame3d_native_soa_indices[
+def _assemble_frame3d_native_soa_indices[
     S: ElementMatrixSink
 ](
     frame3d_elem_indices: List[Int],
@@ -493,37 +486,37 @@ fn _assemble_frame3d_native_soa_indices[
     if workers > 1:
         scratch.ensure_workers(workers, min(FRAME3D_BATCH, element_count))
         var ctx = _Frame3dComputeContext(
-            frame3d_elem_indices.unsafe_ptr(),
-            UnsafePointer(to=elements),
-            UnsafePointer(to=node_x),
-            UnsafePointer(to=node_y),
-            UnsafePointer(to=node_z),
-            UnsafePointer(to=elem_dof_offsets),
-            UnsafePointer(to=elem_dof_pool),
-            UnsafePointer(to=elem_node_offsets),
-            UnsafePointer(to=elem_node_pool),
-            UnsafePointer(to=elem_type_tags),
-            UnsafePointer(to=elem_geom_tags),
-            UnsafePointer(to=elem_section_ids),
-            UnsafePointer(to=elem_integration_tags),
-            UnsafePointer(to=elem_num_int_pts),
-            UnsafePointer(to=element_loads),
-            UnsafePointer(to=elem_load_offsets),
-            UnsafePointer(to=elem_load_pool),
+            unsafe_untrack(frame3d_elem_indices.unsafe_ptr()),
+            unsafe_untrack(Pointer(to=elements)),
+            unsafe_untrack(Pointer(to=node_x)),
+            unsafe_untrack(Pointer(to=node_y)),
+            unsafe_untrack(Pointer(to=node_z)),
+            unsafe_untrack(Pointer(to=elem_dof_offsets)),
+            unsafe_untrack(Pointer(to=elem_dof_pool)),
+            unsafe_untrack(Pointer(to=elem_node_offsets)),
+            unsafe_untrack(Pointer(to=elem_node_pool)),
+            unsafe_untrack(Pointer(to=elem_type_tags)),
+            unsafe_untrack(Pointer(to=elem_geom_tags)),
+            unsafe_untrack(Pointer(to=elem_section_ids)),
+            unsafe_untrack(Pointer(to=elem_integration_tags)),
+            unsafe_untrack(Pointer(to=elem_num_int_pts)),
+            unsafe_untrack(Pointer(to=element_loads)),
+            unsafe_untrack(Pointer(to=elem_load_offsets)),
+            unsafe_untrack(Pointer(to=elem_load_pool)),
             load_scale,
-            UnsafePointer(to=sections_by_id),
-            UnsafePointer(to=u),
-            UnsafePointer(to=uniaxial_defs),
-            UnsafePointer(to=uniaxial_states),
-            UnsafePointer(to=elem_uniaxial_offsets),
-            UnsafePointer(to=elem_uniaxial_counts),
-            UnsafePointer(to=elem_uniaxial_state_ids),
-            UnsafePointer(to=force_basic_offsets),
-            UnsafePointer(to=force_basic_counts),
-            UnsafePointer(to=force_basic_q),
-            UnsafePointer(to=fiber_section3d_defs),
-            UnsafePointer(to=fiber_section3d_cells),
-            UnsafePointer(to=fiber_section3d_index_by_id),
+            unsafe_untrack(Pointer(to=sections_by_id)),
+            unsafe_untrack(Pointer(to=u)),
+            unsafe_untrack(Pointer(to=uniaxial_defs)),
+            unsafe_untrack(Pointer(to=uniaxial_states)),
+            unsafe_untrack(Pointer(to=elem_uniaxial_offsets)),
+            unsafe_untrack(Pointer(to=elem_uniaxial_counts)),
+            unsafe_untrack(Pointer(to=elem_uniaxial_state_ids)),
+            unsafe_untrack(Pointer(to=force_basic_offsets)),
+            unsafe_untrack(Pointer(to=force_basic_counts)),
+            unsafe_untrack(Pointer(to=force_basic_q)),
+            unsafe_untrack(Pointer(to=fiber_section3d_defs)),
+            unsafe_untrack(Pointer(to=fiber_section3d_cells)),
+            unsafe_untrack(Pointer(to=fiber_section3d_index_by_id)),
         )
         for start in range(0, element_count, FRAME3D_BATCH):
             var count = min(element_count - start, FRAME3D_BATCH)
@@ -647,7 +640,7 @@ fn _assemble_frame3d_native_soa_indices[
             )
 
 
-fn _assemble_frame3d_soa_indices(
+def _assemble_frame3d_soa_indices(
     frame3d_elem_indices: List[Int],
     elements: List[ElementInput],
     node_x: List[Float64],
@@ -981,7 +974,7 @@ fn _assemble_frame3d_soa_indices(
             )
 
 
-fn _assemble_frame3d_element(
+def _assemble_frame3d_element(
     e: Int,
     elem: ElementInput,
     nodes: List[NodeInput],

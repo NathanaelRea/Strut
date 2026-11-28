@@ -1,6 +1,6 @@
-from os import abort
-from pathlib import Path
-from time import perf_counter_ns
+from std.os import abort
+from std.pathlib import Path
+from std.time import perf_counter_ns
 
 from json_native import JsonValueTag
 from solver.run_case import run_case_from_native_source
@@ -15,7 +15,7 @@ from strut_io import (
 )
 
 
-def main():
+def main() raises:
     var (
         input_path,
         input_bin_path,

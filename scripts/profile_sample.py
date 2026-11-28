@@ -28,6 +28,8 @@ REPO_ROOT = SCRIPT_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from mojo_tool_build import ensure_built  # noqa: E402
+
 BUILD_DIR = REPO_ROOT / "build" / "strut"
 SAMPLER_SRC = SCRIPT_DIR / "profiling" / "usample.c"
 SAMPLER_BIN = BUILD_DIR / "usample"
@@ -58,24 +60,15 @@ def _ensure_sampler() -> Path:
 
 
 def _ensure_line_table_solver() -> Path:
-    sources = sorted((REPO_ROOT / "src" / "mojo").rglob("*.mojo"))
-    if not _newer_than(SOLVER_BIN, sources):
-        BUILD_DIR.mkdir(parents=True, exist_ok=True)
-        print("building line-table solver (about a minute)...", file=sys.stderr)
-        subprocess.check_call(
-            [
-                "uv",
-                "run",
-                "mojo",
-                "build",
-                "-g1",
-                str(REPO_ROOT / "src" / "mojo" / "strut.mojo"),
-                "-o",
-                str(SOLVER_BIN),
-            ],
-            cwd=REPO_ROOT,
-        )
-    return SOLVER_BIN
+    src_root = REPO_ROOT / "src" / "mojo"
+    return ensure_built(
+        "uv",
+        src_root / "strut.mojo",
+        SOLVER_BIN,
+        [src_root],
+        extra_args=("-g1",),
+        cwd=REPO_ROOT,
+    )
 
 
 def _short_path(location: str) -> str:

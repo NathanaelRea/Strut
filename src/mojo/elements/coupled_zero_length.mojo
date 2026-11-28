@@ -1,9 +1,9 @@
-from math import sqrt
+from std.math import sqrt
 from materials.uniaxial.core import UniMaterialDef, UniMaterialState
 from materials.uniaxial.ops import uniaxial_set_trial_strain
 
 
-fn evaluate_coupled_zero_length(
+def evaluate_coupled_zero_length(
     material: UniMaterialDef, mut state: UniMaterialState, dx: Float64, dy: Float64
 ) -> Tuple[Float64, Float64]:
     var strain = sqrt(dx * dx + dy * dy)

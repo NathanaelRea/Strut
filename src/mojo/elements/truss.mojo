@@ -1,9 +1,9 @@
-from collections import List
-from math import hypot, sqrt
-from os import abort
+from std.collections import List
+from std.math import hypot, sqrt
+from std.os import abort
 
 
-fn truss_global_stiffness(
+def truss_global_stiffness(
     E: Float64,
     A: Float64,
     x1: Float64,
@@ -28,7 +28,7 @@ fn truss_global_stiffness(
     ]
 
 
-fn truss3d_global_stiffness(
+def truss3d_global_stiffness(
     E: Float64,
     A: Float64,
     x1: Float64,

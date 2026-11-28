@@ -1,6 +1,6 @@
 from elements.force_beam_column2d import elastic_beam_column2d_global_tangent_and_internal
-from collections import List
-from os import abort
+from std.collections import List
+from std.os import abort
 
 from elements import (
     ForceBeamColumn2dScratch,
@@ -27,7 +27,7 @@ from sections import FiberCell, FiberSection2dDef
 from tag_types import ElementTypeTag, GeomTransfTag
 
 
-fn assemble_global_stiffness_banded_frame2d_typed(
+def assemble_global_stiffness_banded_frame2d_typed(
     nodes: List[NodeInput],
     elements: List[ElementInput],
     sections_by_id: List[SectionInput],
@@ -76,7 +76,7 @@ fn assemble_global_stiffness_banded_frame2d_typed(
     )
 
 
-fn assemble_global_stiffness_banded_frame2d_typed(
+def assemble_global_stiffness_banded_frame2d_typed(
     nodes: List[NodeInput],
     elements: List[ElementInput],
     element_loads: List[ElementLoadInput],
@@ -118,7 +118,7 @@ fn assemble_global_stiffness_banded_frame2d_typed(
     var force_beam_column2d_scratch = ForceBeamColumn2dScratch()
 
     for e in range(len(elements)):
-        var elem = elements[e]
+        var elem = elements[e].copy()
         var elem_type = elem.type_tag
         if (
             elem_type != ElementTypeTag.ElasticBeamColumn2d
@@ -348,7 +348,7 @@ fn assemble_global_stiffness_banded_frame2d_typed(
     return K^
 
 
-fn assemble_global_stiffness_banded_frame2d_typed(
+def assemble_global_stiffness_banded_frame2d_typed(
     nodes: List[NodeInput],
     elements: List[ElementInput],
     sections_by_id: List[SectionInput],
@@ -407,7 +407,7 @@ fn assemble_global_stiffness_banded_frame2d_typed(
     )
 
 
-fn assemble_global_stiffness_banded_frame2d_typed(
+def assemble_global_stiffness_banded_frame2d_typed(
     nodes: List[NodeInput],
     elements: List[ElementInput],
     element_loads: List[ElementLoadInput],
@@ -468,7 +468,7 @@ fn assemble_global_stiffness_banded_frame2d_typed(
     )
 
 
-fn assemble_global_stiffness_banded_frame2d_soa(
+def assemble_global_stiffness_banded_frame2d_soa(
     node_x: List[Float64],
     node_y: List[Float64],
     elem_type_tags: List[Int],
