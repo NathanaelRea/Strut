@@ -157,6 +157,25 @@ Open, in the order they should be done:
 
 Not tried: reusing a factorization when the assembled matrix is bitwise unchanged; mixed-precision factorization with refinement; a GPU backend (in progress in a separate pull request).
 
+### Mojo 1.2 follow-ups
+
+Measured 2026-11-28 against the Mojo 1.2.0 build of d6b1cf5. Every speed claim held at code shifts of 0, 16, 32 and 48 bytes (see "Code placement" above). "Bit-identical" means every recorder file compared byte for byte.
+
+| Date | Change | Result | Status |
+| --- | --- | --- | --- |
+| 2026-11-28 | BandGeneral solve and unpivoted factorization over contiguous band rows, instead of `_band_general_slot` plus a bounds branch per element. Same summation order. | `opensees_source_dynamic_shell` 498 → 388 ms, bit-identical. Its spread across code shifts fell from 15% to 6%. | kept |
+| 2026-11-28 | Forward substitution in column form over packed lower multipliers, so independent rows update together. Paired CSR rows in the linear transient residual. BandSPD and ProfileSPD offsets hoisted out of the inner loops. | Dynamic shell 388 → 332 ms, bit-identical on 116 comparisons. | kept |
+| 2026-11-28 | Back-substitution in column form, in the descending order of reference LAPACK `dtbsv`, which OpenSees BandGeneral reaches through `dgbtrs`. | Dynamic shell 332 → 258 ms. Byte-identical on 106 of 116 comparisons, at most 4.3e-11 relative. Against OpenSees, dynamic shell mean difference 3.18e-13 → 3.09e-13. | kept |
+| 2026-11-28 | Modal eigen dense products, Cholesky, triangular inverse and Jacobi with independent outputs in SIMD lanes; each sum keeps its order. | Eigen frames 16.8 → 3.6 ms (4.5–4.7x), bit-identical. Ex8 dynamic cases 1.4–1.7x from their eigen-based damping. | kept |
+| 2026-11-28 | Explicit `fma` in the `simd_log` and `simd_exp` Horner polynomials, under global `contract=off`. | About 13% on the 8-wide kernels; Ex5, Ex7 and Ex8 fiber frames 2–2.4% faster at 1t. Ex6 static push byte-identical. | kept |
+| 2026-11-28 | Global `--fp-mode contract=fast`. | Suite wash (1.00x): fiber frames up to 1.21x, eigen 0.63x, solves and shells 0.89–0.97x. Serial `sum += a*b` loops get twice as slow, because on Zen 5 a dependent add takes 2 cycles and an FMA 4. | rejected |
+| 2026-11-28 | Explicit `fma` in the Steel02 and Concrete02 updates. | Ex6 static push moved from 7.5e-6 to 1.7e-2 of OpenSees (3.1e-3 with Steel02 alone). A one-ULP stress change switches its load path, so the reported 15–17% Ex6 speed-up was a different path, not faster arithmetic. The parity suite did not catch it. | rejected |
+| 2026-11-28 | Concrete02 SIMD reload: apply the `sigmin` clamp before testing `sigmax`, as the scalar path and OpenSees `Concrete02::setTrialStrain` do. | Correctness fix for the case where both clamps fire; Ex6 byte-identical. | kept |
+| 2026-11-28 | Faster scalar `pow_nonneg` (28 ns per call vs 6.2 ns for libm, from width-1 `select` chains). Width-2 broadcast is bit-identical and 1.9x faster per call. | No case gained more than 3% even with libm `pow` (viscous damper). | rejected, not worth it |
+| 2026-11-28 | `@inline(.always)` on `quad4_plane_tangent`. | `total_stress_single` 1t 5,518 → 5,417 ms at every shift; nothing else moved. | open (not merged) |
+
+All of the kept rows together against d6b1cf5, with `scripts/ab_compare.py` (repeat 3, 271 cases, mega-tall excluded): total analysis 20.90 s → 19.23 s (1.09x). The four DIFF cases are the path-sensitive static cycles and pushes (Ex5, Ex7 and Ex8 cycle, Ex8 push), which change on any rounding difference. The worst slowdowns at shift 0 (hexa mesh 0.94x, pinched cylinders 0.94–0.96x) overlap the baseline at four shifts.
+
 ### Benchmark harness
 
 | Date | Change | Result | Status |
