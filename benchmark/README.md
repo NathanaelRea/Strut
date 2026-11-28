@@ -61,8 +61,9 @@ uv run scripts/ab_compare.py --baseline build/baseline/strut --candidate build/s
 
 ## Pull request benchmark
 
-`.github/workflows/benchmark.yml` times every PR that touches the solver or scripts
-against its base branch. Timings from different shared runners differ by tens of
+`.github/workflows/benchmark.yml` times PRs that touch the solver, scripts, validation
+cases, OpenSees fixtures, Python environment, or benchmark workflow against their base
+branch. Timings from different shared runners differ by tens of
 percent, so there is no stored baseline: the job builds both solvers on one runner and
 `scripts/ci_benchmark.py` runs them alternately on the same inputs. The table lands in
 the job summary and a PR comment that each push updates.
