@@ -9,6 +9,10 @@ on:
     paths:
       - "src/mojo/**"
       - "scripts/**"
+      - "tests/validation/**"
+      - "tests/fixtures/opensees/**"
+      - "pyproject.toml"
+      - ".python-version"
       - "uv.lock"
       - ".github/workflows/benchmark.yml"
 
