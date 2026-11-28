@@ -13,6 +13,7 @@ rounded, so results can differ from a scalar pow in the last digits.
 """
 
 from std.memory import bitcast
+from std.math import fma
 
 
 comptime _LN2_HI: Float64 = 6.93147180369123816490e-01
@@ -65,8 +66,8 @@ def simd_log[width: Int](x: SIMD[DType.float64, width]) -> SIMD[DType.float64, w
     var s = f / (F(2.0) + f)
     var z = s * s
     var w = z * z
-    var t1 = w * (F(_LG2) + w * (F(_LG4) + w * F(_LG6)))
-    var t2 = z * (F(_LG1) + w * (F(_LG3) + w * (F(_LG5) + w * F(_LG7))))
+    var t1 = w * fma(w, fma(w, F(_LG6), F(_LG4)), F(_LG2))
+    var t2 = z * fma(w, fma(w, fma(w, F(_LG7), F(_LG5)), F(_LG3)), F(_LG1))
     var r = t1 + t2
     var hfsq = F(0.5) * f * f
     return k * F(_LN2_HI) - ((hfsq - (s * (hfsq + r) + k * F(_LN2_LO))) - f)
@@ -94,7 +95,7 @@ def simd_exp[width: Int](x: SIMD[DType.float64, width]) -> SIMD[DType.float64, w
     var lo = k_float * F(_LN2_LO)
     var r = hi - lo
     var rr = r * r
-    var c = r - rr * (F(_P1) + rr * (F(_P2) + rr * (F(_P3) + rr * (F(_P4) + rr * F(_P5)))))
+    var c = r - rr * fma(rr, fma(rr, fma(rr, fma(rr, F(_P5), F(_P4)), F(_P3)), F(_P2)), F(_P1))
     var y = F(1.0) - ((lo - (r * c) / (F(2.0) - c)) - hi)
 
     # Scale by 2**k in two steps so results in the subnormal range stay exact.

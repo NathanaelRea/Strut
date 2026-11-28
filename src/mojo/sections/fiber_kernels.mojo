@@ -249,10 +249,12 @@ def _concrete02_eval_simd_step[
         var tangent_trial = ec0
         var sigmin = sigmm + er * (strain - ecmin_t)
         var sigmax = half * er * (strain - ept)
+        # Clamp to sigmin first and test sigmax on the clamped stress, in the same
+        # order as the scalar path and OpenSees Concrete02::setTrialStrain.
         var reload_low_mask = reload_mask & sig_trial.le(sigmin)
-        var reload_high_mask = reload_mask & sig_trial.ge(sigmax)
         sig_trial = reload_low_mask.select(sigmin, sig_trial)
         tangent_trial = reload_low_mask.select(er, tangent_trial)
+        var reload_high_mask = reload_mask & sig_trial.ge(sigmax)
         sig_trial = reload_high_mask.select(sigmax, sig_trial)
         tangent_trial = reload_high_mask.select(half * er, tangent_trial)
         sig_t = reload_mask.select(sig_trial, sig_t)

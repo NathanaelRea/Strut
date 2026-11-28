@@ -16,6 +16,16 @@ The short version: keep SIMD width compile-time, derive it from the target unles
 - Do not manually pack lanes from scalar indexing when data can be compacted and streamed with contiguous `load/store`.
 - When a load/store API accepts alignment, either prove it and pass `align_of[SIMD[dtype, width]]()` or fall back to a safe unaligned path.
 
+## Floating-point order and FMA
+
+The solver builds with `--fp-mode contract=off`, so the compiler neither fuses multiply-adds nor reorders sums. Keep it that way; the reasons and measurements are in [performance-log.md](./performance-log.md) under "Mojo 1.2 follow-ups".
+
+- **A serial sum is latency-bound.** `sum += a[k] * b[k]` waits about 2 cycles per element on the previous add, and the compiler may not vectorize it, because that would change the order. Speed it up by running several independent sums at once (one per output entry, row or column, in SIMD lanes or interleaved), each in its original order. That gives bit-identical results; see the modal eigen products and the band forward solve.
+- **Reorder a sum only on purpose.** If a single sum has to be split, use a fixed order (fixed lane count, fixed reduction tree), so the result does not depend on the machine or the thread count, and check it with the OpenSees parity suite and a max-relative-difference A/B.
+- **FMA is opt-in.** Write `fma(...)` explicitly only in our own kernels, where it shortens a dependency chain and no OpenSees result depends on the exact rounding (the `simd_log` and `simd_exp` polynomials). Global `contract=fast` makes serial sums twice as slow (on Zen 5 an FMA takes 4 cycles and an add 2).
+- **No FMA in material laws.** Steel02 and Concrete02 match OpenSees because they do the same unfused operations in the same order. Some cases sit on a decision point where one ULP changes the load path (Ex6 static push moved from 7.5e-6 to 1.7e-2 of OpenSees), and the parity tolerance does not catch it.
+- **Scalar and SIMD paths of one material stay bit-identical.** Fibers run in SIMD chunks plus scalar tails, so both paths must do the same operations in the same order (`pow_nonneg` calls `simd_pow_nonneg[1]` for this reason).
+
 ## Best practices
 
 ### 1. Make width a compile-time parameter

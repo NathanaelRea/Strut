@@ -851,20 +851,20 @@ def _factorize_profile_spd_loaded(mut backend: LinearSolverBackend):
     ref values = backend.profile_values
     for col in range(n):
         var first_col = first_rows[col]
+        var col_base = starts[col] - first_col
         for row in range(first_col, col):
-            var entry = _profile_value_index(starts, first_rows, col, row)
-            var sum = values[entry]
-            for k in range(max(first_col, first_rows[row]), row):
-                var col_k = _profile_value_index(starts, first_rows, col, k)
-                var row_k = _profile_value_index(starts, first_rows, row, k)
-                sum -= values[col_k] * values[row_k]
-            values[entry] = sum
+            var first_row = first_rows[row]
+            var row_base = starts[row] - first_row
+            var sum = values[col_base + row]
+            for k in range(max(first_col, first_row), row):
+                sum -= values[col_base + k] * values[row_base + k]
+            values[col_base + row] = sum
 
-        var diagonal = _profile_value_index(starts, first_rows, col, col)
+        var diagonal = col_base + col
         var pivot = values[diagonal]
         for row in range(first_col, col):
-            var entry = _profile_value_index(starts, first_rows, col, row)
-            var previous_diagonal = _profile_value_index(starts, first_rows, row, row)
+            var entry = col_base + row
+            var previous_diagonal = starts[row] + row - first_rows[row]
             var scaled_entry = values[entry] / values[previous_diagonal]
             pivot -= scaled_entry * values[entry]
             values[entry] = scaled_entry
@@ -899,28 +899,24 @@ def _solve_profile_spd(
         solution_out.resize(n, 0.0)
     _ensure_vector_storage(backend.solve_work, n)
 
+    ref first_rows = backend.profile_first_row
+    ref starts = backend.profile_col_start
+    ref values = backend.profile_values
     for row in range(n):
-        var first = backend.profile_first_row[row]
+        var first = first_rows[row]
+        var base = starts[row] - first
         var sum = rhs[row]
         for col in range(first, row):
-            var idx = _profile_value_index(
-                backend.profile_col_start, backend.profile_first_row, row, col
-            )
-            sum -= backend.profile_values[idx] * backend.solve_work[col]
+            sum -= values[base + col] * backend.solve_work[col]
         backend.solve_work[row] = sum
 
     for row in range(n - 1, -1, -1):
-        var diagonal = _profile_value_index(
-            backend.profile_col_start, backend.profile_first_row, row, row
-        )
-        var sum = backend.solve_work[row] / backend.profile_values[diagonal]
+        var diagonal = starts[row] + row - first_rows[row]
+        var sum = backend.solve_work[row] / values[diagonal]
         for col in range(row + 1, n):
-            if backend.profile_first_row[col] > row:
-                continue
-            var idx = _profile_value_index(
-                backend.profile_col_start, backend.profile_first_row, col, row
-            )
-            sum -= backend.profile_values[idx] * solution_out[col]
+            var first = first_rows[col]
+            if first <= row:
+                sum -= values[starts[col] + row - first] * solution_out[col]
         solution_out[row] = sum
 
 
@@ -946,50 +942,47 @@ def _copy_band_general_values_to_dense_flat(
 def _factorize_band_general_loaded(mut backend: LinearSolverBackend):
     var n = backend.free_count
     var half_bw = backend.band_general_half_bandwidth
+    var width = 2 * half_bw + 1
+    var column_stride = width - 1
     var pivot_tol = 1.0e-14
     var original_values = backend.band_general_values.copy()
+    var values = backend.band_general_values.unsafe_ptr()
     for k in range(n):
-        var i1 = k + half_bw
-        if i1 > n - 1:
-            i1 = n - 1
+        var count = min(half_bw, n - 1 - k)
+        var diag_slot = k * width + half_bw
         var pivot_row = k
         var pivot_abs = 0.0
-        for row in range(k, i1 + 1):
-            var row_slot = _band_general_slot(half_bw, row, k)
-            if row_slot < 0:
-                continue
-            var candidate_abs = abs(backend.band_general_values[row_slot])
+        for offset in range(count + 1):
+            var candidate_abs = abs(values[unsafe_offset=diag_slot + offset * column_stride])
             if candidate_abs > pivot_abs:
                 pivot_abs = candidate_abs
-                pivot_row = row
+                pivot_row = k + offset
         if pivot_abs <= pivot_tol:
             abort("BandGeneral matrix is singular or near-singular")
         if pivot_row != k:
             _factorize_band_general_pivoted(backend, original_values)
             return
-        var diag_slot = _band_general_slot(half_bw, k, k)
-        var diag = backend.band_general_values[diag_slot]
+        var diag = values[unsafe_offset=diag_slot]
         if abs(diag) <= pivot_tol:
             abort("BandGeneral matrix is singular or near-singular")
-        var j1 = k + half_bw
-        if j1 > n - 1:
-            j1 = n - 1
-        for i in range(k + 1, i1 + 1):
-            var ik_slot = _band_general_slot(half_bw, i, k)
-            if ik_slot < 0:
-                continue
-            var factor = backend.band_general_values[ik_slot] / diag
-            backend.band_general_values[ik_slot] = factor
-            if factor == 0.0:
-                continue
-            for j in range(k + 1, j1 + 1):
-                var kj_slot = _band_general_slot(half_bw, k, j)
-                var ij_slot = _band_general_slot(half_bw, i, j)
-                if ij_slot < 0 or kj_slot < 0:
-                    continue
-                backend.band_general_values[ij_slot] -= (
-                    factor * backend.band_general_values[kj_slot]
-                )
+        for offset in range(1, count + 1):
+            var ik_slot = diag_slot + offset * column_stride
+            var factor = values[unsafe_offset=ik_slot] / diag
+            # The active matrix remains row-oriented. Slots left of
+            # the current pivot have been eliminated and can store
+            # the step's lower column contiguously for forward solve.
+            values[unsafe_offset=k * width + offset - 1] = factor
+            if factor != 0.0:
+                _band_row_axpy(values, ik_slot + 1, diag_slot + 1, factor, count)
+    # Upper columns also fit in the existing band storage. Work backward
+    # so every destination row has already been read in its original layout.
+    for row in range(n - 1, -1, -1):
+        var diagonal = row * width + half_bw
+        for offset in range(1, min(half_bw, n - 1 - row) + 1):
+            var column = row + offset
+            values[unsafe_offset=column * width + width - offset] = values[
+                unsafe_offset=diagonal + offset
+            ]
     backend.band_general_dense_fallback = False
     backend.band_general_pivoted = False
 
@@ -1169,40 +1162,33 @@ def _factorize_band_general(mut backend: LinearSolverBackend, A: List[List[Float
 def _factorize_band_spd_loaded(mut backend: LinearSolverBackend):
     var n = backend.free_count
     var half_bw = backend.band_spd_half_bandwidth
+    var width = half_bw + 1
+    var values = backend.band_spd_values.unsafe_ptr()
     for row in range(n):
-        var first_col = row - half_bw
-        if first_col < 0:
-            first_col = 0
+        var first_col = max(0, row - half_bw)
+        var row_diag = row * width
         for col in range(first_col, row):
-            var sum = backend.band_spd_values[_band_spd_slot(half_bw, row, col)]
-            var k0 = first_col
-            var col_first = col - half_bw
-            if col_first < 0:
-                col_first = 0
-            if col_first > k0:
-                k0 = col_first
-            for k in range(k0, col):
-                var row_k_slot = _band_spd_slot(half_bw, row, k)
-                var col_k_slot = _band_spd_slot(half_bw, col, k)
-                if row_k_slot < 0 or col_k_slot < 0:
-                    continue
-                sum -= backend.band_spd_values[row_k_slot] * backend.band_spd_values[col_k_slot]
-            var diag_slot = _band_spd_slot(half_bw, col, col)
-            var diag = backend.band_spd_values[diag_slot]
+            var col_diag = col * width
+            var entry = row_diag + row - col
+            var sum = values[unsafe_offset=entry]
+            # Since col precedes row, the overlap begins at the first
+            # stored column of row. Increasing k walks both rows backward.
+            var row_end = row_diag + row - first_col
+            var col_end = col_diag + col - first_col
+            for k in range(col - first_col):
+                sum -= values[unsafe_offset=row_end - k] * values[unsafe_offset=col_end - k]
+            var diag = values[unsafe_offset=col_diag]
             if diag == 0.0:
                 abort("BandSPD matrix is not positive definite")
-            backend.band_spd_values[_band_spd_slot(half_bw, row, col)] = sum / diag
+            values[unsafe_offset=entry] = sum / diag
 
-        var diag_sum = backend.band_spd_values[_band_spd_slot(half_bw, row, row)]
-        for k in range(first_col, row):
-            var row_k_slot = _band_spd_slot(half_bw, row, k)
-            if row_k_slot < 0:
-                continue
-            var value = backend.band_spd_values[row_k_slot]
+        var diag_sum = values[unsafe_offset=row_diag]
+        for col in range(first_col, row):
+            var value = values[unsafe_offset=row_diag + row - col]
             diag_sum -= value * value
         if diag_sum <= 0.0:
             abort("BandSPD matrix is not positive definite")
-        backend.band_spd_values[_band_spd_slot(half_bw, row, row)] = sqrt(diag_sum)
+        values[unsafe_offset=row_diag] = sqrt(diag_sum)
 
 
 def _factorize_band_spd(mut backend: LinearSolverBackend, A: List[List[Float64]]):
@@ -1219,34 +1205,27 @@ def _solve_band_general(
     var half_bw = backend.band_general_half_bandwidth
     if len(solution_out) != n:
         solution_out.resize(n, 0.0)
-    _ensure_vector_storage(backend.solve_work, n)
-
     for i in range(n):
-        var sum = rhs[i]
-        var j0 = i - half_bw
-        if j0 < 0:
-            j0 = 0
-        for j in range(j0, i):
-            var slot = _band_general_slot(half_bw, i, j)
-            if slot < 0:
-                continue
-            sum -= backend.band_general_values[slot] * backend.solve_work[j]
-        backend.solve_work[i] = sum
+        solution_out[i] = rhs[i]
+    var band_width = 2 * half_bw + 1
+    var values = backend.band_general_values.unsafe_ptr()
+    var x = solution_out.unsafe_ptr()
 
-    for i in range(n - 1, -1, -1):
-        var sum = backend.solve_work[i]
-        var j1 = i + half_bw
-        if j1 > n - 1:
-            j1 = n - 1
-        for j in range(i + 1, j1 + 1):
-            var slot = _band_general_slot(half_bw, i, j)
-            if slot < 0:
-                continue
-            sum -= backend.band_general_values[slot] * solution_out[j]
-        var diag = backend.band_general_values[_band_general_slot(half_bw, i, i)]
+    for col in range(n):
+        _vector_axpy_from(
+            x, col + 1, values, col * band_width, x[unsafe_offset=col], min(half_bw, n - 1 - col)
+        )
+
+    # Visit upper columns from right to left, as reference BLAS DTBSV does.
+    for col in range(n - 1, -1, -1):
+        var row_base = col * band_width
+        var diag = values[unsafe_offset=row_base + half_bw]
         if diag == 0.0:
             abort("singular band LU factor")
-        solution_out[i] = sum / diag
+        var solution = x[unsafe_offset=col] / diag
+        x[unsafe_offset=col] = solution
+        var count = min(col, half_bw)
+        _vector_axpy_from(x, col - count, values, row_base + band_width - count, solution, count)
 
 
 def _solve_band_spd(
@@ -1256,39 +1235,28 @@ def _solve_band_spd(
     var half_bw = backend.band_spd_half_bandwidth
     if len(solution_out) != n:
         solution_out.resize(n, 0.0)
-    _ensure_vector_storage(backend.solve_work, n)
 
+    var width = half_bw + 1
+    var values = backend.band_spd_values.unsafe_ptr()
+    var x = solution_out.unsafe_ptr()
     for row in range(n):
-        var first = row - half_bw
-        if first < 0:
-            first = 0
+        var first = max(0, row - half_bw)
+        var diagonal = row * width
+        var row_base = diagonal + row
         var sum = rhs[row]
         for col in range(first, row):
-            var slot = _band_spd_slot(half_bw, row, col)
-            if slot < 0:
-                continue
-            sum -= backend.band_spd_values[slot] * backend.solve_work[col]
-        var diag = backend.band_spd_values[_band_spd_slot(half_bw, row, row)]
+            sum -= values[unsafe_offset=row_base - col] * x[unsafe_offset=col]
+        var diag = values[unsafe_offset=diagonal]
         if diag == 0.0:
             abort("singular band cholesky factor")
-        backend.solve_work[row] = sum / diag
+        x[unsafe_offset=row] = sum / diag
 
-    for i in range(n):
-        solution_out[i] = backend.solve_work[i]
     for row in range(n - 1, -1, -1):
-        var diag = backend.band_spd_values[_band_spd_slot(half_bw, row, row)]
-        if diag == 0.0:
-            abort("singular band cholesky factor")
-        solution_out[row] /= diag
-        var x = solution_out[row]
-        var first = row - half_bw
-        if first < 0:
-            first = 0
-        for col in range(first, row):
-            var slot = _band_spd_slot(half_bw, row, col)
-            if slot < 0:
-                continue
-            solution_out[col] -= backend.band_spd_values[slot] * x
+        var diagonal = row * width
+        var result = x[unsafe_offset=row] / values[unsafe_offset=diagonal]
+        x[unsafe_offset=row] = result
+        for offset in range(1, min(row, half_bw) + 1):
+            x[unsafe_offset=row - offset] -= values[unsafe_offset=diagonal + offset] * result
 
 
 def _build_csc_pattern_from_dense(
