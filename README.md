@@ -6,24 +6,11 @@ A 160,000-DOF tall building under earthquake loading: 14 minutes in OpenSees, 26
 
 Strut is a finite element engine for static, transient, and modal analysis of frames, walls, shells, and soil, written in [Mojo](https://www.modular.com/mojo). It gets faster relative to OpenSees as models get larger.
 
-```mermaid
----
-config:
-  xyChart:
-    height: 320
-  themeVariables:
-    xyChart:
-      plotColorPalette: '#1f77b4, #a8390f, #FF5A1F, #808080'
----
-xychart-beta
-    title "Mega-tall building, 162,624 DOFs: 10 gravity + 30 earthquake steps"
-    x-axis ["opensees", "strut (15.2x faster)", "strut-8 (32.5x faster)"]
-    y-axis "Analysis time (s)" 0 --> 930
-    bar [845.011, 0, 0]
-    bar [0, 55.694, 0]
-    bar [0, 0, 25.981]
-    bar [0, 0, 0]
-```
+<!-- Regenerate after editing the table below: uv run scripts/plot_readme_benchmark.py -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-benchmark-dark.svg">
+  <img alt="Mega-tall building, 162,624 DOFs: OpenSees 845 s, Strut on 1 thread 55.7 s (15x faster), Strut on 8 threads 26.0 s (32x faster)" src="docs/images/readme-benchmark-light.svg">
+</picture>
 
 | Model | opensees | strut (1 thread) | strut-8 (8 threads) |
 | --- | ---: | ---: | ---: |
