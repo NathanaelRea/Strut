@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_geo_drucker_prager_kinematic_state",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/drucker_prager_kinematic_state.tcl",
+  "enabled": false,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "disabled_reason": "Strut bug in src/mojo/materials/drucker_prager.mojo:215-221: kinematic-hardening backstress update subtracts (2/3)*H*gamma*n from backstress then subtracts (2*G + 2/3*H)*gamma*n from eta (wrong sign on 2/3*H vs OpenSees DruckerPrager.cpp:637-646 where eta = s - mBeta_n1 decreases by (2*G - 2/3*H)*gamma*n). First mismatch at step 12 in state_gp1.out col 2 (norm_eta): OpenSees=80.0079, Strut=79.978671 (rel=3.65e-4, peak rel=7.87e-4 at step 21). disp/stress/strain match within default tolerance; OpenSees RCM vs Plain matches identically.",
+  "notes": "Single 3D stdBrick DruckerPrager reproducer with state recorder exposing kinematic-hardening eta sign bug."
+}

@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_initial_state_wrapper",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/initial_state_wrapper.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "2-element PlaneStrain quad column with InitialStateAnalysisWrapper around PDMY02: InitialStateAnalysis on (elastic gravity + switch to plastic stage), InitialStateAnalysis off (reset disp/time), then cyclic shear."
+}

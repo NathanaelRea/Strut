@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_geo_quadup_penalty_pore_eqdof",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/quadup_penalty_pore_eqdof.tcl",
+  "enabled": false,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "disabled_reason": "Strut convergence bug: src/mojo/solver/run_case/analysis/transient_nonlinear.mojo:3154 aborts with 'transient_nonlinear did not converge at step 1 (time 500.0)' on an elastic-stage 4-element quadUP column using constraints Penalty 1e14 + equalDOF tying pore-pressure DOF 3. OpenSees 3.8.0 (both RCM and Plain) converges cleanly on all 5 steps; removing DOF 3 from equalDOF or using constraints Transformation passes in Strut.",
+  "notes": "Minimal 4-element quadUP column reproducing Strut step-1 elastic non-convergence under Penalty 1e14 + equalDOF on pore-pressure DOF 3."
+}

@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_layered_shell_wall_cyclic",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/layered_shell_wall_cyclic.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "2-panel ShellMITC4 RC wall with 8-layer LayeredShell + PlateFromPlaneStress(ConcreteS) + orthogonal PlateRebar(Steel02) under axial compression and cyclic in-plane displacement (disp, reaction)."
+}

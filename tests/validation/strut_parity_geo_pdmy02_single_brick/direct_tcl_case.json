@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_geo_pdmy02_single_brick",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/pdmy02_single_brick.tcl",
+  "enabled": false,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "disabled_reason": "Strut loader limitation: src/mojo/solver/run_case/loader.mojo:2152 aborts with 'unsupported continuum element material: PressureDependMultiYield02' on stdBrick (only SSPbrickUP supports 3D PDMY02). OpenSees 3.8.0 completes all 108 steps cleanly.",
+  "notes": "Single stdBrick with PressureDependMultiYield02 (disabled pending stdBrick multi-yield soil support in Strut loader)."
+}

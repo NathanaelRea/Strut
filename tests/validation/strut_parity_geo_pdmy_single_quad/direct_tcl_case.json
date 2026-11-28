@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_pdmy_single_quad",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/pdmy_single_quad.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Single PlaneStrain quad with PressureDependMultiYield: elastic confinement, plastic stage via updateMaterialStage, then cyclic horizontal shear (disp, stress, strain)."
+}
