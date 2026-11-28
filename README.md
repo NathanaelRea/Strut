@@ -41,7 +41,6 @@ Analysis time against OpenSees 3.8.0 on the same machine (Ryzen 7 9800X3D). Ever
 - **Same answers.** Solved to a tight tolerance, the mega-tall and both 3D frames match OpenSees to within 10 parts per million. See [how that is checked](./benchmark/README.md#do-the-large-models-match-opensees).
 - **Closer to the converged answer.** With the solver settings the mega-tall model ships with, OpenSees stops 2.5% to 4.5% from its own converged answer. Strut stops about 0.1% from it.
 - **Bring your OpenSees models.** The Tcl reader runs OpenSees scripts as written, including staged analyses and recorders. A script that calls `analyze` in a loop and reads results between steps drives one solver process that keeps its state. Strut also has its own JSON model format.
-- **Two commands from clone to running.** `uv sync` installs everything in seconds, including Python, Tcl, and the Mojo compiler, with no sudo and no system packages. `uv run python scripts/build_mojo_solver.py` builds the solver. There's no separate Tcl install, compiler toolchain, or library hunt.
 - **Compiled for your CPU.** Mojo builds the solver on your machine for your processor's instruction set, so a newer CPU gets wider SIMD (AVX2, AVX-512) automatically instead of a lowest-common-denominator binary.
 - **Tested against OpenSees on every run.** Over 270 comparisons: the OpenSees examples manual, the practical and geotechnical examples, the source examples and verification scripts, the STAIRlab gallery, and slices cut from the mega-tall building.
 
@@ -50,19 +49,17 @@ Analysis time against OpenSees 3.8.0 on the same machine (Ryzen 7 9800X3D). Ever
 
 ## Quick start
 
+Place your `Example_1.tcl` script in the repository root.
+
 ```bash
-uv sync                                       # dependencies, including Mojo
-uv run python scripts/build_mojo_solver.py    # build the solver
-
-# run a JSON model, or an OpenSees script with --input-tcl model.tcl
-uv run python scripts/run_strut_case.py --output out/ \
-    --input tests/validation/elastic_beam_cantilever/elastic_beam_cantilever.json
-
-uv run run_tests.py                                           # unit tests and OpenSees comparisons
-uv run scripts/run_benchmarks.py --cases 'opensees_example_*' # time Strut against OpenSees
+uv sync
+uv run python scripts/build_mojo_solver.py
+uv run scripts/run_tcl.py Example_1.tcl
 ```
 
-The tests and benchmarks install a pinned OpenSees 3.8.0 and the test data on first use, with no sudo. Details are in [docs/setup.md](./docs/setup.md). The model format is described in [docs/harness.md](./docs/harness.md).
+Results go to `Example_1/`. Use `--output` to choose a different directory.
+
+See [test setup](./docs/setup.md) and the [benchmark guide](./benchmark/README.md).
 
 ## What it supports
 
