@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import functools
 import importlib.util
+import os
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -77,3 +78,18 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
                 f"pinned test fixtures not installed ({listed}{more}); "
                 f"run: {_INSTALL_COMMAND}"
             )
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_makereport():
+    """Make missing runtime dependencies visible as failures in CI."""
+    report = yield
+    if (
+        os.getenv("STRUT_FAIL_ON_SKIP") == "1"
+        and report.skipped
+        and not hasattr(report, "wasxfail")
+    ):
+        path, line, reason = report.longrepr
+        report.outcome = "failed"
+        report.longrepr = f"{path}:{line}: unexpected skip: {reason}"
+    return report

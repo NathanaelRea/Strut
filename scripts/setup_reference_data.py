@@ -480,6 +480,9 @@ def cmd_check(include_agent_reference: bool) -> None:
 
 
 def is_vendored(rel: PurePosixPath, size: int) -> bool:
+    # The wiki supplies this script inline, without a downloadable file.
+    if rel.as_posix() == "OpenSeesExamplesPractical/calling_matlab_from_a_scipt/getA.m":
+        return True
     return rel.suffix.lower() in VENDORED_SUFFIXES and size <= MAX_VENDORED_TCL_BYTES
 
 
@@ -556,7 +559,7 @@ def cmd_vendor_wiki(scrape_root: Path) -> None:
     write_manifest(manifest)
     write_fixture_gitignore(manifest)
     log(
-        f"vendored {vendored} Tcl files; manifest lists {len(manifest['files'])} data files "
+        f"vendored {vendored} scripts; manifest lists {len(manifest['files'])} data files "
         f"from {len(manifest['sources'])} sources"
     )
 

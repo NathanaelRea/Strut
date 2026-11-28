@@ -73,7 +73,11 @@ puts "STRUT_SMOKE [nodeDisp 2 1]"
 # Cantilever tip deflection P L^3 / (3 E I) = 1000 / 900000.
 SMOKE_EXPECTED = 1000.0 / 900000.0
 
-SMOKE_MP_TCL = 'puts "STRUT_SMOKE_MP [getPID] [getNP]"\n'
+SMOKE_MP_TCL = """\
+set status [open "rank-[getPID]" w]
+puts $status [getNP]
+close $status
+"""
 
 
 def log(message: str) -> None:
@@ -228,14 +232,16 @@ def smoke_test(prefix: Path) -> None:
             text=True,
             timeout=120,
         )
-        output = result.stdout + result.stderr
+        # Each rank writes its own status file because MPI can interleave stdout.
         ranks = sorted(
-            line.split()[1]
-            for line in output.splitlines()
-            if line.startswith("STRUT_SMOKE_MP ")
+            (path.name, path.read_text(encoding="utf-8").strip())
+            for path in work.glob("rank-*")
         )
-        if result.returncode != 0 or ranks != ["0", "1"]:
-            die(f"OpenSeesMP smoke test failed (exit {result.returncode}):\n{output}")
+        if result.returncode != 0 or ranks != [("rank-0", "2"), ("rank-1", "2")]:
+            output = result.stdout + result.stderr
+            die(
+                f"OpenSeesMP smoke test failed (exit {result.returncode}, ranks {ranks}):\n{output}"
+            )
         log("OpenSeesMP smoke test OK (2 MPI ranks)")
 
 

@@ -134,12 +134,6 @@
         "https://raw.githubusercontent.com/OpenSees/OpenSees/v3.7.1/EXAMPLES/ExampleScripts/elCentro.AT2"
       ]
     },
-    "ed6bb6d69cbb42191186161c69850eb6b73ebab164758a2710a19226efc0ee89": {
-      "kind": "file",
-      "urls": [
-        "https://opensees.berkeley.edu/wiki/index.php?title=Calling_Matlab_from_a_Scipt"
-      ]
-    },
     "f81ab0c1947fed4458e520fd31c313bf6d072966f4024477f6eb8eb9f224b632": {
       "kind": "file",
       "urls": [
@@ -260,13 +254,6 @@
       "sha256": "daaf55f17f95faa22d671a76bbf99accbf3fa662c3dc30b06f2457382e0611c3",
       "size": 123046,
       "source": "daaf55f17f95faa22d671a76bbf99accbf3fa662c3dc30b06f2457382e0611c3",
-      "member": null
-    },
-    {
-      "path": "OpenSeesExamplesPractical/calling_matlab_from_a_scipt/getA.m",
-      "sha256": "ed6bb6d69cbb42191186161c69850eb6b73ebab164758a2710a19226efc0ee89",
-      "size": 65,
-      "source": "ed6bb6d69cbb42191186161c69850eb6b73ebab164758a2710a19226efc0ee89",
       "member": null
     },
     {
