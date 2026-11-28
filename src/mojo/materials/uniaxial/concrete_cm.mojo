@@ -1,10 +1,10 @@
 # Chang–Mander concrete implemented from OpenSees 3.7.1 ConcreteCM.cpp.
 # The envelope, transition rules and history updates retain the source rule numbers.
-from math import exp, log10
-from sys.ffi import external_call
+from std.math import exp, log10
+from std.ffi import external_call
 
 
-fn pow(base: Float64, exponent: Float64) -> Float64:
+def pow(base: Float64, exponent: Float64) -> Float64:
     return external_call["pow", Float64](base, exponent)
 
 
@@ -21,7 +21,7 @@ struct ConcreteCMParameters(Defaultable, ImplicitlyCopyable, Movable):
     var gap_close: Float64
     var monotonic: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.fpcc = 0.0
         self.epcc = 0.0
         self.Ec = 0.0
@@ -56,7 +56,7 @@ struct ConcreteCMHistory(Defaultable, ImplicitlyCopyable, Movable):
     var stress: Float64
     var tangent: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.eunn = 0.0
         self.funn = 0.0
         self.eunp = 0.0
@@ -160,7 +160,7 @@ struct ConcreteCMTrial(Movable):
     var fa: Float64
     var fb: Float64
 
-    fn __init__(out self, params: ConcreteCMParameters, committed: ConcreteCMHistory):
+    def __init__(out self, params: ConcreteCMParameters, committed: ConcreteCMHistory):
         self.params = params
         self.committed = committed
         self.trial = committed
@@ -242,7 +242,7 @@ struct ConcreteCMTrial(Movable):
         self.fa = 0.0
         self.fb = 0.0
 
-    fn evaluate(mut self, strain: Float64):
+    def evaluate(mut self, strain: Float64):
         self.trial.strain = strain
         if (Int(self.params.monotonic) == 1) or (self.committed.inc == 0.0):
             if self.trial.strain < 0.0:
@@ -3542,7 +3542,7 @@ struct ConcreteCMTrial(Movable):
                             self.trial.rule = 6.0
         return
 
-    fn compression_envelope(mut self, e: Float64):
+    def compression_envelope(mut self, e: Float64):
         self.xn = abs(e / self.params.epcc)
         self.nn = abs((self.params.Ec * self.params.epcc) / self.params.fpcc)
         self.envelope_stress_factor(self.params.xcrn, self.nn, self.params.rc)
@@ -3555,7 +3555,7 @@ struct ConcreteCMTrial(Movable):
             self.rule_5(self.xn, self.nn, self.params.rc)
             self.trial.rule = 5.0
 
-    fn tension_envelope(mut self, e: Float64, e0: Float64):
+    def tension_envelope(mut self, e: Float64, e0: Float64):
         self.xp = abs((e - e0) / self.params.et)
         self.np = (self.params.Ec * self.params.et) / self.params.ft
         self.envelope_stress_factor(self.params.xcrp, self.np, self.params.rt)
@@ -3568,13 +3568,13 @@ struct ConcreteCMTrial(Movable):
             self.rule_6(self.xp, self.np, self.params.rt)
             self.trial.rule = 6.0
 
-    fn cracked_tension_envelope(mut self, e: Float64, e0: Float64):
+    def cracked_tension_envelope(mut self, e: Float64, e0: Float64):
         self.xp = abs((e - e0) / self.params.et)
         self.np = (self.params.Ec * self.params.et) / self.params.ft
         self.rule_6(self.xp, self.np, self.params.rt)
         self.trial.rule = 6.0
 
-    fn envelope_stress_factor(mut self, x: Float64, n: Float64, r: Float64):
+    def envelope_stress_factor(mut self, x: Float64, n: Float64, r: Float64):
         var D: Float64
         if r != 1.0:
             D = (1.0 + ((n - (r / (r - 1.0))) * x)) + (pow(x, r) / (r - 1.0))
@@ -3582,7 +3582,7 @@ struct ConcreteCMTrial(Movable):
             D = 1 + (((n - 1) + log10(x)) * x)
         self.y = (n * x) / D
 
-    fn envelope_tangent_factor(mut self, x: Float64, n: Float64, r: Float64):
+    def envelope_tangent_factor(mut self, x: Float64, n: Float64, r: Float64):
         var D: Float64
         if r != 1.0:
             D = (1.0 + ((n - (r / (r - 1.0))) * x)) + (pow(x, r) / (r - 1.0))
@@ -3590,44 +3590,44 @@ struct ConcreteCMTrial(Movable):
             D = 1.0 + (((n - 1.0) + log10(x)) * x)
         self.z = (1 - pow(x, r)) / pow(D, 2.0)
 
-    fn esplnf(mut self, eunn: Float64, funn: Float64):
+    def esplnf(mut self, eunn: Float64, funn: Float64):
         self.Esecnf(eunn, funn)
         self.espln = eunn - (funn / self.Esecn)
 
-    fn Eplnf(mut self, eunn: Float64):
+    def Eplnf(mut self, eunn: Float64):
         self.Epln = (0.1 * self.params.Ec) * exp((-2.0) * abs(eunn / self.params.epcc))
 
-    fn Esecnf(mut self, eunn: Float64, funn: Float64):
+    def Esecnf(mut self, eunn: Float64, funn: Float64):
         self.Esecn = self.params.Ec * (
             (abs(funn / (self.params.Ec * self.params.epcc)) + 0.57)
             / (abs(eunn / self.params.epcc) + 0.57)
         )
 
-    fn delenf(mut self, eunn: Float64):
+    def delenf(mut self, eunn: Float64):
         self.delen = eunn / (1.15 + (2.75 * abs(eunn / self.params.epcc)))
 
-    fn delfnf(mut self, eunn: Float64, funn: Float64):
+    def delfnf(mut self, eunn: Float64, funn: Float64):
         if eunn <= (self.params.epcc / 10.0):
             self.delfn = (0.09 * funn) * pow(abs(eunn / self.params.epcc), 0.5)
         else:
             self.delfn = 0.0
 
-    fn fnewnf(mut self, eunn: Float64, funn: Float64):
+    def fnewnf(mut self, eunn: Float64, funn: Float64):
         self.delfnf(eunn, funn)
         self.fnewn = funn - self.delfn
 
-    fn Enewnf(mut self, eunn: Float64, funn: Float64):
+    def Enewnf(mut self, eunn: Float64, funn: Float64):
         self.fnewnf(eunn, funn)
         self.esplnf(eunn, funn)
         self.Enewn = min(self.params.Ec, self.fnewn / (eunn - self.espln))
         if eunn == self.espln:
             self.Enewn = self.params.Ec
 
-    fn esrenf(mut self, eunn: Float64):
+    def esrenf(mut self, eunn: Float64):
         self.delenf(eunn)
         self.esren = eunn + self.delen
 
-    fn freErenf(mut self, eunn: Float64):
+    def freErenf(mut self, eunn: Float64):
         self.esrenf(eunn)
         self.xn = abs(self.esren / self.params.epcc)
         self.nn = abs((self.params.Ec * self.params.epcc) / self.params.fpcc)
@@ -3651,18 +3651,18 @@ struct ConcreteCMTrial(Movable):
             self.fren = 0.0
             self.Eren = 0.0
 
-    fn fnewstnf(
+    def fnewstnf(
         mut self, funn: Float64, delfn: Float64, eunn: Float64, er0n: Float64, espln: Float64
     ):
         self.fnewstn = funn - (delfn * ((eunn - er0n) / (eunn - espln)))
 
-    fn Enewstnf(mut self, fnewstn: Float64, fr0n: Float64, eunn: Float64, er0n: Float64):
+    def Enewstnf(mut self, fnewstn: Float64, fr0n: Float64, eunn: Float64, er0n: Float64):
         self.Enewstn = (fnewstn - fr0n) / (eunn - er0n)
 
-    fn esrestnf(mut self, eunn: Float64, delen: Float64, er0n: Float64, espln: Float64):
+    def esrestnf(mut self, eunn: Float64, delen: Float64, er0n: Float64, espln: Float64):
         self.esrestn = eunn + ((delen * (eunn - er0n)) / (eunn - espln))
 
-    fn freErestnf(mut self, eunn: Float64, funn: Float64, er0n: Float64):
+    def freErestnf(mut self, eunn: Float64, funn: Float64, er0n: Float64):
         self.delenf(eunn)
         self.esplnf(eunn, funn)
         self.esrestnf(eunn, self.delen, er0n, self.espln)
@@ -3688,17 +3688,17 @@ struct ConcreteCMTrial(Movable):
             self.frestn = 0.0
             self.Erestn = 0.0
 
-    fn esplpf(mut self, eunp: Float64, funp: Float64, e0: Float64, espln: Float64):
+    def esplpf(mut self, eunp: Float64, funp: Float64, e0: Float64, espln: Float64):
         self.Esecpf(e0, eunp, funp, espln)
         self.esplp = eunp - (funp / self.Esecp)
 
-    fn Eplpf(mut self, e0: Float64, eunp: Float64):
+    def Eplpf(mut self, e0: Float64, eunp: Float64):
         if Int(self.params.gap_close) == 1:
             self.Eplp = self.params.Ec / (pow(abs((eunp - e0) / self.params.et), 1.1) + 1.0)
         else:
             self.Eplp = 0.0
 
-    fn Esecpf(mut self, e0: Float64, eunp: Float64, funp: Float64, espln: Float64):
+    def Esecpf(mut self, e0: Float64, eunp: Float64, funp: Float64, espln: Float64):
         self.Esecp = self.params.Ec * (
             (abs(funp / (self.params.Ec * self.params.et)) + 0.67)
             / (abs((eunp - e0) / self.params.et) + 0.67)
@@ -3706,31 +3706,31 @@ struct ConcreteCMTrial(Movable):
         if self.Esecp < abs(funp / abs(eunp - espln)):
             self.Esecp = abs(funp / abs(eunp - espln))
 
-    fn delepf(mut self, eunp: Float64, e0: Float64):
+    def delepf(mut self, eunp: Float64, e0: Float64):
         self.delep = 0.22 * abs(eunp - e0)
 
-    fn delfpf(mut self, funp: Float64, eunp: Float64, e0: Float64):
+    def delfpf(mut self, funp: Float64, eunp: Float64, e0: Float64):
         if eunp >= (e0 + (self.params.et / 2.0)):
             self.delfp = 0.15 * funp
         else:
             self.delfp = 0.0
 
-    fn fnewpf(mut self, funp: Float64, eunp: Float64, e0: Float64):
+    def fnewpf(mut self, funp: Float64, eunp: Float64, e0: Float64):
         self.delfpf(funp, eunp, e0)
         self.fnewp = funp - self.delfp
 
-    fn Enewpf(mut self, eunp: Float64, funp: Float64, e0: Float64, espln: Float64):
+    def Enewpf(mut self, eunp: Float64, funp: Float64, e0: Float64, espln: Float64):
         self.fnewpf(funp, eunp, e0)
         self.esplpf(eunp, funp, e0, espln)
         self.Enewp = min(self.params.Ec, self.fnewp / (eunp - self.esplp))
         if eunp == self.esplp:
             self.Enewp = self.params.Ec
 
-    fn esrepf(mut self, eunp: Float64, e0: Float64):
+    def esrepf(mut self, eunp: Float64, e0: Float64):
         self.delepf(eunp, e0)
         self.esrep = eunp + self.delep
 
-    fn freErepf(mut self, eunp: Float64, e0: Float64):
+    def freErepf(mut self, eunp: Float64, e0: Float64):
         self.esrepf(eunp, e0)
         self.xp = abs((self.esrep - e0) / self.params.et)
         self.np = (self.params.Ec * self.params.et) / self.params.ft
@@ -3754,7 +3754,7 @@ struct ConcreteCMTrial(Movable):
             self.frep = 0.0
             self.Erep = 0.0
 
-    fn fnewstpf(
+    def fnewstpf(
         mut self,
         funp: Float64,
         delfp: Float64,
@@ -3765,13 +3765,13 @@ struct ConcreteCMTrial(Movable):
     ):
         self.fnewstp = funp - (delfp * ((eunp - er0p) / (eunp - esplp)))
 
-    fn Enewstpf(mut self, fnewstp: Float64, fr0p: Float64, eunp: Float64, er0p: Float64):
+    def Enewstpf(mut self, fnewstp: Float64, fr0p: Float64, eunp: Float64, er0p: Float64):
         self.Enewstp = (fnewstp - fr0p) / (eunp - er0p)
 
-    fn esrestpf(mut self, eunp: Float64, delep: Float64, er0p: Float64, esplp: Float64):
+    def esrestpf(mut self, eunp: Float64, delep: Float64, er0p: Float64, esplp: Float64):
         self.esrestp = eunp + ((delep * (eunp - er0p)) / (eunp - esplp))
 
-    fn freErestpf(
+    def freErestpf(
         mut self, eunp: Float64, funp: Float64, er0p: Float64, e0: Float64, espln: Float64
     ):
         self.delepf(eunp, e0)
@@ -3799,7 +3799,7 @@ struct ConcreteCMTrial(Movable):
             self.frestp = 0.0
             self.Erestp = 0.0
 
-    fn update_tension_origin(
+    def update_tension_origin(
         mut self, e0: Float64, eunp: Float64, funp: Float64, eunn: Float64, funn: Float64
     ):
         var xun: Float64 = abs(eunn / self.params.epcc)
@@ -3826,7 +3826,7 @@ struct ConcreteCMTrial(Movable):
         self.tension_envelope(self.trial.eunp, self.trial.e0)
         self.trial.funp = self.trial.stress
 
-    fn rule_1(mut self, x: Float64, n: Float64, r: Float64):
+    def rule_1(mut self, x: Float64, n: Float64, r: Float64):
         if x < self.params.xcrn:
             self.envelope_stress_factor(x, n, r)
             self.envelope_tangent_factor(x, n, r)
@@ -3840,11 +3840,11 @@ struct ConcreteCMTrial(Movable):
             )
             self.trial.tangent = self.params.Ec * self.z
 
-    fn rule_5(mut self, x: Float64, n: Float64, r: Float64):
+    def rule_5(mut self, x: Float64, n: Float64, r: Float64):
         self.trial.stress = 0.0
         self.trial.tangent = 0.0
 
-    fn rule_2(mut self, x: Float64, n: Float64, r: Float64):
+    def rule_2(mut self, x: Float64, n: Float64, r: Float64):
         if x < self.params.xcrp:
             self.envelope_stress_factor(x, n, r)
             self.envelope_tangent_factor(x, n, r)
@@ -3856,11 +3856,11 @@ struct ConcreteCMTrial(Movable):
             self.trial.stress = self.params.ft * (self.y + ((n * self.z) * (x - self.params.xcrp)))
             self.trial.tangent = self.params.Ec * self.z
 
-    fn rule_6(mut self, x: Float64, n: Float64, r: Float64):
+    def rule_6(mut self, x: Float64, n: Float64, r: Float64):
         self.trial.stress = 0.0
         self.trial.tangent = 0.0
 
-    fn rule_3(mut self, eunn: Float64, funn: Float64, espln: Float64, Epln: Float64):
+    def rule_3(mut self, eunn: Float64, funn: Float64, espln: Float64, Epln: Float64):
         self.esi = eunn
         self.fi = funn
         self.Ei = self.params.Ec
@@ -3868,7 +3868,7 @@ struct ConcreteCMTrial(Movable):
         self.ff = 0.0
         self.Ef = Epln
 
-    fn rule_9(
+    def rule_9(
         mut self, espln: Float64, Epln: Float64, eunp: Float64, fnewp: Float64, Enewp: Float64
     ):
         self.esi = espln
@@ -3878,7 +3878,7 @@ struct ConcreteCMTrial(Movable):
         self.ff = fnewp
         self.Ef = Enewp
 
-    fn rule_8(
+    def rule_8(
         mut self,
         eunp: Float64,
         fnewp: Float64,
@@ -3894,7 +3894,7 @@ struct ConcreteCMTrial(Movable):
         self.ff = frep
         self.Ef = Erep
 
-    fn rule_4(mut self, eunp: Float64, funp: Float64, esplp: Float64, Eplp: Float64):
+    def rule_4(mut self, eunp: Float64, funp: Float64, esplp: Float64, Eplp: Float64):
         self.esi = eunp
         self.fi = funp
         self.Ei = self.params.Ec
@@ -3902,7 +3902,7 @@ struct ConcreteCMTrial(Movable):
         self.ff = 0.0
         self.Ef = Eplp
 
-    fn rule_10(
+    def rule_10(
         mut self, esplp: Float64, Eplp: Float64, eunn: Float64, fnewn: Float64, Enewn: Float64
     ):
         self.esi = esplp
@@ -3912,7 +3912,7 @@ struct ConcreteCMTrial(Movable):
         self.ff = fnewn
         self.Ef = Enewn
 
-    fn rule_7(
+    def rule_7(
         mut self,
         eunn: Float64,
         fnewn: Float64,
@@ -3928,7 +3928,7 @@ struct ConcreteCMTrial(Movable):
         self.ff = fren
         self.Ef = Eren
 
-    fn rule_12(
+    def rule_12(
         mut self,
         er: Float64,
         fr: Float64,
@@ -3948,7 +3948,7 @@ struct ConcreteCMTrial(Movable):
         self.ff = self.fc
         self.Ef = self.Et
 
-    fn rule_11(
+    def rule_11(
         mut self,
         er: Float64,
         fr: Float64,
@@ -3968,7 +3968,7 @@ struct ConcreteCMTrial(Movable):
         self.ff = self.fc
         self.Ef = self.Et
 
-    fn rule_13(mut self, ed: Float64, eunn: Float64, fnewn: Float64, Enewn: Float64):
+    def rule_13(mut self, ed: Float64, eunn: Float64, fnewn: Float64, Enewn: Float64):
         self.esi = ed
         self.fi = 0.0
         self.Ei = 0.0
@@ -3976,7 +3976,7 @@ struct ConcreteCMTrial(Movable):
         self.ff = fnewn
         self.Ef = Enewn
 
-    fn rule_14(mut self, er: Float64, fr: Float64, eb: Float64):
+    def rule_14(mut self, er: Float64, fr: Float64, eb: Float64):
         self.esi = er
         self.fi = fr
         self.Ei = self.params.Ec
@@ -3984,7 +3984,7 @@ struct ConcreteCMTrial(Movable):
         self.ff = 0.0
         self.Ef = 0.0
 
-    fn rule_15(
+    def rule_15(
         mut self,
         er: Float64,
         fr: Float64,
@@ -4004,11 +4004,11 @@ struct ConcreteCMTrial(Movable):
         self.ff = self.fc
         self.Ef = self.Et
 
-    fn rule_66(mut self, e: Float64, e0: Float64):
+    def rule_66(mut self, e: Float64, e0: Float64):
         self.trial.stress = 0.0
         self.trial.tangent = 0.0
 
-    fn rule_88(
+    def rule_88(
         mut self,
         e: Float64,
         e0: Float64,
@@ -4036,7 +4036,7 @@ struct ConcreteCMTrial(Movable):
             self.ff = frestp
             self.Ef = Erestp
 
-    fn rule_77(
+    def rule_77(
         mut self,
         e: Float64,
         e0: Float64,
@@ -4064,16 +4064,20 @@ struct ConcreteCMTrial(Movable):
             self.ff = frestn
             self.Ef = Erestn
 
-    fn ea1112f(mut self, eb: Float64, espln: Float64, esplp: Float64, eunn: Float64, eunp: Float64):
+    def ea1112f(
+        mut self, eb: Float64, espln: Float64, esplp: Float64, eunn: Float64, eunp: Float64
+    ):
         self.trial.ea = espln + (((eunn - eb) / (eunn - esplp)) * (eunp - espln))
 
-    fn eb1112f(mut self, ea: Float64, espln: Float64, esplp: Float64, eunn: Float64, eunp: Float64):
+    def eb1112f(
+        mut self, ea: Float64, espln: Float64, esplp: Float64, eunn: Float64, eunp: Float64
+    ):
         self.trial.eb = eunn - (((ea - espln) / (eunp - espln)) * (eunn - esplp))
 
-    fn eb1415f(mut self, ea: Float64, fa: Float64, Esecn: Float64):
+    def eb1415f(mut self, ea: Float64, fa: Float64, Esecn: Float64):
         self.trial.eb = ea - (fa / Esecn)
 
-    fn transition_coefficients(
+    def transition_coefficients(
         mut self, esi: Float64, fi: Float64, Ei: Float64, esf: Float64, ff: Float64, Ef: Float64
     ):
         var Esec: Float64 = (ff - fi) / (esf - esi)
@@ -4086,7 +4090,7 @@ struct ConcreteCMTrial(Movable):
             if (self.A > 1.797e308) or (self.A < (-1.797e308)):
                 self.A = 1.0e300
 
-    fn transition_response(
+    def transition_response(
         mut self,
         es: Float64,
         esi: Float64,
@@ -4120,7 +4124,7 @@ struct ConcreteCMTrial(Movable):
                 self.fc = fi + (Esec * (es - esi))
                 self.Et = Esec
 
-    fn apply_transition(mut self):
+    def apply_transition(mut self):
         self.transition_response(
             self.trial.strain,
             self.esi,
@@ -4135,6 +4139,6 @@ struct ConcreteCMTrial(Movable):
         self.trial.stress = self.fc
         self.trial.tangent = self.Et
 
-    fn apply_new_transition(mut self):
+    def apply_new_transition(mut self):
         self.transition_coefficients(self.esi, self.fi, self.Ei, self.esf, self.ff, self.Ef)
         self.apply_transition()

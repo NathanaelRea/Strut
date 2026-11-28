@@ -3,11 +3,11 @@ from sections.patch_cells import (
     circ_layer_effective_angles,
     quad_cell_centroid,
 )
-from algorithm import vectorize
-from collections import List
-from math import acos, cos, sin
-from os import abort
-from python import PythonObject
+from std.algorithm import vectorize
+from std.collections import List
+from std.math import acos, cos, sin
+from std.os import abort
+from std.python import PythonObject
 
 from materials import (
     UniMaterialDef,
@@ -47,7 +47,7 @@ from tag_types import UniMaterialTypeTag
 
 
 @always_inline
-fn _fiber_section2d_padded_family_count(count: Int) -> Int:
+def _fiber_section2d_padded_family_count(count: Int) -> Int:
     return _fiber_padded_family_count(count)
 
 
@@ -57,13 +57,13 @@ struct FiberCell(Defaultable, ImplicitlyCopyable, Movable):
     var area: Float64
     var def_index: Int
 
-    fn __init__(out self):
+    def __init__(out self):
         self.y = 0.0
         self.z = 0.0
         self.area = 0.0
         self.def_index = -1
 
-    fn __init__(out self, y: Float64, z: Float64, area: Float64, def_index: Int):
+    def __init__(out self, y: Float64, z: Float64, area: Float64, def_index: Int):
         self.y = y
         self.z = z
         self.area = area
@@ -201,7 +201,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
     var runtime_c2_ecmin_t: List[Float64]
     var runtime_c2_dept_t: List[Float64]
 
-    fn __init__(out self):
+    def __init__(out self):
         self.fiber_offset = 0
         self.fiber_count = 0
         self.y_bar = 0.0
@@ -332,7 +332,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_c2_ecmin_t = []
         self.runtime_c2_dept_t = []
 
-    fn __init__(out self, fiber_offset: Int, fiber_count: Int, y_bar: Float64):
+    def __init__(out self, fiber_offset: Int, fiber_count: Int, y_bar: Float64):
         self.fiber_offset = fiber_offset
         self.fiber_count = fiber_count
         self.y_bar = y_bar
@@ -463,140 +463,140 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_c2_ecmin_t = []
         self.runtime_c2_dept_t = []
 
-    fn __copyinit__(out self, existing: Self):
-        self.fiber_offset = existing.fiber_offset
-        self.fiber_count = existing.fiber_count
-        self.y_bar = existing.y_bar
-        self.elastic_count = existing.elastic_count
-        self.nonlinear_count = existing.nonlinear_count
-        self.initial_flex_valid = existing.initial_flex_valid
-        self.initial_f00 = existing.initial_f00
-        self.initial_f01 = existing.initial_f01
-        self.initial_f11 = existing.initial_f11
-        self.elastic_y_rel = existing.elastic_y_rel.copy()
-        self.elastic_area = existing.elastic_area.copy()
-        self.elastic_modulus = existing.elastic_modulus.copy()
-        self.elastic_def_index = existing.elastic_def_index.copy()
-        self.nonlinear_y_rel = existing.nonlinear_y_rel.copy()
-        self.nonlinear_area = existing.nonlinear_area.copy()
-        self.nonlinear_def_index = existing.nonlinear_def_index.copy()
-        self.nonlinear_mat_defs = existing.nonlinear_mat_defs.copy()
-        self.steel02_y_rel = existing.steel02_y_rel.copy()
-        self.steel02_area = existing.steel02_area.copy()
-        self.steel02_mat_defs = existing.steel02_mat_defs.copy()
-        self.steel02_single_definition = existing.steel02_single_definition
-        self.steel02_single_mat_def = existing.steel02_single_mat_def
-        self.steel02_group_offsets = existing.steel02_group_offsets.copy()
-        self.steel02_group_counts = existing.steel02_group_counts.copy()
-        self.steel02_group_padded_counts = existing.steel02_group_padded_counts.copy()
-        self.steel02_group_mat_defs = existing.steel02_group_mat_defs.copy()
-        self.steel02_fy = existing.steel02_fy.copy()
-        self.steel02_e0 = existing.steel02_e0.copy()
-        self.steel02_b = existing.steel02_b.copy()
-        self.steel02_r0 = existing.steel02_r0.copy()
-        self.steel02_cr1 = existing.steel02_cr1.copy()
-        self.steel02_cr2 = existing.steel02_cr2.copy()
-        self.steel02_a1 = existing.steel02_a1.copy()
-        self.steel02_a2 = existing.steel02_a2.copy()
-        self.steel02_a3 = existing.steel02_a3.copy()
-        self.steel02_a4 = existing.steel02_a4.copy()
-        self.steel02_sigini = existing.steel02_sigini.copy()
-        self.steel02_esh = existing.steel02_esh.copy()
-        self.steel02_epsy = existing.steel02_epsy.copy()
-        self.steel02_sigini_over_e0 = existing.steel02_sigini_over_e0.copy()
-        self.steel02_pos_inv_denom = existing.steel02_pos_inv_denom.copy()
-        self.steel02_neg_inv_denom = existing.steel02_neg_inv_denom.copy()
-        self.concrete02_y_rel = existing.concrete02_y_rel.copy()
-        self.concrete02_area = existing.concrete02_area.copy()
-        self.concrete02_mat_defs = existing.concrete02_mat_defs.copy()
-        self.concrete02_single_definition = existing.concrete02_single_definition
-        self.concrete02_single_mat_def = existing.concrete02_single_mat_def
-        self.concrete02_group_offsets = existing.concrete02_group_offsets.copy()
-        self.concrete02_group_counts = existing.concrete02_group_counts.copy()
-        self.concrete02_group_padded_counts = existing.concrete02_group_padded_counts.copy()
-        self.concrete02_group_mat_defs = existing.concrete02_group_mat_defs.copy()
-        self.concrete02_fc = existing.concrete02_fc.copy()
-        self.concrete02_epsc0 = existing.concrete02_epsc0.copy()
-        self.concrete02_fcu = existing.concrete02_fcu.copy()
-        self.concrete02_epscu = existing.concrete02_epscu.copy()
-        self.concrete02_rat = existing.concrete02_rat.copy()
-        self.concrete02_ft = existing.concrete02_ft.copy()
-        self.concrete02_ets = existing.concrete02_ets.copy()
-        self.concrete02_ec0 = existing.concrete02_ec0.copy()
-        self.concrete02_eps0 = existing.concrete02_eps0.copy()
-        self.concrete02_epsu = existing.concrete02_epsu.copy()
-        self.concrete02_epsr = existing.concrete02_epsr.copy()
-        self.concrete02_sigmr = existing.concrete02_sigmr.copy()
-        self.steel01_nonlinear_indices = existing.steel01_nonlinear_indices.copy()
-        self.concrete01_nonlinear_indices = existing.concrete01_nonlinear_indices.copy()
-        self.steel02_nonlinear_indices = existing.steel02_nonlinear_indices.copy()
+    def __init__(out self, *, copy: Self):
+        self.fiber_offset = copy.fiber_offset
+        self.fiber_count = copy.fiber_count
+        self.y_bar = copy.y_bar
+        self.elastic_count = copy.elastic_count
+        self.nonlinear_count = copy.nonlinear_count
+        self.initial_flex_valid = copy.initial_flex_valid
+        self.initial_f00 = copy.initial_f00
+        self.initial_f01 = copy.initial_f01
+        self.initial_f11 = copy.initial_f11
+        self.elastic_y_rel = copy.elastic_y_rel.copy()
+        self.elastic_area = copy.elastic_area.copy()
+        self.elastic_modulus = copy.elastic_modulus.copy()
+        self.elastic_def_index = copy.elastic_def_index.copy()
+        self.nonlinear_y_rel = copy.nonlinear_y_rel.copy()
+        self.nonlinear_area = copy.nonlinear_area.copy()
+        self.nonlinear_def_index = copy.nonlinear_def_index.copy()
+        self.nonlinear_mat_defs = copy.nonlinear_mat_defs.copy()
+        self.steel02_y_rel = copy.steel02_y_rel.copy()
+        self.steel02_area = copy.steel02_area.copy()
+        self.steel02_mat_defs = copy.steel02_mat_defs.copy()
+        self.steel02_single_definition = copy.steel02_single_definition
+        self.steel02_single_mat_def = copy.steel02_single_mat_def
+        self.steel02_group_offsets = copy.steel02_group_offsets.copy()
+        self.steel02_group_counts = copy.steel02_group_counts.copy()
+        self.steel02_group_padded_counts = copy.steel02_group_padded_counts.copy()
+        self.steel02_group_mat_defs = copy.steel02_group_mat_defs.copy()
+        self.steel02_fy = copy.steel02_fy.copy()
+        self.steel02_e0 = copy.steel02_e0.copy()
+        self.steel02_b = copy.steel02_b.copy()
+        self.steel02_r0 = copy.steel02_r0.copy()
+        self.steel02_cr1 = copy.steel02_cr1.copy()
+        self.steel02_cr2 = copy.steel02_cr2.copy()
+        self.steel02_a1 = copy.steel02_a1.copy()
+        self.steel02_a2 = copy.steel02_a2.copy()
+        self.steel02_a3 = copy.steel02_a3.copy()
+        self.steel02_a4 = copy.steel02_a4.copy()
+        self.steel02_sigini = copy.steel02_sigini.copy()
+        self.steel02_esh = copy.steel02_esh.copy()
+        self.steel02_epsy = copy.steel02_epsy.copy()
+        self.steel02_sigini_over_e0 = copy.steel02_sigini_over_e0.copy()
+        self.steel02_pos_inv_denom = copy.steel02_pos_inv_denom.copy()
+        self.steel02_neg_inv_denom = copy.steel02_neg_inv_denom.copy()
+        self.concrete02_y_rel = copy.concrete02_y_rel.copy()
+        self.concrete02_area = copy.concrete02_area.copy()
+        self.concrete02_mat_defs = copy.concrete02_mat_defs.copy()
+        self.concrete02_single_definition = copy.concrete02_single_definition
+        self.concrete02_single_mat_def = copy.concrete02_single_mat_def
+        self.concrete02_group_offsets = copy.concrete02_group_offsets.copy()
+        self.concrete02_group_counts = copy.concrete02_group_counts.copy()
+        self.concrete02_group_padded_counts = copy.concrete02_group_padded_counts.copy()
+        self.concrete02_group_mat_defs = copy.concrete02_group_mat_defs.copy()
+        self.concrete02_fc = copy.concrete02_fc.copy()
+        self.concrete02_epsc0 = copy.concrete02_epsc0.copy()
+        self.concrete02_fcu = copy.concrete02_fcu.copy()
+        self.concrete02_epscu = copy.concrete02_epscu.copy()
+        self.concrete02_rat = copy.concrete02_rat.copy()
+        self.concrete02_ft = copy.concrete02_ft.copy()
+        self.concrete02_ets = copy.concrete02_ets.copy()
+        self.concrete02_ec0 = copy.concrete02_ec0.copy()
+        self.concrete02_eps0 = copy.concrete02_eps0.copy()
+        self.concrete02_epsu = copy.concrete02_epsu.copy()
+        self.concrete02_epsr = copy.concrete02_epsr.copy()
+        self.concrete02_sigmr = copy.concrete02_sigmr.copy()
+        self.steel01_nonlinear_indices = copy.steel01_nonlinear_indices.copy()
+        self.concrete01_nonlinear_indices = copy.concrete01_nonlinear_indices.copy()
+        self.steel02_nonlinear_indices = copy.steel02_nonlinear_indices.copy()
         self.steel02_family_position_by_nonlinear_index = (
-            existing.steel02_family_position_by_nonlinear_index.copy()
+            copy.steel02_family_position_by_nonlinear_index.copy()
         )
-        self.steel02_count = existing.steel02_count
-        self.steel02_padded_count = existing.steel02_padded_count
-        self.steel02_instance_stride = existing.steel02_instance_stride
-        self.concrete02_nonlinear_indices = existing.concrete02_nonlinear_indices.copy()
+        self.steel02_count = copy.steel02_count
+        self.steel02_padded_count = copy.steel02_padded_count
+        self.steel02_instance_stride = copy.steel02_instance_stride
+        self.concrete02_nonlinear_indices = copy.concrete02_nonlinear_indices.copy()
         self.concrete02_family_position_by_nonlinear_index = (
-            existing.concrete02_family_position_by_nonlinear_index.copy()
+            copy.concrete02_family_position_by_nonlinear_index.copy()
         )
-        self.concrete02_count = existing.concrete02_count
-        self.concrete02_padded_count = existing.concrete02_padded_count
-        self.concrete02_instance_stride = existing.concrete02_instance_stride
-        self.other_nonlinear_indices = existing.other_nonlinear_indices.copy()
-        self.runtime_other_states = existing.runtime_other_states.copy()
-        self.runtime_state_offset_base = existing.runtime_state_offset_base
-        self.runtime_state_count = existing.runtime_state_count
-        self.runtime_s2_state_count = existing.runtime_s2_state_count
-        self.runtime_c2_state_count = existing.runtime_c2_state_count
-        self.runtime_eps_c = existing.runtime_eps_c.copy()
-        self.runtime_sig_c = existing.runtime_sig_c.copy()
-        self.runtime_tangent_c = existing.runtime_tangent_c.copy()
-        self.runtime_eps_p_c = existing.runtime_eps_p_c.copy()
-        self.runtime_alpha_c = existing.runtime_alpha_c.copy()
-        self.runtime_eps_t = existing.runtime_eps_t.copy()
-        self.runtime_sig_t = existing.runtime_sig_t.copy()
-        self.runtime_tangent_t = existing.runtime_tangent_t.copy()
-        self.runtime_eps_p_t = existing.runtime_eps_p_t.copy()
-        self.runtime_alpha_t = existing.runtime_alpha_t.copy()
-        self.runtime_min_strain_c = existing.runtime_min_strain_c.copy()
-        self.runtime_end_strain_c = existing.runtime_end_strain_c.copy()
-        self.runtime_unload_slope_c = existing.runtime_unload_slope_c.copy()
-        self.runtime_min_strain_t = existing.runtime_min_strain_t.copy()
-        self.runtime_end_strain_t = existing.runtime_end_strain_t.copy()
-        self.runtime_unload_slope_t = existing.runtime_unload_slope_t.copy()
-        self.runtime_s2_eps_c = existing.runtime_s2_eps_c.copy()
-        self.runtime_s2_sig_c = existing.runtime_s2_sig_c.copy()
-        self.runtime_s2_tangent_c = existing.runtime_s2_tangent_c.copy()
-        self.runtime_s2_epsmin_c = existing.runtime_s2_epsmin_c.copy()
-        self.runtime_s2_epsmax_c = existing.runtime_s2_epsmax_c.copy()
-        self.runtime_s2_epspl_c = existing.runtime_s2_epspl_c.copy()
-        self.runtime_s2_epss0_c = existing.runtime_s2_epss0_c.copy()
-        self.runtime_s2_sigs0_c = existing.runtime_s2_sigs0_c.copy()
-        self.runtime_s2_epsr_c = existing.runtime_s2_epsr_c.copy()
-        self.runtime_s2_sigr_c = existing.runtime_s2_sigr_c.copy()
-        self.runtime_s2_kon_c = existing.runtime_s2_kon_c.copy()
-        self.runtime_s2_eps_t = existing.runtime_s2_eps_t.copy()
-        self.runtime_s2_sig_t = existing.runtime_s2_sig_t.copy()
-        self.runtime_s2_tangent_t = existing.runtime_s2_tangent_t.copy()
-        self.runtime_s2_epsmin_t = existing.runtime_s2_epsmin_t.copy()
-        self.runtime_s2_epsmax_t = existing.runtime_s2_epsmax_t.copy()
-        self.runtime_s2_epspl_t = existing.runtime_s2_epspl_t.copy()
-        self.runtime_s2_epss0_t = existing.runtime_s2_epss0_t.copy()
-        self.runtime_s2_sigs0_t = existing.runtime_s2_sigs0_t.copy()
-        self.runtime_s2_epsr_t = existing.runtime_s2_epsr_t.copy()
-        self.runtime_s2_sigr_t = existing.runtime_s2_sigr_t.copy()
-        self.runtime_s2_kon_t = existing.runtime_s2_kon_t.copy()
-        self.runtime_c2_eps_c = existing.runtime_c2_eps_c.copy()
-        self.runtime_c2_sig_c = existing.runtime_c2_sig_c.copy()
-        self.runtime_c2_tangent_c = existing.runtime_c2_tangent_c.copy()
-        self.runtime_c2_eps_t = existing.runtime_c2_eps_t.copy()
-        self.runtime_c2_sig_t = existing.runtime_c2_sig_t.copy()
-        self.runtime_c2_tangent_t = existing.runtime_c2_tangent_t.copy()
-        self.runtime_c2_ecmin_c = existing.runtime_c2_ecmin_c.copy()
-        self.runtime_c2_dept_c = existing.runtime_c2_dept_c.copy()
-        self.runtime_c2_ecmin_t = existing.runtime_c2_ecmin_t.copy()
-        self.runtime_c2_dept_t = existing.runtime_c2_dept_t.copy()
+        self.concrete02_count = copy.concrete02_count
+        self.concrete02_padded_count = copy.concrete02_padded_count
+        self.concrete02_instance_stride = copy.concrete02_instance_stride
+        self.other_nonlinear_indices = copy.other_nonlinear_indices.copy()
+        self.runtime_other_states = copy.runtime_other_states.copy()
+        self.runtime_state_offset_base = copy.runtime_state_offset_base
+        self.runtime_state_count = copy.runtime_state_count
+        self.runtime_s2_state_count = copy.runtime_s2_state_count
+        self.runtime_c2_state_count = copy.runtime_c2_state_count
+        self.runtime_eps_c = copy.runtime_eps_c.copy()
+        self.runtime_sig_c = copy.runtime_sig_c.copy()
+        self.runtime_tangent_c = copy.runtime_tangent_c.copy()
+        self.runtime_eps_p_c = copy.runtime_eps_p_c.copy()
+        self.runtime_alpha_c = copy.runtime_alpha_c.copy()
+        self.runtime_eps_t = copy.runtime_eps_t.copy()
+        self.runtime_sig_t = copy.runtime_sig_t.copy()
+        self.runtime_tangent_t = copy.runtime_tangent_t.copy()
+        self.runtime_eps_p_t = copy.runtime_eps_p_t.copy()
+        self.runtime_alpha_t = copy.runtime_alpha_t.copy()
+        self.runtime_min_strain_c = copy.runtime_min_strain_c.copy()
+        self.runtime_end_strain_c = copy.runtime_end_strain_c.copy()
+        self.runtime_unload_slope_c = copy.runtime_unload_slope_c.copy()
+        self.runtime_min_strain_t = copy.runtime_min_strain_t.copy()
+        self.runtime_end_strain_t = copy.runtime_end_strain_t.copy()
+        self.runtime_unload_slope_t = copy.runtime_unload_slope_t.copy()
+        self.runtime_s2_eps_c = copy.runtime_s2_eps_c.copy()
+        self.runtime_s2_sig_c = copy.runtime_s2_sig_c.copy()
+        self.runtime_s2_tangent_c = copy.runtime_s2_tangent_c.copy()
+        self.runtime_s2_epsmin_c = copy.runtime_s2_epsmin_c.copy()
+        self.runtime_s2_epsmax_c = copy.runtime_s2_epsmax_c.copy()
+        self.runtime_s2_epspl_c = copy.runtime_s2_epspl_c.copy()
+        self.runtime_s2_epss0_c = copy.runtime_s2_epss0_c.copy()
+        self.runtime_s2_sigs0_c = copy.runtime_s2_sigs0_c.copy()
+        self.runtime_s2_epsr_c = copy.runtime_s2_epsr_c.copy()
+        self.runtime_s2_sigr_c = copy.runtime_s2_sigr_c.copy()
+        self.runtime_s2_kon_c = copy.runtime_s2_kon_c.copy()
+        self.runtime_s2_eps_t = copy.runtime_s2_eps_t.copy()
+        self.runtime_s2_sig_t = copy.runtime_s2_sig_t.copy()
+        self.runtime_s2_tangent_t = copy.runtime_s2_tangent_t.copy()
+        self.runtime_s2_epsmin_t = copy.runtime_s2_epsmin_t.copy()
+        self.runtime_s2_epsmax_t = copy.runtime_s2_epsmax_t.copy()
+        self.runtime_s2_epspl_t = copy.runtime_s2_epspl_t.copy()
+        self.runtime_s2_epss0_t = copy.runtime_s2_epss0_t.copy()
+        self.runtime_s2_sigs0_t = copy.runtime_s2_sigs0_t.copy()
+        self.runtime_s2_epsr_t = copy.runtime_s2_epsr_t.copy()
+        self.runtime_s2_sigr_t = copy.runtime_s2_sigr_t.copy()
+        self.runtime_s2_kon_t = copy.runtime_s2_kon_t.copy()
+        self.runtime_c2_eps_c = copy.runtime_c2_eps_c.copy()
+        self.runtime_c2_sig_c = copy.runtime_c2_sig_c.copy()
+        self.runtime_c2_tangent_c = copy.runtime_c2_tangent_c.copy()
+        self.runtime_c2_eps_t = copy.runtime_c2_eps_t.copy()
+        self.runtime_c2_sig_t = copy.runtime_c2_sig_t.copy()
+        self.runtime_c2_tangent_t = copy.runtime_c2_tangent_t.copy()
+        self.runtime_c2_ecmin_c = copy.runtime_c2_ecmin_c.copy()
+        self.runtime_c2_dept_c = copy.runtime_c2_dept_c.copy()
+        self.runtime_c2_ecmin_t = copy.runtime_c2_ecmin_t.copy()
+        self.runtime_c2_dept_t = copy.runtime_c2_dept_t.copy()
 
 
 struct FiberSection2dResponse(Defaultable, ImplicitlyCopyable, Movable):
@@ -606,14 +606,14 @@ struct FiberSection2dResponse(Defaultable, ImplicitlyCopyable, Movable):
     var k12: Float64
     var k22: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.axial_force = 0.0
         self.moment_z = 0.0
         self.k11 = 0.0
         self.k12 = 0.0
         self.k22 = 0.0
 
-    fn __init__(
+    def __init__(
         out self,
         axial_force: Float64,
         moment_z: Float64,
@@ -628,10 +628,10 @@ struct FiberSection2dResponse(Defaultable, ImplicitlyCopyable, Movable):
         self.k22 = k22
 
 
-alias FIBER_SECTION2D_BATCH_FLAG_PREDICTOR: Int = 1
-alias FIBER_SECTION2D_BATCH_FLAG_CORRECTOR: Int = 2
-alias FIBER_SECTION2D_BATCH_FLAG_RETRY: Int = 4
-alias FIBER_SECTION2D_BATCH_FLAG_CONVERGED: Int = 8
+comptime FIBER_SECTION2D_BATCH_FLAG_PREDICTOR: Int = 1
+comptime FIBER_SECTION2D_BATCH_FLAG_CORRECTOR: Int = 2
+comptime FIBER_SECTION2D_BATCH_FLAG_RETRY: Int = 4
+comptime FIBER_SECTION2D_BATCH_FLAG_CONVERGED: Int = 8
 
 
 struct FiberSection2dBatchPoint(Defaultable, ImplicitlyCopyable, Movable):
@@ -647,7 +647,7 @@ struct FiberSection2dBatchPoint(Defaultable, ImplicitlyCopyable, Movable):
     var lagged_f11: Float64
     var flags: Int
 
-    fn __init__(out self):
+    def __init__(out self):
         self.section_def_index = -1
         self.section_state_offset = 0
         self.section_state_count = 0
@@ -660,7 +660,7 @@ struct FiberSection2dBatchPoint(Defaultable, ImplicitlyCopyable, Movable):
         self.lagged_f11 = 0.0
         self.flags = 0
 
-    fn __init__(
+    def __init__(
         out self,
         section_def_index: Int,
         section_state_offset: Int,
@@ -694,14 +694,14 @@ struct FiberSection2dBatchResult(Defaultable, ImplicitlyCopyable, Movable):
     var f01: Float64
     var f11: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.response = FiberSection2dResponse()
         self.flexibility_valid = False
         self.f00 = 0.0
         self.f01 = 0.0
         self.f11 = 0.0
 
-    fn __init__(
+    def __init__(
         out self,
         response: FiberSection2dResponse,
         flexibility_valid: Bool,
@@ -744,7 +744,7 @@ struct FiberSection2dBatchProfile(Defaultable, ImplicitlyCopyable, Movable):
     var traced_concrete02_material_points: Int
     var traced_other_material_points: Int
 
-    fn __init__(out self):
+    def __init__(out self):
         self.batches_total = 0
         self.homogeneous_batches = 0
         self.irregular_batches = 0
@@ -773,11 +773,11 @@ struct FiberSection2dBatchProfile(Defaultable, ImplicitlyCopyable, Movable):
         self.traced_other_material_points = 0
 
 
-fn fiber_section2d_batch_profile_reset(mut profile: FiberSection2dBatchProfile):
+def fiber_section2d_batch_profile_reset(mut profile: FiberSection2dBatchProfile):
     profile = FiberSection2dBatchProfile()
 
 
-fn _fiber_section2d_batch_profile_note_batch_size(
+def _fiber_section2d_batch_profile_note_batch_size(
     batch_size: Int, mut profile: FiberSection2dBatchProfile
 ):
     profile.batches_total += 1
@@ -791,7 +791,7 @@ fn _fiber_section2d_batch_profile_note_batch_size(
         profile.batch_hist_9_plus += 1
 
 
-fn fiber_section2d_batch_profile_note_definition(
+def fiber_section2d_batch_profile_note_definition(
     sec_def: FiberSection2dDef,
     num_section_points: Int,
     mut profile: FiberSection2dBatchProfile,
@@ -820,7 +820,7 @@ fn fiber_section2d_batch_profile_note_definition(
             profile.traced_other_material_points += num_section_points
 
 
-fn _fiber_section2d_batch_profile_note_flags(flags: Int, mut profile: FiberSection2dBatchProfile):
+def _fiber_section2d_batch_profile_note_flags(flags: Int, mut profile: FiberSection2dBatchProfile):
     if flags & FIBER_SECTION2D_BATCH_FLAG_PREDICTOR != 0:
         profile.predictor_points += 1
     if flags & FIBER_SECTION2D_BATCH_FLAG_CORRECTOR != 0:
@@ -834,7 +834,7 @@ fn _fiber_section2d_batch_profile_note_flags(flags: Int, mut profile: FiberSecti
 
 
 @always_inline
-fn _fiber_section2d_runtime_local_offset(
+def _fiber_section2d_runtime_local_offset(
     sec_def: FiberSection2dDef, section_state_offset: Int, section_state_count: Int
 ) -> Int:
     if section_state_count != sec_def.fiber_count:
@@ -845,7 +845,7 @@ fn _fiber_section2d_runtime_local_offset(
     return local_offset
 
 
-fn _fiber_section2d_runtime_ensure_capacity(mut sec_def: FiberSection2dDef, new_count: Int):
+def _fiber_section2d_runtime_ensure_capacity(mut sec_def: FiberSection2dDef, new_count: Int):
     sec_def.runtime_eps_c.resize(new_count, 0.0)
     sec_def.runtime_sig_c.resize(new_count, 0.0)
     sec_def.runtime_tangent_c.resize(new_count, 0.0)
@@ -864,7 +864,9 @@ fn _fiber_section2d_runtime_ensure_capacity(mut sec_def: FiberSection2dDef, new_
     sec_def.runtime_unload_slope_t.resize(new_count, 0.0)
 
 
-fn _fiber_section2d_runtime_ensure_steel02_capacity(mut sec_def: FiberSection2dDef, new_count: Int):
+def _fiber_section2d_runtime_ensure_steel02_capacity(
+    mut sec_def: FiberSection2dDef, new_count: Int
+):
     sec_def.runtime_s2_eps_c.resize(new_count, 0.0)
     sec_def.runtime_s2_sig_c.resize(new_count, 0.0)
     sec_def.runtime_s2_tangent_c.resize(new_count, 0.0)
@@ -889,7 +891,7 @@ fn _fiber_section2d_runtime_ensure_steel02_capacity(mut sec_def: FiberSection2dD
     sec_def.runtime_s2_kon_t.resize(new_count, 0)
 
 
-fn _fiber_section2d_runtime_ensure_concrete02_capacity(
+def _fiber_section2d_runtime_ensure_concrete02_capacity(
     mut sec_def: FiberSection2dDef, new_count: Int
 ):
     sec_def.runtime_c2_eps_c.resize(new_count, 0.0)
@@ -904,7 +906,7 @@ fn _fiber_section2d_runtime_ensure_concrete02_capacity(
     sec_def.runtime_c2_dept_t.resize(new_count, 0.0)
 
 
-fn _fiber_section2d_runtime_init_slot(
+def _fiber_section2d_runtime_init_slot(
     mut sec_def: FiberSection2dDef, slot: Int, mat_def: UniMaterialDef
 ):
     var state = UniMaterialState(mat_def)
@@ -926,7 +928,7 @@ fn _fiber_section2d_runtime_init_slot(
     sec_def.runtime_unload_slope_t[slot] = state.unload_slope_t
 
 
-fn _fiber_section2d_runtime_init_steel02_slot(
+def _fiber_section2d_runtime_init_steel02_slot(
     mut sec_def: FiberSection2dDef, slot: Int, mat_def: UniMaterialDef
 ):
     var state = UniMaterialState(mat_def)
@@ -954,7 +956,7 @@ fn _fiber_section2d_runtime_init_steel02_slot(
     sec_def.runtime_s2_kon_t[slot] = state.s2_kon_t
 
 
-fn _fiber_section2d_runtime_init_concrete02_slot(
+def _fiber_section2d_runtime_init_concrete02_slot(
     mut sec_def: FiberSection2dDef, slot: Int, mat_def: UniMaterialDef
 ):
     var state = UniMaterialState(mat_def)
@@ -970,7 +972,7 @@ fn _fiber_section2d_runtime_init_concrete02_slot(
     sec_def.runtime_c2_dept_t[slot] = state.c2_dept_t
 
 
-fn fiber_section2d_runtime_alloc_instances(
+def fiber_section2d_runtime_alloc_instances(
     mut sec_def: FiberSection2dDef, instance_count: Int
 ) -> Int:
     if instance_count <= 0:
@@ -1016,7 +1018,7 @@ fn fiber_section2d_runtime_alloc_instances(
 
 
 @always_inline
-fn _fiber_section2d_runtime_apply_steel01(
+def _fiber_section2d_runtime_apply_steel01(
     mat_def: UniMaterialDef, mut sec_def: FiberSection2dDef, slot: Int, eps: Float64
 ):
     var Fy = mat_def.p0
@@ -1044,7 +1046,7 @@ fn _fiber_section2d_runtime_apply_steel01(
 
 
 @always_inline
-fn _fiber_section2d_runtime_apply_concrete01(
+def _fiber_section2d_runtime_apply_concrete01(
     mat_def: UniMaterialDef, mut sec_def: FiberSection2dDef, slot: Int, eps: Float64
 ):
     var fpc = mat_def.p0
@@ -1100,7 +1102,7 @@ fn _fiber_section2d_runtime_apply_concrete01(
 
 
 @always_inline
-fn _fiber_section2d_runtime_apply_steel02(
+def _fiber_section2d_runtime_apply_steel02(
     mat_def: UniMaterialDef, mut sec_def: FiberSection2dDef, slot: Int, trial_eps: Float64
 ):
     var Fy = mat_def.p0
@@ -1199,7 +1201,7 @@ fn _fiber_section2d_runtime_apply_steel02(
 
 
 @always_inline
-fn _fiber_section2d_runtime_apply_concrete02(
+def _fiber_section2d_runtime_apply_concrete02(
     mat_def: UniMaterialDef, mut sec_def: FiberSection2dDef, slot: Int, strain: Float64
 ):
     var fc = mat_def.p0
@@ -1259,7 +1261,7 @@ fn _fiber_section2d_runtime_apply_concrete02(
 
 
 @always_inline
-fn _fiber_section2d_runtime_steel02_slot(
+def _fiber_section2d_runtime_steel02_slot(
     sec_def: FiberSection2dDef, local_offset: Int, nonlinear_index: Int
 ) -> Int:
     var steel02_pos = sec_def.steel02_family_position_by_nonlinear_index[nonlinear_index]
@@ -1269,7 +1271,7 @@ fn _fiber_section2d_runtime_steel02_slot(
 
 
 @always_inline
-fn _fiber_section2d_runtime_concrete02_slot(
+def _fiber_section2d_runtime_concrete02_slot(
     sec_def: FiberSection2dDef, local_offset: Int, nonlinear_index: Int
 ) -> Int:
     var concrete02_pos = sec_def.concrete02_family_position_by_nonlinear_index[nonlinear_index]
@@ -1281,7 +1283,7 @@ fn _fiber_section2d_runtime_concrete02_slot(
 
 
 @always_inline
-fn _fiber_section2d_batch_accumulate_nonlinear_response(
+def _fiber_section2d_batch_accumulate_nonlinear_response(
     y_rel: Float64,
     area: Float64,
     sig_t: Float64,
@@ -1298,7 +1300,7 @@ fn _fiber_section2d_batch_accumulate_nonlinear_response(
 
 
 @always_inline
-fn _fiber_section2d_apply_steel01_family_from_offset(
+def _fiber_section2d_apply_steel01_family_from_offset(
     mut sec_def: FiberSection2dDef,
     local_offset: Int,
     eps0: Float64,
@@ -1329,7 +1331,7 @@ fn _fiber_section2d_apply_steel01_family_from_offset(
 
 
 @always_inline
-fn _fiber_section2d_apply_concrete01_family_from_offset(
+def _fiber_section2d_apply_concrete01_family_from_offset(
     mut sec_def: FiberSection2dDef,
     local_offset: Int,
     eps0: Float64,
@@ -1362,7 +1364,7 @@ fn _fiber_section2d_apply_concrete01_family_from_offset(
 
 
 @always_inline
-fn _fiber_section2d_apply_other_nonlinear_fallback_from_offset(
+def _fiber_section2d_apply_other_nonlinear_fallback_from_offset(
     mut sec_def: FiberSection2dDef,
     local_offset: Int,
     eps0: Float64,
@@ -1399,21 +1401,21 @@ fn _fiber_section2d_apply_other_nonlinear_fallback_from_offset(
 
 
 @always_inline
-fn _fiber_section2d_copy_float64_range_simd[
+def _fiber_section2d_copy_float64_range_simd[
     width: Int
 ](mut dst: List[Float64], dst_start: Int, src: List[Float64], src_start: Int, count: Int):
     _fiber_copy_float64_range_simd[width](dst, dst_start, src, src_start, count)
 
 
 @always_inline
-fn _fiber_section2d_copy_int_range(
+def _fiber_section2d_copy_int_range(
     mut dst: List[Int], dst_start: Int, src: List[Int], src_start: Int, count: Int
 ):
     _fiber_copy_int_range(dst, dst_start, src, src_start, count)
 
 
 @always_inline
-fn _fiber_section2d_store_concrete02_trial_state_simd[
+def _fiber_section2d_store_concrete02_trial_state_simd[
     width: Int
 ](
     mut sec_def: FiberSection2dDef,
@@ -1432,7 +1434,7 @@ fn _fiber_section2d_store_concrete02_trial_state_simd[
 
 
 @always_inline
-fn _fiber_section2d_accumulate_concrete02_response_simd[
+def _fiber_section2d_accumulate_concrete02_response_simd[
     width: Int
 ](
     y_vec: SIMD[DType.float64, width],
@@ -1455,7 +1457,7 @@ fn _fiber_section2d_accumulate_concrete02_response_simd[
 
 
 @always_inline
-fn _fiber_section2d_runtime_apply_concrete02_range_simd_mixed[
+def _fiber_section2d_runtime_apply_concrete02_range_simd_mixed[
     width: Int
 ](
     mut sec_def: FiberSection2dDef,
@@ -1526,7 +1528,7 @@ fn _fiber_section2d_runtime_apply_concrete02_range_simd_mixed[
 
 
 @always_inline
-fn _fiber_section2d_runtime_apply_concrete02_range_simd_homogeneous[
+def _fiber_section2d_runtime_apply_concrete02_range_simd_homogeneous[
     width: Int
 ](
     mut sec_def: FiberSection2dDef,
@@ -1604,7 +1606,7 @@ fn _fiber_section2d_runtime_apply_concrete02_range_simd_homogeneous[
 
 
 @always_inline
-fn _fiber_section2d_runtime_apply_concrete02_range_simd[
+def _fiber_section2d_runtime_apply_concrete02_range_simd[
     width: Int
 ](
     mut sec_def: FiberSection2dDef,
@@ -1659,7 +1661,7 @@ fn _fiber_section2d_runtime_apply_concrete02_range_simd[
 
 
 @always_inline
-fn _fiber_section2d_store_steel02_trial_state_simd[
+def _fiber_section2d_store_steel02_trial_state_simd[
     width: Int
 ](
     mut sec_def: FiberSection2dDef,
@@ -1691,7 +1693,7 @@ fn _fiber_section2d_store_steel02_trial_state_simd[
 
 
 @always_inline
-fn _fiber_section2d_accumulate_steel02_response_simd[
+def _fiber_section2d_accumulate_steel02_response_simd[
     width: Int
 ](
     y_vec: SIMD[DType.float64, width],
@@ -1714,7 +1716,7 @@ fn _fiber_section2d_accumulate_steel02_response_simd[
 
 
 @always_inline
-fn _fiber_section2d_runtime_apply_steel02_range_simd_mixed[
+def _fiber_section2d_runtime_apply_steel02_range_simd_mixed[
     width: Int
 ](
     mut sec_def: FiberSection2dDef,
@@ -1817,7 +1819,7 @@ fn _fiber_section2d_runtime_apply_steel02_range_simd_mixed[
 
 
 @always_inline
-fn _fiber_section2d_runtime_apply_steel02_range_simd_homogeneous[
+def _fiber_section2d_runtime_apply_steel02_range_simd_homogeneous[
     width: Int
 ](
     mut sec_def: FiberSection2dDef,
@@ -1929,7 +1931,7 @@ fn _fiber_section2d_runtime_apply_steel02_range_simd_homogeneous[
 
 
 @always_inline
-fn _fiber_section2d_runtime_apply_steel02_range_simd[
+def _fiber_section2d_runtime_apply_steel02_range_simd[
     width: Int
 ](
     mut sec_def: FiberSection2dDef,
@@ -1984,7 +1986,7 @@ fn _fiber_section2d_runtime_apply_steel02_range_simd[
 
 
 @always_inline
-fn _fiber_section2d_apply_steel02_range[
+def _fiber_section2d_apply_steel02_range[
     width: Int
 ](
     mut sec_def: FiberSection2dDef,
@@ -2013,7 +2015,7 @@ fn _fiber_section2d_apply_steel02_range[
 
 
 @always_inline
-fn _fiber_section2d_apply_concrete02_range[
+def _fiber_section2d_apply_concrete02_range[
     width: Int
 ](
     mut sec_def: FiberSection2dDef,
@@ -2041,7 +2043,7 @@ fn _fiber_section2d_apply_concrete02_range[
     )
 
 
-fn _fiber_section2d_batch_apply_steel01_family(
+def _fiber_section2d_batch_apply_steel01_family(
     mut sec_def: FiberSection2dDef,
     subgroup_indices: List[Int],
     points: List[FiberSection2dBatchPoint],
@@ -2073,7 +2075,7 @@ fn _fiber_section2d_batch_apply_steel01_family(
             )
 
 
-fn _fiber_section2d_batch_apply_concrete01_family(
+def _fiber_section2d_batch_apply_concrete01_family(
     mut sec_def: FiberSection2dDef,
     subgroup_indices: List[Int],
     points: List[FiberSection2dBatchPoint],
@@ -2105,7 +2107,7 @@ fn _fiber_section2d_batch_apply_concrete01_family(
             )
 
 
-fn _fiber_section2d_batch_apply_steel02_family(
+def _fiber_section2d_batch_apply_steel02_family(
     mut sec_def: FiberSection2dDef,
     subgroup_indices: List[Int],
     points: List[FiberSection2dBatchPoint],
@@ -2137,7 +2139,7 @@ fn _fiber_section2d_batch_apply_steel02_family(
             )
 
 
-fn _fiber_section2d_batch_apply_concrete02_family(
+def _fiber_section2d_batch_apply_concrete02_family(
     mut sec_def: FiberSection2dDef,
     subgroup_indices: List[Int],
     points: List[FiberSection2dBatchPoint],
@@ -2170,35 +2172,35 @@ fn _fiber_section2d_batch_apply_concrete02_family(
 
 
 @always_inline
-fn _fiber_section2d_commit_response_slot(mut sec_def: FiberSection2dDef, slot: Int):
+def _fiber_section2d_commit_response_slot(mut sec_def: FiberSection2dDef, slot: Int):
     sec_def.runtime_eps_c[slot] = sec_def.runtime_eps_t[slot]
     sec_def.runtime_sig_c[slot] = sec_def.runtime_sig_t[slot]
     sec_def.runtime_tangent_c[slot] = sec_def.runtime_tangent_t[slot]
 
 
 @always_inline
-fn _fiber_section2d_revert_response_slot(mut sec_def: FiberSection2dDef, slot: Int):
+def _fiber_section2d_revert_response_slot(mut sec_def: FiberSection2dDef, slot: Int):
     sec_def.runtime_eps_t[slot] = sec_def.runtime_eps_c[slot]
     sec_def.runtime_sig_t[slot] = sec_def.runtime_sig_c[slot]
     sec_def.runtime_tangent_t[slot] = sec_def.runtime_tangent_c[slot]
 
 
 @always_inline
-fn _fiber_section2d_commit_steel01_slot(mut sec_def: FiberSection2dDef, slot: Int):
+def _fiber_section2d_commit_steel01_slot(mut sec_def: FiberSection2dDef, slot: Int):
     _fiber_section2d_commit_response_slot(sec_def, slot)
     sec_def.runtime_eps_p_c[slot] = sec_def.runtime_eps_p_t[slot]
     sec_def.runtime_alpha_c[slot] = sec_def.runtime_alpha_t[slot]
 
 
 @always_inline
-fn _fiber_section2d_revert_steel01_slot(mut sec_def: FiberSection2dDef, slot: Int):
+def _fiber_section2d_revert_steel01_slot(mut sec_def: FiberSection2dDef, slot: Int):
     _fiber_section2d_revert_response_slot(sec_def, slot)
     sec_def.runtime_eps_p_t[slot] = sec_def.runtime_eps_p_c[slot]
     sec_def.runtime_alpha_t[slot] = sec_def.runtime_alpha_c[slot]
 
 
 @always_inline
-fn _fiber_section2d_commit_concrete01_slot(mut sec_def: FiberSection2dDef, slot: Int):
+def _fiber_section2d_commit_concrete01_slot(mut sec_def: FiberSection2dDef, slot: Int):
     _fiber_section2d_commit_response_slot(sec_def, slot)
     sec_def.runtime_min_strain_c[slot] = sec_def.runtime_min_strain_t[slot]
     sec_def.runtime_end_strain_c[slot] = sec_def.runtime_end_strain_t[slot]
@@ -2206,7 +2208,7 @@ fn _fiber_section2d_commit_concrete01_slot(mut sec_def: FiberSection2dDef, slot:
 
 
 @always_inline
-fn _fiber_section2d_revert_concrete01_slot(mut sec_def: FiberSection2dDef, slot: Int):
+def _fiber_section2d_revert_concrete01_slot(mut sec_def: FiberSection2dDef, slot: Int):
     _fiber_section2d_revert_response_slot(sec_def, slot)
     sec_def.runtime_min_strain_t[slot] = sec_def.runtime_min_strain_c[slot]
     sec_def.runtime_end_strain_t[slot] = sec_def.runtime_end_strain_c[slot]
@@ -2214,7 +2216,7 @@ fn _fiber_section2d_revert_concrete01_slot(mut sec_def: FiberSection2dDef, slot:
 
 
 @always_inline
-fn _fiber_section2d_commit_steel02_slot(mut sec_def: FiberSection2dDef, slot: Int):
+def _fiber_section2d_commit_steel02_slot(mut sec_def: FiberSection2dDef, slot: Int):
     sec_def.runtime_s2_eps_c[slot] = sec_def.runtime_s2_eps_t[slot]
     sec_def.runtime_s2_sig_c[slot] = sec_def.runtime_s2_sig_t[slot]
     sec_def.runtime_s2_tangent_c[slot] = sec_def.runtime_s2_tangent_t[slot]
@@ -2229,7 +2231,7 @@ fn _fiber_section2d_commit_steel02_slot(mut sec_def: FiberSection2dDef, slot: In
 
 
 @always_inline
-fn _fiber_section2d_revert_steel02_slot(mut sec_def: FiberSection2dDef, slot: Int):
+def _fiber_section2d_revert_steel02_slot(mut sec_def: FiberSection2dDef, slot: Int):
     sec_def.runtime_s2_eps_t[slot] = sec_def.runtime_s2_eps_c[slot]
     sec_def.runtime_s2_sig_t[slot] = sec_def.runtime_s2_sig_c[slot]
     sec_def.runtime_s2_tangent_t[slot] = sec_def.runtime_s2_tangent_c[slot]
@@ -2244,7 +2246,7 @@ fn _fiber_section2d_revert_steel02_slot(mut sec_def: FiberSection2dDef, slot: In
 
 
 @always_inline
-fn _fiber_section2d_commit_concrete02_slot(mut sec_def: FiberSection2dDef, slot: Int):
+def _fiber_section2d_commit_concrete02_slot(mut sec_def: FiberSection2dDef, slot: Int):
     sec_def.runtime_c2_eps_c[slot] = sec_def.runtime_c2_eps_t[slot]
     sec_def.runtime_c2_sig_c[slot] = sec_def.runtime_c2_sig_t[slot]
     sec_def.runtime_c2_tangent_c[slot] = sec_def.runtime_c2_tangent_t[slot]
@@ -2253,7 +2255,7 @@ fn _fiber_section2d_commit_concrete02_slot(mut sec_def: FiberSection2dDef, slot:
 
 
 @always_inline
-fn _fiber_section2d_revert_concrete02_slot(mut sec_def: FiberSection2dDef, slot: Int):
+def _fiber_section2d_revert_concrete02_slot(mut sec_def: FiberSection2dDef, slot: Int):
     sec_def.runtime_c2_eps_t[slot] = sec_def.runtime_c2_eps_c[slot]
     sec_def.runtime_c2_sig_t[slot] = sec_def.runtime_c2_sig_c[slot]
     sec_def.runtime_c2_tangent_t[slot] = sec_def.runtime_c2_tangent_c[slot]
@@ -2262,7 +2264,7 @@ fn _fiber_section2d_revert_concrete02_slot(mut sec_def: FiberSection2dDef, slot:
 
 
 @always_inline
-fn _fiber_section2d_commit_steel02_family_simd[
+def _fiber_section2d_commit_steel02_family_simd[
     width: Int
 ](mut sec_def: FiberSection2dDef, slot_start: Int, count: Int):
     if count <= 0:
@@ -2319,7 +2321,7 @@ fn _fiber_section2d_commit_steel02_family_simd[
 
 
 @always_inline
-fn _fiber_section2d_revert_steel02_family_simd[
+def _fiber_section2d_revert_steel02_family_simd[
     width: Int
 ](mut sec_def: FiberSection2dDef, slot_start: Int, count: Int):
     if count <= 0:
@@ -2376,7 +2378,7 @@ fn _fiber_section2d_revert_steel02_family_simd[
 
 
 @always_inline
-fn _fiber_section2d_commit_concrete02_family_simd[
+def _fiber_section2d_commit_concrete02_family_simd[
     width: Int
 ](mut sec_def: FiberSection2dDef, slot_start: Int, count: Int):
     if count <= 0:
@@ -2403,7 +2405,7 @@ fn _fiber_section2d_commit_concrete02_family_simd[
 
 
 @always_inline
-fn _fiber_section2d_revert_concrete02_family_simd[
+def _fiber_section2d_revert_concrete02_family_simd[
     width: Int
 ](mut sec_def: FiberSection2dDef, slot_start: Int, count: Int):
     if count <= 0:
@@ -2429,7 +2431,7 @@ fn _fiber_section2d_revert_concrete02_family_simd[
     )
 
 
-fn fiber_section2d_batch_eval_same_def(
+def fiber_section2d_batch_eval_same_def(
     mut sec_def: FiberSection2dDef,
     mut uniaxial_states: List[UniMaterialState],
     points: List[FiberSection2dBatchPoint],
@@ -2476,7 +2478,7 @@ fn fiber_section2d_batch_eval_same_def(
     return True
 
 
-fn fiber_section2d_batch_eval(
+def fiber_section2d_batch_eval(
     mut defs: List[FiberSection2dDef],
     mut uniaxial_states: List[UniMaterialState],
     points: List[FiberSection2dBatchPoint],
@@ -2544,7 +2546,7 @@ fn fiber_section2d_batch_eval(
     return True
 
 
-fn _resolve_uniaxial_def_index(mat_id: Int, uniaxial_def_by_id: List[Int]) -> Int:
+def _resolve_uniaxial_def_index(mat_id: Int, uniaxial_def_by_id: List[Int]) -> Int:
     if mat_id < 0:
         abort("FiberSection2d material id must be >= 0")
     if mat_id >= len(uniaxial_def_by_id) or uniaxial_def_by_id[mat_id] < 0:
@@ -2552,7 +2554,7 @@ fn _resolve_uniaxial_def_index(mat_id: Int, uniaxial_def_by_id: List[Int]) -> In
     return uniaxial_def_by_id[mat_id]
 
 
-fn _fiber_section2d_rebuild_grouped_family(
+def _fiber_section2d_rebuild_grouped_family(
     nonlinear_indices: List[Int],
     nonlinear_def_index: List[Int],
     family_y_rel: List[Float64],
@@ -2617,7 +2619,7 @@ fn _fiber_section2d_rebuild_grouped_family(
             grouped_mat_defs.append(group_mat_def)
 
 
-fn _fiber_section2d_build_steel02_param_arrays(mut sec_def: FiberSection2dDef):
+def _fiber_section2d_build_steel02_param_arrays(mut sec_def: FiberSection2dDef):
     sec_def.steel02_fy = []
     sec_def.steel02_e0 = []
     sec_def.steel02_b = []
@@ -2658,7 +2660,7 @@ fn _fiber_section2d_build_steel02_param_arrays(mut sec_def: FiberSection2dDef):
         sec_def.steel02_neg_inv_denom.append(1.0 / (2.0 * mat_def.p7 * epsy))
 
 
-fn _fiber_section2d_build_concrete02_param_arrays(mut sec_def: FiberSection2dDef):
+def _fiber_section2d_build_concrete02_param_arrays(mut sec_def: FiberSection2dDef):
     sec_def.concrete02_fc = []
     sec_def.concrete02_epsc0 = []
     sec_def.concrete02_fcu = []
@@ -2698,7 +2700,7 @@ fn _fiber_section2d_build_concrete02_param_arrays(mut sec_def: FiberSection2dDef
         sec_def.concrete02_sigmr.append(ec0 * epsr)
 
 
-fn _fiber_section2d_is_single_definition_family(
+def _fiber_section2d_is_single_definition_family(
     nonlinear_indices: List[Int], nonlinear_def_index: List[Int]
 ) -> Bool:
     if len(nonlinear_indices) <= 0:
@@ -2710,7 +2712,7 @@ fn _fiber_section2d_is_single_definition_family(
     return True
 
 
-fn _build_fiber_section2d_def(
+def _build_fiber_section2d_def(
     fiber_offset: Int,
     fiber_count: Int,
     y_bar: Float64,
@@ -2850,7 +2852,7 @@ fn _build_fiber_section2d_def(
 
 
 @always_inline
-fn _fiber_section2d_elastic_response_simd[
+def _fiber_section2d_elastic_response_simd[
     width: Int
 ](
     y_rel: List[Float64],
@@ -2859,15 +2861,16 @@ fn _fiber_section2d_elastic_response_simd[
     count: Int,
     eps0: Float64,
     kappa: Float64,
-) -> (Float64, Float64, Float64, Float64, Float64):
+) -> Tuple[Float64, Float64, Float64, Float64, Float64]:
     var axial_force = 0.0
     var moment_z = 0.0
     var k11 = 0.0
     var k12 = 0.0
     var k22 = 0.0
 
-    @parameter
-    fn accumulate_chunk[chunk: Int](i: Int):
+    def accumulate_chunk[
+        chunk: Int
+    ](i: Int) {imm, mut axial_force, mut moment_z, mut k11, mut k12, mut k22}:
         var y_vec = load_float64_contiguous_simd[chunk](y_rel, i)
         var area_vec = load_float64_contiguous_simd[chunk](area, i)
         var modulus_vec = load_float64_contiguous_simd[chunk](modulus, i)
@@ -2881,7 +2884,7 @@ fn _fiber_section2d_elastic_response_simd[
         k12 += (-ks_vec * y_vec).reduce_add()
         k22 += (ks_vec * y_vec * y_vec).reduce_add()
 
-    vectorize[accumulate_chunk, width](count)
+    vectorize[width](count, accumulate_chunk)
 
     if count > 0:
         var modulus0 = modulus[0]
@@ -2896,7 +2899,7 @@ fn _fiber_section2d_elastic_response_simd[
     return (axial_force, moment_z, k11, k12, k22)
 
 
-fn _append_rect_patch_cells(
+def _append_rect_patch_cells(
     patch: PythonObject,
     uniaxial_def_by_id: List[Int],
     mut fibers: List[FiberCell],
@@ -2945,7 +2948,7 @@ fn _append_rect_patch_cells(
             qz_sum += area * y
 
 
-fn _append_quadr_patch_cells(
+def _append_quadr_patch_cells(
     patch: PythonObject,
     uniaxial_def_by_id: List[Int],
     mut fibers: List[FiberCell],
@@ -3046,7 +3049,7 @@ fn _append_quadr_patch_cells(
             qz_sum += area * yc
 
 
-fn _append_straight_layer_cells(
+def _append_straight_layer_cells(
     layer: PythonObject,
     uniaxial_def_by_id: List[Int],
     mut fibers: List[FiberCell],
@@ -3084,13 +3087,13 @@ fn _append_straight_layer_cells(
         qz_sum += bar_area * y
 
 
-fn _fiber_cell_orders_before(a: FiberCell, b: FiberCell) -> Bool:
+def _fiber_cell_orders_before(a: FiberCell, b: FiberCell) -> Bool:
     if a.def_index != b.def_index:
         return a.def_index < b.def_index
     return a.y < b.y
 
 
-fn _condense_fiber_cells_by_y(mut fibers: List[FiberCell], fiber_offset: Int):
+def _condense_fiber_cells_by_y(mut fibers: List[FiberCell], fiber_offset: Int):
     """Merge the fibers of one 2D section that share a material and a y coordinate.
 
     In a 2D section the fiber strain is `eps0 - y * kappa`, so same-material fibers
@@ -3187,7 +3190,7 @@ fn _condense_fiber_cells_by_y(mut fibers: List[FiberCell], fiber_offset: Int):
     fibers.resize(fiber_offset + merged_count, FiberCell())
 
 
-fn _append_circ_patch_cells(
+def _append_circ_patch_cells(
     patch: PythonObject,
     uniaxial_def_by_id: List[Int],
     mut fibers: List[FiberCell],
@@ -3233,7 +3236,7 @@ fn _append_circ_patch_cells(
             qz_sum += cell_area * y
 
 
-fn _append_circ_layer_cells(
+def _append_circ_layer_cells(
     layer: PythonObject,
     uniaxial_def_by_id: List[Int],
     mut fibers: List[FiberCell],
@@ -3266,7 +3269,7 @@ fn _append_circ_layer_cells(
         qz_sum += bar_area * y
 
 
-fn append_fiber_section2d_from_json(
+def append_fiber_section2d_from_json(
     sec: PythonObject,
     uniaxial_def_by_id: List[Int],
     uniaxial_defs: List[UniMaterialDef],
@@ -3321,7 +3324,7 @@ fn append_fiber_section2d_from_json(
     defs.append(_build_fiber_section2d_def(fiber_offset, fiber_count, y_bar, fibers, uniaxial_defs))
 
 
-fn _append_rect_patch_cells_input(
+def _append_rect_patch_cells_input(
     patch: FiberPatchInput,
     uniaxial_def_by_id: List[Int],
     mut fibers: List[FiberCell],
@@ -3370,7 +3373,7 @@ fn _append_rect_patch_cells_input(
             qz_sum += area * y
 
 
-fn _append_quadr_patch_cells_input(
+def _append_quadr_patch_cells_input(
     patch: FiberPatchInput,
     uniaxial_def_by_id: List[Int],
     mut fibers: List[FiberCell],
@@ -3471,7 +3474,7 @@ fn _append_quadr_patch_cells_input(
             qz_sum += area * yc
 
 
-fn _append_straight_layer_cells_input(
+def _append_straight_layer_cells_input(
     layer: FiberLayerInput,
     uniaxial_def_by_id: List[Int],
     mut fibers: List[FiberCell],
@@ -3509,7 +3512,7 @@ fn _append_straight_layer_cells_input(
         qz_sum += bar_area * y
 
 
-fn _append_direct_fibers_input(
+def _append_direct_fibers_input(
     section_fibers: List[FiberInput],
     fiber_offset: Int,
     fiber_count: Int,
@@ -3528,7 +3531,7 @@ fn _append_direct_fibers_input(
         qz_sum += fiber.area * fiber.y
 
 
-fn _append_circ_patch_cells_input(
+def _append_circ_patch_cells_input(
     patch: FiberPatchInput,
     uniaxial_def_by_id: List[Int],
     mut fibers: List[FiberCell],
@@ -3567,7 +3570,7 @@ fn _append_circ_patch_cells_input(
             qz_sum += cell_area * y
 
 
-fn _append_circ_layer_cells_input(
+def _append_circ_layer_cells_input(
     layer: FiberLayerInput,
     uniaxial_def_by_id: List[Int],
     mut fibers: List[FiberCell],
@@ -3593,7 +3596,7 @@ fn _append_circ_layer_cells_input(
         qz_sum += layer.bar_area * y
 
 
-fn append_fiber_section2d_from_input(
+def append_fiber_section2d_from_input(
     sec: SectionInput,
     fiber_patches: List[FiberPatchInput],
     fiber_layers: List[FiberLayerInput],
@@ -3653,7 +3656,7 @@ fn append_fiber_section2d_from_input(
     defs.append(_build_fiber_section2d_def(fiber_offset, fiber_count, y_bar, fibers, uniaxial_defs))
 
 
-fn fiber_section2d_init_states(
+def fiber_section2d_init_states(
     mut defs: List[FiberSection2dDef],
     fibers: List[FiberCell],
     uniaxial_defs: List[UniMaterialDef],
@@ -3687,7 +3690,7 @@ fn fiber_section2d_init_states(
     return used_nonelastic
 
 
-fn fiber_section2d_set_trial_from_offset(
+def fiber_section2d_set_trial_from_offset(
     mut sec_def: FiberSection2dDef,
     mut uniaxial_states: List[UniMaterialState],
     section_state_offset: Int,
@@ -3733,7 +3736,7 @@ fn fiber_section2d_set_trial_from_offset(
     return FiberSection2dResponse(axial_force, moment_z, k11, k12, k22)
 
 
-fn fiber_section2d_set_trial(
+def fiber_section2d_set_trial(
     section_index: Int,
     mut defs: List[FiberSection2dDef],
     section_uniaxial_offsets: List[Int],
@@ -3765,7 +3768,7 @@ fn fiber_section2d_set_trial(
     )
 
 
-fn fiber_section2d_commit_from_offset(
+def fiber_section2d_commit_from_offset(
     mut sec_def: FiberSection2dDef,
     mut uniaxial_states: List[UniMaterialState],
     section_state_offset: Int,
@@ -3801,7 +3804,7 @@ fn fiber_section2d_commit_from_offset(
         uniaxial_commit(sec_def.runtime_other_states[other_base + j])
 
 
-fn fiber_section2d_revert_trial_from_offset(
+def fiber_section2d_revert_trial_from_offset(
     mut sec_def: FiberSection2dDef,
     mut uniaxial_states: List[UniMaterialState],
     section_state_offset: Int,
@@ -3837,7 +3840,7 @@ fn fiber_section2d_revert_trial_from_offset(
         uniaxial_revert_trial(sec_def.runtime_other_states[other_base + j])
 
 
-fn fiber_section2d_commit(
+def fiber_section2d_commit(
     section_index: Int,
     mut defs: List[FiberSection2dDef],
     section_uniaxial_offsets: List[Int],
@@ -3855,7 +3858,7 @@ fn fiber_section2d_commit(
     fiber_section2d_commit_from_offset(sec_def, uniaxial_states, offset, count)
 
 
-fn fiber_section2d_revert_trial(
+def fiber_section2d_revert_trial(
     section_index: Int,
     mut defs: List[FiberSection2dDef],
     section_uniaxial_offsets: List[Int],
@@ -3873,7 +3876,7 @@ fn fiber_section2d_revert_trial(
     fiber_section2d_revert_trial_from_offset(sec_def, uniaxial_states, offset, count)
 
 
-fn fiber_section2d_commit_all(
+def fiber_section2d_commit_all(
     mut defs: List[FiberSection2dDef],
     section_uniaxial_offsets: List[Int],
     section_uniaxial_counts: List[Int],
@@ -3885,7 +3888,7 @@ fn fiber_section2d_commit_all(
         )
 
 
-fn fiber_section2d_revert_trial_all(
+def fiber_section2d_revert_trial_all(
     mut defs: List[FiberSection2dDef],
     section_uniaxial_offsets: List[Int],
     section_uniaxial_counts: List[Int],
@@ -3897,7 +3900,7 @@ fn fiber_section2d_revert_trial_all(
         )
 
 
-fn fiber_section2d_commit_runtime_all(mut defs: List[FiberSection2dDef]):
+def fiber_section2d_commit_runtime_all(mut defs: List[FiberSection2dDef]):
     for s in range(len(defs)):
         ref sec_def = defs[s]
         if sec_def.fiber_count <= 0:
@@ -3927,7 +3930,7 @@ fn fiber_section2d_commit_runtime_all(mut defs: List[FiberSection2dDef]):
             uniaxial_commit(sec_def.runtime_other_states[j])
 
 
-fn fiber_section2d_revert_trial_runtime_all(mut defs: List[FiberSection2dDef]):
+def fiber_section2d_revert_trial_runtime_all(mut defs: List[FiberSection2dDef]):
     for s in range(len(defs)):
         ref sec_def = defs[s]
         if sec_def.fiber_count <= 0:

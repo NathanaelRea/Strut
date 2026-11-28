@@ -8,11 +8,11 @@ compares orderings without allocating a factor. --dense-multiplier N sets the
 AMD degree-relative cutoff multiplier (default 8).
 """
 
-from math import sqrt
-from memory import memset_zero
-from pathlib import Path
-from sys.arg import argv
-from time import perf_counter_ns
+from std.math import sqrt
+from std.memory import unsafe_memset_zero
+from std.pathlib import Path
+from std.sys.arg import argv
+from std.time import perf_counter_ns
 
 from solver.simd_contiguous import FLOAT64_SIMD_WIDTH
 from solver.sparse_ldlt import estimate_sparse_ldlt_ordering, SparseLDLT, SparseOrdering
@@ -25,19 +25,19 @@ struct SparseBenchMatrix(Movable):
     var rows: List[Int]
     var values: List[Float64]
 
-    fn __init__(out self, n: Int, bandwidth: Int, capacity: Int):
+    def __init__(out self, n: Int, bandwidth: Int, capacity: Int):
         self.n = n
         self.bandwidth = bandwidth
         self.col_ptr = List[Int](capacity=n + 1)
         self.rows = List[Int](capacity=capacity)
         self.values = List[Float64](capacity=capacity)
 
-    fn append(mut self, row: Int, value: Float64):
+    def append(mut self, row: Int, value: Float64):
         self.rows.append(row)
         self.values.append(value)
 
 
-fn _pattern_integer(text: String, mut cursor: Int) raises -> Int:
+def _pattern_integer(text: String, mut cursor: Int) raises -> Int:
     var bytes = text.as_bytes()
     while cursor < len(bytes) and bytes[cursor] <= 32:
         cursor += 1
@@ -57,7 +57,7 @@ fn _pattern_integer(text: String, mut cursor: Int) raises -> Int:
     return result
 
 
-fn _set_pattern_values(mut matrix: SparseBenchMatrix, scaled: Bool):
+def _set_pattern_values(mut matrix: SparseBenchMatrix, scaled: Bool):
     var scale = List[Float64](length=matrix.n, fill=1.0)
     if scaled:
         var decade: List[Float64] = [
@@ -86,7 +86,7 @@ fn _set_pattern_values(mut matrix: SparseBenchMatrix, scaled: Bool):
         matrix.values[matrix.col_ptr[j]] *= scale[j] * scale[j]
 
 
-fn load_csc_pattern(path: String, scaled: Bool = False) raises -> SparseBenchMatrix:
+def load_csc_pattern(path: String, scaled: Bool = False) raises -> SparseBenchMatrix:
     """Load a text lower CSC pattern and assign SPD values."""
     var text = Path(path).read_text()
     var cursor = 0
@@ -119,12 +119,12 @@ fn load_csc_pattern(path: String, scaled: Bool = False) raises -> SparseBenchMat
     return matrix^
 
 
-fn _edge_weight(a: Int, b: Int) -> Float64:
+def _edge_weight(a: Int, b: Int) -> Float64:
     # Nonuniform weights make permutation and indexing errors visible.
     return 0.25 + 0.0625 * Float64((13 * min(a, b) + 7 * max(a, b)) % 11)
 
 
-fn make_lattice(
+def make_lattice(
     nx: Int, ny: Int, nz: Int, dofs: Int = 1, diaphragms: Bool = False
 ) -> SparseBenchMatrix:
     # Each element assembles a weighted complete-graph Laplacian on its
@@ -199,7 +199,7 @@ struct _LatticeBox(ImplicitlyCopyable):
     var z0: Int
     var z1: Int
 
-    fn __init__(out self, x0: Int, x1: Int, y0: Int, y1: Int, z0: Int, z1: Int):
+    def __init__(out self, x0: Int, x1: Int, y0: Int, y1: Int, z0: Int, z1: Int):
         self.x0 = x0
         self.x1 = x1
         self.y0 = y0
@@ -208,7 +208,7 @@ struct _LatticeBox(ImplicitlyCopyable):
         self.z1 = z1
 
 
-fn _dissect_box(box: _LatticeBox, nx: Int, ny: Int, mut order: List[Int]):
+def _dissect_box(box: _LatticeBox, nx: Int, ny: Int, mut order: List[Int]):
     var x = box.x1 - box.x0
     var y = box.y1 - box.y0
     var z = box.z1 - box.z0
@@ -238,7 +238,7 @@ fn _dissect_box(box: _LatticeBox, nx: Int, ny: Int, mut order: List[Int]):
         _dissect_box(_LatticeBox(mid, mid + 1, box.y0, box.y1, box.z0, box.z1), nx, ny, order)
 
 
-fn _dissect_floors(nx: Int, ny: Int, z0: Int, z1: Int, master_base: Int, mut order: List[Int]):
+def _dissect_floors(nx: Int, ny: Int, z0: Int, z1: Int, master_base: Int, mut order: List[Int]):
     # Whole floors separate the tall axis. In a short slab, subdivide
     # the physical grid and retain each floor's masters to the end.
     if z1 - z0 > min(nx, ny):
@@ -253,14 +253,14 @@ fn _dissect_floors(nx: Int, ny: Int, z0: Int, z1: Int, master_base: Int, mut ord
             order.append(master_base + 3 * k + d)
 
 
-fn floor_dissection(nx: Int, ny: Int, nz: Int) -> List[Int]:
+def floor_dissection(nx: Int, ny: Int, nz: Int) -> List[Int]:
     var n = 6 * nx * ny * nz
     var order = List[Int](capacity=n + 3 * nz)
     _dissect_floors(nx, ny, 0, nz, n, order)
     return order^
 
 
-fn make_banded(n: Int, bandwidth: Int) -> SparseBenchMatrix:
+def make_banded(n: Int, bandwidth: Int) -> SparseBenchMatrix:
     var result = SparseBenchMatrix(n, bandwidth, n * (bandwidth + 1))
     for j in range(n):
         result.col_ptr.append(len(result.rows))
@@ -278,7 +278,7 @@ fn make_banded(n: Int, bandwidth: Int) -> SparseBenchMatrix:
     return result^
 
 
-fn make_rhs(n: Int) -> List[Float64]:
+def make_rhs(n: Int) -> List[Float64]:
     var rhs: List[Float64] = []
     rhs.resize(n, 0.0)
     for i in range(n):
@@ -286,7 +286,7 @@ fn make_rhs(n: Int) -> List[Float64]:
     return rhs^
 
 
-fn relative_residual(matrix: SparseBenchMatrix, x: List[Float64], rhs: List[Float64]) -> Float64:
+def relative_residual(matrix: SparseBenchMatrix, x: List[Float64], rhs: List[Float64]) -> Float64:
     var residual: List[Float64] = []
     residual.resize(matrix.n, 0.0)
     var p = residual.unsafe_ptr()
@@ -296,74 +296,74 @@ fn relative_residual(matrix: SparseBenchMatrix, x: List[Float64], rhs: List[Floa
     var u = x.unsafe_ptr()
     var b = rhs.unsafe_ptr()
     for j in range(matrix.n):
-        var diag = starts[j]
-        var xj = u[j]
-        var ax = values[diag] * xj
-        for k in range(diag + 1, starts[j + 1]):
-            var i = rows[k]
-            var aij = values[k]
-            p[i] += aij * xj
-            ax += aij * u[i]
-        p[j] += ax - b[j]
+        var diag = starts[unsafe_offset=j]
+        var xj = u[unsafe_offset=j]
+        var ax = values[unsafe_offset=diag] * xj
+        for k in range(diag + 1, starts[unsafe_offset=j + 1]):
+            var i = rows[unsafe_offset=k]
+            var aij = values[unsafe_offset=k]
+            p[unsafe_offset=i] += aij * xj
+            ax += aij * u[unsafe_offset=i]
+        p[unsafe_offset=j] += ax - b[unsafe_offset=j]
     var norm = 0.0
     var rhs_norm = 0.0
     for i in range(matrix.n):
-        norm += p[i] * p[i]
-        rhs_norm += b[i] * b[i]
+        norm += p[unsafe_offset=i] * p[unsafe_offset=i]
+        rhs_norm += b[unsafe_offset=i] * b[unsafe_offset=i]
     return sqrt(norm / rhs_norm) if matrix.n > 0 else 0.0
 
 
-fn _banded_cholesky(mut band: List[Float64], n: Int, width: Int):
-    alias lanes = FLOAT64_SIMD_WIDTH
+def _banded_cholesky(mut band: List[Float64], n: Int, width: Int):
+    comptime lanes = FLOAT64_SIMD_WIDTH
     var factor = band.unsafe_ptr()
     for j in range(n):
-        var col = factor + j * width
-        var pivot = sqrt(col[0])
-        col[0] = pivot
+        var col = factor.unsafe_offset(j * width)
+        var pivot = sqrt(col[unsafe_offset=0])
+        col[unsafe_offset=0] = pivot
         var inv = 1.0 / pivot
         var count = min(width, n - j)
         for k in range(1, count):
-            col[k] *= inv
+            col[unsafe_offset=k] *= inv
         for k in range(1, count):
-            var dst = col + k * width
-            var src = col + k
-            var alpha = -src[0]
+            var dst = col.unsafe_offset(k * width)
+            var src = col.unsafe_offset(k)
+            var alpha = -src[unsafe_offset=0]
             var i = 0
             while i + lanes <= count - k:
-                dst.store[width=lanes, alignment=1](
+                dst.unsafe_store[width=lanes, alignment=1](
                     i,
-                    dst.load[width=lanes, alignment=1](i)
-                    + alpha * src.load[width=lanes, alignment=1](i),
+                    dst.unsafe_load[width=lanes, alignment=1](i)
+                    + alpha * src.unsafe_load[width=lanes, alignment=1](i),
                 )
                 i += lanes
             for p in range(i, count - k):
-                dst[p] += alpha * src[p]
+                dst[unsafe_offset=p] += alpha * src[unsafe_offset=p]
 
 
-fn _banded_solve(band: List[Float64], width: Int, rhs: List[Float64], mut x: List[Float64]):
+def _banded_solve(band: List[Float64], width: Int, rhs: List[Float64], mut x: List[Float64]):
     var n = len(rhs)
     var factor = band.unsafe_ptr()
     var y = x.unsafe_ptr()
     for i in range(n):
-        y[i] = rhs[i]
+        y[unsafe_offset=i] = rhs[i]
     for j in range(n):
-        var col = factor + j * width
-        var solved = y[j] / col[0]
-        y[j] = solved
+        var col = factor.unsafe_offset(j * width)
+        var solved = y[unsafe_offset=j] / col[unsafe_offset=0]
+        y[unsafe_offset=j] = solved
         for k in range(1, min(width, n - j)):
-            y[j + k] -= col[k] * solved
+            y[unsafe_offset=j + k] -= col[unsafe_offset=k] * solved
     for j in range(n - 1, -1, -1):
-        var col = factor + j * width
-        var summed = y[j]
+        var col = factor.unsafe_offset(j * width)
+        var summed = y[unsafe_offset=j]
         for k in range(1, min(width, n - j)):
-            summed -= col[k] * y[j + k]
-        y[j] = summed / col[0]
+            summed -= col[unsafe_offset=k] * y[unsafe_offset=j + k]
+        y[unsafe_offset=j] = summed / col[unsafe_offset=0]
 
 
-alias REPEATS = 3
+comptime REPEATS = 3
 
 
-fn _run_banded(
+def _run_banded(
     name: String, matrix: SparseBenchMatrix, rhs: List[Float64], mut x: List[Float64]
 ) raises:
     var width = matrix.bandwidth + 1
@@ -377,10 +377,10 @@ fn _run_banded(
     var factor_ns = 0
     var solve_ns = 0
     for sample in range(REPEATS):
-        memset_zero(ptr, n * width)
+        unsafe_memset_zero(ptr, n * width)
         for j in range(n):
             for p in range(matrix.col_ptr[j], matrix.col_ptr[j + 1]):
-                ptr[j * width + matrix.rows[p] - j] = matrix.values[p]
+                ptr[unsafe_offset=j * width + matrix.rows[p] - j] = matrix.values[p]
         var start = Int(perf_counter_ns())
         _banded_cholesky(band, n, width)
         var factored = Int(perf_counter_ns())
@@ -420,7 +420,7 @@ struct _PanelTreeShape(ImplicitlyCopyable):
     var roots: Int
 
 
-fn _panel_tree_shape(solver: SparseLDLT) -> _PanelTreeShape:
+def _panel_tree_shape(solver: SparseLDLT) -> _PanelTreeShape:
     var count = solver.supernode_count()
     var heights = List[Int](length=count, fill=1)
     var leaves = count
@@ -453,7 +453,7 @@ struct _SparseTiming(ImplicitlyCopyable):
     var tree: _PanelTreeShape
 
 
-fn _time_sparse(
+def _time_sparse(
     name: String,
     matrix: SparseBenchMatrix,
     rhs: List[Float64],
@@ -506,7 +506,7 @@ fn _time_sparse(
     )
 
 
-fn _run_sparse(
+def _run_sparse(
     name: String,
     method: String,
     matrix: SparseBenchMatrix,
@@ -543,7 +543,7 @@ fn _run_sparse(
     )
 
 
-fn _run_case(
+def _run_case(
     name: String,
     matrix: SparseBenchMatrix,
     ordering_filter: String,
@@ -559,7 +559,7 @@ fn _run_case(
         _run_banded(name, matrix, rhs, x)
 
 
-fn _run_tall(ordering_filter: String, threads_filter: Int) raises:
+def _run_tall(ordering_filter: String, threads_filter: Int) raises:
     var name = String("tall-14x14x125")
     var matrix = make_lattice(14, 14, 125, 6, True)
     var rhs = make_rhs(matrix.n)
@@ -582,7 +582,7 @@ fn _run_tall(ordering_filter: String, threads_filter: Int) raises:
         )
 
 
-fn _run_pattern(
+def _run_pattern(
     path: String,
     ordering: String,
     threads_filter: Int,
@@ -683,7 +683,7 @@ fn _run_pattern(
             )
 
 
-fn main() raises:
+def main() raises:
     var args = argv()
     var case_filter = String("")
     var ordering_filter = String("")

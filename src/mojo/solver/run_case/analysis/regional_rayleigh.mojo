@@ -1,6 +1,6 @@
-from collections import Dict
+from std.collections import Dict
 from elements import beam_global_stiffness
-from os import abort
+from std.os import abort
 from solver.dof import node_dof_index
 from solver.run_case.analysis.transient_sparse import TransientSparseMatrices
 from solver.run_case.input_types import ElementInput, MassInput, RayleighInput, SectionInput
@@ -8,7 +8,7 @@ from solver.sparse_pattern import build_reduced_mass_values
 from tag_types import ElementTypeTag
 
 
-fn assemble_regional_rayleigh(
+def assemble_regional_rayleigh(
     rayleigh: RayleighInput,
     masses: List[MassInput],
     elements: List[ElementInput],
@@ -52,7 +52,7 @@ fn assemble_regional_rayleigh(
         if entry.tag < 0 or entry.tag >= len(elem_id_to_index) or elem_id_to_index[entry.tag] < 0:
             abort("regional Rayleigh element not found")
         var e = elem_id_to_index[entry.tag]
-        var element = elements[e]
+        var element = elements[e].copy()
         if element.type_tag != ElementTypeTag.ElasticBeamColumn2d:
             abort("regional Rayleigh betaKInit requires elasticBeamColumn2d")
         var section = sections[element.section]

@@ -9,7 +9,7 @@ struct SFIMVLEMResponse(Movable):
     var force: List[Float64]
     var tangent: List[List[Float64]]
 
-    fn __init__(out self, size: Int):
+    def __init__(out self, size: Int):
         self.force = List[Float64]()
         self.force.resize(size, 0.0)
         self.tangent = List[List[Float64]](capacity=size)
@@ -19,11 +19,11 @@ struct SFIMVLEMResponse(Movable):
             self.tangent.append(row^)
 
 
-fn sfi_mvlem_shear_deformation(wall: MVLEMGeometry, u: List[Float64]) -> Float64:
+def sfi_mvlem_shear_deformation(wall: MVLEMGeometry, u: List[Float64]) -> Float64:
     return u[3] - u[0] + wall.c * wall.height * u[2] + (1.0 - wall.c) * wall.height * u[5]
 
 
-fn sfi_mvlem_response(
+def sfi_mvlem_response(
     wall: MVLEMGeometry,
     u: List[Float64],
     offset: Int,
@@ -34,7 +34,7 @@ fn sfi_mvlem_response(
 ) -> SFIMVLEMResponse:
     var result = SFIMVLEMResponse(6 + len(wall.fibers))
     var h = wall.height
-    var shear_row = [1.0, 0.0, -wall.c * h, -1.0, 0.0, -(1.0 - wall.c) * h]
+    var shear_row: List[_] = [1.0, 0.0, -wall.c * h, -1.0, 0.0, -(1.0 - wall.c) * h]
     var gamma = sfi_mvlem_shear_deformation(wall, u) / h
     var shear_force = 0.0
     var shear_stiffness = 0.0
@@ -43,7 +43,7 @@ fn sfi_mvlem_response(
         var x = fiber.center
         var area = fiber.concrete_area
         var horizontal_area = h * area / fiber.width
-        var axial_row = [0.0, -1.0, -x, 0.0, 1.0, x]
+        var axial_row: List[_] = [0.0, -1.0, -x, 0.0, 1.0, x]
         var eps_y = (-u[1] - x * u[2] + u[4] + x * u[5]) / h
         ref state = states[state_ids[offset + i]]
         if not committed:
@@ -53,7 +53,7 @@ fn sfi_mvlem_response(
         # The OpenSees element force recorder reads the last assembled force.
         # Committing a panel can initiate a crack and recompute its stresses.
         var stress = panel.converged_stress if committed else response.stress
-        var tangent = panel.params.initial_tangent() if initial_tangent else response.tangent
+        var tangent = panel.params.initial_tangent() if initial_tangent else response.tangent.copy()
 
         # OpenSees uses the three diagonal material moduli for the element
         # tangent. The force still depends on the coupled panel stresses.

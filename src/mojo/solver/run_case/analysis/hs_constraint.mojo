@@ -1,5 +1,5 @@
 # Hyperspherical continuation from OpenSees 3.7.1 HSConstraint.cpp.
-from math import sqrt
+from std.math import sqrt
 
 
 @fieldwise_init
@@ -9,17 +9,17 @@ struct HSConstraint(ImplicitlyCopyable, Movable):
     var force_weight: Float64
     var reference_displacement: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self = HSConstraint(0.0, 1.0, 1.0, 1.0)
 
-    fn _weights(self, reference_load: List[Float64]) -> (Float64, Float64):
+    def _weights(self, reference_load: List[Float64]) -> Tuple[Float64, Float64]:
         var scale = self.displacement_weight / self.reference_displacement
         var load_norm_sq = 0.0
         for load in reference_load:
             load_norm_sq += load * load
         return (scale * scale, self.force_weight * self.force_weight * load_norm_sq)
 
-    fn predict(
+    def predict(
         self,
         displacement: List[Float64],
         reference_load: List[Float64],
@@ -32,7 +32,7 @@ struct HSConstraint(ImplicitlyCopyable, Movable):
         var increment = self.length / sqrt(weights[0] * norm_sq + weights[1])
         return -increment if last_increment < 0.0 else increment
 
-    fn correct(
+    def correct(
         self,
         displacement: List[Float64],
         residual: List[Float64],

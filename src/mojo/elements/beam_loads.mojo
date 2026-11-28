@@ -1,11 +1,11 @@
-from collections import List
+from std.collections import List
 
 from solver.run_case.input_types import ElementLoadInput
 from sections.thermal_profile2d import ThermalProfile2d
 from tag_types import ElementLoadTypeTag
 
 
-fn beam2d_thermal_load(
+def beam2d_thermal_load(
     element_loads: List[ElementLoadInput],
     elem_load_offsets: List[Int],
     elem_load_pool: List[Int],
@@ -22,7 +22,7 @@ fn beam2d_thermal_load(
     return profile
 
 
-fn beam2d_section_load_response(
+def beam2d_section_load_response(
     element_loads: List[ElementLoadInput],
     elem_load_offsets: List[Int],
     elem_load_pool: List[Int],
@@ -30,7 +30,7 @@ fn beam2d_section_load_response(
     load_scale: Float64,
     x: Float64,
     l: Float64,
-) -> (Float64, Float64, Float64):
+) -> Tuple[Float64, Float64, Float64]:
     var axial = 0.0
     var moment_z = 0.0
     var shear_y = 0.0
@@ -74,7 +74,7 @@ fn beam2d_section_load_response(
     return (axial, moment_z, shear_y)
 
 
-fn beam3d_section_load_response(
+def beam3d_section_load_response(
     element_loads: List[ElementLoadInput],
     elem_load_offsets: List[Int],
     elem_load_pool: List[Int],
@@ -82,7 +82,7 @@ fn beam3d_section_load_response(
     load_scale: Float64,
     x: Float64,
     l: Float64,
-) -> (Float64, Float64, Float64, Float64, Float64):
+) -> Tuple[Float64, Float64, Float64, Float64, Float64]:
     var axial = 0.0
     var moment_y = 0.0
     var moment_z = 0.0
@@ -138,14 +138,14 @@ fn beam3d_section_load_response(
     return (axial, moment_y, moment_z, shear_y, shear_z)
 
 
-fn beam2d_basic_fixed_end_and_reactions(
+def beam2d_basic_fixed_end_and_reactions(
     element_loads: List[ElementLoadInput],
     elem_load_offsets: List[Int],
     elem_load_pool: List[Int],
     elem_index: Int,
     load_scale: Float64,
     l: Float64,
-) -> (Float64, Float64, Float64, Float64, Float64, Float64):
+) -> Tuple[Float64, Float64, Float64, Float64, Float64, Float64]:
     var q0_0 = 0.0
     var q0_1 = 0.0
     var q0_2 = 0.0
@@ -199,14 +199,25 @@ fn beam2d_basic_fixed_end_and_reactions(
     return (q0_0, q0_1, q0_2, p0_0, p0_1, p0_2)
 
 
-fn beam3d_basic_fixed_end_and_reactions(
+def beam3d_basic_fixed_end_and_reactions(
     element_loads: List[ElementLoadInput],
     elem_load_offsets: List[Int],
     elem_load_pool: List[Int],
     elem_index: Int,
     load_scale: Float64,
     l: Float64,
-) -> (Float64, Float64, Float64, Float64, Float64, Float64, Float64, Float64, Float64, Float64,):
+) -> Tuple[
+    Float64,
+    Float64,
+    Float64,
+    Float64,
+    Float64,
+    Float64,
+    Float64,
+    Float64,
+    Float64,
+    Float64,
+]:
     var q0_0 = 0.0
     var q0_1 = 0.0
     var q0_2 = 0.0

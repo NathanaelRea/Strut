@@ -5,28 +5,27 @@
 performance cores.
 """
 
-from os import abort, getenv
-from sys import num_performance_cores
+from std.os import abort, getenv
+from std.sys import num_performance_cores
 
 
-alias THREADS_ENVIRONMENT_KEY = "STRUT_THREADS"
+comptime THREADS_ENVIRONMENT_KEY = "STRUT_THREADS"
 
 
-fn solver_thread_count() -> Int:
+def solver_thread_count() -> Int:
     var override = getenv(THREADS_ENVIRONMENT_KEY)
     if override == "":
         return max(1, num_performance_cores())
     try:
-        var threads = atol(StringSlice(override))
+        var threads = atol(StringSpan(override))
         if threads > 0:
             return threads
     except:
         pass
     abort(THREADS_ENVIRONMENT_KEY + " must be a positive integer")
-    return 1
 
 
-fn element_worker_count(items: Int, work: Int, minimum_work: Int, mut threads: Int) -> Int:
+def element_worker_count(items: Int, work: Int, minimum_work: Int, mut threads: Int) -> Int:
     """Resolve the runtime limit only for a sweep large enough to use it."""
     var useful = min(items, work // minimum_work)
     if useful < 2:

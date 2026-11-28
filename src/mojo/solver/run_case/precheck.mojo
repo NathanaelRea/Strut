@@ -1,5 +1,5 @@
-from collections import List
-from os import abort
+from std.collections import List
+from std.os import abort
 
 from json_native import JsonDocument, JsonValueTag
 from solver.run_case.input_types import (
@@ -27,11 +27,11 @@ from tag_types import (
 )
 
 
-fn _json_has_value(doc: JsonDocument, node_index: Int) -> Bool:
+def _json_has_value(doc: JsonDocument, node_index: Int) -> Bool:
     return node_index >= 0 and doc.node_tag(node_index) != JsonValueTag.Null
 
 
-fn _json_key(doc: JsonDocument, object_index: Int, key: StringSlice) raises -> Int:
+def _json_key(doc: JsonDocument, object_index: Int, key: StringSpan) raises -> Int:
     if object_index < 0:
         return -1
     if doc.node_tag(object_index) != JsonValueTag.Object:
@@ -39,8 +39,8 @@ fn _json_key(doc: JsonDocument, object_index: Int, key: StringSlice) raises -> I
     return doc.object_find(object_index, key)
 
 
-fn _json_string_key(
-    doc: JsonDocument, object_index: Int, key: StringSlice, default: String
+def _json_string_key(
+    doc: JsonDocument, object_index: Int, key: StringSpan, default: String
 ) raises -> String:
     var node_index = _json_key(doc, object_index, key)
     if node_index < 0 or doc.node_tag(node_index) != JsonValueTag.String:
@@ -48,8 +48,8 @@ fn _json_string_key(
     return doc.node_text(node_index)
 
 
-fn _json_int_key(
-    doc: JsonDocument, object_index: Int, key: StringSlice, default: Int
+def _json_int_key(
+    doc: JsonDocument, object_index: Int, key: StringSpan, default: Int
 ) raises -> Int:
     var node_index = _json_key(doc, object_index, key)
     if node_index < 0 or doc.node_tag(node_index) != JsonValueTag.Number:
@@ -57,7 +57,7 @@ fn _json_int_key(
     return Int(doc.node_number(node_index))
 
 
-fn _is_supported_material_type(type_name: String) -> Bool:
+def _is_supported_material_type(type_name: String) -> Bool:
     return (
         type_name == "FSAM"
         or _is_supported_uniaxial_material(type_name)
@@ -78,7 +78,7 @@ fn _is_supported_material_type(type_name: String) -> Bool:
     )
 
 
-fn _is_supported_section_type(type_name: String) -> Bool:
+def _is_supported_section_type(type_name: String) -> Bool:
     return (
         type_name == "ElasticSection2d"
         or type_name == "ElasticSection3d"
@@ -93,7 +93,7 @@ fn _is_supported_section_type(type_name: String) -> Bool:
     )
 
 
-fn _is_supported_uniaxial_material(type_name: String) -> Bool:
+def _is_supported_uniaxial_material(type_name: String) -> Bool:
     return (
         type_name == "Elastic"
         or type_name == "ElasticPP"
@@ -122,11 +122,11 @@ fn _is_supported_uniaxial_material(type_name: String) -> Bool:
     )
 
 
-fn _precheck_abort(message: String) -> None:
+def _precheck_abort(message: String) -> None:
     abort("[precheck-fail] " + message)
 
 
-fn _precheck_rigid_diaphragm(
+def _precheck_rigid_diaphragm(
     doc: JsonDocument,
     root_index: Int,
     constraint_index: Int,
@@ -142,7 +142,7 @@ fn _precheck_rigid_diaphragm(
     return
 
 
-fn _precheck_analysis(doc: JsonDocument, analysis_index: Int) raises:
+def _precheck_analysis(doc: JsonDocument, analysis_index: Int) raises:
     if not _json_has_value(doc, analysis_index):
         return
 
@@ -155,11 +155,11 @@ fn _precheck_analysis(doc: JsonDocument, analysis_index: Int) raises:
         _precheck_abort("unsupported constraints handler: " + constraints)
 
     var numberer = _json_string_key(doc, analysis_index, "numberer", "")
-    if len(numberer) > 0 and numberer_tag(numberer) == NumbererTag.Unknown:
+    if numberer.byte_length() > 0 and numberer_tag(numberer) == NumbererTag.Unknown:
         _precheck_abort("unsupported analysis numberer: " + numberer)
 
     var force_beam_mode = _json_string_key(doc, analysis_index, "force_beam_mode", "auto")
-    if len(force_beam_mode) > 0 and force_beam_mode_tag(force_beam_mode) == 0:
+    if force_beam_mode.byte_length() > 0 and force_beam_mode_tag(force_beam_mode) == 0:
         _precheck_abort("unsupported force_beam_mode: " + force_beam_mode)
 
     var system_name = ""
@@ -180,7 +180,7 @@ fn _precheck_analysis(doc: JsonDocument, analysis_index: Int) raises:
         integrator_type = "Newmark"
     integrator_type = _json_string_key(doc, integrator_index, "type", integrator_type)
     if (
-        len(integrator_type) > 0
+        integrator_type.byte_length() > 0
         and integrator_type_tag(integrator_type) == IntegratorTypeTag.Unknown
     ):
         _precheck_abort("unsupported analysis integrator: " + integrator_type)
@@ -202,7 +202,7 @@ fn _precheck_analysis(doc: JsonDocument, analysis_index: Int) raises:
             _precheck_element_loads(doc, stage_index)
 
 
-fn _precheck_pattern(doc: JsonDocument, owner_index: Int) raises:
+def _precheck_pattern(doc: JsonDocument, owner_index: Int) raises:
     var pattern_index = _json_key(doc, owner_index, "pattern")
     if not _json_has_value(doc, pattern_index):
         return
@@ -211,7 +211,7 @@ fn _precheck_pattern(doc: JsonDocument, owner_index: Int) raises:
         _precheck_abort("unsupported pattern type: " + pattern_type)
 
 
-fn _precheck_time_series_entry(doc: JsonDocument, ts_index: Int) raises:
+def _precheck_time_series_entry(doc: JsonDocument, ts_index: Int) raises:
     var typ = _json_string_key(doc, ts_index, "type", "")
     if typ == "PathFile":
         typ = "Path"
@@ -219,7 +219,7 @@ fn _precheck_time_series_entry(doc: JsonDocument, ts_index: Int) raises:
         _precheck_abort("unsupported time_series type: " + typ)
 
 
-fn _precheck_time_series(doc: JsonDocument, owner_index: Int) raises:
+def _precheck_time_series(doc: JsonDocument, owner_index: Int) raises:
     var ts_index = _json_key(doc, owner_index, "time_series")
     if not _json_has_value(doc, ts_index):
         return
@@ -231,7 +231,7 @@ fn _precheck_time_series(doc: JsonDocument, owner_index: Int) raises:
         _precheck_time_series_entry(doc, ts_index)
 
 
-fn _precheck_element_loads(doc: JsonDocument, owner_index: Int) raises:
+def _precheck_element_loads(doc: JsonDocument, owner_index: Int) raises:
     var loads_index = _json_key(doc, owner_index, "element_loads")
     if loads_index < 0:
         return
@@ -244,7 +244,7 @@ fn _precheck_element_loads(doc: JsonDocument, owner_index: Int) raises:
             _precheck_abort("unsupported element load type")
 
 
-fn _precheck_dampings(doc: JsonDocument, root_index: Int) raises:
+def _precheck_dampings(doc: JsonDocument, root_index: Int) raises:
     var dampings_index = _json_key(doc, root_index, "dampings")
     if not _json_has_value(doc, dampings_index):
         return
@@ -269,7 +269,7 @@ fn _precheck_dampings(doc: JsonDocument, root_index: Int) raises:
             _precheck_abort("unsupported damping type: " + damping_type)
 
 
-fn _build_material_maps(
+def _build_material_maps(
     doc: JsonDocument,
     root_index: Int,
     mut material_types_by_id: List[String],
@@ -304,7 +304,7 @@ fn _build_material_maps(
     return
 
 
-fn _precheck_layered_shell_sections(
+def _precheck_layered_shell_sections(
     doc: JsonDocument,
     root_index: Int,
     material_types_by_id: List[String],
@@ -358,11 +358,11 @@ fn _precheck_layered_shell_sections(
                 continue
             if material_type == "PlaneStressUserMaterial":
                 _precheck_abort("PlaneStressUserMaterial requires the unreleased PSUMAT")
-            if len(material_type) > 0:
+            if material_type.byte_length() > 0:
                 _precheck_abort("unsupported LayeredShellSection material: " + material_type)
 
 
-fn precheck_case_input_native(doc: JsonDocument, include_recorders: Bool) raises:
+def precheck_case_input_native(doc: JsonDocument, include_recorders: Bool) raises:
     var root_index = doc.root_index
     if root_index < 0 or doc.node_tag(root_index) != JsonValueTag.Object:
         return
@@ -375,7 +375,7 @@ fn precheck_case_input_native(doc: JsonDocument, include_recorders: Bool) raises
         for i in range(doc.node_len(materials_index)):
             var material_index = doc.array_item(materials_index, i)
             var material_type = _json_string_key(doc, material_index, "type", "")
-            if len(material_type) > 0 and not _is_supported_material_type(material_type):
+            if material_type.byte_length() > 0 and not _is_supported_material_type(material_type):
                 _precheck_abort("unsupported material type: " + material_type)
         _build_material_maps(
             doc,
@@ -389,7 +389,7 @@ fn precheck_case_input_native(doc: JsonDocument, include_recorders: Bool) raises
         for i in range(doc.node_len(sections_index)):
             var section_index = doc.array_item(sections_index, i)
             var section_type = _json_string_key(doc, section_index, "type", "")
-            if len(section_type) > 0 and not _is_supported_section_type(section_type):
+            if section_type.byte_length() > 0 and not _is_supported_section_type(section_type):
                 _precheck_abort("unsupported section type: " + section_type)
         _precheck_layered_shell_sections(
             doc,
@@ -406,10 +406,10 @@ fn precheck_case_input_native(doc: JsonDocument, include_recorders: Bool) raises
             if element_type_tag(element_type) == ElementTypeTag.Unknown:
                 _precheck_abort("unsupported element type: " + element_type)
             var geom_name = _json_string_key(doc, element_index, "geomTransf", "")
-            if len(geom_name) > 0 and geom_transf_tag(geom_name) == 0:
+            if geom_name.byte_length() > 0 and geom_transf_tag(geom_name) == 0:
                 _precheck_abort("unsupported geomTransf: " + geom_name)
             var integration_name = _json_string_key(doc, element_index, "integration", "")
-            if len(integration_name) > 0 and beam_integration_tag(integration_name) == 0:
+            if integration_name.byte_length() > 0 and beam_integration_tag(integration_name) == 0:
                 _precheck_abort("unsupported beam integration: " + integration_name)
 
     _precheck_analysis(doc, _json_key(doc, root_index, "analysis"))

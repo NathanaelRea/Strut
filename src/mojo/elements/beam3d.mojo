@@ -1,6 +1,6 @@
-from collections import List
-from math import sqrt
-from os import abort
+from std.collections import List
+from std.math import sqrt
+from std.os import abort
 
 from elements.utils import (
     _beam3d_local_axes_from_vecxz,
@@ -10,7 +10,7 @@ from elements.utils import (
 from linalg import matmul, transpose
 
 
-fn beam3d_local_stiffness(
+def beam3d_local_stiffness(
     E: Float64,
     A: Float64,
     Iy: Float64,
@@ -92,7 +92,7 @@ fn beam3d_local_stiffness(
     return k^
 
 
-fn _beam3d_rotation(
+def _beam3d_rotation(
     x1: Float64,
     y1: Float64,
     z1: Float64,
@@ -103,7 +103,7 @@ fn _beam3d_rotation(
     return _beam3d_rotation(x1, y1, z1, x2, y2, z2, False, 0.0, 0.0, 0.0)
 
 
-fn _beam3d_rotation(
+def _beam3d_rotation(
     x1: Float64,
     y1: Float64,
     z1: Float64,
@@ -150,9 +150,9 @@ fn _beam3d_rotation(
     ]
 
 
-fn _beam3d_transform_matrix(R: List[List[Float64]]) -> List[List[Float64]]:
+def _beam3d_transform_matrix(R: List[List[Float64]]) -> List[List[Float64]]:
     var T = _zero_matrix(12, 12)
-    var offsets = [0, 3, 6, 9]
+    var offsets: List[_] = [0, 3, 6, 9]
     for b in range(4):
         var offset = offsets[b]
         for i in range(3):
@@ -161,7 +161,7 @@ fn _beam3d_transform_matrix(R: List[List[Float64]]) -> List[List[Float64]]:
     return T^
 
 
-fn _beam3d_transform_u_global_to_local(
+def _beam3d_transform_u_global_to_local(
     T: List[List[Float64]], u_global: List[Float64]
 ) -> List[Float64]:
     var u_local: List[Float64] = []
@@ -174,7 +174,7 @@ fn _beam3d_transform_u_global_to_local(
     return u_local^
 
 
-fn _beam3d_add_axial_geometric_stiffness(mut k_local: List[List[Float64]], N: Float64, L: Float64):
+def _beam3d_add_axial_geometric_stiffness(mut k_local: List[List[Float64]], N: Float64, L: Float64):
     var N_over_L = N / L
 
     k_local[1][1] += N_over_L
@@ -188,7 +188,7 @@ fn _beam3d_add_axial_geometric_stiffness(mut k_local: List[List[Float64]], N: Fl
     k_local[8][8] += N_over_L
 
 
-fn beam3d_global_stiffness(
+def beam3d_global_stiffness(
     E: Float64,
     A: Float64,
     Iy: Float64,
@@ -205,7 +205,7 @@ fn beam3d_global_stiffness(
     return beam3d_global_stiffness(E, A, Iy, Iz, G, J, x1, y1, z1, x2, y2, z2, False, 0.0, 0.0, 0.0)
 
 
-fn beam3d_global_stiffness(
+def beam3d_global_stiffness(
     E: Float64,
     A: Float64,
     Iy: Float64,
@@ -237,7 +237,7 @@ fn beam3d_global_stiffness(
     return matmul(transpose(T), matmul(k_local, T))
 
 
-fn beam3d_pdelta_global_stiffness(
+def beam3d_pdelta_global_stiffness(
     E: Float64,
     A: Float64,
     Iy: Float64,
@@ -273,7 +273,7 @@ fn beam3d_pdelta_global_stiffness(
     )
 
 
-fn beam3d_pdelta_global_stiffness(
+def beam3d_pdelta_global_stiffness(
     E: Float64,
     A: Float64,
     Iy: Float64,
@@ -311,7 +311,7 @@ fn beam3d_pdelta_global_stiffness(
     return matmul(transpose(T), matmul(k_local, T))
 
 
-fn beam3d_corotational_global_tangent_and_internal(
+def beam3d_corotational_global_tangent_and_internal(
     E: Float64,
     A: Float64,
     Iy: Float64,
@@ -351,7 +351,7 @@ fn beam3d_corotational_global_tangent_and_internal(
     )
 
 
-fn beam3d_corotational_global_tangent_and_internal(
+def beam3d_corotational_global_tangent_and_internal(
     E: Float64,
     A: Float64,
     Iy: Float64,
@@ -422,7 +422,7 @@ fn beam3d_corotational_global_tangent_and_internal(
     k_global_out = k_global^
 
 
-fn beam3d_global_tangent_and_internal(
+def beam3d_global_tangent_and_internal(
     geom_transf: String,
     E: Float64,
     A: Float64,
@@ -464,7 +464,7 @@ fn beam3d_global_tangent_and_internal(
     )
 
 
-fn beam3d_global_tangent_and_internal(
+def beam3d_global_tangent_and_internal(
     geom_transf: String,
     E: Float64,
     A: Float64,

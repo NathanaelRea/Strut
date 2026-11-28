@@ -1,24 +1,24 @@
-from collections import List
-from os import abort
+from std.collections import List
+from std.os import abort
 
 from solver.run_case.input_types import ElementInput
 
 
-fn _append_unique(mut items: List[Int], value: Int):
+def _append_unique(mut items: List[Int], value: Int):
     for i in range(len(items)):
         if items[i] == value:
             return
     items.append(value)
 
 
-fn _append_unique_row(mut rows: List[List[Int]], row_index: Int, value: Int):
+def _append_unique_row(mut rows: List[List[Int]], row_index: Int, value: Int):
     for i in range(len(rows[row_index])):
         if rows[row_index][i] == value:
             return
     rows[row_index].append(value)
 
 
-fn _elem_node_index(elem: ElementInput, idx: Int) -> Int:
+def _elem_node_index(elem: ElementInput, idx: Int) -> Int:
     if idx == 0:
         return elem.node_index_1
     if idx == 1:
@@ -32,7 +32,7 @@ fn _elem_node_index(elem: ElementInput, idx: Int) -> Int:
     return elem.extra_node_indices[idx - 4]
 
 
-fn build_node_adjacency_typed(elements: List[ElementInput], node_count: Int) -> List[List[Int]]:
+def build_node_adjacency_typed(elements: List[ElementInput], node_count: Int) -> List[List[Int]]:
     var adjacency: List[List[Int]] = []
     for _ in range(node_count):
         var row: List[Int] = []
@@ -40,7 +40,7 @@ fn build_node_adjacency_typed(elements: List[ElementInput], node_count: Int) -> 
         adjacency.append(row^)
 
     for e in range(len(elements)):
-        var elem = elements[e]
+        var elem = elements[e].copy()
         var node_len = elem.node_count
         if node_len < 2:
             continue
@@ -63,7 +63,7 @@ fn build_node_adjacency_typed(elements: List[ElementInput], node_count: Int) -> 
     return adjacency^
 
 
-fn opensees_rcm_node_order(
+def opensees_rcm_node_order(
     elements: List[ElementInput], node_count: Int, extra_dofs: List[Int], ndf: Int
 ) -> List[Int]:
     var adjacency = build_node_adjacency_typed(elements, node_count)
@@ -96,7 +96,7 @@ fn opensees_rcm_node_order(
     return reversed_order^
 
 
-fn _sort_by_degree(mut neighbors: List[Int], degrees: List[Int]):
+def _sort_by_degree(mut neighbors: List[Int], degrees: List[Int]):
     var n = len(neighbors)
     for i in range(n):
         var min_idx = i
@@ -112,7 +112,7 @@ fn _sort_by_degree(mut neighbors: List[Int], degrees: List[Int]):
             neighbors[min_idx] = tmp
 
 
-fn rcm_order(adjacency: List[List[Int]]) -> List[Int]:
+def rcm_order(adjacency: List[List[Int]]) -> List[Int]:
     var n = len(adjacency)
     var degrees: List[Int] = []
     degrees.resize(n, 0)
@@ -168,7 +168,7 @@ fn rcm_order(adjacency: List[List[Int]]) -> List[Int]:
     return rcm^
 
 
-fn min_degree_order(adjacency: List[List[Int]]) -> List[Int]:
+def min_degree_order(adjacency: List[List[Int]]) -> List[Int]:
     var n = len(adjacency)
     var active: List[Bool] = []
     active.resize(n, True)

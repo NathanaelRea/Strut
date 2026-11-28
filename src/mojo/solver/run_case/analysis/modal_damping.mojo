@@ -1,5 +1,5 @@
-from collections import List
-from math import sqrt
+from std.collections import List
+from std.math import sqrt
 
 from solver.eigen import jacobi_symmetric_eigen
 from solver.run_case.analysis.modal_eigen import (
@@ -13,7 +13,7 @@ from solver.run_case.analysis.modal_eigen import (
 from solver.sparse_pattern import SparsePattern
 
 
-fn build_modal_damping(
+def build_modal_damping(
     pattern: SparsePattern,
     stiffness: List[Float64],
     mass: List[Float64],

@@ -1,4 +1,4 @@
-from math import sqrt
+from std.math import sqrt
 
 
 struct HingeRadau2d(ImplicitlyCopyable, Movable):
@@ -12,12 +12,12 @@ struct HingeRadau2d(ImplicitlyCopyable, Movable):
     var flexural_j: Int
     var elastic_ea: Float64
     var elastic_ei: Float64
-    var elastic_end_i: (Float64, Float64, Float64)
-    var elastic_end_j: (Float64, Float64, Float64)
+    var elastic_end_i: Tuple[Float64, Float64, Float64]
+    var elastic_end_j: Tuple[Float64, Float64, Float64]
     var max_iters: Int
     var tolerance: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.section_i = -1
         self.section_j = -1
         self.length_i = 0.0
@@ -33,10 +33,10 @@ struct HingeRadau2d(ImplicitlyCopyable, Movable):
         self.max_iters = 10
         self.tolerance = 1.0e-10
 
-    fn is_defined(self) -> Bool:
+    def is_defined(self) -> Bool:
         return self.section_i >= 0
 
-    fn xi_weight(self, point: Int, length: Float64) -> (Float64, Float64):
+    def xi_weight(self, point: Int, length: Float64) -> Tuple[Float64, Float64]:
         var i = self.length_i / length
         var j = self.length_j / length
         var alpha = 0.5 - 2.0 * (i + j)
@@ -53,7 +53,7 @@ struct HingeRadau2d(ImplicitlyCopyable, Movable):
             return (1.0 - 8.0 / 3.0 * j, 3.0 * j)
         return (1.0, j)
 
-    fn material_indices(self, point: Int) -> (Int, Int):
+    def material_indices(self, point: Int) -> Tuple[Int, Int]:
         if point == 0:
             return (self.axial_i, self.flexural_i)
         return (self.axial_j, self.flexural_j)

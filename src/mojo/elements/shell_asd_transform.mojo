@@ -1,20 +1,20 @@
 """Linear and polar-aligned corotational transformations for ASDShellQ4."""
 
-from collections import InlineArray
-from math import atan2, cos, sin, sqrt, tan
-from os import abort
+from std.collections import Array
+from std.math import atan2, cos, sin, sqrt, tan
+from std.os import abort
 
 from elements.shell4 import SHELL4_DOFS, SHELL4_MATRIX_SIZE, shell4_dot_row
 
 
-alias ASDPoint = SIMD[DType.float64, 4]
-alias ASDPoints = InlineArray[ASDPoint, 4]
-alias _Axes = InlineArray[ASDPoint, 3]
-alias _Vector = InlineArray[Float64, SHELL4_DOFS]
-alias _Matrix = InlineArray[Float64, SHELL4_MATRIX_SIZE]
+comptime ASDPoint = SIMD[DType.float64, 4]
+comptime ASDPoints = Array[ASDPoint, 4]
+comptime _Axes = Array[ASDPoint, 3]
+comptime _Vector = Array[Float64, SHELL4_DOFS]
+comptime _Matrix = Array[Float64, SHELL4_MATRIX_SIZE]
 
 
-fn _cross(a: ASDPoint, b: ASDPoint) -> ASDPoint:
+def _cross(a: ASDPoint, b: ASDPoint) -> ASDPoint:
     return ASDPoint(
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -23,18 +23,18 @@ fn _cross(a: ASDPoint, b: ASDPoint) -> ASDPoint:
     )
 
 
-fn _dot(a: ASDPoint, b: ASDPoint) -> Float64:
+def _dot(a: ASDPoint, b: ASDPoint) -> Float64:
     return (a * b).reduce_add()
 
 
-fn _unit(a: ASDPoint) -> ASDPoint:
+def _unit(a: ASDPoint) -> ASDPoint:
     var length = sqrt(_dot(a, a))
     if length == 0.0:
         abort("ASDShellQ4 degenerate reference or trial geometry")
     return a / length
 
 
-fn _rotate(axes: _Axes, a: ASDPoint) -> ASDPoint:
+def _rotate(axes: _Axes, a: ASDPoint) -> ASDPoint:
     return ASDPoint(_dot(axes[0], a), _dot(axes[1], a), _dot(axes[2], a), 0.0)
 
 
@@ -42,7 +42,7 @@ struct ASDFrame(Copyable, Movable):
     var axes: _Axes
     var points: ASDPoints
 
-    fn __init__(out self, points: ASDPoints, alpha: Float64 = 0.0):
+    def __init__(out self, points: ASDPoints, alpha: Float64 = 0.0):
         var center = 0.25 * (points[0] + points[1] + points[2] + points[3])
         var normal = _unit(_cross(points[2] - points[0], points[3] - points[1]))
         var side = points[1] - points[0]
@@ -56,12 +56,12 @@ struct ASDFrame(Copyable, Movable):
         for i in range(4):
             self.points[i] = _rotate(self.axes, points[i] - center)
 
-    fn __copyinit__(out self, existing: Self):
-        self.axes = existing.axes.copy()
-        self.points = existing.points.copy()
+    def __init__(out self, *, copy: Self):
+        self.axes = copy.axes.copy()
+        self.points = copy.points.copy()
 
 
-fn _frame_rotation(ref_frame: ASDFrame, trial_frame: ASDFrame) -> Float64:
+def _frame_rotation(ref_frame: ASDFrame, trial_frame: ASDFrame) -> Float64:
     var a = ref_frame.points[2] + ref_frame.points[1] - ref_frame.points[0] - ref_frame.points[3]
     var b = ref_frame.points[2] + ref_frame.points[3] - ref_frame.points[0] - ref_frame.points[1]
     var c = (
@@ -87,10 +87,10 @@ fn _frame_rotation(ref_frame: ASDFrame, trial_frame: ASDFrame) -> Float64:
 
 
 # Quaternions store the vector part in lanes 0–2 and the scalar in lane 3.
-alias _Quaternion = SIMD[DType.float64, 4]
+comptime _Quaternion = SIMD[DType.float64, 4]
 
 
-fn _rotation_quaternion(v: ASDPoint) -> _Quaternion:
+def _rotation_quaternion(v: ASDPoint) -> _Quaternion:
     var magnitude = sqrt(_dot(v, v))
     if magnitude == 0.0:
         return _Quaternion(0.0, 0.0, 0.0, 1.0)
@@ -99,13 +99,13 @@ fn _rotation_quaternion(v: ASDPoint) -> _Quaternion:
     return q
 
 
-fn _quaternion_product(a: _Quaternion, b: _Quaternion) -> _Quaternion:
+def _quaternion_product(a: _Quaternion, b: _Quaternion) -> _Quaternion:
     var q = a[3] * b + b[3] * a + _cross(a, b)
     q[3] = 2.0 * a[3] * b[3] - _dot(a, b)
     return q
 
 
-fn _frame_quaternion(axes: _Axes) -> _Quaternion:
+def _frame_quaternion(axes: _Axes) -> _Quaternion:
     var tr = axes[0][0] + axes[1][1] + axes[2][2]
     if tr > max(axes[0][0], max(axes[1][1], axes[2][2])):
         var scale = 2.0 * sqrt(1.0 + tr)
@@ -131,7 +131,7 @@ fn _frame_quaternion(axes: _Axes) -> _Quaternion:
     return q
 
 
-fn _rotation_vector(q: _Quaternion) -> ASDPoint:
+def _rotation_vector(q: _Quaternion) -> ASDPoint:
     var v = ASDPoint(q[0], q[1], q[2], 0.0)
     var length = sqrt(_dot(v, v))
     if length == 0.0:
@@ -142,7 +142,7 @@ fn _rotation_vector(q: _Quaternion) -> ASDPoint:
     return scale * v
 
 
-fn _apply_axial_jacobian(v: ASDPoint, direction: ASDPoint) -> ASDPoint:
+def _apply_axial_jacobian(v: ASDPoint, direction: ASDPoint) -> ASDPoint:
     var angle_sq = _dot(v, v)
     var eta = 1.0 / 12.0 + angle_sq * (
         1.0 / 720.0 + angle_sq * (1.0 / 30240.0 + angle_sq / 1209600.0)
@@ -154,113 +154,120 @@ fn _apply_axial_jacobian(v: ASDPoint, direction: ASDPoint) -> ASDPoint:
     return direction - 0.5 * spin + eta * _cross(v, spin)
 
 
-fn _project_translations(mut values: _Vector):
+def _project_translations(mut values: _Vector):
     for d in range(3):
         var mean = 0.25 * (values[d] + values[6 + d] + values[12 + d] + values[18 + d])
         for n in range(4):
             values[6 * n + d] -= mean
 
 
-fn _load_point(values: UnsafePointer[Float64], offset: Int) -> ASDPoint:
-    return ASDPoint(values[offset], values[offset + 1], values[offset + 2], 0.0)
+def _load_point(values: Pointer[Float64, _], offset: Int) -> ASDPoint:
+    return ASDPoint(
+        values[unsafe_offset=offset],
+        values[unsafe_offset=offset + 1],
+        values[unsafe_offset=offset + 2],
+        0.0,
+    )
 
 
-fn _write_point(values: UnsafePointer[Float64], offset: Int, v: ASDPoint):
+def _write_point(values: MutPointer[Float64, _], offset: Int, v: ASDPoint):
     for d in range(3):
-        values[offset + d] = v[d]
+        values[unsafe_offset=offset + d] = v[d]
 
 
-fn asd_linear_transformation(frame: ASDFrame, out_transform: UnsafePointer[Float64]):
+def asd_linear_transformation(frame: ASDFrame, out_transform: MutPointer[Float64, _]):
     # The linear transformation includes the warpage correction W * T.
     for n in range(4):
         var p = 6 * n
         var warp = frame.points[0][2] if n % 2 == 0 else -frame.points[0][2]
         for i in range(3):
             for j in range(3):
-                out_transform[(p + i) * 24 + p + j] = frame.axes[i][j]
-                out_transform[(p + i + 3) * 24 + p + j + 3] = frame.axes[i][j]
+                out_transform[unsafe_offset=(p + i) * 24 + p + j] = frame.axes[i][j]
+                out_transform[unsafe_offset=(p + i + 3) * 24 + p + j + 3] = frame.axes[i][j]
         for j in range(3):
-            out_transform[p * 24 + p + 3 + j] = -warp * frame.axes[1][j]
-            out_transform[(p + 1) * 24 + p + 3 + j] = warp * frame.axes[0][j]
+            out_transform[unsafe_offset=p * 24 + p + 3 + j] = -warp * frame.axes[1][j]
+            out_transform[unsafe_offset=(p + 1) * 24 + p + 3 + j] = warp * frame.axes[0][j]
 
 
-fn _transform_tangent(
-    local: UnsafePointer[Float64],
-    left: UnsafePointer[Float64],
-    right: UnsafePointer[Float64],
-    matrix: UnsafePointer[Float64],
+def _transform_tangent(
+    local: Pointer[Float64, _],
+    left: ImmPointer[Float64, _],
+    right: ImmPointer[Float64, _],
+    matrix: MutPointer[Float64, _],
 ):
-    alias width = 4
-    alias Columns = SIMD[DType.float64, width]
+    comptime width = 4
+    comptime Columns = SIMD[DType.float64, width]
     var product = _Matrix(fill=0.0)
-    var product_ptr = UnsafePointer(to=product[0])
+    var product_ptr = Pointer(to=product[0])
     # Work on adjacent columns and accumulate each entry in the same k order.
     for i in range(24):
         var row = 24 * i
         for k in range(24):
-            var value = local[row + k]
+            var value = local[unsafe_offset=row + k]
             if value != 0.0:
                 for j in range(0, 24, width):
                     var index = row + j
-                    var accumulated = product_ptr.load[width=width](index)
-                    product_ptr.store(
-                        index, accumulated + value * right.load[width=width](24 * k + j)
+                    var accumulated = product_ptr.unsafe_load[width=width](index)
+                    product_ptr.unsafe_store(
+                        index, accumulated + value * right.unsafe_load[width=width](24 * k + j)
                     )
     for i in range(24):
         for j in range(0, 24, width):
             var value = Columns(0.0)
             for k in range(24):
-                value += left[24 * k + i] * product_ptr.load[width=width](24 * k + j)
-            matrix.store(24 * i + j, value)
+                value += left[unsafe_offset=24 * k + i] * product_ptr.unsafe_load[width=width](
+                    24 * k + j
+                )
+            matrix.unsafe_store(24 * i + j, value)
 
 
-fn asd_linear_stiffness(
-    local: UnsafePointer[Float64], frame: ASDFrame, matrix: UnsafePointer[Float64]
+def asd_linear_stiffness(
+    local: Pointer[Float64, _], frame: ASDFrame, matrix: MutPointer[Float64, _]
 ):
     var transform = _Matrix(fill=0.0)
-    var t = UnsafePointer(to=transform[0])
+    var t = Pointer(to=transform[0])
     asd_linear_transformation(frame, t)
-    _transform_tangent(local, t, t, matrix)
+    _transform_tangent(local, t.as_imm(), t.as_imm(), matrix)
 
 
 struct ASDCorotational(Copyable, Movable):
     var points: ASDPoints
     var reference: ASDFrame
     var inverse_initial_rotation: _Quaternion
-    var trial_q: InlineArray[_Quaternion, 4]
-    var committed_q: InlineArray[_Quaternion, 4]
+    var trial_q: Array[_Quaternion, 4]
+    var committed_q: Array[_Quaternion, 4]
     var trial_r: ASDPoints
     var committed_r: ASDPoints
 
-    fn __init__(out self, points: ASDPoints):
+    def __init__(out self, points: ASDPoints):
         self.points = points.copy()
         self.reference = ASDFrame(points)
         self.inverse_initial_rotation = _frame_quaternion(self.reference.axes)
         self.inverse_initial_rotation *= _Quaternion(-1.0, -1.0, -1.0, 1.0)
-        self.trial_q = InlineArray[_Quaternion, 4](fill=_Quaternion(0.0, 0.0, 0.0, 1.0))
+        self.trial_q = Array[_Quaternion, 4](fill=_Quaternion(0.0, 0.0, 0.0, 1.0))
         self.committed_q = self.trial_q.copy()
         self.trial_r = ASDPoints(fill=ASDPoint(0.0))
         self.committed_r = self.trial_r.copy()
 
-    fn __copyinit__(out self, existing: Self):
-        self.points = existing.points.copy()
-        self.reference = existing.reference.copy()
-        self.inverse_initial_rotation = existing.inverse_initial_rotation
-        self.trial_q = existing.trial_q.copy()
-        self.committed_q = existing.committed_q.copy()
-        self.trial_r = existing.trial_r.copy()
-        self.committed_r = existing.committed_r.copy()
+    def __init__(out self, *, copy: Self):
+        self.points = copy.points.copy()
+        self.reference = copy.reference.copy()
+        self.inverse_initial_rotation = copy.inverse_initial_rotation
+        self.trial_q = copy.trial_q.copy()
+        self.committed_q = copy.committed_q.copy()
+        self.trial_r = copy.trial_r.copy()
+        self.committed_r = copy.committed_r.copy()
 
-    fn commit(mut self):
+    def commit(mut self):
         self.committed_q = self.trial_q.copy()
         self.committed_r = self.trial_r.copy()
 
-    fn revert(mut self):
+    def revert(mut self):
         self.trial_q = self.committed_q.copy()
         self.trial_r = self.committed_r.copy()
 
-    fn local_displacement(
-        mut self, u: UnsafePointer[Float64], local: UnsafePointer[Float64]
+    def local_displacement(
+        mut self, u: Pointer[Float64, _], local: MutPointer[Float64, _]
     ) -> ASDFrame:
         var positions = self.points.copy()
         for i in range(4):
@@ -282,18 +289,18 @@ struct ASDCorotational(Copyable, Movable):
         return frame^
 
 
-fn asd_corotational_response[
+def asd_corotational_response[
     tangent: Bool
 ](
     frame: ASDFrame,
-    local_u: UnsafePointer[Float64],
-    local_stiffness: UnsafePointer[Float64],
-    matrix: UnsafePointer[Float64],
-    force: UnsafePointer[Float64],
+    local_u: Pointer[Float64, _],
+    local_stiffness: Pointer[Float64, _],
+    matrix: MutPointer[Float64, _],
+    force: MutPointer[Float64, _],
 ):
     var local_force = _Vector(fill=0.0)
     for i in range(24):
-        local_force[i] = shell4_dot_row(local_stiffness + 24 * i, local_u)
+        local_force[i] = shell4_dot_row(local_stiffness.unsafe_offset(24 * i), local_u)
     # With the source's polar alignment the rotation-gradient matrix is
     # zero. The EICR projector therefore only removes mean translation.
     _project_translations(local_force)
@@ -302,10 +309,9 @@ fn asd_corotational_response[
         var first = (i // 3) * 3
         for j in range(3):
             value += frame.axes[j][i % 3] * local_force[first + j]
-        force[i] = value
+        force[unsafe_offset=i] = value
 
-    @parameter
-    if tangent:
+    comptime if tangent:
         var left = _Matrix(fill=0.0)
         var right = _Matrix(fill=0.0)
         for n in range(4):
@@ -322,6 +328,4 @@ fn asd_corotational_response[
                         var index = (6 * m + i) * 24 + p + j
                         left[index] = factor * direction[i]
                         right[index] = left[index]
-        _transform_tangent(
-            local_stiffness, UnsafePointer(to=left[0]), UnsafePointer(to=right[0]), matrix
-        )
+        _transform_tangent(local_stiffness, Pointer(to=left[0]), Pointer(to=right[0]), matrix)

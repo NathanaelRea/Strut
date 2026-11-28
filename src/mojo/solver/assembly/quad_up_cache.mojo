@@ -1,5 +1,5 @@
-from collections import List
-from os import abort
+from std.collections import List
+from std.os import abort
 
 from elements.quad4 import PlaneMatrix, quad4_elastic_tangent, quad4_plane_tangent
 from elements.quad_up import (
@@ -46,7 +46,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
     var solid_row_mass: QuadUPVector
     var initial_stiffness: List[Float64]
 
-    fn __init__(
+    def __init__(
         out self,
         element: Int,
         elem: ElementInput,
@@ -146,7 +146,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                 self.external_force[3 * i + 1] += fy
                 self.external_force[3 * j + 1] += fy
 
-    fn _form_fluid_terms(mut self):
+    def _form_fluid_terms(mut self):
         for i in range(4):
             var row = 3 * i + 2
             self.external_force[row] = 0.0
@@ -169,7 +169,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                     )
                 self.damping[row * self.dofs + col] = damping
 
-    fn update_permeability(mut self, axis: String, value: Float64):
+    def update_permeability(mut self, axis: String, value: Float64):
         if value < 0.0:
             abort("permeability must be nonnegative")
         if axis == "x":
@@ -180,7 +180,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
             abort("permeability axis must be x or y")
         self._form_fluid_terms()
 
-    fn evaluate(
+    def evaluate(
         mut self,
         pimy_definitions: List[PressureIndependMultiYieldDef],
         pdmy_definitions: List[PressureDependMultiYieldDef],
@@ -225,13 +225,13 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
             if form_tangent:
                 point.add_stiffness(self.nodes, self.dofs, tangent, matrix)
 
-    fn commit(mut self):
+    def commit(mut self):
         for i in range(len(self.pimy)):
             self.pimy[i].commit(self.stage)
         for i in range(len(self.pdmy)):
             self.pdmy[i].commit(self.stage)
 
-    fn initial_stiffness_difference(
+    def initial_stiffness_difference(
         mut self,
         pimy_definitions: List[PressureIndependMultiYieldDef],
         pdmy_definitions: List[PressureDependMultiYieldDef],
@@ -267,7 +267,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         for i in range(entries):
             difference[i] = self.initial_stiffness[i] - difference[i]
 
-    fn record(
+    def record(
         self,
         point: Int,
         want_stress: Bool,

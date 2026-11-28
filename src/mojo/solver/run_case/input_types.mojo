@@ -5,9 +5,9 @@ from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02P
 from materials.pressure_independ_multi_yield import PressureIndependMultiYieldDef
 from elements.continuum import continuum_nodes
 from materials.drucker_prager import DruckerPragerDefinition
-from collections import InlineArray, List
-from pathlib import Path
-from os import abort
+from std.collections import Array, List
+from std.pathlib import Path
+from std.os import abort
 from elements.hinge_radau2d import HingeRadau2d
 from elements.force_beam_column_cbdi import CbdiSettings
 from sections.thermal_profile2d import ThermalProfile2d
@@ -43,7 +43,7 @@ struct ModelInput(ImplicitlyCopyable, Movable):
     var ndm: Int
     var ndf: Int
 
-    fn __init__(out self, ndm: Int, ndf: Int):
+    def __init__(out self, ndm: Int, ndf: Int):
         self.ndm = ndm
         self.ndf = ndf
 
@@ -63,7 +63,7 @@ struct NodeInput(ImplicitlyCopyable, Movable):
     var constraint_5: Int
     var constraint_6: Int
 
-    fn __init__(out self):
+    def __init__(out self):
         self.id = 0
         self.x = 0.0
         self.y = 0.0
@@ -78,7 +78,7 @@ struct NodeInput(ImplicitlyCopyable, Movable):
         self.constraint_5 = 0
         self.constraint_6 = 0
 
-    fn __init__(out self, id: Int, x: Float64, y: Float64, z: Float64, has_z: Bool):
+    def __init__(out self, id: Int, x: Float64, y: Float64, z: Float64, has_z: Bool):
         self.id = id
         self.x = x
         self.y = y
@@ -131,7 +131,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
     var hinge_radau: HingeRadau2d
     var cbdi: CbdiSettings
 
-    fn __init__(out self):
+    def __init__(out self):
         self.id = -1
         self.type = ""
         self.E = 0.0
@@ -168,7 +168,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.hinge_radau = HingeRadau2d()
         self.cbdi = CbdiSettings(0, 0.0)
 
-    fn __init__(out self, id: Int, type: String):
+    def __init__(out self, id: Int, type: String):
         self.id = id
         self.type = type
         self.E = 0.0
@@ -205,7 +205,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.hinge_radau = HingeRadau2d()
         self.cbdi = CbdiSettings(0, 0.0)
 
-    fn beam_shear_modulus(self, element_type: Int) -> Float64:
+    def beam_shear_modulus(self, element_type: Int) -> Float64:
         if element_type == ElementTypeTag.ForceBeamColumn3d and self.added_torsional_rigidity > 0.0:
             var base = self.base_torsional_rigidity
             var added = self.added_torsional_rigidity
@@ -235,7 +235,7 @@ struct FiberPatchInput(ImplicitlyCopyable, Movable):
     var start_ang: Float64
     var end_ang: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.type = ""
         self.material = -1
         self.num_subdiv_y = 0
@@ -274,7 +274,7 @@ struct FiberLayerInput(ImplicitlyCopyable, Movable):
     var end_ang: Float64
     var has_angles: Bool
 
-    fn __init__(out self):
+    def __init__(out self):
         self.type = ""
         self.material = -1
         self.num_bars = 0
@@ -297,7 +297,7 @@ struct FiberInput(ImplicitlyCopyable, Movable):
     var area: Float64
     var material: Int
 
-    fn __init__(out self):
+    def __init__(out self):
         self.y = 0.0
         self.z = 0.0
         self.area = 0.0
@@ -308,7 +308,7 @@ struct ShellLayerInput(ImplicitlyCopyable, Movable):
     var material: Int
     var thickness: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.material = -1
         self.thickness = 0.0
 
@@ -347,7 +347,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var nu: Float64
     var rho: Float64
     var drucker_prager: Optional[DruckerPragerDefinition]
-    var cross_anisotropic: InlineArray[Float64, 5]
+    var cross_anisotropic: Array[Float64, 5]
     var viscous_coefficient: Float64
     var viscous_exponent: Float64
     var pimy_index: Int
@@ -356,8 +356,8 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var base_material: Int
     var angle: Float64
     var gmod: Float64
-    var contact_parameters: InlineArray[Float64, 4]
-    var uniaxial_values: InlineArray[Float64, 24]
+    var contact_parameters: Array[Float64, 4]
+    var uniaxial_values: Array[Float64, 24]
     var soil_type: Int
     var soil_ultimate: Float64
     var soil_disp50: Float64
@@ -400,7 +400,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var has_ft: Bool
     var has_ets: Bool
 
-    fn __init__(out self):
+    def __init__(out self):
         self.id = -1
         self.type = ""
         self.E = 0.0
@@ -427,7 +427,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.nu = 0.0
         self.rho = 0.0
         self.drucker_prager = None
-        self.cross_anisotropic = InlineArray[Float64, 5](fill=0.0)
+        self.cross_anisotropic = Array[Float64, 5](fill=0.0)
         self.viscous_coefficient = 0.0
         self.viscous_exponent = 1.0
         self.pimy_index = -1
@@ -436,8 +436,8 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.base_material = -1
         self.angle = 0.0
         self.gmod = 0.0
-        self.contact_parameters = InlineArray[Float64, 4](fill=0.0)
-        self.uniaxial_values = InlineArray[Float64, 24](fill=0.0)
+        self.contact_parameters = Array[Float64, 4](fill=0.0)
+        self.uniaxial_values = Array[Float64, 24](fill=0.0)
         self.soil_type = 0
         self.soil_ultimate = 0.0
         self.soil_disp50 = 0.0
@@ -478,86 +478,86 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.has_ft = False
         self.has_ets = False
 
-    fn __copyinit__(out self, existing: Self):
-        self.id = existing.id
-        self.type = existing.type
-        self.E = existing.E
-        self.Fy = existing.Fy
-        self.E0 = existing.E0
-        self.b = existing.b
-        self.fpc = existing.fpc
-        self.epsc0 = existing.epsc0
-        self.fpcu = existing.fpcu
-        self.epscu = existing.epscu
-        self.R0 = existing.R0
-        self.cR1 = existing.cR1
-        self.cR2 = existing.cR2
-        self.a1 = existing.a1
-        self.a2 = existing.a2
-        self.a3 = existing.a3
-        self.a4 = existing.a4
-        self.sigInit = existing.sigInit
-        self.rat = existing.rat
-        self.ft = existing.ft
-        self.Ets = existing.Ets
-        self.fc = existing.fc
-        self.Es = existing.Es
-        self.nu = existing.nu
-        self.rho = existing.rho
-        self.drucker_prager = existing.drucker_prager
-        self.cross_anisotropic = existing.cross_anisotropic
-        self.viscous_coefficient = existing.viscous_coefficient
-        self.viscous_exponent = existing.viscous_exponent
-        self.pimy_index = existing.pimy_index
-        self.pdmy_index = existing.pdmy_index
-        self.soil_dimensions = existing.soil_dimensions
-        self.base_material = existing.base_material
-        self.angle = existing.angle
-        self.gmod = existing.gmod
-        self.contact_parameters = existing.contact_parameters.copy()
-        self.uniaxial_values = existing.uniaxial_values.copy()
-        self.soil_type = existing.soil_type
-        self.soil_ultimate = existing.soil_ultimate
-        self.soil_disp50 = existing.soil_disp50
-        self.soil_drag_or_suction = existing.soil_drag_or_suction
-        self.soil_dashpot = existing.soil_dashpot
-        self.K = existing.K
-        self.C = existing.C
-        self.alpha = existing.alpha
-        self.LGap = existing.LGap
-        self.NM = existing.NM
-        self.RelTol = existing.RelTol
-        self.AbsTol = existing.AbsTol
-        self.MaxHalf = existing.MaxHalf
-        self.fatigue_dmax = existing.fatigue_dmax
-        self.fatigue_slope = existing.fatigue_slope
-        self.strain_min = existing.strain_min
-        self.strain_max = existing.strain_max
-        self.ka = existing.ka
-        self.kb = existing.kb
-        self.fbar = existing.fbar
-        self.beta1 = existing.beta1
-        self.beta2 = existing.beta2
-        self.gamma = existing.gamma
-        self.ent_a = existing.ent_a
-        self.ent_b = existing.ent_b
-        self.parallel_components = existing.parallel_components
-        self.direct_uniaxial_def = existing.direct_uniaxial_def
-        self.fsam = existing.fsam
-        self.has_r0 = existing.has_r0
-        self.has_cr1 = existing.has_cr1
-        self.has_cr2 = existing.has_cr2
-        self.has_a1 = existing.has_a1
-        self.has_a2 = existing.has_a2
-        self.has_a3 = existing.has_a3
-        self.has_a4 = existing.has_a4
-        self.has_siginit = existing.has_siginit
-        self.has_rat = existing.has_rat
-        self.has_ft = existing.has_ft
-        self.has_ets = existing.has_ets
+    def __init__(out self, *, copy: Self):
+        self.id = copy.id
+        self.type = copy.type
+        self.E = copy.E
+        self.Fy = copy.Fy
+        self.E0 = copy.E0
+        self.b = copy.b
+        self.fpc = copy.fpc
+        self.epsc0 = copy.epsc0
+        self.fpcu = copy.fpcu
+        self.epscu = copy.epscu
+        self.R0 = copy.R0
+        self.cR1 = copy.cR1
+        self.cR2 = copy.cR2
+        self.a1 = copy.a1
+        self.a2 = copy.a2
+        self.a3 = copy.a3
+        self.a4 = copy.a4
+        self.sigInit = copy.sigInit
+        self.rat = copy.rat
+        self.ft = copy.ft
+        self.Ets = copy.Ets
+        self.fc = copy.fc
+        self.Es = copy.Es
+        self.nu = copy.nu
+        self.rho = copy.rho
+        self.drucker_prager = copy.drucker_prager
+        self.cross_anisotropic = copy.cross_anisotropic.copy()
+        self.viscous_coefficient = copy.viscous_coefficient
+        self.viscous_exponent = copy.viscous_exponent
+        self.pimy_index = copy.pimy_index
+        self.pdmy_index = copy.pdmy_index
+        self.soil_dimensions = copy.soil_dimensions
+        self.base_material = copy.base_material
+        self.angle = copy.angle
+        self.gmod = copy.gmod
+        self.contact_parameters = copy.contact_parameters.copy()
+        self.uniaxial_values = copy.uniaxial_values.copy()
+        self.soil_type = copy.soil_type
+        self.soil_ultimate = copy.soil_ultimate
+        self.soil_disp50 = copy.soil_disp50
+        self.soil_drag_or_suction = copy.soil_drag_or_suction
+        self.soil_dashpot = copy.soil_dashpot
+        self.K = copy.K
+        self.C = copy.C
+        self.alpha = copy.alpha
+        self.LGap = copy.LGap
+        self.NM = copy.NM
+        self.RelTol = copy.RelTol
+        self.AbsTol = copy.AbsTol
+        self.MaxHalf = copy.MaxHalf
+        self.fatigue_dmax = copy.fatigue_dmax
+        self.fatigue_slope = copy.fatigue_slope
+        self.strain_min = copy.strain_min
+        self.strain_max = copy.strain_max
+        self.ka = copy.ka
+        self.kb = copy.kb
+        self.fbar = copy.fbar
+        self.beta1 = copy.beta1
+        self.beta2 = copy.beta2
+        self.gamma = copy.gamma
+        self.ent_a = copy.ent_a
+        self.ent_b = copy.ent_b
+        self.parallel_components = copy.parallel_components.copy()
+        self.direct_uniaxial_def = copy.direct_uniaxial_def
+        self.fsam = copy.fsam
+        self.has_r0 = copy.has_r0
+        self.has_cr1 = copy.has_cr1
+        self.has_cr2 = copy.has_cr2
+        self.has_a1 = copy.has_a1
+        self.has_a2 = copy.has_a2
+        self.has_a3 = copy.has_a3
+        self.has_a4 = copy.has_a4
+        self.has_siginit = copy.has_siginit
+        self.has_rat = copy.has_rat
+        self.has_ft = copy.has_ft
+        self.has_ets = copy.has_ets
 
 
-struct ElementInput(ImplicitlyCopyable, Movable):
+struct ElementInput(Copyable, Movable):
     var id: Int
     var type: String
     var type_tag: Int
@@ -572,8 +572,8 @@ struct ElementInput(ImplicitlyCopyable, Movable):
     var node_index_2: Int
     var node_index_3: Int
     var node_index_4: Int
-    var extra_nodes: InlineArray[Int, 5]
-    var extra_node_indices: InlineArray[Int, 5]
+    var extra_nodes: Array[Int, 5]
+    var extra_node_indices: Array[Int, 5]
     var section: Int
     var material: Int
     var material_count: Int
@@ -678,9 +678,9 @@ struct ElementInput(ImplicitlyCopyable, Movable):
     var dof_22: Int
     var dof_23: Int
     var dof_24: Int
-    var extra_dofs: InlineArray[Int, 8]
+    var extra_dofs: Array[Int, 8]
 
-    fn __init__(out self):
+    def __init__(out self):
         self.id = 0
         self.type = ""
         self.type_tag = ElementTypeTag.Unknown
@@ -695,8 +695,8 @@ struct ElementInput(ImplicitlyCopyable, Movable):
         self.node_index_2 = -1
         self.node_index_3 = -1
         self.node_index_4 = -1
-        self.extra_nodes = InlineArray[Int, 5](fill=-1)
-        self.extra_node_indices = InlineArray[Int, 5](fill=-1)
+        self.extra_nodes = Array[Int, 5](fill=-1)
+        self.extra_node_indices = Array[Int, 5](fill=-1)
         self.section = -1
         self.material = -1
         self.material_count = 0
@@ -801,7 +801,7 @@ struct ElementInput(ImplicitlyCopyable, Movable):
         self.dof_22 = -1
         self.dof_23 = -1
         self.dof_24 = -1
-        self.extra_dofs = InlineArray[Int, 8](fill=-1)
+        self.extra_dofs = Array[Int, 8](fill=-1)
 
 
 struct ElementLoadInput(ImplicitlyCopyable, Movable):
@@ -817,7 +817,7 @@ struct ElementLoadInput(ImplicitlyCopyable, Movable):
     var x: Float64
     var thermal: ThermalProfile2d
 
-    fn __init__(
+    def __init__(
         out self,
         element: Int,
         type: String,
@@ -848,7 +848,7 @@ struct NodalLoadInput(ImplicitlyCopyable, Movable):
     var dof: Int
     var value: Float64
 
-    fn __init__(out self, node: Int, dof: Int, value: Float64):
+    def __init__(out self, node: Int, dof: Int, value: Float64):
         self.node = node
         self.dof = dof
         self.value = value
@@ -859,7 +859,7 @@ struct MassInput(ImplicitlyCopyable, Movable):
     var dof: Int
     var value: Float64
 
-    fn __init__(out self, node: Int, dof: Int, value: Float64):
+    def __init__(out self, node: Int, dof: Int, value: Float64):
         self.node = node
         self.dof = dof
         self.value = value
@@ -879,13 +879,13 @@ struct AnalysisConstraintsInput(ImplicitlyCopyable, Movable):
     var modal_damping: List[Float64]
     var support_motions: List[SupportMotionInput]
 
-    fn __init__(out self):
+    def __init__(out self):
         self.modal_damping = []
         self.support_motions = []
 
-    fn __copyinit__(out self, existing: Self):
-        self.modal_damping = existing.modal_damping.copy()
-        self.support_motions = existing.support_motions.copy()
+    def __init__(out self, *, copy: Self):
+        self.modal_damping = copy.modal_damping.copy()
+        self.support_motions = copy.support_motions.copy()
 
 
 struct AnalysisInput(ImplicitlyCopyable, Movable):
@@ -960,7 +960,7 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
     var integrator_targets_offset: Int
     var integrator_targets_count: Int
 
-    fn __init__(out self):
+    def __init__(out self):
         self.type = "static_linear"
         self.type_tag = AnalysisTypeTag.StaticLinear
         self.constraints = "Plain"
@@ -1045,7 +1045,7 @@ struct SolverAttemptInput(ImplicitlyCopyable, Movable):
     var max_iters: Int
     var tol: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.algorithm = ""
         self.algorithm_tag = AnalysisAlgorithmTag.Unknown
         self.broyden_count = 0
@@ -1095,7 +1095,7 @@ struct MPConstraintInput(ImplicitlyCopyable, Movable):
     var rigid_dy: Float64
     var rigid_dz: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.type = ""
         self.retained_node = -1
         self.constrained_node = -1
@@ -1130,7 +1130,7 @@ struct MPConstraintInput(ImplicitlyCopyable, Movable):
         self.rigid_dy = 0.0
         self.rigid_dz = 0.0
 
-    fn __init__(out self, type: String, retained_node: Int, constrained_node: Int):
+    def __init__(out self, type: String, retained_node: Int, constrained_node: Int):
         self.type = type
         self.retained_node = retained_node
         self.constrained_node = constrained_node
@@ -1182,7 +1182,7 @@ struct PatternInput(ImplicitlyCopyable, Movable):
     var excitations: List[UniformExcitationInput]
     var sp_constraints: List[NodalLoadInput]
 
-    fn __init__(out self):
+    def __init__(out self):
         self.has_pattern = False
         self.type = "Plain"
         self.type_tag = PatternTypeTag.Plain
@@ -1191,14 +1191,14 @@ struct PatternInput(ImplicitlyCopyable, Movable):
         self.excitations = []
         self.sp_constraints = []
 
-    fn __copyinit__(out self, existing: Self):
-        self.has_pattern = existing.has_pattern
-        self.type = existing.type
-        self.type_tag = existing.type_tag
-        self.has_time_series = existing.has_time_series
-        self.time_series = existing.time_series
-        self.excitations = existing.excitations.copy()
-        self.sp_constraints = existing.sp_constraints.copy()
+    def __init__(out self, *, copy: Self):
+        self.has_pattern = copy.has_pattern
+        self.type = copy.type
+        self.type_tag = copy.type_tag
+        self.has_time_series = copy.has_time_series
+        self.time_series = copy.time_series
+        self.excitations = copy.excitations.copy()
+        self.sp_constraints = copy.sp_constraints.copy()
 
 
 @fieldwise_init
@@ -1216,7 +1216,7 @@ struct RayleighInput(ImplicitlyCopyable, Movable):
     var node_alpha_m: List[RayleighCoefficient]
     var element_beta_k_init: List[RayleighCoefficient]
 
-    fn __init__(out self):
+    def __init__(out self):
         self.has_rayleigh = False
         self.alpha_m = 0.0
         self.beta_k = 0.0
@@ -1225,16 +1225,16 @@ struct RayleighInput(ImplicitlyCopyable, Movable):
         self.node_alpha_m = []
         self.element_beta_k_init = []
 
-    fn __copyinit__(out self, existing: Self):
-        self.has_rayleigh = existing.has_rayleigh
-        self.alpha_m = existing.alpha_m
-        self.beta_k = existing.beta_k
-        self.beta_k_init = existing.beta_k_init
-        self.beta_k_comm = existing.beta_k_comm
-        self.node_alpha_m = existing.node_alpha_m.copy()
-        self.element_beta_k_init = existing.element_beta_k_init.copy()
+    def __init__(out self, *, copy: Self):
+        self.has_rayleigh = copy.has_rayleigh
+        self.alpha_m = copy.alpha_m
+        self.beta_k = copy.beta_k
+        self.beta_k_init = copy.beta_k_init
+        self.beta_k_comm = copy.beta_k_comm
+        self.node_alpha_m = copy.node_alpha_m.copy()
+        self.element_beta_k_init = copy.element_beta_k_init.copy()
 
-    fn has_regional_damping(self) -> Bool:
+    def has_regional_damping(self) -> Bool:
         return len(self.node_alpha_m) > 0 or len(self.element_beta_k_init) > 0
 
 
@@ -1247,7 +1247,7 @@ struct DampingInput(ImplicitlyCopyable, Movable):
     var factor_ts_tag: Int
     var factor_ts_index: Int
 
-    fn __init__(out self):
+    def __init__(out self):
         self.tag = -1
         self.type = ""
         self.beta = 0.0
@@ -1305,7 +1305,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
     var time_series_values: List[Float64]
     var time_series_times: List[Float64]
 
-    fn __init__(out self):
+    def __init__(out self):
         self.constant_loads = []
         self.constant_element_loads = []
         self.sample_before = []
@@ -1331,31 +1331,31 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.time_series_values = []
         self.time_series_times = []
 
-    fn __copyinit__(out self, existing: Self):
-        self.constant_loads = existing.constant_loads.copy()
-        self.constant_element_loads = existing.constant_element_loads.copy()
-        self.sample_before = existing.sample_before.copy()
-        self.resume_load_control = existing.resume_load_control
-        self.material_stages = existing.material_stages.copy()
-        self.has_initial_state_reset = existing.has_initial_state_reset
-        self.contact_friction = existing.contact_friction
-        self.capture_initial_state = existing.capture_initial_state
-        self.removed_nodes = existing.removed_nodes.copy()
-        self.removed_elements = existing.removed_elements.copy()
-        self.permeability_updates = existing.permeability_updates.copy()
-        self.prescribed_pressures = existing.prescribed_pressures.copy()
-        self.analysis = existing.analysis
-        self.analysis_integrator_targets_pool = existing.analysis_integrator_targets_pool.copy()
-        self.analysis_solver_chain_pool = existing.analysis_solver_chain_pool.copy()
-        self.pattern = existing.pattern
-        self.rayleigh = existing.rayleigh
-        self.loads = existing.loads.copy()
-        self.element_loads = existing.element_loads.copy()
-        self.has_load_const = existing.has_load_const
-        self.load_const_time = existing.load_const_time
-        self.time_series = existing.time_series.copy()
-        self.time_series_values = existing.time_series_values.copy()
-        self.time_series_times = existing.time_series_times.copy()
+    def __init__(out self, *, copy: Self):
+        self.constant_loads = copy.constant_loads.copy()
+        self.constant_element_loads = copy.constant_element_loads.copy()
+        self.sample_before = copy.sample_before.copy()
+        self.resume_load_control = copy.resume_load_control
+        self.material_stages = copy.material_stages.copy()
+        self.has_initial_state_reset = copy.has_initial_state_reset
+        self.contact_friction = copy.contact_friction
+        self.capture_initial_state = copy.capture_initial_state
+        self.removed_nodes = copy.removed_nodes.copy()
+        self.removed_elements = copy.removed_elements.copy()
+        self.permeability_updates = copy.permeability_updates.copy()
+        self.prescribed_pressures = copy.prescribed_pressures.copy()
+        self.analysis = copy.analysis
+        self.analysis_integrator_targets_pool = copy.analysis_integrator_targets_pool.copy()
+        self.analysis_solver_chain_pool = copy.analysis_solver_chain_pool.copy()
+        self.pattern = copy.pattern
+        self.rayleigh = copy.rayleigh
+        self.loads = copy.loads.copy()
+        self.element_loads = copy.element_loads.copy()
+        self.has_load_const = copy.has_load_const
+        self.load_const_time = copy.load_const_time
+        self.time_series = copy.time_series.copy()
+        self.time_series_values = copy.time_series_values.copy()
+        self.time_series_times = copy.time_series_times.copy()
 
 
 struct RecorderInput(ImplicitlyCopyable, Movable):
@@ -1383,7 +1383,7 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
     var perp_dirn: Int
     var time_series_tag: Int
 
-    fn __init__(out self):
+    def __init__(out self):
         self.material_stress = False
         self.integration_point = 0
         self.stress_components = 0
@@ -1442,7 +1442,7 @@ struct CaseInput(Movable):
     var recorder_sections_pool: List[Int]
     var recorders: List[RecorderInput]
 
-    fn __init__(out self):
+    def __init__(out self):
         self.model = ModelInput(0, 0)
         self.nodes = []
         self.sections = []
@@ -1476,7 +1476,7 @@ struct CaseInput(Movable):
         self.recorders = []
 
 
-fn element_type_tag(type_name: String) -> Int:
+def element_type_tag(type_name: String) -> Int:
     if type_name == "elasticBeamColumn2d":
         return ElementTypeTag.ElasticBeamColumn2d
     if type_name == "forceBeamColumn2d":
@@ -1526,7 +1526,7 @@ fn element_type_tag(type_name: String) -> Int:
     return ElementTypeTag.Unknown
 
 
-fn geom_transf_tag(geom_name: String) -> Int:
+def geom_transf_tag(geom_name: String) -> Int:
     if geom_name == "Linear":
         return GeomTransfTag.Linear
     if geom_name == "PDelta":
@@ -1536,7 +1536,7 @@ fn geom_transf_tag(geom_name: String) -> Int:
     return GeomTransfTag.Unknown
 
 
-fn beam_integration_tag(integration_name: String) -> Int:
+def beam_integration_tag(integration_name: String) -> Int:
     if integration_name == "HingeRadau":
         return BeamIntegrationTag.HingeRadau
     if integration_name == "Lobatto":
@@ -1548,8 +1548,8 @@ fn beam_integration_tag(integration_name: String) -> Int:
     return BeamIntegrationTag.Unknown
 
 
-fn numberer_tag(numberer_name: String) -> Int:
-    if len(numberer_name) == 0:
+def numberer_tag(numberer_name: String) -> Int:
+    if numberer_name.byte_length() == 0:
         return NumbererTag.Unknown
     if numberer_name == "RCM":
         return NumbererTag.RCM
@@ -1558,7 +1558,7 @@ fn numberer_tag(numberer_name: String) -> Int:
     return NumbererTag.Unknown
 
 
-fn analysis_system_tag(system_name: String) -> Int:
+def analysis_system_tag(system_name: String) -> Int:
     if system_name == "BandGeneral":
         return AnalysisSystemTag.BandGeneral
     if system_name == "BandSPD":
@@ -1576,9 +1576,9 @@ fn analysis_system_tag(system_name: String) -> Int:
     return AnalysisSystemTag.Unknown
 
 
-fn canonical_analysis_system_name(system_name: String) -> String:
+def canonical_analysis_system_name(system_name: String) -> String:
     var canonical = system_name
-    if len(canonical) == 0:
+    if canonical.byte_length() == 0:
         canonical = "BandGeneral"
     if canonical == "BandGEN" or canonical == "BandGen":
         canonical = "BandGeneral"
@@ -1595,7 +1595,7 @@ fn canonical_analysis_system_name(system_name: String) -> String:
     return canonical
 
 
-fn _validate_analysis_system_options(
+def _validate_analysis_system_options(
     system_name: String, system_tag: Int, system_options: List[String]
 ) raises:
     var count = len(system_options)
@@ -1692,7 +1692,9 @@ fn _validate_analysis_system_options(
     abort("unsupported analysis system tag")
 
 
-fn _apply_analysis_system_options(mut analysis: AnalysisInput, system_options: List[String]) raises:
+def _apply_analysis_system_options(
+    mut analysis: AnalysisInput, system_options: List[String]
+) raises:
     analysis.superlu_prefer_symmetric = False
     analysis.superlu_enable_pivot = False
     analysis.superlu_np_row = -1
@@ -1772,7 +1774,7 @@ fn _apply_analysis_system_options(mut analysis: AnalysisInput, system_options: L
         analysis.sparse_sym_ordering = Int(system_options[0])
 
 
-fn analysis_type_tag(type_name: String) -> Int:
+def analysis_type_tag(type_name: String) -> Int:
     if type_name == "static_linear":
         return AnalysisTypeTag.StaticLinear
     if type_name == "static_nonlinear":
@@ -1788,7 +1790,7 @@ fn analysis_type_tag(type_name: String) -> Int:
     return AnalysisTypeTag.Unknown
 
 
-fn constraint_handler_tag(handler_name: String) -> Int:
+def constraint_handler_tag(handler_name: String) -> Int:
     if handler_name == "Plain":
         return ConstraintHandlerTag.Plain
     if handler_name == "Transformation":
@@ -1800,7 +1802,7 @@ fn constraint_handler_tag(handler_name: String) -> Int:
     return ConstraintHandlerTag.Unknown
 
 
-fn force_beam_mode_tag(mode_name: String) -> Int:
+def force_beam_mode_tag(mode_name: String) -> Int:
     if mode_name == "auto":
         return ForceBeamModeTag.Auto
     if mode_name == "linear_if_elastic":
@@ -1810,8 +1812,8 @@ fn force_beam_mode_tag(mode_name: String) -> Int:
     return ForceBeamModeTag.Unknown
 
 
-fn analysis_algorithm_tag(algorithm_name: String) -> Int:
-    if len(algorithm_name) == 0:
+def analysis_algorithm_tag(algorithm_name: String) -> Int:
+    if algorithm_name.byte_length() == 0:
         return AnalysisAlgorithmTag.Unknown
     if algorithm_name == "Newton":
         return AnalysisAlgorithmTag.Newton
@@ -1828,7 +1830,7 @@ fn analysis_algorithm_tag(algorithm_name: String) -> Int:
     return AnalysisAlgorithmTag.Unknown
 
 
-fn nonlinear_test_type_tag(test_type_name: String) -> Int:
+def nonlinear_test_type_tag(test_type_name: String) -> Int:
     if test_type_name == "NormDispIncr":
         return NonlinearTestTypeTag.NormDispIncr
     if test_type_name == "NormUnbalance":
@@ -1840,8 +1842,8 @@ fn nonlinear_test_type_tag(test_type_name: String) -> Int:
     return NonlinearTestTypeTag.Unknown
 
 
-fn integrator_type_tag(integrator_name: String) -> Int:
-    if len(integrator_name) == 0:
+def integrator_type_tag(integrator_name: String) -> Int:
+    if integrator_name.byte_length() == 0:
         return IntegratorTypeTag.Unknown
     if integrator_name == "LoadControl":
         return IntegratorTypeTag.LoadControl
@@ -1854,7 +1856,7 @@ fn integrator_type_tag(integrator_name: String) -> Int:
     return IntegratorTypeTag.Unknown
 
 
-fn pattern_type_tag(type_name: String) -> Int:
+def pattern_type_tag(type_name: String) -> Int:
     if type_name == "Plain":
         return PatternTypeTag.Plain
     if type_name == "UniformExcitation":
@@ -1864,7 +1866,7 @@ fn pattern_type_tag(type_name: String) -> Int:
     return PatternTypeTag.Unknown
 
 
-fn recorder_type_tag(type_name: String) -> Int:
+def recorder_type_tag(type_name: String) -> Int:
     if type_name == "node_velocity":
         return RecorderTypeTag.NodeVelocity
     if type_name == "contact_secondary_force":
@@ -1914,7 +1916,7 @@ fn recorder_type_tag(type_name: String) -> Int:
     return RecorderTypeTag.Unknown
 
 
-fn element_load_type_tag(type_name: String) -> Int:
+def element_load_type_tag(type_name: String) -> Int:
     if type_name == "beamUniform":
         return ElementLoadTypeTag.BeamUniform
     if type_name == "beamPoint":
@@ -1924,11 +1926,11 @@ fn element_load_type_tag(type_name: String) -> Int:
     return ElementLoadTypeTag.Unknown
 
 
-fn _json_has_value(doc: JsonDocument, node_index: Int) -> Bool:
+def _json_has_value(doc: JsonDocument, node_index: Int) -> Bool:
     return node_index >= 0 and doc.node_tag(node_index) != JsonValueTag.Null
 
 
-fn _json_key(doc: JsonDocument, object_index: Int, key: StringSlice) raises -> Int:
+def _json_key(doc: JsonDocument, object_index: Int, key: StringSpan) raises -> Int:
     if object_index < 0:
         return -1
     var tag = doc.node_tag(object_index)
@@ -1939,14 +1941,14 @@ fn _json_key(doc: JsonDocument, object_index: Int, key: StringSlice) raises -> I
     return doc.object_find(object_index, key)
 
 
-fn _json_require_key(doc: JsonDocument, object_index: Int, key: StringSlice) raises -> Int:
+def _json_require_key(doc: JsonDocument, object_index: Int, key: StringSpan) raises -> Int:
     var node_index = _json_key(doc, object_index, key)
     if node_index < 0:
         abort("missing required key: " + String(key))
     return node_index
 
 
-fn _json_expect_array_len(doc: JsonDocument, array_index: Int, field: String) -> Int:
+def _json_expect_array_len(doc: JsonDocument, array_index: Int, field: String) -> Int:
     if array_index < 0 or doc.node_tag(array_index) == JsonValueTag.Null:
         return 0
     if doc.node_tag(array_index) != JsonValueTag.Array:
@@ -1954,23 +1956,23 @@ fn _json_expect_array_len(doc: JsonDocument, array_index: Int, field: String) ->
     return doc.node_len(array_index)
 
 
-fn _json_string_value(doc: JsonDocument, node_index: Int, field: String) -> String:
+def _json_string_value(doc: JsonDocument, node_index: Int, field: String) -> String:
     if doc.node_tag(node_index) != JsonValueTag.String:
         abort(field + " must be a string")
     return doc.node_text(node_index)
 
 
-fn _json_number_value(doc: JsonDocument, node_index: Int, field: String) -> Float64:
+def _json_number_value(doc: JsonDocument, node_index: Int, field: String) -> Float64:
     if doc.node_tag(node_index) != JsonValueTag.Number:
         abort(field + " must be a number")
     return doc.node_number(node_index)
 
 
-fn _required_material_param(doc: JsonDocument, params: Int, key: StringSlice) raises -> Float64:
+def _required_material_param(doc: JsonDocument, params: Int, key: StringSpan) raises -> Float64:
     return _json_number_value(doc, _json_require_key(doc, params, key), String(key))
 
 
-fn read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises -> UniMaterialDef:
+def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises -> UniMaterialDef:
     if kind == "ElasticPP":
         var E = _required_material_param(doc, params, "E")
         var positive = abs(_required_material_param(doc, params, "epsyP"))
@@ -2017,7 +2019,7 @@ fn read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises 
     return UniMaterialDef(UniMaterialTypeTag.Ratchet, E, travel, initial, mode)
 
 
-fn read_wall_material_def(doc: JsonDocument, params: Int, kind: String) raises -> UniMaterialDef:
+def read_wall_material_def(doc: JsonDocument, params: Int, kind: String) raises -> UniMaterialDef:
     if kind == "ConcreteCM":
         var gap_close = _json_get_float(doc, params, "gap_close", 0.0)
         var monotonic = _json_get_float(doc, params, "monotonic", 0.0)
@@ -2054,20 +2056,20 @@ fn read_wall_material_def(doc: JsonDocument, params: Int, kind: String) raises -
     )
 
 
-fn _json_int_value(doc: JsonDocument, node_index: Int, field: String) -> Int:
+def _json_int_value(doc: JsonDocument, node_index: Int, field: String) -> Int:
     return Int(_json_number_value(doc, node_index, field))
 
 
-fn _json_bool_value(doc: JsonDocument, node_index: Int, field: String) -> Bool:
+def _json_bool_value(doc: JsonDocument, node_index: Int, field: String) -> Bool:
     if doc.node_tag(node_index) != JsonValueTag.Bool:
         abort(field + " must be a boolean")
     return doc.node_bool(node_index)
 
 
-fn _json_get_string(
+def _json_get_string(
     doc: JsonDocument,
     object_index: Int,
-    key: StringSlice,
+    key: StringSpan,
     default: String,
 ) raises -> String:
     var node_index = _json_key(doc, object_index, key)
@@ -2076,10 +2078,10 @@ fn _json_get_string(
     return _json_string_value(doc, node_index, String(key))
 
 
-fn _json_get_float(
+def _json_get_float(
     doc: JsonDocument,
     object_index: Int,
-    key: StringSlice,
+    key: StringSpan,
     default: Float64,
 ) raises -> Float64:
     var node_index = _json_key(doc, object_index, key)
@@ -2088,8 +2090,8 @@ fn _json_get_float(
     return _json_number_value(doc, node_index, String(key))
 
 
-fn _json_get_int(
-    doc: JsonDocument, object_index: Int, key: StringSlice, default: Int
+def _json_get_int(
+    doc: JsonDocument, object_index: Int, key: StringSpan, default: Int
 ) raises -> Int:
     var node_index = _json_key(doc, object_index, key)
     if node_index < 0:
@@ -2097,8 +2099,8 @@ fn _json_get_int(
     return _json_int_value(doc, node_index, String(key))
 
 
-fn _json_get_bool(
-    doc: JsonDocument, object_index: Int, key: StringSlice, default: Bool
+def _json_get_bool(
+    doc: JsonDocument, object_index: Int, key: StringSpan, default: Bool
 ) raises -> Bool:
     var node_index = _json_key(doc, object_index, key)
     if node_index < 0:
@@ -2106,11 +2108,11 @@ fn _json_get_bool(
     return _json_bool_value(doc, node_index, String(key))
 
 
-fn _json_has_key(doc: JsonDocument, object_index: Int, key: StringSlice) raises -> Bool:
+def _json_has_key(doc: JsonDocument, object_index: Int, key: StringSpan) raises -> Bool:
     return _json_key(doc, object_index, key) >= 0
 
 
-fn _json_get_array_item(
+def _json_get_array_item(
     doc: JsonDocument, array_index: Int, item_index: Int, field: String
 ) raises -> Int:
     if doc.node_tag(array_index) != JsonValueTag.Array:
@@ -2118,7 +2120,7 @@ fn _json_get_array_item(
     return doc.array_item(array_index, item_index)
 
 
-fn _relative_disp_test_options(
+def _relative_disp_test_options(
     doc: JsonDocument, index: Int, defaults: RelativeNormDispIncrOptions
 ) raises -> RelativeNormDispIncrOptions:
     var print_flag = _json_get_int(doc, index, "test_print_flag", defaults.print_flag)
@@ -2129,17 +2131,17 @@ fn _relative_disp_test_options(
         if _json_expect_array_len(doc, extra_args, "test_extra_args") > 0:
             var arg = doc.array_item(extra_args, 0)
             if doc.node_tag(arg) == JsonValueTag.String:
-                norm_type = atol(StringSlice(doc.node_text(arg)))
+                norm_type = atol(StringSpan(doc.node_text(arg)))
             else:
                 norm_type = _json_int_value(doc, arg, "test_extra_args[0]")
     return RelativeNormDispIncrOptions(norm_type, print_flag)
 
 
-fn _json_get_float_alias2(
+def _json_get_float_alias2(
     doc: JsonDocument,
     object_index: Int,
-    key_1: StringSlice,
-    key_2: StringSlice,
+    key_1: StringSpan,
+    key_2: StringSpan,
     default: Float64,
 ) raises -> Float64:
     var node_index = _json_key(doc, object_index, key_1)
@@ -2151,12 +2153,12 @@ fn _json_get_float_alias2(
     return default
 
 
-fn _json_get_float_alias3(
+def _json_get_float_alias3(
     doc: JsonDocument,
     object_index: Int,
-    key_1: StringSlice,
-    key_2: StringSlice,
-    key_3: StringSlice,
+    key_1: StringSpan,
+    key_2: StringSpan,
+    key_3: StringSpan,
     default: Float64,
 ) raises -> Float64:
     var node_index = _json_key(doc, object_index, key_1)
@@ -2171,7 +2173,7 @@ fn _json_get_float_alias3(
     return default
 
 
-fn _numeric_token_start(bytes: Span[Byte], idx: Int) -> Bool:
+def _numeric_token_start(bytes: Span[Byte, _], idx: Int) -> Bool:
     var ch = bytes[idx]
     if ch >= Byte(ord("0")) and ch <= Byte(ord("9")):
         return True
@@ -2189,7 +2191,7 @@ fn _numeric_token_start(bytes: Span[Byte], idx: Int) -> Bool:
     return False
 
 
-fn _parse_numeric_values_text(text: String, values_path: String) raises -> List[Float64]:
+def _parse_numeric_values_text(text: String, values_path: String) raises -> List[Float64]:
     var values: List[Float64] = []
     var bytes = text.as_bytes()
     var i = 0
@@ -2236,15 +2238,15 @@ fn _parse_numeric_values_text(text: String, values_path: String) raises -> List[
             if exponent_digits > 0:
                 i = exponent_end
 
-        var token = String(StringSlice(unsafe_from_utf8=bytes[start:i]))
+        var token = String(StringSpan(unsafe_from_utf8=bytes[start:i]))
         token = token.replace("D", "E").replace("d", "e")
-        values.append(atof(StringSlice(token)))
+        values.append(atof(StringSpan(token)))
     if len(values) == 0:
         abort("Path time_series values_path had no numeric values: " + values_path)
     return values^
 
 
-fn _load_path_time_series_values_native(
+def _load_path_time_series_values_native(
     doc: JsonDocument, ts_index: Int, source_info: CaseSourceInfo
 ) raises -> List[Float64]:
     var values_path = _json_get_string(doc, ts_index, "values_path", "")
@@ -2263,7 +2265,7 @@ fn _load_path_time_series_values_native(
     return _parse_numeric_values_text(read_text_native(resolved_path), resolved_path)
 
 
-fn _append_time_series_entry_native(
+def _append_time_series_entry_native(
     doc: JsonDocument,
     ts_index: Int,
     source_info: CaseSourceInfo,
@@ -2351,7 +2353,7 @@ fn _append_time_series_entry_native(
     abort("unsupported time_series type: " + typ)
 
 
-fn _append_time_series_inputs_native(
+def _append_time_series_inputs_native(
     doc: JsonDocument,
     owner_index: Int,
     source_info: CaseSourceInfo,
@@ -2381,7 +2383,7 @@ fn _append_time_series_inputs_native(
     abort("time_series must be list or object")
 
 
-fn parse_analysis_input_from_native(
+def parse_analysis_input_from_native(
     doc: JsonDocument,
     analysis_index: Int,
     mut integrator_targets_pool: List[Float64],
@@ -2649,7 +2651,7 @@ fn parse_analysis_input_from_native(
     return analysis^
 
 
-fn parse_pattern_input_from_native(doc: JsonDocument, pattern_index: Int) raises -> PatternInput:
+def parse_pattern_input_from_native(doc: JsonDocument, pattern_index: Int) raises -> PatternInput:
     var pattern = PatternInput()
     if not _json_has_value(doc, pattern_index):
         return pattern^
@@ -2677,7 +2679,7 @@ fn parse_pattern_input_from_native(doc: JsonDocument, pattern_index: Int) raises
     return pattern^
 
 
-fn _parse_uniform_excitation(doc: JsonDocument, index: Int) raises -> UniformExcitationInput:
+def _parse_uniform_excitation(doc: JsonDocument, index: Int) raises -> UniformExcitationInput:
     return UniformExcitationInput(
         _json_get_int(doc, index, "direction", 0),
         _json_get_int(doc, index, "accel", _json_get_int(doc, index, "time_series", -1)),
@@ -2685,8 +2687,8 @@ fn _parse_uniform_excitation(doc: JsonDocument, index: Int) raises -> UniformExc
     )
 
 
-fn _parse_rayleigh_coefficients(
-    doc: JsonDocument, rayleigh_index: Int, key: StringSlice
+def _parse_rayleigh_coefficients(
+    doc: JsonDocument, rayleigh_index: Int, key: StringSpan
 ) raises -> List[RayleighCoefficient]:
     var coefficients: List[RayleighCoefficient] = []
     var entries = _json_key(doc, rayleigh_index, key)
@@ -2702,7 +2704,9 @@ fn _parse_rayleigh_coefficients(
     return coefficients^
 
 
-fn parse_rayleigh_input_from_native(doc: JsonDocument, rayleigh_index: Int) raises -> RayleighInput:
+def parse_rayleigh_input_from_native(
+    doc: JsonDocument, rayleigh_index: Int
+) raises -> RayleighInput:
     var rayleigh = RayleighInput()
     if not _json_has_value(doc, rayleigh_index):
         return rayleigh^
@@ -2718,7 +2722,7 @@ fn parse_rayleigh_input_from_native(doc: JsonDocument, rayleigh_index: Int) rais
     return rayleigh^
 
 
-fn parse_element_load_input_from_native(
+def parse_element_load_input_from_native(
     doc: JsonDocument, load_index: Int
 ) raises -> ElementLoadInput:
     var load_type = _json_get_string(doc, load_index, "type", "")
@@ -2755,7 +2759,7 @@ fn parse_element_load_input_from_native(
     return load^
 
 
-fn parse_nodal_load_input_from_native(doc: JsonDocument, load_index: Int) raises -> NodalLoadInput:
+def parse_nodal_load_input_from_native(doc: JsonDocument, load_index: Int) raises -> NodalLoadInput:
     return NodalLoadInput(
         _json_get_int(doc, load_index, "node", 0),
         _json_get_int(doc, load_index, "dof", 0),
@@ -2763,7 +2767,7 @@ fn parse_nodal_load_input_from_native(doc: JsonDocument, load_index: Int) raises
     )
 
 
-fn parse_damping_inputs_from_native(
+def parse_damping_inputs_from_native(
     doc: JsonDocument,
     dampings_index: Int,
     time_series: List[TimeSeriesInput],
@@ -2843,10 +2847,9 @@ fn parse_damping_inputs_from_native(
         parsed.append(damping^)
         return parsed^
     abort("dampings must be list or object")
-    return parsed^
 
 
-fn parse_stage_input_from_native(
+def parse_stage_input_from_native(
     doc: JsonDocument, stage_index: Int, source_info: CaseSourceInfo
 ) raises -> StageInput:
     var stage = StageInput()
@@ -2964,17 +2967,17 @@ fn parse_stage_input_from_native(
     return stage^
 
 
-fn parse_case_input_native(doc: JsonDocument) raises -> CaseInput:
+def parse_case_input_native(doc: JsonDocument) raises -> CaseInput:
     return parse_case_input_native_from_source(doc, CaseSourceInfo(), True)
 
 
-fn parse_case_input_native_from_source(
+def parse_case_input_native_from_source(
     doc: JsonDocument, source_info: CaseSourceInfo
 ) raises -> CaseInput:
     return parse_case_input_native_from_source(doc, source_info, True)
 
 
-fn parse_case_input_native_from_source(
+def parse_case_input_native_from_source(
     doc: JsonDocument, source_info: CaseSourceInfo, include_recorders: Bool
 ) raises -> CaseInput:
     var case_input = CaseInput()
@@ -3406,13 +3409,13 @@ fn parse_case_input_native_from_source(
                     _json_get_float(doc, params, "isotropic_fraction", 1.0),
                 )
             if parsed.type == "ElasticCrossAnisotropic":
-                parsed.cross_anisotropic = InlineArray[Float64, 5](
+                parsed.cross_anisotropic = [
                     _json_get_float(doc, params, "Eh", 0.0),
                     _json_get_float(doc, params, "Ev", 0.0),
                     _json_get_float(doc, params, "nuhv", 0.0),
                     _json_get_float(doc, params, "nuhh", 0.0),
                     _json_get_float(doc, params, "Ghv", 0.0),
-                )
+                ]
             if parsed.type == "PySimple1":
                 parsed.soil_type = _json_get_int(doc, params, "soilType", 0)
                 parsed.soil_ultimate = _json_get_float(doc, params, "pult", 0.0)

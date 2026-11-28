@@ -1,7 +1,7 @@
 from materials.uniaxial.core import UniMaterialDefinition, UniMaterialPointState
 
 
-fn elastic_bilin_set_trial(
+def elastic_bilin_set_trial(
     material: UniMaterialDefinition, mut state: UniMaterialPointState, strain: Float64
 ):
     var initial = material.p0

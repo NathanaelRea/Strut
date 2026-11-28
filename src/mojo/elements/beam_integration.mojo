@@ -1,6 +1,6 @@
-from collections import List
-from math import cos
-from os import abort
+from std.collections import List
+from std.math import cos
+from std.os import abort
 
 
 struct BeamIntegrationCache(Copyable, Movable):
@@ -10,7 +10,7 @@ struct BeamIntegrationCache(Copyable, Movable):
     var xis: List[Float64]
     var weights: List[Float64]
 
-    fn __init__(out self):
+    def __init__(out self):
         self.integration = ""
         self.num_int_pts = 0
         self.is_valid = False
@@ -18,7 +18,7 @@ struct BeamIntegrationCache(Copyable, Movable):
         self.weights = []
 
 
-fn _legendre_polynomial_and_derivative(n: Int, x: Float64) -> (Float64, Float64, Float64):
+def _legendre_polynomial_and_derivative(n: Int, x: Float64) -> Tuple[Float64, Float64, Float64]:
     if n == 0:
         return (1.0, 0.0, 0.0)
     if n == 1:
@@ -47,7 +47,7 @@ fn _legendre_polynomial_and_derivative(n: Int, x: Float64) -> (Float64, Float64,
     return (pn, pn_minus_1, dpn)
 
 
-fn _sort_points(mut x: List[Float64], mut w: List[Float64]):
+def _sort_points(mut x: List[Float64], mut w: List[Float64]):
     var n = len(x)
     for i in range(1, n):
         var key_x = x[i]
@@ -61,7 +61,7 @@ fn _sort_points(mut x: List[Float64], mut w: List[Float64]):
         w[j + 1] = key_w
 
 
-fn _fill_lobatto(num_int_pts: Int, mut x: List[Float64], mut w: List[Float64]):
+def _fill_lobatto(num_int_pts: Int, mut x: List[Float64], mut w: List[Float64]):
     if num_int_pts < 2:
         abort("Lobatto integration requires num_int_pts >= 2")
 
@@ -129,7 +129,7 @@ fn _fill_lobatto(num_int_pts: Int, mut x: List[Float64], mut w: List[Float64]):
     _sort_points(x, w)
 
 
-fn _fill_legendre(num_int_pts: Int, mut x: List[Float64], mut w: List[Float64]):
+def _fill_legendre(num_int_pts: Int, mut x: List[Float64], mut w: List[Float64]):
     if num_int_pts < 1:
         abort("Legendre integration requires num_int_pts >= 1")
 
@@ -177,7 +177,7 @@ fn _fill_legendre(num_int_pts: Int, mut x: List[Float64], mut w: List[Float64]):
     _sort_points(x, w)
 
 
-fn _fill_radau(num_int_pts: Int, mut x: List[Float64], mut w: List[Float64]):
+def _fill_radau(num_int_pts: Int, mut x: List[Float64], mut w: List[Float64]):
     if num_int_pts < 1:
         abort("Radau integration requires num_int_pts >= 1")
 
@@ -221,7 +221,7 @@ fn _fill_radau(num_int_pts: Int, mut x: List[Float64], mut w: List[Float64]):
     _sort_points(x, w)
 
 
-fn beam_integration_rule(
+def beam_integration_rule(
     integration: String,
     num_int_pts: Int,
     mut xis: List[Float64],
@@ -241,7 +241,7 @@ fn beam_integration_rule(
         weights[i] *= 0.5
 
 
-fn beam_integration_cache_ensure(
+def beam_integration_cache_ensure(
     mut cache: BeamIntegrationCache, integration: String, num_int_pts: Int
 ):
     if cache.is_valid and cache.integration == integration and cache.num_int_pts == num_int_pts:
@@ -252,7 +252,9 @@ fn beam_integration_cache_ensure(
     cache.is_valid = True
 
 
-fn beam_integration_xi_weight(integration: String, num_int_pts: Int, ip: Int) -> (Float64, Float64):
+def beam_integration_xi_weight(
+    integration: String, num_int_pts: Int, ip: Int
+) -> Tuple[Float64, Float64]:
     if ip < 0 or ip >= num_int_pts:
         abort("beam integration point index out of range")
     var xis: List[Float64] = []
@@ -261,7 +263,7 @@ fn beam_integration_xi_weight(integration: String, num_int_pts: Int, ip: Int) ->
     return (xis[ip], weights[ip])
 
 
-fn beam_integration_is_supported(integration: String, num_int_pts: Int) -> Bool:
+def beam_integration_is_supported(integration: String, num_int_pts: Int) -> Bool:
     if num_int_pts < 1:
         return False
     if integration == "Lobatto":
@@ -273,7 +275,9 @@ fn beam_integration_is_supported(integration: String, num_int_pts: Int) -> Bool:
     return False
 
 
-fn beam_integration_validate_or_abort(beam_col_type: String, integration: String, num_int_pts: Int):
+def beam_integration_validate_or_abort(
+    beam_col_type: String, integration: String, num_int_pts: Int
+):
     if integration != "Lobatto" and integration != "Legendre" and integration != "Radau":
         abort(beam_col_type + " supports integration Lobatto, Legendre, or Radau")
     if integration == "Lobatto" and num_int_pts < 2:

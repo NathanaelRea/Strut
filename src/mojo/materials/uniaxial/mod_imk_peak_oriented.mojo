@@ -1,6 +1,6 @@
 # Modified Ibarra–Medina–Krawinkler peak-oriented material from OpenSees 3.7.1.
-from collections import InlineArray
-from sys.ffi import external_call
+from std.collections import Array
+from std.ffi import external_call
 
 
 @fieldwise_init
@@ -13,7 +13,7 @@ struct IMKPeakSide(Defaultable, ImplicitlyCopyable, Movable):
     var ultimate_rotation: Float64
     var deterioration: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self = IMKPeakSide(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
 
@@ -28,12 +28,25 @@ struct IMKPeakParameters(Defaultable, ImplicitlyCopyable, Movable):
     var capping_exponent: Float64
     var reloading_exponent: Float64
     var unloading_exponent: Float64
-    var sides: InlineArray[IMKPeakSide, 2]
+    var sides: Array[IMKPeakSide, 2]
 
-    fn __init__(out self):
-        self = Self(InlineArray[Float64, 24](fill=0.0))
+    def __init__(out self, *, copy: Self):
+        self.stiffness = copy.stiffness
+        self.n_factor = copy.n_factor
+        self.strength_energy = copy.strength_energy
+        self.capping_energy = copy.capping_energy
+        self.reloading_energy = copy.reloading_energy
+        self.unloading_energy = copy.unloading_energy
+        self.strength_exponent = copy.strength_exponent
+        self.capping_exponent = copy.capping_exponent
+        self.reloading_exponent = copy.reloading_exponent
+        self.unloading_exponent = copy.unloading_exponent
+        self.sides = copy.sides.copy()
 
-    fn __init__(out self, values: InlineArray[Float64, 24]):
+    def __init__(out self):
+        self = Self(Array[Float64, 24](fill=0.0))
+
+    def __init__(out self, values: Array[Float64, 24]):
         self.stiffness = values[0]
         self.n_factor = values[23]
         self.strength_energy = values[5] * values[3]
@@ -44,7 +57,7 @@ struct IMKPeakParameters(Defaultable, ImplicitlyCopyable, Movable):
         self.capping_exponent = values[10]
         self.reloading_exponent = values[11]
         self.unloading_exponent = values[12]
-        self.sides = InlineArray[IMKPeakSide, 2](fill=IMKPeakSide())
+        self.sides = Array[IMKPeakSide, 2](fill=IMKPeakSide())
         for i in range(2):
             self.sides[i] = IMKPeakSide(
                 values[1 + i],
@@ -56,13 +69,13 @@ struct IMKPeakParameters(Defaultable, ImplicitlyCopyable, Movable):
                 values[21 + i],
             )
 
-    fn initial_tangent(self) -> Float64:
+    def initial_tangent(self) -> Float64:
         return self.stiffness * (1.0 + self.n_factor)
 
-    fn spring_slope(self, slope: Float64) -> Float64:
+    def spring_slope(self, slope: Float64) -> Float64:
         return slope / (1.0 + self.n_factor * (1.0 - slope))
 
-    fn member_slope(self, slope: Float64) -> Float64:
+    def member_slope(self, slope: Float64) -> Float64:
         return slope * (1.0 + self.n_factor) / (1.0 + self.n_factor * slope)
 
 
@@ -79,7 +92,7 @@ struct IMKPeakEnvelope(ImplicitlyCopyable, Movable):
     var last_force: Float64
     var zero_rotation: Float64
 
-    fn __init__(out self, params: IMKPeakParameters, side: IMKPeakSide, sign: Float64):
+    def __init__(out self, params: IMKPeakParameters, side: IMKPeakSide, sign: Float64):
         var stiffness = params.initial_tangent()
         var dy = side.yield_force / stiffness
         var hardening = params.spring_slope(side.hardening)
@@ -102,14 +115,14 @@ struct IMKPeakEnvelope(ImplicitlyCopyable, Movable):
             0.0,
         )
 
-    fn backbone(
+    def backbone(
         self,
         side: IMKPeakSide,
         sign: Float64,
         stiffness: Float64,
         mut d: Float64,
         mut stopped: Bool,
-    ) -> (Float64, Float64):
+    ) -> Tuple[Float64, Float64]:
         var dy = self.yield_force / stiffness
         var cap_force = stiffness * self.cap_rotation
         var residual = side.residual * cap_force
@@ -135,7 +148,7 @@ struct IMKPeakEnvelope(ImplicitlyCopyable, Movable):
             return (cap_force + cap_tangent * (d - self.cap_rotation), cap_tangent)
         return (residual + 1e-7 * d, 1e-7)
 
-    fn degrade(
+    def degrade(
         mut self,
         params: IMKPeakParameters,
         side: IMKPeakSide,
@@ -166,7 +179,7 @@ struct IMKPeakEnvelope(ImplicitlyCopyable, Movable):
             self.peak_rotation *= 1.0 + reload
         self.move_cap(stiffness, sign)
 
-    fn move_cap(mut self, stiffness: Float64, sign: Float64):
+    def move_cap(mut self, stiffness: Float64, sign: Float64):
         var cap_tangent = self.cap_slope * stiffness
         var hardening = self.hardening * stiffness
         var elastic_cap = self.cap_intercept / (stiffness - cap_tangent)
@@ -177,7 +190,7 @@ struct IMKPeakEnvelope(ImplicitlyCopyable, Movable):
 
 
 struct IMKPeakHistory(ImplicitlyCopyable, Movable):
-    var envelopes: InlineArray[IMKPeakEnvelope, 2]
+    var envelopes: Array[IMKPeakEnvelope, 2]
     var strain: Float64
     var stress: Float64
     var tangent: Float64
@@ -189,10 +202,23 @@ struct IMKPeakHistory(ImplicitlyCopyable, Movable):
     var unloading_stiffness: Float64
     var unloading_product: Float64
 
-    fn __init__(out self, params: IMKPeakParameters):
+    def __init__(out self, *, copy: Self):
+        self.envelopes = copy.envelopes.copy()
+        self.strain = copy.strain
+        self.stress = copy.stress
+        self.tangent = copy.tangent
+        self.direction = copy.direction
+        self.unloading = copy.unloading
+        self.stopped = copy.stopped
+        self.excursion_energy = copy.excursion_energy
+        self.total_energy = copy.total_energy
+        self.unloading_stiffness = copy.unloading_stiffness
+        self.unloading_product = copy.unloading_product
+
+    def __init__(out self, params: IMKPeakParameters):
         var positive = IMKPeakEnvelope(params, params.sides[0], 1.0)
         var negative = IMKPeakEnvelope(params, params.sides[1], -1.0)
-        self.envelopes = InlineArray[IMKPeakEnvelope, 2](positive, negative)
+        self.envelopes = [positive, negative]
         self.strain = 0.0
         self.stress = 0.0
         self.tangent = params.initial_tangent()
@@ -204,7 +230,7 @@ struct IMKPeakHistory(ImplicitlyCopyable, Movable):
         self.unloading_stiffness = self.tangent
         self.unloading_product = 1.0
 
-    fn _reverse(mut self, params: IMKPeakParameters, direction: Int, sign: Float64):
+    def _reverse(mut self, params: IMKPeakParameters, direction: Int, sign: Float64):
         self.unloading = True
         var recoverable = 0.5 * self.stress * self.stress / self.unloading_stiffness
         var dissipated = self.total_energy - recoverable
@@ -235,7 +261,7 @@ struct IMKPeakHistory(ImplicitlyCopyable, Movable):
         if abs(origin.peak_rotation - self.strain) <= 1e-10:
             origin.zero_rotation = dest.zero_rotation + sign * 1e-10
 
-    fn _deteriorate(mut self, params: IMKPeakParameters, direction: Int, sign: Float64):
+    def _deteriorate(mut self, params: IMKPeakParameters, direction: Int, sign: Float64):
         var strength = 0.0
         var reload = 0.0
         var cap = 0.0
@@ -254,7 +280,7 @@ struct IMKPeakHistory(ImplicitlyCopyable, Movable):
             params, params.sides[direction], sign, strength, cap, reload, self.stopped
         )
 
-    fn _energy_ratio(self, capacity: Float64, exponent: Float64) -> Float64:
+    def _energy_ratio(self, capacity: Float64, exponent: Float64) -> Float64:
         if capacity == 0.0:
             return 0.0
         var beta = external_call["pow", Float64](
@@ -262,7 +288,7 @@ struct IMKPeakHistory(ImplicitlyCopyable, Movable):
         )
         return 1.0 if abs(beta) >= 1.0 else beta
 
-    fn evaluate(mut self, params: IMKPeakParameters, strain: Float64, has_commit: Bool):
+    def evaluate(mut self, params: IMKPeakParameters, strain: Float64, has_commit: Bool):
         var d = strain
         var delta = d - self.strain
         if abs(delta) < 1e-18 and strain != 0.0 and has_commit:

@@ -1,22 +1,24 @@
 """Reference geometry for OpenSees ShellDKGT and ShellDKGQ."""
 
-from collections import InlineArray, List
-from math import sqrt
-from os import abort
+from std.collections import Array, List
+from std.math import sqrt
+from std.os import abort
 
 from elements.shell4 import SHELL4_DOFS, SHELL4_POINT_SIZE
 from elements.utils import _cross, _dot, _normalize
 
 
-alias _Vec3 = SIMD[DType.float64, 4]
-alias _Four = InlineArray[Float64, 4]
-alias _Eight = InlineArray[Float64, 8]
+comptime _Vec3 = SIMD[DType.float64, 4]
+comptime _Four = Array[Float64, 4]
+comptime _Eight = Array[Float64, 8]
 
 
-fn _write_b(
-    point: UnsafePointer[Float64],
+def _write_b[
+    geometric_origin: MutOrigin, //
+](
+    point: MutPointer[Float64, _],
     count: Int,
-    basis: InlineArray[_Vec3, 3],
+    basis: Array[_Vec3, 3],
     dx: _Four,
     dy: _Four,
     drill_x: _Four,
@@ -27,9 +29,9 @@ fn _write_b(
     shape_x: _Eight,
     shape_y: _Eight,
     shape: _Eight,
-    geometric: UnsafePointer[Float64],
+    geometric: Optional[Pointer[Float64, geometric_origin]],
 ):
-    var b = InlineArray[Float64, 192](fill=0.0)
+    var b = Array[Float64, 192](fill=0.0)
     for n in range(count):
         var p = 6 * n
         b[p] = dx[n]
@@ -43,7 +45,7 @@ fn _write_b(
         # The end slopes are interpolated with the quadratic corner shapes.
         # Each adjacent edge contributes its discrete Kirchhoff midpoint slope.
         var previous = (n + count - 1) % count
-        var slopes = InlineArray[Float64, 18](fill=0.0)
+        var slopes = Array[Float64, 18](fill=0.0)
         slopes[2] = shape_x[n]
         slopes[5] = shape_y[n]
         slopes[7] = -shape_x[n]
@@ -92,8 +94,10 @@ fn _write_b(
         if geometric:
             for row in range(2):
                 for d in range(3):
-                    geometric[row * SHELL4_DOFS + p + d] = -slopes[12 + 3 * row] * basis[2][d]
-                    geometric[row * SHELL4_DOFS + p + 3 + d] = -(
+                    geometric.unsafe_value()[unsafe_offset=row * SHELL4_DOFS + p + d] = (
+                        -slopes[12 + 3 * row] * basis[2][d]
+                    )
+                    geometric.unsafe_value()[unsafe_offset=row * SHELL4_DOFS + p + 3 + d] = -(
                         slopes[13 + 3 * row] * basis[0][d] + slopes[14 + 3 * row] * basis[1][d]
                     )
 
@@ -104,42 +108,51 @@ fn _write_b(
                 for axis in range(3):
                     translate += b[row * SHELL4_DOFS + p + axis] * basis[axis][d]
                     rotate += b[row * SHELL4_DOFS + p + 3 + axis] * basis[axis][d]
-                point[row * SHELL4_DOFS + p + d] = translate
-                point[row * SHELL4_DOFS + p + 3 + d] = rotate
+                point[unsafe_offset=row * SHELL4_DOFS + p + d] = translate
+                point[unsafe_offset=row * SHELL4_DOFS + p + 3 + d] = rotate
 
 
-fn discrete_kirchhoff_geometry(
+def discrete_kirchhoff_geometry(
     x: List[Float64],
     y: List[Float64],
     z: List[Float64],
-    geometry: UnsafePointer[Float64],
+    geometry: MutPointer[Float64, _],
 ):
     var count = len(x)
-    var xyz = InlineArray[_Vec3, 4](fill=_Vec3(0.0))
+    var xyz = Array[_Vec3, 4](fill=_Vec3(0.0))
     for i in range(count):
         xyz[i] = _Vec3(x[i], y[i], z[i], 0.0)
     var basis = _dk_basis(xyz, count)
-    _dk_geometry_in_basis(xyz, count, basis, geometry, UnsafePointer[Float64]())
+    _dk_geometry_in_basis(
+        xyz, count, basis, geometry, Optional[MutPointer[Float64, MutUntrackedOrigin]]()
+    )
 
 
-fn discrete_kirchhoff_updated_geometry(
-    reference: InlineArray[_Vec3, 4],
-    committed: UnsafePointer[Float64],
-    trial: UnsafePointer[Float64],
-    geometry: UnsafePointer[Float64],
-    geometric: UnsafePointer[Float64],
+def discrete_kirchhoff_updated_geometry(
+    reference: Array[_Vec3, 4],
+    committed: Pointer[Float64, _],
+    trial: Pointer[Float64, _],
+    geometry: MutPointer[Float64, _],
+    geometric: MutPointer[Float64, _],
 ):
     var trial_positions = reference.copy()
     var committed_positions = reference.copy()
     for i in range(4):
         var p = 6 * i
-        trial_positions[i] += _Vec3(trial[p], trial[p + 1], trial[p + 2], 0.0)
-        committed_positions[i] += _Vec3(committed[p], committed[p + 1], committed[p + 2], 0.0)
+        trial_positions[i] += _Vec3(
+            trial[unsafe_offset=p], trial[unsafe_offset=p + 1], trial[unsafe_offset=p + 2], 0.0
+        )
+        committed_positions[i] += _Vec3(
+            committed[unsafe_offset=p],
+            committed[unsafe_offset=p + 1],
+            committed[unsafe_offset=p + 2],
+            0.0,
+        )
     var basis = _dk_basis(trial_positions, 4)
-    _dk_geometry_in_basis(committed_positions, 4, basis, geometry, geometric)
+    _dk_geometry_in_basis(committed_positions, 4, basis, geometry, Optional(geometric))
 
 
-fn _dk_basis(xyz: InlineArray[_Vec3, 4], count: Int) -> InlineArray[_Vec3, 3]:
+def _dk_basis(xyz: Array[_Vec3, 4], count: Int) -> Array[_Vec3, 3]:
     var a = xyz[1] - xyz[0]
     var b = xyz[2] - xyz[0]
     if count == 4:
@@ -149,19 +162,21 @@ fn _dk_basis(xyz: InlineArray[_Vec3, 4], count: Int) -> InlineArray[_Vec3, 3]:
     b -= _Vec3(ax, ay, az, 0.0) * _dot(b[0], b[1], b[2], ax, ay, az)
     var bx, by, bz = _normalize(b[0], b[1], b[2])
     var cx, cy, cz = _cross(ax, ay, az, bx, by, bz)
-    var basis = InlineArray[_Vec3, 3](fill=_Vec3(0.0))
+    var basis = Array[_Vec3, 3](fill=_Vec3(0.0))
     basis[0] = _Vec3(ax, ay, az, 0.0)
     basis[1] = _Vec3(bx, by, bz, 0.0)
     basis[2] = _Vec3(cx, cy, cz, 0.0)
     return basis^
 
 
-fn _dk_geometry_in_basis(
-    xyz: InlineArray[_Vec3, 4],
+def _dk_geometry_in_basis[
+    geometric_origin: MutOrigin, //
+](
+    xyz: Array[_Vec3, 4],
     count: Int,
-    basis: InlineArray[_Vec3, 3],
-    geometry: UnsafePointer[Float64],
-    geometric: UnsafePointer[Float64],
+    basis: Array[_Vec3, 3],
+    geometry: MutPointer[Float64, _],
+    geometric: Optional[Pointer[Float64, geometric_origin]],
 ):
     var xl = _Four(fill=0.0)
     var yl = _Four(fill=0.0)
@@ -175,8 +190,8 @@ fn _dk_geometry_in_basis(
         _quad_geometry(basis, xl, yl, geometry, geometric)
 
 
-fn _triangle_geometry(
-    basis: InlineArray[_Vec3, 3], x: _Four, y: _Four, geometry: UnsafePointer[Float64]
+def _triangle_geometry(
+    basis: Array[_Vec3, 3], x: _Four, y: _Four, geometry: MutPointer[Float64, _]
 ):
     var twice_area = x[1] * y[2] - x[2] * y[1]
     if twice_area <= 0.0:
@@ -189,7 +204,7 @@ fn _triangle_geometry(
         dx[n] = (y[j] - y[k]) / twice_area
         dy[n] = (x[k] - x[j]) / twice_area
 
-    var dominant_vertex = [0, 1, 0, 2]
+    var dominant_vertex: List[_] = [0, 1, 0, 2]
     for gp in range(4):
         var shape = _Four(fill=0.2)
         var volume = (25.0 / 48.0) * 0.5 * twice_area
@@ -215,7 +230,7 @@ fn _triangle_geometry(
             bend_y[n] = (4.0 * shape[n] - 1.0) * dy[n]
             bend_x[3 + n] = 4.0 * (dx[n] * shape[j] + shape[n] * dx[j])
             bend_y[3 + n] = 4.0 * (dy[n] * shape[j] + shape[n] * dy[j])
-        var point = geometry + gp * SHELL4_POINT_SIZE
+        var point = geometry.unsafe_offset(gp * SHELL4_POINT_SIZE)
         _write_b(
             point,
             3,
@@ -230,17 +245,19 @@ fn _triangle_geometry(
             bend_x,
             bend_y,
             _Eight(fill=0.0),
-            UnsafePointer[Float64](),
+            Optional[MutPointer[Float64, MutUntrackedOrigin]](),
         )
-        point[216] = volume
+        point[unsafe_offset=216] = volume
 
 
-fn _quad_geometry(
-    basis: InlineArray[_Vec3, 3],
+def _quad_geometry[
+    geometric_origin: MutOrigin, //
+](
+    basis: Array[_Vec3, 3],
     x: _Four,
     y: _Four,
-    geometry: UnsafePointer[Float64],
-    geometric: UnsafePointer[Float64],
+    geometry: MutPointer[Float64, _],
+    geometric: Optional[Pointer[Float64, geometric_origin]],
 ):
     var a1 = 0.25 * (-x[0] + x[1] + x[2] - x[3])
     var a2 = 0.25 * (-x[0] - x[1] + x[2] + x[3])
@@ -248,8 +265,8 @@ fn _quad_geometry(
     var b1 = 0.25 * (-y[0] + y[1] + y[2] - y[3])
     var b2 = 0.25 * (-y[0] - y[1] + y[2] + y[3])
     var b3 = 0.25 * (y[0] - y[1] + y[2] - y[3])
-    var sign_s = [-1.0, 1.0, 1.0, -1.0]
-    var sign_t = [-1.0, -1.0, 1.0, 1.0]
+    var sign_s: List[_] = [-1.0, 1.0, 1.0, -1.0]
+    var sign_t: List[_] = [-1.0, -1.0, 1.0, 1.0]
     var g = 1.0 / sqrt(3.0)
     for gp in range(4):
         var s = g * sign_s[gp]
@@ -307,10 +324,10 @@ fn _quad_geometry(
         for i in range(8):
             bend_x[i] = (bend_s[i] * yt - bend_t[i] * ys) / det
             bend_y[i] = (bend_t[i] * xs - bend_s[i] * xt) / det
-        var point = geometry + gp * SHELL4_POINT_SIZE
-        var gradient = geometric
+        var point = geometry.unsafe_offset(gp * SHELL4_POINT_SIZE)
+        var gradient: type_of(geometric) = None
         if geometric:
-            gradient += gp * 2 * SHELL4_DOFS
+            gradient = geometric.unsafe_value().unsafe_offset(gp * 2 * SHELL4_DOFS)
         _write_b(
             point,
             4,
@@ -327,4 +344,4 @@ fn _quad_geometry(
             shape,
             gradient,
         )
-        point[216] = det
+        point[unsafe_offset=216] = det

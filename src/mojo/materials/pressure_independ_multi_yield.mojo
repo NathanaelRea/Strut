@@ -1,6 +1,6 @@
-from collections import List
-from math import asin, sin, sqrt
-from os import abort
+from std.collections import List
+from std.math import asin, sin, sqrt
+from std.os import abort
 from simd_math import pow_nonneg
 
 
@@ -32,7 +32,7 @@ struct PressureIndependMultiYieldDef(Copyable, Movable):
     var pressure_exponent: Float64
     var surfaces: List[_Surface]
 
-    fn __init__(
+    def __init__(
         out self,
         density: Float64,
         shear: Float64,
@@ -124,7 +124,7 @@ struct PressureIndependMultiYieldDef(Copyable, Movable):
         if self.friction_angle == 0.0:
             self.pressure_exponent = 0.0
 
-    fn _plastic_modulus(self, slope: Float64) -> Float64:
+    def _plastic_modulus(self, slope: Float64) -> Float64:
         var elastic = 2.0 * self.shear
         if elastic - slope <= 0.0:
             return _HIGH
@@ -144,7 +144,7 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
     var _surfaces_c: List[_Surface]
     var _surfaces_t: List[_Surface]
 
-    fn __init__(out self, material: PressureIndependMultiYieldDef):
+    def __init__(out self, material: PressureIndependMultiYieldDef):
         self.shear = material.shear
         self.bulk = material.bulk
         self.stress_c = SoilTensor()
@@ -157,7 +157,7 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
         self._surfaces_c = material.surfaces.copy()
         self._surfaces_t = self._surfaces_c.copy()
 
-    fn _initialize_plasticity(mut self, material: PressureIndependMultiYieldDef):
+    def _initialize_plasticity(mut self, material: PressureIndependMultiYieldDef):
         self._plastic_initialized = True
         var stress = self.stress_c.deviator
         var failure = len(self._surfaces_c) - 1
@@ -193,7 +193,7 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
                     stress, 1.0 - self._surfaces_c[i].size / _equivalent(stress)
                 )
 
-    fn set_trial_strain(
+    def set_trial_strain(
         mut self,
         material: PressureIndependMultiYieldDef,
         stage: Int,
@@ -261,7 +261,7 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
                 self._translate_surface(stress)
         self.stress_t = SoilTensor(stress, pressure)
 
-    fn _correct_stress(mut self, prediction: SoilVector, failure: Int) -> SoilVector:
+    def _correct_stress(mut self, prediction: SoilVector, failure: Int) -> SoilVector:
         var stress = prediction
         var crossed = False
         var elastic = 2.0 * self.shear
@@ -303,7 +303,7 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
             crossed = True
         return stress
 
-    fn _translate_surface(mut self, stress: SoilVector):
+    def _translate_surface(mut self, stress: SoilVector):
         var surface = self._surfaces_t[self._active_t]
         var outer = self._surfaces_t[self._active_t + 1]
         var offset = _add_scaled(stress, surface.center, -1.0)
@@ -338,7 +338,7 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
             surface.center, direction, _positive_root(a, b, c)
         )
 
-    fn initial_tangent(self) -> SoilTangent:
+    def initial_tangent(self) -> SoilTangent:
         var tangent = SoilTangent(fill=0.0)
         for i in range(6):
             for j in range(6):
@@ -352,7 +352,7 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
                 tangent[6 * i + j] = value
         return tangent
 
-    fn tangent(mut self, material: PressureIndependMultiYieldDef, stage: Int) -> SoilTangent:
+    def tangent(mut self, material: PressureIndependMultiYieldDef, stage: Int) -> SoilTangent:
         if stage == 1 and not self._plastic_initialized:
             self._initialize_plasticity(material)
         var tangent = self.initial_tangent()
@@ -372,7 +372,7 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
                     tangent[6 * i + j] -= coeff * offset[i] * offset[j]
         return tangent
 
-    fn commit(mut self, stage: Int):
+    def commit(mut self, stage: Int):
         self.stress_c = self.stress_t
         self.strain_c = self.strain_t
         if stage == 1:
@@ -380,7 +380,7 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
             for i in range(1, len(self._surfaces_c)):
                 self._surfaces_c[i] = self._surfaces_t[i]
 
-    fn committed_stress_ratio(self, stage: Int) -> Float64:
+    def committed_stress_ratio(self, stage: Int) -> Float64:
         if stage != 1:
             return 0.0
         return (

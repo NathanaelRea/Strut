@@ -1,8 +1,8 @@
-from collections import List
-from os import abort
+from std.collections import List
+from std.os import abort
 
 
-fn factor_profile_ldlt(
+def factor_profile_ldlt(
     first_row: List[Int],
     col_start: List[Int],
     mut values: List[Float64],
@@ -30,7 +30,7 @@ fn factor_profile_ldlt(
         inverse_diagonal[col] = 1.0 / diagonal
 
 
-fn solve_profile_ldlt(
+def solve_profile_ldlt(
     first_row: List[Int],
     col_start: List[Int],
     values: List[Float64],

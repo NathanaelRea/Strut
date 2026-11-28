@@ -1,8 +1,8 @@
 from solver.run_case.session import SessionProgress, transient_pattern_scale
 from solver.assembly.shell_mass import add_shell_mass_sparse, shell_excitation_mass
 from solver.run_case.analysis.transient_state import TransientState
-from algorithm import vectorize
-from collections import List
+from std.algorithm import vectorize
+from std.collections import List
 from elements import (
     ForceBeamColumn2dScratch,
     beam2d_element_load_global,
@@ -10,8 +10,8 @@ from elements import (
     invalidate_force_beam_column2d_load_cache,
 )
 from materials import UniMaterialDef, UniMaterialState, uniaxial_commit_all
-from os import abort
-from time import perf_counter_ns
+from std.os import abort
+from std.time import perf_counter_ns
 from sections import (
     FiberCell,
     FiberSection2dDef,
@@ -20,7 +20,7 @@ from sections import (
     fiber_section2d_commit_runtime_all,
     fiber_section3d_commit_runtime_all,
 )
-from sys import simd_width_of
+from std.sys import simd_width_of
 
 from solver.assembly.frame3d_scratch import (
     Frame3dAssemblyScratch,
@@ -110,9 +110,9 @@ from tag_types import (
 
 
 @always_inline
-fn _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Bool:
+def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Bool:
     for e in range(len(elements)):
-        var elem = elements[e]
+        var elem = elements[e].copy()
         if (
             elem.type_tag == ElementTypeTag.ZeroLength
             or elem.type_tag == ElementTypeTag.TwoNodeLink
@@ -122,9 +122,9 @@ fn _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Bool
     return False
 
 
-fn _has_zero_length_damp_mats(elements: List[ElementInput]) -> Bool:
+def _has_zero_length_damp_mats(elements: List[ElementInput]) -> Bool:
     for i in range(len(elements)):
-        var elem = elements[i]
+        var elem = elements[i].copy()
         if elem.type_tag == ElementTypeTag.ZeroLength and (
             elem.damp_material_count > 0 or elem.has_viscous_material
         ):
@@ -132,15 +132,15 @@ fn _has_zero_length_damp_mats(elements: List[ElementInput]) -> Bool:
     return False
 
 
-fn _has_zero_length_dampers(elements: List[ElementInput]) -> Bool:
+def _has_zero_length_dampers(elements: List[ElementInput]) -> Bool:
     for i in range(len(elements)):
-        var elem = elements[i]
+        var elem = elements[i].copy()
         if elem.type_tag == ElementTypeTag.ZeroLength and elem.damping_tag >= 0:
             return True
     return False
 
 
-fn _build_solver_load_vector_with_element_loads(
+def _build_solver_load_vector_with_element_loads(
     typed_nodes: List[NodeInput],
     typed_elements: List[ElementInput],
     elem_dof_offsets: List[Int],
@@ -155,7 +155,7 @@ fn _build_solver_load_vector_with_element_loads(
     for elem_index in range(len(typed_elements)):
         if elem_load_offsets[elem_index] == elem_load_offsets[elem_index + 1]:
             continue
-        var elem = typed_elements[elem_index]
+        var elem = typed_elements[elem_index].copy()
         if elem.type_tag != ElementTypeTag.ElasticBeamColumn2d:
             abort(
                 "transient_linear solver load assembly supports active element loads "
@@ -179,7 +179,7 @@ fn _build_solver_load_vector_with_element_loads(
             dst[elem_dof_pool[dof_offset + a]] += f_load[a]
 
 
-fn _build_newmark_residual(
+def _build_newmark_residual(
     free: List[Int],
     u_f: List[Float64],
     v_f: List[Float64],
@@ -208,25 +208,24 @@ fn _build_newmark_residual(
 
 
 @always_inline
-fn _scatter_free_vector_to_full_simd_impl[
+def _scatter_free_vector_to_full_simd_impl[
     width: Int
 ](free: List[Int], src: List[Float64], mut dst: List[Float64]):
     var n = len(free)
 
-    @parameter
-    fn scatter_chunk[chunk: Int](i: Int):
+    def scatter_chunk[chunk: Int](i: Int) {ref}:
         var src_vec = load_float64_contiguous_simd[chunk](src, i)
         scatter_float64_by_index_simd[chunk](free, i, dst, src_vec)
 
-    vectorize[scatter_chunk, width](n)
+    vectorize[width](n, scatter_chunk)
 
 
 @always_inline
-fn _scatter_free_vector_to_full(free: List[Int], src: List[Float64], mut dst: List[Float64]):
+def _scatter_free_vector_to_full(free: List[Int], src: List[Float64], mut dst: List[Float64]):
     _scatter_free_vector_to_full_simd_impl[simd_width_of[DType.float64]()](free, src, dst)
 
 
-fn run_transient_linear(
+def run_transient_linear(
     analysis: AnalysisInput,
     mut transient_state: TransientState,
     steps: Int,
@@ -1220,7 +1219,7 @@ fn run_transient_linear(
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
                     if not elem_force_cached[elem_index]:
-                        var elem = typed_elements[elem_index]
+                        var elem = typed_elements[elem_index].copy()
                         elem_force_values[elem_index] = _element_force_global_for_recorder(
                             elem_index,
                             elem,
@@ -1259,7 +1258,7 @@ fn run_transient_linear(
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     var values = _element_local_force_for_recorder(
                         elem_index,
                         elem,
@@ -1299,7 +1298,7 @@ fn run_transient_linear(
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     var values = _element_basic_force_for_recorder(
                         elem_index,
                         elem,
@@ -1327,7 +1326,7 @@ fn run_transient_linear(
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     var values = _element_deformation_for_recorder(
                         elem_index, elem, ndf, u, typed_nodes
                     )
@@ -1372,7 +1371,7 @@ fn run_transient_linear(
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
                     if not elem_force_cached[elem_index]:
-                        var elem = typed_elements[elem_index]
+                        var elem = typed_elements[elem_index].copy()
                         elem_force_values[elem_index] = _element_force_global_for_recorder(
                             elem_index,
                             elem,
@@ -1417,7 +1416,7 @@ fn run_transient_linear(
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     var values = _element_local_force_for_recorder(
                         elem_index,
                         elem,
@@ -1463,7 +1462,7 @@ fn run_transient_linear(
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     for sidx in range(rec.section_count):
                         var sec_no = recorder_sections_pool[rec.section_offset + sidx]
                         var values = _section_response_for_recorder(

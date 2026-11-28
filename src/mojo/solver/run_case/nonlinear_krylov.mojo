@@ -1,16 +1,16 @@
-from collections import List
+from std.collections import List
 
 from solver.simd_contiguous import dot_float64_contiguous
 
 
 @always_inline
-fn default_krylov_max_dim(max_dim: Int) -> Int:
+def default_krylov_max_dim(max_dim: Int) -> Int:
     if max_dim < 1:
         return 3
     return max_dim
 
 
-fn copy_krylov_vector(src: List[Float64], count: Int) -> List[Float64]:
+def copy_krylov_vector(src: List[Float64], count: Int) -> List[Float64]:
     var dst: List[Float64] = []
     dst.resize(count, 0.0)
     for i in range(count):
@@ -19,17 +19,17 @@ fn copy_krylov_vector(src: List[Float64], count: Int) -> List[Float64]:
 
 
 @always_inline
-fn _dense_flat_index(size: Int, row: Int, col: Int) -> Int:
+def _dense_flat_index(size: Int, row: Int, col: Int) -> Int:
     return row * size + col
 
 
-fn _ensure_dense_flat_storage(mut values: List[Float64], size: Int):
+def _ensure_dense_flat_storage(mut values: List[Float64], size: Int):
     var count = size * size
     if len(values) != count:
         values.resize(count, 0.0)
 
 
-fn _solve_dense_flat_system(
+def _solve_dense_flat_system(
     matrix_flat: List[Float64],
     rhs: List[Float64],
     mut solution_out: List[Float64],
@@ -92,7 +92,7 @@ fn _solve_dense_flat_system(
     return True
 
 
-fn krylov_apply_acceleration(
+def krylov_apply_acceleration(
     mut update: List[Float64],
     history_v: List[List[Float64]],
     mut history_av: List[List[Float64]],
@@ -157,7 +157,7 @@ fn krylov_apply_acceleration(
     return True
 
 
-fn krylov_push_iteration_state(
+def krylov_push_iteration_state(
     base_direction: List[Float64],
     applied_update: List[Float64],
     count: Int,

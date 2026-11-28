@@ -1,16 +1,16 @@
-from math import sqrt
-from os import abort
-from utils import StaticTuple
+from std.math import sqrt
+from std.os import abort
+from std.utils import StaticTuple
 
 from elements.quad4 import PlaneMatrix
 from materials.multi_yield import SoilVector
 
 
-alias QuadUPVector = StaticTuple[Float64, 22]
-alias QuadUPShape = StaticTuple[Float64, 9]
+comptime QuadUPVector = StaticTuple[Float64, 22]
+comptime QuadUPShape = StaticTuple[Float64, 9]
 
 
-fn quad_up_displacement_dof(node: Int) -> Int:
+def quad_up_displacement_dof(node: Int) -> Int:
     if node < 4:
         return 3 * node
     return 12 + 2 * (node - 4)
@@ -22,7 +22,7 @@ struct QuadUPPoint(ImplicitlyCopyable, Movable):
     var dy: QuadUPShape
     var weight: Float64
 
-    fn __init__(
+    def __init__(
         out self,
         nodes: Int,
         xi: Float64,
@@ -94,7 +94,7 @@ struct QuadUPPoint(ImplicitlyCopyable, Movable):
             self.dx[i] = (xi_derivative * y_eta - self.dy[i] * y_xi) / jacobian
             self.dy[i] = (self.dy[i] * x_xi - xi_derivative * x_eta) / jacobian
 
-    fn strain(self, nodes: Int, u: QuadUPVector) -> SoilVector:
+    def strain(self, nodes: Int, u: QuadUPVector) -> SoilVector:
         var strain = SoilVector(fill=0.0)
         for i in range(nodes):
             var row = quad_up_displacement_dof(i)
@@ -103,7 +103,9 @@ struct QuadUPPoint(ImplicitlyCopyable, Movable):
             strain[3] += self.dx[i] * u[row + 1] + self.dy[i] * u[row]
         return strain
 
-    fn add_stiffness(self, nodes: Int, width: Int, tangent: PlaneMatrix, mut matrix: List[Float64]):
+    def add_stiffness(
+        self, nodes: Int, width: Int, tangent: PlaneMatrix, mut matrix: List[Float64]
+    ):
         for j in range(nodes):
             var x = self.dx[j]
             var y = self.dy[j]
@@ -124,7 +126,7 @@ struct QuadUPPoint(ImplicitlyCopyable, Movable):
                 matrix[offset + width + 1] += b * d11 + a * d21
 
 
-fn quad_up_points(
+def quad_up_points(
     nodes: Int, order: Int, thickness: Float64, x: QuadUPShape, y: QuadUPShape
 ) -> List[QuadUPPoint]:
     var g = 1.0 / sqrt(3.0) if order == 4 else sqrt(3.0 / 5.0)

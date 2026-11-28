@@ -1,4 +1,4 @@
-from collections import List
+from std.collections import List
 from elements import (
     ForceBeamColumn2dScratch,
     reset_force_beam_column2d_scratch,
@@ -10,7 +10,7 @@ from solver.assembly.frame3d_scratch import (
 from solver.assembly.surface_cache import SurfaceAssemblyCache
 from solver.run_case.input_types import ElementLoadInput
 from materials import UniMaterialDef, UniMaterialState
-from time import perf_counter_ns
+from std.time import perf_counter_ns
 
 from solver.assembly import (
     assemble_global_stiffness_banded_frame2d_soa,
@@ -53,7 +53,7 @@ from sections import FiberCell, FiberSection2dDef, FiberSection3dDef, LayeredShe
 from tag_types import AnalysisSystemTag, ElementTypeTag
 
 
-fn run_static_linear(
+def run_static_linear(
     typed_nodes: List[NodeInput],
     typed_elements: List[ElementInput],
     node_x: List[Float64],

@@ -10,7 +10,7 @@ and `invalidate_frame3d_assembly_load_cache` clear them together with `main`, so
 drivers treat this as one object.
 """
 
-from collections import List
+from std.collections import List
 
 from elements import (
     ForceBeamColumn3dScratch,
@@ -21,13 +21,13 @@ from solver.assembly.parallel_elements import ElementWorkPlan
 from solver.assembly.frame2d_scratch import Frame2dAssemblyScratch
 
 
-alias FRAME3D_DOFS: Int = 12
-alias FRAME3D_MATRIX_SIZE: Int = 144
+comptime FRAME3D_DOFS: Int = 12
+comptime FRAME3D_MATRIX_SIZE: Int = 144
 # Elements computed per parallel sweep; bounds the result buffers to about 2.5 MB.
-alias FRAME3D_BATCH: Int = 2048
+comptime FRAME3D_BATCH: Int = 2048
 # A fiber trial is the unit of work. Elastic elements contribute a small fixed
 # equivalent for their geometry and global response.
-alias FRAME3D_MINIMUM_WORK: Int = 512
+comptime FRAME3D_MINIMUM_WORK: Int = 512
 
 
 struct Frame3dAssemblyScratch(Movable):
@@ -42,7 +42,7 @@ struct Frame3dAssemblyScratch(Movable):
     var plan: ElementWorkPlan
     var has_corotational: Bool
 
-    fn __init__(out self):
+    def __init__(out self):
         self.frame2d = Frame2dAssemblyScratch()
         self.main = ForceBeamColumn3dScratch()
         self.workers = []
@@ -54,7 +54,7 @@ struct Frame3dAssemblyScratch(Movable):
         self.plan = ElementWorkPlan(FRAME3D_MINIMUM_WORK)
         self.has_corotational = False
 
-    fn ensure_workers(mut self, count: Int, batch_capacity: Int):
+    def ensure_workers(mut self, count: Int, batch_capacity: Int):
         while len(self.workers) < count:
             self.workers.append(ForceBeamColumn3dScratch())
             var u: List[Float64] = []
@@ -73,16 +73,16 @@ struct Frame3dAssemblyScratch(Movable):
             self.matrices.resize(batch_capacity * FRAME3D_MATRIX_SIZE, 0.0)
             self.forces.resize(batch_capacity * FRAME3D_DOFS, 0.0)
 
-    fn commit_corotational(mut self):
+    def commit_corotational(mut self):
         for i in range(len(self.main.corotational_states)):
             self.main.corotational_states[i].commit()
 
-    fn revert_corotational(mut self):
+    def revert_corotational(mut self):
         for i in range(len(self.main.corotational_states)):
             self.main.corotational_states[i].revert()
 
 
-fn reset_frame3d_assembly_scratch(mut scratch: Frame3dAssemblyScratch):
+def reset_frame3d_assembly_scratch(mut scratch: Frame3dAssemblyScratch):
     scratch.frame2d.reset()
     reset_force_beam_column3d_scratch(scratch.main)
     scratch.plan.cumulative.resize(1, 0)
@@ -91,7 +91,7 @@ fn reset_frame3d_assembly_scratch(mut scratch: Frame3dAssemblyScratch):
         reset_force_beam_column3d_scratch(scratch.workers[worker])
 
 
-fn invalidate_frame3d_assembly_load_cache(mut scratch: Frame3dAssemblyScratch):
+def invalidate_frame3d_assembly_load_cache(mut scratch: Frame3dAssemblyScratch):
     scratch.frame2d.invalidate_load_cache()
     invalidate_force_beam_column3d_load_cache(scratch.main)
     for worker in range(len(scratch.workers)):

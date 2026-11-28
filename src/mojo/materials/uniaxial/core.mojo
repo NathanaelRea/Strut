@@ -1,11 +1,10 @@
-from collections import InlineArray, List
+from std.collections import Array, List
 from materials.fsam import FSAMState
 from materials.uniaxial.mod_imk_peak_oriented import IMKPeakHistory, IMKPeakParameters
 from materials.uniaxial.bilin import BilinHistory, BilinParameters
 from materials.uniaxial.hysteretic import HystereticHistory, HystereticParameters
-from memory import ArcPointer
-from os import abort
-from sys.intrinsics import _type_is_eq
+from std.memory import ArcPointer
+from std.os import abort
 from materials.uniaxial.py_simple1 import py_simple1_init_state, py_simple1_initial_tangent
 from materials.uniaxial.py_tz_qz_state import PyTzQzState
 from materials.uniaxial.qz_simple1 import qz_simple1_init_state, qz_simple1_initial_tangent
@@ -20,19 +19,19 @@ from simd_math import pow_nonneg
 from tag_types import UniMaterialTypeTag
 
 
-fn _abs(x: Float64) -> Float64:
+def _abs(x: Float64) -> Float64:
     if x < 0.0:
         return -x
     return x
 
 
-fn _sign(x: Float64) -> Float64:
+def _sign(x: Float64) -> Float64:
     if x < 0.0:
         return -1.0
     return 1.0
 
 
-fn _pow_abs(x: Float64, p: Float64) -> Float64:
+def _pow_abs(x: Float64, p: Float64) -> Float64:
     return pow_nonneg(_abs(x), p)
 
 
@@ -40,11 +39,11 @@ struct StressTangent(Defaultable, ImplicitlyCopyable, Movable):
     var stress: Float64
     var tangent: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.stress = 0.0
         self.tangent = 0.0
 
-    fn __init__(out self, stress: Float64, tangent: Float64):
+    def __init__(out self, stress: Float64, tangent: Float64):
         self.stress = stress
         self.tangent = tangent
 
@@ -53,18 +52,18 @@ struct EndStrainSlope(Defaultable, ImplicitlyCopyable, Movable):
     var end_strain: Float64
     var unload_slope: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.end_strain = 0.0
         self.unload_slope = 0.0
 
-    fn __init__(out self, end_strain: Float64, unload_slope: Float64):
+    def __init__(out self, end_strain: Float64, unload_slope: Float64):
         self.end_strain = end_strain
         self.unload_slope = unload_slope
 
 
 # The leaf layouts exclude child storage. Specializing the extension keeps
 # the usual material fields and operations shared without recursive types.
-alias MaterialExtension = Defaultable & ImplicitlyCopyable & Movable
+comptime MaterialExtension = Defaultable & ImplicitlyCopyable & Deinitable
 
 
 @fieldwise_init
@@ -115,7 +114,7 @@ struct UniMaterialDefinition[Components: MaterialExtension](
     var components: Self.Components
 
     @always_inline
-    fn params(self) -> UniMaterialParams:
+    def params(self) -> UniMaterialParams:
         return UniMaterialParams(
             self.mat_type,
             self.p0,
@@ -132,7 +131,7 @@ struct UniMaterialDefinition[Components: MaterialExtension](
             self.p11,
         )
 
-    fn __init__(out self):
+    def __init__(out self):
         self.mat_type = UniMaterialTypeTag.Elastic
         self.p0 = 0.0
         self.p1 = 0.0
@@ -153,7 +152,7 @@ struct UniMaterialDefinition[Components: MaterialExtension](
         self.strain_limits = None
         self.components = Self.Components()
 
-    fn __init__(out self, mat_type: Int, p0: Float64, p1: Float64, p2: Float64, p3: Float64):
+    def __init__(out self, mat_type: Int, p0: Float64, p1: Float64, p2: Float64, p3: Float64):
         self.mat_type = mat_type
         self.p0 = p0
         self.p1 = p1
@@ -174,7 +173,7 @@ struct UniMaterialDefinition[Components: MaterialExtension](
         self.strain_limits = None
         self.components = Self.Components()
 
-    fn __init__(
+    def __init__(
         out self,
         mat_type: Int,
         p0: Float64,
@@ -210,10 +209,10 @@ struct UniMaterialDefinition[Components: MaterialExtension](
         self.strain_limits = None
         self.components = Self.Components()
 
-    fn ratchet_params(self) -> RatchetParameters:
+    def ratchet_params(self) -> RatchetParameters:
         return RatchetParameters(self.p0, self.p1, self.p2, Int(self.p3))
 
-    fn concrete_cm_params(self) -> ConcreteCMParameters:
+    def concrete_cm_params(self) -> ConcreteCMParameters:
         var params = ConcreteCMParameters()
         params.fpcc = self.p0
         params.epcc = self.p1
@@ -228,7 +227,7 @@ struct UniMaterialDefinition[Components: MaterialExtension](
         params.monotonic = self.p10
         return params
 
-    fn steel_mpf_params(self) -> SteelMPFParameters:
+    def steel_mpf_params(self) -> SteelMPFParameters:
         var params = SteelMPFParameters()
         params.fyp = self.p0
         params.fyn = self.p1
@@ -244,7 +243,7 @@ struct UniMaterialDefinition[Components: MaterialExtension](
         params.a6 = self.p11
         return params
 
-    fn __init__(out self, mat_type: Int, values: InlineArray[Float64, 24]):
+    def __init__(out self, mat_type: Int, values: Array[Float64, 24]):
         self = Self()
         self.mat_type = mat_type
         if mat_type == UniMaterialTypeTag.Bilin:
@@ -255,7 +254,7 @@ struct UniMaterialDefinition[Components: MaterialExtension](
             self.hysteretic = HystereticParameters(values)
 
 
-alias UniMaterialLeafDef = UniMaterialDefinition[Bool]
+comptime UniMaterialLeafDef = UniMaterialDefinition[Bool]
 
 
 @fieldwise_init
@@ -264,19 +263,19 @@ struct ParallelComponent(ImplicitlyCopyable, Movable):
     var factor: Float64
 
 
-alias UniMaterialDef = UniMaterialDefinition[Optional[ArcPointer[List[ParallelComponent]]]]
+comptime UniMaterialDef = UniMaterialDefinition[Optional[ArcPointer[List[ParallelComponent]]]]
 
 
 struct CoupledForceHistory(ImplicitlyCopyable, Movable):
     var committed: Tuple[Float64, Float64]
     var trial: Tuple[Float64, Float64]
 
-    fn __init__(out self):
+    def __init__(out self):
         self.committed = (0.0, 0.0)
         self.trial = (0.0, 0.0)
 
 
-struct UniMaterialPointState[Components: MaterialExtension](
+struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
     Defaultable, ImplicitlyCopyable, Movable
 ):
     var eps_c: Float64
@@ -349,7 +348,7 @@ struct UniMaterialPointState[Components: MaterialExtension](
     var fatigue: FatigueHistory
     var components: Self.Components
 
-    fn __init__(out self):
+    def __init__(out self):
         self.eps_c = 0.0
         self.sig_c = 0.0
         self.tangent_c = 0.0
@@ -411,7 +410,7 @@ struct UniMaterialPointState[Components: MaterialExtension](
         self.fatigue = FatigueHistory()
         self.components = Self.Components()
 
-    fn __init__(out self, mat_def: UniMaterialDefinition):
+    def __init__(out self, mat_def: UniMaterialDefinition):
         self.eps_c = 0.0
         self.sig_c = 0.0
         self.eps_p_c = 0.0
@@ -555,8 +554,7 @@ struct UniMaterialPointState[Components: MaterialExtension](
             self.tangent_c = t0
             self.tangent_t = t0
 
-        @parameter
-        if not _type_is_eq[Self.Components, Bool]():
+        comptime if Self.Components != Bool:
             if mat_def.mat_type == UniMaterialTypeTag.Parallel:
                 var components = rebind[Optional[ArcPointer[List[ParallelComponent]]]](
                     mat_def.components
@@ -568,13 +566,13 @@ struct UniMaterialPointState[Components: MaterialExtension](
                     self.sig_t += definitions[i].factor * child.sig_t
                     states.append(child^)
                 self.sig_c = self.sig_t
-                self.components = rebind[Self.Components](Optional(states^))
+                self.components = rebind_var[Self.Components](Optional(states^))
 
-    fn __copyinit__(out self, existing: Self):
+    def __init__(out self, *, copy: Self):
         self = Self()
-        self.copy_from(existing)
+        self.copy_from(copy)
 
-    fn copy_from(mut self, existing: Self):
+    def copy_from(mut self, existing: Self):
         """Update a rollback snapshot, reusing storage for fixed material histories."""
         self.eps_c = existing.eps_c
         self.sig_c = existing.sig_c
@@ -635,7 +633,7 @@ struct UniMaterialPointState[Components: MaterialExtension](
         self.vd_pugr_t = existing.vd_pugr_t
         self.vd_nugr_t = existing.vd_nugr_t
         self.fatigue = existing.fatigue
-        self.components = existing.components
+        self.components = existing.components.copy()
         self.wall_history = existing.wall_history
         self.min_max = existing.min_max
         self.coupled_force = existing.coupled_force
@@ -650,15 +648,15 @@ struct UniMaterialPointState[Components: MaterialExtension](
         self.fsam_components = existing.fsam_components
 
 
-alias UniMaterialLeafState = UniMaterialPointState[Bool]
-alias UniMaterialState = UniMaterialPointState[Optional[List[UniMaterialLeafState]]]
+comptime UniMaterialLeafState = UniMaterialPointState[Bool]
+comptime UniMaterialState = UniMaterialPointState[Optional[List[UniMaterialLeafState]]]
 
 
-fn uni_mat_is_elastic(mat_def: UniMaterialDef) -> Bool:
+def uni_mat_is_elastic(mat_def: UniMaterialDef) -> Bool:
     return mat_def.mat_type == UniMaterialTypeTag.Elastic and not mat_def.strain_limits
 
 
-fn uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
+def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
     if (
         mat_def.mat_type == UniMaterialTypeTag.Elastic
         or mat_def.mat_type == UniMaterialTypeTag.ENT
@@ -710,4 +708,3 @@ fn uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
     if mat_def.mat_type == UniMaterialTypeTag.Viscous:
         return 0.0
     abort("unsupported uniaxial material")
-    return 0.0

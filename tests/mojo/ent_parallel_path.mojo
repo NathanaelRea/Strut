@@ -1,5 +1,5 @@
-from sys.arg import argv
-from testing import assert_almost_equal
+from std.sys.arg import argv
+from std.testing import assert_almost_equal
 
 from materials import (
     UniMaterialDef,
@@ -12,7 +12,7 @@ from materials.uniaxial.parallel import make_parallel_def
 from tag_types import UniMaterialTypeTag
 
 
-fn main() raises:
+def main() raises:
     var args = argv()
     var ent = UniMaterialDef(UniMaterialTypeTag.ENT, 1500.0, 0.0, 1.0, 0.0)
     var softened = UniMaterialDef(UniMaterialTypeTag.ENT, 1500.0, 0.02, 8.0, 0.0)
@@ -20,7 +20,7 @@ fn main() raises:
     var steel = UniMaterialDef(UniMaterialTypeTag.Steel01, 5.0, 2000.0, 0.02, 0.0)
     var spring = make_parallel_def([ent, elastic], [1.0, 1.0])
     var nested = make_parallel_def([spring, softened, steel, steel], [1.0, 0.75, 1.0, -0.25])
-    var definitions = [ent, softened, spring, nested]
+    var definitions: List[_] = [ent, softened, spring, nested]
     for j in range(len(definitions)):
         ref definition = definitions[j]
         var state = UniMaterialState(definition)

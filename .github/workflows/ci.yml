@@ -13,9 +13,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     env:
-      # Mojo 0.25.6 can target CPU features masked by the runner's VM.
-      # https://github.com/modular/modular/issues/6565
-      # x86-64-v3 includes AVX2 and avoids AVX-512.
+      # Target AVX2 without requiring AVX-512 on the runner.
       STRUT_MOJO_ARCH: x86-64-v3
     steps:
       - uses: actions/checkout@v7

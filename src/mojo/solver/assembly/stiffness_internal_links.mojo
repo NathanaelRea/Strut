@@ -1,7 +1,7 @@
 from elements.coupled_zero_length import evaluate_coupled_zero_length
-from collections import List
-from math import sqrt
-from os import abort
+from std.collections import List
+from std.math import sqrt
+from std.os import abort
 
 from elements import link_orientation_matrix
 from elements.link import LinkOrientation
@@ -26,12 +26,12 @@ from solver.run_case.input_types import ElementInput, ElementLoadInput, NodeInpu
 from tag_types import UniMaterialTypeTag
 
 
-alias _LinkVector = InlineArray[Float64, 12]
-alias _LinkMatrix = InlineArray[_LinkVector, 12]
-alias _LinkFlatMatrix = InlineArray[Float64, 12 * 12]
+comptime _LinkVector = Array[Float64, 12]
+comptime _LinkMatrix = Array[_LinkVector, 12]
+comptime _LinkFlatMatrix = Array[Float64, 12 * 12]
 
 
-fn _zero_length_row(dir: Int, ndm: Int, ndf: Int, trans: LinkOrientation) -> _LinkVector:
+def _zero_length_row(dir: Int, ndm: Int, ndf: Int, trans: LinkOrientation) -> _LinkVector:
     var row = _LinkVector(fill=0.0)
     if ndm == 1 and ndf == 1:
         row[0] = -trans[0][0]
@@ -80,10 +80,9 @@ fn _zero_length_row(dir: Int, ndm: Int, ndf: Int, trans: LinkOrientation) -> _Li
             row[11] = trans[axis][2]
         return row^
     abort("unsupported zeroLength ndm/ndf combination")
-    return row^
 
 
-fn _two_node_link_tgl(ndm: Int, ndf: Int, trans: LinkOrientation) -> _LinkMatrix:
+def _two_node_link_tgl(ndm: Int, ndf: Int, trans: LinkOrientation) -> _LinkMatrix:
     var tgl = _LinkMatrix(fill=_LinkVector(fill=0.0))
     if ndm == 2 and ndf == 2:
         tgl[0][0] = trans[0][0]
@@ -122,10 +121,9 @@ fn _two_node_link_tgl(ndm: Int, ndf: Int, trans: LinkOrientation) -> _LinkMatrix
                 tgl[i + 9][j + 9] = trans[i][j]
         return tgl^
     abort("unsupported twoNodeLink ndm/ndf combination")
-    return tgl^
 
 
-fn _two_node_link_tlb(ndm: Int, ndf: Int, elem: ElementInput, length: Float64) -> _LinkMatrix:
+def _two_node_link_tlb(ndm: Int, ndf: Int, elem: ElementInput, length: Float64) -> _LinkMatrix:
     var tlb = _LinkMatrix(fill=_LinkVector(fill=0.0))
     var half = elem.dof_count // 2
     for i in range(elem.dir_count):
@@ -144,7 +142,7 @@ fn _two_node_link_tlb(ndm: Int, ndf: Int, elem: ElementInput, length: Float64) -
     return tlb^
 
 
-fn _two_node_link_add_pdelta_forces(
+def _two_node_link_add_pdelta_forces(
     ndm: Int,
     ndf: Int,
     elem: ElementInput,
@@ -215,7 +213,7 @@ fn _two_node_link_add_pdelta_forces(
             p_local[11] += elem.pdelta_4 * mp
 
 
-fn _two_node_link_add_pdelta_stiff(
+def _two_node_link_add_pdelta_stiff(
     ndm: Int,
     ndf: Int,
     elem: ElementInput,
@@ -292,7 +290,7 @@ fn _two_node_link_add_pdelta_stiff(
             k_local[11][7] += elem.pdelta_4 * axial
 
 
-fn _coupled_zero_length_system(
+def _coupled_zero_length_system(
     element: ElementInput,
     ndf: Int,
     u: List[Float64],
@@ -320,7 +318,7 @@ fn _coupled_zero_length_system(
     return (residual^, stiffness^)
 
 
-fn _assemble_zero_length_element(
+def _assemble_zero_length_element(
     e: Int,
     elem: ElementInput,
     nodes: List[NodeInput],
@@ -373,7 +371,7 @@ fn _assemble_zero_length_element(
         elem.orient_y_3,
         False,
     )
-    var dof_map = InlineArray[Int, 12](fill=0)
+    var dof_map = Array[Int, 12](fill=0)
     var ug = _LinkVector(fill=0.0)
     for i in range(elem.dof_count):
         dof_map[i] = _elem_dof(elem, i)
@@ -403,7 +401,7 @@ fn _assemble_zero_length_element(
                     K[dof_map[i]][dof_map[j]] += ri * tangent * rj
 
 
-fn _assemble_zero_length_element_native[
+def _assemble_zero_length_element_native[
     S: ElementMatrixSink
 ](
     e: Int,
@@ -441,7 +439,7 @@ fn _assemble_zero_length_element_native[
             elem_free_pool,
             elem_free_offsets[e],
             elem.dof_count,
-            UnsafePointer(to=tangent[0]),
+            Pointer(to=tangent[0]),
             len(tangent),
         )
         return
@@ -465,7 +463,7 @@ fn _assemble_zero_length_element_native[
         elem.orient_y_3,
         False,
     )
-    var dof_map = InlineArray[Int, 12](fill=0)
+    var dof_map = Array[Int, 12](fill=0)
     var ug = _LinkVector(fill=0.0)
     for i in range(elem.dof_count):
         dof_map[i] = _elem_dof(elem, i)
@@ -503,12 +501,12 @@ fn _assemble_zero_length_element_native[
             elem_free_pool,
             elem_free_offsets[e],
             elem.dof_count,
-            UnsafePointer(to=k_global[0]),
+            Pointer(to=k_global[0]),
             len(k_global),
         )
 
 
-fn _catenary_response(
+def _catenary_response(
     e: Int,
     elem: ElementInput,
     nodes: List[NodeInput],
@@ -535,7 +533,7 @@ fn _catenary_response(
     return catenary_cable_response(elem.cable, chord, weight)
 
 
-fn _assemble_two_node_link_element(
+def _assemble_two_node_link_element(
     e: Int,
     elem: ElementInput,
     nodes: List[NodeInput],
@@ -591,14 +589,14 @@ fn _assemble_two_node_link_element(
                 K[dof_map[i]][dof_map[j]] += response.tangent[i][j]
         return
     if elem.type_tag == ElementTypeTag.MVLEM:
-        var dof_map = InlineArray[Int, 6](fill=0)
-        var elem_u = InlineArray[Float64, 6](fill=0.0)
+        var dof_map = Array[Int, 6](fill=0)
+        var elem_u = Array[Float64, 6](fill=0.0)
         for i in range(6):
             dof_map[i] = _elem_dof(elem, i)
             elem_u[i] = u[dof_map[i]]
         var response = mvlem_response(
             elem.wall,
-            Span(ptr=UnsafePointer(to=elem_u[0]), length=6),
+            Span(unsafe_ptr=Pointer(to=elem_u[0]), length=6),
             elem_uniaxial_offsets[e],
             elem_uniaxial_state_ids,
             uniaxial_state_defs,
@@ -640,7 +638,7 @@ fn _assemble_two_node_link_element(
     )
     var tgl = _two_node_link_tgl(ndm, ndf, trans)
     var tlb = _two_node_link_tlb(ndm, ndf, elem, length)
-    var dof_map = InlineArray[Int, 12](fill=0)
+    var dof_map = Array[Int, 12](fill=0)
     var ug = _LinkVector(fill=0.0)
     for i in range(elem.dof_count):
         dof_map[i] = _elem_dof(elem, i)
@@ -719,7 +717,7 @@ fn _assemble_two_node_link_element(
             K[dof_map[i]][dof_map[j]] += kij
 
 
-fn _assemble_two_node_link_element_native[
+def _assemble_two_node_link_element_native[
     S: ElementMatrixSink
 ](
     e: Int,
@@ -785,15 +783,15 @@ fn _assemble_two_node_link_element_native[
         )
         return
     if elem.type_tag == ElementTypeTag.MVLEM:
-        var dof_map = InlineArray[Int, 6](fill=0)
-        var elem_u = InlineArray[Float64, 6](fill=0.0)
+        var dof_map = Array[Int, 6](fill=0)
+        var elem_u = Array[Float64, 6](fill=0.0)
         for i in range(6):
             dof_map[i] = _elem_dof(elem, i)
             elem_u[i] = u[dof_map[i]]
         var form_tangent = backend.accepts_element_matrices()
         var response = mvlem_response(
             elem.wall,
-            Span(ptr=UnsafePointer(to=elem_u[0]), length=6),
+            Span(unsafe_ptr=Pointer(to=elem_u[0]), length=6),
             elem_uniaxial_offsets[e],
             elem_uniaxial_state_ids,
             uniaxial_state_defs,
@@ -805,7 +803,7 @@ fn _assemble_two_node_link_element_native[
         for i in range(6):
             F_int[dof_map[i]] += response.force[i]
         if form_tangent:
-            var tangent = InlineArray[Float64, 36](fill=0.0)
+            var tangent = Array[Float64, 36](fill=0.0)
             for i in range(6):
                 for j in range(6):
                     tangent[i * 6 + j] = response.tangent[i][j]
@@ -814,7 +812,7 @@ fn _assemble_two_node_link_element_native[
                 elem_free_pool,
                 elem_free_offsets[e],
                 6,
-                UnsafePointer(to=tangent[0]),
+                Pointer(to=tangent[0]),
                 len(tangent),
             )
         return
@@ -848,7 +846,7 @@ fn _assemble_two_node_link_element_native[
     )
     var tgl = _two_node_link_tgl(ndm, ndf, trans)
     var tlb = _two_node_link_tlb(ndm, ndf, elem, length)
-    var dof_map = InlineArray[Int, 12](fill=0)
+    var dof_map = Array[Int, 12](fill=0)
     var ug = _LinkVector(fill=0.0)
     for i in range(elem.dof_count):
         dof_map[i] = _elem_dof(elem, i)
@@ -933,6 +931,6 @@ fn _assemble_two_node_link_element_native[
             elem_free_pool,
             elem_free_offsets[e],
             elem.dof_count,
-            UnsafePointer(to=k_global[0]),
+            Pointer(to=k_global[0]),
             len(k_global),
         )

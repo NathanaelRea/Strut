@@ -1,9 +1,9 @@
 from solver.assembly.frame3d_scratch import Frame3dAssemblyScratch
 from solver.run_case.analysis.transient_state import TransientState
-from collections import List
-from os import abort, getenv
-from pathlib import Path
-from time import perf_counter_ns
+from std.collections import List
+from std.os import abort, getenv
+from std.pathlib import Path
+from std.time import perf_counter_ns
 
 from solver.assembly import assemble_internal_forces_typed_soa
 from solver.dof import node_dof_index, require_dof_in_range
@@ -111,12 +111,12 @@ from tag_types import (
 )
 
 
-fn _write_output_chunk_files(out_dir: Path, filenames: List[String], buffers: List[String]) raises:
+def _write_output_chunk_files(out_dir: Path, filenames: List[String], buffers: List[String]) raises:
     for i in range(len(filenames)):
         output_file_path(out_dir, filenames[i]).write_text(buffers[i])
 
 
-fn _build_penalty_sp(
+def _build_penalty_sp(
     fixed_dofs: List[Int],
     constraints: List[NodalLoadInput],
     id_to_index: List[Int],
@@ -135,7 +135,7 @@ fn _build_penalty_sp(
     return Tuple(dofs^, values^)
 
 
-fn _build_stage_nodal_force_vector(
+def _build_stage_nodal_force_vector(
     loads: List[NodalLoadInput],
     id_to_index: List[Int],
     ndf: Int,
@@ -161,13 +161,13 @@ fn _build_stage_nodal_force_vector(
     return F_stage^
 
 
-fn _zero_nodal_force_vector(total_dofs: Int) -> List[Float64]:
+def _zero_nodal_force_vector(total_dofs: Int) -> List[Float64]:
     var F_stage: List[Float64] = []
     F_stage.resize(total_dofs, 0.0)
     return F_stage^
 
 
-fn _append_stage_time_series(
+def _append_stage_time_series(
     stage: StageInput,
     mut time_series: List[TimeSeriesInput],
     mut time_series_values: List[Float64],
@@ -196,7 +196,7 @@ def run_case_input(
     case_load_us: Int,
     mut step_result: SessionProgress,
     source_info: CaseSourceInfo,
-):
+) raises:
     var session = step_result.enabled
     var out_dir = Path(output_path)
     if not session:
@@ -979,7 +979,7 @@ def run_case_input(
         var last_load_control_series = -1
 
         if session:
-            step_result.model = UnsafePointer(to=state)
+            step_result.model = Pointer(to=state).as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
             step_result.protocol.reply('{"status":0,"compact_repeat":true}')
         var stage_idx = -1
         var session_stage = StageInput()
@@ -2314,7 +2314,7 @@ def run_case_input(
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     var f_elem = _element_force_global_for_recorder(
                         elem_index,
                         elem,
@@ -2353,7 +2353,7 @@ def run_case_input(
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     var values = _element_local_force_for_recorder(
                         elem_index,
                         elem,
@@ -2389,7 +2389,7 @@ def run_case_input(
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     var values = _element_basic_force_for_recorder(
                         elem_index,
                         elem,
@@ -2413,7 +2413,7 @@ def run_case_input(
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     var values = _element_deformation_for_recorder(
                         elem_index,
                         elem,
@@ -2451,7 +2451,7 @@ def run_case_input(
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     var f_elem = _element_force_global_for_recorder(
                         elem_index,
                         elem,
@@ -2495,7 +2495,7 @@ def run_case_input(
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     var values = _element_local_force_for_recorder(
                         elem_index,
                         elem,
@@ -2541,7 +2541,7 @@ def run_case_input(
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     for sidx in range(rec.section_count):
                         var sec_no = recorder_sections_pool[rec.section_offset + sidx]
                         var values = _section_response_for_recorder(
@@ -2695,7 +2695,7 @@ def run_case_from_native_source(
     case_load_us: Int,
     include_recorders: Bool,
     session: Bool = False,
-):
+) raises:
     var step_result = SessionProgress(session)
     run_case_document(
         doc, source_info, output_path, profile_path, case_load_us, include_recorders, step_result
@@ -2712,7 +2712,7 @@ def run_case_document(
     case_load_us: Int,
     include_recorders: Bool,
     mut step_result: SessionProgress,
-):
+) raises:
     precheck_case_input_native(doc, include_recorders)
     run_case_input(
         parse_case_input_native_from_source(doc, source_info, include_recorders),
@@ -2724,7 +2724,7 @@ def run_case_document(
     )
 
 
-def run_case_session():
+def run_case_session() raises:
     var protocol = SessionProtocol(True)
     while True:
         var line = protocol.read_line()

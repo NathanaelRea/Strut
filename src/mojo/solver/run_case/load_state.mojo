@@ -1,5 +1,5 @@
-from collections import List
-from os import abort
+from std.collections import List
+from std.os import abort
 
 from solver.run_case.helpers import _collapse_load_keeping_restrained
 from solver.run_case.input_types import ElementInput, ElementLoadInput, UniformExcitationInput
@@ -12,14 +12,14 @@ struct ActiveElementLoadState(Movable):
     var elem_load_offsets: List[Int]
     var elem_load_pool: List[Int]
 
-    fn __init__(out self):
+    def __init__(out self):
         self.element_loads = []
         self.elem_load_offsets = []
         self.elem_load_pool = []
 
 
 @always_inline
-fn _scaled_element_load(load: ElementLoadInput, scale: Float64) -> ElementLoadInput:
+def _scaled_element_load(load: ElementLoadInput, scale: Float64) -> ElementLoadInput:
     var scaled = ElementLoadInput(
         load.element,
         load.type,
@@ -37,7 +37,7 @@ fn _scaled_element_load(load: ElementLoadInput, scale: Float64) -> ElementLoadIn
     return scaled^
 
 
-fn build_active_nodal_load(
+def build_active_nodal_load(
     const_load: List[Float64], pattern_load: List[Float64], pattern_scale: Float64
 ) -> List[Float64]:
     if len(const_load) != len(pattern_load):
@@ -49,7 +49,7 @@ fn build_active_nodal_load(
     return active_load^
 
 
-fn add_uniform_excitation_load(
+def add_uniform_excitation_load(
     excitations: List[UniformExcitationInput],
     t: Float64,
     time_series: List[TimeSeriesInput],
@@ -79,7 +79,7 @@ fn add_uniform_excitation_load(
         load[i] += inertia[i]
 
 
-fn set_uniform_excitation_initial_velocity(
+def set_uniform_excitation_initial_velocity(
     excitations: List[UniformExcitationInput],
     free: List[Int],
     ndf: Int,
@@ -92,7 +92,7 @@ fn set_uniform_excitation_initial_velocity(
                     velocity[i] = excitation.initial_velocity
 
 
-fn append_scaled_element_loads(
+def append_scaled_element_loads(
     mut dst: List[ElementLoadInput],
     src: List[ElementLoadInput],
     scale: Float64,
@@ -103,7 +103,7 @@ fn append_scaled_element_loads(
         dst.append(_scaled_element_load(src[i], scale))
 
 
-fn build_active_element_load_state(
+def build_active_element_load_state(
     const_element_loads: List[ElementLoadInput],
     pattern_element_loads: List[ElementLoadInput],
     pattern_scale: Float64,

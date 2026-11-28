@@ -1,4 +1,4 @@
-from sys.arg import argv
+from std.sys.arg import argv
 from materials import (
     UniMaterialDef,
     UniMaterialState,
@@ -10,7 +10,7 @@ from materials.uniaxial.fatigue import FatigueParameters
 from tag_types import UniMaterialTypeTag
 
 
-def main():
+def main() raises:
     var args = argv()
     var material: UniMaterialDef
     var dt = 0.0

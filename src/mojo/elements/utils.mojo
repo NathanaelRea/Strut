@@ -1,16 +1,16 @@
-from collections import List
-from math import sqrt
-from os import abort
+from std.collections import List
+from std.math import sqrt
+from std.os import abort
 
 
-fn _ensure_zero_vector(mut vec: List[Float64], size: Int):
+def _ensure_zero_vector(mut vec: List[Float64], size: Int):
     if len(vec) != size:
         vec.resize(size, 0.0)
     for i in range(size):
         vec[i] = 0.0
 
 
-fn _ensure_zero_matrix(mut mat: List[List[Float64]], rows: Int, cols: Int):
+def _ensure_zero_matrix(mut mat: List[List[Float64]], rows: Int, cols: Int):
     if len(mat) != rows:
         mat = []
         for _ in range(rows):
@@ -25,7 +25,7 @@ fn _ensure_zero_matrix(mut mat: List[List[Float64]], rows: Int, cols: Int):
             mat[i][j] = 0.0
 
 
-fn _zero_matrix(rows: Int, cols: Int) -> List[List[Float64]]:
+def _zero_matrix(rows: Int, cols: Int) -> List[List[Float64]]:
     var out = List[List[Float64]](capacity=rows)
     for _ in range(rows):
         var row: List[Float64] = []
@@ -34,7 +34,7 @@ fn _zero_matrix(rows: Int, cols: Int) -> List[List[Float64]]:
     return out^
 
 
-fn _matvec(mat: List[List[Float64]], vec: List[Float64]) -> List[Float64]:
+def _matvec(mat: List[List[Float64]], vec: List[Float64]) -> List[Float64]:
     var out: List[Float64] = []
     out.resize(len(vec), 0.0)
     for i in range(len(mat)):
@@ -45,7 +45,7 @@ fn _matvec(mat: List[List[Float64]], vec: List[Float64]) -> List[Float64]:
     return out^
 
 
-fn _dot(
+def _dot(
     ax: Float64,
     ay: Float64,
     az: Float64,
@@ -56,29 +56,29 @@ fn _dot(
     return ax * bx + ay * by + az * bz
 
 
-fn _cross(
+def _cross(
     ax: Float64,
     ay: Float64,
     az: Float64,
     bx: Float64,
     by: Float64,
     bz: Float64,
-) -> (Float64, Float64, Float64):
+) -> Tuple[Float64, Float64, Float64]:
     return (ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx)
 
 
-fn _normalize(x: Float64, y: Float64, z: Float64) -> (Float64, Float64, Float64):
+def _normalize(x: Float64, y: Float64, z: Float64) -> Tuple[Float64, Float64, Float64]:
     var n = sqrt(x * x + y * y + z * z)
     if n == 0.0:
         abort("zero-length vector")
     return (x / n, y / n, z / n)
 
 
-fn _beam3d_default_vecxz(
+def _beam3d_default_vecxz(
     lx: Float64,
     ly: Float64,
     lz: Float64,
-) -> (Float64, Float64, Float64):
+) -> Tuple[Float64, Float64, Float64]:
     var vx = 1.0
     var vy = 0.0
     var vz = 0.0
@@ -93,7 +93,7 @@ fn _beam3d_default_vecxz(
     return (vx, vy, vz)
 
 
-fn _beam3d_local_axes_from_vecxz(
+def _beam3d_local_axes_from_vecxz(
     lx: Float64,
     ly: Float64,
     lz: Float64,
@@ -101,7 +101,7 @@ fn _beam3d_local_axes_from_vecxz(
     vecxz_x: Float64,
     vecxz_y: Float64,
     vecxz_z: Float64,
-) -> (Float64, Float64, Float64, Float64, Float64, Float64,):
+) -> Tuple[Float64, Float64, Float64, Float64, Float64, Float64,]:
     var vx: Float64
     var vy: Float64
     var vz: Float64
@@ -132,7 +132,7 @@ fn _beam3d_local_axes_from_vecxz(
     return (yx, yy, yz, zx, zy, zz)
 
 
-fn _beam2d_transform_u_global_to_local(
+def _beam2d_transform_u_global_to_local(
     c: Float64, s: Float64, u_global: List[Float64], mut u_local_out: List[Float64]
 ):
     if len(u_global) != 6:
@@ -146,7 +146,7 @@ fn _beam2d_transform_u_global_to_local(
     u_local_out[5] = u_global[5]
 
 
-fn _beam2d_transform_force_local_to_global_in_place(
+def _beam2d_transform_force_local_to_global_in_place(
     mut f_local: List[Float64], c: Float64, s: Float64
 ):
     if len(f_local) != 6:
@@ -161,7 +161,7 @@ fn _beam2d_transform_force_local_to_global_in_place(
     f_local[4] = s * f3 + c * f4
 
 
-fn _beam2d_transform_stiffness_local_to_global_in_place(
+def _beam2d_transform_stiffness_local_to_global_in_place(
     mut k_local: List[List[Float64]], c: Float64, s: Float64
 ):
     if len(k_local) != 6:
@@ -231,7 +231,7 @@ fn _beam2d_transform_stiffness_local_to_global_in_place(
     k_local[4][5] = s * r35 + c * r45
 
 
-fn _invert_3x3_values(
+def _invert_3x3_values(
     a: Float64,
     b: Float64,
     c: Float64,
@@ -241,7 +241,7 @@ fn _invert_3x3_values(
     g: Float64,
     h: Float64,
     i: Float64,
-) -> (Bool, Float64, Float64, Float64, Float64, Float64, Float64, Float64, Float64, Float64,):
+) -> Tuple[Bool, Float64, Float64, Float64, Float64, Float64, Float64, Float64, Float64, Float64,]:
     var co00 = e * i - f * h
     var co01 = -(d * i - f * g)
     var co02 = d * h - e * g

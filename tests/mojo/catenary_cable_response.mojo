@@ -1,8 +1,8 @@
 from elements.catenary_cable import CableVector, CatenaryCable, catenary_cable_response
-from testing import assert_almost_equal
+from std.testing import assert_almost_equal
 
 
-fn main() raises:
+def main() raises:
     var cable = CatenaryCable(-1e-5, 3e7, 1.0, 50.0, 6.5e-6, 100.0, -1e-5 / 9.81, 1e-6, 20, 0)
     # First cable at the final displacement in OpenSees TestElement_Catenary.
     var chord = CableVector(23.586934399700692, 0.0, -47.174215524324554, 0.0)

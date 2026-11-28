@@ -10,10 +10,10 @@ from solver.assembly.stiffness_internal_links import _catenary_response
 from elements.sfi_mvlem import sfi_mvlem_response
 from elements.mvlem import mvlem_response
 from elements.link import LinkOrientation
-from collections import Dict, List
-from math import atan2, sqrt
-from os import abort
-from time import perf_counter_ns
+from std.collections import Dict, List
+from std.math import atan2, sqrt
+from std.os import abort
+from std.time import perf_counter_ns
 
 from elements import (
     beam2d_basic_fixed_end_and_reactions,
@@ -68,7 +68,7 @@ from sections import (
 from tag_types import ElementTypeTag, GeomTransfTag, UniMaterialTypeTag
 
 
-fn _elem_dir(elem: ElementInput, idx: Int) -> Int:
+def _elem_dir(elem: ElementInput, idx: Int) -> Int:
     if idx == 0:
         return elem.dir_1
     if idx == 1:
@@ -82,7 +82,7 @@ fn _elem_dir(elem: ElementInput, idx: Int) -> Int:
     return elem.dir_6
 
 
-fn _elem_dof(elem: ElementInput, idx: Int) -> Int:
+def _elem_dof(elem: ElementInput, idx: Int) -> Int:
     if elem.type_tag == ElementTypeTag.SFIMVLEM and idx >= 6:
         return 3 * (elem.wall_internal_node_start + idx - 6)
     if idx == 0:
@@ -134,7 +134,7 @@ fn _elem_dof(elem: ElementInput, idx: Int) -> Int:
     return elem.dof_24
 
 
-fn _write_run_progress(
+def _write_run_progress(
     progress_path: String,
     status: String,
     analysis_type: String,
@@ -143,7 +143,7 @@ fn _write_run_progress(
     step_number: Int,
     step_count: Int,
 ) raises:
-    if len(progress_path) == 0:
+    if progress_path.byte_length() == 0:
         return
     var text = String()
     text += "{\n"
@@ -161,10 +161,10 @@ fn _write_run_progress(
 # Step and stage progress is advisory, and one write costs more than a whole step of a
 # small model, so it is rate limited by wall time. Model size needs no special case:
 # steps slower than the interval still report every step.
-alias RUN_PROGRESS_MIN_INTERVAL_NS: Int = 100_000_000
+comptime RUN_PROGRESS_MIN_INTERVAL_NS: Int = 100_000_000
 
 
-fn _write_run_progress_throttled(
+def _write_run_progress_throttled(
     progress_path: String,
     status: String,
     analysis_type: String,
@@ -174,7 +174,7 @@ fn _write_run_progress_throttled(
     step_count: Int,
     mut last_write_ns: Int,
 ) raises:
-    if len(progress_path) == 0:
+    if progress_path.byte_length() == 0:
         return
     # A negative `last_write_ns` turns the limit off: the interactive Tcl replay
     # reads the failed step from this file, so there it must be exact.
@@ -194,7 +194,7 @@ fn _write_run_progress_throttled(
     )
 
 
-fn _update_active_nodal_load[
+def _update_active_nodal_load[
     normalize_zero: Bool = False
 ](
     const_load: List[Float64],
@@ -208,13 +208,12 @@ fn _update_active_nodal_load[
     for i in range(len(const_load)):
         var value = const_load[i] + pattern_scale * pattern_load[i]
 
-        @parameter
-        if normalize_zero:
+        comptime if normalize_zero:
             value += 0.0
         active_load[i] = value
 
 
-fn _copy_nonlinear_vector(mut destination: List[Float64], source: List[Float64], count: Int = -1):
+def _copy_nonlinear_vector(mut destination: List[Float64], source: List[Float64], count: Int = -1):
     var size = len(source) if count < 0 else count
     destination.resize(size, 0.0)
     for i in range(size):
@@ -226,32 +225,32 @@ struct _KrylovHistory(Movable):
     var directions: List[List[Float64]]
     var recycled: List[List[Float64]]
 
-    fn __init__(out self):
+    def __init__(out self):
         self.updates = []
         self.directions = []
         self.recycled = []
 
-    fn reset(mut self):
+    def reset(mut self):
         while len(self.updates) > 0:
             self.recycled.append(self.updates.pop())
         while len(self.directions) > 0:
             self.recycled.append(self.directions.pop())
 
-    fn _save(mut self, source: List[Float64], count: Int) -> List[Float64]:
+    def _save(mut self, source: List[Float64], count: Int) -> List[Float64]:
         var row = List[Float64]()
         if len(self.recycled) > 0:
             row = self.recycled.pop()
         _copy_nonlinear_vector(row, source, count)
         return row^
 
-    fn push(mut self, direction: List[Float64], update: List[Float64], count: Int):
+    def push(mut self, direction: List[Float64], update: List[Float64], count: Int):
         var saved_update = self._save(update, count)
         var saved_direction = self._save(direction, count)
         self.updates.append(saved_update^)
         self.directions.append(saved_direction^)
 
 
-fn _copy_uniaxial_states(mut destination: List[UniMaterialState], source: List[UniMaterialState]):
+def _copy_uniaxial_states(mut destination: List[UniMaterialState], source: List[UniMaterialState]):
     if len(destination) != len(source):
         destination = source.copy()
     else:
@@ -259,7 +258,7 @@ fn _copy_uniaxial_states(mut destination: List[UniMaterialState], source: List[U
             destination[i].copy_from(source[i])
 
 
-fn _elem_dof_map(elem: ElementInput) -> List[Int]:
+def _elem_dof_map(elem: ElementInput) -> List[Int]:
     var dof_map: List[Int] = []
     dof_map.resize(elem.dof_count, -1)
     for i in range(elem.dof_count):
@@ -267,7 +266,7 @@ fn _elem_dof_map(elem: ElementInput) -> List[Int]:
     return dof_map^
 
 
-fn _aggregator_section2d_expected_state_count(sec: SectionInput) -> Int:
+def _aggregator_section2d_expected_state_count(sec: SectionInput) -> Int:
     if sec.base_section >= 0:
         abort("AggregatorSection2d with -section is not yet supported")
     var count = 0
@@ -284,7 +283,7 @@ fn _aggregator_section2d_expected_state_count(sec: SectionInput) -> Int:
     return count
 
 
-fn _aggregator_section3d_expected_state_count(sec: SectionInput) -> Int:
+def _aggregator_section3d_expected_state_count(sec: SectionInput) -> Int:
     if sec.base_section >= 0:
         abort("AggregatorSection3d with -section is not yet supported")
     var count = 0
@@ -305,7 +304,7 @@ fn _aggregator_section3d_expected_state_count(sec: SectionInput) -> Int:
     return count
 
 
-fn _eval_aggregator_uniaxial_slot(
+def _eval_aggregator_uniaxial_slot(
     uniaxial_defs: List[UniMaterialDef],
     uniaxial_state_defs: List[Int],
     mut uniaxial_states: List[UniMaterialState],
@@ -313,7 +312,7 @@ fn _eval_aggregator_uniaxial_slot(
     offset: Int,
     strain: Float64,
     label: String,
-) raises -> (Float64, Float64):
+) raises -> Tuple[Float64, Float64]:
     if offset < 0 or offset >= len(elem_uniaxial_state_ids):
         abort(label + " state out of range")
     var state_id = elem_uniaxial_state_ids[offset]
@@ -333,7 +332,7 @@ fn _eval_aggregator_uniaxial_slot(
     return (force, tangent)
 
 
-fn aggregator_section2d_set_trial_from_offset(
+def aggregator_section2d_set_trial_from_offset(
     sec: SectionInput,
     uniaxial_defs: List[UniMaterialDef],
     uniaxial_state_defs: List[Int],
@@ -344,7 +343,7 @@ fn aggregator_section2d_set_trial_from_offset(
     delta_axial: Float64,
     delta_shear_y: Float64,
     delta_curv: Float64,
-) raises -> (Float64, Float64, Float64, Float64, Float64, Float64):
+) raises -> Tuple[Float64, Float64, Float64, Float64, Float64, Float64]:
     var expected = _aggregator_section2d_expected_state_count(sec)
     if elem_state_count != expected:
         abort("AggregatorSection2d state count mismatch")
@@ -390,7 +389,7 @@ fn aggregator_section2d_set_trial_from_offset(
     return (axial_force, shear_y, moment_z, k_p, k_vy, k_mz)
 
 
-fn aggregator_section3d_set_trial_from_offset(
+def aggregator_section3d_set_trial_from_offset(
     sec: SectionInput,
     uniaxial_defs: List[UniMaterialDef],
     uniaxial_state_defs: List[Int],
@@ -404,7 +403,7 @@ fn aggregator_section3d_set_trial_from_offset(
     delta_torsion: Float64,
     delta_curv_y: Float64,
     delta_curv_z: Float64,
-) raises -> (
+) raises -> Tuple[
     Float64,
     Float64,
     Float64,
@@ -417,7 +416,7 @@ fn aggregator_section3d_set_trial_from_offset(
     Float64,
     Float64,
     Float64,
-):
+]:
     var expected = _aggregator_section3d_expected_state_count(sec)
     if elem_state_count != expected:
         abort("AggregatorSection3d state count mismatch")
@@ -502,7 +501,7 @@ fn aggregator_section3d_set_trial_from_offset(
     return (f_p, f_vy, f_vz, f_t, f_my, f_mz, k_p, k_vy, k_vz, k_t, k_my, k_mz)
 
 
-fn _gather_element_u(dof_map: List[Int], u: List[Float64]) -> List[Float64]:
+def _gather_element_u(dof_map: List[Int], u: List[Float64]) -> List[Float64]:
     var out: List[Float64] = []
     out.resize(len(dof_map), 0.0)
     for i in range(len(dof_map)):
@@ -510,7 +509,7 @@ fn _gather_element_u(dof_map: List[Int], u: List[Float64]) -> List[Float64]:
     return out^
 
 
-fn _zero_length_row(dir: Int, ndm: Int, ndf: Int, trans: LinkOrientation) -> List[Float64]:
+def _zero_length_row(dir: Int, ndm: Int, ndf: Int, trans: LinkOrientation) -> List[Float64]:
     var row: List[Float64] = []
     row.resize(2 * ndf, 0.0)
     if ndm == 1 and ndf == 1:
@@ -561,7 +560,7 @@ fn _zero_length_row(dir: Int, ndm: Int, ndf: Int, trans: LinkOrientation) -> Lis
     return row^
 
 
-fn _two_node_link_tgl(ndm: Int, ndf: Int, trans: LinkOrientation) -> List[List[Float64]]:
+def _two_node_link_tgl(ndm: Int, ndf: Int, trans: LinkOrientation) -> List[List[Float64]]:
     var num_dof = 2 * ndf
     var tgl: List[List[Float64]] = []
     for _ in range(num_dof):
@@ -605,7 +604,7 @@ fn _two_node_link_tgl(ndm: Int, ndf: Int, trans: LinkOrientation) -> List[List[F
     return tgl^
 
 
-fn _two_node_link_tlb(
+def _two_node_link_tlb(
     ndm: Int, ndf: Int, elem: ElementInput, length: Float64
 ) -> List[List[Float64]]:
     var tlb: List[List[Float64]] = []
@@ -630,7 +629,7 @@ fn _two_node_link_tlb(
     return tlb^
 
 
-fn _two_node_link_add_pdelta_forces(
+def _two_node_link_add_pdelta_forces(
     ndm: Int,
     ndf: Int,
     elem: ElementInput,
@@ -701,13 +700,13 @@ fn _two_node_link_add_pdelta_forces(
             p_local[11] += elem.pdelta_4 * mp
 
 
-fn _beam_uniform_load_for_element_global(
+def _beam_uniform_load_for_element_global(
     node1: NodeInput, node2: NodeInput, wy: Float64, wx: Float64
 ) -> List[Float64]:
     return beam_uniform_load_global_2d(node1.x, node1.y, node2.x, node2.y, wy, wx)
 
 
-fn _beam2d_element_force_global(
+def _beam2d_element_force_global(
     elem_index: Int,
     elem: ElementInput,
     nodes: List[NodeInput],
@@ -742,7 +741,7 @@ fn _beam2d_element_force_global(
     var A = sec.A
     var I = sec.I
 
-    var dof_map = [
+    var dof_map: List[_] = [
         node_dof_index(i1, 1, ndf),
         node_dof_index(i1, 2, ndf),
         node_dof_index(i1, 3, ndf),
@@ -810,7 +809,7 @@ fn _beam2d_element_force_global(
     return f_elem^
 
 
-fn _beam_column3d_element_force_global(
+def _beam_column3d_element_force_global(
     elem_index: Int,
     elem: ElementInput,
     nodes: List[NodeInput],
@@ -861,7 +860,7 @@ fn _beam_column3d_element_force_global(
     if sec.id < 0:
         abort("section not found")
 
-    var dof_map = [
+    var dof_map: List[_] = [
         node_dof_index(i1, 1, ndf),
         node_dof_index(i1, 2, ndf),
         node_dof_index(i1, 3, ndf),
@@ -1050,7 +1049,7 @@ fn _beam_column3d_element_force_global(
     return f_elem^
 
 
-fn _truss_element_force_global(
+def _truss_element_force_global(
     elem_index: Int,
     elem: ElementInput,
     nodes: List[NodeInput],
@@ -1109,7 +1108,7 @@ fn _truss_element_force_global(
             abort("zero-length element")
         var c = dx / L
         var s = dy / L
-        var dof_map = [
+        var dof_map: List[_] = [
             node_dof_index(i1, 1, ndf),
             node_dof_index(i1, 2, ndf),
             node_dof_index(i2, 1, ndf),
@@ -1132,7 +1131,7 @@ fn _truss_element_force_global(
     var l = dx / L
     var m = dy / L
     var n = dz / L
-    var dof_map = [
+    var dof_map: List[_] = [
         node_dof_index(i1, 1, ndf),
         node_dof_index(i1, 2, ndf),
         node_dof_index(i1, 3, ndf),
@@ -1153,7 +1152,7 @@ fn _truss_element_force_global(
     return [-N * l, -N * m, -N * n, N * l, N * m, N * n]
 
 
-fn _zero_length_element_force_global(
+def _zero_length_element_force_global(
     elem_index: Int,
     elem: ElementInput,
     nodes: List[NodeInput],
@@ -1223,7 +1222,7 @@ fn _zero_length_element_force_global(
     return f_elem^
 
 
-fn _zero_length_basic_force_for_recorder(
+def _zero_length_basic_force_for_recorder(
     elem_index: Int,
     elem: ElementInput,
     nodes: List[NodeInput],
@@ -1277,7 +1276,7 @@ fn _zero_length_basic_force_for_recorder(
     return q_basic^
 
 
-fn _zero_length_deformation_for_recorder(
+def _zero_length_deformation_for_recorder(
     elem_index: Int,
     elem: ElementInput,
     nodes: List[NodeInput],
@@ -1316,7 +1315,7 @@ fn _zero_length_deformation_for_recorder(
     return deformation^
 
 
-fn _two_node_link_element_force_global(
+def _two_node_link_element_force_global(
     elem_index: Int,
     elem: ElementInput,
     nodes: List[NodeInput],
@@ -1397,7 +1396,7 @@ fn _two_node_link_element_force_global(
     return p_global^
 
 
-fn _two_node_link_local_force_for_recorder(
+def _two_node_link_local_force_for_recorder(
     elem_index: Int,
     elem: ElementInput,
     nodes: List[NodeInput],
@@ -1473,7 +1472,7 @@ fn _two_node_link_local_force_for_recorder(
     return p_local^
 
 
-fn _two_node_link_basic_force_for_recorder(
+def _two_node_link_basic_force_for_recorder(
     elem_index: Int,
     elem: ElementInput,
     nodes: List[NodeInput],
@@ -1543,7 +1542,7 @@ fn _two_node_link_basic_force_for_recorder(
     return q_basic^
 
 
-fn _select_element_recorder_dofs(
+def _select_element_recorder_dofs(
     values: List[Float64], rec: RecorderInput, recorder_dofs_pool: List[Int]
 ) -> List[Float64]:
     if rec.dof_count <= 0:
@@ -1557,7 +1556,7 @@ fn _select_element_recorder_dofs(
     return filtered^
 
 
-fn _two_node_link_deformation_for_recorder(
+def _two_node_link_deformation_for_recorder(
     elem: ElementInput,
     nodes: List[NodeInput],
     ndf: Int,
@@ -1609,7 +1608,7 @@ fn _two_node_link_deformation_for_recorder(
     return ub^
 
 
-fn _beam2d_force_global_to_local(
+def _beam2d_force_global_to_local(
     node1: NodeInput, node2: NodeInput, f_global: List[Float64]
 ) raises -> List[Float64]:
     var dx = node2.x - node1.x
@@ -1625,7 +1624,7 @@ fn _beam2d_force_global_to_local(
     return f_local^
 
 
-fn _beam3d_force_global_to_local(
+def _beam3d_force_global_to_local(
     elem: ElementInput, node1: NodeInput, node2: NodeInput, f_global: List[Float64]
 ) -> List[Float64]:
     var R = _beam3d_rotation(
@@ -1644,7 +1643,7 @@ fn _beam3d_force_global_to_local(
     return _beam3d_transform_u_global_to_local(T, f_global)
 
 
-fn _force_beam_column2d_element_force_global(
+def _force_beam_column2d_element_force_global(
     elem_index: Int,
     elem: ElementInput,
     nodes: List[NodeInput],
@@ -1691,7 +1690,7 @@ fn _force_beam_column2d_element_force_global(
     )
 
 
-fn _force_beam_column2d_element_force_global(
+def _force_beam_column2d_element_force_global(
     elem_index: Int,
     elem: ElementInput,
     nodes: List[NodeInput],
@@ -1733,7 +1732,7 @@ fn _force_beam_column2d_element_force_global(
     var i2 = elem.node_index_2
     var node1 = nodes[i1]
     var node2 = nodes[i2]
-    var dof_map = [
+    var dof_map: List[_] = [
         node_dof_index(i1, 1, ndf),
         node_dof_index(i1, 2, ndf),
         node_dof_index(i1, 3, ndf),
@@ -1884,7 +1883,7 @@ fn _force_beam_column2d_element_force_global(
     return f_global^
 
 
-fn _force_beam_column2d_end_forces_from_basic_state(
+def _force_beam_column2d_end_forces_from_basic_state(
     elem_index: Int,
     elem: ElementInput,
     nodes: List[NodeInput],
@@ -1950,7 +1949,7 @@ fn _force_beam_column2d_end_forces_from_basic_state(
         return f_local^
 
     if elem.geom_tag == GeomTransfTag.PDelta:
-        var dof_map = [
+        var dof_map: List[_] = [
             node_dof_index(i1, 1, ndf),
             node_dof_index(i1, 2, ndf),
             node_dof_index(i1, 3, ndf),
@@ -1970,7 +1969,7 @@ fn _force_beam_column2d_end_forces_from_basic_state(
         f_local[1] += pdelta_shear
         f_local[4] -= pdelta_shear
     elif elem.geom_tag == GeomTransfTag.Corotational:
-        var dof_map = [
+        var dof_map: List[_] = [
             node_dof_index(i1, 1, ndf),
             node_dof_index(i1, 2, ndf),
             node_dof_index(i1, 3, ndf),
@@ -1995,7 +1994,7 @@ fn _force_beam_column2d_end_forces_from_basic_state(
             abort("zero-length element")
         var cos_alpha = Lx / Ln
         var sin_alpha = Ly / Ln
-        var tbl0 = [
+        var tbl0: List[_] = [
             -cos_alpha,
             -sin_alpha,
             0.0,
@@ -2003,7 +2002,7 @@ fn _force_beam_column2d_end_forces_from_basic_state(
             sin_alpha,
             0.0,
         ]
-        var tbl1 = [
+        var tbl1: List[_] = [
             -sin_alpha / Ln,
             cos_alpha / Ln,
             1.0,
@@ -2011,7 +2010,7 @@ fn _force_beam_column2d_end_forces_from_basic_state(
             -cos_alpha / Ln,
             0.0,
         ]
-        var tbl2 = [
+        var tbl2: List[_] = [
             -sin_alpha / Ln,
             cos_alpha / Ln,
             0.0,
@@ -2032,7 +2031,7 @@ fn _force_beam_column2d_end_forces_from_basic_state(
     return f_local^
 
 
-fn _disp_beam_column2d_element_force_global(
+def _disp_beam_column2d_element_force_global(
     elem_index: Int,
     elem: ElementInput,
     nodes: List[NodeInput],
@@ -2073,7 +2072,7 @@ fn _disp_beam_column2d_element_force_global(
     )
 
 
-fn _disp_beam_column2d_element_force_global(
+def _disp_beam_column2d_element_force_global(
     elem_index: Int,
     elem: ElementInput,
     nodes: List[NodeInput],
@@ -2105,7 +2104,7 @@ fn _disp_beam_column2d_element_force_global(
     var i2 = elem.node_index_2
     var node1 = nodes[i1]
     var node2 = nodes[i2]
-    var dof_map = [
+    var dof_map: List[_] = [
         node_dof_index(i1, 1, ndf),
         node_dof_index(i1, 2, ndf),
         node_dof_index(i1, 3, ndf),
@@ -2236,11 +2235,11 @@ fn _disp_beam_column2d_element_force_global(
     return f_global^
 
 
-fn _beam_integration_xi_for_section(integration: String, num_int_pts: Int, ip: Int) -> Float64:
+def _beam_integration_xi_for_section(integration: String, num_int_pts: Int, ip: Int) -> Float64:
     return beam_integration_xi_weight(integration, num_int_pts, ip)[0]
 
 
-fn _sync_force_beam_column2d_committed_basic_states(
+def _sync_force_beam_column2d_committed_basic_states(
     typed_nodes: List[NodeInput],
     typed_elements: List[ElementInput],
     ndf: Int,
@@ -2271,14 +2270,14 @@ fn _sync_force_beam_column2d_committed_basic_states(
             abort("zero-length element")
         var c = dx / L
         var s = dy / L
-        var dof_map = InlineArray[Int, 6](
+        var dof_map: Array[Int, 6] = [
             node_dof_index(i1, 1, ndf),
             node_dof_index(i1, 2, ndf),
             node_dof_index(i1, 3, ndf),
             node_dof_index(i2, 1, ndf),
             node_dof_index(i2, 2, ndf),
             node_dof_index(i2, 3, ndf),
-        )
+        ]
         u_local.resize(6, 0.0)
         u_local[0] = c * u[dof_map[0]] + s * u[dof_map[1]]
         u_local[1] = -s * u[dof_map[0]] + c * u[dof_map[1]]
@@ -2296,7 +2295,7 @@ fn _sync_force_beam_column2d_committed_basic_states(
         force_basic_q[basic_state_offset + 2] = basic[2]
 
 
-fn _fiber_section_force_from_offset(
+def _fiber_section_force_from_offset(
     mut sec_def: FiberSection2dDef,
     fibers: List[FiberCell],
     uniaxial_defs: List[UniMaterialDef],
@@ -2319,7 +2318,7 @@ fn _fiber_section_force_from_offset(
     return [resp.axial_force, resp.moment_z]
 
 
-fn _force_beam_column2d_section_response(
+def _force_beam_column2d_section_response(
     elem_index: Int,
     elem: ElementInput,
     section_no: Int,
@@ -2386,7 +2385,7 @@ fn _force_beam_column2d_section_response(
     )
 
 
-fn _force_beam_column2d_section_response_from_basic_state(
+def _force_beam_column2d_section_response_from_basic_state(
     elem_index: Int,
     elem: ElementInput,
     section_no: Int,
@@ -2462,7 +2461,7 @@ fn _force_beam_column2d_section_response_from_basic_state(
             ea = end[0]
             ei = end[1]
             ga = end[2]
-        var values = [axial_force / ea, moment_z / ei] if want_deformation else [
+        var values: List[Float64] = [axial_force / ea, moment_z / ei] if want_deformation else [
             axial_force,
             moment_z,
         ]
@@ -2490,7 +2489,7 @@ fn _force_beam_column2d_section_response_from_basic_state(
     return [axial_force, moment_z]
 
 
-fn _disp_beam_column2d_section_response(
+def _disp_beam_column2d_section_response(
     elem_index: Int,
     elem: ElementInput,
     section_no: Int,
@@ -2531,7 +2530,7 @@ fn _disp_beam_column2d_section_response(
         abort("zero-length element")
     var c = dx / L
     var s = dy / L
-    var dof_map = [
+    var dof_map: List[_] = [
         node_dof_index(i1, 1, ndf),
         node_dof_index(i1, 2, ndf),
         node_dof_index(i1, 3, ndf),
@@ -2617,7 +2616,7 @@ fn _disp_beam_column2d_section_response(
     return section_force^
 
 
-fn _expand_torsion_response(
+def _expand_torsion_response(
     sec: SectionInput, element_type: Int, var values: List[Float64], want_deformation: Bool
 ) -> List[Float64]:
     var added = sec.added_torsional_rigidity
@@ -2637,7 +2636,7 @@ fn _expand_torsion_response(
     return values^
 
 
-fn _beam_column3d_section_response(
+def _beam_column3d_section_response(
     elem_index: Int,
     elem: ElementInput,
     section_no: Int,
@@ -2672,7 +2671,7 @@ fn _beam_column3d_section_response(
     var i2 = elem.node_index_2
     var node1 = nodes[i1]
     var node2 = nodes[i2]
-    var dof_map = [
+    var dof_map: List[_] = [
         node_dof_index(i1, 1, ndf),
         node_dof_index(i1, 2, ndf),
         node_dof_index(i1, 3, ndf),
@@ -2934,7 +2933,7 @@ fn _beam_column3d_section_response(
             if shear_z != 0.0:
                 vz /= shear_z
         if sec.base_section >= 0:
-            var values = [axial, mz, my, torsion]
+            var values: List[_] = [axial, mz, my, torsion]
             if shear_y != 0.0:
                 values.append(vy)
             if shear_z != 0.0:
@@ -3008,7 +3007,7 @@ fn _beam_column3d_section_response(
         var my = -kappa_y if want_deformation else -(sec.E * sec.Iy * kappa_y)
         var torsion = twist if want_deformation else sec.G * sec.J * twist
         if sec.base_section >= 0:
-            var values = [axial, mz, my, torsion]
+            var values: List[_] = [axial, mz, my, torsion]
             if shear_y != 0.0:
                 values.append(0.0)
             if shear_z != 0.0:
@@ -3039,7 +3038,7 @@ fn _beam_column3d_section_response(
     )
 
 
-fn _section_response_for_recorder(
+def _section_response_for_recorder(
     elem_index: Int,
     elem: ElementInput,
     section_no: Int,
@@ -3145,10 +3144,9 @@ fn _section_response_for_recorder(
             want_deformation,
         )
     abort("section recorder supports forceBeamColumn2d/3d or dispBeamColumn2d/3d only")
-    return []
 
 
-fn _append_output(
+def _append_output(
     mut filenames: List[String],
     mut buffers: List[String],
     filename: String,
@@ -3162,7 +3160,7 @@ fn _append_output(
     buffers.append(line)
 
 
-fn _output_buffer_index(
+def _output_buffer_index(
     mut filenames: List[String],
     mut buffers: List[String],
     mut filename_to_index: Dict[String, Int],
@@ -3178,7 +3176,7 @@ fn _output_buffer_index(
     return index
 
 
-fn _append_output(
+def _append_output(
     mut filenames: List[String],
     mut buffers: List[String],
     mut filename_to_index: Dict[String, Int],
@@ -3189,20 +3187,20 @@ fn _append_output(
     buffers[index] += line
 
 
-fn _append_output_at_index(mut buffers: List[String], file_index: Int, line: String) raises:
+def _append_output_at_index(mut buffers: List[String], file_index: Int, line: String) raises:
     if file_index < 0 or file_index >= len(buffers):
         abort("output buffer index out of range")
     buffers[file_index] += line
 
 
-fn _has_recorder_type(recorders: List[RecorderInput], wanted_tag: Int) -> Bool:
+def _has_recorder_type(recorders: List[RecorderInput], wanted_tag: Int) -> Bool:
     for r in range(len(recorders)):
         if recorders[r].type_tag == wanted_tag:
             return True
     return False
 
 
-fn _format_values_line(values: List[Float64]) -> String:
+def _format_values_line(values: List[Float64]) -> String:
     var line = String()
     for i in range(len(values)):
         if i > 0:
@@ -3212,7 +3210,7 @@ fn _format_values_line(values: List[Float64]) -> String:
     return line
 
 
-fn _element_force_global_for_recorder(
+def _element_force_global_for_recorder(
     elem_index: Int,
     elem: ElementInput,
     ndf: Int,
@@ -3269,7 +3267,7 @@ fn _element_force_global_for_recorder(
     )
 
 
-fn _element_force_global_for_recorder(
+def _element_force_global_for_recorder(
     elem_index: Int,
     elem: ElementInput,
     ndf: Int,
@@ -3475,10 +3473,9 @@ fn _element_force_global_for_recorder(
         "element_force recorder supports truss, zeroLength, twoNodeLink, "
         "elasticBeamColumn2d/3d, forceBeamColumn2d/3d, or dispBeamColumn2d/3d only"
     )
-    return []
 
 
-fn _element_local_force_for_recorder(
+def _element_local_force_for_recorder(
     elem_index: Int,
     elem: ElementInput,
     ndf: Int,
@@ -3634,10 +3631,9 @@ fn _element_local_force_for_recorder(
         "element_local_force recorder supports zeroLength, twoNodeLink, "
         "elasticBeamColumn2d/3d, forceBeamColumn2d/3d, or dispBeamColumn2d/3d only"
     )
-    return []
 
 
-fn _element_basic_force_for_recorder(
+def _element_basic_force_for_recorder(
     elem_index: Int,
     elem: ElementInput,
     ndf: Int,
@@ -3701,10 +3697,9 @@ fn _element_basic_force_for_recorder(
             elem_uniaxial_state_ids,
         )
     abort("element_basic_force recorder supports zeroLength and twoNodeLink only")
-    return []
 
 
-fn _beam2d_deformation_for_recorder(
+def _beam2d_deformation_for_recorder(
     elem: ElementInput, nodes: List[NodeInput], ndf: Int, u: List[Float64]
 ) raises -> List[Float64]:
     if ndf != 3:
@@ -3720,7 +3715,7 @@ fn _beam2d_deformation_for_recorder(
         abort("zero-length element")
     var c = dx / L
     var s = dy / L
-    var dof_map = [
+    var dof_map: List[_] = [
         node_dof_index(i1, 1, ndf),
         node_dof_index(i1, 2, ndf),
         node_dof_index(i1, 3, ndf),
@@ -3753,7 +3748,7 @@ fn _beam2d_deformation_for_recorder(
     ]
 
 
-fn _element_deformation_for_recorder(
+def _element_deformation_for_recorder(
     elem_index: Int,
     elem: ElementInput,
     ndf: Int,
@@ -3777,10 +3772,9 @@ fn _element_deformation_for_recorder(
         "element_deformation recorder supports zeroLength, twoNodeLink, "
         "or beam-column 2d elements only"
     )
-    return []
 
 
-fn _node_coordinate(node: NodeInput, coord_index: Int) raises -> Float64:
+def _node_coordinate(node: NodeInput, coord_index: Int) raises -> Float64:
     if coord_index == 1:
         return node.x
     if coord_index == 2:
@@ -3788,10 +3782,9 @@ fn _node_coordinate(node: NodeInput, coord_index: Int) raises -> Float64:
     if coord_index == 3:
         return node.z
     abort("coordinate index out of range")
-    return 0.0
 
 
-fn _drift_value(
+def _drift_value(
     rec: RecorderInput,
     nodes: List[NodeInput],
     id_to_index: List[Int],
@@ -3823,7 +3816,7 @@ fn _drift_value(
     return (u[dof_j] - u[dof_i]) / dx
 
 
-fn _scaled_forces(F_total: List[Float64], scale: Float64) -> List[Float64]:
+def _scaled_forces(F_total: List[Float64], scale: Float64) -> List[Float64]:
     var scaled: List[Float64] = []
     scaled.resize(len(F_total), 0.0)
     for i in range(len(F_total)):
@@ -3831,7 +3824,7 @@ fn _scaled_forces(F_total: List[Float64], scale: Float64) -> List[Float64]:
     return scaled^
 
 
-fn _update_envelope(
+def _update_envelope(
     filename: String,
     values: List[Float64],
     mut envelope_files: List[String],
@@ -3867,10 +3860,10 @@ fn _update_envelope(
     envelope_abs.append(abss^)
 
 
-fn _merge_envelope_rows(
+def _merge_envelope_rows(
     previous: String, minima: List[Float64], maxima: List[Float64], absolute: List[Float64]
 ) -> String:
-    if len(previous) == 0:
+    if previous.byte_length() == 0:
         return (
             _format_values_line(minima)
             + _format_values_line(maxima)
@@ -3887,7 +3880,7 @@ fn _merge_envelope_rows(
         var columns = lines[row].split(" ")
         for j in range(len(values)):
             try:
-                var prior = atof(StringSlice(columns[j]))
+                var prior = atof(StringSpan(columns[j]))
                 values[j] = min(prior, values[j]) if row == 0 else max(prior, values[j])
             except:
                 abort("invalid stored recorder envelope value")
@@ -3895,7 +3888,7 @@ fn _merge_envelope_rows(
     return combined
 
 
-fn _flush_envelope_outputs(
+def _flush_envelope_outputs(
     envelope_files: List[String],
     envelope_min: List[List[Float64]],
     envelope_max: List[List[Float64]],
@@ -3917,7 +3910,7 @@ fn _flush_envelope_outputs(
     )
 
 
-fn _flush_envelope_outputs(
+def _flush_envelope_outputs(
     envelope_files: List[String],
     envelope_min: List[List[Float64]],
     envelope_max: List[List[Float64]],
@@ -3935,7 +3928,7 @@ fn _flush_envelope_outputs(
         )
 
 
-fn _solve_linear_system(
+def _solve_linear_system(
     mut A: List[List[Float64]], mut b: List[Float64], mut x: List[Float64]
 ) -> Bool:
     var n = len(b)
@@ -3995,7 +3988,7 @@ fn _solve_linear_system(
     return True
 
 
-fn _collapse_vector_by_mpc_into(
+def _collapse_vector_by_mpc_into(
     values: List[Float64],
     row_offsets: List[Int],
     dof_pool: List[Int],
@@ -4010,7 +4003,7 @@ fn _collapse_vector_by_mpc_into(
             out[dof_pool[row_term]] += coeff_pool[row_term] * values[i]
 
 
-fn _collapse_vector_by_mpc(
+def _collapse_vector_by_mpc(
     values: List[Float64],
     row_offsets: List[Int],
     dof_pool: List[Int],
@@ -4021,7 +4014,7 @@ fn _collapse_vector_by_mpc(
     return out^
 
 
-fn _collapse_vector_by_mpc_reusing(
+def _collapse_vector_by_mpc_reusing(
     mut values: List[Float64],
     row_offsets: List[Int],
     dof_pool: List[Int],
@@ -4032,7 +4025,7 @@ fn _collapse_vector_by_mpc_reusing(
     swap(values, work)
 
 
-fn _collapse_load_keeping_restrained(
+def _collapse_load_keeping_restrained(
     values: List[Float64],
     row_offsets: List[Int],
     dof_pool: List[Int],
@@ -4051,7 +4044,7 @@ fn _collapse_load_keeping_restrained(
     return out^
 
 
-fn _build_reduced_diagonal_matrix_by_mpc(
+def _build_reduced_diagonal_matrix_by_mpc(
     diag_values: List[Float64],
     free_index_by_dof: List[Int],
     row_offsets: List[Int],
@@ -4090,7 +4083,7 @@ fn _build_reduced_diagonal_matrix_by_mpc(
     return out^
 
 
-fn _collapse_matrix_by_mpc(
+def _collapse_matrix_by_mpc(
     matrix: List[List[Float64]],
     row_offsets: List[Int],
     dof_pool: List[Int],
@@ -4123,7 +4116,7 @@ fn _collapse_matrix_by_mpc(
     return out^
 
 
-fn _enforce_mpc_values(
+def _enforce_mpc_values(
     mut values: List[Float64],
     constrained: List[Bool],
     slave_dof: List[Bool],

@@ -1,56 +1,54 @@
-from collections import List
-from os import abort
-from sys import is_defined, simd_width_of
-from time import perf_counter_ns
+from std.collections import List
+from std.os import abort
+from std.sys import is_defined, simd_width_of
+from std.time import perf_counter_ns
 
 from solver.profile import _append_event
 from solver.run_case.input_types import ElementInput
 from tag_types import BeamIntegrationTag, ElementTypeTag, GeomTransfTag
 
 
-fn _zero_vector(mut vec: List[Float64]):
+def _zero_vector(mut vec: List[Float64]):
     for i in range(len(vec)):
         vec[i] = 0.0
 
 
-fn _zero_matrix(mut mat: List[List[Float64]]):
+def _zero_matrix(mut mat: List[List[Float64]]):
     for i in range(len(mat)):
         for j in range(len(mat[i])):
             mat[i][j] = 0.0
 
 
 @always_inline
-fn _profile_scope_open(
+def _profile_scope_open(
     do_profile: Bool,
     mut events: String,
     mut events_need_comma: Bool,
     frame: Int,
     t0: Int,
 ):
-    @parameter
-    if is_defined["STRUT_PROFILE"]():
+    comptime if is_defined["STRUT_PROFILE"]():
         if do_profile:
             var start_us = Int(perf_counter_ns())
             _append_event(events, events_need_comma, "O", frame, (start_us - t0) // 1000)
 
 
 @always_inline
-fn _profile_scope_close(
+def _profile_scope_close(
     do_profile: Bool,
     mut events: String,
     mut events_need_comma: Bool,
     frame: Int,
     t0: Int,
 ):
-    @parameter
-    if is_defined["STRUT_PROFILE"]():
+    comptime if is_defined["STRUT_PROFILE"]():
         if do_profile:
             var end_us = Int(perf_counter_ns())
             _append_event(events, events_need_comma, "C", frame, (end_us - t0) // 1000)
 
 
 @always_inline
-fn _assembly_filter_accepts_element(elem: ElementInput, filter_mode: Int) -> Bool:
+def _assembly_filter_accepts_element(elem: ElementInput, filter_mode: Int) -> Bool:
     if filter_mode == 0:
         return True
 
@@ -69,11 +67,10 @@ fn _assembly_filter_accepts_element(elem: ElementInput, filter_mode: Int) -> Boo
         return is_link_like and elem.do_rayleigh
 
     abort("unsupported assembly filter mode")
-    return False
 
 
 @always_inline
-fn _geom_transf_name_from_tag(geom_tag: Int) -> String:
+def _geom_transf_name_from_tag(geom_tag: Int) -> String:
     if geom_tag == GeomTransfTag.Linear:
         return "Linear"
     if geom_tag == GeomTransfTag.PDelta:
@@ -81,11 +78,10 @@ fn _geom_transf_name_from_tag(geom_tag: Int) -> String:
     if geom_tag == GeomTransfTag.Corotational:
         return "Corotational"
     abort("unsupported geomTransf tag")
-    return ""
 
 
 @always_inline
-fn _beam_integration_name_from_tag(integration_tag: Int) -> String:
+def _beam_integration_name_from_tag(integration_tag: Int) -> String:
     if integration_tag == BeamIntegrationTag.HingeRadau:
         return "HingeRadau"
     if integration_tag == BeamIntegrationTag.Lobatto:
@@ -95,21 +91,19 @@ fn _beam_integration_name_from_tag(integration_tag: Int) -> String:
     if integration_tag == BeamIntegrationTag.Radau:
         return "Radau"
     abort("unsupported beam integration tag")
-    return ""
 
 
 @always_inline
-fn _scatter_add_row[
+def _scatter_add_row[
     count: Int
 ](mut K: List[List[Float64]], row_index: Int, k_row: List[Float64], dof_map: List[Int],):
-    @parameter
-    for b in range(count):
+    comptime for b in range(count):
         var bidx = dof_map[b]
         K[row_index][bidx] += k_row[b]
 
 
 @always_inline
-fn _scatter_add_and_dot_row_simd_impl[
+def _scatter_add_and_dot_row_simd_impl[
     width: Int
 ](
     mut K: List[List[Float64]],
@@ -125,8 +119,7 @@ fn _scatter_add_and_dot_row_simd_impl[
         var k_vec = SIMD[DType.float64, width](0.0)
         var u_vec = SIMD[DType.float64, width](0.0)
 
-        @parameter
-        for lane in range(width):
+        comptime for lane in range(width):
             var bidx = dof_map[b + lane]
             var kval = k_row[b + lane]
             K[row_index][bidx] += kval
@@ -144,7 +137,7 @@ fn _scatter_add_and_dot_row_simd_impl[
 
 
 @always_inline
-fn _scatter_add_and_dot_row_simd(
+def _scatter_add_and_dot_row_simd(
     mut K: List[List[Float64]],
     row_index: Int,
     k_row: List[Float64],
@@ -158,7 +151,7 @@ fn _scatter_add_and_dot_row_simd(
 
 
 @always_inline
-fn _dot_row_simd_impl[
+def _dot_row_simd_impl[
     width: Int
 ](k_row: List[Float64], dof_map: List[Int], u: List[Float64], count: Int, k_offset: Int) -> Float64:
     var sum = 0.0
@@ -167,8 +160,7 @@ fn _dot_row_simd_impl[
         var k_vec = SIMD[DType.float64, width](0.0)
         var u_vec = SIMD[DType.float64, width](0.0)
 
-        @parameter
-        for lane in range(width):
+        comptime for lane in range(width):
             var bidx = dof_map[b + lane]
             k_vec[lane] = k_row[k_offset + b + lane]
             u_vec[lane] = u[bidx]
@@ -181,14 +173,14 @@ fn _dot_row_simd_impl[
 
 
 @always_inline
-fn _dot_row_simd(
+def _dot_row_simd(
     k_row: List[Float64], dof_map: List[Int], u: List[Float64], count: Int, k_offset: Int = 0
 ) -> Float64:
     """Dot of `k_row[k_offset : k_offset + count]` with `u` gathered through `dof_map`."""
     return _dot_row_simd_impl[simd_width_of[DType.float64]()](k_row, dof_map, u, count, k_offset)
 
 
-fn _elem_node(elem: ElementInput, idx: Int) -> Int:
+def _elem_node(elem: ElementInput, idx: Int) -> Int:
     if idx == 0:
         return elem.node_1
     if idx == 1:
@@ -198,7 +190,7 @@ fn _elem_node(elem: ElementInput, idx: Int) -> Int:
     return elem.node_4
 
 
-fn _elem_material(elem: ElementInput, idx: Int) -> Int:
+def _elem_material(elem: ElementInput, idx: Int) -> Int:
     if idx == 0:
         return elem.material_1
     if idx == 1:
@@ -212,7 +204,7 @@ fn _elem_material(elem: ElementInput, idx: Int) -> Int:
     return elem.material_6
 
 
-fn _elem_damp_material(elem: ElementInput, idx: Int) -> Int:
+def _elem_damp_material(elem: ElementInput, idx: Int) -> Int:
     if idx == 0:
         return elem.damp_material_1
     if idx == 1:
@@ -226,7 +218,7 @@ fn _elem_damp_material(elem: ElementInput, idx: Int) -> Int:
     return elem.damp_material_6
 
 
-fn _elem_dir(elem: ElementInput, idx: Int) -> Int:
+def _elem_dir(elem: ElementInput, idx: Int) -> Int:
     if idx == 0:
         return elem.dir_1
     if idx == 1:
@@ -240,7 +232,7 @@ fn _elem_dir(elem: ElementInput, idx: Int) -> Int:
     return elem.dir_6
 
 
-fn _elem_dof(elem: ElementInput, idx: Int) -> Int:
+def _elem_dof(elem: ElementInput, idx: Int) -> Int:
     if elem.type_tag == ElementTypeTag.SFIMVLEM and idx >= 6:
         return 3 * (elem.wall_internal_node_start + idx - 6)
     if idx == 0:
@@ -294,7 +286,7 @@ fn _elem_dof(elem: ElementInput, idx: Int) -> Int:
     return elem.extra_dofs[idx - 24]
 
 
-fn _elem_dof_map(elem: ElementInput) -> List[Int]:
+def _elem_dof_map(elem: ElementInput) -> List[Int]:
     var dof_map: List[Int] = []
     dof_map.resize(elem.dof_count, -1)
     for i in range(elem.dof_count):
@@ -302,7 +294,7 @@ fn _elem_dof_map(elem: ElementInput) -> List[Int]:
     return dof_map^
 
 
-fn _gather_element_u(dof_map: List[Int], u: List[Float64]) -> List[Float64]:
+def _gather_element_u(dof_map: List[Int], u: List[Float64]) -> List[Float64]:
     var out: List[Float64] = []
     out.resize(len(dof_map), 0.0)
     for i in range(len(dof_map)):
@@ -310,7 +302,7 @@ fn _gather_element_u(dof_map: List[Int], u: List[Float64]) -> List[Float64]:
     return out^
 
 
-fn _build_elem_dof_soa(
+def _build_elem_dof_soa(
     elements: List[ElementInput],
     mut elem_dof_offsets: List[Int],
     mut elem_dof_pool: List[Int],
@@ -326,7 +318,7 @@ fn _build_elem_dof_soa(
 
     elem_dof_pool.resize(total_elem_dofs, -1)
     for e in range(elem_count):
-        var elem = elements[e]
+        var elem = elements[e].copy()
         var offset = elem_dof_offsets[e]
         for d in range(elem.dof_count):
             elem_dof_pool[offset + d] = _elem_dof(elem, d)

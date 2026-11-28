@@ -1,9 +1,9 @@
-from collections import List
-from math import sqrt
-from os import abort
+from std.collections import List
+from std.math import sqrt
+from std.os import abort
 
 
-fn transpose(a: List[List[Float64]]) -> List[List[Float64]]:
+def transpose(a: List[List[Float64]]) -> List[List[Float64]]:
     var rows = len(a)
     var cols = len(a[0])
     var out: List[List[Float64]] = []
@@ -17,7 +17,7 @@ fn transpose(a: List[List[Float64]]) -> List[List[Float64]]:
     return out^
 
 
-fn matmul(a: List[List[Float64]], b: List[List[Float64]]) -> List[List[Float64]]:
+def matmul(a: List[List[Float64]], b: List[List[Float64]]) -> List[List[Float64]]:
     var rows = len(a)
     var cols = len(b[0])
     var inner = len(b)
@@ -36,7 +36,7 @@ fn matmul(a: List[List[Float64]], b: List[List[Float64]]) -> List[List[Float64]]
     return out^
 
 
-fn gaussian_elimination(mut A: List[List[Float64]], mut b: List[Float64]) -> List[Float64]:
+def gaussian_elimination(mut A: List[List[Float64]], mut b: List[Float64]) -> List[Float64]:
     var n = len(b)
     for i in range(n):
         var pivot = i
@@ -78,7 +78,7 @@ fn gaussian_elimination(mut A: List[List[Float64]], mut b: List[Float64]) -> Lis
     return x^
 
 
-fn gaussian_elimination_into(
+def gaussian_elimination_into(
     mut A: List[List[Float64]], mut b: List[Float64], mut x_out: List[Float64]
 ):
     var n = len(b)
@@ -121,7 +121,7 @@ fn gaussian_elimination_into(
         x_out[i] = s
 
 
-fn lu_factorize_into(mut A: List[List[Float64]], mut pivots: List[Int]):
+def lu_factorize_into(mut A: List[List[Float64]], mut pivots: List[Int]):
     var n = len(A)
     if len(pivots) != n:
         pivots.resize(n, 0)
@@ -154,7 +154,7 @@ fn lu_factorize_into(mut A: List[List[Float64]], mut pivots: List[Int]):
                 A[r][c] -= factor * A[i][c]
 
 
-fn lu_solve_into(
+def lu_solve_into(
     LU: List[List[Float64]],
     pivots: List[Int],
     b: List[Float64],
@@ -179,7 +179,7 @@ fn lu_solve_into(
         x_out[i] = s / LU[i][i]
 
 
-fn cholesky_factorize_into(
+def cholesky_factorize_into(
     A: List[List[Float64]],
     mut L: List[List[Float64]],
     symmetric_tol: Float64 = 1.0e-10,
@@ -216,7 +216,7 @@ fn cholesky_factorize_into(
             L[i][j] = 0.0
 
 
-fn cholesky_solve_into(
+def cholesky_solve_into(
     L: List[List[Float64]],
     b: List[Float64],
     mut work: List[Float64],

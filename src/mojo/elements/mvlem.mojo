@@ -15,7 +15,7 @@ struct MVLEMFiber(ImplicitlyCopyable, Movable):
     var concrete: Int
     var steel: Int
 
-    fn __init__(
+    def __init__(
         out self,
         width: Float64,
         thickness: Float64,
@@ -37,17 +37,17 @@ struct MVLEMGeometry(ImplicitlyCopyable, Movable):
     var c: Float64
     var height: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.fibers = []
         self.c = 0.0
         self.height = 0.0
 
-    fn __copyinit__(out self, existing: Self):
-        self.fibers = existing.fibers.copy()
-        self.c = existing.c
-        self.height = existing.height
+    def __init__(out self, *, copy: Self):
+        self.fibers = copy.fibers.copy()
+        self.c = copy.c
+        self.height = copy.height
 
-    fn set_height(mut self, height: Float64) -> Float64:
+    def set_height(mut self, height: Float64) -> Float64:
         self.height = height
         var wall_width = 0.0
         for fiber in self.fibers:
@@ -62,21 +62,21 @@ struct MVLEMGeometry(ImplicitlyCopyable, Movable):
         return wall_area
 
 
-alias _WallDofs = InlineArray[Float64, 6]
+comptime _WallDofs = Array[Float64, 6]
 
 
 struct MVLEMResponse(Movable):
     var force: _WallDofs
-    var tangent: InlineArray[_WallDofs, 6]
+    var tangent: Array[_WallDofs, 6]
 
-    fn __init__(out self):
+    def __init__(out self):
         self.force = _WallDofs(fill=0.0)
-        self.tangent = InlineArray[_WallDofs, 6](fill=_WallDofs(fill=0.0))
+        self.tangent = Array[_WallDofs, 6](fill=_WallDofs(fill=0.0))
 
 
-fn mvlem_response(
+def mvlem_response(
     geometry: MVLEMGeometry,
-    u: Span[Float64],
+    u: Span[Float64, _],
     offset: Int,
     state_ids: List[Int],
     state_defs: List[Int],
@@ -126,14 +126,14 @@ fn mvlem_response(
     var shear_state = state_ids[offset + 2 * count]
     uniaxial_set_trial_strain(defs[state_defs[shear_state]], states[shear_state], shear_deformation)
     var shear_force = states[shear_state].sig_t
-    result.force = _WallDofs(
+    result.force = [
         shear_force,
         -axial,
         -moment - shear_force * shear_i,
         -shear_force,
         axial,
         moment - shear_force * shear_j,
-    )
+    ]
     if not form_tangent:
         return result^
     var kh = states[shear_state].tangent_t
@@ -142,7 +142,7 @@ fn mvlem_response(
 
     # The translational and rotational rows come from the axial fiber
     # compatibility and the shear spring at height c*h.
-    var shear_row = _WallDofs(1.0, 0.0, -shear_i, -1.0, 0.0, -shear_j)
+    var shear_row: _WallDofs = [1.0, 0.0, -shear_i, -1.0, 0.0, -shear_j]
     for i in range(6):
         for j in range(6):
             result.tangent[i][j] = shear_row[i] * kh * shear_row[j]

@@ -1,5 +1,5 @@
-from collections import List
-from os import abort
+from std.collections import List
+from std.os import abort
 
 
 struct QuadStageDomain(Movable):
@@ -11,7 +11,7 @@ struct QuadStageDomain(Movable):
     var removed_nodes: List[Bool]
     var removed_elements: List[Bool]
 
-    fn __init__(
+    def __init__(
         out self,
         elements: List[Int],
         beams: List[Int],
@@ -27,7 +27,7 @@ struct QuadStageDomain(Movable):
         self.removed_nodes = []
         self.removed_elements = []
 
-    fn apply_removals(
+    def apply_removals(
         mut self,
         nodes: List[Int],
         elements: List[Int],
@@ -69,7 +69,7 @@ struct QuadStageDomain(Movable):
                 self.free_index[dof] = len(self.free)
                 self.free.append(dof)
 
-    fn _surviving_elements(
+    def _surviving_elements(
         self, active_elements: List[Int], offsets: List[Int], node_pool: List[Int]
     ) -> List[Int]:
         var surviving: List[Int] = []

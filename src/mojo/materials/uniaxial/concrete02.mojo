@@ -6,7 +6,7 @@ from materials.uniaxial.core import (
 )
 
 
-fn _concrete02_tens_envlp(
+def _concrete02_tens_envlp(
     fc: Float64, epsc0: Float64, ft: Float64, Ets: Float64, strain: Float64
 ) -> StressTangent:
     var Ec0 = (2.0 * fc) / epsc0
@@ -20,7 +20,7 @@ fn _concrete02_tens_envlp(
         return StressTangent(0.0, 1.0e-10)
 
 
-fn _concrete02_compr_envlp(
+def _concrete02_compr_envlp(
     fc: Float64, epsc0: Float64, fcu: Float64, epscu: Float64, strain: Float64
 ) -> StressTangent:
     var Ec0 = (2.0 * fc) / epsc0
@@ -37,7 +37,7 @@ fn _concrete02_compr_envlp(
         return StressTangent(fcu, 1.0e-10)
 
 
-fn _concrete02_set_trial(
+def _concrete02_set_trial(
     mat_def: UniMaterialDefinition, mut state: UniMaterialPointState, strain: Float64
 ):
     var fc = mat_def.p0

@@ -2,12 +2,12 @@
 
 This note summarizes the SIMD guidance that is most useful for Strut from:
 
-- `docs/agent-reference/llms-mojo.txt`
-- `docs/agent-reference/modular/mojo/stdlib/std/builtin/simd.mojo`
-- `docs/agent-reference/modular/mojo/docs/manual/layout/tensors.mdx`
+- `docs/agent-reference/modular/Mojo/docs/site/manual/pointers/using-pointers.mdx`
+- `docs/agent-reference/modular/Mojo/stdlib/std/simd.mojo`
+- `docs/agent-reference/modular/max/docs/site/layout/tensors.mdx`
 - `docs/agent-reference/modular/max/tests/tests/torch/custom_ops/custom_ops.mojo`
 
-The short version: keep SIMD width compile-time, derive it from the target unless you have a measured reason not to, prefer contiguous aligned loads and stores, and use `foreach` or `LayoutTensor.vectorize()` instead of hand-unrolling tensor code.
+The short version: keep SIMD width compile-time, derive it from the target unless you have a measured reason not to, prefer contiguous aligned loads and stores, and use `std.algorithm.vectorize()` for CPU buffers or `LayoutTensor.vectorize()` for MAX tensors instead of hand-unrolling tensor code.
 
 ## Strut review rules
 
@@ -22,14 +22,14 @@ The short version: keep SIMD width compile-time, derive it from the target unles
 
 Mojo `SIMD[dtype, width]` widths are compile-time constants, and the width must be a positive power of two.
 
-- Prefer generic helpers such as `fn foo[width: Int](...)`.
+- Prefer generic helpers such as `def foo[width: Int](...)`.
 - Do not make width a runtime variable.
 - Do not hardcode `4` or `8` unless the kernel is intentionally specialized for a known target or data layout.
 
 For portable defaults, use `simd_width_of`:
 
 ```mojo
-from sys import simd_width_of
+from std.sys import simd_width_of
 
 comptime WIDTH = simd_width_of[DType.float64]()
 var v = SIMD[DType.float64, WIDTH](1.0)
@@ -45,18 +45,18 @@ The fastest path is usually:
 - vector width matched to the target
 - alignment passed explicitly when the API supports it
 
-For pointer-style loops, use `load` and `store` instead of building vectors from scalar indexing:
+For pointer-style loops, use `unsafe_load` and `unsafe_store` instead of building vectors from scalar indexing:
 
 ```mojo
-from memory import UnsafePointer
-from sys import align_of, simd_width_of
+from std.memory import Pointer, MutPointer
+from std.sys import align_of, simd_width_of
 
 comptime WIDTH = simd_width_of[DType.float64]()
 comptime ALIGN = align_of[SIMD[DType.float64, WIDTH]]()
 
-fn axpy(
-    x: UnsafePointer[Float64, MutAnyOrigin],
-    y: UnsafePointer[Float64, MutAnyOrigin],
+def axpy(
+    x: Pointer[Float64, _],
+    y: MutPointer[Float64, _],
     a: Float64,
     count: Int,
 ):
@@ -64,13 +64,13 @@ fn axpy(
     var a_vec = SIMD[DType.float64, WIDTH](a)
 
     while i + WIDTH <= count:
-        var xv = x.load[width=WIDTH, alignment=ALIGN](i)
-        var yv = y.load[width=WIDTH, alignment=ALIGN](i)
-        y.store[width=WIDTH, alignment=ALIGN](i, a_vec * xv + yv)
+        var xv = x.unsafe_load[width=WIDTH, alignment=ALIGN](i)
+        var yv = y.unsafe_load[width=WIDTH, alignment=ALIGN](i)
+        y.unsafe_store[width=WIDTH, alignment=ALIGN](i, a_vec * xv + yv)
         i += WIDTH
 
     while i < count:
-        y[i] = a * x[i] + y[i]
+        y[unsafe_offset=i] = a * x[unsafe_offset=i] + y[unsafe_offset=i]
         i += 1
 ```
 
@@ -92,28 +92,25 @@ var vec = ptr.load[width=width, alignment=alignment](idx)
 ptr.store[width=width, alignment=alignment](idx, vec)
 ```
 
-### 4. Use `foreach` for elementwise tensor kernels
+### 4. Use `vectorize()` for CPU buffer loops
 
-For tensor-shaped elementwise work, `foreach` is the preferred high-level entry point. It already carries a target-specific SIMD width default, and the lambda returns a SIMD value directly.
+The standard library's `vectorize()` calls a closure with a compile-time SIMD width and uses scalar calls for any remainder. This example assumes that both buffers contain at least `count` entries.
 
 ```mojo
-from tensor import InputTensor, OutputTensor, foreach
-from runtime.asyncrt import DeviceContextPtr
-from utils.index import IndexList
+from std.algorithm import vectorize
+from std.memory import MutPointer, Pointer
+from std.sys import simd_width_of
 
-@parameter
-@always_inline
-fn add_kernel[
-    width: Int
-](idx: IndexList[C.rank]) -> SIMD[C.dtype, width]:
-    var a = A.load[width](idx)
-    var b = B.load[width](idx)
-    return a + b
+def add_into(
+    x: Pointer[Float64, _], y: MutPointer[Float64, _], count: Int
+):
+    comptime WIDTH = simd_width_of[DType.float64]()
 
-foreach[add_kernel, target=target](C, ctx)
+    def add_chunk[width: Int](i: Int) {imm}:
+        y.unsafe_store(i, x.unsafe_load[width=width](i) + y.unsafe_load[width=width](i))
+
+    vectorize[WIDTH](count, add_chunk)
 ```
-
-If the output side needs alignment-aware stores, use the overload that provides `alignment: Int` to the output function and pass that into `store[alignment=alignment]`.
 
 ### 5. Use `load()` and `store()` instead of `tensor[...]` in vector code
 
@@ -218,26 +215,6 @@ before falling back to gather/scatter.
 
 ## Implementation patterns
 
-### Elementwise tensor op
-
-Use this when the problem is already expressed as tensors:
-
-```mojo
-@parameter
-@always_inline
-fn doit[width: Int](idx: IndexList[B.rank]) -> SIMD[B.dtype, width]:
-    var a = A.load[width](idx)
-    return a + type_of(a)(increment)
-
-foreach[doit, target=target](B, ctx)
-```
-
-Why this is the default:
-
-- width stays compile-time
-- target-specific width selection is automatic
-- tensor indexing and output shape traversal are delegated to the framework
-
 ### Raw 1D buffer loop
 
 Use this when you have plain solver arrays and do not want to introduce tensor abstractions:
@@ -248,8 +225,8 @@ comptime ALIGN = align_of[SIMD[DType.float64, WIDTH]]()
 
 var i = 0
 while i + WIDTH <= n:
-    var lhs = x.load[width=WIDTH, alignment=ALIGN](i)
-    var rhs = y.load[width=WIDTH, alignment=ALIGN](i)
+    var lhs = x.unsafe_load[width=WIDTH, alignment=ALIGN](i)
+    var rhs = y.unsafe_load[width=WIDTH, alignment=ALIGN](i)
     out.store[width=WIDTH, alignment=ALIGN](i, lhs + rhs)
     i += WIDTH
 
@@ -285,15 +262,15 @@ This is the documented Modular path for combining vectorized copies with thread 
 ## Practical guidance for Strut
 
 - For existing hot loops that manually assemble `SIMD[..., 4]` from scalar indexing, first switch to pointer `load/store` plus a scalar cleanup loop.
-- If a loop is tensor-shaped or destined for GPU kernels, move toward `foreach` or `LayoutTensor.vectorize()` instead of adding more manual lane math.
+- If a loop is tensor-shaped or destined for GPU kernels, use the vectorized tensor operations available in MAX instead of adding more manual lane math.
 - Keep hardcoded widths only where they are benchmarked and justified for a specific target.
 - Treat alignment, remainder handling, and accumulation precision as part of the algorithm, not cleanup details.
 
 ## References
 
-- [`docs/agent-reference/llms-mojo.txt`](./agent-reference/llms-mojo.txt)
-- [`docs/agent-reference/modular/mojo/stdlib/std/builtin/simd.mojo`](./agent-reference/modular/mojo/stdlib/std/builtin/simd.mojo)
-- [`docs/agent-reference/modular/mojo/stdlib/std/sys/info.mojo`](./agent-reference/modular/mojo/stdlib/std/sys/info.mojo)
-- [`docs/agent-reference/modular/mojo/stdlib/std/sys/intrinsics.mojo`](./agent-reference/modular/mojo/stdlib/std/sys/intrinsics.mojo)
-- [`docs/agent-reference/modular/mojo/docs/manual/layout/tensors.mdx`](./agent-reference/modular/mojo/docs/manual/layout/tensors.mdx)
+- [`docs/agent-reference/modular/Mojo/docs/site/manual/pointers/using-pointers.mdx`](./agent-reference/modular/Mojo/docs/site/manual/pointers/using-pointers.mdx)
+- [`docs/agent-reference/modular/Mojo/stdlib/std/simd.mojo`](./agent-reference/modular/Mojo/stdlib/std/simd.mojo)
+- [`docs/agent-reference/modular/Mojo/stdlib/std/sys/info.mojo`](./agent-reference/modular/Mojo/stdlib/std/sys/info.mojo)
+- [`docs/agent-reference/modular/Mojo/stdlib/std/sys/intrinsics.mojo`](./agent-reference/modular/Mojo/stdlib/std/sys/intrinsics.mojo)
+- [`docs/agent-reference/modular/max/docs/site/layout/tensors.mdx`](./agent-reference/modular/max/docs/site/layout/tensors.mdx)
 - [`docs/agent-reference/modular/max/tests/tests/torch/custom_ops/custom_ops.mojo`](./agent-reference/modular/max/tests/tests/torch/custom_ops/custom_ops.mojo)

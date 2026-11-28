@@ -1,17 +1,17 @@
 from solver.run_case.analysis.transient_state import TransientState
 from solver.run_case.session import SessionProgress
 from solver.run_case.nonlinear_convergence import RelativeNormDispIncrOptions
-from collections import List
+from std.collections import List
 from solver.run_case.analysis.penalty import PenaltyConstraints, append_penalty_pairs
 from elements import (
     ForceBeamColumn2dScratch,
     reset_force_beam_column2d_scratch,
     invalidate_force_beam_column2d_load_cache,
 )
-from math import sqrt
+from std.math import sqrt
 from materials import UniMaterialDef, UniMaterialState, uniaxial_commit, uniaxial_revert_trial
-from os import abort, getenv
-from time import perf_counter_ns
+from std.os import abort, getenv
+from std.time import perf_counter_ns
 
 from solver.assembly.frame3d_scratch import (
     Frame3dAssemblyScratch,
@@ -115,7 +115,7 @@ from solver.run_case.nonlinear_krylov import (
 )
 
 
-fn _static_nonlinear_algorithm_mode(algorithm_tag: Int, algorithm: String, label: String) -> Int:
+def _static_nonlinear_algorithm_mode(algorithm_tag: Int, algorithm: String, label: String) -> Int:
     if algorithm_tag == AnalysisAlgorithmTag.Newton:
         return NonlinearAlgorithmMode.Newton
     if algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton:
@@ -131,10 +131,9 @@ fn _static_nonlinear_algorithm_mode(algorithm_tag: Int, algorithm: String, label
         # per-iteration correction logic below.
         return NonlinearAlgorithmMode.Newton
     abort("unsupported " + label + " algorithm: " + algorithm)
-    return NonlinearAlgorithmMode.Unknown
 
 
-fn _static_nonlinear_test_mode(test_type_tag: Int, test_type: String, label: String) -> Int:
+def _static_nonlinear_test_mode(test_type_tag: Int, test_type: String, label: String) -> Int:
     if test_type_tag == NonlinearTestTypeTag.MaxDispIncr:
         return 0
     if test_type_tag == NonlinearTestTypeTag.NormDispIncr:
@@ -146,25 +145,24 @@ fn _static_nonlinear_test_mode(test_type_tag: Int, test_type: String, label: Str
     if test_type_tag == NonlinearTestTypeTag.RelativeNormDispIncr:
         return NonlinearTestTypeTag.RelativeNormDispIncr
     abort("unsupported " + label + " test_type: " + test_type)
-    return -1
 
 
 @always_inline
-fn _default_broyden_count(count: Int) -> Int:
+def _default_broyden_count(count: Int) -> Int:
     if count < 1:
         return 10
     return count
 
 
 @always_inline
-fn _default_line_search_tol(tol: Float64) -> Float64:
+def _default_line_search_tol(tol: Float64) -> Float64:
     if tol <= 0.0:
         return 0.8
     return tol
 
 
 @always_inline
-fn _update_initial_interpolated_eta(
+def _update_initial_interpolated_eta(
     s0: Float64, s: Float64, r: Float64, r0: Float64, eta_prev: Float64
 ) -> Float64:
     var denom = s0 - s
@@ -180,7 +178,7 @@ fn _update_initial_interpolated_eta(
     return eta
 
 
-fn _copy_vector(src: List[Float64], count: Int) -> List[Float64]:
+def _copy_vector(src: List[Float64], count: Int) -> List[Float64]:
     var dst: List[Float64] = []
     dst.resize(count, 0.0)
     for i in range(count):
@@ -189,7 +187,7 @@ fn _copy_vector(src: List[Float64], count: Int) -> List[Float64]:
 
 
 @always_inline
-fn _broyden_update_direction(
+def _broyden_update_direction(
     mut du: List[Float64],
     history_s: List[List[Float64]],
     history_z: List[List[Float64]],
@@ -219,7 +217,7 @@ fn _broyden_update_direction(
             du[j] += ((history_s[current_pair][j] + current_z[j]) * current_sdotdu) / current_p
 
 
-fn _solve_displacement_control_augmented_from_factorized_backend(
+def _solve_displacement_control_augmented_from_factorized_backend(
     mut backend: LinearSolverBackend,
     rhs_free: List[Float64],
     load_column_free: List[Float64],
@@ -261,7 +259,7 @@ fn _solve_displacement_control_augmented_from_factorized_backend(
     return True
 
 
-fn _static_load_control_residual(
+def _static_load_control_residual(
     typed_nodes: List[NodeInput],
     typed_elements: List[ElementInput],
     node_x: List[Float64],
@@ -389,7 +387,7 @@ fn _static_load_control_residual(
         residual[i] = F_step[row_i] - F_int[row_i]
 
 
-fn _static_displacement_control_residual(
+def _static_displacement_control_residual(
     typed_nodes: List[NodeInput],
     typed_elements: List[ElementInput],
     node_x: List[Float64],
@@ -530,7 +528,7 @@ fn _static_displacement_control_residual(
     residual_aug[free_count] = attempt_target - u[control_idx]
 
 
-fn _append_static_retry_attempt(
+def _append_static_retry_attempt(
     algorithm: String,
     algorithm_tag: Int,
     broyden_count: Int,
@@ -552,7 +550,7 @@ fn _append_static_retry_attempt(
     mut retry_line_search_etas: List[Float64],
     mut retry_krylov_max_dims: List[Int],
 ):
-    if len(algorithm) == 0:
+    if algorithm.byte_length() == 0:
         return
     retry_algorithm_tags.append(algorithm_tag)
     retry_algorithm_modes.append(_static_nonlinear_algorithm_mode(algorithm_tag, algorithm, label))
@@ -567,7 +565,7 @@ fn _append_static_retry_attempt(
     retry_krylov_max_dims.append(krylov_max_dim)
 
 
-fn _append_static_retry_attempt_from_input(
+def _append_static_retry_attempt_from_input(
     attempt: SolverAttemptInput,
     label: String,
     mut retry_algorithm_tags: List[Int],
@@ -604,7 +602,7 @@ fn _append_static_retry_attempt_from_input(
     )
 
 
-fn _collect_static_solver_chain(
+def _collect_static_solver_chain(
     analysis: AnalysisInput,
     analysis_solver_chain_pool: List[SolverAttemptInput],
     has_force_beam_column2d: Bool,
@@ -692,7 +690,7 @@ fn _collect_static_solver_chain(
     elif primary_algorithm_mode != NonlinearAlgorithmMode.Newton:
         auto_algorithm = "Newton"
         auto_algorithm_tag = AnalysisAlgorithmTag.Newton
-    if len(auto_algorithm) == 0:
+    if auto_algorithm.byte_length() == 0:
         return
     _append_static_retry_attempt(
         auto_algorithm,
@@ -718,7 +716,7 @@ fn _collect_static_solver_chain(
     )
 
 
-fn _uniaxial_revert_trial_active_states(
+def _uniaxial_revert_trial_active_states(
     mut uniaxial_states: List[UniMaterialState], elem_uniaxial_state_ids: List[Int]
 ):
     for i in range(len(elem_uniaxial_state_ids)):
@@ -731,7 +729,7 @@ fn _uniaxial_revert_trial_active_states(
         uniaxial_revert_trial(state)
 
 
-fn _uniaxial_commit_active_states(
+def _uniaxial_commit_active_states(
     mut uniaxial_states: List[UniMaterialState], elem_uniaxial_state_ids: List[Int]
 ):
     for i in range(len(elem_uniaxial_state_ids)):
@@ -744,7 +742,7 @@ fn _uniaxial_commit_active_states(
         uniaxial_commit(state)
 
 
-fn run_static_nonlinear_load_control(
+def run_static_nonlinear_load_control(
     analysis: AnalysisInput,
     steps: Int,
     ts_index: Int,
@@ -2310,7 +2308,7 @@ fn run_static_nonlinear_load_control(
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     var f_elem: List[Float64]
                     if elem.type_tag == ElementTypeTag.ForceBeamColumn2d and (
                         typed_sections_by_id[elem.section].type == "FiberSection2d"
@@ -2371,7 +2369,7 @@ fn run_static_nonlinear_load_control(
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     var values: List[Float64]
                     if (
                         elem.type_tag == ElementTypeTag.ForceBeamColumn2d
@@ -2442,7 +2440,7 @@ fn run_static_nonlinear_load_control(
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     var values = _element_basic_force_for_recorder(
                         elem_index,
                         elem,
@@ -2470,7 +2468,7 @@ fn run_static_nonlinear_load_control(
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     var values = _element_deformation_for_recorder(
                         elem_index,
                         elem,
@@ -2520,7 +2518,7 @@ fn run_static_nonlinear_load_control(
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     var f_elem: List[Float64]
                     if elem.type_tag == ElementTypeTag.ForceBeamColumn2d and (
                         typed_sections_by_id[elem.section].type == "FiberSection2d"
@@ -2588,7 +2586,7 @@ fn run_static_nonlinear_load_control(
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     for sidx in range(rec.section_count):
                         var sec_no = recorder_sections_pool[rec.section_offset + sidx]
                         var values: List[Float64]
@@ -2689,7 +2687,7 @@ fn run_static_nonlinear_load_control(
     return (load_control_time, current_step_size, last_step_iters)
 
 
-fn run_static_nonlinear_displacement_control(
+def run_static_nonlinear_displacement_control(
     analysis: AnalysisInput,
     mut steps: Int,
     ts_index: Int,
@@ -4561,7 +4559,7 @@ fn run_static_nonlinear_displacement_control(
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     var f_elem: List[Float64]
                     if elem.type_tag == ElementTypeTag.ForceBeamColumn2d and (
                         typed_sections_by_id[elem.section].type == "FiberSection2d"
@@ -4622,7 +4620,7 @@ fn run_static_nonlinear_displacement_control(
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     var values: List[Float64]
                     if (
                         elem.type_tag == ElementTypeTag.ForceBeamColumn2d
@@ -4693,7 +4691,7 @@ fn run_static_nonlinear_displacement_control(
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     var values = _element_basic_force_for_recorder(
                         elem_index,
                         elem,
@@ -4721,7 +4719,7 @@ fn run_static_nonlinear_displacement_control(
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     var values = _element_deformation_for_recorder(
                         elem_index,
                         elem,
@@ -4771,7 +4769,7 @@ fn run_static_nonlinear_displacement_control(
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     var f_elem: List[Float64]
                     if elem.type_tag == ElementTypeTag.ForceBeamColumn2d and (
                         typed_sections_by_id[elem.section].type == "FiberSection2d"
@@ -4839,7 +4837,7 @@ fn run_static_nonlinear_displacement_control(
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     for sidx in range(rec.section_count):
                         var sec_no = recorder_sections_pool[rec.section_offset + sidx]
                         var values: List[Float64]

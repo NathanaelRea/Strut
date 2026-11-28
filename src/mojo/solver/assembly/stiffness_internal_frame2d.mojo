@@ -1,8 +1,8 @@
 from elements.force_beam_column2d import force_beam_column2d_initial_global_stiffness
 from elements.force_beam_column2d import elastic_beam_column2d_global_tangent_and_internal
-from collections import List
-from os import abort
-from time import perf_counter_ns
+from std.collections import List
+from std.os import abort
+from std.time import perf_counter_ns
 
 from elements import (
     ForceBeamColumn2dScratch,
@@ -18,6 +18,7 @@ from elements import (
     force_beam_column2d_global_tangent_and_internal,
 )
 from materials import UniMaterialDef, UniMaterialState
+from solver.parallel import unsafe_untrack
 from solver.assembly.frame2d_scratch import (
     FRAME2D_BATCH,
     FRAME2D_DOFS,
@@ -57,40 +58,40 @@ from tag_types import ElementTypeTag, GeomTransfTag
 
 @fieldwise_init
 struct _Frame2dComputeContext(ImplicitlyCopyable):
-    var frame2d_elem_indices: UnsafePointer[List[Int]]
-    var node_x: UnsafePointer[List[Float64]]
-    var node_y: UnsafePointer[List[Float64]]
-    var elem_dof_offsets: UnsafePointer[List[Int]]
-    var elem_dof_pool: UnsafePointer[List[Int]]
-    var elem_node_offsets: UnsafePointer[List[Int]]
-    var elem_node_pool: UnsafePointer[List[Int]]
-    var elem_type_tags: UnsafePointer[List[Int]]
-    var elem_geom_tags: UnsafePointer[List[Int]]
-    var elem_section_ids: UnsafePointer[List[Int]]
-    var elem_integration_tags: UnsafePointer[List[Int]]
-    var elem_num_int_pts: UnsafePointer[List[Int]]
-    var element_loads: UnsafePointer[List[ElementLoadInput]]
-    var elem_load_offsets: UnsafePointer[List[Int]]
-    var elem_load_pool: UnsafePointer[List[Int]]
+    var frame2d_elem_indices: Pointer[List[Int], ImmUntrackedOrigin]
+    var node_x: Pointer[List[Float64], ImmUntrackedOrigin]
+    var node_y: Pointer[List[Float64], ImmUntrackedOrigin]
+    var elem_dof_offsets: Pointer[List[Int], ImmUntrackedOrigin]
+    var elem_dof_pool: Pointer[List[Int], ImmUntrackedOrigin]
+    var elem_node_offsets: Pointer[List[Int], ImmUntrackedOrigin]
+    var elem_node_pool: Pointer[List[Int], ImmUntrackedOrigin]
+    var elem_type_tags: Pointer[List[Int], ImmUntrackedOrigin]
+    var elem_geom_tags: Pointer[List[Int], ImmUntrackedOrigin]
+    var elem_section_ids: Pointer[List[Int], ImmUntrackedOrigin]
+    var elem_integration_tags: Pointer[List[Int], ImmUntrackedOrigin]
+    var elem_num_int_pts: Pointer[List[Int], ImmUntrackedOrigin]
+    var element_loads: Pointer[List[ElementLoadInput], ImmUntrackedOrigin]
+    var elem_load_offsets: Pointer[List[Int], ImmUntrackedOrigin]
+    var elem_load_pool: Pointer[List[Int], ImmUntrackedOrigin]
     var load_scale: Float64
-    var sections_by_id: UnsafePointer[List[SectionInput]]
-    var u: UnsafePointer[List[Float64]]
-    var uniaxial_defs: UnsafePointer[List[UniMaterialDef]]
-    var uniaxial_states: UnsafePointer[List[UniMaterialState]]
-    var elem_uniaxial_offsets: UnsafePointer[List[Int]]
-    var elem_uniaxial_counts: UnsafePointer[List[Int]]
-    var elem_uniaxial_state_ids: UnsafePointer[List[Int]]
-    var force_basic_offsets: UnsafePointer[List[Int]]
-    var force_basic_counts: UnsafePointer[List[Int]]
-    var force_basic_q: UnsafePointer[List[Float64]]
-    var fiber_section_defs: UnsafePointer[List[FiberSection2dDef]]
-    var fiber_section_cells: UnsafePointer[List[FiberCell]]
-    var fiber_section_index_by_id: UnsafePointer[List[Int]]
-    var workers: UnsafePointer[Frame2dWorker]
+    var sections_by_id: Pointer[List[SectionInput], ImmUntrackedOrigin]
+    var u: Pointer[List[Float64], ImmUntrackedOrigin]
+    var uniaxial_defs: Pointer[List[UniMaterialDef], ImmUntrackedOrigin]
+    var uniaxial_states: Pointer[List[UniMaterialState], MutUntrackedOrigin]
+    var elem_uniaxial_offsets: Pointer[List[Int], ImmUntrackedOrigin]
+    var elem_uniaxial_counts: Pointer[List[Int], ImmUntrackedOrigin]
+    var elem_uniaxial_state_ids: Pointer[List[Int], ImmUntrackedOrigin]
+    var force_basic_offsets: Pointer[List[Int], ImmUntrackedOrigin]
+    var force_basic_counts: Pointer[List[Int], ImmUntrackedOrigin]
+    var force_basic_q: Pointer[List[Float64], MutUntrackedOrigin]
+    var fiber_section_defs: Pointer[List[FiberSection2dDef], MutUntrackedOrigin]
+    var fiber_section_cells: Pointer[List[FiberCell], ImmUntrackedOrigin]
+    var fiber_section_index_by_id: Pointer[List[Int], ImmUntrackedOrigin]
+    var workers: Pointer[Frame2dWorker, MutUntrackedOrigin]
     var tangent: Bool
 
 
-fn _evaluate_frame2d_fiber(
+def _evaluate_frame2d_fiber(
     ctx: _Frame2dComputeContext,
     e: Int,
     elem_type: Int,
@@ -167,13 +168,13 @@ fn _evaluate_frame2d_fiber(
         )
 
 
-fn _compute_frame2d_fiber(
+def _compute_frame2d_fiber(
     ctx: _Frame2dComputeContext,
     idx: Int,
     worker: Int,
-    matrix: UnsafePointer[Float64],
-    force: UnsafePointer[Float64],
-    _scratch: UnsafePointer[Float64],
+    matrix: Pointer[Float64, MutUntrackedOrigin],
+    force: Pointer[Float64, MutUntrackedOrigin],
+    _scratch: Pointer[Float64, MutUntrackedOrigin],
 ):
     var e = ctx.frame2d_elem_indices[][idx]
     if ctx.elem_uniaxial_counts[][e] <= 0:
@@ -181,7 +182,7 @@ fn _compute_frame2d_fiber(
     var node_offset = ctx.elem_node_offsets[][e]
     var i1 = ctx.elem_node_pool[][node_offset]
     var i2 = ctx.elem_node_pool[][node_offset + 1]
-    ref local = ctx.workers[worker]
+    ref local = ctx.workers[unsafe_offset=worker]
     var dof_offset = ctx.elem_dof_offsets[][e]
     for a in range(FRAME2D_DOFS):
         local.u[a] = ctx.u[][ctx.elem_dof_pool[][dof_offset + a]]
@@ -199,15 +200,15 @@ fn _compute_frame2d_fiber(
         local.force,
     )
     for a in range(FRAME2D_DOFS):
-        force[a] = local.force[a]
+        force[unsafe_offset=a] = local.force[a]
     if ctx.tangent:
         for a in range(FRAME2D_DOFS):
             var row = local.matrix[a].unsafe_ptr()
             for b in range(FRAME2D_DOFS):
-                matrix[a * FRAME2D_DOFS + b] = row[b]
+                matrix[unsafe_offset=a * FRAME2D_DOFS + b] = row[unsafe_offset=b]
 
 
-fn _assemble_frame2d_native_soa_indices[
+def _assemble_frame2d_native_soa_indices[
     S: ElementMatrixSink
 ](
     frame2d_elem_indices: List[Int],
@@ -274,36 +275,36 @@ fn _assemble_frame2d_native_soa_indices[
             sweep.ensure_workers(workers)
     var tangent = backend.accepts_element_matrices()
     var ctx = _Frame2dComputeContext(
-        UnsafePointer(to=frame2d_elem_indices),
-        UnsafePointer(to=node_x),
-        UnsafePointer(to=node_y),
-        UnsafePointer(to=elem_dof_offsets),
-        UnsafePointer(to=elem_dof_pool),
-        UnsafePointer(to=elem_node_offsets),
-        UnsafePointer(to=elem_node_pool),
-        UnsafePointer(to=elem_type_tags),
-        UnsafePointer(to=elem_geom_tags),
-        UnsafePointer(to=elem_section_ids),
-        UnsafePointer(to=elem_integration_tags),
-        UnsafePointer(to=elem_num_int_pts),
-        UnsafePointer(to=element_loads),
-        UnsafePointer(to=elem_load_offsets),
-        UnsafePointer(to=elem_load_pool),
+        unsafe_untrack(Pointer(to=frame2d_elem_indices)),
+        unsafe_untrack(Pointer(to=node_x)),
+        unsafe_untrack(Pointer(to=node_y)),
+        unsafe_untrack(Pointer(to=elem_dof_offsets)),
+        unsafe_untrack(Pointer(to=elem_dof_pool)),
+        unsafe_untrack(Pointer(to=elem_node_offsets)),
+        unsafe_untrack(Pointer(to=elem_node_pool)),
+        unsafe_untrack(Pointer(to=elem_type_tags)),
+        unsafe_untrack(Pointer(to=elem_geom_tags)),
+        unsafe_untrack(Pointer(to=elem_section_ids)),
+        unsafe_untrack(Pointer(to=elem_integration_tags)),
+        unsafe_untrack(Pointer(to=elem_num_int_pts)),
+        unsafe_untrack(Pointer(to=element_loads)),
+        unsafe_untrack(Pointer(to=elem_load_offsets)),
+        unsafe_untrack(Pointer(to=elem_load_pool)),
         load_scale,
-        UnsafePointer(to=sections_by_id),
-        UnsafePointer(to=u),
-        UnsafePointer(to=uniaxial_defs),
-        UnsafePointer(to=uniaxial_states),
-        UnsafePointer(to=elem_uniaxial_offsets),
-        UnsafePointer(to=elem_uniaxial_counts),
-        UnsafePointer(to=elem_uniaxial_state_ids),
-        UnsafePointer(to=force_basic_offsets),
-        UnsafePointer(to=force_basic_counts),
-        UnsafePointer(to=force_basic_q),
-        UnsafePointer(to=fiber_section_defs),
-        UnsafePointer(to=fiber_section_cells),
-        UnsafePointer(to=fiber_section_index_by_id),
-        sweep.workers.unsafe_ptr(),
+        unsafe_untrack(Pointer(to=sections_by_id)),
+        unsafe_untrack(Pointer(to=u)),
+        unsafe_untrack(Pointer(to=uniaxial_defs)),
+        unsafe_untrack(Pointer(to=uniaxial_states)),
+        unsafe_untrack(Pointer(to=elem_uniaxial_offsets)),
+        unsafe_untrack(Pointer(to=elem_uniaxial_counts)),
+        unsafe_untrack(Pointer(to=elem_uniaxial_state_ids)),
+        unsafe_untrack(Pointer(to=force_basic_offsets)),
+        unsafe_untrack(Pointer(to=force_basic_counts)),
+        unsafe_untrack(Pointer(to=force_basic_q)),
+        unsafe_untrack(Pointer(to=fiber_section_defs)),
+        unsafe_untrack(Pointer(to=fiber_section_cells)),
+        unsafe_untrack(Pointer(to=fiber_section_index_by_id)),
+        unsafe_untrack(sweep.workers.unsafe_ptr()),
         tangent,
     )
     var batch_start = 0
@@ -607,7 +608,7 @@ fn _assemble_frame2d_native_soa_indices[
             )
 
 
-fn _assemble_frame2d_soa_indices(
+def _assemble_frame2d_soa_indices(
     frame2d_elem_indices: List[Int],
     node_x: List[Float64],
     node_y: List[Float64],
@@ -946,7 +947,7 @@ fn _assemble_frame2d_soa_indices(
             )
 
 
-fn _assemble_frame2d_element(
+def _assemble_frame2d_element(
     e: Int,
     elem: ElementInput,
     nodes: List[NodeInput],

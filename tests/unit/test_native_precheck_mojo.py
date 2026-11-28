@@ -14,7 +14,7 @@ def _run_precheck_script(tmp_path: Path, case_json: str, include_recorders: bool
                 "from json_native import parse_json_native",
                 "from solver.run_case.precheck import precheck_case_input_native",
                 "",
-                "def main():",
+                "def main() raises:",
                 '    var doc = parse_json_native("""' + case_json + '""")',
                 f"    precheck_case_input_native(doc, {include_literal})",
                 "",

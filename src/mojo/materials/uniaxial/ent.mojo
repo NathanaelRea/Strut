@@ -1,9 +1,9 @@
-from sys.ffi import external_call
+from std.ffi import external_call
 
 from materials.uniaxial.core import UniMaterialDefinition, UniMaterialPointState
 
 
-fn ent_set_trial(mat_def: UniMaterialDefinition, mut state: UniMaterialPointState, eps: Float64):
+def ent_set_trial(mat_def: UniMaterialDefinition, mut state: UniMaterialPointState, eps: Float64):
     # OpenSees ENTMaterial uses the compressive tangent at the origin.
     state.eps_t = eps
     var E = mat_def.p0

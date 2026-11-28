@@ -1,24 +1,24 @@
 # Fixed Strut Angle Model from OpenSees 3.7.1 FSAM.cpp.
-from collections import InlineArray
-from math import atan, cos, sin
+from std.collections import Array
+from std.math import atan, cos, sin
 
 
-alias PanelVector = SIMD[DType.float64, 4]
-alias PanelMatrix = InlineArray[PanelVector, 3]
-alias FSAM_PI = 3.1415926535
+comptime PanelVector = SIMD[DType.float64, 4]
+comptime PanelMatrix = Array[PanelVector, 3]
+comptime FSAM_PI = 3.1415926535
 
 
-fn perpendicular(angle: Float64) -> Float64:
+def perpendicular(angle: Float64) -> Float64:
     return angle - 0.5 * FSAM_PI if angle >= 0.0 else angle + 0.5 * FSAM_PI
 
 
-fn normal_direction(angle: Float64) -> PanelVector:
+def normal_direction(angle: Float64) -> PanelVector:
     var c = cos(2.0 * angle)
     var s = sin(2.0 * angle)
     return PanelVector(0.5 * (1.0 + c), 0.5 * (1.0 - c), 0.5 * s, 0.0)
 
 
-fn shear_direction(angle: Float64) -> PanelVector:
+def shear_direction(angle: Float64) -> PanelVector:
     var s = sin(2.0 * angle)
     return PanelVector(-s, s, cos(2.0 * angle), 0.0)
 
@@ -48,8 +48,8 @@ struct FSAMParameters(ImplicitlyCopyable, Movable):
     var steel_x_modulus: Float64
     var steel_y_modulus: Float64
 
-    fn initial_tangent(self) -> PanelMatrix:
-        return PanelMatrix(
+    def initial_tangent(self) -> PanelMatrix:
+        return [
             PanelVector(
                 self.concrete_modulus + self.steel_x_ratio * self.steel_x_modulus, 0.0, 0.0, 0.0
             ),
@@ -57,7 +57,7 @@ struct FSAMParameters(ImplicitlyCopyable, Movable):
                 0.0, self.concrete_modulus + self.steel_y_ratio * self.steel_y_modulus, 0.0, 0.0
             ),
             PanelVector(0.0, 0.0, self.concrete_modulus / 2.0, 0.0),
-        )
+        ]
 
 
 @fieldwise_init
@@ -68,7 +68,7 @@ struct FSAMCrack(Defaultable, ImplicitlyCopyable, Movable):
     var slip: Float64
     var interlock: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self = FSAMCrack(10.0, 0.0, 0.0, 0.0, 0.0)
 
 
@@ -79,18 +79,27 @@ struct FSAMResponse(ImplicitlyCopyable, Movable):
     var tangent: PanelMatrix
     var concrete_stress: PanelVector
     var steel_stress: PanelVector
-    var material_strain: InlineArray[Float64, 8]
-    var material_stress: InlineArray[Float64, 8]
+    var material_strain: Array[Float64, 8]
+    var material_stress: Array[Float64, 8]
 
-    fn __init__(out self, params: FSAMParameters):
+    def __init__(out self, *, copy: Self):
+        self.strain = copy.strain
+        self.stress = copy.stress
+        self.tangent = copy.tangent.copy()
+        self.concrete_stress = copy.concrete_stress
+        self.steel_stress = copy.steel_stress
+        self.material_strain = copy.material_strain.copy()
+        self.material_stress = copy.material_stress.copy()
+
+    def __init__(out self, params: FSAMParameters):
         self = FSAMResponse(
             PanelVector(0.0),
             PanelVector(0.0),
             params.initial_tangent(),
             PanelVector(0.0),
             PanelVector(0.0),
-            InlineArray[Float64, 8](fill=0.0),
-            InlineArray[Float64, 8](fill=0.0),
+            Array[Float64, 8](fill=0.0),
+            Array[Float64, 8](fill=0.0),
         )
 
 
@@ -98,25 +107,35 @@ struct FSAMState(ImplicitlyCopyable, Movable):
     var params: FSAMParameters
     var crack_count: Int
     var principal_angle: Float64
-    var cracks: InlineArray[FSAMCrack, 3]
-    var trial_cracks: InlineArray[FSAMCrack, 3]
+    var cracks: Array[FSAMCrack, 3]
+    var trial_cracks: Array[FSAMCrack, 3]
     var trial: FSAMResponse
     var committed: FSAMResponse
     var converged_stress: PanelVector
 
-    fn __init__(out self, params: FSAMParameters):
+    def __init__(out self, *, copy: Self):
+        self.params = copy.params
+        self.crack_count = copy.crack_count
+        self.principal_angle = copy.principal_angle
+        self.cracks = copy.cracks.copy()
+        self.trial_cracks = copy.trial_cracks.copy()
+        self.trial = copy.trial
+        self.committed = copy.committed
+        self.converged_stress = copy.converged_stress
+
+    def __init__(out self, params: FSAMParameters):
         self.params = params
         self.crack_count = 0
         self.principal_angle = 0.0
-        self.cracks = InlineArray[FSAMCrack, 3](fill=FSAMCrack())
-        self.trial_cracks = self.cracks
+        self.cracks = Array[FSAMCrack, 3](fill=FSAMCrack())
+        self.trial_cracks = self.cracks.copy()
         self.trial = FSAMResponse(params)
         self.committed = self.trial
         self.converged_stress = PanelVector(0.0)
 
-    fn set_strain(mut self, strain: PanelVector):
+    def set_strain(mut self, strain: PanelVector):
         self.trial.strain = strain
-        self.trial_cracks = self.cracks
+        self.trial_cracks = self.cracks.copy()
         self.trial.concrete_stress = PanelVector(0.0)
         self.trial.steel_stress = PanelVector(0.0)
         self.trial.tangent = PanelMatrix(fill=PanelVector(0.0))
@@ -143,9 +162,9 @@ struct FSAMState(ImplicitlyCopyable, Movable):
                 ).reduce_add()
                 self.trial_cracks[i].slip = (shear_direction(angle) * effective).reduce_add()
 
-    fn _softening(
+    def _softening(
         self, strain: Float64, stress: Float64, min_strain: Float64
-    ) -> (Float64, Float64):
+    ) -> Tuple[Float64, Float64]:
         var peak = self.params.concrete_peak_strain
         var beta = 1.0 / (1.0 + 0.27 * (-strain / peak - 0.37))
         var slope = beta * beta * 0.27 / peak
@@ -154,7 +173,7 @@ struct FSAMState(ImplicitlyCopyable, Movable):
             slope = 0.0
         return (beta * (1.0 - 0.4 * min(min_strain / peak, 1.0)), slope)
 
-    fn _interlock(self, index: Int, normal_stress: Float64) -> (Float64, Float64, Float64):
+    def _interlock(self, index: Int, normal_stress: Float64) -> Tuple[Float64, Float64, Float64]:
         ref old = self.cracks[index]
         var slip = self.trial_cracks[index].slip - old.slip
         if normal_stress > 0.0 or (normal_stress == 0.0 and slip >= 0.0):
@@ -168,7 +187,7 @@ struct FSAMState(ImplicitlyCopyable, Movable):
             return (limit, 0.0, self.params.friction)
         return (stress, stiffness, 0.0)
 
-    fn _add_strut(
+    def _add_strut(
         mut self,
         index: Int,
         tangent_1: Float64,
@@ -231,7 +250,7 @@ struct FSAMState(ImplicitlyCopyable, Movable):
                 + (softened_1 - softened_2) * shear[row] * rotation
             )
 
-    fn set_response(mut self, tangent: InlineArray[Float64, 8]):
+    def set_response(mut self, tangent: Array[Float64, 8]):
         if self.crack_count == 0:
             self._add_strut(0, tangent[2], tangent[3])
         else:
@@ -254,7 +273,7 @@ struct FSAMState(ImplicitlyCopyable, Movable):
         if self.crack_count == 0 and strain[0] == 0.0 and strain[1] == 0.0 and strain[2] == 0.0:
             self.trial.tangent = self.params.initial_tangent()
 
-    fn try_first_crack(mut self) -> Bool:
+    def try_first_crack(mut self) -> Bool:
         var first = self.trial.material_strain[2]
         var second = self.trial.material_strain[3]
         if max(first, second) < self.params.cracking_strain:
@@ -266,13 +285,13 @@ struct FSAMState(ImplicitlyCopyable, Movable):
         )
         return True
 
-    fn try_second_crack(mut self, cyclic_cracking_strain: Float64) -> Bool:
+    def try_second_crack(mut self, cyclic_cracking_strain: Float64) -> Bool:
         if self.trial.material_strain[5] < cyclic_cracking_strain:
             return False
         self.crack_count = 2
         self.cracks[2].angle = perpendicular(self.cracks[1].angle)
         return True
 
-    fn revert(mut self):
+    def revert(mut self):
         self.trial = self.committed
-        self.trial_cracks = self.cracks
+        self.trial_cracks = self.cracks.copy()

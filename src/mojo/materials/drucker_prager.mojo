@@ -1,9 +1,9 @@
-from collections import InlineArray
-from math import exp, sqrt
+from std.collections import Array
+from std.math import exp, sqrt
 
-alias DruckerPragerVector = InlineArray[Float64, 6]
-alias DruckerPragerTangent = InlineArray[Float64, 36]
-alias ROOT_TWO_THIRDS = 0.816496580927726
+comptime DruckerPragerVector = Array[Float64, 6]
+comptime DruckerPragerTangent = Array[Float64, 36]
+comptime ROOT_TWO_THIRDS = 0.816496580927726
 
 
 @fieldwise_init
@@ -20,16 +20,16 @@ struct DruckerPragerDefinition(ImplicitlyCopyable, Movable):
     var hardening: Float64
     var isotropic_fraction: Float64
 
-    fn elastic_tangent(self) -> DruckerPragerTangent:
+    def elastic_tangent(self) -> DruckerPragerTangent:
         var C = DruckerPragerTangent(fill=0.0)
         for i in range(3):
             for j in range(3):
                 C[6 * i + j] = self.bulk + 2.0 * self.shear * _deviator(i, j)
         for i in range(3, 6):
             C[7 * i] = self.shear
-        return C
+        return C^
 
-    fn strength(self, alpha: Float64) -> Float64:
+    def strength(self, alpha: Float64) -> Float64:
         return (
             self.yield_stress
             + self.isotropic_fraction * self.hardening * alpha
@@ -37,25 +37,25 @@ struct DruckerPragerDefinition(ImplicitlyCopyable, Movable):
             * (1.0 - exp(-self.saturation_rate * alpha))
         )
 
-    fn strength_derivative(self, alpha: Float64) -> Float64:
+    def strength_derivative(self, alpha: Float64) -> Float64:
         return self.isotropic_fraction * self.hardening + (
             self.saturation - self.initial_hardening
         ) * self.saturation_rate * exp(-self.saturation_rate * alpha)
 
-    fn tensile_strength(self, alpha: Float64) -> Float64:
+    def tensile_strength(self, alpha: Float64) -> Float64:
         var cutoff = 1.0e10
         if self.friction != 0.0:
             cutoff = ROOT_TWO_THIRDS * self.yield_stress / self.friction
         return cutoff * exp(-self.tension_rate * alpha)
 
 
-fn _deviator(i: Int, j: Int) -> Float64:
+def _deviator(i: Int, j: Int) -> Float64:
     if i < 3 and j < 3:
         return 2.0 / 3.0 if i == j else -1.0 / 3.0
     return 0.5 if i == j else 0.0
 
 
-fn _tensor_norm(x: DruckerPragerVector, engineering_shear: Bool) -> Float64:
+def _tensor_norm(x: DruckerPragerVector, engineering_shear: Bool) -> Float64:
     var normal = x[0] * x[0] + x[1] * x[1] + x[2] * x[2]
     var shear = x[3] * x[3] + x[4] * x[4] + x[5] * x[5]
     return sqrt(normal + (0.5 if engineering_shear else 2.0) * shear)
@@ -68,7 +68,13 @@ struct DruckerPragerHistory(ImplicitlyCopyable, Movable):
     var alpha_cone: Float64
     var alpha_tension: Float64
 
-    fn __init__(out self):
+    def __init__(out self, *, copy: Self):
+        self.plastic = copy.plastic.copy()
+        self.backstress = copy.backstress.copy()
+        self.alpha_cone = copy.alpha_cone
+        self.alpha_tension = copy.alpha_tension
+
+    def __init__(out self):
         self.plastic = DruckerPragerVector(fill=0.0)
         self.backstress = DruckerPragerVector(fill=0.0)
         self.alpha_cone = 0.0
@@ -83,8 +89,15 @@ struct DruckerPragerTrial(ImplicitlyCopyable, Movable):
     var tangent: DruckerPragerTangent
     var shifted_deviator_norm: Float64
 
-    fn state(self) -> List[Float64]:
-        var p = self.history.plastic
+    def __init__(out self, *, copy: Self):
+        self.history = copy.history
+        self.stress = copy.stress.copy()
+        self.strain = copy.strain.copy()
+        self.tangent = copy.tangent.copy()
+        self.shifted_deviator_norm = copy.shifted_deviator_norm
+
+    def state(self) -> List[Float64]:
+        var p = self.history.plastic.copy()
         var trace = p[0] + p[1] + p[2]
         var norm = _tensor_norm(p, True)
         for i in range(3):
@@ -98,7 +111,7 @@ struct DruckerPragerTrial(ImplicitlyCopyable, Movable):
         ]
 
 
-fn drucker_prager_trial(
+def drucker_prager_trial(
     mat: DruckerPragerDefinition,
     committed: DruckerPragerHistory,
     strain: DruckerPragerVector,
@@ -120,7 +133,7 @@ fn drucker_prager_trial(
     )
     var tension = trace > mat.tensile_strength(committed.alpha_tension)
     if not cone and not tension:
-        return DruckerPragerTrial(committed, stress, strain, C, trial_norm)
+        return DruckerPragerTrial(committed, stress^, strain.copy(), C^, trial_norm)
 
     var n = DruckerPragerVector(fill=0.0)
     if trial_norm >= 1.0e-13:
@@ -133,7 +146,7 @@ fn drucker_prager_trial(
     var gamma_tension = 0.0
     var alpha_cone = committed.alpha_cone
     var alpha_tension = committed.alpha_tension
-    var inverse = InlineArray[Float64, 4](1.0, 0.0, 0.0, 1.0)
+    var inverse: Array[Float64, 4] = [1.0, 0.0, 0.0, 1.0]
     for _ in range(5):
         gamma_cone = 0.0
         gamma_tension = 0.0
@@ -158,7 +171,7 @@ fn drucker_prager_trial(
             var b = -bulk9 * mat.friction if cone and tension else 0.0
             var c = mat.dilation * (-bulk9 + mat.tension_rate * cutoff) if cone and tension else 0.0
             var det = a - b * c
-            inverse = InlineArray[Float64, 4](1.0 / det, -b / det, -c / det, a / det)
+            inverse = [1.0 / det, -b / det, -c / det, a / det]
             if abs(residual) <= 1.0e-10 or iteration == 10:
                 break
             gamma_cone -= inverse[0] * residual
@@ -191,7 +204,7 @@ fn drucker_prager_trial(
         stress[i] -= bulk3 * flow * normal + 2.0 * mat.shear * gamma_cone * n[i]
         eta[i] -= hardening * gamma_cone * n[i]
     var norm = _tensor_norm(eta, False)
-    var tangent = C
+    var tangent = C.copy()
     var tangent_norm = 0.0
     for i in range(6):
         var normal_i = 1.0 if i < 3 else 0.0
@@ -215,4 +228,4 @@ fn drucker_prager_trial(
     if tangent_norm < 1.0e-10:
         for i in range(36):
             tangent[i] = 0.001 * C[i]
-    return DruckerPragerTrial(history, stress, strain, tangent, norm)
+    return DruckerPragerTrial(history, stress^, strain.copy(), tangent^, norm)

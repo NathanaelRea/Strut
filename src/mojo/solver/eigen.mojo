@@ -1,8 +1,8 @@
-from collections import List
-from math import atan2, cos, sin
+from std.collections import List
+from std.math import atan2, cos, sin
 
 
-fn _identity_matrix(n: Int) -> List[List[Float64]]:
+def _identity_matrix(n: Int) -> List[List[Float64]]:
     var out: List[List[Float64]] = []
     for i in range(n):
         var row: List[Float64] = []
@@ -12,7 +12,7 @@ fn _identity_matrix(n: Int) -> List[List[Float64]]:
     return out^
 
 
-fn jacobi_symmetric_eigen(
+def jacobi_symmetric_eigen(
     mut A: List[List[Float64]],
     mut eigenvalues: List[Float64],
     mut eigenvectors: List[List[Float64]],

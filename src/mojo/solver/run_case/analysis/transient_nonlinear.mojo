@@ -2,22 +2,22 @@ from solver.run_case.session import SessionProgress, transient_pattern_scale
 from solver.run_case.nonlinear_convergence import RelativeNormDispIncrOptions
 from solver.assembly.shell_mass import add_shell_mass_sparse, shell_excitation_mass
 from solver.run_case.analysis.transient_state import TransientState
-from algorithm import vectorize
-from collections import Dict, List
+from std.algorithm import vectorize
+from std.collections import Dict, List
 from elements import (
     ForceBeamColumn2dScratch,
     invalidate_force_beam_column2d_load_cache,
     reset_force_beam_column2d_scratch,
 )
-from math import sqrt
+from std.math import sqrt
 from materials import (
     UniMaterialDef,
     UniMaterialState,
     uniaxial_commit,
     uniaxial_revert_trial,
 )
-from os import abort
-from time import perf_counter_ns
+from std.os import abort
+from std.time import perf_counter_ns
 from sections import (
     FiberCell,
     FiberSection2dDef,
@@ -28,7 +28,7 @@ from sections import (
     fiber_section3d_commit_runtime_all,
     fiber_section3d_revert_trial_runtime_all,
 )
-from sys import simd_width_of
+from std.sys import simd_width_of
 
 from solver.assembly.frame3d_scratch import (
     Frame3dAssemblyScratch,
@@ -153,9 +153,9 @@ from tag_types import (
 
 
 @always_inline
-fn _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Bool:
+def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Bool:
     for e in range(len(elements)):
-        var elem = elements[e]
+        var elem = elements[e].copy()
         if (
             elem.type_tag == ElementTypeTag.ZeroLength
             or elem.type_tag == ElementTypeTag.TwoNodeLink
@@ -165,9 +165,9 @@ fn _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Bool
     return False
 
 
-fn _has_zero_length_damp_mats(elements: List[ElementInput]) -> Bool:
+def _has_zero_length_damp_mats(elements: List[ElementInput]) -> Bool:
     for i in range(len(elements)):
-        var elem = elements[i]
+        var elem = elements[i].copy()
         if elem.type_tag == ElementTypeTag.ZeroLength and (
             elem.damp_material_count > 0 or elem.has_viscous_material
         ):
@@ -175,30 +175,30 @@ fn _has_zero_length_damp_mats(elements: List[ElementInput]) -> Bool:
     return False
 
 
-fn _has_zero_length_dampers(elements: List[ElementInput]) -> Bool:
+def _has_zero_length_dampers(elements: List[ElementInput]) -> Bool:
     for i in range(len(elements)):
-        var elem = elements[i]
+        var elem = elements[i].copy()
         if elem.type_tag == ElementTypeTag.ZeroLength and elem.damping_tag >= 0:
             return True
     return False
 
 
 @always_inline
-fn _default_broyden_count(count: Int) -> Int:
+def _default_broyden_count(count: Int) -> Int:
     if count < 1:
         return 10
     return count
 
 
 @always_inline
-fn _default_line_search_tol(tol: Float64) -> Float64:
+def _default_line_search_tol(tol: Float64) -> Float64:
     if tol <= 0.0:
         return 0.8
     return tol
 
 
 @always_inline
-fn _update_initial_interpolated_eta(
+def _update_initial_interpolated_eta(
     s0: Float64, s: Float64, r: Float64, r0: Float64, eta_prev: Float64
 ) -> Float64:
     var denom = s0 - s
@@ -214,7 +214,7 @@ fn _update_initial_interpolated_eta(
     return eta
 
 
-fn _copy_vector(src: List[Float64], count: Int) -> List[Float64]:
+def _copy_vector(src: List[Float64], count: Int) -> List[Float64]:
     var dst: List[Float64] = []
     dst.resize(count, 0.0)
     for i in range(count):
@@ -222,7 +222,7 @@ fn _copy_vector(src: List[Float64], count: Int) -> List[Float64]:
     return dst^
 
 
-fn _broyden_update_direction(
+def _broyden_update_direction(
     mut du: List[Float64],
     history_s: List[List[Float64]],
     history_z: List[List[Float64]],
@@ -251,7 +251,7 @@ fn _broyden_update_direction(
             du[j] += ((history_s[count][j] + current_z[j]) * current_sdotdu) / current_p
 
 
-fn _transient_residual(
+def _transient_residual(
     typed_nodes: List[NodeInput],
     typed_elements: List[ElementInput],
     node_x: List[Float64],
@@ -544,22 +544,18 @@ fn _transient_residual(
     else:
         for i in range(free_count):
             F_zero_length_damp_f[i] = 0.0
-    ref raw_force = (
-        UnsafePointer(to=F_int_full) if assemble_tangent else UnsafePointer(to=F_int)
-    )[]
+    ref raw_force = (Pointer(to=F_int_full) if assemble_tangent else Pointer(to=F_int))[]
     if has_transformation_mpc:
         _collapse_vector_by_mpc_into(
             raw_force, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool, mpc_force_work
         )
-    ref force = (
-        UnsafePointer(to=mpc_force_work) if has_transformation_mpc else UnsafePointer(to=raw_force)
-    )[]
+    ref force = (Pointer(to=mpc_force_work) if has_transformation_mpc else Pointer(to=raw_force))[]
     _assemble_transient_residual(
         mats, P_ext_f, force, free, F_zero_length_damp_f, v_trial, a_trial, u_f, R_f
     )
 
 
-fn _assemble_transient_residual(
+def _assemble_transient_residual(
     mut mats: TransientSparseMatrices,
     P_ext_f: List[Float64],
     F_int: List[Float64],
@@ -598,7 +594,7 @@ fn _assemble_transient_residual(
         mats.supports.subtract_force(mats.support_mass, mats.supports.acceleration, 1.0, R_f)
 
 
-fn _uniaxial_revert_trial_active_states(
+def _uniaxial_revert_trial_active_states(
     mut uniaxial_states: List[UniMaterialState], elem_uniaxial_state_ids: List[Int]
 ):
     for i in range(len(elem_uniaxial_state_ids)):
@@ -611,7 +607,7 @@ fn _uniaxial_revert_trial_active_states(
         uniaxial_revert_trial(state)
 
 
-fn _uniaxial_commit_active_states(
+def _uniaxial_commit_active_states(
     mut uniaxial_states: List[UniMaterialState], elem_uniaxial_state_ids: List[Int]
 ):
     for i in range(len(elem_uniaxial_state_ids)):
@@ -625,45 +621,43 @@ fn _uniaxial_commit_active_states(
 
 
 @always_inline
-fn _scatter_free_vector_to_full_simd_impl[
+def _scatter_free_vector_to_full_simd_impl[
     width: Int
 ](free: List[Int], src: List[Float64], mut dst: List[Float64]):
     var n = len(free)
 
-    @parameter
-    fn scatter_chunk[chunk: Int](i: Int):
+    def scatter_chunk[chunk: Int](i: Int) {ref}:
         var src_vec = load_float64_contiguous_simd[chunk](src, i)
         scatter_float64_by_index_simd[chunk](free, i, dst, src_vec)
 
-    vectorize[scatter_chunk, width](n)
+    vectorize[width](n, scatter_chunk)
 
 
 @always_inline
-fn _scatter_free_vector_to_full(free: List[Int], src: List[Float64], mut dst: List[Float64]):
+def _scatter_free_vector_to_full(free: List[Int], src: List[Float64], mut dst: List[Float64]):
     _scatter_free_vector_to_full_simd_impl[simd_width_of[DType.float64]()](free, src, dst)
 
 
 @always_inline
-fn _gather_from_free_simd_impl[
+def _gather_from_free_simd_impl[
     width: Int
 ](free: List[Int], src: List[Float64], mut dst: List[Float64]):
     var n = len(free)
 
-    @parameter
-    fn gather_chunk[chunk: Int](i: Int):
+    def gather_chunk[chunk: Int](i: Int) {ref}:
         var gathered_vec = gather_float64_by_index_simd[chunk](free, i, src)
         store_float64_contiguous_simd[chunk](dst, i, gathered_vec)
 
-    vectorize[gather_chunk, width](n)
+    vectorize[width](n, gather_chunk)
 
 
 @always_inline
-fn _gather_from_free_simd(free: List[Int], src: List[Float64], mut dst: List[Float64]):
+def _gather_from_free_simd(free: List[Int], src: List[Float64], mut dst: List[Float64]):
     _gather_from_free_simd_impl[simd_width_of[DType.float64]()](free, src, dst)
 
 
 @always_inline
-fn _build_trial_state_newmark_simd_impl[
+def _build_trial_state_newmark_simd_impl[
     width: Int
 ](
     u_f: List[Float64],
@@ -681,8 +675,7 @@ fn _build_trial_state_newmark_simd_impl[
     var n = len(u_f)
     var one_minus_gamma = 1.0 - gamma
 
-    @parameter
-    fn build_chunk[chunk: Int](i: Int):
+    def build_chunk[chunk: Int](i: Int) {imm, mut a_trial, mut v_trial}:
         var u_curr = load_float64_contiguous_simd[chunk](u_f, i)
         var u_prev = load_float64_contiguous_simd[chunk](u_n, i)
         var v_prev = load_float64_contiguous_simd[chunk](v_n, i)
@@ -699,11 +692,11 @@ fn _build_trial_state_newmark_simd_impl[
         store_float64_contiguous_simd[chunk](a_trial, i, a_next)
         store_float64_contiguous_simd[chunk](v_trial, i, v_next)
 
-    vectorize[build_chunk, width](n)
+    vectorize[width](n, build_chunk)
 
 
 @always_inline
-fn _build_trial_state_newmark_simd(
+def _build_trial_state_newmark_simd(
     u_f: List[Float64],
     u_n: List[Float64],
     v_n: List[Float64],
@@ -722,7 +715,7 @@ fn _build_trial_state_newmark_simd(
 
 
 @always_inline
-fn _update_post_step_newmark_simd_impl[
+def _update_post_step_newmark_simd_impl[
     width: Int
 ](
     u_f: List[Float64],
@@ -740,8 +733,7 @@ fn _update_post_step_newmark_simd_impl[
     var n = len(u_f)
     var one_minus_gamma = 1.0 - gamma
 
-    @parameter
-    fn update_chunk[chunk: Int](i: Int):
+    def update_chunk[chunk: Int](i: Int) {imm, mut a_f, mut v_f}:
         var u_curr = load_float64_contiguous_simd[chunk](u_f, i)
         var u_prev = load_float64_contiguous_simd[chunk](u_n, i)
         var v_prev = load_float64_contiguous_simd[chunk](v_n, i)
@@ -758,11 +750,11 @@ fn _update_post_step_newmark_simd_impl[
         store_float64_contiguous_simd[chunk](a_f, i, a_next)
         store_float64_contiguous_simd[chunk](v_f, i, v_next)
 
-    vectorize[update_chunk, width](n)
+    vectorize[width](n, update_chunk)
 
 
 @always_inline
-fn _update_post_step_newmark_simd(
+def _update_post_step_newmark_simd(
     u_f: List[Float64],
     u_n: List[Float64],
     v_n: List[Float64],
@@ -780,7 +772,9 @@ fn _update_post_step_newmark_simd(
     )
 
 
-fn _transient_nonlinear_algorithm_mode(algorithm_tag: Int, algorithm: String, label: String) -> Int:
+def _transient_nonlinear_algorithm_mode(
+    algorithm_tag: Int, algorithm: String, label: String
+) -> Int:
     if algorithm_tag == AnalysisAlgorithmTag.Newton:
         return NonlinearAlgorithmMode.Newton
     if algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton:
@@ -796,10 +790,9 @@ fn _transient_nonlinear_algorithm_mode(algorithm_tag: Int, algorithm: String, la
         # per-iteration correction logic below.
         return NonlinearAlgorithmMode.Newton
     abort("unsupported " + label + " algorithm: " + algorithm)
-    return NonlinearAlgorithmMode.Unknown
 
 
-fn _transient_nonlinear_test_mode(test_type_tag: Int, test_type: String, label: String) -> Int:
+def _transient_nonlinear_test_mode(test_type_tag: Int, test_type: String, label: String) -> Int:
     if test_type_tag == NonlinearTestTypeTag.MaxDispIncr:
         return 0
     if test_type_tag == NonlinearTestTypeTag.NormDispIncr:
@@ -811,10 +804,9 @@ fn _transient_nonlinear_test_mode(test_type_tag: Int, test_type: String, label: 
     if test_type_tag == NonlinearTestTypeTag.RelativeNormDispIncr:
         return NonlinearTestTypeTag.RelativeNormDispIncr
     abort("unsupported " + label + " test_type: " + test_type)
-    return -1
 
 
-fn _append_transient_solver_attempt(
+def _append_transient_solver_attempt(
     algorithm: String,
     algorithm_tag: Int,
     broyden_count: Int,
@@ -836,7 +828,7 @@ fn _append_transient_solver_attempt(
     mut retry_line_search_etas: List[Float64],
     mut retry_krylov_max_dims: List[Int],
 ):
-    if len(algorithm) == 0:
+    if algorithm.byte_length() == 0:
         return
     retry_algorithm_tags.append(algorithm_tag)
     retry_algorithm_modes.append(
@@ -853,7 +845,7 @@ fn _append_transient_solver_attempt(
     retry_krylov_max_dims.append(krylov_max_dim)
 
 
-fn _append_transient_solver_attempt_from_input(
+def _append_transient_solver_attempt_from_input(
     attempt: SolverAttemptInput,
     label: String,
     mut retry_algorithm_tags: List[Int],
@@ -890,7 +882,7 @@ fn _append_transient_solver_attempt_from_input(
     )
 
 
-fn _collect_transient_solver_chain(
+def _collect_transient_solver_chain(
     analysis: AnalysisInput,
     analysis_solver_chain_pool: List[SolverAttemptInput],
     mut retry_algorithm_tags: List[Int],
@@ -968,7 +960,7 @@ fn _collect_transient_solver_chain(
     )
 
 
-fn _assemble_link_filter_pair(
+def _assemble_link_filter_pair(
     mut mats: TransientSparseMatrices,
     typed_nodes: List[NodeInput],
     typed_elements: List[ElementInput],
@@ -1040,7 +1032,7 @@ fn _assemble_link_filter_pair(
     mats.assembler.support_values = support_tangent^
 
 
-fn run_transient_nonlinear(
+def run_transient_nonlinear(
     analysis: AnalysisInput,
     mut transient_state: TransientState,
     prescribed_pressures: List[PrescribedPressureInput],
@@ -3547,7 +3539,7 @@ fn run_transient_nonlinear(
                 for eidx in range(rec.element_count):
                     var elem_index = recorder_element_indices[elem_index_offset + eidx]
                     if not elem_force_cached[elem_index]:
-                        var elem = typed_elements[elem_index]
+                        var elem = typed_elements[elem_index].copy()
                         if elem.type_tag == ElementTypeTag.ForceBeamColumn2d and (
                             typed_sections_by_id[elem.section].type == "FiberSection2d"
                             or typed_sections_by_id[elem.section].hinge_radau.is_defined()
@@ -3612,7 +3604,7 @@ fn run_transient_nonlinear(
                 var elem_file_index_offset = recorder_element_file_index_offsets[r]
                 for eidx in range(rec.element_count):
                     var elem_index = recorder_element_indices[elem_index_offset + eidx]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     var values = _element_local_force_for_recorder(
                         elem_index,
                         elem,
@@ -3650,7 +3642,7 @@ fn run_transient_nonlinear(
                 var elem_file_index_offset = recorder_element_file_index_offsets[r]
                 for eidx in range(rec.element_count):
                     var elem_index = recorder_element_indices[elem_index_offset + eidx]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     var values = _element_basic_force_for_recorder(
                         elem_index,
                         elem,
@@ -3676,7 +3668,7 @@ fn run_transient_nonlinear(
                 var elem_file_index_offset = recorder_element_file_index_offsets[r]
                 for eidx in range(rec.element_count):
                     var elem_index = recorder_element_indices[elem_index_offset + eidx]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     var values = _element_deformation_for_recorder(
                         elem_index, elem, ndf, u, typed_nodes
                     )
@@ -3697,9 +3689,9 @@ fn run_transient_nonlinear(
                     var dof_index_base = node_dof_index_offset + nidx * rec.dof_count
                     for j in range(rec.dof_count):
                         var dof_index = recorder_node_dof_indices[dof_index_base + j]
-                        var internal_force = F_int_reaction[dof_index]
-                        if use_solver_internal_for_reaction:
-                            internal_force = F_int[dof_index]
+                        var internal_force = F_int[
+                            dof_index
+                        ] if use_solver_internal_for_reaction else F_int_reaction[dof_index]
                         values[j] = internal_force - F_ext_step[dof_index]
                     _append_output_at_index(
                         transient_output_buffers,
@@ -3721,7 +3713,7 @@ fn run_transient_nonlinear(
                 for eidx in range(rec.element_count):
                     var elem_index = recorder_element_indices[elem_index_offset + eidx]
                     if not elem_force_cached[elem_index]:
-                        var elem = typed_elements[elem_index]
+                        var elem = typed_elements[elem_index].copy()
                         if elem.type_tag == ElementTypeTag.ForceBeamColumn2d and (
                             typed_sections_by_id[elem.section].type == "FiberSection2d"
                             or typed_sections_by_id[elem.section].hinge_radau.is_defined()
@@ -3789,7 +3781,7 @@ fn run_transient_nonlinear(
                 var elem_file_index_offset = recorder_element_file_index_offsets[r]
                 for eidx in range(rec.element_count):
                     var elem_index = recorder_element_indices[elem_index_offset + eidx]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     var values = _element_local_force_for_recorder(
                         elem_index,
                         elem,
@@ -3834,7 +3826,7 @@ fn run_transient_nonlinear(
                 var section_file_index_offset = recorder_section_file_index_offsets[r]
                 for eidx in range(rec.element_count):
                     var elem_index = recorder_element_indices[elem_index_offset + eidx]
-                    var elem = typed_elements[elem_index]
+                    var elem = typed_elements[elem_index].copy()
                     for sidx in range(rec.section_count):
                         var sec_no = recorder_sections_pool[rec.section_offset + sidx]
                         var values: List[Float64]

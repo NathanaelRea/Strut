@@ -1,20 +1,20 @@
-from collections import List
-from math import sqrt
-from os import abort
-from utils import StaticTuple
+from std.collections import List
+from std.math import sqrt
+from std.os import abort
+from std.utils import StaticTuple
 
 from materials.multi_yield import SoilTangent, SoilVector
 
 
 # OpenSees SSPbrickUP interpolations and hourglass stabilization (see COPYRIGHT.md).
-alias SpatialVector = StaticTuple[Float64, 3]
-alias BrickCoordinates = StaticTuple[SpatialVector, 8]
-alias BrickUPVector = StaticTuple[Float64, 32]
-alias _Matrix3 = StaticTuple[Float64, 9]
-alias _NodeScalars = StaticTuple[Float64, 8]
+comptime SpatialVector = StaticTuple[Float64, 3]
+comptime BrickCoordinates = StaticTuple[SpatialVector, 8]
+comptime BrickUPVector = StaticTuple[Float64, 32]
+comptime _Matrix3 = StaticTuple[Float64, 9]
+comptime _NodeScalars = StaticTuple[Float64, 8]
 
 
-fn _node_signs(node: Int) -> SpatialVector:
+def _node_signs(node: Int) -> SpatialVector:
     var corner = node % 4
     return SpatialVector(
         1.0 if corner == 1 or corner == 2 else -1.0,
@@ -23,7 +23,7 @@ fn _node_signs(node: Int) -> SpatialVector:
     )
 
 
-fn _det(matrix: _Matrix3) -> Float64:
+def _det(matrix: _Matrix3) -> Float64:
     return (
         matrix[0] * (matrix[4] * matrix[8] - matrix[5] * matrix[7])
         + matrix[1] * (matrix[5] * matrix[6] - matrix[3] * matrix[8])
@@ -31,11 +31,11 @@ fn _det(matrix: _Matrix3) -> Float64:
     )
 
 
-fn _triple(a: SpatialVector, b: SpatialVector, c: SpatialVector) -> Float64:
+def _triple(a: SpatialVector, b: SpatialVector, c: SpatialVector) -> Float64:
     return _det(_Matrix3(a[0], b[0], c[0], a[1], b[1], c[1], a[2], b[2], c[2]))
 
 
-fn _jacobian_polynomial(nodes: BrickCoordinates) -> StaticTuple[Float64, 20]:
+def _jacobian_polynomial(nodes: BrickCoordinates) -> StaticTuple[Float64, 20]:
     var modes = StaticTuple[SpatialVector, 7](fill=SpatialVector(fill=0.0))
     for i in range(8):
         var sign = _node_signs(i)
@@ -77,7 +77,7 @@ fn _jacobian_polynomial(nodes: BrickCoordinates) -> StaticTuple[Float64, 20]:
     )
 
 
-fn _inverse(matrix: _Matrix3, determinant: Float64) -> _Matrix3:
+def _inverse(matrix: _Matrix3, determinant: Float64) -> _Matrix3:
     var inverse = _Matrix3(fill=0.0)
     for i in range(3):
         var r1 = (i + 1) % 3
@@ -92,7 +92,7 @@ fn _inverse(matrix: _Matrix3, determinant: Float64) -> _Matrix3:
     return inverse
 
 
-fn _transform_gradient(local_derivative: SpatialVector, inverse: _Matrix3) -> SpatialVector:
+def _transform_gradient(local_derivative: SpatialVector, inverse: _Matrix3) -> SpatialVector:
     var result = SpatialVector(fill=0.0)
     for dim in range(3):
         for i in range(3):
@@ -105,7 +105,7 @@ struct _BrickPoint(ImplicitlyCopyable, Movable):
     var inverse: _Matrix3
     var det: Float64
 
-    fn __init__(out self, nodes: BrickCoordinates, r: Float64, s: Float64, t: Float64):
+    def __init__(out self, nodes: BrickCoordinates, r: Float64, s: Float64, t: Float64):
         var local_derivatives = BrickCoordinates(fill=SpatialVector(fill=0.0))
         var jacobian = _Matrix3(fill=0.0)
         for node in range(8):
@@ -129,7 +129,7 @@ struct _BrickPoint(ImplicitlyCopyable, Movable):
             self.gradient[node] = _transform_gradient(local_derivatives[node], self.inverse)
 
 
-fn _hourglass_values(sign: SpatialVector) -> StaticTuple[Float64, 4]:
+def _hourglass_values(sign: SpatialVector) -> StaticTuple[Float64, 4]:
     return StaticTuple[Float64, 4](
         0.125 * sign[0] * sign[1],
         0.125 * sign[1] * sign[2],
@@ -138,7 +138,7 @@ fn _hourglass_values(sign: SpatialVector) -> StaticTuple[Float64, 4]:
     )
 
 
-fn _elastic_mode_entry(
+def _elastic_mode_entry(
     left: SpatialVector,
     right: SpatialVector,
     row: Int,
@@ -156,7 +156,7 @@ fn _elastic_mode_entry(
     return off_diagonal * left[row] * right[col] + shear * left[col] * right[row]
 
 
-fn _condense_enhanced_modes(
+def _condense_enhanced_modes(
     mut stiffness: List[Float64], mut enhanced: List[Float64], coupling: List[Float64]
 ):
     # K_stab is the Schur complement of the nine enhanced strain modes.
@@ -193,7 +193,7 @@ struct SSPBrickUPGeometry(Copyable, Movable):
     var stabilization: List[Float64]
     var strain_matrix: List[Float64]
 
-    fn __init__(out self, nodes: BrickCoordinates, initial_tangent: SoilTangent):
+    def __init__(out self, nodes: BrickCoordinates, initial_tangent: SoilTangent):
         self.volume = 0.0
         self.gradient = BrickCoordinates(fill=SpatialVector(fill=0.0))
         self.mass_weights = _NodeScalars(fill=0.0)
@@ -366,14 +366,14 @@ struct SSPBrickUPGeometry(Copyable, Movable):
                                 )
                         self.stabilization[32 * (4 * i + a) + 4 * j + b] = value
 
-    fn strain(self, displacement: BrickUPVector) -> SoilVector:
+    def strain(self, displacement: BrickUPVector) -> SoilVector:
         var result = SoilVector(fill=0.0)
         for i in range(6):
             for j in range(32):
                 result[i] += self.strain_matrix[32 * i + j] * displacement[j]
         return result
 
-    fn add_solid_response(
+    def add_solid_response(
         self,
         stress: SoilVector,
         tangent: SoilTangent,
@@ -392,29 +392,25 @@ struct SSPBrickUPGeometry(Copyable, Movable):
 
         # Vectorize across columns. Keep the 36 products in the original
         # (i, j) order for each matrix entry.
-        alias width = 4
-        alias Columns = SIMD[DType.float64, width]
+        comptime width = 4
+        comptime Columns = SIMD[DType.float64, width]
         matrix.resize(32 * 32, 0.0)
         var output = matrix.unsafe_ptr()
         var stabilization = self.stabilization.unsafe_ptr()
         var strain = self.strain_matrix.unsafe_ptr()
         for row in range(32):
-            var left = InlineArray[Float64, 36](fill=0.0)
+            var left = Array[Float64, 36](fill=0.0)
 
-            @parameter
-            for i in range(6):
-
-                @parameter
-                for j in range(6):
-                    left[6 * i + j] = strain[32 * i + row] * tangent[6 * i + j]
+            comptime for i in range(6):
+                comptime for j in range(6):
+                    left[6 * i + j] = strain[unsafe_offset=32 * i + row] * tangent[6 * i + j]
             for col in range(0, 32, width):
                 var value = Columns(0.0)
 
-                @parameter
-                for i in range(6):
-
-                    @parameter
-                    for j in range(6):
-                        value += left[6 * i + j] * strain.load[width=width](32 * j + col)
+                comptime for i in range(6):
+                    comptime for j in range(6):
+                        value += left[6 * i + j] * strain.unsafe_load[width=width](32 * j + col)
                 var index = 32 * row + col
-                output.store(index, stabilization.load[width=width](index) + self.volume * value)
+                output.unsafe_store(
+                    index, stabilization.unsafe_load[width=width](index) + self.volume * value
+                )

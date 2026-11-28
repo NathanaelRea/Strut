@@ -1,7 +1,7 @@
 from sections.plate_fiber import elastic_plate_fiber_base
-from collections import InlineArray, List
+from std.collections import Array, List
 from elements.utils import _zero_matrix
-from math import cos, sin
+from std.math import cos, sin
 from materials import (
     UniMaterialDef,
     UniMaterialState,
@@ -15,7 +15,7 @@ from materials.concrete_s import (
     PlaneStressVector,
     concrete_s_set_trial_strain,
 )
-from os import abort
+from std.os import abort
 from solver.eigen import jacobi_symmetric_eigen
 from solver.run_case.input_types import MaterialInput, SectionInput, ShellLayerInput
 
@@ -27,19 +27,30 @@ struct ShellRebarLayer(ImplicitlyCopyable, Movable):
     var weight: Float64
     var moment_weight: Float64
     var bending_weight: Float64
-    var direction: InlineArray[Float64, 3]
-    var resultant: InlineArray[Float64, 8]
-    var tangent: InlineArray[Float64, 64]
+    var direction: Array[Float64, 3]
+    var resultant: Array[Float64, 8]
+    var tangent: Array[Float64, 64]
 
-    fn __init__(out self, definition: Int, angle: Float64, weight: Float64, z: Float64):
+    def __init__(out self, *, copy: Self):
+        self.definition = copy.definition
+        self.axis = copy.axis
+        self.z = copy.z
+        self.weight = copy.weight
+        self.moment_weight = copy.moment_weight
+        self.bending_weight = copy.bending_weight
+        self.direction = copy.direction.copy()
+        self.resultant = copy.resultant.copy()
+        self.tangent = copy.tangent.copy()
+
+    def __init__(out self, definition: Int, angle: Float64, weight: Float64, z: Float64):
         self.definition = definition
         self.z = z
         self.weight = weight
         self.moment_weight = z * weight
         self.bending_weight = z * z * weight
-        self.direction = InlineArray[Float64, 3](fill=0.0)
-        self.resultant = InlineArray[Float64, 8](fill=0.0)
-        self.tangent = InlineArray[Float64, 64](fill=0.0)
+        self.direction = Array[Float64, 3](fill=0.0)
+        self.resultant = Array[Float64, 8](fill=0.0)
+        self.tangent = Array[Float64, 64](fill=0.0)
         if angle == 0.0 or angle == 90.0:
             self.axis = 0 if angle == 0.0 else 1
         else:
@@ -79,29 +90,29 @@ struct LayeredShellSectionDef(Defaultable, ImplicitlyCopyable, Movable):
     """
 
     var rho_area: Float64
-    var elastic_tangent: InlineArray[Float64, 64]
+    var elastic_tangent: Array[Float64, 64]
     var rebars: List[ShellRebarLayer]
     var concretes: List[ShellConcreteLayer]
     # ShellMITC4 drilling modulus, fixed from the initial membrane tangent.
     var drill_stiffness: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.rho_area = 0.0
-        self.elastic_tangent = InlineArray[Float64, 64](fill=0.0)
+        self.elastic_tangent = Array[Float64, 64](fill=0.0)
         self.rebars = []
         self.concretes = []
         self.drill_stiffness = 0.0
 
-    fn __copyinit__(out self, existing: Self):
-        self.rho_area = existing.rho_area
-        self.elastic_tangent = existing.elastic_tangent.copy()
-        self.rebars = existing.rebars.copy()
-        self.concretes = existing.concretes.copy()
-        self.drill_stiffness = existing.drill_stiffness
+    def __init__(out self, *, copy: Self):
+        self.rho_area = copy.rho_area
+        self.elastic_tangent = copy.elastic_tangent.copy()
+        self.rebars = copy.rebars.copy()
+        self.concretes = copy.concretes.copy()
+        self.drill_stiffness = copy.drill_stiffness
 
 
-fn _add_elastic_plate(
-    mut tangent: InlineArray[Float64, 64],
+def _add_elastic_plate(
+    mut tangent: Array[Float64, 64],
     E: Float64,
     nu: Float64,
     gmod: Float64,
@@ -109,7 +120,7 @@ fn _add_elastic_plate(
     z: Float64,
 ):
     var factor = E / (1.0 - nu * nu)
-    var plane = InlineArray[Float64, 9](fill=0.0)
+    var plane = Array[Float64, 9](fill=0.0)
     plane[0] = factor
     plane[1] = factor * nu
     plane[3] = plane[1]
@@ -128,7 +139,7 @@ fn _add_elastic_plate(
     tangent[63] += gmod * weight
 
 
-fn append_layered_shell_section_from_input(
+def append_layered_shell_section_from_input(
     mut defs: List[LayeredShellSectionDef],
     sec: SectionInput,
     shell_layers: List[ShellLayerInput],
@@ -220,7 +231,7 @@ fn append_layered_shell_section_from_input(
     defs.append(sec_def^)
 
 
-fn _initial_drill_stiffness(
+def _initial_drill_stiffness(
     sec_def: LayeredShellSectionDef, uniaxial_defs: List[UniMaterialDef]
 ) -> Float64:
     # ShellMITC4 fixes the drilling modulus at the smallest eigenvalue of
@@ -252,7 +263,7 @@ fn _initial_drill_stiffness(
     return min(eigenvalues[0], min(eigenvalues[1], eigenvalues[2]))
 
 
-fn layered_shell_runtime_alloc_instances(
+def layered_shell_runtime_alloc_instances(
     mut defs: List[LayeredShellSectionDef],
     instance_counts: List[Int],
     uniaxial_defs: List[UniMaterialDef],
@@ -289,16 +300,16 @@ fn layered_shell_runtime_alloc_instances(
     return used_nonelastic
 
 
-fn layered_shell_set_trial_from_offset[
+def layered_shell_set_trial_from_offset[
     tangent: Bool
 ](
     sec_def: LayeredShellSectionDef,
-    definitions: UnsafePointer[UniMaterialDef],
-    states: UnsafePointer[UniMaterialState],
-    concrete_states: UnsafePointer[ConcreteSState],
-    strain: UnsafePointer[Float64],
-    stress: UnsafePointer[Float64],
-    d: UnsafePointer[Float64],
+    definitions: Pointer[UniMaterialDef, _],
+    states: MutPointer[UniMaterialState, _],
+    concrete_states: MutPointer[ConcreteSState, _],
+    strain: Pointer[Float64, _],
+    stress: MutPointer[Float64, _],
+    d: MutPointer[Float64, _],
 ):
     """Update one Gauss point with caller-owned 8, 8, and 64-entry buffers.
 
@@ -306,83 +317,76 @@ fn layered_shell_set_trial_from_offset[
     ConcreteS state. Model setup validates and assigns disjoint slots.
     Residual-only calls leave d untouched.
     """
-    var elastic = UnsafePointer(to=sec_def.elastic_tangent[0])
-    var eps = strain.load[width=8]()
+    var elastic = Pointer(to=sec_def.elastic_tangent[0])
+    var eps = strain.unsafe_load[width=8]()
 
-    @parameter
-    for i in range(8):
-        var row = elastic.load[width=8](i * 8)
-        stress[i] = (row * eps).reduce_add()
+    comptime for i in range(8):
+        var row = elastic.unsafe_load[width=8](i * 8)
+        stress[unsafe_offset=i] = (row * eps).reduce_add()
 
-        @parameter
-        if tangent:
-            d.store(i * 8, row)
+        comptime if tangent:
+            d.unsafe_store(i * 8, row)
 
     for slot in range(len(sec_def.concretes)):
-        ref layer = sec_def.concretes.unsafe_ptr()[slot]
+        ref layer = sec_def.concretes.unsafe_ptr()[unsafe_offset=slot]
         var z = layer.z
         var layer_stress = PlaneStressVector(fill=0.0)
         var layer_tangent = PlaneStressTangent(fill=0.0)
         concrete_s_set_trial_strain(
             layer.definition,
-            concrete_states[slot],
-            strain[0] - z * strain[3],
-            strain[1] - z * strain[4],
-            strain[2] - z * strain[5],
+            concrete_states[unsafe_offset=slot],
+            strain[unsafe_offset=0] - z * strain[unsafe_offset=3],
+            strain[unsafe_offset=1] - z * strain[unsafe_offset=4],
+            strain[unsafe_offset=2] - z * strain[unsafe_offset=5],
             layer_stress,
             layer_tangent,
         )
 
-        @parameter
-        for p in range(3):
-            stress[p] += layer_stress[p] * layer.weight
-            stress[p + 3] += (z * layer_stress[p]) * layer.weight
+        comptime for p in range(3):
+            stress[unsafe_offset=p] += layer_stress[p] * layer.weight
+            stress[unsafe_offset=p + 3] += (z * layer_stress[p]) * layer.weight
 
-            @parameter
-            if tangent:
-
-                @parameter
-                for q in range(3):
+            comptime if tangent:
+                comptime for q in range(3):
                     var weighted = layer_tangent[3 * p + q] * layer.weight
-                    d[p * 8 + q] += weighted
-                    d[p * 8 + q + 3] -= z * weighted
-                    d[(p + 3) * 8 + q] += z * weighted
-                    d[(p + 3) * 8 + q + 3] -= z * z * weighted
+                    d[unsafe_offset=p * 8 + q] += weighted
+                    d[unsafe_offset=p * 8 + q + 3] -= z * weighted
+                    d[unsafe_offset=(p + 3) * 8 + q] += z * weighted
+                    d[unsafe_offset=(p + 3) * 8 + q + 3] -= z * z * weighted
 
     for slot in range(len(sec_def.rebars)):
-        ref layer = sec_def.rebars.unsafe_ptr()[slot]
-        ref state = states[slot]
-        ref definition = definitions[layer.definition]
+        ref layer = sec_def.rebars.unsafe_ptr()[unsafe_offset=slot]
+        ref state = states[unsafe_offset=slot]
+        ref definition = definitions[unsafe_offset=layer.definition]
         var axis = layer.axis
         if axis >= 0:
             var moment = axis + 3
-            var axial_strain = strain[axis] - layer.z * strain[moment]
+            var axial_strain = strain[unsafe_offset=axis] - layer.z * strain[unsafe_offset=moment]
             uniaxial_set_trial_strain(definition, state, axial_strain)
-            stress[axis] += state.sig_t * layer.weight
-            stress[moment] += state.sig_t * layer.moment_weight
+            stress[unsafe_offset=axis] += state.sig_t * layer.weight
+            stress[unsafe_offset=moment] += state.sig_t * layer.moment_weight
 
-            @parameter
-            if tangent:
+            comptime if tangent:
                 var axial_tangent = state.tangent_t
-                d[axis * 8 + axis] += axial_tangent * layer.weight
-                d[axis * 8 + moment] -= axial_tangent * layer.moment_weight
-                d[moment * 8 + axis] += axial_tangent * layer.moment_weight
-                d[moment * 8 + moment] -= axial_tangent * layer.bending_weight
+                d[unsafe_offset=axis * 8 + axis] += axial_tangent * layer.weight
+                d[unsafe_offset=axis * 8 + moment] -= axial_tangent * layer.moment_weight
+                d[unsafe_offset=moment * 8 + axis] += axial_tangent * layer.moment_weight
+                d[unsafe_offset=moment * 8 + moment] -= axial_tangent * layer.bending_weight
         else:
             var axial_strain = (
-                (strain[0] - layer.z * strain[3]) * layer.direction[0]
-                + (strain[1] - layer.z * strain[4]) * layer.direction[1]
-                + (strain[2] - layer.z * strain[5]) * layer.direction[2]
+                (strain[unsafe_offset=0] - layer.z * strain[unsafe_offset=3]) * layer.direction[0]
+                + (strain[unsafe_offset=1] - layer.z * strain[unsafe_offset=4]) * layer.direction[1]
+                + (strain[unsafe_offset=2] - layer.z * strain[unsafe_offset=5]) * layer.direction[2]
             )
             uniaxial_set_trial_strain(definition, state, axial_strain)
-            var resultant = UnsafePointer(to=layer.resultant[0]).load[width=8]()
-            stress.store(0, stress.load[width=8]() + state.sig_t * resultant)
+            var resultant = Pointer(to=layer.resultant[0]).unsafe_load[width=8]()
+            stress.unsafe_store(0, stress.unsafe_load[width=8]() + state.sig_t * resultant)
 
-            @parameter
-            if tangent:
-                var contribution = UnsafePointer(to=layer.tangent[0])
+            comptime if tangent:
+                var contribution = Pointer(to=layer.tangent[0])
 
-                @parameter
-                for i in range(6):
-                    var row = d.load[width=8](i * 8)
-                    d.store(i * 8, row + state.tangent_t * contribution.load[width=8](i * 8))
+                comptime for i in range(6):
+                    var row = d.unsafe_load[width=8](i * 8)
+                    d.unsafe_store(
+                        i * 8, row + state.tangent_t * contribution.unsafe_load[width=8](i * 8)
+                    )

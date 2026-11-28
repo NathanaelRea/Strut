@@ -3,7 +3,7 @@ from sections.beam_aggregator import (
     elastic_aggregator_3d,
     fiber_aggregated_shear_flexibility,
 )
-from collections import InlineArray, List
+from std.collections import Array, List
 from elements.continuum import continuum_dimension
 from elements.force_beam_column2d import force_beam_column2d_fiber_state_count
 from elements.force_beam_column3d import force_beam_column3d_fiber_state_count
@@ -16,8 +16,8 @@ from elements import (
     two_node_link_internal_dir,
     zero_length_internal_dir,
 )
-from math import sqrt
-from os import abort
+from std.math import sqrt
+from std.os import abort
 
 from materials import (
     UniMaterialDef,
@@ -213,7 +213,7 @@ struct RunCaseState(Movable):
     var recorder_sections_pool: List[Int]
     var recorders: List[RecorderInput]
 
-    fn __init__(out self):
+    def __init__(out self):
         self.ndm = 0
         self.ndf = 0
         self.typed_nodes = []
@@ -328,7 +328,7 @@ struct RunCaseState(Movable):
         self.recorders = []
 
 
-fn _set_elem_dof(mut elem: ElementInput, idx: Int, value: Int):
+def _set_elem_dof(mut elem: ElementInput, idx: Int, value: Int):
     if idx == 0:
         elem.dof_1 = value
     elif idx == 1:
@@ -381,7 +381,7 @@ fn _set_elem_dof(mut elem: ElementInput, idx: Int, value: Int):
         elem.extra_dofs[idx - 24] = value
 
 
-fn _set_elem_material(mut elem: ElementInput, idx: Int, value: Int):
+def _set_elem_material(mut elem: ElementInput, idx: Int, value: Int):
     if idx == 0:
         elem.material_1 = value
     elif idx == 1:
@@ -396,7 +396,7 @@ fn _set_elem_material(mut elem: ElementInput, idx: Int, value: Int):
         elem.material_6 = value
 
 
-fn _set_elem_damp_material(mut elem: ElementInput, idx: Int, value: Int):
+def _set_elem_damp_material(mut elem: ElementInput, idx: Int, value: Int):
     if idx == 0:
         elem.damp_material_1 = value
     elif idx == 1:
@@ -411,7 +411,7 @@ fn _set_elem_damp_material(mut elem: ElementInput, idx: Int, value: Int):
         elem.damp_material_6 = value
 
 
-fn _remap_compact_index_or_abort(raw_id: Int, raw_to_compact: List[Int], label: String) -> Int:
+def _remap_compact_index_or_abort(raw_id: Int, raw_to_compact: List[Int], label: String) -> Int:
     if raw_id < 0:
         return -1
     if raw_id >= len(raw_to_compact) or raw_to_compact[raw_id] < 0:
@@ -419,7 +419,7 @@ fn _remap_compact_index_or_abort(raw_id: Int, raw_to_compact: List[Int], label: 
     return raw_to_compact[raw_id]
 
 
-fn _set_elem_dir(mut elem: ElementInput, idx: Int, value: Int):
+def _set_elem_dir(mut elem: ElementInput, idx: Int, value: Int):
     if idx == 0:
         elem.dir_1 = value
     elif idx == 1:
@@ -434,7 +434,7 @@ fn _set_elem_dir(mut elem: ElementInput, idx: Int, value: Int):
         elem.dir_6 = value
 
 
-fn _element_supports_linear_transient_fast_path(
+def _element_supports_linear_transient_fast_path(
     elem: ElementInput, sections_by_id: List[SectionInput]
 ) -> Bool:
     if (
@@ -462,7 +462,7 @@ fn _element_supports_linear_transient_fast_path(
     return False
 
 
-fn _coerce_aggregator_section2d_for_beam_column(
+def _coerce_aggregator_section2d_for_beam_column(
     mut sec: SectionInput,
     sections_by_id: List[SectionInput],
     uniaxial_defs: List[UniMaterialDef],
@@ -505,14 +505,14 @@ fn _coerce_aggregator_section2d_for_beam_column(
     return sec
 
 
-fn _hinge_end_materials(
+def _hinge_end_materials(
     section: Int,
     sections_by_id: List[SectionInput],
     fiber_defs: List[FiberSection2dDef],
     fiber_index: List[Int],
     mut uniaxial_defs: List[UniMaterialDef],
     uniaxial_def_by_id: List[Int],
-) -> (Int, Int):
+) -> Tuple[Int, Int]:
     ref end = sections_by_id[section]
     if end.type == "AggregatorSection2d":
         if end.shear_y_material >= 0:
@@ -544,7 +544,7 @@ fn _hinge_end_materials(
     return (axial, flexural)
 
 
-fn _elastic_aggregated_shear_rigidity(
+def _elastic_aggregated_shear_rigidity(
     base: Float64,
     material: Int,
     uniaxial_defs: List[UniMaterialDef],
@@ -565,7 +565,7 @@ fn _elastic_aggregated_shear_rigidity(
     return rigidity
 
 
-fn _coerce_aggregator_section3d_for_beam_column(
+def _coerce_aggregator_section3d_for_beam_column(
     sec: SectionInput,
     sections: List[SectionInput],
     uniaxial_defs: List[UniMaterialDef],
@@ -595,7 +595,7 @@ fn _coerce_aggregator_section3d_for_beam_column(
     return base
 
 
-fn _node_constraint(node: NodeInput, idx: Int) -> Int:
+def _node_constraint(node: NodeInput, idx: Int) -> Int:
     if idx == 0:
         return node.constraint_1
     if idx == 1:
@@ -609,7 +609,7 @@ fn _node_constraint(node: NodeInput, idx: Int) -> Int:
     return node.constraint_6
 
 
-fn _elem_node(elem: ElementInput, idx: Int) -> Int:
+def _elem_node(elem: ElementInput, idx: Int) -> Int:
     if idx == 0:
         return elem.node_index_1
     if idx == 1:
@@ -623,7 +623,7 @@ fn _elem_node(elem: ElementInput, idx: Int) -> Int:
     return elem.extra_node_indices[idx - 4]
 
 
-fn _elem_material(elem: ElementInput, idx: Int) -> Int:
+def _elem_material(elem: ElementInput, idx: Int) -> Int:
     if idx == 0:
         return elem.material_1
     if idx == 1:
@@ -637,7 +637,7 @@ fn _elem_material(elem: ElementInput, idx: Int) -> Int:
     return elem.material_6
 
 
-fn _elem_damp_material(elem: ElementInput, idx: Int) -> Int:
+def _elem_damp_material(elem: ElementInput, idx: Int) -> Int:
     if idx == 0:
         return elem.damp_material_1
     if idx == 1:
@@ -651,7 +651,7 @@ fn _elem_damp_material(elem: ElementInput, idx: Int) -> Int:
     return elem.damp_material_6
 
 
-fn _mp_constraint_dof(mpc: MPConstraintInput, idx: Int) -> Int:
+def _mp_constraint_dof(mpc: MPConstraintInput, idx: Int) -> Int:
     if idx == 0:
         return mpc.dof_1
     if idx == 1:
@@ -665,7 +665,7 @@ fn _mp_constraint_dof(mpc: MPConstraintInput, idx: Int) -> Int:
     return mpc.dof_6
 
 
-fn _mp_constraint_rigid_constrained_dof(mpc: MPConstraintInput, idx: Int) -> Int:
+def _mp_constraint_rigid_constrained_dof(mpc: MPConstraintInput, idx: Int) -> Int:
     if idx == 0:
         return mpc.rigid_constrained_dof_1
     if idx == 1:
@@ -673,7 +673,7 @@ fn _mp_constraint_rigid_constrained_dof(mpc: MPConstraintInput, idx: Int) -> Int
     return mpc.rigid_constrained_dof_3
 
 
-fn _mp_constraint_rigid_retained_dof(mpc: MPConstraintInput, idx: Int) -> Int:
+def _mp_constraint_rigid_retained_dof(mpc: MPConstraintInput, idx: Int) -> Int:
     if idx == 0:
         return mpc.rigid_retained_dof_1
     if idx == 1:
@@ -681,7 +681,7 @@ fn _mp_constraint_rigid_retained_dof(mpc: MPConstraintInput, idx: Int) -> Int:
     return mpc.rigid_retained_dof_3
 
 
-fn _mp_constraint_rigid_matrix_entry(mpc: MPConstraintInput, row: Int, col: Int) -> Float64:
+def _mp_constraint_rigid_matrix_entry(mpc: MPConstraintInput, row: Int, col: Int) -> Float64:
     if row == 0:
         if col == 0:
             return mpc.rigid_matrix_11
@@ -701,14 +701,14 @@ fn _mp_constraint_rigid_matrix_entry(mpc: MPConstraintInput, row: Int, col: Int)
     return mpc.rigid_matrix_33
 
 
-fn _find_damping_input(dampings: List[DampingInput], tag: Int) -> Int:
+def _find_damping_input(dampings: List[DampingInput], tag: Int) -> Int:
     for i in range(len(dampings)):
         if dampings[i].tag == tag:
             return i
     return -1
 
 
-fn _elem_dof(elem: ElementInput, idx: Int) -> Int:
+def _elem_dof(elem: ElementInput, idx: Int) -> Int:
     if elem.type_tag == ElementTypeTag.SFIMVLEM and idx >= 6:
         return node_dof_index(elem.wall_internal_node_start + idx - 6, 1, 3)
     if idx == 0:
@@ -762,7 +762,7 @@ fn _elem_dof(elem: ElementInput, idx: Int) -> Int:
     return elem.extra_dofs[idx - 24]
 
 
-fn _element_accepts_beam_load(elem: ElementInput, ndm: Int, ndf: Int) -> Bool:
+def _element_accepts_beam_load(elem: ElementInput, ndm: Int, ndf: Int) -> Bool:
     if ndm == 2 and ndf == 3:
         return (
             elem.type_tag == ElementTypeTag.ElasticBeamColumn2d
@@ -778,7 +778,7 @@ fn _element_accepts_beam_load(elem: ElementInput, ndm: Int, ndf: Int) -> Bool:
     return False
 
 
-fn _validate_element_load_for_element(
+def _validate_element_load_for_element(
     load: ElementLoadInput, elem: ElementInput, ndm: Int, ndf: Int
 ):
     if load.type_tag == ElementLoadTypeTag.BeamThermal:
@@ -822,7 +822,7 @@ fn _validate_element_load_for_element(
     abort("unsupported element load type")
 
 
-fn resolve_uniform_excitations(
+def resolve_uniform_excitations(
     inputs: List[UniformExcitationInput], time_series: List[TimeSeriesInput], ndm: Int
 ) -> List[UniformExcitationInput]:
     if len(inputs) == 0:
@@ -840,7 +840,7 @@ fn resolve_uniform_excitations(
     return resolved^
 
 
-fn _build_element_load_index(
+def _build_element_load_index(
     element_loads: List[ElementLoadInput],
     typed_elements: List[ElementInput],
     elem_id_to_index: List[Int],
@@ -872,7 +872,7 @@ fn _build_element_load_index(
         next_slot[elem_index] += 1
 
 
-fn _accumulate_beam_element_lumped_mass(
+def _accumulate_beam_element_lumped_mass(
     elem: ElementInput,
     rho: Float64,
     typed_nodes: List[NodeInput],
@@ -906,7 +906,7 @@ fn _accumulate_beam_element_lumped_mass(
         m_total[node_dof_index(elem.node_index_2, 3, ndf)] += lump
 
 
-fn _accumulate_two_node_link_lumped_mass(
+def _accumulate_two_node_link_lumped_mass(
     elem: ElementInput, ndm: Int, ndf: Int, mut m_total: List[Float64]
 ):
     if elem.element_mass <= 0.0:
@@ -917,7 +917,7 @@ fn _accumulate_two_node_link_lumped_mass(
         m_total[node_dof_index(elem.node_index_2, d + 1, ndf)] += lump
 
 
-fn _elem_dir(elem: ElementInput, idx: Int) -> Int:
+def _elem_dir(elem: ElementInput, idx: Int) -> Int:
     if idx == 0:
         return elem.dir_1
     if idx == 1:
@@ -931,7 +931,7 @@ fn _elem_dir(elem: ElementInput, idx: Int) -> Int:
     return elem.dir_6
 
 
-fn _ensure_id_slot(mut table: List[Int], raw_id: Int):
+def _ensure_id_slot(mut table: List[Int], raw_id: Int):
     """Make `table[raw_id]` addressable, filling new slots with -1.
 
     Model ids are sparse and can run into the tens of millions. Growing the
@@ -947,7 +947,7 @@ fn _ensure_id_slot(mut table: List[Int], raw_id: Int):
     table.resize(grown, -1)
 
 
-fn _resolve_composite_definition(
+def _resolve_composite_definition(
     material_id: Int,
     materials: List[MaterialInput],
     mut definitions: List[UniMaterialDef],
@@ -993,7 +993,7 @@ fn _resolve_composite_definition(
     return index
 
 
-fn load_case_state_from_input(var input: CaseInput, progress_path: String) raises -> RunCaseState:
+def load_case_state_from_input(var input: CaseInput, progress_path: String) raises -> RunCaseState:
     var state = RunCaseState()
     var ndm = input.model.ndm
     var ndf = input.model.ndf
@@ -1640,7 +1640,7 @@ fn load_case_state_from_input(var input: CaseInput, progress_path: String) raise
         elem_id_to_index[eid] = i
 
     for i in range(elem_count):
-        var elem = typed_elements[i]
+        var elem = typed_elements[i].copy()
         if elem.section >= 0:
             elem.section = _remap_compact_index_or_abort(
                 elem.section, section_index_by_raw_id, "section"
@@ -1688,12 +1688,12 @@ fn load_case_state_from_input(var input: CaseInput, progress_path: String) raise
                     "element damp material",
                 ),
             )
-        typed_elements[i] = elem
+        typed_elements[i] = elem^
 
     var continuum_indices: List[Int] = []
     var has_force_beam_column2d = False
     for i in range(elem_count):
-        var elem = typed_elements[i]
+        var elem = typed_elements[i].copy()
         if elem.type_tag == ElementTypeTag.Unknown:
             abort("unsupported element type: " + elem.type)
 
@@ -2217,7 +2217,7 @@ fn load_case_state_from_input(var input: CaseInput, progress_path: String) raise
             if elem.thickness <= 0.0:
                 abort(elem.type + " requires thickness > 0")
             elem.dof_count = 2 * expected_nodes
-            var node_indices = [
+            var node_indices: List[_] = [
                 elem.node_index_1,
                 elem.node_index_2,
                 elem.node_index_3,
@@ -2261,7 +2261,7 @@ fn load_case_state_from_input(var input: CaseInput, progress_path: String) raise
         else:
             abort("unsupported element type: " + elem.type)
 
-        typed_elements[i] = elem
+        typed_elements[i] = elem^
 
     node_count = len(typed_nodes)
 
@@ -2275,7 +2275,7 @@ fn load_case_state_from_input(var input: CaseInput, progress_path: String) raise
     var elem_dof_pool: List[Int] = []
     elem_dof_pool.resize(total_elem_dofs, -1)
     for e in range(elem_count):
-        var elem = typed_elements[e]
+        var elem = typed_elements[e].copy()
         var offset = elem_dof_offsets[e]
         if elem.type_tag == ElementTypeTag.Continuum:
             for n in range(elem.node_count):
@@ -2325,7 +2325,7 @@ fn load_case_state_from_input(var input: CaseInput, progress_path: String) raise
     var elem_node_pool: List[Int] = []
     elem_node_pool.resize(total_elem_nodes, -1)
     for e in range(elem_count):
-        var elem = typed_elements[e]
+        var elem = typed_elements[e].copy()
         var offset = elem_node_offsets[e]
         for n in range(elem.node_count):
             elem_node_pool[offset + n] = _elem_node(elem, n)
@@ -2335,7 +2335,7 @@ fn load_case_state_from_input(var input: CaseInput, progress_path: String) raise
     var total_elem_materials = 0
     for e in range(elem_count):
         elem_material_offsets[e] = total_elem_materials
-        var elem = typed_elements[e]
+        var elem = typed_elements[e].copy()
         if elem.material_count > 0:
             total_elem_materials += elem.material_count
         elif elem.material >= 0:
@@ -2344,7 +2344,7 @@ fn load_case_state_from_input(var input: CaseInput, progress_path: String) raise
     var elem_material_pool: List[Int] = []
     elem_material_pool.resize(total_elem_materials, -1)
     for e in range(elem_count):
-        var elem = typed_elements[e]
+        var elem = typed_elements[e].copy()
         var offset = elem_material_offsets[e]
         if elem.material_count > 0:
             for m in range(elem.material_count):
@@ -2381,7 +2381,7 @@ fn load_case_state_from_input(var input: CaseInput, progress_path: String) raise
     elem_area.resize(elem_count, 0.0)
     elem_thickness.resize(elem_count, 0.0)
     for e in range(elem_count):
-        var elem = typed_elements[e]
+        var elem = typed_elements[e].copy()
         elem_type_tags[e] = elem.type_tag
         elem_geom_tags[e] = elem.geom_tag
         elem_section_ids[e] = elem.section
@@ -2468,7 +2468,7 @@ fn load_case_state_from_input(var input: CaseInput, progress_path: String) raise
     var used_nonelastic_uniaxial = False
     var force_beam_has_nonelastic = False
     for e in range(elem_count):
-        var elem = typed_elements[e]
+        var elem = typed_elements[e].copy()
         force_basic_offsets[e] = len(force_basic_q)
         force_basic_counts[e] = 0
         if elem.type_tag == ElementTypeTag.Truss:
@@ -2543,7 +2543,7 @@ fn load_case_state_from_input(var input: CaseInput, progress_path: String) raise
                 if not material.fsam:
                     abort("SFI_MVLEM requires an FSAM material for each panel")
                 var panel = material.fsam.value()
-                var tags = [panel.steel_x, panel.steel_y, panel.concrete]
+                var tags: List[_] = [panel.steel_x, panel.steel_y, panel.concrete]
                 var constituents: List[UniMaterialDef] = []
                 for tag in tags:
                     var material_index = _remap_compact_index_or_abort(
@@ -2753,7 +2753,11 @@ fn load_case_state_from_input(var input: CaseInput, progress_path: String) raise
             elif sec.type == "AggregatorSection2d":
                 var expected_state_count = _aggregator_section2d_expected_state_count(sec)
                 elem_uniaxial_counts[e] = expected_state_count
-                var mat_slots = [sec.axial_material, sec.shear_y_material, sec.flexural_material]
+                var mat_slots: List[_] = [
+                    sec.axial_material,
+                    sec.shear_y_material,
+                    sec.flexural_material,
+                ]
                 for s_idx in range(len(mat_slots)):
                     var mat_id = mat_slots[s_idx]
                     if mat_id < 0:
@@ -2771,7 +2775,7 @@ fn load_case_state_from_input(var input: CaseInput, progress_path: String) raise
             elif sec.type == "AggregatorSection3d":
                 var expected_state_count = _aggregator_section3d_expected_state_count(sec)
                 elem_uniaxial_counts[e] = expected_state_count
-                var mat_slots = [
+                var mat_slots: List[_] = [
                     sec.axial_material,
                     sec.shear_y_material,
                     sec.shear_z_material,
@@ -2807,7 +2811,7 @@ fn load_case_state_from_input(var input: CaseInput, progress_path: String) raise
     var layered_shell_instance_counts: List[Int] = []
     layered_shell_instance_counts.resize(len(layered_shell_section_defs), 0)
     for e in range(elem_count):
-        var elem = typed_elements[e]
+        var elem = typed_elements[e].copy()
         if elem.type_tag != ElementTypeTag.Shell:
             continue
         var sec_id = elem.section
@@ -2941,7 +2945,7 @@ fn load_case_state_from_input(var input: CaseInput, progress_path: String) raise
 
     shell_cache.continuum.accumulate_lumped_mass(M_total, M_rayleigh_total)
     for e in quad_elem_indices:
-        var elem = typed_elements[e]
+        var elem = typed_elements[e].copy()
         if (
             elem.type_tag == ElementTypeTag.QuadUP
             or elem.type_tag == ElementTypeTag.SSPBrickUP
@@ -2969,7 +2973,7 @@ fn load_case_state_from_input(var input: CaseInput, progress_path: String) raise
             M_rayleigh_total[dof] += quad.mass[i]
 
     for e in range(elem_count):
-        var elem = typed_elements[e]
+        var elem = typed_elements[e].copy()
         if elem.type_tag != ElementTypeTag.Shell:
             continue
         if elem.section < 0 or elem.section >= len(typed_sections_by_id):
@@ -2991,7 +2995,7 @@ fn load_case_state_from_input(var input: CaseInput, progress_path: String) raise
         var n1 = typed_nodes[elem.node_index_1]
         var n2 = typed_nodes[elem.node_index_2]
         var n3 = typed_nodes[elem.node_index_3]
-        var dofs = InlineArray[Int, 4](fill=0)
+        var dofs = Array[Int, 4](fill=0)
         dofs[0] = node_dof_index(elem.node_index_1, 1, ndf)
         dofs[1] = node_dof_index(elem.node_index_2, 1, ndf)
         dofs[2] = node_dof_index(elem.node_index_3, 1, ndf)
@@ -3492,7 +3496,7 @@ fn load_case_state_from_input(var input: CaseInput, progress_path: String) raise
             elem_free_pool[offset + d] = free_index[elem_dof_pool[offset + d]]
 
     for i in range(len(typed_elements)):
-        var elem = typed_elements[i]
+        var elem = typed_elements[i].copy()
         if elem.type_tag == ElementTypeTag.ZeroLength and elem.damping_tag >= 0:
             if _find_damping_input(dampings, elem.damping_tag) < 0:
                 abort("zeroLength damping not found")

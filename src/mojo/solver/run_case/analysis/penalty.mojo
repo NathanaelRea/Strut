@@ -1,13 +1,13 @@
-from collections import List
+from std.collections import List
 
 from solver.sparse_pattern import SparsePattern
 from solver.dof import node_dof_index, require_dof_in_range
 from solver.run_case.input_types import NodeInput, SupportMotionInput
 from solver.time_series import TimeSeriesInput, eval_time_series_input, find_time_series_input
-from os import abort
+from std.os import abort
 
 
-fn append_penalty_pairs(mut offsets: List[Int], mut pool: List[Int], mp_dofs: List[Int]):
+def append_penalty_pairs(mut offsets: List[Int], mut pool: List[Int], mp_dofs: List[Int]):
     for i in range(0, len(mp_dofs), 2):
         pool.append(mp_dofs[i])
         pool.append(mp_dofs[i + 1])
@@ -26,7 +26,7 @@ struct PenaltyConstraints(Movable):
     var alpha_sp: Float64
     var alpha_mp: Float64
 
-    fn __init__(out self):
+    def __init__(out self):
         self.sp_equations = []
         self.mp_equations = []
         self.stiffness = []
@@ -38,7 +38,7 @@ struct PenaltyConstraints(Movable):
         self.alpha_sp = 0.0
         self.alpha_mp = 0.0
 
-    fn prepare(
+    def prepare(
         mut self,
         pattern: SparsePattern,
         free_index: List[Int],
@@ -69,7 +69,7 @@ struct PenaltyConstraints(Movable):
             self.stiffness[pattern.require_slot(retained, constrained)] -= alpha_mp
             self.stiffness[pattern.require_slot(constrained, retained)] -= alpha_mp
 
-    fn add_motions(
+    def add_motions(
         mut self,
         motions: List[SupportMotionInput],
         nodes: List[NodeInput],
@@ -94,7 +94,7 @@ struct PenaltyConstraints(Movable):
             self.stiffness[pattern.diag_slot[eq]] += self.alpha_sp
         self.sp_target.resize(len(self.sp_equations) + len(self.motion_equations), 0.0)
 
-    fn update_targets(
+    def update_targets(
         mut self,
         time: Float64,
         scale: Float64,
@@ -112,7 +112,7 @@ struct PenaltyConstraints(Movable):
                     eval_time_series_input(series[index], time, values, times)
                 )
 
-    fn subtract_force(
+    def subtract_force(
         self,
         u: List[Float64],
         mut residual: List[Float64],

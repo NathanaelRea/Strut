@@ -1,5 +1,5 @@
-from collections import List
-from os import abort
+from std.collections import List
+from std.os import abort
 
 from elements import link_orientation_matrix
 from materials import UniMaterialState
@@ -23,7 +23,7 @@ from solver.time_series import TimeSeriesInput, eval_time_series_input
 from tag_types import ElementTypeTag
 
 
-fn _linear_link_damping(elem: ElementInput, m: Int, materials: List[MaterialInput]) -> Float64:
+def _linear_link_damping(elem: ElementInput, m: Int, materials: List[MaterialInput]) -> Float64:
     var result = 0.0
     if elem.has_viscous_material:
         var material = materials[_elem_material(elem, m)]
@@ -34,7 +34,7 @@ fn _linear_link_damping(elem: ElementInput, m: Int, materials: List[MaterialInpu
     return result
 
 
-fn _assemble_zero_length_damping_element(
+def _assemble_zero_length_damping_element(
     elem: ElementInput,
     nodes: List[NodeInput],
     ndf: Int,
@@ -78,7 +78,7 @@ fn _assemble_zero_length_damping_element(
                     C[dof_map[i]][dof_map[j]] += ri * eta * rj
 
 
-fn assemble_zero_length_damping_typed(
+def assemble_zero_length_damping_typed(
     nodes: List[NodeInput],
     elements: List[ElementInput],
     materials_by_id: List[MaterialInput],
@@ -95,7 +95,7 @@ fn assemble_zero_length_damping_typed(
         if len(C[i]) != total_dofs:
             abort("invalid damping matrix column count")
     for e in range(len(elements)):
-        var elem = elements[e]
+        var elem = elements[e].copy()
         if elem.type_tag != ElementTypeTag.ZeroLength:
             continue
         if elem.damp_material_count <= 0 and not elem.has_viscous_material:
@@ -103,14 +103,14 @@ fn assemble_zero_length_damping_typed(
         _assemble_zero_length_damping_element(elem, nodes, ndf, ndm, materials_by_id, C)
 
 
-fn _find_damping_input(dampings: List[DampingInput], tag: Int) -> Int:
+def _find_damping_input(dampings: List[DampingInput], tag: Int) -> Int:
     for i in range(len(dampings)):
         if dampings[i].tag == tag:
             return i
     return -1
 
 
-fn _zero_length_secstif_active(
+def _zero_length_secstif_active(
     damping: DampingInput,
     time: Float64,
     dt: Float64,
@@ -133,7 +133,7 @@ fn _zero_length_secstif_active(
     return factor
 
 
-fn assemble_zero_length_damping_committed_typed(
+def assemble_zero_length_damping_committed_typed(
     nodes: List[NodeInput],
     elements: List[ElementInput],
     dampings: List[DampingInput],
@@ -154,7 +154,7 @@ fn assemble_zero_length_damping_committed_typed(
     _zero_matrix(K_damp)
     _zero_vector(F_committed)
     for e in range(len(elements)):
-        var elem = elements[e]
+        var elem = elements[e].copy()
         if elem.type_tag != ElementTypeTag.ZeroLength or elem.damping_tag < 0:
             continue
         var damping_index = _find_damping_input(dampings, elem.damping_tag)
@@ -214,7 +214,7 @@ fn assemble_zero_length_damping_committed_typed(
                         K_damp[dof_map[i]][dof_map[j]] += ri * tangent * rj
 
 
-fn assemble_zero_length_damping_trial_typed(
+def assemble_zero_length_damping_trial_typed(
     nodes: List[NodeInput],
     elements: List[ElementInput],
     dampings: List[DampingInput],
@@ -235,7 +235,7 @@ fn assemble_zero_length_damping_trial_typed(
     _zero_matrix(K_damp)
     _zero_vector(F_damp)
     for e in range(len(elements)):
-        var elem = elements[e]
+        var elem = elements[e].copy()
         if elem.type_tag != ElementTypeTag.ZeroLength or elem.damping_tag < 0:
             continue
         var damping_index = _find_damping_input(dampings, elem.damping_tag)
@@ -295,14 +295,14 @@ fn assemble_zero_length_damping_trial_typed(
                         K_damp[dof_map[i]][dof_map[j]] += ri * tangent * rj
 
 
-fn _zero_flat_prefix(mut values: List[Float64], count: Int):
+def _zero_flat_prefix(mut values: List[Float64], count: Int):
     if len(values) < count:
         values.resize(count, 0.0)
     for i in range(count):
         values[i] = 0.0
 
 
-fn assemble_zero_length_damping_sparse[
+def assemble_zero_length_damping_sparse[
     S: ElementMatrixSink
 ](
     nodes: List[NodeInput],
@@ -318,7 +318,7 @@ fn assemble_zero_length_damping_sparse[
     """Zero-length `-dampMats` viscous matrix scattered into `sink`."""
     sink.zero_matrix()
     for e in range(len(elements)):
-        var elem = elements[e]
+        var elem = elements[e].copy()
         if elem.type_tag != ElementTypeTag.ZeroLength:
             continue
         if elem.damp_material_count <= 0 and not elem.has_viscous_material:
@@ -359,7 +359,7 @@ fn assemble_zero_length_damping_sparse[
         sink.add_element_matrix_flat(e, elem_free_pool, elem_free_offsets[e], n, k_flat)
 
 
-fn assemble_zero_length_damping_secstif_sparse[
+def assemble_zero_length_damping_secstif_sparse[
     S: ElementMatrixSink
 ](
     nodes: List[NodeInput],
@@ -395,7 +395,7 @@ fn assemble_zero_length_damping_secstif_sparse[
         sink.zero_matrix()
     _zero_vector(F_damp)
     for e in range(len(elements)):
-        var elem = elements[e]
+        var elem = elements[e].copy()
         if elem.type_tag != ElementTypeTag.ZeroLength or elem.damping_tag < 0:
             continue
         var damping_index = _find_damping_input(dampings, elem.damping_tag)

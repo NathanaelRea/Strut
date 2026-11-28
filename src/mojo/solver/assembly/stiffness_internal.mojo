@@ -1,7 +1,7 @@
-from collections import List
-from math import hypot, sqrt
-from os import abort
-from time import perf_counter_ns
+from std.collections import List
+from std.math import hypot, sqrt
+from std.os import abort
+from std.time import perf_counter_ns
 
 from elements import (
     ForceBeamColumn2dScratch,
@@ -88,7 +88,7 @@ from sections import (
 from tag_types import BeamIntegrationTag, ElementTypeTag, GeomTransfTag
 
 
-fn _eval_zero_length_section3d(
+def _eval_zero_length_section3d(
     sec: SectionInput,
     sec_id: Int,
     uniaxial_defs: List[UniMaterialDef],
@@ -192,7 +192,7 @@ fn _eval_zero_length_section3d(
         )
 
 
-fn assemble_global_stiffness_typed(
+def assemble_global_stiffness_typed(
     nodes: List[NodeInput],
     elements: List[ElementInput],
     sections_by_id: List[SectionInput],
@@ -257,7 +257,7 @@ fn assemble_global_stiffness_typed(
     )
 
 
-fn assemble_global_stiffness_typed(
+def assemble_global_stiffness_typed(
     nodes: List[NodeInput],
     elements: List[ElementInput],
     element_loads: List[ElementLoadInput],
@@ -334,7 +334,7 @@ fn assemble_global_stiffness_typed(
     return K^
 
 
-fn assemble_link_stiffness_typed(
+def assemble_link_stiffness_typed(
     nodes: List[NodeInput],
     elements: List[ElementInput],
     sections_by_id: List[SectionInput],
@@ -420,7 +420,7 @@ fn assemble_link_stiffness_typed(
     )
 
 
-fn assemble_internal_forces_typed_soa(
+def assemble_internal_forces_typed_soa(
     nodes: List[NodeInput],
     elements: List[ElementInput],
     node_x: List[Float64],
@@ -531,7 +531,7 @@ fn assemble_internal_forces_typed_soa(
     )
 
 
-fn assemble_internal_forces_typed_soa(
+def assemble_internal_forces_typed_soa(
     nodes: List[NodeInput],
     elements: List[ElementInput],
     node_x: List[Float64],
@@ -647,7 +647,7 @@ fn assemble_internal_forces_typed_soa(
     )
 
 
-fn assemble_internal_forces_typed_soa(
+def assemble_internal_forces_typed_soa(
     nodes: List[NodeInput],
     elements: List[ElementInput],
     node_x: List[Float64],
@@ -794,7 +794,7 @@ fn assemble_internal_forces_typed_soa(
     return F_int^
 
 
-fn assemble_internal_forces_typed(
+def assemble_internal_forces_typed(
     nodes: List[NodeInput],
     elements: List[ElementInput],
     sections_by_id: List[SectionInput],
@@ -859,7 +859,7 @@ fn assemble_internal_forces_typed(
     )
 
 
-fn assemble_internal_forces_typed(
+def assemble_internal_forces_typed(
     nodes: List[NodeInput],
     elements: List[ElementInput],
     element_loads: List[ElementLoadInput],
@@ -936,7 +936,7 @@ fn assemble_internal_forces_typed(
     return F_int^
 
 
-fn assemble_global_stiffness_typed_soa(
+def assemble_global_stiffness_typed_soa(
     nodes: List[NodeInput],
     elements: List[ElementInput],
     node_x: List[Float64],
@@ -1054,7 +1054,7 @@ fn assemble_global_stiffness_typed_soa(
     )
 
 
-fn assemble_global_stiffness_typed_soa(
+def assemble_global_stiffness_typed_soa(
     nodes: List[NodeInput],
     elements: List[ElementInput],
     node_x: List[Float64],
@@ -1197,7 +1197,7 @@ fn assemble_global_stiffness_typed_soa(
     return K^
 
 
-fn assemble_global_stiffness_and_internal_soa(
+def assemble_global_stiffness_and_internal_soa(
     nodes: List[NodeInput],
     elements: List[ElementInput],
     node_x: List[Float64],
@@ -1337,7 +1337,7 @@ fn assemble_global_stiffness_and_internal_soa(
     )
 
 
-fn assemble_global_stiffness_and_internal_soa(
+def assemble_global_stiffness_and_internal_soa(
     nodes: List[NodeInput],
     elements: List[ElementInput],
     node_x: List[Float64],
@@ -1586,8 +1586,8 @@ fn assemble_global_stiffness_and_internal_soa(
             )
             var N = state.sig_t * A
             var k = state.tangent_t * A / L
-            var dof_map = [d0, d1, d2, d3]
-            var k_global = [
+            var dof_map: List[_] = [d0, d1, d2, d3]
+            var k_global: List[_] = [
                 [k * c * c, k * c * s, -k * c * c, -k * c * s],
                 [k * c * s, k * s * s, -k * c * s, -k * s * s],
                 [-k * c * c, -k * c * s, k * c * c, k * c * s],
@@ -1637,8 +1637,8 @@ fn assemble_global_stiffness_and_internal_soa(
             )
             var N = state.sig_t * A
             var k = state.tangent_t * A / L
-            var dof_map = [d0, d1, d2, d3, d4, d5]
-            var k_global = [
+            var dof_map: List[_] = [d0, d1, d2, d3, d4, d5]
+            var k_global: List[_] = [
                 [k * l * l, k * l * m, k * l * n, -k * l * l, -k * l * m, -k * l * n],
                 [k * l * m, k * m * m, k * m * n, -k * l * m, -k * m * m, -k * m * n],
                 [k * l * n, k * m * n, k * n * n, -k * l * n, -k * m * n, -k * n * n],
@@ -2074,7 +2074,7 @@ fn assemble_global_stiffness_and_internal_soa(
 
 
 @always_inline
-fn _truss_flat_stiffness[
+def _truss_flat_stiffness[
     dim: Int
 ](k: Float64, cosines: SIMD[DType.float64, 4], mut k_flat: List[Float64]):
     """Truss global stiffness into `k_flat` (row-major, 2*dim square).
@@ -2082,7 +2082,7 @@ fn _truss_flat_stiffness[
     Entry (a, b) is `+-k * u[min] * u[max]` with `u` the direction cosines of
     the local DOFs, evaluated in the same order as the list-literal form.
     """
-    alias count = 2 * dim
+    comptime count = 2 * dim
     for a in range(count):
         var ia = a % dim
         for b in range(count):
@@ -2098,7 +2098,7 @@ fn _truss_flat_stiffness[
             k_flat[a * count + b] = value
 
 
-fn _assemble_corot_truss(
+def _assemble_corot_truss(
     ndm: Int,
     dof_count: Int,
     dof_offset: Int,
@@ -2146,7 +2146,7 @@ fn _assemble_corot_truss(
             k_flat[(i + stride) * dof_count + stride + j] = kij
 
 
-fn assemble_global_stiffness_and_internal_native_soa[
+def assemble_global_stiffness_and_internal_native_soa[
     S: ElementMatrixSink
 ](
     nodes: List[NodeInput],
@@ -2881,7 +2881,7 @@ fn assemble_global_stiffness_and_internal_native_soa[
     )
 
 
-fn assemble_global_stiffness_and_internal(
+def assemble_global_stiffness_and_internal(
     nodes: List[NodeInput],
     elements: List[ElementInput],
     sections_by_id: List[SectionInput],
@@ -2950,7 +2950,7 @@ fn assemble_global_stiffness_and_internal(
     )
 
 
-fn assemble_global_stiffness_and_internal(
+def assemble_global_stiffness_and_internal(
     nodes: List[NodeInput],
     elements: List[ElementInput],
     element_loads: List[ElementLoadInput],
@@ -3031,7 +3031,7 @@ fn assemble_global_stiffness_and_internal(
     )
 
 
-fn assemble_global_stiffness_and_internal(
+def assemble_global_stiffness_and_internal(
     nodes: List[NodeInput],
     elements: List[ElementInput],
     sections_by_id: List[SectionInput],
@@ -3110,7 +3110,7 @@ fn assemble_global_stiffness_and_internal(
     )
 
 
-fn assemble_global_stiffness_and_internal(
+def assemble_global_stiffness_and_internal(
     nodes: List[NodeInput],
     elements: List[ElementInput],
     element_loads: List[ElementLoadInput],
@@ -3191,7 +3191,7 @@ fn assemble_global_stiffness_and_internal(
     )
 
 
-fn _assemble_global_stiffness_and_internal_filtered(
+def _assemble_global_stiffness_and_internal_filtered(
     nodes: List[NodeInput],
     elements: List[ElementInput],
     element_loads: List[ElementLoadInput],
@@ -3249,7 +3249,7 @@ fn _assemble_global_stiffness_and_internal_filtered(
     var force_beam_column3d_scratch = Frame3dAssemblyScratch()
 
     for e in range(elem_count):
-        var elem = elements[e]
+        var elem = elements[e].copy()
         if not _assembly_filter_accepts_element(elem, filter_mode):
             continue
         var elem_type = elem.type_tag
@@ -3341,7 +3341,7 @@ fn _assemble_global_stiffness_and_internal_filtered(
                     abort("zero-length element")
                 var c = dx / L
                 var s = dy / L
-                var dof_map = [
+                var dof_map: List[_] = [
                     _elem_dof(elem, 0),
                     _elem_dof(elem, 1),
                     _elem_dof(elem, 2),
@@ -3352,7 +3352,7 @@ fn _assemble_global_stiffness_and_internal_filtered(
                 uniaxial_set_trial_strain(mat_def, state, eps)
                 var N = state.sig_t * A
                 var k = state.tangent_t * A / L
-                var k_global = [
+                var k_global: List[_] = [
                     [k * c * c, k * c * s, -k * c * c, -k * c * s],
                     [k * c * s, k * s * s, -k * c * s, -k * s * s],
                     [-k * c * c, -k * c * s, k * c * c, k * c * s],
@@ -3377,7 +3377,7 @@ fn _assemble_global_stiffness_and_internal_filtered(
                 var l = dx / L
                 var m = dy / L
                 var n = dz / L
-                var dof_map = [
+                var dof_map: List[_] = [
                     _elem_dof(elem, 0),
                     _elem_dof(elem, 1),
                     _elem_dof(elem, 2),
@@ -3394,7 +3394,7 @@ fn _assemble_global_stiffness_and_internal_filtered(
                 uniaxial_set_trial_strain(mat_def, state, eps)
                 var N = state.sig_t * A
                 var k = state.tangent_t * A / L
-                var k_global = [
+                var k_global: List[_] = [
                     [k * l * l, k * l * m, k * l * n, -k * l * l, -k * l * m, -k * l * n],
                     [k * l * m, k * m * m, k * m * n, -k * l * m, -k * m * m, -k * m * n],
                     [k * l * n, k * m * n, k * n * n, -k * l * n, -k * m * n, -k * n * n],
@@ -3461,7 +3461,7 @@ fn _assemble_global_stiffness_and_internal_filtered(
             var elem_offset = elem_uniaxial_offsets[e]
             var elem_state_count = elem_uniaxial_counts[e]
             if elem.dof_count == 12:
-                var d = [
+                var d: List[_] = [
                     _elem_dof(elem, 0),
                     _elem_dof(elem, 1),
                     _elem_dof(elem, 2),
@@ -3516,7 +3516,7 @@ fn _assemble_global_stiffness_and_internal_filtered(
                     F_int[da2] += fa
                 continue
 
-            var dof_map = [
+            var dof_map: List[_] = [
                 _elem_dof(elem, 0),
                 _elem_dof(elem, 1),
                 _elem_dof(elem, 2),
@@ -3654,7 +3654,7 @@ fn _assemble_global_stiffness_and_internal_filtered(
             abort("unsupported element type tag")
 
 
-fn assemble_link_stiffness_native[
+def assemble_link_stiffness_native[
     S: ElementMatrixSink
 ](
     nodes: List[NodeInput],

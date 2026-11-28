@@ -28,6 +28,8 @@ REPO_ROOT = SCRIPT_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from mojo_target import MOJO_FP_MODE_ARGS  # noqa: E402
+
 BUILD_DIR = REPO_ROOT / "build" / "strut"
 SAMPLER_SRC = SCRIPT_DIR / "profiling" / "usample.c"
 SAMPLER_BIN = BUILD_DIR / "usample"
@@ -69,6 +71,7 @@ def _ensure_line_table_solver() -> Path:
                 "mojo",
                 "build",
                 "-g1",
+                *MOJO_FP_MODE_ARGS,
                 str(REPO_ROOT / "src" / "mojo" / "strut.mojo"),
                 "-o",
                 str(SOLVER_BIN),

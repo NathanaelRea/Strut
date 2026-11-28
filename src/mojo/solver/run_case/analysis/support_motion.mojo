@@ -1,5 +1,5 @@
-from collections import List
-from os import abort
+from std.collections import List
+from std.os import abort
 
 from solver.dof import node_dof_index, require_dof_in_range
 from solver.run_case.input_types import NodeInput, SupportMotionInput
@@ -14,7 +14,7 @@ struct SupportKinematics(Movable):
     var velocity: List[Float64]
     var acceleration: List[Float64]
 
-    fn __init__(
+    def __init__(
         out self,
         motions: List[SupportMotionInput],
         nodes: List[NodeInput],
@@ -40,7 +40,7 @@ struct SupportKinematics(Movable):
             self.velocity.append(0.0)
             self.acceleration.append(0.0)
 
-    fn update(
+    def update(
         mut self,
         time: Float64,
         series: List[TimeSeriesInput],
@@ -55,12 +55,12 @@ struct SupportKinematics(Movable):
                 time, self.accelerations[i], series, values, times
             )
 
-    fn apply(self, mut v: List[Float64], mut a: List[Float64]):
+    def apply(self, mut v: List[Float64], mut a: List[Float64]):
         for i in range(len(self.dofs)):
             v[self.dofs[i]] = self.velocity[i]
             a[self.dofs[i]] = self.acceleration[i]
 
-    fn subtract_force(
+    def subtract_force(
         self,
         columns: List[Float64],
         response: List[Float64],
@@ -77,7 +77,7 @@ struct SupportKinematics(Movable):
             residual[row] -= scale * force
 
 
-fn _support_series_index(series: List[TimeSeriesInput], tag: Int) -> Int:
+def _support_series_index(series: List[TimeSeriesInput], tag: Int) -> Int:
     if tag < 0:
         return -1
     var index = find_time_series_input(series, tag)
@@ -86,7 +86,7 @@ fn _support_series_index(series: List[TimeSeriesInput], tag: Int) -> Int:
     return index
 
 
-fn _support_series_value(
+def _support_series_value(
     time: Float64,
     index: Int,
     series: List[TimeSeriesInput],

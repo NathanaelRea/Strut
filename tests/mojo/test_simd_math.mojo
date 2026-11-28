@@ -1,18 +1,18 @@
 """Tests for simd_math against libm reference values (generated with Python math)."""
 
-from math import isinf
-from testing import assert_equal, assert_true, TestSuite
+from std.math import isinf
+from std.testing import assert_equal, assert_true, TestSuite
 
 from simd_math import pow_nonneg, simd_exp, simd_log, simd_pow_nonneg
 
 
-fn _relative_error(got: Float64, expected: Float64) -> Float64:
+def _relative_error(got: Float64, expected: Float64) -> Float64:
     if expected == 0.0:
         return abs(got)
     return abs(got - expected) / abs(expected)
 
 
-fn _pow_reference() -> List[Float64]:
+def _pow_reference() -> List[Float64]:
     return [
         4.0,
         0.5,
@@ -500,7 +500,7 @@ fn _pow_reference() -> List[Float64]:
     ]
 
 
-fn _log_reference() -> List[Float64]:
+def _log_reference() -> List[Float64]:
     return [
         1.0,
         0.0,
@@ -605,7 +605,7 @@ fn _log_reference() -> List[Float64]:
     ]
 
 
-fn _exp_reference() -> List[Float64]:
+def _exp_reference() -> List[Float64]:
     return [
         0.0,
         1.0,
@@ -710,7 +710,7 @@ fn _exp_reference() -> List[Float64]:
     ]
 
 
-def test_pow_matches_libm_in_every_lane_and_width():
+def test_pow_matches_libm_in_every_lane_and_width() raises:
     var reference = _pow_reference()
     var count = len(reference) // 3
     for i in range(count):
@@ -725,7 +725,7 @@ def test_pow_matches_libm_in_every_lane_and_width():
             assert_equal(wide[lane], scalar[0])
 
 
-def test_pow_is_far_tighter_than_one_part_in_a_billion_for_material_exponents():
+def test_pow_is_far_tighter_than_one_part_in_a_billion_for_material_exponents() raises:
     # Regression guard for the reason this module exists: the builtin `**` is
     # off by up to 3e-8 for fractional exponents.
     var root = simd_pow_nonneg[4](
@@ -737,7 +737,7 @@ def test_pow_is_far_tighter_than_one_part_in_a_billion_for_material_exponents():
     assert_true(_relative_error(root[3], 1.5) <= 4.0e-16)
 
 
-def test_pow_zero_base_conventions():
+def test_pow_zero_base_conventions() raises:
     var got = simd_pow_nonneg[4](
         SIMD[DType.float64, 4](0.0), SIMD[DType.float64, 4](2.0, 0.8, 0.0, -1.0)
     )
@@ -747,7 +747,7 @@ def test_pow_zero_base_conventions():
     assert_true(isinf(got[3]) and got[3] > 0.0)
 
 
-def test_pow_mixed_lanes_do_not_disturb_each_other():
+def test_pow_mixed_lanes_do_not_disturb_each_other() raises:
     var x = SIMD[DType.float64, 8](0.0, 1.0, 2.0, 1.0e-310, 4.0, 0.5, 1.0e300, 9.0)
     var y = SIMD[DType.float64, 8](2.0, 123.0, 10.0, 0.8, 0.5, -3.0, 1.5, 0.5)
     var got = simd_pow_nonneg[8](x, y)
@@ -760,7 +760,7 @@ def test_pow_mixed_lanes_do_not_disturb_each_other():
     assert_true(isinf(got[6]))
 
 
-def test_scalar_pow_is_bit_identical_to_the_simd_lanes():
+def test_scalar_pow_is_bit_identical_to_the_simd_lanes() raises:
     # Scalar and SIMD material paths must agree exactly, so they share one pow.
     var reference = _pow_reference()
     var count = len(reference) // 3
@@ -772,7 +772,7 @@ def test_scalar_pow_is_bit_identical_to_the_simd_lanes():
         assert_equal(pow_nonneg(x, y), wide[7])
 
 
-def test_log_matches_libm_within_two_ulp():
+def test_log_matches_libm_within_two_ulp() raises:
     var reference = _log_reference()
     var count = len(reference) // 2
     for i in range(count):
@@ -786,7 +786,7 @@ def test_log_matches_libm_within_two_ulp():
         assert_equal(got[7], got[0])
 
 
-def test_exp_matches_libm_within_two_ulp():
+def test_exp_matches_libm_within_two_ulp() raises:
     var reference = _exp_reference()
     var count = len(reference) // 2
     for i in range(count):
@@ -797,7 +797,7 @@ def test_exp_matches_libm_within_two_ulp():
         assert_equal(got[7], got[0])
 
 
-def test_exp_saturates_outside_the_float64_range():
+def test_exp_saturates_outside_the_float64_range() raises:
     var got = simd_exp[4](SIMD[DType.float64, 4](800.0, -800.0, 710.0, -746.0))
     assert_true(isinf(got[0]) and got[0] > 0.0)
     assert_equal(got[1], 0.0)
@@ -805,5 +805,5 @@ def test_exp_saturates_outside_the_float64_range():
     assert_equal(got[3], 0.0)
 
 
-def main():
+def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

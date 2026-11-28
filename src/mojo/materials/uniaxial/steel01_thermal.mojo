@@ -1,11 +1,11 @@
-from math import sqrt
-from os import abort
-from utils import StaticTuple
+from std.math import sqrt
+from std.os import abort
+from std.utils import StaticTuple
 
 from materials.uniaxial.core import UniMaterialDefinition, UniMaterialPointState
 
 
-alias _MACHINE_EPSILON = 2.220446049250313e-16
+comptime _MACHINE_EPSILON = 2.220446049250313e-16
 
 
 @fieldwise_init
@@ -16,7 +16,7 @@ struct Steel01ThermalProperties(Copyable, Movable):
     var elongation: Float64
 
 
-fn steel01_thermal_properties(
+def steel01_thermal_properties(
     mat: UniMaterialDefinition, temperature: Float64
 ) -> Steel01ThermalProperties:
     if temperature >= 1200.0:
@@ -63,7 +63,7 @@ struct _Steel01ThermalEnvelope(Copyable, Movable):
     var b: Float64
     var c: Float64
 
-    fn __init__(out self, properties: Steel01ThermalProperties):
+    def __init__(out self, properties: Steel01ThermalProperties):
         self.modulus = properties.modulus
         self.proportional_stress = properties.proportional_stress
         self.proportional_strain = self.proportional_stress / self.modulus
@@ -74,7 +74,7 @@ struct _Steel01ThermalEnvelope(Copyable, Movable):
         self.b = sqrt(self.c * span * self.modulus + self.c * self.c)
         self.a = span * (span + self.c / self.modulus)
 
-    fn sample(self, index: Int) -> (Float64, Float64):
+    def sample(self, index: Int) -> Tuple[Float64, Float64]:
         var strain = self.proportional_strain + Float64(index) * self.increment
         var distance = 0.02 - strain
         var stress = (
@@ -84,7 +84,7 @@ struct _Steel01ThermalEnvelope(Copyable, Movable):
         )
         return (strain, stress)
 
-    fn upper_strain(self, plastic_strain: Float64) -> Float64:
+    def upper_strain(self, plastic_strain: Float64) -> Float64:
         var low = 0
         var high = 500
         while high - low > 1:
@@ -100,7 +100,7 @@ struct _Steel01ThermalEnvelope(Copyable, Movable):
         var plastic_b = b[0] - b[1] / self.modulus
         return a[0] + (plastic_strain - plastic_a) * (b[0] - a[0]) / (plastic_b - plastic_a)
 
-    fn stress_and_tangent(self, strain: Float64) -> (Float64, Float64):
+    def stress_and_tangent(self, strain: Float64) -> Tuple[Float64, Float64]:
         var segment = 0
         if strain >= self.proportional_strain and strain <= 0.02:
             segment = min(Int((strain - self.proportional_strain) / self.increment), 499)
@@ -110,7 +110,7 @@ struct _Steel01ThermalEnvelope(Copyable, Movable):
         return (a[1] + tangent * (strain - a[0]), abs(tangent))
 
 
-fn steel01_thermal_set_trial(
+def steel01_thermal_set_trial(
     mat: UniMaterialDefinition,
     mut state: UniMaterialPointState,
     total_strain: Float64,

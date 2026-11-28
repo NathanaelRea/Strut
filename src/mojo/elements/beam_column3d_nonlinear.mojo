@@ -1,6 +1,6 @@
-from collections import List
-from math import sqrt
-from os import abort
+from std.collections import List
+from std.math import sqrt
+from std.os import abort
 
 from elements.beam_loads import beam3d_basic_fixed_end_and_reactions
 from elements.beam_integration import beam_integration_cache_ensure, beam_integration_rule
@@ -31,9 +31,9 @@ from sections import (
 
 
 @always_inline
-fn _section_kinematics_at_xi_static(
+def _section_kinematics_at_xi_static(
     u_local: Beam3dVec12, inv_L: Float64, inv_L2: Float64, xi: Float64
-) -> (Float64, Float64, Float64, Float64, Float64, Float64):
+) -> Tuple[Float64, Float64, Float64, Float64, Float64, Float64]:
     var t = (-6.0 + 12.0 * xi) * inv_L2
     var r_i = (4.0 - 6.0 * xi) * inv_L
     var r_j = (2.0 - 6.0 * xi) * inv_L
@@ -44,7 +44,7 @@ fn _section_kinematics_at_xi_static(
 
 
 @always_inline
-fn _write_disp_k_local_row_pair(
+def _write_disp_k_local_row_pair(
     row: Int,
     neg_row: Int,
     c0: Float64,
@@ -86,7 +86,7 @@ fn _write_disp_k_local_row_pair(
 
 
 @always_inline
-fn _write_disp_k_local_row_single(
+def _write_disp_k_local_row_single(
     row: Int,
     c0: Float64,
     c1: Float64,
@@ -112,7 +112,7 @@ fn _write_disp_k_local_row_single(
     k_local[rb + 11] = c11
 
 
-fn beam_column3d_fiber_global_tangent_and_internal(
+def beam_column3d_fiber_global_tangent_and_internal(
     x1: Float64,
     y1: Float64,
     z1: Float64,
@@ -164,7 +164,7 @@ fn beam_column3d_fiber_global_tangent_and_internal(
     )
 
 
-fn beam_column3d_fiber_global_tangent_and_internal(
+def beam_column3d_fiber_global_tangent_and_internal(
     x1: Float64,
     y1: Float64,
     z1: Float64,
@@ -230,7 +230,7 @@ fn beam_column3d_fiber_global_tangent_and_internal(
     )
 
 
-fn beam_column3d_fiber_global_tangent_and_internal(
+def beam_column3d_fiber_global_tangent_and_internal(
     elem_index: Int,
     x1: Float64,
     y1: Float64,
@@ -298,7 +298,7 @@ fn beam_column3d_fiber_global_tangent_and_internal(
     )
 
 
-fn beam_column3d_fiber_global_tangent_and_internal(
+def beam_column3d_fiber_global_tangent_and_internal(
     elem_index: Int,
     x1: Float64,
     y1: Float64,
@@ -450,8 +450,8 @@ fn beam_column3d_fiber_global_tangent_and_internal(
     var xis_ptr = scratch.integration_cache.xis.unsafe_ptr()
     var weights_ptr = scratch.integration_cache.weights.unsafe_ptr()
     for ip in range(num_int_pts):
-        var xi = xis_ptr[ip]
-        var weight = weights_ptr[ip]
+        var xi = xis_ptr[unsafe_offset=ip]
+        var weight = weights_ptr[unsafe_offset=ip]
         var wL = weight * L
         var kin = _section_kinematics_at_xi_static(scratch.u_local, inv_L, inv_L2, xi)
         var eps0 = kin[0]
@@ -685,7 +685,7 @@ fn beam_column3d_fiber_global_tangent_and_internal(
     _beam3d_transform_f_local_to_global_static(scratch.R, scratch.f_local, f_global_out)
 
 
-fn beam_column3d_fiber_section_response(
+def beam_column3d_fiber_section_response(
     x1: Float64,
     y1: Float64,
     z1: Float64,

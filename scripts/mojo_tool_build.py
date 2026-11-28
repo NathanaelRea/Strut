@@ -13,7 +13,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from mojo_target import mojo_target_args
+from mojo_target import MOJO_FP_MODE_ARGS, mojo_target_args
 
 
 def _latest_mtime(sources: list[Path]) -> float:
@@ -63,6 +63,7 @@ def ensure_built(
             "mojo",
             "build",
             *target_args,
+            *MOJO_FP_MODE_ARGS,
             str(entry),
             "-o",
             str(tmp_path),

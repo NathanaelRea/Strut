@@ -1,5 +1,5 @@
-from collections import List
-from os import abort
+from std.collections import List
+from std.os import abort
 from solver.simd_contiguous import (
     axpy_float64_segments,
     dot_float64_segments,
@@ -7,7 +7,7 @@ from solver.simd_contiguous import (
 )
 
 
-fn banded_matrix(n: Int, bw: Int) -> List[List[Float64]]:
+def banded_matrix(n: Int, bw: Int) -> List[List[Float64]]:
     var width = bw * 2 + 1
     var mat: List[List[Float64]] = []
     for _ in range(n):
@@ -17,7 +17,7 @@ fn banded_matrix(n: Int, bw: Int) -> List[List[Float64]]:
     return mat^
 
 
-fn banded_add(mut mat: List[List[Float64]], bw: Int, i: Int, j: Int, value: Float64):
+def banded_add(mut mat: List[List[Float64]], bw: Int, i: Int, j: Int, value: Float64):
     var offset = j - i + bw
     var width = bw * 2 + 1
     if offset < 0 or offset >= width:
@@ -25,7 +25,7 @@ fn banded_add(mut mat: List[List[Float64]], bw: Int, i: Int, j: Int, value: Floa
     mat[i][offset] += value
 
 
-fn banded_gaussian_elimination(
+def banded_gaussian_elimination(
     mut mat: List[List[Float64]], bw: Int, mut b: List[Float64]
 ) -> List[Float64]:
     var n = len(b)
@@ -94,7 +94,7 @@ fn banded_gaussian_elimination(
     return x^
 
 
-fn estimate_bandwidth_typed(
+def estimate_bandwidth_typed(
     dof_offsets: List[Int], dof_pool: List[Int], free_index: List[Int]
 ) -> Int:
     var max_bw = 0

@@ -1,10 +1,10 @@
-from os import abort
+from std.os import abort
 
 from materials.uniaxial.py_tz_qz_state import _abs, PyTzQzState
 
 
-alias _PY_TOLERANCE: Float64 = 1.0e-12
-alias _PY_MAX_ITERATIONS: Int = 20
+comptime _PY_TOLERANCE: Float64 = 1.0e-12
+comptime _PY_MAX_ITERATIONS: Int = 20
 
 
 struct _PyParams(Copyable, Movable):
@@ -19,7 +19,7 @@ struct _PyParams(Copyable, Movable):
     var far_tang: Float64
     var nf_krig: Float64
 
-    fn __init__(
+    def __init__(
         out self,
         p0: Float64,
         p1: Float64,
@@ -59,10 +59,6 @@ struct _PyParams(Copyable, Movable):
             far_tang = 0.542 * pult / y50
         else:
             abort("PySimple1 only accepts soilType of 1 or 2")
-            yref = 0.0
-            np = 1.0
-            elast = 0.2
-            far_tang = 0.0
 
         self.soil_type = soil_type
         self.pult = pult
@@ -76,7 +72,7 @@ struct _PyParams(Copyable, Movable):
         self.nf_krig = 100.0 * (0.5 * pult) / y50
 
 
-fn py_simple1_initial_tangent(
+def py_simple1_initial_tangent(
     p0: Float64, p1: Float64, p2: Float64, p3: Float64, p4: Float64
 ) -> Float64:
     var p = _PyParams(p0, p1, p2, p3, p4)
@@ -94,7 +90,7 @@ fn py_simple1_initial_tangent(
     return (1.0 / gap_tang + 1.0 / nf_tang + 1.0 / p.far_tang) ** -1.0
 
 
-fn py_simple1_init_state(
+def py_simple1_init_state(
     p0: Float64,
     p1: Float64,
     p2: Float64,
@@ -151,7 +147,7 @@ fn py_simple1_init_state(
     return (1.0 / s.t_gap_tang + 1.0 / s.t_nf_tang + 1.0 / s.t_far_tang) ** -1.0
 
 
-fn _py_get_closure(p: _PyParams, mut s: PyTzQzState, ylast: Float64, dy: Float64):
+def _py_get_closure(p: _PyParams, mut s: PyTzQzState, ylast: Float64, dy: Float64):
     if s.t_close_yleft != s.c_close_yleft:
         s.t_close_yleft = s.c_close_yleft
     if s.t_close_yright != s.c_close_yright:
@@ -186,7 +182,7 @@ fn _py_get_closure(p: _PyParams, mut s: PyTzQzState, ylast: Float64, dy: Float64
         s.t_close_tang = 1.0e-2 * p.pult / p.y50
 
 
-fn _py_get_drag(p: _PyParams, mut s: PyTzQzState, ylast: Float64, dy: Float64):
+def _py_get_drag(p: _PyParams, mut s: PyTzQzState, ylast: Float64, dy: Float64):
     s.t_drag_y = ylast + dy
     var pmax = p.drag * p.pult
     var dy_total = s.t_drag_y - s.c_drag_y
@@ -235,7 +231,7 @@ fn _py_get_drag(p: _PyParams, mut s: PyTzQzState, ylast: Float64, dy: Float64):
         s.t_drag_tang = 1.0e-2 * p.pult / p.y50
 
 
-fn _py_get_gap(p: _PyParams, mut s: PyTzQzState, ylast: Float64, dy_in: Float64, dy_old: Float64):
+def _py_get_gap(p: _PyParams, mut s: PyTzQzState, ylast: Float64, dy_in: Float64, dy_old: Float64):
     var dy = dy_in
     s.t_gap_y = ylast + dy
     if s.t_gap_y > s.t_close_yright:
@@ -256,7 +252,7 @@ fn _py_get_gap(p: _PyParams, mut s: PyTzQzState, ylast: Float64, dy_in: Float64,
         s.t_gap_p = (s.t_gap_p / _abs(s.t_gap_p)) * (1.0 - _PY_TOLERANCE) * p.pult
 
 
-fn _py_get_near_field(
+def _py_get_near_field(
     p: _PyParams, mut s: PyTzQzState, ylast: Float64, dy_in: Float64, dy_old: Float64
 ):
     var dy = dy_in
@@ -347,7 +343,7 @@ fn _py_get_near_field(
         s.t_nf_tang = 1.0e-2 * p.pult / p.y50
 
 
-fn py_simple1_set_trial(
+def py_simple1_set_trial(
     p0: Float64,
     p1: Float64,
     p2: Float64,
