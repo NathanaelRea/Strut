@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_analysis_transient_rayleigh_multisupport",
+  "entry_tcl": "tests/fixtures/strut_parity/analysis_transient_rayleigh_multisupport.tcl",
+  "tcl_source_version": "3.7.1",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "replay_tcl": "live"
+}

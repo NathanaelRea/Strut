@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_uniaxial_steel02_iso_init",
+  "entry_tcl": "tests/fixtures/strut_parity/uniaxial_steel02_iso_init.tcl",
+  "enabled": false,
+  "disabled_reason": "Steel02 with isotropic hardening (a1..a4) and initial stress (sigInit=80.0) mismatches OpenSees at step 1 (reaction node 1 dof 1 & element 1 dof 1: ref=-2.799752e+02 got=-2.000000e+02, rel=2.857e-01; element_deformation ele 1 dof 1: ref=1.400000e-03 got=1.000000e-03): tcl_to_strut.py only parses args[2:8] (Fy..cR2) and drops a1..a4 and sigInit.",
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "parity_mode": "step",
+  "parity_history": true
+}

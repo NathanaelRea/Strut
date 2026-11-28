@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_elem_shell_nldkgq_nonlinear",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_shell_nldkgq_nonlinear.tcl",
+  "tcl_source_version": "3.7.1",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true
+}

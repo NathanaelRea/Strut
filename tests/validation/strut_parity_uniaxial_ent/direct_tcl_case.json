@@ -1,0 +1,10 @@
+{
+  "name": "strut_parity_uniaxial_ent",
+  "entry_tcl": "tests/fixtures/strut_parity/uniaxial_ent.tcl",
+  "enabled": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "parity_mode": "step",
+  "parity_history": true
+}

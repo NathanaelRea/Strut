@@ -75,12 +75,18 @@ def test_every_direct_tcl_entry_is_committed_or_pinned():
     pinned_files = {entry["path"] for entry in manifest["files"]}
     pinned_trees = [entry["path"] + "/" for entry in manifest["trees"]]
     fixture_root = setup_reference_data.FIXTURE_ROOT
+    all_fixtures_root = (REPO_ROOT / "tests" / "fixtures").resolve()
     for manifest_path in sorted(
         (REPO_ROOT / "tests" / "validation").glob("*/direct_tcl_case.json")
     ):
         entry_tcl = json.loads(manifest_path.read_text(encoding="utf-8"))["entry_tcl"]
         entry = (REPO_ROOT / entry_tcl).resolve()
-        rel = entry.relative_to(fixture_root).as_posix()
+        try:
+            rel = entry.relative_to(fixture_root).as_posix()
+        except ValueError:
+            entry.relative_to(all_fixtures_root)
+            assert entry.is_file(), f"{manifest_path}: {entry_tcl} is not committed"
+            continue
         if (
             any(rel.startswith(prefix) for prefix in pinned_trees)
             or rel in pinned_files

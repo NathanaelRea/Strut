@@ -1,0 +1,10 @@
+{
+  "name": "strut_parity_elem_force_beam_cbdi",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_force_beam_cbdi.tcl",
+  "enabled": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "parity_mode": "step",
+  "parity_history": true
+}
