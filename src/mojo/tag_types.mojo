@@ -21,6 +21,8 @@ struct ElementTypeTag:
     comptime SSPBrickUP = 27
     comptime Continuum = 15
     comptime Bearing = 31
+    comptime MVLEM3D = 32
+    comptime SFIMVLEM3D = 33
 
 
 struct ElementLoadTypeTag:

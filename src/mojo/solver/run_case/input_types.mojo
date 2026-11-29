@@ -45,6 +45,7 @@ from elements.bearing_state import BearingLaw, TriplePendulumParameters
 from elements.friction_model import FrictionModel, FrictionModelTag
 from elements.multi_fp_2d import MultiFP2dParameters, MultiFPGeometry
 from elements.rubber_bearing import RubberBearingParameters
+from elements.mvlem_3d import MVLEM3DGeometry
 from elements.mvlem import MVLEMFiber, MVLEMGeometry
 from json_native import JsonDocument, JsonValueTag
 from solver.run_case.confined_concrete_input import read_confined_concrete
@@ -722,6 +723,9 @@ struct ElementInput(Copyable, Movable):
     var thermal_beam: Bool
     var rho: Float64
     var use_cmass: Bool
+    var shell_reduced: Bool
+    var shell_nonlinear_drilling: Bool
+    var shell_local_x: Array[Float64, 3]
     var shell_eas: Bool
     var shell_drilling_stab: Float64
     var quad_pressure: Float64
@@ -764,6 +768,10 @@ struct ElementInput(Copyable, Movable):
     var rubber_bearing: List[RubberBearingParameters]
     var multi_fp: List[MultiFP2dParameters]
     var wall: MVLEMGeometry
+    var wall3d: List[MVLEM3DGeometry]
+    var wall3d_thickness_modifier: Float64
+    var wall3d_poisson: Float64
+    var wall3d_modulus: Float64
     var wall_internal_node_start: Int
     var has_shear_dist: Bool
     var shear_dist_1: Float64
@@ -860,6 +868,9 @@ struct ElementInput(Copyable, Movable):
         self.num_int_pts = 3
         self.rho = 0.0
         self.use_cmass = False
+        self.shell_reduced = False
+        self.shell_nonlinear_drilling = False
+        self.shell_local_x = Array[Float64, 3](fill=0.0)
         self.shell_eas = True
         self.shell_drilling_stab = 0.01
         self.quad_pressure = 0.0
@@ -902,6 +913,10 @@ struct ElementInput(Copyable, Movable):
         self.rubber_bearing = []
         self.multi_fp = []
         self.wall = MVLEMGeometry()
+        self.wall3d = []
+        self.wall3d_thickness_modifier = 0.63
+        self.wall3d_poisson = 0.25
+        self.wall3d_modulus = 0.0
         self.wall_internal_node_start = -1
         self.has_shear_dist = False
         self.shear_dist_1 = 0.5
@@ -1694,10 +1709,14 @@ def element_type_tag(type_name: String) -> Int:
         return ElementTypeTag.Truss
     if type_name == "zeroLength" or type_name == "CoupledZeroLength":
         return ElementTypeTag.ZeroLength
+    if type_name == "MVLEM_3D":
+        return ElementTypeTag.MVLEM3D
     if type_name == "MVLEM":
         return ElementTypeTag.MVLEM
     if type_name == "CatenaryCable":
         return ElementTypeTag.CatenaryCable
+    if type_name == "SFI_MVLEM_3D":
+        return ElementTypeTag.SFIMVLEM3D
     if type_name == "SFI_MVLEM":
         return ElementTypeTag.SFIMVLEM
     if (
@@ -1732,7 +1751,10 @@ def element_type_tag(type_name: String) -> Int:
         or type_name == "ShellDKGT"
         or type_name == "ShellDKGQ"
         or type_name == "ShellNLDKGQ"
+        or type_name == "ShellNLDKGT"
+        or type_name == "ShellMITC9"
         or type_name == "ASDShellQ4"
+        or type_name == "ASDShellT3"
     ):
         return ElementTypeTag.Shell
     return ElementTypeTag.Unknown
@@ -2193,7 +2215,7 @@ def recorder_type_tag(type_name: String) -> Int:
         return RecorderTypeTag.QuadState
     if type_name == "continuum_response":
         return RecorderTypeTag.ContinuumResponse
-    if type_name == "sfi_wall_response":
+    if type_name == "sfi_wall_response" or type_name == "mvlem_wall_response":
         return RecorderTypeTag.SfiWallResponse
     if type_name == "node_displacement":
         return RecorderTypeTag.NodeDisplacement
@@ -4984,10 +5006,19 @@ def parse_case_input_native_from_source(
             parsed.contact_gap_tol = _required_material_param(doc, elem, "gap_tol")
             parsed.contact_force_tol = _required_material_param(doc, elem, "force_tol")
             parsed.contact_initial = _json_get_bool(doc, elem, "initial_contact", True)
-        if parsed.type == "MVLEM":
-            if _json_expect_array_len(doc, nodes, "MVLEM nodes") != 2:
-                abort("MVLEM requires two nodes")
-            parsed.wall.c = _required_material_param(doc, elem, "c")
+        if parsed.type == "MVLEM" or parsed.type == "MVLEM_3D":
+            var spatial = parsed.type == "MVLEM_3D"
+            var expected = 4 if spatial else 2
+            if _json_expect_array_len(doc, nodes, "MVLEM nodes") != expected:
+                abort(parsed.type + " has an invalid node count")
+            if spatial:
+                parsed.wall.c = _json_get_float(doc, elem, "c", 0.4)
+                parsed.wall3d_thickness_modifier = _json_get_float(
+                    doc, elem, "thickness_modifier", 0.63
+                )
+                parsed.wall3d_poisson = _json_get_float(doc, elem, "poisson", 0.25)
+            else:
+                parsed.wall.c = _required_material_param(doc, elem, "c")
             parsed.material = _json_get_int(doc, elem, "shear_material", -1)
             var fibers = _json_require_key(doc, elem, "fibers")
             for f in range(_json_expect_array_len(doc, fibers, "MVLEM fibers")):
@@ -5019,10 +5050,20 @@ def parse_case_input_native_from_source(
                 _json_get_int(doc, elem, "substeps", 0),
                 _json_get_int(doc, elem, "mass_type", 0),
             )
-        if parsed.type == "SFI_MVLEM":
-            if _json_expect_array_len(doc, nodes, "SFI_MVLEM nodes") != 2:
-                abort("SFI_MVLEM requires two nodes")
-            parsed.wall.c = _required_material_param(doc, elem, "c")
+        if parsed.type == "SFI_MVLEM" or parsed.type == "SFI_MVLEM_3D":
+            var spatial = parsed.type == "SFI_MVLEM_3D"
+            var expected = 4 if spatial else 2
+            if _json_expect_array_len(doc, nodes, "SFI_MVLEM nodes") != expected:
+                abort(parsed.type + " has an invalid node count")
+            if spatial:
+                parsed.wall.c = _json_get_float(doc, elem, "c", 0.4)
+                parsed.wall3d_thickness_modifier = _json_get_float(
+                    doc, elem, "thickness_modifier", 0.63
+                )
+                parsed.wall3d_poisson = _json_get_float(doc, elem, "poisson", 0.25)
+                parsed.wall3d_modulus = _json_get_float(doc, elem, "elastic_modulus", 0.0)
+            else:
+                parsed.wall.c = _required_material_param(doc, elem, "c")
             var panels = _json_require_key(doc, elem, "panels")
             for i in range(_json_expect_array_len(doc, panels, "SFI_MVLEM panels")):
                 var panel = doc.array_item(panels, i)
@@ -5043,6 +5084,9 @@ def parse_case_input_native_from_source(
                 expected = 8
             if node_count != expected:
                 abort(parsed.type + " has an invalid node count")
+        elif parsed.type == "ShellMITC9":
+            if node_count != 9:
+                abort("ShellMITC9 requires nine nodes")
         elif solid_nodes > 0:
             if node_count != solid_nodes:
                 abort(parsed.type + " has an invalid node count")
@@ -5216,6 +5260,17 @@ def parse_case_input_native_from_source(
         if parsed.type == "ASDShellQ4":
             parsed.shell_eas = _json_get_bool(doc, elem, "eas", True)
             parsed.shell_drilling_stab = _json_get_float(doc, elem, "drilling_stab", 0.01)
+        if parsed.type == "ASDShellT3":
+            parsed.shell_reduced = _json_get_bool(doc, elem, "reduced_integration", False)
+            parsed.shell_nonlinear_drilling = _json_get_bool(doc, elem, "nonlinear_drilling", False)
+            var axis = _json_key(doc, elem, "local_x")
+            if _json_has_value(doc, axis):
+                if _json_expect_array_len(doc, axis, "ASDShellT3 local_x") != 3:
+                    abort("ASDShellT3 local_x requires three components")
+                for component in range(3):
+                    parsed.shell_local_x[component] = _json_number_value(
+                        doc, doc.array_item(axis, component), "ASDShellT3 local_x"
+                    )
         var vecxz = _json_key(doc, elem, "vecxz")
         if _json_has_value(doc, vecxz):
             var vec_count = _json_expect_array_len(doc, vecxz, "element vecxz")
@@ -5275,6 +5330,9 @@ def parse_case_input_native_from_source(
         if parsed.type == "MVLEM":
             _ = _required_material_param(doc, elem, "density")
             parsed.do_rayleigh = True
+        if parsed.type == "MVLEM_3D" or parsed.type == "SFI_MVLEM_3D":
+            parsed.do_rayleigh = True
+            parsed.rho = _json_get_float(doc, elem, "density", 0.0)
         if parsed.type == "SFI_MVLEM":
             parsed.do_rayleigh = True
         var orient = _json_key(doc, elem, "orient")
@@ -5765,7 +5823,9 @@ def parse_case_input_native_from_source(
                 parsed.integration_point = _json_get_int(doc, rec, "component", 1) - 1
                 parsed.stress_components = _json_get_int(doc, rec, "stress_components", 0)
             elif parsed.type_tag == RecorderTypeTag.SfiWallResponse:
-                parsed.output = _json_get_string(doc, rec, "output", "sfi_wall_response")
+                parsed.output = _json_get_string(
+                    doc, rec, "output", _json_get_string(doc, rec, "type", "sfi_wall_response")
+                )
                 parsed.wall_response = _json_get_string(doc, rec, "response", "")
                 parsed.integration_point = _json_get_int(doc, rec, "panel", 1) - 1
             elif parsed.type_tag == RecorderTypeTag.ElementLocalForce:

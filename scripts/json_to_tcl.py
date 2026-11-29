@@ -491,12 +491,14 @@ def _emit_damping(f, damping):
     if "beta" not in damping:
         raise ValueError("SecStif damping requires beta")
     line = f"damping SecStif {damping_tag} {damping['beta']}"
-    if "activateTime" in damping:
-        line += f" -activateTime {damping['activateTime']}"
-    if "deactivateTime" in damping:
-        line += f" -deactivateTime {damping['deactivateTime']}"
-    if "factor" in damping:
-        line += f" -factor {damping['factor']}"
+    for flag, field in (
+        ("activateTime", "activate_time"),
+        ("deactivateTime", "deactivate_time"),
+        ("factor", "factor_time_series"),
+    ):
+        value = damping.get(flag, damping.get(field))
+        if value is not None:
+            line += f" -{flag} {value}"
     f.write(line + "\n")
 
 
@@ -979,7 +981,9 @@ def _static_nonlinear_displacement_control_post_lines(
     return lines
 
 
-def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
+def _emit_recorders(
+    f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags, wall3d_tags
+):
     for rec in recorders:
         rec_type = rec["type"]
         # Direct Tcl imports emit canonical recorder files with values only.
@@ -1020,8 +1024,9 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
                 dof_flag = f"-dof {' '.join(str(d) for d in rec['dofs'])} "
             for elem_id in rec["elements"]:
                 filename = f"{output}_ele{elem_id}.out"
+                response = "forceG" if elem_id in wall3d_tags else "force"
                 f.write(
-                    f"recorder Element {precision_flag}-file {filename} {sampling}-ele {elem_id} {dof_flag}force\n"
+                    f"recorder Element {precision_flag}-file {filename} {sampling}-ele {elem_id} {dof_flag}{response}\n"
                 )
         elif rec_type in {"quad_stress", "quad_strain", "quad_state"}:
             output = rec.get("output", rec_type)
@@ -1066,10 +1071,13 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
                     f"recorder Element {precision_flag}-file {output}_ele{elem_id}.out "
                     f"{sampling}-ele {elem_id} {response}\n"
                 )
-        elif rec_type == "sfi_wall_response":
+        elif rec_type in {"sfi_wall_response", "mvlem_wall_response"}:
             output = rec.get("output", rec_type)
             response = rec["response"]
-            if response not in {"sheardef", "curvature"}:
+            if rec_type == "sfi_wall_response" and response not in {
+                "sheardef",
+                "curvature",
+            }:
                 response = {
                     "strain_stress_steelx": "strain_stress_steelX",
                     "strain_stress_steely": "strain_stress_steelY",
@@ -1135,8 +1143,9 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
             output = rec.get("output", "envelope_element_force")
             for elem_id in rec["elements"]:
                 filename = f"{output}_ele{elem_id}.out"
+                response = "forcesG" if elem_id in wall3d_tags else "forces"
                 f.write(
-                    f"recorder EnvelopeElement {time_flag}-file {filename} -ele {elem_id} forces\n"
+                    f"recorder EnvelopeElement {time_flag}-file {filename} -ele {elem_id} {response}\n"
                 )
         elif rec_type == "envelope_element_local_force":
             output = rec.get("output", "envelope_element_local_force")
@@ -1209,6 +1218,9 @@ def main():
 
     nodes = _require_field(data, "nodes")
     elements = _require_field(data, "elements")
+    wall3d_tags = {
+        element["id"] for element in elements if element["type"] == "MVLEM_3D"
+    }
     mitc4_tags = {element["id"] for element in elements if element["type"] == "shell"}
     ssp_quad_tags = {
         element["id"] for element in elements if element["type"] == "SSPquad"
@@ -2699,21 +2711,38 @@ def main():
                 )
                 values = _format_list(elem[key] for key in keys)
                 f.write(f"element CatenaryCable {elem['id']} {n1} {n2} {values}\n")
-            elif elem["type"] == "SFI_MVLEM":
-                n1, n2 = elem["nodes"]
+            elif elem["type"] in {"SFI_MVLEM", "SFI_MVLEM_3D"}:
+                spatial = elem["type"] == "SFI_MVLEM_3D"
+                nodes = _format_list(elem["nodes"])
                 panels = elem["panels"]
-                line = f"element SFI_MVLEM {elem['id']} {n1} {n2} {len(panels)} {elem['c']}"
+                line = f"element {elem['type']} {elem['id']} {nodes} {len(panels)}"
+                if not spatial:
+                    line += f" {elem['c']}"
                 for flag, key in (
                     ("-thick", "thickness"),
                     ("-width", "width"),
                     ("-mat", "material"),
                 ):
                     line += f" {flag} {_format_list(panel[key] for panel in panels)}"
+                if spatial:
+                    for flag, key in (
+                        ("CoR", "c"),
+                        ("ThickMod", "thickness_modifier"),
+                        ("Poisson", "poisson"),
+                        ("Density", "density"),
+                        ("Eave", "elastic_modulus"),
+                    ):
+                        if key in elem:
+                            line += f" -{flag} {elem[key]}"
                 f.write(line + "\n")
-            elif elem["type"] == "MVLEM":
-                n1, n2 = elem["nodes"]
+            elif elem["type"] in {"MVLEM", "MVLEM_3D"}:
                 fibers = elem["fibers"]
-                line = f"element MVLEM {elem['id']} {elem['density']} {n1} {n2} {len(fibers)} {elem['c']}"
+                spatial = elem["type"] == "MVLEM_3D"
+                nodes = _format_list(elem["nodes"])
+                if spatial:
+                    line = f"element MVLEM_3D {elem['id']} {nodes} {len(fibers)}"
+                else:
+                    line = f"element MVLEM {elem['id']} {elem['density']} {nodes} {len(fibers)} {elem['c']}"
                 for flag, key in (
                     ("thick", "thickness"),
                     ("width", "width"),
@@ -2722,7 +2751,17 @@ def main():
                     ("matSteel", "steel"),
                 ):
                     line += f" -{flag} {_format_list(fiber[key] for fiber in fibers)}"
-                f.write(f"{line} -matShear {elem['shear_material']}\n")
+                line += f" -matShear {elem['shear_material']}"
+                if spatial:
+                    for flag, key in (
+                        ("CoR", "c"),
+                        ("ThickMod", "thickness_modifier"),
+                        ("Poisson", "poisson"),
+                        ("Density", "density"),
+                    ):
+                        if key in elem:
+                            line += f" -{flag} {elem[key]}"
+                f.write(line + "\n")
             elif elem["type"] == "twoNodeLink":
                 n1, n2 = elem["nodes"]
                 mats = " ".join(str(mid) for mid in elem["materials"])
@@ -2745,6 +2784,9 @@ def main():
                     line += f" -mass {mass}"
                 f.write(line + "\n")
             elif elem["type"] in {
+                "tri6n",
+                "FourNodeTetrahedron",
+                "TenNodeTetrahedron",
                 "stdBrick",
                 "bbarBrick",
                 "SSPbrick",
@@ -2763,6 +2805,10 @@ def main():
                 body = _format_list([elem.get("body_x", 0.0), elem.get("body_y", 0.0)])
                 if kind in {"stdBrick", "bbarBrick", "SSPbrick"}:
                     options = f"{material} {body} {elem.get('body_z', 0.0)}"
+                elif kind in {"FourNodeTetrahedron", "TenNodeTetrahedron"}:
+                    options = f"{material} {body} {elem.get('body_z', 0.0)}"
+                    if elem.get("do_init_disp"):
+                        options += " -doInitDisp 1"
                 elif kind == "bbarQuad":
                     options = f"{elem['thickness']} {material}"
                 else:
@@ -2786,6 +2832,9 @@ def main():
                 "ShellDKGT",
                 "ShellDKGQ",
                 "ShellNLDKGQ",
+                "ShellNLDKGT",
+                "ShellMITC9",
+                "ASDShellT3",
                 "ASDShellQ4",
             }:
                 shell_type = "ShellMITC4" if elem["type"] == "shell" else elem["type"]
@@ -2798,6 +2847,17 @@ def main():
                         options += " -noeas"
                     if "drilling_stab" in elem:
                         options += f" -drillingStab {elem['drilling_stab']}"
+                if shell_type == "ASDShellT3":
+                    if elem.get("geomTransf") == "Corotational":
+                        options += " -corotational"
+                    if elem.get("reduced_integration"):
+                        options += " -reducedIntegration"
+                    if elem.get("nonlinear_drilling"):
+                        options += " -drillingNL"
+                    if "local_x" in elem:
+                        options += " -local " + " ".join(map(str, elem["local_x"]))
+                    if "damp" in elem:
+                        options += f" -damp {elem['damp']}"
                 f.write(
                     f"element {shell_type} {elem['id']} {shell_nodes} {elem['section']}{options}\n"
                 )
@@ -2933,6 +2993,7 @@ def main():
                     ndf,
                     ssp_quad_tags,
                     mitc4_tags,
+                    wall3d_tags,
                 )
                 if not isinstance(stage, dict):
                     raise ValueError("analysis.stages entries must be objects")
@@ -3604,7 +3665,9 @@ def main():
             raise ValueError(f"unsupported analysis type: {analysis_type}")
 
         # Recorders
-        _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags)
+        _emit_recorders(
+            f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags, wall3d_tags
+        )
 
         if analysis_type == "transient_linear" or (
             analysis_type == "transient_nonlinear" and transient_nonlinear_emits_analyze

@@ -1,4 +1,6 @@
 from materials.uniaxial.core import uni_mat_needs_trial_rate
+from elements.sfi_mvlem_3d import sfi_mvlem_3d_response
+from elements.mvlem_3d import mvlem_3d_response
 from solver.assembly.stiffness_internal_bearings import bearing_response
 from elements.coupled_zero_length import evaluate_coupled_zero_length
 from std.collections import List
@@ -631,6 +633,45 @@ def _assemble_two_node_link_element(
             for j in range(elem.dof_count):
                 K[dof_map[i]][dof_map[j]] += response.tangent[i][j]
         return
+    if elem.type_tag == ElementTypeTag.SFIMVLEM3D:
+        var dofs = _elem_dof_map(elem)
+        var response = sfi_mvlem_3d_response(
+            elem.wall3d[0],
+            elem.wall,
+            _gather_element_u(dofs, u),
+            elem_uniaxial_offsets[e],
+            elem_uniaxial_state_ids,
+            uniaxial_states,
+            False,
+            True,
+            dt > 0.0,
+        )
+        var count = elem.dof_count
+        for i in range(count):
+            F_int[dofs[i]] += response.force[i]
+            for j in range(count):
+                K[dofs[i]][dofs[j]] += response.tangent[i * count + j]
+        return
+    if elem.type_tag == ElementTypeTag.MVLEM3D:
+        var dofs = _elem_dof_map(elem)
+        var response = mvlem_3d_response(
+            elem.wall3d[0],
+            elem.wall,
+            _gather_element_u(dofs, u),
+            elem_uniaxial_offsets[e],
+            elem_uniaxial_state_ids,
+            uniaxial_state_defs,
+            uniaxial_defs,
+            uniaxial_states,
+            False,
+            True,
+            dt > 0.0,
+        )
+        for i in range(elem.dof_count):
+            F_int[dofs[i]] += response.force[i]
+            for j in range(elem.dof_count):
+                K[dofs[i]][dofs[j]] += response.tangent[i * elem.dof_count + j]
+        return
     if elem.type_tag == ElementTypeTag.MVLEM:
         var dof_map = Array[Int, 6](fill=0)
         var elem_u = Array[Float64, 6](fill=0.0)
@@ -792,6 +833,7 @@ def _assemble_two_node_link_element_native[
     initial_tangent: Bool = False,
     reuse_rate_response: Bool = False,
     domain_time: Optional[Float64] = None,
+    reuse_sfi3d_trial: Bool = False,
 ):
     if elem.type_tag == ElementTypeTag.Bearing:
         var response = bearing_response(
@@ -860,6 +902,61 @@ def _assemble_two_node_link_element_native[
             elem.dof_count,
             response.tangent,
         )
+        return
+    if elem.type_tag == ElementTypeTag.SFIMVLEM3D:
+        var dofs = _elem_dof_map(elem)
+        var form_tangent = backend.accepts_element_matrices()
+        var response = sfi_mvlem_3d_response(
+            elem.wall3d[0],
+            elem.wall,
+            _gather_element_u(dofs, u),
+            elem_uniaxial_offsets[e],
+            elem_uniaxial_state_ids,
+            uniaxial_states,
+            initial_wall_tangent,
+            form_tangent,
+            dt > 0.0,
+            update_materials=not reuse_sfi3d_trial,
+        )
+        for i in range(elem.dof_count):
+            F_int[dofs[i]] += response.force[i]
+        if form_tangent:
+            backend.add_element_matrix_borrowed(
+                e,
+                elem_free_pool,
+                elem_free_offsets[e],
+                elem.dof_count,
+                response.tangent.unsafe_ptr(),
+                len(response.tangent),
+            )
+        return
+    if elem.type_tag == ElementTypeTag.MVLEM3D:
+        var dofs = _elem_dof_map(elem)
+        var form_tangent = backend.accepts_element_matrices()
+        var response = mvlem_3d_response(
+            elem.wall3d[0],
+            elem.wall,
+            _gather_element_u(dofs, u),
+            elem_uniaxial_offsets[e],
+            elem_uniaxial_state_ids,
+            uniaxial_state_defs,
+            uniaxial_defs,
+            uniaxial_states,
+            initial_wall_tangent,
+            form_tangent,
+            dt > 0.0,
+        )
+        for i in range(elem.dof_count):
+            F_int[dofs[i]] += response.force[i]
+        if form_tangent:
+            backend.add_element_matrix_borrowed(
+                e,
+                elem_free_pool,
+                elem_free_offsets[e],
+                elem.dof_count,
+                Pointer(to=response.tangent[0]),
+                len(response.tangent),
+            )
         return
     if elem.type_tag == ElementTypeTag.MVLEM:
         var dof_map = Array[Int, 6](fill=0)

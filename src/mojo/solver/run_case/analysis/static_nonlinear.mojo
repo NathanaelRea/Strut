@@ -889,6 +889,7 @@ def run_static_nonlinear_load_control(
     previous_step_size: Float64 = 0.0,
     previous_iterations: Int = -1,
     additional_plain_loads: List[PlainPatternLoads] = [],
+    committed_rayleigh: Bool = False,
 ) raises -> Tuple[Float64, Float64, Int]:
     shell_cache.start_material_time(analysis.start_time)
     clear_frame_excitation(shell_cache.frame_masses)
@@ -1303,7 +1304,9 @@ def run_static_nonlinear_load_control(
     var krylov_rhs_work: List[Float64] = []
     var krylov_base_direction: List[Float64] = []
     var record_updated_shell_reactions = (
-        len(shell_cache.shell.nonlinear) > 0 or shell_cache.shell.has_asd_concrete
+        len(shell_cache.shell.nonlinear) > 0
+        or shell_cache.shell.has_asd_concrete
+        or shell_cache.shell.has_nonlinear_asd_drilling
     ) and _has_recorder_type(recorders, RecorderTypeTag.NodeReaction)
     var step_limit = steps
     var step = 0
@@ -2326,8 +2329,7 @@ def run_static_nonlinear_load_control(
             var t_step_end = Int(perf_counter_ns())
             var step_end_us = (t_step_end - t0) // 1000
             _append_event(events, events_need_comma, "C", frame_nonlinear_step, step_end_us)
-        # OpenSees forms the shell residual again after commit for reaction recorders.
-        # ShellNLDKGQ uses its new geometry and ASDConcrete3D its committed effective stress.
+        # Reaction recorders read the updated shell geometry, drilling state, and ASDConcrete3D stress.
         var evaluations = 2 if record_updated_shell_reactions else 1
         for evaluation in range(evaluations if converged else 0):
             if len(F_int_reaction) == 0 or evaluation > 0:
@@ -2407,6 +2409,16 @@ def run_static_nonlinear_load_control(
                     "O",
                     frame_uniaxial_commit_all,
                     commit_start_us,
+                )
+            if committed_rayleigh:
+                shell_cache.shell.refresh_nldkgt_commit_sections(
+                    shell_elem_indices,
+                    u,
+                    elem_dof_offsets,
+                    elem_dof_pool,
+                    layered_shell_section_defs,
+                    uniaxial_defs,
+                    uniaxial_states,
                 )
             _uniaxial_commit_active_states(uniaxial_states, elem_uniaxial_state_ids)
             shell_cache.commit()
@@ -3094,6 +3106,7 @@ def run_static_nonlinear_displacement_control(
     mut runtime_metrics: RuntimeProfileMetrics,
     mut session: SessionProgress,
     committed_motion: TransientState,
+    committed_rayleigh: Bool = False,
 ) raises -> Float64:
     shell_cache.start_material_time(analysis.start_time)
     clear_frame_excitation(shell_cache.frame_masses)
@@ -4060,6 +4073,8 @@ def run_static_nonlinear_displacement_control(
                                 frame_assemble_fiber,
                                 runtime_metrics,
                                 domain_time=load_factor,
+                                # DisplacementControl forms the predictor tangent before updating the domain.
+                                reuse_sfi3d_trial=is_predictor,
                             )
                         elif use_native_internal_force_only:
                             F_int = assemble_internal_forces_typed_soa(
@@ -4192,6 +4207,7 @@ def run_static_nonlinear_displacement_control(
                                 frame_assemble_fiber,
                                 runtime_metrics,
                                 domain_time=load_factor,
+                                reuse_sfi3d_trial=is_predictor,
                             )
                             if has_transformation_mpc:
                                 _collapse_vector_by_mpc_reusing(
@@ -5203,6 +5219,16 @@ def run_static_nonlinear_displacement_control(
                     frame_uniaxial_commit_all,
                     commit_start_us,
                 )
+            if committed_rayleigh:
+                shell_cache.shell.refresh_nldkgt_commit_sections(
+                    shell_elem_indices,
+                    u,
+                    elem_dof_offsets,
+                    elem_dof_pool,
+                    layered_shell_section_defs,
+                    uniaxial_defs,
+                    uniaxial_states,
+                )
             _uniaxial_commit_active_states(uniaxial_states, elem_uniaxial_state_ids)
             shell_cache.commit()
             force_beam_column3d_scratch.commit_corotational()
@@ -5295,6 +5321,7 @@ def run_static_nonlinear_displacement_control(
             len(committed_F_int) != total_dofs
             or len(shell_cache.shell.nonlinear) > 0
             or shell_cache.shell.has_asd_concrete
+            or shell_cache.shell.has_nonlinear_asd_drilling
         )
         if has_reaction_recorder:
             if not reassemble_reactions:

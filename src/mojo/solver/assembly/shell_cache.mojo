@@ -2,6 +2,17 @@
 
 from materials.asd_concrete_3d import asd_characteristic_length
 
+from elements.shell_mitc9 import (
+    SHELL9_DOFS,
+    SHELL9_POINTS,
+    SHELL9_GEOMETRY_SIZE,
+    ShellMITC9Point,
+    shell_mitc9_geometry,
+    pack_shell9_geometry,
+    shell9_response,
+)
+
+from elements.shell_asd_t3 import ASDShellT3State, asd_t3_initial_tangent
 from elements.shell_asd_q4 import asd_shell_elastic_geometry
 from elements.shell_asd_transform import (
     ASDFrame,
@@ -12,7 +23,7 @@ from elements.shell_asd_transform import (
 )
 from elements.shell_discrete_kirchhoff import discrete_kirchhoff_geometry
 from sections.plate_fiber import elastic_plate_fiber_section_tangent
-from std.collections import Array, List
+from std.collections import Array, Dict, List
 from elements.shell4 import (
     SHELL4_DOFS,
     SHELL4_GEOMETRY_SIZE,
@@ -57,24 +68,28 @@ struct ShellAssemblyEntry(ImplicitlyCopyable, Movable):
     var dof_count: Int
     var nonlinear_index: Int
     var corotational_index: Int
+    var asd_triangle_index: Int
 
     @always_inline
     def uses_cached_matrix(self) -> Bool:
-        return self.section < 0 and self.nonlinear_index < 0 and self.corotational_index < 0
+        return (
+            self.section < 0
+            and self.nonlinear_index < 0
+            and self.corotational_index < 0
+            and self.asd_triangle_index < 0
+        )
 
 
 struct ShellAssemblyCache(Movable):
     """Element-major layered Gauss data and elastic stiffness matrices.
 
-    Entries map the original element index to a layered geometry block or a
-    cached elastic matrix. Each layered block holds four consecutive Gauss
-    records of 8×24 row-major B, 24 drilling coefficients, and dvol. The basis
-    is already incorporated in these rows, which act on global DOFs.
-    Elastic blocks hold one row-major 24×24 matrix per element.
+    Entries map the element index to Gauss geometry, a cached stiffness
+    matrix, or a stateful response. The geometry of fixed-frame shells
+    stores one strain-displacement matrix and drilling row per Gauss point.
+    The frame is already incorporated in their global DOF columns.
 
-    ConcreteS layer states also live here, element-major: four Gauss points
-    per layered element, each with one state per ConcreteS layer. Every element
-    owns a disjoint slice, so threaded sweeps can update them in place.
+    Each layered element owns a disjoint ConcreteS state slice indexed by
+    integration point and concrete layer. Workers update their slices in place.
     """
 
     var entry_by_element: List[Int]
@@ -82,6 +97,7 @@ struct ShellAssemblyCache(Movable):
     var masses: List[ShellMass]
     var nonlinear: List[ShellNLDKGQState]
     var corotational: List[ASDCorotational]
+    var asd_triangles: List[ASDShellT3State]
     var layered_geometry: List[Float64]
     var elastic_matrices: List[Float64]
     var concrete_states: List[ConcreteSState]
@@ -90,6 +106,10 @@ struct ShellAssemblyCache(Movable):
     var material_dt: Float64
     var work: ParallelElementWork
     var has_alternative_shells: Bool
+    var wall_committed_tangents: Dict[Int, List[Float64]]
+    var has_massive_wall: Bool
+    var has_damped_asd_t3: Bool
+    var has_nonlinear_asd_drilling: Bool
 
     def __init__(out self):
         self.entry_by_element = []
@@ -97,6 +117,7 @@ struct ShellAssemblyCache(Movable):
         self.masses = []
         self.nonlinear = []
         self.corotational = []
+        self.asd_triangles = []
         self.layered_geometry = []
         self.elastic_matrices = []
         self.concrete_states = []
@@ -105,6 +126,10 @@ struct ShellAssemblyCache(Movable):
         self.material_dt = 0.0
         self.work = ParallelElementWork()
         self.has_alternative_shells = False
+        self.wall_committed_tangents = {}
+        self.has_massive_wall = False
+        self.has_damped_asd_t3 = False
+        self.has_nonlinear_asd_drilling = False
 
     def commit_layered_states(mut self):
         """Commit every ConcreteS trial state. Rebar states commit with the uniaxial list."""
@@ -116,6 +141,73 @@ struct ShellAssemblyCache(Movable):
             self.nonlinear[i].commit()
         for i in range(len(self.corotational)):
             self.corotational[i].commit()
+        for i in range(len(self.asd_triangles)):
+            self.asd_triangles[i].commit()
+
+    def allocate_nd_layers(
+        mut self,
+        elem: ElementInput,
+        nodes: List[NodeInput],
+        definition: LayeredShellSectionDef,
+        count: Int,
+    ):
+        var length = 0.0
+        for layer in definition.j2_layers:
+            if layer.asd:
+                self.has_asd_concrete = True
+                var points: List[SIMD[DType.float64, 4]] = []
+                for j in range(elem.node_count):
+                    ref node = nodes[_elem_dof(elem, 6 * j) // 6]
+                    points.append(SIMD[DType.float64, 4](node.x, node.y, node.z, 0.0))
+                length = asd_characteristic_length(points)
+                break
+        for _ in range(count):
+            for layer in definition.j2_layers:
+                self.j2_states.append(ShellNDLayerState(layer, length))
+
+    def refresh_nldkgt_commit_sections(
+        mut self,
+        indices: List[Int],
+        u: List[Float64],
+        dof_offsets: List[Int],
+        dof_pool: List[Int],
+        sections: List[LayeredShellSectionDef],
+        definitions: List[UniMaterialDef],
+        mut states: List[UniMaterialState],
+    ):
+        if len(self.nonlinear) == 0:
+            return
+        for e in indices:
+            ref entry = self.entries[self.entry_by_element[e]]
+            if entry.nonlinear_index < 0 or entry.dof_count != 18:
+                continue
+            ref state = self.nonlinear[entry.nonlinear_index]
+            for d in range(entry.dof_count):
+                state.trial_u[d] = u[dof_pool[dof_offsets[e] + d]]
+            state.trial_e = state.committed_e.copy()
+            if entry.section < 0:
+                continue
+            ref section = sections[entry.section]
+            var stress = Array[Float64, 8](fill=0.0)
+            var tangent = Array[Float64, 64](fill=0.0)
+            for gp in range(4):
+                layered_shell_set_trial_from_offset[False](
+                    section,
+                    definitions.unsafe_ptr(),
+                    states.unsafe_ptr().unsafe_offset(
+                        entry.state_offset + gp * len(section.rebars)
+                    ),
+                    self.concrete_states.unsafe_ptr().unsafe_offset(
+                        entry.concrete_offset + gp * len(section.concretes)
+                    ),
+                    self.j2_states.unsafe_ptr().unsafe_offset(
+                        entry.j2_offset + gp * len(section.j2_layers)
+                    ),
+                    Pointer(to=state.trial_e[8 * gp]),
+                    Pointer(to=stress[0]),
+                    Pointer(to=tangent[0]),
+                    dt=self.material_dt,
+                )
 
     def revert_trial(mut self):
         for i in range(len(self.j2_states)):
@@ -124,6 +216,8 @@ struct ShellAssemblyCache(Movable):
             self.nonlinear[i].revert()
         for i in range(len(self.corotational)):
             self.corotational[i].revert()
+        for i in range(len(self.asd_triangles)):
+            self.asd_triangles[i].revert()
 
     def prepare(
         mut self,
@@ -135,6 +229,7 @@ struct ShellAssemblyCache(Movable):
         section_index: List[Int],
         section_state_offsets: List[Int],
         element_instance_offsets: List[Int],
+        definitions: List[UniMaterialDef],
     ):
         if len(shell_indices) == 0:
             return
@@ -143,17 +238,31 @@ struct ShellAssemblyCache(Movable):
         var layered_count = 0
         var elastic_count = 0
         var concrete_state_count = 0
+        var extra_geometry = 0
+        var extra_matrix = 0
+        var max_dofs = SHELL4_DOFS
         for e in shell_indices:
             if elements[e].type != "shell":
                 self.has_alternative_shells = True
+            if elements[e].type == "ShellMITC9":
+                max_dofs = SHELL9_DOFS
+                if sections[elements[e].section].type == "LayeredShellSection":
+                    extra_geometry += SHELL9_GEOMETRY_SIZE
+                    concrete_state_count += SHELL9_POINTS * len(
+                        layered_sections[section_index[elements[e].section]].concretes
+                    )
+                else:
+                    extra_matrix += SHELL9_DOFS * SHELL9_DOFS
+                continue
             if (
                 elements[e].type != "ASDShellQ4"
                 and sections[elements[e].section].type == "LayeredShellSection"
             ):
-                concrete_state_count += 4 * len(
+                var point_count = 3 if elements[e].type == "ASDShellT3" else 4
+                concrete_state_count += point_count * len(
                     layered_sections[section_index[elements[e].section]].concretes
                 )
-            if elements[e].type != "ShellNLDKGQ":
+            if elements[e].type not in ["ShellNLDKGQ", "ShellNLDKGT", "ASDShellT3"]:
                 if (
                     elements[e].type != "ASDShellQ4"
                     and sections[elements[e].section].type == "LayeredShellSection"
@@ -163,13 +272,14 @@ struct ShellAssemblyCache(Movable):
                     elastic_count += 1
         # One allocation: growing per element reallocates and copies every state each time.
         self.concrete_states.reserve(len(self.concrete_states) + concrete_state_count)
-        self.layered_geometry.resize(layered_count * SHELL4_GEOMETRY_SIZE, 0.0)
-        self.elastic_matrices.resize(elastic_count * SHELL4_MATRIX_SIZE, 0.0)
+        self.layered_geometry.resize(layered_count * SHELL4_GEOMETRY_SIZE + extra_geometry, 0.0)
+        self.elastic_matrices.resize(elastic_count * SHELL4_MATRIX_SIZE + extra_matrix, 0.0)
+        var matrix_size = max_dofs * max_dofs
         self.work = ParallelElementWork(
-            min(_BATCH_SIZE, len(shell_indices)),
-            SHELL4_MATRIX_SIZE,
-            SHELL4_DOFS,
-            SHELL4_DOFS + SHELL4_SCRATCH_SIZE,
+            min(_BATCH_SIZE * SHELL4_MATRIX_SIZE // matrix_size, len(shell_indices)),
+            matrix_size,
+            max_dofs,
+            max_dofs + SHELL4_SCRATCH_SIZE,
             _MINIMUM_WORK,
         )
 
@@ -179,6 +289,126 @@ struct ShellAssemblyCache(Movable):
         for e in shell_indices:
             ref elem = elements[e]
             ref sec = sections[elem.section]
+            if elem.type == "ASDShellT3":
+                self.has_nonlinear_asd_drilling = self.has_nonlinear_asd_drilling or (
+                    elem.shell_reduced and elem.shell_nonlinear_drilling
+                )
+                self.work.plan.append(256)
+                var points = ASDPoints(fill=ASDPoint(0.0))
+                for i in range(3):
+                    ref node = nodes[_elem_dof(elem, 6 * i) // 6]
+                    points[i] = ASDPoint(node.x, node.y, node.z, 0.0)
+                var local_x = ASDPoint(
+                    elem.shell_local_x[0], elem.shell_local_x[1], elem.shell_local_x[2], 0.0
+                )
+                var section = -1
+                var state_offset = 0
+                var concrete_offset = len(self.concrete_states)
+                var j2_offset = len(self.j2_states)
+                var tangent: Array[Float64, 64]
+                if sec.type == "LayeredShellSection":
+                    section = section_index[elem.section]
+                    ref definition = layered_sections[section]
+                    tangent = asd_t3_initial_tangent(definition, definitions)
+                    self.allocate_nd_layers(elem, nodes, definition, 3)
+                    state_offset = section_state_offsets[section] + element_instance_offsets[
+                        e
+                    ] * len(definition.rebars)
+                    self.concrete_states.resize(
+                        concrete_offset + 3 * len(definition.concretes), ConcreteSState()
+                    )
+                elif sec.type == "PlateFiber":
+                    tangent = elastic_plate_fiber_section_tangent(sec.E, sec.nu, sec.h)
+                else:
+                    tangent = elastic_membrane_plate_tangent(sec.E, sec.nu, sec.h, sec.plate_mod)
+                self.entry_by_element[e] = len(self.entries)
+                self.entries.append(
+                    ShellAssemblyEntry(
+                        section,
+                        0,
+                        state_offset,
+                        concrete_offset,
+                        j2_offset,
+                        18,
+                        -1,
+                        -1,
+                        len(self.asd_triangles),
+                    )
+                )
+                self.asd_triangles.append(
+                    ASDShellT3State(
+                        points,
+                        local_x,
+                        elem.geom_tag == GeomTransfTag.Corotational,
+                        elem.shell_reduced,
+                        elem.shell_nonlinear_drilling,
+                        tangent,
+                    )
+                )
+                continue
+            if elem.type == "ShellMITC9":
+                self.work.plan.append(512)
+                var points = shell9_points(elem, nodes)
+                self.entry_by_element[e] = len(self.entries)
+                if sec.type == "LayeredShellSection":
+                    var section = section_index[elem.section]
+                    ref definition = layered_sections[section]
+                    var state_offset = section_state_offsets[section] + element_instance_offsets[
+                        e
+                    ] * len(definition.rebars)
+                    var concrete_offset = len(self.concrete_states)
+                    var j2_offset = len(self.j2_states)
+                    self.allocate_nd_layers(elem, nodes, definition, SHELL9_POINTS)
+                    self.concrete_states.resize(
+                        concrete_offset + SHELL9_POINTS * len(definition.concretes),
+                        ConcreteSState(),
+                    )
+                    pack_shell9_geometry(
+                        points, self.layered_geometry.unsafe_ptr().unsafe_offset(layer_offset)
+                    )
+                    self.entries.append(
+                        ShellAssemblyEntry(
+                            section,
+                            layer_offset,
+                            state_offset,
+                            concrete_offset,
+                            j2_offset,
+                            SHELL9_DOFS,
+                            -1,
+                            -1,
+                            -1,
+                        )
+                    )
+                    layer_offset += SHELL9_GEOMETRY_SIZE
+                else:
+                    var definition = LayeredShellSectionDef()
+                    if sec.type == "PlateFiber":
+                        definition.elastic_tangent = elastic_plate_fiber_section_tangent(
+                            sec.E, sec.nu, sec.h
+                        )
+                    else:
+                        definition.elastic_tangent = elastic_membrane_plate_tangent(
+                            sec.E, sec.nu, sec.h, sec.plate_mod
+                        )
+                    definition.drill_stiffness = definition.elastic_tangent[18]
+                    var packed = Array[Float64, SHELL9_GEOMETRY_SIZE](fill=0.0)
+                    pack_shell9_geometry(points, Pointer(to=packed[0]))
+                    shell9_response[True, True](
+                        definition,
+                        Pointer[UniMaterialDef, ImmUntrackedOrigin].unsafe_dangling(),
+                        Pointer[UniMaterialState, MutUntrackedOrigin].unsafe_dangling(),
+                        Pointer[ConcreteSState, MutUntrackedOrigin].unsafe_dangling(),
+                        Pointer[ShellNDLayerState, MutUntrackedOrigin].unsafe_dangling(),
+                        Pointer(to=packed[0]),
+                        Pointer[Float64, ImmUntrackedOrigin].unsafe_dangling(),
+                        self.elastic_matrices.unsafe_ptr().unsafe_offset(elastic_offset),
+                        Pointer[Float64, MutUntrackedOrigin].unsafe_dangling(),
+                    )
+                    self.entries.append(
+                        ShellAssemblyEntry(-1, elastic_offset, 0, 0, 0, SHELL9_DOFS, -1, -1, -1)
+                    )
+                    elastic_offset += SHELL9_DOFS * SHELL9_DOFS
+                continue
             if elem.type != "ASDShellQ4" and sec.type == "LayeredShellSection":
                 ref definition = layered_sections[section_index[elem.section]]
                 self.work.plan.append(
@@ -190,7 +420,11 @@ struct ShellAssemblyCache(Movable):
                         + len(definition.j2_layers)
                     )
                 )
-            elif elem.type == "ShellNLDKGQ" or elem.type == "ASDShellQ4":
+            elif (
+                elem.type == "ShellNLDKGQ"
+                or elem.type == "ShellNLDKGT"
+                or elem.type == "ASDShellQ4"
+            ):
                 self.work.plan.append(128)
             else:
                 self.work.plan.append(8)
@@ -211,7 +445,7 @@ struct ShellAssemblyCache(Movable):
                 z = [n1.z, n2.z, n3.z]
             var is_discrete_kirchhoff = elem.type == "ShellDKGT" or elem.type == "ShellDKGQ"
             var nonlinear_index = -1
-            if elem.type == "ShellNLDKGQ":
+            if elem.type == "ShellNLDKGQ" or elem.type == "ShellNLDKGT":
                 nonlinear_index = len(self.nonlinear)
                 var state = ShellNLDKGQState(x, y, z)
                 if sec.type != "LayeredShellSection":
@@ -226,6 +460,7 @@ struct ShellAssemblyCache(Movable):
                 self.nonlinear.append(state^)
             self.entry_by_element[e] = len(self.entries)
             if elem.type == "ASDShellQ4":
+                var j2_offset = len(self.j2_states)
                 var tangent: Array[Float64, 64]
                 if sec.type == "LayeredShellSection":
                     ref definition = layered_sections[section_index[elem.section]]
@@ -269,7 +504,7 @@ struct ShellAssemblyCache(Movable):
                     asd_linear_stiffness(local, frame, matrix)
                 self.entries.append(
                     ShellAssemblyEntry(
-                        -1, elastic_offset, 0, 0, 0, SHELL4_DOFS, -1, corotational_index
+                        -1, elastic_offset, 0, 0, 0, SHELL4_DOFS, -1, corotational_index, -1
                     )
                 )
                 elastic_offset += SHELL4_MATRIX_SIZE
@@ -286,18 +521,7 @@ struct ShellAssemblyCache(Movable):
                     concrete_offset + 4 * len(definition.concretes), ConcreteSState()
                 )
                 var j2_offset = len(self.j2_states)
-                var length = 0.0
-                for layer in definition.j2_layers:
-                    if layer.asd:
-                        self.has_asd_concrete = True
-                        var points: List[SIMD[DType.float64, 4]] = []
-                        for j in range(elem.node_count):
-                            points.append(SIMD[DType.float64, 4](x[j], y[j], z[j], 0.0))
-                        length = asd_characteristic_length(points)
-                        break
-                for _ in range(4):
-                    for layer in definition.j2_layers:
-                        self.j2_states.append(ShellNDLayerState(layer, length))
+                self.allocate_nd_layers(elem, nodes, definition, 4)
                 self.entries.append(
                     ShellAssemblyEntry(
                         section,
@@ -307,6 +531,7 @@ struct ShellAssemblyCache(Movable):
                         j2_offset,
                         elem.dof_count,
                         nonlinear_index,
+                        -1,
                         -1,
                     )
                 )
@@ -320,7 +545,7 @@ struct ShellAssemblyCache(Movable):
             else:
                 self.entries.append(
                     ShellAssemblyEntry(
-                        -1, elastic_offset, 0, 0, 0, elem.dof_count, nonlinear_index, -1
+                        -1, elastic_offset, 0, 0, 0, elem.dof_count, nonlinear_index, -1, -1
                     )
                 )
                 if nonlinear_index >= 0:
@@ -471,3 +696,15 @@ struct ShellAssemblyCache(Movable):
                 for row in range(8):
                     values.append(resultants[row])
         return values^
+
+
+def shell9_points(elem: ElementInput, nodes: List[NodeInput]) -> List[ShellMITC9Point]:
+    var x: List[Float64] = []
+    var y: List[Float64] = []
+    var z: List[Float64] = []
+    for i in range(9):
+        ref node = nodes[_elem_dof(elem, 6 * i) // 6]
+        x.append(node.x)
+        y.append(node.y)
+        z.append(node.z)
+    return shell_mitc9_geometry(x, y, z)

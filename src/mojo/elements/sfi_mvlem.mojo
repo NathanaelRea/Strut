@@ -31,6 +31,8 @@ def sfi_mvlem_response(
     state_ids: List[Int],
     mut states: List[UniMaterialState],
     initial_tangent: Bool = False,
+    update_materials: Bool = True,
+    converged_tangent: Bool = False,
 ) -> SFIMVLEMResponse:
     var result = SFIMVLEMResponse(6 + len(wall.fibers))
     var h = wall.height
@@ -46,21 +48,27 @@ def sfi_mvlem_response(
         var axial_row: List[_] = [0.0, -1.0, -x, 0.0, 1.0, x]
         var eps_y = (-u[1] - x * u[2] + u[4] + x * u[5]) / h
         ref state = states[state_ids[offset + i]]
-        fsam_set_trial_strain(state, PanelVector(u[6 + i] / fiber.width, eps_y, gamma, 0.0))
+        if update_materials:
+            fsam_set_trial_strain(state, PanelVector(u[6 + i] / fiber.width, eps_y, gamma, 0.0))
         ref panel = state.fsam[0]
         var stress = panel.trial.stress
         var tangent = (
             panel.params.initial_tangent() if initial_tangent else panel.trial.tangent.copy()
         )
 
+        var moduli = panel.converged_tangent
+        if not converged_tangent or initial_tangent:
+            for j in range(3):
+                moduli[j] = tangent[j][j]
+
         # OpenSees uses the three diagonal material moduli for the element
         # tangent. The force still depends on the coupled panel stresses.
         result.force[6 + i] = stress[0] * horizontal_area
-        result.tangent[6 + i][6 + i] = tangent[0][0] * horizontal_area / fiber.width
+        result.tangent[6 + i][6 + i] = moduli[0] * horizontal_area / fiber.width
         shear_force -= stress[2] * area
-        shear_stiffness += tangent[2][2] * area / h
+        shear_stiffness += moduli[2] * area / h
         var axial_force = stress[1] * area
-        var axial_stiffness = tangent[1][1] * area / h
+        var axial_stiffness = moduli[1] * area / h
         for j in range(6):
             result.force[j] += axial_row[j] * axial_force
             for k in range(6):

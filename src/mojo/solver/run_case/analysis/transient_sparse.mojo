@@ -44,11 +44,13 @@ struct TransientSparseMatrices(Movable):
     var k_damp: List[Float64]
     var k_current_damp: List[Float64]
     var k_init: List[Float64]
+    var asd_t3_initial_tangents: List[Array[Float64, 18 * 18]]
     var asd_initial_tangents: List[Array[Float64, SHELL4_MATRIX_SIZE]]
     var k_init_damp: List[Float64]
     var k_comm: List[Float64]
     var k_comm_damp: List[Float64]
     var mass: List[Float64]
+    var inertia_mass_correction: List[Float64]
     var mass_rayleigh: List[Float64]
     var updating_shell_masses: List[ShellMass]
     var c_zero_length: List[Float64]
@@ -61,6 +63,7 @@ struct TransientSparseMatrices(Movable):
     var support_k_comm: List[Float64]
     var support_c_material: List[Float64]
     var support_mass: List[Float64]
+    var support_inertia_correction: List[Float64]
     var support_mass_rayleigh: List[Float64]
     var regional_damping: List[Float64]
     var modal_damping: List[Float64]
@@ -93,10 +96,12 @@ struct TransientSparseMatrices(Movable):
         self.k_current_damp = []
         self.k_init = []
         self.asd_initial_tangents = []
+        self.asd_t3_initial_tangents = []
         self.k_init_damp = []
         self.k_comm = []
         self.k_comm_damp = []
         self.mass = []
+        self.inertia_mass_correction = []
         self.mass_rayleigh = []
         self.updating_shell_masses = []
         self.c_zero_length = []
@@ -109,6 +114,7 @@ struct TransientSparseMatrices(Movable):
         self.support_k_comm = []
         self.support_c_material = []
         self.support_mass = []
+        self.support_inertia_correction = []
         self.support_mass_rayleigh = []
         self.regional_damping = []
         self.modal_damping = []
@@ -223,6 +229,12 @@ struct TransientSparseMatrices(Movable):
             for s in range(self.pattern.row_start[i], self.pattern.row_start[i + 1]):
                 sum += self.mass[s] * a[self.pattern.col_index[s]]
             self.inertia_force[i] = sum
+        if len(self.inertia_mass_correction) > 0:
+            for i in range(self.pattern.n):
+                for s in range(self.pattern.row_start[i], self.pattern.row_start[i + 1]):
+                    self.inertia_force[i] += (
+                        self.inertia_mass_correction[s] * a[self.pattern.col_index[s]]
+                    )
 
     def subtract_stiffness_force(
         self,

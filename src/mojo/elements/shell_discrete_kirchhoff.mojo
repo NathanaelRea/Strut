@@ -134,10 +134,13 @@ def discrete_kirchhoff_updated_geometry(
     trial: Pointer[Float64, _],
     geometry: MutPointer[Float64, _],
     geometric: MutPointer[Float64, _],
+    count: Int = 4,
+    transpose_transform: Bool = False,
+    current_positions: Bool = False,
 ):
     var trial_positions = reference.copy()
     var committed_positions = reference.copy()
-    for i in range(4):
+    for i in range(count):
         var p = 6 * i
         trial_positions[i] += _Vec3(
             trial[unsafe_offset=p], trial[unsafe_offset=p + 1], trial[unsafe_offset=p + 2], 0.0
@@ -148,8 +151,12 @@ def discrete_kirchhoff_updated_geometry(
             committed[unsafe_offset=p + 2],
             0.0,
         )
-    var basis = _dk_basis(trial_positions, 4)
-    _dk_geometry_in_basis(committed_positions, 4, basis, geometry, Optional(geometric))
+    var basis = _dk_basis(trial_positions, count)
+    if current_positions:
+        committed_positions = trial_positions.copy()
+    _dk_geometry_in_basis(
+        committed_positions, count, basis, geometry, Optional(geometric), transpose_transform
+    )
 
 
 def _dk_basis(xyz: Array[_Vec3, 4], count: Int) -> Array[_Vec3, 3]:
@@ -177,6 +184,7 @@ def _dk_geometry_in_basis[
     basis: Array[_Vec3, 3],
     geometry: MutPointer[Float64, _],
     geometric: Optional[Pointer[Float64, geometric_origin]],
+    transpose_transform: Bool = False,
 ):
     var xl = _Four(fill=0.0)
     var yl = _Four(fill=0.0)
@@ -185,13 +193,24 @@ def _dk_geometry_in_basis[
         xl[i] = (relative * basis[0]).reduce_add()
         yl[i] = (relative * basis[1]).reduce_add()
     if count == 3:
-        _triangle_geometry(basis, xl, yl, geometry)
+        var transform = basis.copy()
+        if transpose_transform:
+            for i in range(3):
+                for j in range(3):
+                    transform[i][j] = basis[j][i]
+        _triangle_geometry(transform, xl, yl, geometry, geometric)
     else:
         _quad_geometry(basis, xl, yl, geometry, geometric)
 
 
-def _triangle_geometry(
-    basis: Array[_Vec3, 3], x: _Four, y: _Four, geometry: MutPointer[Float64, _]
+def _triangle_geometry[
+    geometric_origin: MutOrigin
+](
+    basis: Array[_Vec3, 3],
+    x: _Four,
+    y: _Four,
+    geometry: MutPointer[Float64, _],
+    geometric: Optional[Pointer[Float64, geometric_origin]],
 ):
     var twice_area = x[1] * y[2] - x[2] * y[1]
     if twice_area <= 0.0:
@@ -216,6 +235,7 @@ def _triangle_geometry(
         var drill_x = _Four(fill=0.0)
         var drill_y = _Four(fill=0.0)
         var drill_xy = _Four(fill=0.0)
+        var bend = _Eight(fill=0.0)
         var bend_x = _Eight(fill=0.0)
         var bend_y = _Eight(fill=0.0)
         for n in range(3):
@@ -226,11 +246,16 @@ def _triangle_geometry(
             drill_x[n] = dx[n] * drill_u
             drill_y[n] = dy[n] * drill_v
             drill_xy[n] = dy[n] * drill_u + dx[n] * drill_v
+            bend[n] = shape[n] * (2.0 * shape[n] - 1.0)
+            bend[3 + n] = 4.0 * shape[n] * shape[j]
             bend_x[n] = (4.0 * shape[n] - 1.0) * dx[n]
             bend_y[n] = (4.0 * shape[n] - 1.0) * dy[n]
             bend_x[3 + n] = 4.0 * (dx[n] * shape[j] + shape[n] * dx[j])
             bend_y[3 + n] = 4.0 * (dy[n] * shape[j] + shape[n] * dy[j])
         var point = geometry.unsafe_offset(gp * SHELL4_POINT_SIZE)
+        var bg = Optional[Pointer[Float64, geometric_origin]]()
+        if geometric:
+            bg = Optional(geometric.unsafe_value().unsafe_offset(gp * 2 * SHELL4_DOFS))
         _write_b(
             point,
             3,
@@ -244,8 +269,8 @@ def _triangle_geometry(
             y,
             bend_x,
             bend_y,
-            _Eight(fill=0.0),
-            Optional[MutPointer[Float64, MutUntrackedOrigin]](),
+            bend,
+            bg,
         )
         point[unsafe_offset=216] = volume
 

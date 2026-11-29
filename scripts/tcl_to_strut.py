@@ -25,6 +25,7 @@ _STATIC_PATH_INTEGRATORS = {
     "EQPath",
 }
 
+_TETRAHEDRON_TYPES = {"FourNodeTetrahedron", "TenNodeTetrahedron"}
 _BRICK_TYPES = {"stdBrick", "bbarBrick", "SSPbrick", "Brick8N", "Brick27N"}
 _BEARING_TYPES = {
     "elastomericBearingPlasticity",
@@ -40,6 +41,9 @@ _BEARING_TYPES = {
     "MultiFPB2d",
 }
 _SOLID_NODE_COUNTS = {
+    "tri6n": 6,
+    "FourNodeTetrahedron": 4,
+    "TenNodeTetrahedron": 10,
     "stdBrick": 8,
     "bbarBrick": 8,
     "SSPbrick": 8,
@@ -53,6 +57,9 @@ _SOLID_NODE_COUNTS = {
     "quad3d": 4,
 }
 _SOLID_INTEGRATION_POINTS = {
+    "tri6n": 3,
+    "FourNodeTetrahedron": 1,
+    "TenNodeTetrahedron": 4,
     "stdBrick": 8,
     "bbarBrick": 8,
     "SSPbrick": 1,
@@ -579,6 +586,7 @@ class TclStrutBuilder:
             int, tuple[str, tuple[int, ...], tuple[str, ...]]
         ] = {}
         self.friction_models: dict[int, dict[str, Any]] = {}
+        self.dampings: dict[int, dict[str, Any]] = {}
         self.materials: list[dict[str, Any]] = []
         self.materials_by_id: dict[int, dict[str, Any]] = {}
         self.joint_damage_models: dict[int, dict[str, Any]] = {}
@@ -775,6 +783,7 @@ class TclStrutBuilder:
             self.interp.createcommand(
                 command, self._wrap_command(self._cmd_imposed_motion)
             )
+        self.interp.createcommand("damping", self._wrap_command(self._cmd_damping))
         self.interp.createcommand("rayleigh", self._wrap_command(self._cmd_rayleigh))
         self.interp.createcommand("region", self._wrap_command(self._cmd_region))
         self.interp.createcommand("section", self._wrap_command(self._cmd_section))
@@ -931,6 +940,7 @@ class TclStrutBuilder:
                 for node_id in sorted(self.nodes)
             ],
             friction_models=list(self.friction_models.values()),
+            dampings=list(self.dampings.values()),
             materials=[Material(material) for material in self.materials],
             sections=[Section(section) for section in self.sections],
             elements=[Element(element) for element in self.elements],
@@ -1046,6 +1056,7 @@ class TclStrutBuilder:
             "layer",
             "mass",
             "modalDamping",
+            "damping",
             "model",
             "nDMaterial",
             "nodeEigenvector",
@@ -1998,6 +2009,8 @@ class TclStrutBuilder:
             width = 2 if ndm == 2 else 3
         elif elem_type in _BEARING_TYPES:
             width = 2 * ndf
+        elif elem_type in {"MVLEM_3D", "SFI_MVLEM_3D"}:
+            width = 24
         elif elem_type in {
             "corotTruss",
             "zeroLength",
@@ -3021,6 +3034,7 @@ class TclStrutBuilder:
         self.geom_transforms.clear()
         self.beam_integrations.clear()
         self.friction_models.clear()
+        self.dampings.clear()
         self.materials.clear()
         self.materials_by_id.clear()
         self.joint_damage_models.clear()
@@ -5814,7 +5828,12 @@ class TclStrutBuilder:
 
     def _cmd_solid_element(self, element_type: str, args: tuple[str, ...]) -> str:
         model = self._require_model("element", args)
-        dimension = 3 if element_type in _BRICK_TYPES or element_type == "quad3d" else 2
+        dimension = (
+            3
+            if element_type in _BRICK_TYPES | _TETRAHEDRON_TYPES
+            or element_type == "quad3d"
+            else 2
+        )
         count = _SOLID_NODE_COUNTS[element_type]
         if model != {"ndm": dimension, "ndf": dimension} or len(args) < count + 3:
             raise self._error(
@@ -5837,6 +5856,16 @@ class TclStrutBuilder:
             element["material"] = int(options[0])
             for name, value in zip(("body_x", "body_y", "body_z", "rho"), options[1:]):
                 element[name] = float(value)
+        elif element_type in _TETRAHEDRON_TYPES:
+            element["material"] = int(options[0])
+            for name, value in zip(("body_x", "body_y", "body_z"), options[1:4]):
+                element[name] = float(value)
+            if len(options) > 4:
+                if len(options) != 6 or options[4] != "-doInitDisp":
+                    raise self._error(
+                        f"unsupported {element_type} option", "element", args
+                    )
+                element["do_init_disp"] = bool(int(options[5]))
         elif element_type == "bbarQuad":
             if len(options) not in {1, 2}:
                 raise self._error(
@@ -5858,15 +5887,19 @@ class TclStrutBuilder:
                 material, formulation, thickness, *extra = options
                 keys = ("body_x", "body_y")
             else:
-                if len(options) not in (
-                    {3} if element_type == "enhancedQuad" else {3, 7}
-                ):
+                expected = {3} if element_type == "enhancedQuad" else {3, 7}
+                if element_type == "tri6n":
+                    # The Tcl factory ignores a partial optional group.
+                    expected.update({4, 5, 6})
+                if len(options) not in expected:
                     raise self._error(
                         f"invalid material or load arguments for {element_type}",
                         "element",
                         args,
                     )
                 thickness, formulation, material, *extra = options
+                if element_type == "tri6n" and len(extra) < 4:
+                    extra = []
                 keys = ("pressure", "rho", "body_x", "body_y")
             element.update(
                 material=int(material),
@@ -6188,14 +6221,17 @@ class TclStrutBuilder:
                 }
             )
             return ""
-        if element_type == "SFI_MVLEM":
-            if len(args) < 6:
+        if element_type in {"SFI_MVLEM", "SFI_MVLEM_3D"}:
+            spatial = element_type == "SFI_MVLEM_3D"
+            if len(args) < (7 if spatial else 6):
                 raise self._error(
-                    "SFI_MVLEM expects id iNode jNode m c and panel options",
+                    "SFI_MVLEM_3D expects id iNode jNode kNode lNode m and panel options"
+                    if spatial
+                    else "SFI_MVLEM expects id iNode jNode m c and panel options",
                     "element",
                     args,
                 )
-            count = int(args[4])
+            count = int(args[6] if spatial else args[4])
             if not 1 <= count <= 999:
                 raise self._error("invalid SFI_MVLEM panel count", "element", args)
             options = {
@@ -6204,9 +6240,25 @@ class TclStrutBuilder:
                 "-mat": ("material", int),
             }
             values = {}
-            i = 6
+            controls = {}
+            scalar_options = (
+                {
+                    "-CoR": "c",
+                    "-ThickMod": "thickness_modifier",
+                    "-Poisson": "poisson",
+                    "-Density": "density",
+                    "-Eave": "elastic_modulus",
+                }
+                if spatial
+                else {}
+            )
+            i = 7 if spatial else 6
             while i < len(args):
                 flag = args[i]
+                if flag in scalar_options and i + 1 < len(args):
+                    controls[scalar_options[flag]] = float(args[i + 1])
+                    i += 2
+                    continue
                 if flag not in options or i + count >= len(args):
                     raise self._error(
                         f"invalid SFI_MVLEM option `{flag}`", "element", args
@@ -6226,8 +6278,11 @@ class TclStrutBuilder:
                 {
                     "id": int(args[1]),
                     "type": element_type,
-                    "nodes": [int(args[2]), int(args[3])],
-                    "c": float(args[5]),
+                    "nodes": list(map(int, args[2:6]))
+                    if spatial
+                    else [int(args[2]), int(args[3])],
+                    "c": 0.4 if spatial else float(args[5]),
+                    **controls,
                     "panels": [
                         {name: data[k] for name, data in values.items()}
                         for k in range(count)
@@ -6235,14 +6290,17 @@ class TclStrutBuilder:
                 }
             )
             return ""
-        if element_type == "MVLEM":
+        if element_type in {"MVLEM", "MVLEM_3D"}:
+            spatial = element_type == "MVLEM_3D"
             if len(args) < 7:
                 raise self._error(
-                    "MVLEM expects id density iNode jNode m c and fiber options",
+                    "MVLEM_3D expects id iNode jNode kNode lNode m and fiber options"
+                    if spatial
+                    else "MVLEM expects id density iNode jNode m c and fiber options",
                     "element",
                     args,
                 )
-            count = int(args[5])
+            count = int(args[6] if spatial else args[5])
             if count <= 0:
                 raise self._error(
                     "MVLEM requires at least one macro-fiber", "element", args
@@ -6256,9 +6314,24 @@ class TclStrutBuilder:
                 "-matShear": ("shear_material", int),
             }
             values = {}
+            controls = {}
+            scalar_options = (
+                {
+                    "-CoR": "c",
+                    "-ThickMod": "thickness_modifier",
+                    "-Poisson": "poisson",
+                    "-Density": "density",
+                }
+                if spatial
+                else {}
+            )
             i = 7
             while i < len(args):
                 flag = args[i]
+                if flag in scalar_options and i + 1 < len(args):
+                    controls[scalar_options[flag]] = float(args[i + 1])
+                    i += 2
+                    continue
                 if flag not in options:
                     raise self._error(
                         f"unsupported MVLEM option `{flag}`", "element", args
@@ -6279,10 +6352,13 @@ class TclStrutBuilder:
             self.elements.append(
                 {
                     "id": int(args[1]),
-                    "type": "MVLEM",
-                    "nodes": [int(args[3]), int(args[4])],
-                    "density": float(args[2]),
-                    "c": float(args[6]),
+                    "type": element_type,
+                    "nodes": list(map(int, args[2:6]))
+                    if spatial
+                    else [int(args[3]), int(args[4])],
+                    "density": 0.0 if spatial else float(args[2]),
+                    "c": 0.4 if spatial else float(args[6]),
+                    **controls,
                     "shear_material": shear_material,
                     "fibers": [
                         {name: data[k] for name, data in values.items()}
@@ -6937,14 +7013,22 @@ class TclStrutBuilder:
             "ShellDKGT",
             "ShellDKGQ",
             "ShellNLDKGQ",
+            "ShellNLDKGT",
+            "ShellMITC9",
+            "ASDShellT3",
             "ASDShellQ4",
         }:
             model = self._require_model("element", args)
             if int(model["ndm"]) != 3 or int(model["ndf"]) != 6:
                 raise self._error("shell requires ndm=3 and ndf=6", "element", args)
-            node_count = 3 if element_type == "ShellDKGT" else 4
+            node_count = (
+                3 if element_type in {"ShellDKGT", "ShellNLDKGT", "ASDShellT3"} else 4
+            )
+            if element_type == "ShellMITC9":
+                node_count = 9
             if len(args) < node_count + 3 or (
-                len(args) > node_count + 3 and element_type != "ASDShellQ4"
+                len(args) > node_count + 3
+                and element_type not in {"ASDShellQ4", "ASDShellT3"}
             ):
                 raise self._error(
                     f"{element_type} expects an id, {node_count} nodes and a section tag",
@@ -6965,14 +7049,41 @@ class TclStrutBuilder:
                 flag = args[i]
                 if flag in {"-corotational", "-Corotational"}:
                     element["geomTransf"] = "Corotational"
-                elif flag == "-noeas":
+                elif element_type == "ASDShellT3" and flag == "-reducedIntegration":
+                    element["reduced_integration"] = True
+                elif element_type == "ASDShellT3" and flag == "-drillingNL":
+                    element["nonlinear_drilling"] = True
+                elif (
+                    element_type == "ASDShellT3"
+                    and flag == "-damp"
+                    and i + 1 < len(args)
+                ):
+                    i += 1
+                    damping = int(args[i])
+                    if damping not in self.dampings:
+                        raise self._error(
+                            "ASDShellT3 damping tag not found", "element", args
+                        )
+                    element["damp"] = damping
+                elif (
+                    element_type == "ASDShellT3"
+                    and flag == "-local"
+                    and i + 3 < len(args)
+                ):
+                    element["local_x"] = [float(value) for value in args[i + 1 : i + 4]]
+                    i += 3
+                elif flag == "-noeas" and element_type == "ASDShellQ4":
                     element["eas"] = False
-                elif flag == "-drillingStab" and i + 1 < len(args):
+                elif (
+                    flag == "-drillingStab"
+                    and element_type == "ASDShellQ4"
+                    and i + 1 < len(args)
+                ):
                     i += 1
                     element["drilling_stab"] = min(1.0, max(0.0, float(args[i])))
                 else:
                     raise self._error(
-                        f"unsupported ASDShellQ4 option `{flag}`", "element", args
+                        f"unsupported {element_type} option `{flag}`", "element", args
                     )
                 i += 1
             self.elements.append(element)
@@ -7887,8 +7998,37 @@ class TclStrutBuilder:
                             )
                     self._append_recorder(recorder)
                 return ""
+            if kind.lower() in {
+                "curvature",
+                "fiber_strain",
+                "fiber_stress_concrete",
+                "fiber_stress_steel",
+                "shear_force_deformation",
+                "sheardef",
+            } and all(
+                element_by_id[elem_id]["type"] == "MVLEM_3D" for elem_id in elements
+            ):
+                for elem_id in elements:
+                    self._append_recorder(
+                        {
+                            "type": "mvlem_wall_response",
+                            "elements": [elem_id],
+                            "response": kind.lower(),
+                            "output": output,
+                            "raw_path": raw_file,
+                            "include_time": include_time,
+                            **sampling,
+                            **(
+                                {"precision": options["precision"]}
+                                if "precision" in options
+                                else {}
+                            ),
+                        }
+                    )
+                return ""
             if kind.lower() in {"rcpanel", "rc_panel", "sheardef", "curvature"} and all(
-                element_by_id[elem_id]["type"] == "SFI_MVLEM" for elem_id in elements
+                element_by_id[elem_id]["type"] in {"SFI_MVLEM", "SFI_MVLEM_3D"}
+                for elem_id in elements
             ):
                 response = kind.lower()
                 panel = 1
@@ -7910,6 +8050,11 @@ class TclStrutBuilder:
                             "raw_path": raw_file,
                             "include_time": include_time,
                             **sampling,
+                            **(
+                                {"precision": options["precision"]}
+                                if "precision" in options
+                                else {}
+                            ),
                         }
                     )
                 return ""
@@ -7943,8 +8088,21 @@ class TclStrutBuilder:
                     "recorder",
                     args,
                 )
-            elif kind in {"force", "forces", "globalForce", "globalForces"}:
+            elif kind in {
+                "force",
+                "forces",
+                "forceG",
+                "forcesG",
+                "globalForce",
+                "globalForces",
+            }:
                 rec_type = "element_force"
+            elif kind in {"forceL", "forcesL", "localForce", "localForces"} and any(
+                element_by_id[elem_id]["type"] == "MVLEM_3D" for elem_id in elements
+            ):
+                raise self._error(
+                    "MVLEM_3D local force recorder is unsupported", "recorder", args
+                )
             elif kind in {"localForce", "localForces"}:
                 rec_type = "element_local_force"
             elif (
@@ -8060,7 +8218,15 @@ class TclStrutBuilder:
 
         if recorder_type == "EnvelopeElement":
             known_elements = {int(element["id"]) for element in self.elements}
-            if not remainder or remainder[0] not in {"force", "forces", "localForce"}:
+            if not remainder or remainder[0] not in {
+                "force",
+                "forces",
+                "forceG",
+                "forcesG",
+                "globalForce",
+                "globalForces",
+                "localForce",
+            }:
                 raise self._error(
                     "unsupported EnvelopeElement response", "recorder", args
                 )
@@ -10027,6 +10193,34 @@ class TclStrutBuilder:
             "modal_damping": ratios,
             "modal_damping_num_modes": count,
         }
+        return ""
+
+    def _cmd_damping(self, *args: str) -> str:
+        if (
+            len(args) < 3
+            or args[0] not in {"SecStif", "SecStiff"}
+            or len(args) % 2 == 0
+        ):
+            raise self._error(
+                "expected damping SecStif tag beta and options", "damping", args
+            )
+        tag = int(args[1])
+        beta = float(args[2])
+        if beta <= 0.0 or tag in self.dampings:
+            raise self._error(
+                "invalid or repeated SecStif damping definition", "damping", args
+            )
+        data = {"type": "SecStif", "id": tag, "beta": beta}
+        for key, value in zip(args[3::2], args[4::2], strict=True):
+            if key in {"-activateTime", "-ActivateTime"}:
+                data["activate_time"] = float(value)
+            elif key in {"-deactivateTime", "-DeactivateTime"}:
+                data["deactivate_time"] = float(value)
+            elif key in {"-fact", "-factor"}:
+                data["factor_time_series"] = int(value)
+            else:
+                raise self._error("unknown SecStif damping option", "damping", args)
+        self.dampings[tag] = data
         return ""
 
     def _cmd_rayleigh(self, *args: str) -> str:
