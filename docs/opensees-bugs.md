@@ -88,6 +88,27 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** reproduces the closing segment and the Tcl argument handling.
 - **Tests:** `strut_parity_elem_tri6n_cyclic` uses nonzero pressure on a curved triangle.
 
+## MVLEM_3D inertia-resisting force and uniform ground input
+
+- **Source:** `element/mvlem/MVLEM_3D.cpp:2183–2231` and `2320–2368`.
+- **Effect:** With nonzero density, the inertia-inclusive residual adds the transformed local force to a vector already containing the global resisting force. It therefore contains twice the material and elastic force, plus inertia. The effective tangent still uses the ordinary element stiffness. The uniform-excitation method updates temporary force vectors that the subsequent resisting-force method overwrites.
+- **Strut:** The dynamic element response doubles the material and elastic force and uses the ordinary stiffness with the transformed mass matrix. Ordinary reactions have the undoubled force. The wall mass does not generate uniform-excitation loads.
+- **Tests:** `strut_parity_elem_mvlem_3d_cyclic` exercises the inertia-inclusive force and the discarded uniform-excitation load on a wall with nonzero density.
+
+## MVLEM_3D committed-stiffness Rayleigh damping
+
+- **Source:** `element/mvlem/MVLEM_3D.cpp:748–769` and `element/Element.cpp:81–88,185–201`.
+- **Effect:** The wall commits its fiber and shear materials without refreshing the base element's stored Rayleigh tangent. Once enabled, the committed-stiffness term continues to use the tangent captured on activation.
+- **Strut:** The transient solver holds the wall's committed-stiffness contribution at the tangent captured when committed-stiffness damping is activated. The initial and current stiffness terms use their respective tangents.
+- **Tests:** The damped transient in `strut_parity_elem_mvlem_3d_cyclic` activates Rayleigh damping after the cyclic static stages.
+
+## MVLEM_3D local force recorder reads a shared vector
+
+- **Source:** `element/mvlem/MVLEM_3D.cpp:63,3138–3146,3174–3176`.
+- **Effect:** The local force response returns the class-wide scratch vector without recomputing the requested element's force. A preceding residual evaluation or a recorder on another wall can change that response.
+- **Strut:** The supported `forceG` recorder evaluates the requested wall's global force. The local-force recorder is unsupported.
+- **Tests:** `strut_parity_elem_mvlem_3d_cyclic` records `forceG`.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

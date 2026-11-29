@@ -30,6 +30,7 @@ from elements.bearing_state import BearingLaw, TriplePendulumParameters
 from elements.friction_model import FrictionModel, FrictionModelTag
 from elements.multi_fp_2d import MultiFP2dParameters, MultiFPGeometry
 from elements.rubber_bearing import RubberBearingParameters
+from elements.mvlem_3d import MVLEM3DGeometry
 from elements.mvlem import MVLEMFiber, MVLEMGeometry
 from json_native import JsonDocument, JsonValueTag
 from materials.uniaxial.core import UniMaterialDef
@@ -687,6 +688,9 @@ struct ElementInput(Copyable, Movable):
     var rubber_bearing: List[RubberBearingParameters]
     var multi_fp: List[MultiFP2dParameters]
     var wall: MVLEMGeometry
+    var wall3d: List[MVLEM3DGeometry]
+    var wall3d_thickness_modifier: Float64
+    var wall3d_poisson: Float64
     var wall_internal_node_start: Int
     var has_shear_dist: Bool
     var shear_dist_1: Float64
@@ -819,6 +823,9 @@ struct ElementInput(Copyable, Movable):
         self.rubber_bearing = []
         self.multi_fp = []
         self.wall = MVLEMGeometry()
+        self.wall3d = []
+        self.wall3d_thickness_modifier = 0.63
+        self.wall3d_poisson = 0.25
         self.wall_internal_node_start = -1
         self.has_shear_dist = False
         self.shear_dist_1 = 0.5
@@ -1598,6 +1605,8 @@ def element_type_tag(type_name: String) -> Int:
         return ElementTypeTag.Truss
     if type_name == "zeroLength" or type_name == "CoupledZeroLength":
         return ElementTypeTag.ZeroLength
+    if type_name == "MVLEM_3D":
+        return ElementTypeTag.MVLEM3D
     if type_name == "MVLEM":
         return ElementTypeTag.MVLEM
     if type_name == "CatenaryCable":
@@ -2090,7 +2099,7 @@ def recorder_type_tag(type_name: String) -> Int:
         return RecorderTypeTag.QuadStrain
     if type_name == "quad_state":
         return RecorderTypeTag.QuadState
-    if type_name == "sfi_wall_response":
+    if type_name == "sfi_wall_response" or type_name == "mvlem_wall_response":
         return RecorderTypeTag.SfiWallResponse
     if type_name == "node_displacement":
         return RecorderTypeTag.NodeDisplacement
@@ -4382,10 +4391,19 @@ def parse_case_input_native_from_source(
             parsed.contact_gap_tol = _required_material_param(doc, elem, "gap_tol")
             parsed.contact_force_tol = _required_material_param(doc, elem, "force_tol")
             parsed.contact_initial = _json_get_bool(doc, elem, "initial_contact", True)
-        if parsed.type == "MVLEM":
-            if _json_expect_array_len(doc, nodes, "MVLEM nodes") != 2:
-                abort("MVLEM requires two nodes")
-            parsed.wall.c = _required_material_param(doc, elem, "c")
+        if parsed.type == "MVLEM" or parsed.type == "MVLEM_3D":
+            var spatial = parsed.type == "MVLEM_3D"
+            var expected = 4 if spatial else 2
+            if _json_expect_array_len(doc, nodes, "MVLEM nodes") != expected:
+                abort(parsed.type + " has an invalid node count")
+            if spatial:
+                parsed.wall.c = _json_get_float(doc, elem, "c", 0.4)
+                parsed.wall3d_thickness_modifier = _json_get_float(
+                    doc, elem, "thickness_modifier", 0.63
+                )
+                parsed.wall3d_poisson = _json_get_float(doc, elem, "poisson", 0.25)
+            else:
+                parsed.wall.c = _required_material_param(doc, elem, "c")
             parsed.material = _json_get_int(doc, elem, "shear_material", -1)
             var fibers = _json_require_key(doc, elem, "fibers")
             for f in range(_json_expect_array_len(doc, fibers, "MVLEM fibers")):
@@ -4632,6 +4650,9 @@ def parse_case_input_native_from_source(
         if parsed.type == "MVLEM":
             _ = _required_material_param(doc, elem, "density")
             parsed.do_rayleigh = True
+        if parsed.type == "MVLEM_3D":
+            parsed.do_rayleigh = True
+            parsed.rho = _json_get_float(doc, elem, "density", 0.0)
         if parsed.type == "SFI_MVLEM":
             parsed.do_rayleigh = True
         var orient = _json_key(doc, elem, "orient")
@@ -5103,7 +5124,9 @@ def parse_case_input_native_from_source(
                     abort("solid material recorder integration point must be in 0..27")
                 parsed.stress_components = _json_get_int(doc, rec, "stress_components", 0)
             elif parsed.type_tag == RecorderTypeTag.SfiWallResponse:
-                parsed.output = _json_get_string(doc, rec, "output", "sfi_wall_response")
+                parsed.output = _json_get_string(
+                    doc, rec, "output", _json_get_string(doc, rec, "type", "sfi_wall_response")
+                )
                 parsed.wall_response = _json_get_string(doc, rec, "response", "")
                 parsed.integration_point = _json_get_int(doc, rec, "panel", 1) - 1
             elif parsed.type_tag == RecorderTypeTag.ElementLocalForce:

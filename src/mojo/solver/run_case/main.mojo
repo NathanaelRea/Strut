@@ -51,6 +51,7 @@ from solver.run_case.analysis.static_nonlinear import (
 )
 from solver.run_case.analysis.transient_linear import run_transient_linear
 from solver.run_case.analysis.transient_nonlinear import run_transient_nonlinear
+from solver.run_case.analysis.wall3d_rayleigh import capture_wall3d_committed_rayleigh
 from solver.run_case.analysis.modal_eigen import run_modal_eigen
 from solver.run_case.input_types import (
     is_arc_length_integrator,
@@ -1377,6 +1378,18 @@ def run_case_input(
                 stage_rayleigh_beta_k = stage.rayleigh.beta_k
                 stage_rayleigh_beta_k_init = stage.rayleigh.beta_k_init
                 stage_rayleigh_beta_k_comm = stage.rayleigh.beta_k_comm
+            capture_wall3d_committed_rayleigh(
+                shell_cache.shell,
+                stage_rayleigh_beta_k_comm != 0.0,
+                typed_elements,
+                two_node_link_elem_indices,
+                u,
+                uniaxial_defs,
+                uniaxial_state_defs,
+                uniaxial_states,
+                elem_uniaxial_offsets,
+                elem_uniaxial_state_ids,
+            )
             _write_run_progress_throttled(
                 progress_path,
                 "running_stage",

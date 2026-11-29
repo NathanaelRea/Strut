@@ -1,3 +1,4 @@
+from elements.mvlem_3d import mvlem_3d_recorded_response, mvlem_3d_response
 from elements.force_beam_column2d import force_beam_column2d_basic_displacement
 from elements.beam_loads import beam2d_thermal_load
 from sections.thermal_profile2d import ThermalProfile2d
@@ -3631,6 +3632,22 @@ def _element_force_global_for_recorder(
             elem_uniaxial_state_ids,
             uniaxial_states,
         )
+    if elem.type_tag == ElementTypeTag.MVLEM3D:
+        var response = mvlem_3d_response(
+            elem.wall3d[0],
+            elem.wall,
+            _gather_element_u(_elem_dof_map(elem), u),
+            elem_uniaxial_offsets[elem_index],
+            elem_uniaxial_state_ids,
+            uniaxial_state_defs,
+            uniaxial_defs,
+            uniaxial_states,
+            False,
+            False,
+            False,
+            update_materials=False,
+        )
+        return response.force.copy()
     if elem.type_tag == ElementTypeTag.MVLEM:
         var response = mvlem_response(
             elem.wall,
@@ -4461,6 +4478,16 @@ def _solid_response_for_recorder(
     state_ids: List[Int],
 ) -> List[Float64]:
     if recorder.type_tag == RecorderTypeTag.SfiWallResponse:
+        if elem.type_tag == ElementTypeTag.MVLEM3D:
+            return mvlem_3d_recorded_response(
+                elem.wall3d[0],
+                elem.wall,
+                _gather_element_u(_elem_dof_map(elem), u),
+                state_offsets[index],
+                state_ids,
+                uniaxial_states,
+                recorder.wall_response,
+            )
         if elem.type_tag != ElementTypeTag.SFIMVLEM:
             abort("wall response recorder requires SFI_MVLEM")
         if recorder.wall_response == "sheardef":

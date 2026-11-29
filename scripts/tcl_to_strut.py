@@ -5512,14 +5512,17 @@ class TclStrutBuilder:
                 }
             )
             return ""
-        if element_type == "MVLEM":
+        if element_type in {"MVLEM", "MVLEM_3D"}:
+            spatial = element_type == "MVLEM_3D"
             if len(args) < 7:
                 raise self._error(
-                    "MVLEM expects id density iNode jNode m c and fiber options",
+                    "MVLEM_3D expects id iNode jNode kNode lNode m and fiber options"
+                    if spatial
+                    else "MVLEM expects id density iNode jNode m c and fiber options",
                     "element",
                     args,
                 )
-            count = int(args[5])
+            count = int(args[6] if spatial else args[5])
             if count <= 0:
                 raise self._error(
                     "MVLEM requires at least one macro-fiber", "element", args
@@ -5533,9 +5536,24 @@ class TclStrutBuilder:
                 "-matShear": ("shear_material", int),
             }
             values = {}
+            controls = {}
+            scalar_options = (
+                {
+                    "-CoR": "c",
+                    "-ThickMod": "thickness_modifier",
+                    "-Poisson": "poisson",
+                    "-Density": "density",
+                }
+                if spatial
+                else {}
+            )
             i = 7
             while i < len(args):
                 flag = args[i]
+                if flag in scalar_options and i + 1 < len(args):
+                    controls[scalar_options[flag]] = float(args[i + 1])
+                    i += 2
+                    continue
                 if flag not in options:
                     raise self._error(
                         f"unsupported MVLEM option `{flag}`", "element", args
@@ -5556,10 +5574,13 @@ class TclStrutBuilder:
             self.elements.append(
                 {
                     "id": int(args[1]),
-                    "type": "MVLEM",
-                    "nodes": [int(args[3]), int(args[4])],
-                    "density": float(args[2]),
-                    "c": float(args[6]),
+                    "type": element_type,
+                    "nodes": list(map(int, args[2:6]))
+                    if spatial
+                    else [int(args[3]), int(args[4])],
+                    "density": 0.0 if spatial else float(args[2]),
+                    "c": 0.4 if spatial else float(args[6]),
+                    **controls,
                     "shear_material": shear_material,
                     "fibers": [
                         {name: data[k] for name, data in values.items()}
@@ -6759,6 +6780,34 @@ class TclStrutBuilder:
                         recorder["stress_components"] = int(remainder[3])
                     self._append_recorder(recorder)
                 return ""
+            if kind.lower() in {
+                "curvature",
+                "fiber_strain",
+                "fiber_stress_concrete",
+                "fiber_stress_steel",
+                "shear_force_deformation",
+                "sheardef",
+            } and all(
+                element_by_id[elem_id]["type"] == "MVLEM_3D" for elem_id in elements
+            ):
+                for elem_id in elements:
+                    self._append_recorder(
+                        {
+                            "type": "mvlem_wall_response",
+                            "elements": [elem_id],
+                            "response": kind.lower(),
+                            "output": output,
+                            "raw_path": raw_file,
+                            "include_time": include_time,
+                            **sampling,
+                            **(
+                                {"precision": options["precision"]}
+                                if "precision" in options
+                                else {}
+                            ),
+                        }
+                    )
+                return ""
             if kind.lower() in {"rcpanel", "rc_panel", "sheardef", "curvature"} and all(
                 element_by_id[elem_id]["type"] == "SFI_MVLEM" for elem_id in elements
             ):
@@ -6815,8 +6864,21 @@ class TclStrutBuilder:
                     "recorder",
                     args,
                 )
-            elif kind in {"force", "forces", "globalForce", "globalForces"}:
+            elif kind in {
+                "force",
+                "forces",
+                "forceG",
+                "forcesG",
+                "globalForce",
+                "globalForces",
+            }:
                 rec_type = "element_force"
+            elif kind in {"forceL", "forcesL", "localForce", "localForces"} and any(
+                element_by_id[elem_id]["type"] == "MVLEM_3D" for elem_id in elements
+            ):
+                raise self._error(
+                    "MVLEM_3D local force recorder is unsupported", "recorder", args
+                )
             elif kind in {"localForce", "localForces"}:
                 rec_type = "element_local_force"
             elif (

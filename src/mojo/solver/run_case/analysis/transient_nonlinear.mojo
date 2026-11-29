@@ -1,3 +1,7 @@
+from solver.run_case.analysis.wall3d_rayleigh import (
+    capture_wall3d_committed_rayleigh,
+    replace_wall3d_rayleigh,
+)
 from solver.run_case.nonlinear_acceleration import (
     AccelerationOptions,
     apply_tangent_weights,
@@ -1737,12 +1741,8 @@ def run_transient_nonlinear(
     var fixed_excitation_mass: List[Float64] = []
     if len(shell_cache.shell.nonlinear) > 0:
         for mass in shell_cache.shell.masses:
-            if (
-                shell_cache.shell.entries[
-                    shell_cache.shell.entry_by_element[mass.element]
-                ].nonlinear_index
-                >= 0
-            ):
+            var entry = shell_cache.shell.entry_by_element[mass.element]
+            if entry >= 0 and shell_cache.shell.entries[entry].nonlinear_index >= 0:
                 mats.updating_shell_masses.append(mass.copy())
         if len(excitation_mass) > 0 and len(mats.updating_shell_masses) > 0:
             fixed_excitation_mass = excitation_mass.copy()
@@ -1790,6 +1790,11 @@ def run_transient_nonlinear(
     var tangent_a = a0
     var beta_sum = rayleigh_beta_k + rayleigh_beta_k_init + rayleigh_beta_k_comm
     var need_comm_tangent = rayleigh_beta_k_comm != 0.0
+    var rayleigh_wall_indices: List[Int] = []
+    if need_comm_tangent or rayleigh_beta_k_init != 0.0:
+        for e in two_node_link_elem_indices:
+            if typed_elements[e].type_tag == ElementTypeTag.MVLEM3D:
+                rayleigh_wall_indices.append(e)
     for i in range(len(shell_cache.shell.asd_triangles)):
         ref state = shell_cache.shell.asd_triangles[i]
         if need_comm_tangent or rayleigh_beta_k_init != 0.0:
@@ -2063,10 +2068,37 @@ def run_transient_nonlinear(
             )
             swap(mats.assembler.values, mats.k_init)
     if need_comm_tangent:
+        capture_wall3d_committed_rayleigh(
+            shell_cache.shell,
+            True,
+            typed_elements,
+            rayleigh_wall_indices,
+            u,
+            uniaxial_defs,
+            uniaxial_state_defs,
+            uniaxial_states,
+            elem_uniaxial_offsets,
+            elem_uniaxial_state_ids,
+        )
         copy_values(mats.k_comm, mats.assembler.values)
         mats.support_k_comm = mats.assembler.support_values.copy()
         _restore_asd_t3_committed_rayleigh(
             mats, shell_cache, shell_elem_indices, elem_dof_offsets, elem_free_pool
+        )
+        replace_wall3d_rayleigh(
+            mats,
+            typed_elements,
+            rayleigh_wall_indices,
+            elem_dof_offsets,
+            elem_free_pool,
+            u,
+            uniaxial_defs,
+            uniaxial_state_defs,
+            uniaxial_states,
+            elem_uniaxial_offsets,
+            elem_uniaxial_state_ids,
+            shell_cache.shell,
+            False,
         )
     if need_link_rayleigh_filter:
         _assemble_link_filter_pair(
@@ -2100,6 +2132,21 @@ def run_transient_nonlinear(
             copy_values(mats.k_comm_damp, mats.k_comm)
     if rayleigh_beta_k_init != 0.0:
         mats.support_k_init = mats.assembler.support_values.copy()
+        replace_wall3d_rayleigh(
+            mats,
+            typed_elements,
+            rayleigh_wall_indices,
+            elem_dof_offsets,
+            elem_free_pool,
+            u,
+            uniaxial_defs,
+            uniaxial_state_defs,
+            uniaxial_states,
+            elem_uniaxial_offsets,
+            elem_uniaxial_state_ids,
+            shell_cache.shell,
+            True,
+        )
         if len(shell_cache.shell.nonlinear) > 0:
             _replace_nldkgq_initial_stiffness(
                 mats,
@@ -3952,6 +3999,21 @@ def run_transient_nonlinear(
                 _restore_asd_t3_committed_rayleigh(
                     mats, shell_cache, shell_elem_indices, elem_dof_offsets, elem_free_pool
                 )
+                replace_wall3d_rayleigh(
+                    mats,
+                    typed_elements,
+                    rayleigh_wall_indices,
+                    elem_dof_offsets,
+                    elem_free_pool,
+                    u,
+                    uniaxial_defs,
+                    uniaxial_state_defs,
+                    uniaxial_states,
+                    elem_uniaxial_offsets,
+                    elem_uniaxial_state_ids,
+                    shell_cache.shell,
+                    False,
+                )
                 if need_link_rayleigh_filter:
                     _assemble_link_filter_pair(
                         mats,
@@ -4045,6 +4107,7 @@ def run_transient_nonlinear(
                 reaction_internal_current
                 and len(shell_cache.shell.nonlinear) == 0
                 and not shell_cache.shell.has_nonlinear_asd_drilling
+                and not shell_cache.shell.has_massive_wall
             ):
                 use_solver_internal_for_reaction = True
             else:

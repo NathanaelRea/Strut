@@ -21,7 +21,8 @@ from elements.shell_asd_transform import (
 )
 from elements.shell_discrete_kirchhoff import discrete_kirchhoff_geometry
 from sections.plate_fiber import elastic_plate_fiber_section_tangent
-from std.collections import Array, List
+from std.collections import Array, Dict, List
+from elements.mvlem_3d import WALL3D_DOFS
 from elements.shell4 import (
     SHELL4_DOFS,
     SHELL4_GEOMETRY_SIZE,
@@ -99,6 +100,8 @@ struct ShellAssemblyCache(Movable):
     var concrete_states: List[ConcreteSState]
     var work: ParallelElementWork
     var has_alternative_shells: Bool
+    var wall_committed_tangents: Dict[Int, Array[Float64, WALL3D_DOFS * WALL3D_DOFS]]
+    var has_massive_wall: Bool
     var has_nonlinear_asd_drilling: Bool
 
     def __init__(out self):
@@ -113,6 +116,8 @@ struct ShellAssemblyCache(Movable):
         self.concrete_states = []
         self.work = ParallelElementWork()
         self.has_alternative_shells = False
+        self.wall_committed_tangents = {}
+        self.has_massive_wall = False
         self.has_nonlinear_asd_drilling = False
 
     def commit_layered_states(mut self):

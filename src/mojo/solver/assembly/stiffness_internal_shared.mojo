@@ -59,6 +59,7 @@ def _assembly_filter_accepts_element(elem: ElementInput, filter_mode: Int) -> Bo
         or elem.type_tag == ElementTypeTag.TwoNodeLink
         or elem.type_tag == ElementTypeTag.Bearing
         or elem.type_tag == ElementTypeTag.MVLEM
+        or elem.type_tag == ElementTypeTag.MVLEM3D
         or elem.type_tag == ElementTypeTag.SFIMVLEM
         or elem.type_tag == ElementTypeTag.Truss
     )
