@@ -55,12 +55,12 @@ uv run scripts/run_tcl.py Example_1.tcl
 | Geometric transformations | `Linear`, `PDelta`, `Corotational` |
 | Analyses | static and transient, linear and nonlinear; staged; modal eigen; Rayleigh and modal damping; uniform and multiple-support excitation |
 | Integrators | `LoadControl`, `DisplacementControl`, `Newmark`, `HSConstraint` |
-| Algorithms | `Linear`, `Newton`, `ModifiedNewton` (also `-initial`), `NewtonLineSearch`, `Broyden`, `KrylovNewton` |
+| Algorithms | `Linear`, `Newton`, `ModifiedNewton` (also `-initial`), `NewtonLineSearch`, `Broyden`, `BFGS` (also `-initial`, `-count`, and transient `-secant`), `KrylovNewton` |
 | Linear systems | `BandGeneral`, `BandSPD`, `ProfileSPD`, `SuperLU`, `UmfPack`, `FullGeneral`, `SparseSYM` |
 | Constraints | `Plain`, `Transformation`, `Lagrange`, `Penalty`; `equalDOF`, `rigidDiaphragm` |
 | Numberers | `RCM`, `Plain` |
 
-Not yet: bearing elements, `TensionOnly`, arc-length and explicit integrators, `HHT` and generalized-alpha. OpenSees has many more element and material types than this list. Strut reports an unsupported command with a clear error instead of skipping it.
+Not yet: `SecantNewton`, static `BFGS -secant`, bearing elements, `TensionOnly`, arc-length and explicit integrators, `HHT` and generalized-alpha. OpenSees has many more element and material types than this list. Strut reports an unsupported command with a clear error instead of skipping it.
 
 ## Performance work
 

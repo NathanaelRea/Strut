@@ -6,6 +6,6 @@
   "source_url": "https://opensees.berkeley.edu/wiki/index.php/SFI_MVLEM_-_Cyclic_Shear-Flexure_Interaction_Model_for_RC_Walls",
   "reference": "Kolozvari, Orakcal and Wallace (2015), Journal of Structural Engineering 141(5), 04014135, doi:10.1061/(ASCE)ST.1943-541X.0001059. Kolozvari, Tran, Orakcal and Wallace (2015), 04014136, doi:10.1061/(ASCE)ST.1943-541X.0001083. PEER Report 2015/12.",
   "notes": "Five-story wall-frame subjected to the published MCEScaledEQ1X acceleration. Requires FSAM, SFI_MVLEM and ModIMKPeakOriented. The original acceleration is pinned.",
-  "disabled_reason": "The pinned OpenSees completes the analysis at 88.04 s. Strut reaches the script's recovery branch and aborts on its unsupported transient BFGS algorithm at Dynamic.tcl:93. The wall curvature, shear deformation and RCPanel recorder commands are now recognized.",
+  "disabled_reason": "OpenSees 3.8.0 fails gravity at load factor 0.2 in 5storyWF_SFI.tcl:469 (NormDispIncr 1.93214e-4 at iteration 6, tolerance 1e-6) and enters dynamics from the single committed gravity step. Strut commits all ten gravity steps. The first modal eigenvalue is 1363.423551689887 in OpenSees and 138.249049729553 in Strut. OpenSees completes dynamics at 88.04 s. Strut's last recovery attempt is BFGS at 38.64 s (Dynamic.tcl:93), which returns -3 and leaves 38.60 s committed. NodeDisp1.out has 2202 reference rows and 975 Strut rows.",
   "replay_tcl": "live"
 }

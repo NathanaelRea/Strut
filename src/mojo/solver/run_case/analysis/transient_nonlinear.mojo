@@ -49,9 +49,10 @@ from solver.assembly.surface_cache import SurfaceAssemblyCache
 from solver.run_case.linear_solver_backend import (
     LinearSolverBackend,
     clear,
-    factorize_loaded,
+    try_factorize_loaded,
     initialize_symbolic_from_pattern,
     initialize_structure,
+    load_pattern_values,
     solve,
 )
 from solver.assembly import (
@@ -119,6 +120,7 @@ from solver.run_case.load_state import (
     has_plain_pattern_element_loads,
 )
 from solver.run_case.nonlinear_krylov_qr import krylov_apply_qr_acceleration
+from solver.run_case.nonlinear_bfgs import BFGSHistory, bfgs_update_count, is_bfgs
 from solver.run_case.nonlinear_krylov import (
     default_krylov_max_dim,
     krylov_apply_acceleration,
@@ -968,10 +970,14 @@ def _transient_nonlinear_algorithm_mode(
         return NonlinearAlgorithmMode.Newton
     if algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton:
         return NonlinearAlgorithmMode.ModifiedNewton
-    if algorithm_tag == AnalysisAlgorithmTag.ModifiedNewtonInitial:
+    if (
+        algorithm_tag == AnalysisAlgorithmTag.ModifiedNewtonInitial
+        or algorithm_tag == AnalysisAlgorithmTag.BFGSInitial
+    ):
         return NonlinearAlgorithmMode.ModifiedNewtonInitial
     if (
         algorithm_tag == AnalysisAlgorithmTag.Broyden
+        or is_bfgs(algorithm_tag)
         or algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
         or algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
     ):
@@ -1123,7 +1129,9 @@ def _collect_transient_solver_chain(
         )
     if analysis.has_solver_chain_override or len(retry_algorithm_modes) != 1:
         return
-    if retry_algorithm_modes[0] == NonlinearAlgorithmMode.Newton:
+    if retry_algorithm_modes[0] == NonlinearAlgorithmMode.Newton or is_bfgs(
+        retry_algorithm_tags[0]
+    ):
         return
     _append_transient_solver_attempt(
         "Newton",
@@ -1573,6 +1581,26 @@ def run_transient_nonlinear(
         mpc_dof_pool,
         mpc_coeff_pool,
     )
+    # Newmark zeros the physical element tangent for CURRENT_SECANT, while
+    # still assembling the nodal mass, nodal Rayleigh damping and constraints.
+    var secant_mass: List[Float64] = []
+    for tag in retry_algorithm_tags:
+        if tag == AnalysisAlgorithmTag.BFGSSecant:
+            var nodal_mass: List[Float64] = []
+            nodal_mass.resize(total_dofs, 0.0)
+            for mass in nodal_masses:
+                var index = node_dof_index(id_to_index[mass.node], mass.dof, ndf)
+                nodal_mass[index] += mass.value
+            secant_mass = build_reduced_mass_values(
+                mats.pattern,
+                nodal_mass,
+                free_index,
+                has_transformation_mpc,
+                mpc_row_offsets,
+                mpc_dof_pool,
+                mpc_coeff_pool,
+            )
+            break
     if rayleigh_alpha_m != 0.0:
         mats.mass_rayleigh = build_reduced_mass_values(
             mats.pattern,
@@ -2226,6 +2254,7 @@ def run_transient_nonlinear(
     var predictor_a = List[Float64]()
     var t = analysis.start_time
     var krylov_history = _KrylovHistory()
+    var bfgs_history = BFGSHistory()
     var krylov_normal_matrix_flat: List[Float64] = []
     var krylov_normal_rhs: List[Float64] = []
     var krylov_coeffs: List[Float64] = []
@@ -2520,9 +2549,15 @@ def run_transient_nonlinear(
                         1.0 - 0.5 * gamma / beta
                     ) * a_n[i]
             var broyden = attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden
+            var bfgs = is_bfgs(attempt_algorithm_tag)
+            var bfgs_count = bfgs_update_count(attempt_broyden_count) if bfgs else 0
+            if bfgs:
+                bfgs_history.reset_attempt()
             var broyden_count = _default_broyden_count(attempt_broyden_count)
             var max_updates = (
-                attempt_max_iters * (1 + broyden_count) if broyden else attempt_max_iters
+                attempt_max_iters
+                * (1 + bfgs_count) if bfgs else attempt_max_iters
+                * (1 + broyden_count) if broyden else attempt_max_iters
             )
             for iteration in range(max_updates + Int(broyden and attempt_test_mode == 2)):
                 var iter_closed = False
@@ -2668,7 +2703,9 @@ def run_transient_nonlinear(
                 if krylov_max_dim > free_count:
                     krylov_max_dim = free_count
                 var need_tangent_matrix: Bool
-                if attempt_algorithm_mode == NonlinearAlgorithmMode.Newton:
+                if bfgs:
+                    need_tangent_matrix = bfgs_history.refresh
+                elif attempt_algorithm_mode == NonlinearAlgorithmMode.Newton:
                     if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                         need_tangent_matrix = (
                             not tangent_initialized or len(broyden_history_z) == broyden_count
@@ -2768,7 +2805,10 @@ def run_transient_nonlinear(
                             abort("transient_nonlinear initial tangent storage was not allocated")
                         copy_values(mats.k_tangent, mats.k_init)
                         if need_current_damp_tangent:
-                            copy_values(mats.k_damp, mats.k_init_damp)
+                            if bfgs:
+                                copy_values(mats.k_damp, mats.k_current_damp)
+                            else:
+                                copy_values(mats.k_damp, mats.k_init_damp)
                         tangent_initialized = True
                         k_eff_factored = False
 
@@ -2839,7 +2879,11 @@ def run_transient_nonlinear(
                 if use_imposed_predictor:
                     swap(v_trial, predictor_v)
                     swap(a_trial, predictor_a)
-                if attempt_test_mode == 2 and (not broyden or len(broyden_history_z) > 0):
+                if (
+                    attempt_test_mode == 2
+                    and not bfgs
+                    and (not broyden or len(broyden_history_z) > 0)
+                ):
                     var residual_norm = sqrt(sum_sq_float64_contiguous(R_f, free_count))
                     if residual_norm <= attempt_tol or iteration == max_updates:
                         if do_profile and not iter_closed:
@@ -2858,12 +2902,14 @@ def run_transient_nonlinear(
                 var effective_matrix_changed = (
                     need_tangent_matrix
                     or not k_eff_initialized
-                    or has_zero_length_dampers
-                    or len(mats.asd_initial_tangents) > 0
+                    or (
+                        not bfgs and (has_zero_length_dampers or len(mats.asd_initial_tangents) > 0)
+                    )
                 )
 
                 var direct_newton_solve = (
                     attempt_algorithm_mode == NonlinearAlgorithmMode.Newton
+                    and not bfgs
                     and attempt_algorithm_tag != AnalysisAlgorithmTag.Broyden
                     and attempt_algorithm_tag != AnalysisAlgorithmTag.KrylovNewton
                 )
@@ -2886,7 +2932,8 @@ def run_transient_nonlinear(
                             solve_start_us,
                         )
                     mats.load_effective(backend, a0, a1, has_zero_length_dampers)
-                    factorize_loaded(backend, runtime_metrics)
+                    if not try_factorize_loaded(backend, runtime_metrics):
+                        break
                     k_eff_initialized = True
                     k_eff_factored = True
                     for i in range(free_count):
@@ -2916,8 +2963,19 @@ def run_transient_nonlinear(
                         fac_start_us = (t_fac_start - t0) // 1000
                     var did_factor = effective_matrix_changed or not k_eff_factored
                     if did_factor:
-                        mats.load_effective(backend, a0, a1, has_zero_length_dampers)
-                        factorize_loaded(backend, runtime_metrics)
+                        if attempt_algorithm_tag == AnalysisAlgorithmTag.BFGSSecant:
+                            mats.k_effective.resize(len(secant_mass), 0.0)
+                            for slot in range(len(secant_mass)):
+                                var value = a1 * (rayleigh_alpha_m * secant_mass[slot])
+                                value += a0 * secant_mass[slot]
+                                if len(mats.penalty.stiffness) > 0:
+                                    value += mats.penalty.stiffness[slot]
+                                mats.k_effective[slot] = value
+                            load_pattern_values(backend, mats.pattern, mats.k_effective)
+                        else:
+                            mats.load_effective(backend, a0, a1, has_zero_length_dampers)
+                        if not try_factorize_loaded(backend, runtime_metrics):
+                            break
                         k_eff_initialized = True
                     if did_factor:
                         if do_profile:
@@ -3015,6 +3073,14 @@ def run_transient_nonlinear(
                             len(broyden_history_z),
                         )
                         broyden_history_z.append(current_z^)
+                elif bfgs:
+                    if need_tangent_matrix:
+                        bfgs_history.begin_cycle()
+                    else:
+                        bfgs_history.form_residual_difference(R_f, free_count)
+                        solve(backend, bfgs_history.residual_difference, linear_correction)
+                        bfgs_history.update(du_f, R_f, linear_correction, free_count)
+                    bfgs_history.record(du_f, R_f, free_count)
                 for i in range(free_count):
                     var idx = free[i]
                     var du = du_f[i]
@@ -3029,7 +3095,7 @@ def run_transient_nonlinear(
                 # Krylov update. CTestNormDispIncr reads that correction.
                 ref test_update = linear_correction if (
                     attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
-                    or (broyden and not need_tangent_matrix)
+                    or ((broyden or bfgs) and not need_tangent_matrix)
                 ) else du_f
                 var disp_incr_norm = sqrt(sum_sq_float64_contiguous(test_update, free_count))
                 var energy_incr = 0.0
@@ -3072,12 +3138,17 @@ def run_transient_nonlinear(
                 var line_search = attempt_algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
                 # OpenSees tests half the work against the residual after the update.
                 var use_updated_energy = attempt_test_mode == 3
+                var check_bfgs_residual = (
+                    bfgs and attempt_test_mode == 2 and not need_tangent_matrix
+                )
                 # That residual evaluates every element at the updated
                 # displacement. Assemble the tangent with it, as OpenSees forms
                 # both from one state determination, so the next iteration does
                 # not evaluate the same state again.
                 var reuse_updated_assembly = (
-                    use_updated_energy and not line_search and not has_zero_length_dampers
+                    (use_updated_energy or check_bfgs_residual)
+                    and not line_search
+                    and not has_zero_length_dampers
                 )
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                     broyden_prev_residual = _copy_vector(R_f, free_count)
@@ -3094,13 +3165,17 @@ def run_transient_nonlinear(
                     )
                 )
                 if (
-                    line_search
-                    and not relative_probe_passed
-                    and (attempt_test_mode != 1 or disp_incr_norm > attempt_tol)
-                ) or use_updated_energy:
+                    (
+                        line_search
+                        and not relative_probe_passed
+                        and (attempt_test_mode != 1 or disp_incr_norm > attempt_tol)
+                    )
+                    or use_updated_energy
+                    or check_bfgs_residual
+                ):
                     var line_search_tol = _default_line_search_tol(attempt_line_search_eta)
                     var s0 = -dot_float64_contiguous(du_f, R_f, free_count)
-                    if use_updated_energy or abs(s0) > 0.0:
+                    if use_updated_energy or check_bfgs_residual or abs(s0) > 0.0:
                         _transient_residual(
                             typed_nodes,
                             typed_elements,
@@ -3340,7 +3415,30 @@ def run_transient_nonlinear(
                 reaction_internal_current = assembled_at_trial
 
                 var test_after_update = not broyden or not need_tangent_matrix
-                if test_after_update and (attempt_test_mode == 1 or relative_disp_mode):
+                if bfgs:
+                    if not need_tangent_matrix:
+                        var result = bfgs_history.test(
+                            attempt_test_mode,
+                            relative_disp_test,
+                            test_update,
+                            R_f,
+                            free_count,
+                            attempt_tol,
+                            bfgs_count,
+                            attempt_max_iters,
+                        )
+                        if result != -1:
+                            converged = result > 0
+                            if do_profile and not iter_closed:
+                                _append_event(
+                                    events,
+                                    events_need_comma,
+                                    "C",
+                                    frame_nonlinear_iter,
+                                    (Int(perf_counter_ns()) - t0) // 1000,
+                                )
+                            break
+                elif test_after_update and (attempt_test_mode == 1 or relative_disp_mode):
                     var passes_disp_test = disp_incr_norm <= attempt_tol
                     if relative_disp_mode:
                         passes_disp_test = relative_disp_test.accepts(

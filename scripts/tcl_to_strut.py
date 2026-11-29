@@ -1359,6 +1359,23 @@ class TclStrutBuilder:
                     return None
         return None
 
+    def _bfgs_options(self, args: tuple[str, ...]) -> dict[str, Any]:
+        options: dict[str, Any] = {}
+        tokens = iter(args)
+        for token in tokens:
+            if token in {"-initial", "-secant"}:
+                options["tangent"] = token[1:]
+            else:
+                value = next(tokens, None)
+                if token == "-count" and value is not None:
+                    try:
+                        options["max_iters"] = self.interp.tk.getint(value)
+                    except (ValueError, tkinter.TclError):
+                        raise self._error(
+                            "BFGS -count expects an integer", "algorithm", args
+                        )
+        return options
+
     def _parse_inline_series_spec(self, spec: str) -> dict[str, Any]:
         parts = [str(part) for part in self.interp.tk.splitlist(spec)]
         if not parts:
@@ -1976,6 +1993,8 @@ class TclStrutBuilder:
             count = self._broyden_count(algorithm_args[1:])
             if count is not None:
                 settings["fallback_broyden_count"] = count
+        if algorithm_args[0] == "BFGS":
+            settings["fallback_bfgs_options"] = self._bfgs_options(algorithm_args[1:])
         if algorithm_args[0] == "NewtonLineSearch" and len(algorithm_args) >= 2:
             try:
                 settings["fallback_line_search_eta"] = self._resolve_numeric_token(
@@ -6435,6 +6454,8 @@ class TclStrutBuilder:
                 count = self._broyden_count(args[1:])
                 if count is not None:
                     options["max_iters"] = count
+            if args[0] == "BFGS":
+                options.update(self._bfgs_options(args[1:]))
             if args[0] == "NewtonLineSearch":
                 try:
                     options["alpha"] = float(args[1])
@@ -6569,6 +6590,8 @@ class TclStrutBuilder:
             retry_attempt["algorithm_options"] = {
                 "max_iters": attempt["fallback_broyden_count"]
             }
+        elif "fallback_bfgs_options" in attempt:
+            retry_attempt["algorithm_options"] = dict(attempt["fallback_bfgs_options"])
         elif "fallback_line_search_eta" in attempt:
             retry_attempt["algorithm_options"] = {
                 "alpha": attempt["fallback_line_search_eta"]

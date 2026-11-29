@@ -579,6 +579,13 @@ def _algorithm_cmd(algorithm_name, cfg):
     if algorithm_name == "Broyden":
         count = int(cfg.get("broyden_count", algorithm_options.get("max_iters", 10)))
         return f"Broyden -count {count}"
+    if algorithm_name == "BFGS":
+        tangent = algorithm_options.get("tangent", "current")
+        if tangent not in {"current", "initial", "secant"}:
+            raise ValueError(f"unsupported BFGS tangent: {tangent}")
+        flag = "" if tangent == "current" else f" -{tangent}"
+        count = int(cfg.get("bfgs_count", algorithm_options.get("max_iters", 10)))
+        return f"BFGS{flag} -count {count}"
     if algorithm_name == "NewtonLineSearch":
         eta = float(cfg.get("line_search_eta", algorithm_options.get("alpha", 0.8)))
         return f"NewtonLineSearch {eta}"
@@ -596,6 +603,7 @@ _NONLINEAR_ALGORITHMS = (
     "ModifiedNewtonInitial",
     "KrylovNewton",
     "Broyden",
+    "BFGS",
     "NewtonLineSearch",
 )
 

@@ -10,6 +10,7 @@ _NONLINEAR_ALGORITHMS = {
     "ModifiedNewtonInitial",
     "KrylovNewton",
     "Broyden",
+    "BFGS",
     "NewtonLineSearch",
 }
 

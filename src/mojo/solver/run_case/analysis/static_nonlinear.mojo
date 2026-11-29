@@ -114,6 +114,7 @@ from solver.run_case.load_state import (
     add_plain_pattern_nodal_loads,
     has_plain_pattern_element_loads,
 )
+from solver.run_case.nonlinear_bfgs import BFGSHistory, bfgs_update_count, is_bfgs
 from solver.run_case.nonlinear_krylov import (
     default_krylov_max_dim,
     krylov_apply_acceleration,
@@ -125,16 +126,22 @@ def _static_nonlinear_algorithm_mode(algorithm_tag: Int, algorithm: String, labe
         return NonlinearAlgorithmMode.Newton
     if algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton:
         return NonlinearAlgorithmMode.ModifiedNewton
-    if algorithm_tag == AnalysisAlgorithmTag.ModifiedNewtonInitial:
+    if (
+        algorithm_tag == AnalysisAlgorithmTag.ModifiedNewtonInitial
+        or algorithm_tag == AnalysisAlgorithmTag.BFGSInitial
+    ):
         return NonlinearAlgorithmMode.ModifiedNewtonInitial
     if (
         algorithm_tag == AnalysisAlgorithmTag.Broyden
+        or algorithm_tag == AnalysisAlgorithmTag.BFGS
         or algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
         or algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
     ):
         # These algorithms still use Newton tangents, but add their own
         # per-iteration correction logic below.
         return NonlinearAlgorithmMode.Newton
+    if algorithm_tag == AnalysisAlgorithmTag.BFGSSecant:
+        abort("static BFGS -secant is unsupported: OpenSees reuses shared element scratch tangents")
     abort("unsupported " + label + " algorithm: " + algorithm)
 
 
@@ -676,7 +683,11 @@ def _collect_static_solver_chain(
             retry_line_search_etas,
             retry_krylov_max_dims,
         )
-    if analysis.has_solver_chain_override or len(retry_algorithm_modes) != 1:
+    if (
+        analysis.has_solver_chain_override
+        or len(retry_algorithm_modes) != 1
+        or is_bfgs(retry_algorithm_tags[0])
+    ):
         return
 
     var primary_algorithm_mode = retry_algorithm_modes[0]
@@ -1249,6 +1260,8 @@ def run_static_nonlinear_load_control(
     var force_basic_q_base = List[Float64]()
     var uniaxial_states_base = List[UniMaterialState]()
     var krylov_history = _KrylovHistory()
+    var bfgs_history = BFGSHistory()
+    var bfgs_aux: List[Float64] = []
     var krylov_normal_matrix_flat: List[Float64] = []
     var krylov_normal_rhs: List[Float64] = []
     var krylov_coeffs: List[Float64] = []
@@ -1413,9 +1426,15 @@ def run_static_nonlinear_load_control(
             var checks_residual = attempt_test_mode == 2
             completed_updates = 0
             var broyden = attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden
+            var bfgs = is_bfgs(attempt_algorithm_tag)
+            var bfgs_count = bfgs_update_count(attempt_broyden_count) if bfgs else 0
+            if bfgs:
+                bfgs_history.reset_attempt()
             var broyden_count = _default_broyden_count(attempt_broyden_count)
             var max_updates = (
-                attempt_max_iters * (1 + broyden_count) if broyden else attempt_max_iters
+                attempt_max_iters
+                * (1 + bfgs_count) if bfgs else attempt_max_iters
+                * (1 + broyden_count) if broyden else attempt_max_iters
             )
             for iter_idx in range(max_updates + Int(checks_residual)):
                 if runtime_metrics.enabled:
@@ -1434,7 +1453,9 @@ def run_static_nonlinear_load_control(
                 if krylov_max_dim > free_count:
                     krylov_max_dim = free_count
                 var refresh_tangent: Bool
-                if attempt_algorithm_mode == NonlinearAlgorithmMode.Newton:
+                if bfgs:
+                    refresh_tangent = bfgs_history.refresh
+                elif attempt_algorithm_mode == NonlinearAlgorithmMode.Newton:
                     if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                         refresh_tangent = (
                             not tangent_initialized or len(broyden_history_z) == broyden_count
@@ -1757,7 +1778,7 @@ def run_static_nonlinear_load_control(
                     var kff_end_us = (t_kff_end - t0) // 1000
                     _append_event(events, events_need_comma, "C", frame_kff_extract, kff_end_us)
 
-                if checks_residual and (not broyden or len(broyden_history_z) > 0):
+                if checks_residual and not bfgs and (not broyden or len(broyden_history_z) > 0):
                     var residual_norm = sqrt(sum_sq_float64_contiguous(F_f, free_count))
                     converged = residual_norm <= attempt_tol
                     if converged or iter_idx == max_updates:
@@ -1796,6 +1817,7 @@ def run_static_nonlinear_load_control(
                 else:
                     var direct_newton_solve = (
                         attempt_algorithm_mode == NonlinearAlgorithmMode.Newton
+                        and not bfgs
                         and attempt_algorithm_tag != AnalysisAlgorithmTag.Broyden
                         and attempt_algorithm_tag != AnalysisAlgorithmTag.KrylovNewton
                     )
@@ -1868,6 +1890,26 @@ def run_static_nonlinear_load_control(
                             len(broyden_history_z),
                         )
                         broyden_history_z.append(current_z^)
+                elif bfgs:
+                    if refresh_tangent:
+                        bfgs_history.begin_cycle()
+                    else:
+                        bfgs_history.form_residual_difference(F_f, free_count)
+                        if use_banded_loadcontrol:
+                            var width = bw_nl * 2 + 1
+                            for i in range(free_count):
+                                banded_rhs[i] = bfgs_history.residual_difference[i]
+                                for j in range(width):
+                                    K_ff_banded_step[i][j] = K_ff_banded[i][j]
+                            if runtime_metrics.enabled:
+                                runtime_metrics.tangent_factorizations += 1
+                            bfgs_aux = banded_gaussian_elimination(
+                                K_ff_banded_step, bw_nl, banded_rhs
+                            )
+                        else:
+                            solve(backend, bfgs_history.residual_difference, bfgs_aux)
+                        bfgs_history.update(u_f, F_f, bfgs_aux, free_count)
+                    bfgs_history.record(u_f, F_f, free_count)
                 if do_profile:
                     var t_solve_nl_end = Int(perf_counter_ns())
                     var solve_nl_end_us = (t_solve_nl_end - t0) // 1000
@@ -1903,24 +1945,29 @@ def run_static_nonlinear_load_control(
                     )
                 var line_search = attempt_algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
                 var check_energy = attempt_test_mode == 3
+                var check_bfgs_residual = bfgs and checks_residual and not refresh_tangent
                 F_int_reaction.clear()
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                     broyden_prev_residual = _copy_vector(F_f, free_count)
                     has_broyden_prev_residual = True
-                if line_search or check_energy:
+                if line_search or check_energy or check_bfgs_residual:
                     var line_search_tol = _default_line_search_tol(attempt_line_search_eta)
                     var probe_norm = 0.0
                     var s0 = -dot_float64_contiguous(u_f, F_f, free_count)
-                    if check_energy or (
-                        abs(s0) > 0.0
-                        and (
-                            attempt_test_mode != NonlinearTestTypeTag.RelativeNormDispIncr
-                            or not relative_disp_test.accepts(
-                                relative_disp_test.norm(u_f, free_count),
-                                probe_norm,
-                                1,
-                                10,
-                                attempt_tol,
+                    if (
+                        check_energy
+                        or check_bfgs_residual
+                        or (
+                            abs(s0) > 0.0
+                            and (
+                                attempt_test_mode != NonlinearTestTypeTag.RelativeNormDispIncr
+                                or not relative_disp_test.accepts(
+                                    relative_disp_test.norm(u_f, free_count),
+                                    probe_norm,
+                                    1,
+                                    10,
+                                    attempt_tol,
+                                )
                             )
                         )
                     ):
@@ -2124,7 +2171,23 @@ def run_static_nonlinear_load_control(
                         frame_nonlinear_iter,
                         iter_end_us,
                     )
-                if converged_iter and (not broyden or not refresh_tangent):
+                if bfgs:
+                    if not refresh_tangent:
+                        var result = bfgs_history.test(
+                            attempt_test_mode,
+                            relative_disp_test,
+                            u_f,
+                            F_f,
+                            free_count,
+                            attempt_tol,
+                            bfgs_count,
+                            attempt_max_iters,
+                        )
+                        if result != -1:
+                            converged = result > 0
+                            step_converged_iters = completed_updates
+                            break
+                elif converged_iter and (not broyden or not refresh_tangent):
                     step_converged_iters = iter_idx + 1
                     converged = True
                     break
@@ -3373,6 +3436,13 @@ def run_static_nonlinear_displacement_control(
     var force_basic_q_base = List[Float64]()
     var uniaxial_states_base = List[UniMaterialState]()
     var krylov_history = _KrylovHistory()
+    var bfgs_history = BFGSHistory()
+    var bfgs_aux: List[Float64] = []
+    var broyden_history_s: List[List[Float64]] = []
+    var broyden_history_z: List[List[Float64]] = []
+    var broyden_prev_residual: List[Float64] = []
+    var broyden_delta_residual: List[Float64] = []
+    var broyden_secant: List[Float64] = []
     var krylov_normal_matrix_flat: List[Float64] = []
     var krylov_normal_rhs: List[Float64] = []
     var krylov_coeffs: List[Float64] = []
@@ -3504,18 +3574,22 @@ def run_static_nonlinear_displacement_control(
                     var first_disp_norm = 0.0
                     var tangent_initialized = False
                     var tangent_factored = False
-                    var broyden_history_s: List[List[Float64]] = []
-                    var broyden_history_z: List[List[Float64]] = []
-                    var broyden_prev_residual: List[Float64] = []
+                    var broyden_updates = 0
                     krylov_history.reset()
                     # OpenSees DisplacementControl takes a predictor with the
                     # current tangent in newStep(), before the solution algorithm
                     # applies its own tangent policy and convergence test.
                     var checks_residual = attempt_test_mode == 2
                     var broyden = attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden
+                    var bfgs = is_bfgs(attempt_algorithm_tag)
+                    var bfgs_count = bfgs_update_count(attempt_broyden_count) if bfgs else 0
+                    if bfgs:
+                        bfgs_history.reset_attempt()
                     var broyden_count = _default_broyden_count(attempt_broyden_count)
                     var max_updates = (
-                        attempt_max_iters * (1 + broyden_count) if broyden else attempt_max_iters
+                        attempt_max_iters
+                        * (1 + bfgs_count) if bfgs else attempt_max_iters
+                        * (1 + broyden_count) if broyden else attempt_max_iters
                     )
                     for iter_idx in range(max_updates + 1 + Int(checks_residual)):
                         var is_predictor = iter_idx == 0
@@ -3540,11 +3614,12 @@ def run_static_nonlinear_displacement_control(
                         if krylov_max_dim > free_count + 1:
                             krylov_max_dim = free_count + 1
                         var refresh_tangent: Bool
-                        if iteration_algorithm_mode == NonlinearAlgorithmMode.Newton:
+                        if bfgs and not is_predictor:
+                            refresh_tangent = bfgs_history.refresh
+                        elif iteration_algorithm_mode == NonlinearAlgorithmMode.Newton:
                             if iteration_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                                 refresh_tangent = (
-                                    not tangent_initialized
-                                    or len(broyden_history_z) == broyden_count
+                                    not tangent_initialized or broyden_updates == broyden_count
                                 )
                             elif iteration_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
                                 refresh_tangent = (
@@ -3921,8 +3996,9 @@ def run_static_nonlinear_displacement_control(
                         # after the integrator has applied its predictor.
                         if (
                             checks_residual
+                            and not bfgs
                             and iter_idx > 1
-                            and (not broyden or len(broyden_history_z) > 0)
+                            and (not broyden or broyden_updates > 0)
                         ):
                             var residual_norm = sqrt(sum_sq_float64_contiguous(R_f, free_count))
                             if residual_norm <= attempt_tol or iter_idx > max_updates:
@@ -3966,6 +4042,7 @@ def run_static_nonlinear_displacement_control(
                         else:
                             var direct_newton_solve = (
                                 iteration_algorithm_mode == NonlinearAlgorithmMode.Newton
+                                and not (bfgs and not is_predictor)
                                 and iteration_algorithm_tag != AnalysisAlgorithmTag.Broyden
                                 and iteration_algorithm_tag != AnalysisAlgorithmTag.KrylovNewton
                             )
@@ -3991,7 +4068,8 @@ def run_static_nonlinear_displacement_control(
                         # system with the factorized reduced tangent.
                         if hs_active:
                             if (
-                                iteration_algorithm_tag == AnalysisAlgorithmTag.Broyden
+                                is_bfgs(iteration_algorithm_tag)
+                                or iteration_algorithm_tag == AnalysisAlgorithmTag.Broyden
                                 or iteration_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
                                 or iteration_algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
                             ):
@@ -4065,17 +4143,25 @@ def run_static_nonlinear_displacement_control(
                                     establish_reference = False
                                 for i in range(free_count):
                                     R_f[i] = 0.0
-                            solved = _solve_displacement_control_augmented_from_factorized_backend(
-                                backend,
-                                R_f,
-                                aug_load_column_free,
-                                control_free,
-                                control_row,
-                                rhs_aug[free_count],
-                                sol_aug,
-                                aug_rhs_solve,
-                                aug_load_solve,
-                            )
+                            if (broyden or bfgs) and not refresh_tangent:
+                                # The reference-load solution is fixed for this tangent.
+                                # Project after the secant correction has updated the raw direction.
+                                solve(backend, R_f, aug_rhs_solve)
+                                solved = True
+                            else:
+                                solved = (
+                                    _solve_displacement_control_augmented_from_factorized_backend(
+                                        backend,
+                                        R_f,
+                                        aug_load_column_free,
+                                        control_free,
+                                        control_row,
+                                        rhs_aug[free_count],
+                                        sol_aug,
+                                        aug_rhs_solve,
+                                        aug_load_solve,
+                                    )
+                                )
                         if do_profile:
                             var t_solve_nl_end = Int(perf_counter_ns())
                             var solve_nl_end_us = (t_solve_nl_end - t0) // 1000
@@ -4105,31 +4191,56 @@ def run_static_nonlinear_displacement_control(
                             )
                         if iteration_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                             if refresh_tangent:
-                                broyden_history_s = [_copy_vector(sol_aug, free_count)]
-                                broyden_history_z = []
+                                broyden_updates = 0
+                                if len(broyden_history_s) == 0:
+                                    broyden_history_s.append(List[Float64]())
+                                _copy_nonlinear_vector(broyden_history_s[0], sol_aug, free_count)
                                 # DisplacementControl::update leaves the reference load
                                 # in the SOE RHS after projecting the Newton direction.
                                 broyden_prev_residual.resize(free_count, 0.0)
                                 for i in range(free_count):
                                     broyden_prev_residual[i] = -aug_load_column_free[i]
                             else:
-                                var delta_residual = _copy_vector(R_f, free_count)
+                                if len(broyden_delta_residual) != free_count:
+                                    broyden_delta_residual.resize(free_count, 0.0)
                                 for i in range(free_count):
-                                    delta_residual[i] -= broyden_prev_residual[i]
-                                var current_z: List[Float64] = []
-                                solve(backend, delta_residual, current_z)
+                                    broyden_delta_residual[i] = R_f[i] - broyden_prev_residual[i]
+                                solve(backend, broyden_delta_residual, broyden_secant)
                                 # Broyden updates the raw SOE solution. Project it onto
                                 # the prescribed displacement only in the integrator.
                                 _broyden_update_direction(
                                     aug_rhs_solve,
                                     broyden_history_s,
                                     broyden_history_z,
-                                    current_z,
-                                    len(broyden_history_z),
+                                    broyden_secant,
+                                    broyden_updates,
                                 )
-                                broyden_history_s.append(_copy_vector(aug_rhs_solve, free_count))
-                                broyden_history_z.append(current_z^)
-                                broyden_prev_residual = _copy_vector(R_f, free_count)
+                                if len(broyden_history_z) <= broyden_updates:
+                                    broyden_history_z.append(List[Float64]())
+                                    broyden_history_s.append(List[Float64]())
+                                swap(broyden_history_z[broyden_updates], broyden_secant)
+                                broyden_updates += 1
+                                _copy_nonlinear_vector(
+                                    broyden_history_s[broyden_updates], aug_rhs_solve, free_count
+                                )
+                                _copy_nonlinear_vector(broyden_prev_residual, R_f, free_count)
+                                if not _apply_displacement_control(
+                                    aug_rhs_solve,
+                                    aug_load_solve,
+                                    control_free,
+                                    control_row,
+                                    rhs_aug[free_count],
+                                    sol_aug,
+                                ):
+                                    break
+                        elif bfgs and not is_predictor:
+                            if refresh_tangent:
+                                bfgs_history.begin_cycle()
+                            else:
+                                bfgs_history.form_residual_difference(R_f, free_count)
+                                solve(backend, bfgs_history.residual_difference, bfgs_aux)
+                                bfgs_history.update(aug_rhs_solve, R_f, bfgs_aux, free_count)
+                                bfgs_history.record(aug_rhs_solve, R_f, free_count)
                                 if not _apply_displacement_control(
                                     aug_rhs_solve,
                                     aug_load_solve,
@@ -4144,6 +4255,10 @@ def run_static_nonlinear_displacement_control(
                             # A slaved control DOF is met through control_row
                             # in the augmented solve instead.
                             sol_aug[control_free] = rhs_aug[free_count]
+                        if bfgs and not is_predictor and refresh_tangent:
+                            # DisplacementControl::update leaves the projected direction
+                            # and reference load in the SOE after the cycle's Newton seed.
+                            bfgs_history.record(sol_aug, aug_load_column_free, free_count, -1.0)
                         var max_diff = 0.0
                         var max_u = 0.0
                         var update_eta = 1.0
@@ -4176,7 +4291,10 @@ def run_static_nonlinear_displacement_control(
                             iteration_algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
                         )
                         var check_energy = attempt_test_mode == 3 and not is_predictor
-                        if line_search or check_energy:
+                        var check_bfgs_residual = (
+                            bfgs and checks_residual and not is_predictor and not refresh_tangent
+                        )
+                        if line_search or check_energy or check_bfgs_residual:
                             _static_displacement_control_residual(
                                 typed_nodes,
                                 typed_elements,
@@ -4416,7 +4534,23 @@ def run_static_nonlinear_displacement_control(
                             tangent_initialized = False
                             tangent_factored = False
                             continue
-                        if converged_iter and (not broyden or not refresh_tangent):
+                        if bfgs:
+                            if not refresh_tangent:
+                                var result = bfgs_history.test(
+                                    attempt_test_mode,
+                                    relative_disp_test,
+                                    sol_aug,
+                                    updated_rhs_aug,
+                                    free_count,
+                                    attempt_tol,
+                                    bfgs_count,
+                                    attempt_max_iters,
+                                )
+                                if result != -1:
+                                    converged = result > 0
+                                    converged_iters = iter_idx
+                                    break
+                        elif converged_iter and (not broyden or not refresh_tangent):
                             converged_iters = iter_idx
                             converged = True
                             break

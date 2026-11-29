@@ -1545,7 +1545,16 @@ def test_convert_3d_multiple_support_checks_cached_constraints(
             tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
 
 
-def test_convert_3d_transient_recovers_with_single_step_solver_chain(tmp_path: Path):
+@pytest.mark.parametrize(
+    ("command", "algorithm", "options"),
+    [
+        ("Newton -initial", "ModifiedNewtonInitial", None),
+        ("BFGS -count 4 -initial", "BFGS", {"max_iters": 4, "tangent": "initial"}),
+    ],
+)
+def test_convert_3d_transient_recovers_with_single_step_solver_chain(
+    tmp_path: Path, command, algorithm, options
+):
     script = tmp_path / "case.tcl"
     script.write_text(
         """
@@ -1564,21 +1573,22 @@ def test_convert_3d_transient_recovers_with_single_step_solver_chain(tmp_path: P
                 set ok [analyze 1 $dt]
                 if {$ok != 0} {
                     test NormDispIncr 1e-8 1000
-                    algorithm Newton -initial
+                    algorithm RETRY_ALGORITHM
                     set ok [analyze 1 $dt]
                 }
             }
         }
-        """,
+        """.replace("RETRY_ALGORITHM", command),
         encoding="utf-8",
     )
     case = tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
     analysis = case["analysis"]["stages"][0]["analysis"]
     assert [attempt["algorithm"] for attempt in analysis["solver_chain"]] == [
         "ModifiedNewton",
-        "ModifiedNewtonInitial",
+        algorithm,
     ]
     assert analysis["solver_chain"][1]["max_iters"] == 1000
+    assert analysis["solver_chain"][1].get("algorithm_options") == options
 
 
 @pytest.mark.parametrize("element_type", ["elasticBeamColumn", "dispBeamColumn"])
