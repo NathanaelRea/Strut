@@ -550,3 +550,129 @@ displacement is checked in its original units and sign.
 ## Prescribed material paths
 
 The material path runner reads a single `material` definition and a `strain_history` array. For rate-dependent materials, supply a `strain_rate_history` array of the same length. The optional fixed step `dt` is used by materials that integrate their response in time.
+
+
+### J2Plasticity
+
+The `J2Plasticity` nD material accepts `K` (bulk modulus), `G` (shear
+modulus), `sig0` (initial yield stress), `sigInf` (saturation stress),
+`delta` (saturation rate), `H` (linear hardening modulus) and optional
+`eta` (viscosity, default zero) in the material's `params` object.
+Strut integrates J2 in `stdBrick` and in `SSPquad` with either
+`PlaneStress` or `PlaneStrain`. For `eta > 0`, the return mapping uses
+`eta / Δt` when the trial domain time exceeds the last accepted time.
+Each integration point stores its own committed plastic strain and
+hardening variable.
+
+`LayeredShellSection` supports J2 layers directly and through a
+`PlateFiber` material. It also accepts `PlateFromPlaneStress` over a
+`PlaneStress` wrapper of J2. Both `PlaneStress` and `PlateFiber` accept
+`params.material` as the base nD material ID. `PlateFromPlaneStress`
+adds its `params.gmod` transverse shear modulus. The standalone
+`PlateFiber` section accepts native J2 or a `PlateFiber` material over J2.
+Its five thickness points use `params.integration` (`Lobatto` by default,
+or `Gauss`/`Legendre`). The section scales transverse shear strain and
+resultants by `sqrt(5/6)`. J2 viscosity also applies in shell fibers.
+
+### ElasticOrthotropic
+
+The 3D nD material uses `params.Ex`, `Ey`, `Ez`, `vxy`, `vyz`, `vzx`,
+`Gxy`, `Gyz`, `Gzx`, and optional mass density `rho` (default zero).
+The Tcl alias `ElasticOrthotropic3D` maps to the same JSON type.
+Use `PlateFiber` or `PlateFromPlaneStress` over `PlaneStress` to use
+the material in a `LayeredShellSection`. The standalone `PlateFiber` section
+also accepts the `PlateFiber` material wrapper.
+
+### NDFiber beam-column sections
+
+`NDFiberSection2d` and `NDFiberSection3d` accept the same geometric `patches`,
+`layers`, and `fibers` as their uniaxial counterparts, with nD material IDs.
+The Tcl command is `section NDFiber`. A 3D Tcl section includes `-GJ`
+(`params.GJ`) or `-torsion` for the builder. The section computes its
+torsion response from the fibers. Use `ElasticIsotropic` directly, or
+`BeamFiber2d` (2D) and `BeamFiber` (3D) wrappers over `J2Plasticity` or
+`ElasticOrthotropic`. These wrappers take `params.material` as the base
+material ID.
+
+Force-based beam columns carry the full section flexibility and all
+resultants through compatibility. Displacement-based beam columns use
+the OpenSees axial and curvature interpolation and a 3D twist gradient.
+Their section shear deformations are zero. Section recorders return
+`P, Mz, Vy` in 2D and `P, Mz, My, Vy, Vz, T` in 3D, or the matching
+generalized deformations.
+
+### WFSection2d
+
+`WFSection2d` takes `params.material`, overall depth `d`, web thickness
+`tw`, flange width `bf`, flange thickness `tf`, web-depth subdivisions
+`nfdw`, and flange-thickness subdivisions `nftf`. Flange-width subdivisions
+`nfbf` and web-thickness subdivisions `nftw` default to one. Tcl accepts
+`WFSection2d` and `WSection2d`. The `-nd alpha` option maps to
+`params.alpha` and uses the coupled nD beam-column path.
+
+### RCSection2d
+
+`RCSection2d` uses the uniaxial material IDs `params.core`,
+`cover_material`, and `steel`. Geometry uses `h`, `b`, and `cover`.
+The per-bar reinforcement areas are `Atop`, `Abottom`, and `Aside`.
+OpenSees uses at least one subdivision for `nfcore` and `nfcover`
+and at least two bars for `nfs`. The section integrates concrete slices
+across the depth and places the steel at the face and side bar elevations.
+
+### Elliptical2
+
+`Elliptical2` uses `params.E1`, `E2`, `sigY1`, `sigY2`, `Hiso`,
+`Hkin1`, and `Hkin2`. The ordered response codes `code1` and `code2`
+default to `Mz` and `Vy`. Each code may be `P`, `Vy`, `Vz`, `T`,
+`My`, or `Mz`. Tcl accepts `Elliptical` and `Elliptical2`.
+Use the section with `zeroLengthSection` in 2D or 3D. The element applies
+its orientation to the section deformation and reports section forces
+and deformations in the specified code order.
+
+### Iso2spring
+
+`Iso2spring` accepts `params.tol`, initial shear stiffness `k1`, yield
+force `Fy`, post-yield shear stiffness `k2`, vertical stiffness `kv`,
+bearing height `hb`, Euler load `Pe`, and optional degradation reference
+load `Po` (default zero). Use it in a `zeroLengthSection` with the local
+x axis along shear and local y along compression. As in OpenSees, the
+section returns two deformations and three resultants, including the
+induced moment.
+
+### Plastic-damage concrete
+
+`PlasticDamageConcrete3d` and `PlasticDamageConcretePlaneStress` use
+`params.E`, `params.nu`, `params.ft`, and `params.fc`. The optional
+parameters `beta`, `Ap`, `An`, and `Bn` default to 0.6, 0.5, 2.0,
+and 0.75. Tcl also accepts `PlasticDamageConcrete` as the 3D material name.
+
+Use the 3D definition in bricks or under `PlateFiber` in a shell section.
+A `PlateFromPlaneStress` layer can use the native plane-stress definition
+or use `PlaneStress` over the 3D definition.
+
+### ASDConcrete3D
+
+Set `params.E` and `params.nu`. Supply `fc` with optional `ft` to
+generate both hardening curves, or supply the equivalent strain and
+stress arrays `Te`, `Ts`, `Ce`, and `Cs` with optional damage arrays
+`Td` and `Cd`. Tcl accepts individual numbers or Tcl lists for curve data.
+When `fc` is supplied, OpenSees generates curves and uses `0.1 * fc` if
+`ft` is omitted.
+
+Optional parameters include `rho`, `Kc`, `eta`, `cdf`, `tangent`,
+`lch_ref` (enables element-length regularization), `nct`, `ncc`, and
+`smoothingAngle` in degrees. IMPL-EX is selected with `implex`. Set
+`implexAlpha` to change its extrapolation factor and
+`implexErrorTolerance` or `implexTimeReductionLimit` to enable error
+control. Use the 3D material in bricks or through `PlateFiber` or
+`PlaneStress` plus `PlateFromPlaneStress` in shells.
+
+For a continuum material point, `quad_state` accepts an ASDConcrete3D
+`response` such as `damage`, `equivalentPlasticStrain`,
+`equivalentTotalStrain`, `crackWidth`, `crackPattern`, or `crushPattern`.
+Add `average: true` to the strain, damage, or crack-width responses for
+the mean over tracked planes. `crackInfo` and `crushInfo` take a
+three-component `response_args` direction. The `crackStrain` and
+`crushStrain` responses take one reference length. The adjusted curve
+responses are `Te`, `Ts`, `Tq`, `Ce`, `Cs`, and `Cq`. Use
+`implexError` or `time` for the integration diagnostics.

@@ -1,3 +1,4 @@
+from sections.nd_fiber import NDFiberSection
 from solver.threads import element_worker_count
 from sections.patch_cells import (
     circ_cell_area_and_centroid,
@@ -49,6 +50,7 @@ from materials.uniaxial.hardening import HardeningTrial
 struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
     var fiber_offset: Int
     var fiber_count: Int
+    var nd_section: Optional[NDFiberSection]
     var y_bar: Float64
     var z_bar: Float64
     var elastic_count: Int
@@ -214,6 +216,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
     def __init__(out self):
         self.fiber_offset = 0
         self.fiber_count = 0
+        self.nd_section = None
         self.y_bar = 0.0
         self.z_bar = 0.0
         self.added_shear_flexibility_y = 0.0
@@ -360,6 +363,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
     def __init__(out self, *, copy: Self):
         self.fiber_offset = copy.fiber_offset
         self.fiber_count = copy.fiber_count
+        self.nd_section = copy.nd_section
         self.y_bar = copy.y_bar
         self.z_bar = copy.z_bar
         self.added_shear_flexibility_y = copy.added_shear_flexibility_y
@@ -903,6 +907,8 @@ def fiber_section3d_runtime_reserve_instances(mut sec_def: FiberSection3dDef, to
 def fiber_section3d_runtime_alloc_instances(
     mut sec_def: FiberSection3dDef, instance_count: Int
 ) -> Int:
+    if sec_def.nd_section:
+        return sec_def.nd_section.value().allocate(instance_count)
     if instance_count <= 0:
         return sec_def.runtime_state_offset_base + sec_def.runtime_state_count
     if sec_def.runtime_state_count == 0:
@@ -1539,9 +1545,10 @@ def _fiber_section3d_runtime_apply_concrete01_group_simd[
         var area_vec = area_ptr.unsafe_load[width=width, alignment=1](fi)
         var strain = eps0_vec + z_vec * ky_vec - y_vec * kz_vec
 
+        var committed_strain = eps_c_ptr.unsafe_load[width=width, alignment=1](slot)
         var step = _concrete01_eval_simd_step[width](
             strain,
-            eps_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            committed_strain,
             sig_c_ptr.unsafe_load[width=width, alignment=1](slot),
             tan_c_ptr.unsafe_load[width=width, alignment=1](slot),
             min_c_ptr.unsafe_load[width=width, alignment=1](slot),
@@ -1554,7 +1561,10 @@ def _fiber_section3d_runtime_apply_concrete01_group_simd[
             ec0,
             softening_tangent,
         )
-        eps_t_ptr.unsafe_store[width=width, alignment=1](slot, strain)
+        var unchanged = abs(strain - committed_strain).lt(2.220446049250313e-16)
+        eps_t_ptr.unsafe_store[width=width, alignment=1](
+            slot, unchanged.select(committed_strain, strain)
+        )
         sig_t_ptr.unsafe_store[width=width, alignment=1](slot, step[0])
         tan_t_ptr.unsafe_store[width=width, alignment=1](slot, step[1])
         min_t_ptr.unsafe_store[width=width, alignment=1](slot, step[2])
@@ -1635,6 +1645,9 @@ def _fiber_section3d_runtime_apply_steel01_group_simd[
     var y_ptr = sec_def.steel01_y_rel.unsafe_ptr()
     var z_ptr = sec_def.steel01_z_rel.unsafe_ptr()
     var area_ptr = sec_def.steel01_area.unsafe_ptr()
+    var eps_c_ptr = sec_def.runtime_s1_eps_c.unsafe_ptr()
+    var sig_c_ptr = sec_def.runtime_s1_sig_c.unsafe_ptr()
+    var tan_c_ptr = sec_def.runtime_s1_tangent_c.unsafe_ptr()
     var eps_p_c_ptr = sec_def.runtime_s1_eps_p_c.unsafe_ptr()
     var alpha_c_ptr = sec_def.runtime_s1_alpha_c.unsafe_ptr()
 
@@ -1695,8 +1708,21 @@ def _fiber_section3d_runtime_apply_steel01_group_simd[
                 trial.accumulated_plastic_strain,
             )
         else:
-            step = _steel01_eval_simd_step[width](
+            var committed_strain = eps_c_ptr.unsafe_load[width=width, alignment=1](slot)
+            var unchanged = abs(strain - committed_strain).le(2.220446049250313e-16)
+            var response = _steel01_eval_simd_step[width](
                 strain, committed_plastic_strain, committed_alpha, fy, e0, h, inv_e0_plus_h, e_ep
+            )
+            strain = unchanged.select(committed_strain, strain)
+            step = (
+                unchanged.select(
+                    sig_c_ptr.unsafe_load[width=width, alignment=1](slot), response[0]
+                ),
+                unchanged.select(
+                    tan_c_ptr.unsafe_load[width=width, alignment=1](slot), response[1]
+                ),
+                unchanged.select(committed_plastic_strain, response[2]),
+                unchanged.select(committed_alpha, response[3]),
             )
         eps_t_ptr.unsafe_store[width=width, alignment=1](slot, strain)
         sig_t_ptr.unsafe_store[width=width, alignment=1](slot, step[0])
@@ -2670,26 +2696,16 @@ def _append_circ_layer_cells_input(
         qz_sum += layer.bar_area * y
 
 
-def append_fiber_section3d_from_input(
+def _append_fiber_patch_and_layer_cells(
     sec: SectionInput,
     fiber_patches: List[FiberPatchInput],
     fiber_layers: List[FiberLayerInput],
-    section_fibers: List[FiberInput],
     uniaxial_def_by_id: List[Int],
-    uniaxial_defs: List[UniMaterialDef],
-    mut defs: List[FiberSection3dDef],
     mut fibers: List[FiberCell],
+    mut area_sum: Float64,
+    mut qy_sum: Float64,
+    mut qz_sum: Float64,
 ):
-    if sec.type != "FiberSection3d":
-        abort("append_fiber_section3d_from_input requires FiberSection3d")
-    if sec.fiber_patch_count == 0 and sec.fiber_layer_count == 0 and sec.fiber_count == 0:
-        abort("FiberSection3d requires at least one patch, layer, or fiber")
-
-    var fiber_offset = len(fibers)
-    var area_sum = 0.0
-    var qy_sum = 0.0
-    var qz_sum = 0.0
-
     for i in range(sec.fiber_patch_count):
         var patch = fiber_patches[sec.fiber_patch_offset + i]
         if patch.type == "rect":
@@ -2719,6 +2735,77 @@ def append_fiber_section3d_from_input(
             )
         else:
             abort("unsupported FiberSection3d layer type: " + layer.type)
+
+
+def collect_nd_fiber_geometry(
+    sec: SectionInput,
+    fiber_patches: List[FiberPatchInput],
+    fiber_layers: List[FiberLayerInput],
+    section_fibers: List[FiberInput],
+    material_count: Int,
+) -> Tuple[List[FiberCell], Float64, Float64]:
+    var fibers: List[FiberCell] = []
+    var uniaxial_def_by_id: List[Int] = []
+    for i in range(material_count):
+        uniaxial_def_by_id.append(i)
+    var area_sum = 0.0
+    var qy_sum = 0.0
+    var qz_sum = 0.0
+    _append_direct_fibers_input(
+        section_fibers,
+        sec.fiber_offset,
+        sec.fiber_count,
+        uniaxial_def_by_id,
+        fibers,
+        area_sum,
+        qy_sum,
+        qz_sum,
+    )
+    _append_fiber_patch_and_layer_cells(
+        sec,
+        fiber_patches,
+        fiber_layers,
+        uniaxial_def_by_id,
+        fibers,
+        area_sum,
+        qy_sum,
+        qz_sum,
+    )
+    if len(fibers) == 0 or area_sum <= 0.0:
+        abort("NDFiber requires positive total fiber area")
+    return (fibers^, qz_sum / area_sum, qy_sum / area_sum)
+
+
+def append_fiber_section3d_from_input(
+    sec: SectionInput,
+    fiber_patches: List[FiberPatchInput],
+    fiber_layers: List[FiberLayerInput],
+    section_fibers: List[FiberInput],
+    uniaxial_def_by_id: List[Int],
+    uniaxial_defs: List[UniMaterialDef],
+    mut defs: List[FiberSection3dDef],
+    mut fibers: List[FiberCell],
+):
+    if sec.type != "FiberSection3d":
+        abort("append_fiber_section3d_from_input requires FiberSection3d")
+    if sec.fiber_patch_count == 0 and sec.fiber_layer_count == 0 and sec.fiber_count == 0:
+        abort("FiberSection3d requires at least one patch, layer, or fiber")
+
+    var fiber_offset = len(fibers)
+    var area_sum = 0.0
+    var qy_sum = 0.0
+    var qz_sum = 0.0
+
+    _append_fiber_patch_and_layer_cells(
+        sec,
+        fiber_patches,
+        fiber_layers,
+        uniaxial_def_by_id,
+        fibers,
+        area_sum,
+        qy_sum,
+        qz_sum,
+    )
 
     _append_direct_fibers_input(
         section_fibers,
@@ -3270,6 +3357,12 @@ def _fiber_section3d_store_runtime[commit: Bool](mut defs: List[FiberSection3dDe
     var threads = 0
     for s in range(len(defs)):
         ref sec_def = defs[s]
+        if sec_def.nd_section:
+            comptime if commit:
+                sec_def.nd_section.value().commit()
+            else:
+                sec_def.nd_section.value().revert()
+            continue
         var instances = sec_def.runtime_instance_count
         if instances <= 0:
             continue

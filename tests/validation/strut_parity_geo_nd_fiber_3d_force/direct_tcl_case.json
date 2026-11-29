@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_nd_fiber_3d_force",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/nd_fiber_3d_force.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Cyclic coupled J2 response in a 3d nD-fiber force-based beam-column."
+}

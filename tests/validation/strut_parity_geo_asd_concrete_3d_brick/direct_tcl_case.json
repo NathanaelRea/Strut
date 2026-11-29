@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_asd_concrete_3d_brick",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/asd_concrete_3d_brick.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Cyclic ASDConcrete3D with generated envelopes, element-length regularization and crack planes."
+}

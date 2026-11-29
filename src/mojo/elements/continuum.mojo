@@ -1,6 +1,29 @@
 from std.collections import Array, List
 from dense_linalg import lu_factorize_into, lu_solve_into
 from std.math import sqrt
+from materials.asd_concrete_response import asd_material_response
+from materials.asd_concrete_3d import (
+    ASDConcrete3D,
+    ASDConcreteHistory,
+    ASDConcreteTrial,
+    asd_concrete_trial,
+    asd_concrete_commit,
+    asd_trial_failed,
+)
+from materials.plastic_damage_plane_stress import plane_damage_initial_history, plane_damage_trial
+from materials.plastic_damage_concrete import (
+    PlasticDamageConcrete,
+    ConcreteDamageHistory,
+    ConcreteDamageTrial,
+    concrete_damage_trial,
+)
+from materials.j2_plasticity import (
+    J2Definition,
+    J2History,
+    J2Trial,
+    j2_plane_stress_trial,
+    j2_trial,
+)
 from materials.drucker_prager import (
     DruckerPragerDefinition,
     DruckerPragerHistory,
@@ -438,6 +461,16 @@ def continuum_soil_tangent(tangent: SoilTangent, components: Int) -> ContinuumTa
     return result^
 
 
+def continuum_plane_tangent(tangent: ContinuumTangent) -> ContinuumTangent:
+    var result = ContinuumTangent(fill=0.0)
+    for i in range(3):
+        var row = 3 if i == 2 else i
+        for j in range(3):
+            var col = 3 if j == 2 else j
+            result[6 * i + j] = tangent[6 * row + col]
+    return result^
+
+
 @fieldwise_init
 struct ContinuumElement(Copyable, Movable):
     var dofs: Int
@@ -449,6 +482,18 @@ struct ContinuumElement(Copyable, Movable):
     var strains: List[List[Float64]]
     var tangent: ContinuumTangent
     var weights: List[Float64]
+    var asd: Optional[ASDConcrete3D]
+    var asd_committed: List[ASDConcreteHistory]
+    var asd_trials: List[ASDConcreteTrial]
+    var concrete_damage: Optional[PlasticDamageConcrete]
+    var concrete_damage_plane: Bool
+    var concrete_damage_committed: List[ConcreteDamageHistory]
+    var concrete_damage_trials: List[ConcreteDamageTrial]
+    var j2_plane_stress: Bool
+    var j2: Optional[J2Definition]
+    var j2_committed: List[J2History]
+    var j2_committed_thickness: List[Float64]
+    var j2_trials: List[J2Trial]
     var drucker_prager: Optional[DruckerPragerDefinition]
     var committed: List[DruckerPragerHistory]
     var trial: List[DruckerPragerTrial]
@@ -457,7 +502,42 @@ struct ContinuumElement(Copyable, Movable):
     var stabilization: List[Float64]
 
     def is_nonlinear(self) -> Bool:
-        return Bool(self.drucker_prager) or Bool(self.soil)
+        return (
+            Bool(self.asd)
+            or Bool(self.concrete_damage)
+            or Bool(self.j2)
+            or Bool(self.drucker_prager)
+            or Bool(self.soil)
+        )
+
+    def set_asd(mut self, var definition: ASDConcrete3D, length: Float64):
+        definition.regularize_for_length(length)
+        self.asd_committed.resize(len(self.strains), ASDConcreteHistory(definition))
+        self.asd = definition^
+
+    def asd_update_failed(self) -> Bool:
+        if self.asd:
+            ref definition = self.asd.value()
+            if definition.implex_control:
+                for trial in self.asd_trials:
+                    if asd_trial_failed(definition, trial):
+                        return True
+        return False
+
+    def set_concrete_damage(mut self, definition: PlasticDamageConcrete, plane: Bool):
+        self.concrete_damage = definition
+        self.concrete_damage_plane = plane
+        var history = plane_damage_initial_history(definition) if plane else ConcreteDamageHistory(
+            definition
+        )
+        self.concrete_damage_committed.resize(len(self.strains), history)
+
+    def set_j2(mut self, definition: J2Definition, plane_stress: Bool):
+        self.j2_plane_stress = self.components == 3 and plane_stress
+        self.j2 = definition
+        self.j2_committed.resize(len(self.strains), J2History())
+        if self.j2_plane_stress:
+            self.j2_committed_thickness.resize(len(self.strains), 0.0)
 
     def set_drucker_prager(mut self, definition: DruckerPragerDefinition):
         self.drucker_prager = definition
@@ -466,36 +546,102 @@ struct ContinuumElement(Copyable, Movable):
     def commit(mut self):
         if self.soil:
             self.soil.value().commit()
+        for p in range(len(self.asd_trials)):
+            ref trial = self.asd_trials[p]
+            asd_concrete_commit(self.asd.value(), self.asd_committed[p], trial)
+            self.asd_committed[p] = trial.history
+        for p in range(len(self.concrete_damage_trials)):
+            self.concrete_damage_committed[p] = self.concrete_damage_trials[p].history
+        for p in range(len(self.j2_trials)):
+            self.j2_committed[p] = self.j2_trials[p].history
+            if self.j2_plane_stress:
+                self.j2_committed_thickness[p] = self.j2_trials[p].strain[2]
         for p in range(len(self.trial)):
             self.committed[p] = self.trial[p].history
 
-    def evaluate(mut self, u: List[Float64], tangent: Bool) -> List[Float64]:
+    def revert_trial(mut self):
+        if self.j2_plane_stress:
+            for p in range(len(self.j2_trials)):
+                self.j2_trials[p].strain[2] = self.j2_committed_thickness[p]
+
+    def evaluate(mut self, u: List[Float64], tangent: Bool, dt: Float64 = 0.0) -> List[Float64]:
         if self.soil:
             return self.evaluate_soil(u, tangent)
-        if not self.drucker_prager:
+        if not self.drucker_prager and not self.j2 and not self.concrete_damage and not self.asd:
             return self.resisting_force(u)
         var force = self.body_force.copy()
         for i in range(self.dofs):
             force[i] = -force[i]
+            if len(self.stabilization) > 0:
+                for j in range(self.dofs):
+                    force[i] += self.stabilization[i * self.dofs + j] * u[j]
         if tangent:
-            for i in range(len(self.stiffness)):
-                self.stiffness[i] = 0.0
+            if len(self.stabilization) > 0:
+                self.stiffness = self.stabilization.copy()
+            else:
+                for i in range(len(self.stiffness)):
+                    self.stiffness[i] = 0.0
         self.trial.clear()
-        var definition = self.drucker_prager.value()
+        self.asd_trials.clear()
+        self.concrete_damage_trials.clear()
+        var plane = self.components == 3
         for p in range(len(self.strains)):
             ref B = self.strains[p]
             var strain = DruckerPragerVector(fill=0.0)
-            for i in range(6):
+            for i in range(self.components):
+                var component = 3 if plane and i == 2 else i
                 for j in range(self.dofs):
-                    strain[i] += B[i * self.dofs + j] * u[j]
-            var trial = drucker_prager_trial(definition, self.committed[p], strain)
+                    strain[component] += B[i * self.dofs + j] * u[j]
+            var stress: DruckerPragerVector
+            var material_tangent: ContinuumTangent
+            if self.asd:
+                var asd_trial = asd_concrete_trial(
+                    self.asd.value(), self.asd_committed[p], strain, dt
+                )
+                stress = asd_trial.stress.copy()
+                material_tangent = asd_trial.tangent.copy()
+                self.asd_trials.append(asd_trial^)
+            elif self.concrete_damage:
+                ref definition = self.concrete_damage.value()
+                ref committed = self.concrete_damage_committed[p]
+                var damage = plane_damage_trial(
+                    definition, committed, strain
+                ) if self.concrete_damage_plane else concrete_damage_trial(
+                    definition, committed, strain
+                )
+                stress = damage.stress.copy()
+                material_tangent = damage.tangent.copy()
+                self.concrete_damage_trials.append(damage^)
+            elif self.j2:
+                if self.j2_plane_stress and p < len(self.j2_trials):
+                    strain[2] = self.j2_trials[p].strain[2]
+                var trial = j2_plane_stress_trial(
+                    self.j2.value(), self.j2_committed[p], strain, dt=dt
+                ) if self.j2_plane_stress else j2_trial(
+                    self.j2.value(), self.j2_committed[p], strain, dt=dt
+                )
+                stress = trial.stress.copy()
+                material_tangent = trial.tangent.copy()
+                if p < len(self.j2_trials):
+                    self.j2_trials[p] = trial^
+                else:
+                    self.j2_trials.append(trial^)
+            else:
+                var trial = drucker_prager_trial(
+                    self.drucker_prager.value(), self.committed[p], strain
+                )
+                stress = trial.stress.copy()
+                material_tangent = trial.tangent.copy()
+                self.trial.append(trial^)
             var weight = self.weights[p]
-            for i in range(6):
+            for i in range(self.components):
+                var component = 3 if plane and i == 2 else i
                 for j in range(self.dofs):
-                    force[j] += weight * B[i * self.dofs + j] * trial.stress[i]
+                    force[j] += weight * B[i * self.dofs + j] * stress[component]
             if tangent:
-                _add_energy(self.stiffness, B, trial.tangent, self.dofs, 6, weight)
-            self.trial.append(trial)
+                if plane:
+                    material_tangent = continuum_plane_tangent(material_tangent)
+                _add_energy(self.stiffness, B, material_tangent, self.dofs, self.components, weight)
         self.trial_force = force.copy()
         return force^
 
@@ -563,11 +709,48 @@ struct ContinuumElement(Copyable, Movable):
                 result[i] += self.stiffness[i * self.dofs + j] * u[j]
         return result^
 
+    def asd_response(
+        self, point: Int, name: String, average: Bool, args: Array[Float64, 3]
+    ) -> List[Float64]:
+        if not self.asd or point < 0 or point >= len(self.asd_trials):
+            abort("ASDConcrete3D recorder has no trial response")
+        return asd_material_response(self.asd.value(), self.asd_trials[point], name, average, args)
+
     def response(
         self, u: List[Float64], point: Int, stress: Bool, state: Bool = False, components: Int = 0
     ) -> List[Float64]:
         if point < 0 or point >= len(self.strains):
             abort("continuum material recorder integration point out of range")
+        if self.asd and not state:
+            if point >= len(self.asd_trials):
+                abort("ASDConcrete3D recorder has no trial response")
+            ref trial = self.asd_trials[point]
+            var values: List[Float64] = []
+            for i in range(6):
+                values.append(trial.stress[i] if stress else trial.history.strain[i])
+            return values^
+        if self.concrete_damage and not state:
+            if point >= len(self.concrete_damage_trials):
+                abort("PlasticDamageConcrete recorder has no trial response")
+            ref damage = self.concrete_damage_trials[point]
+            var result: List[Float64] = []
+            for i in range(self.components):
+                var component = 3 if self.components == 3 and i == 2 else i
+                result.append(
+                    damage.stress[component] if stress else (
+                        0.0 if self.concrete_damage_plane else damage.history.strain[component]
+                    )
+                )
+            return result^
+        if self.j2 and not state:
+            if point >= len(self.j2_trials):
+                abort("J2Plasticity recorder has no trial response")
+            ref trial = self.j2_trials[point]
+            var result: List[Float64] = []
+            for i in range(self.components):
+                var component = 3 if self.components == 3 and i == 2 else i
+                result.append(trial.stress[component] if stress else trial.strain[component])
+            return result^
         if self.drucker_prager:
             if point >= len(self.trial):
                 abort("DruckerPrager recorder has no trial response")
@@ -775,6 +958,7 @@ def prepare_continuum(
     pressure: Float64,
     tangent: ContinuumTangent,
     var soil: Optional[ContinuumSoil] = None,
+    stabilize_nonlinear: Bool = False,
 ) -> ContinuumElement:
     var ndf = continuum_dimension(kind)
     var axes: Array[Int, 3] = [0, 1, 2]
@@ -922,7 +1106,7 @@ def prepare_continuum(
 
     var stabilization: List[Float64] = []
     if ssp_quad:
-        if soil:
+        if soil or stabilize_nonlinear:
             stabilization = _zeros(width * width)
             _add_quad_stabilization(stabilization, coords, center, tangent, thickness)
             for j in range(len(K)):
@@ -930,7 +1114,13 @@ def prepare_continuum(
         else:
             _add_quad_stabilization(K, coords, center, tangent, thickness)
     elif ssp_brick:
-        _add_brick_stabilization(K, coords, points, center, average, tangent)
+        if stabilize_nonlinear:
+            stabilization = _zeros(dofs * dofs)
+            _add_brick_stabilization(stabilization, coords, points, center, average, tangent)
+            for j in range(len(K)):
+                K[j] += stabilization[j]
+        else:
+            _add_brick_stabilization(K, coords, points, center, average, tangent)
     if soil:
         ref material = soil.value()
         for _ in range(len(strains)):
@@ -948,6 +1138,18 @@ def prepare_continuum(
         strains^,
         tangent.copy(),
         weights^,
+        None,
+        [],
+        [],
+        None,
+        False,
+        [],
+        [],
+        False,
+        None,
+        [],
+        [],
+        [],
         None,
         [],
         [],

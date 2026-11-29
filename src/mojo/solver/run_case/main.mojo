@@ -2766,6 +2766,7 @@ def run_case_input(
                             force_basic_counts,
                             force_basic_q,
                             want_defo,
+                            shell_cache.coupled_sections,
                         )
                         var filename = (
                             rec.output + "_ele" + String(elem_id) + "_sec" + String(sec_no) + ".out"

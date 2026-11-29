@@ -486,7 +486,7 @@ def _concrete01_eval_scalar(
     var fpcu = mat_def.p2
     var epscu = mat_def.p3
     var d_strain = eps - eps_c
-    if _abs(d_strain) < 1.0e-14:
+    if _abs(d_strain) < 2.220446049250313e-16:
         return (sig_c, tangent_c, min_strain_c, end_strain_c, unload_slope_c)
     var min_strain_t = min_strain_c
     var end_strain_t = end_strain_c
@@ -548,7 +548,7 @@ def _concrete01_eval_simd_step[
     var end_strain_t = end_strain_c
     var unload_slope_t = unload_slope_c
 
-    var done_mask = _simd_abs_float64[width](d_strain).lt(1.0e-14)
+    var done_mask = _simd_abs_float64[width](d_strain).lt(2.220446049250313e-16)
     if all(done_mask):
         return (sig_t, tangent_t, min_strain_t, end_strain_t, unload_slope_t)
 

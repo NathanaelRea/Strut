@@ -66,7 +66,12 @@ def uniaxial_set_trial_strain_elastic(
 def uniaxial_set_trial_strain_steel01(
     mat_def: UniMaterialDefinition, mut state: UniMaterialPointState, eps: Float64
 ):
-    if eps == state.eps_t:
+    if abs(eps - state.eps_c) <= 2.220446049250313e-16:
+        state.eps_t = state.eps_c
+        state.sig_t = state.sig_c
+        state.tangent_t = state.tangent_c
+        state.eps_p_t = state.eps_p_c
+        state.alpha_t = state.alpha_c
         return
     state.eps_t = eps
     var Fy = mat_def.p0
@@ -98,15 +103,13 @@ def uniaxial_set_trial_strain_steel01(
 def uniaxial_set_trial_strain_concrete01(
     mat_def: UniMaterialDefinition, mut state: UniMaterialPointState, eps: Float64
 ):
-    if eps == state.eps_t:
-        return
-    state.eps_t = eps
     var fpc = mat_def.p0
     var epsc0 = mat_def.p1
     var fpcu = mat_def.p2
     var epscu = mat_def.p3
     var d_strain = eps - state.eps_c
-    if _abs(d_strain) < 1.0e-14:
+    if _abs(d_strain) < 2.220446049250313e-16:
+        state.eps_t = state.eps_c
         state.sig_t = state.sig_c
         state.tangent_t = state.tangent_c
         state.eps_p_t = state.eps_p_c
@@ -115,6 +118,7 @@ def uniaxial_set_trial_strain_concrete01(
         state.end_strain_t = state.end_strain_c
         state.unload_slope_t = state.unload_slope_c
         return
+    state.eps_t = eps
     state.min_strain_t = state.min_strain_c
     state.end_strain_t = state.end_strain_c
     state.unload_slope_t = state.unload_slope_c

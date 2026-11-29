@@ -1,3 +1,4 @@
+from solver.assembly.coupled_section_cache import CoupledSectionCache
 from elements.beam_contact2d import BeamContact2D, ContactDofs, ContactVector, Point2d
 from tag_types import ElementTypeTag
 from solver.assembly.continuum_cache import ContinuumAssemblyCache
@@ -208,6 +209,9 @@ struct QuadAssemblyEntry(Copyable, Movable):
 
 
 struct SurfaceAssemblyCache(Movable):
+    var material_committed_time: Float64
+    var material_trial_time: Float64
+    var coupled_sections: CoupledSectionCache
     var shell: ShellAssemblyCache
     var continuum: ContinuumAssemblyCache
     var sfi_wall_indices: List[Int]
@@ -225,6 +229,9 @@ struct SurfaceAssemblyCache(Movable):
     var pdmy_definitions: List[PressureDependMultiYieldDef]
 
     def __init__(out self):
+        self.material_committed_time = 0.0
+        self.material_trial_time = 0.0
+        self.coupled_sections = CoupledSectionCache()
         self.shell = ShellAssemblyCache()
         self.continuum = ContinuumAssemblyCache()
         self.sfi_wall_indices = []
@@ -502,6 +509,23 @@ struct SurfaceAssemblyCache(Movable):
     def has_soil_materials(self) -> Bool:
         return len(self.pimy_definitions) > 0 or len(self.pdmy_definitions) > 0
 
+    def revert_trial(mut self):
+        self.shell.revert_trial()
+        self.continuum.revert_trial()
+
+    def asd_update_failed(self) -> Bool:
+        return self.continuum.asd_update_failed()
+
+    def start_material_time(mut self, time: Float64):
+        self.material_committed_time = time
+        self.set_material_time(time)
+
+    def set_material_time(mut self, time: Float64):
+        self.material_trial_time = time
+        var increment = time - self.material_committed_time
+        self.shell.material_dt = increment
+        self.continuum.material_dt = increment
+
     def capture_initial_state(mut self):
         for i in range(len(self.quads)):
             ref quad = self.quads[i]
@@ -514,10 +538,12 @@ struct SurfaceAssemblyCache(Movable):
                         strain[j] *= 2.0
                 quad.initial_state_points[gp].capture(strain)
 
-    def commit(mut self):
+    def commit(mut self, time: Optional[Float64] = None):
         for i in range(len(self.contacts)):
             if not self.contacts[i].removed:
                 self.contacts[i].commit()
+        self.material_committed_time = time.value() if time else self.material_trial_time
+        self.coupled_sections.commit()
         self.shell.commit_layered_states()
         self.continuum.commit()
         if self.has_soil_materials():

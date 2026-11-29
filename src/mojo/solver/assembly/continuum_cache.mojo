@@ -1,12 +1,17 @@
-from std.collections import List
+from std.collections import Array, List
 from elements.continuum import (
     ContinuumElement,
     ContinuumSoil,
     continuum_soil_tangent,
+    continuum_plane_tangent,
     ContinuumVector,
     isotropic_continuum_tangent,
     prepare_continuum,
 )
+from materials.elastic_orthotropic import elastic_orthotropic_tangent
+from materials.asd_concrete_3d import asd_characteristic_length
+from materials.j2_plasticity import J2History, J2Vector, j2_trial
+from materials.plastic_damage_plane_stress import plane_damage_initial_tangent
 from materials.elastic_cross_anisotropic import cross_anisotropic_tangent
 from materials.pressure_depend_multi_yield import (
     PressureDependMultiYieldDef,
@@ -35,8 +40,8 @@ struct ContinuumAssemblyEntry(Copyable, Movable):
             local.append(u[d])
         return local^
 
-    def add_force(mut self, u: List[Float64], tangent: Bool, mut force: List[Float64]):
-        var local = self.element.evaluate(self.gather(u), tangent)
+    def add_force(mut self, u: List[Float64], tangent: Bool, mut force: List[Float64], dt: Float64):
+        var local = self.element.evaluate(self.gather(u), tangent, dt)
         for a in range(len(self.dofs)):
             force[self.dofs[a]] += local[a]
 
@@ -46,6 +51,7 @@ struct _ContinuumComputeContext(ImplicitlyCopyable):
     var entries: Pointer[ContinuumAssemblyEntry, MutUntrackedOrigin]
     var u: Pointer[List[Float64], ImmUntrackedOrigin]
     var tangent: Bool
+    var dt: Float64
 
 
 def _compute_continuum(
@@ -57,20 +63,24 @@ def _compute_continuum(
     _scratch: Pointer[Float64, MutUntrackedOrigin],
 ):
     ref entry = ctx.entries[unsafe_offset=i]
-    var local = entry.element.evaluate(entry.gather(ctx.u[]), ctx.tangent)
+    var local = entry.element.evaluate(entry.gather(ctx.u[]), ctx.tangent, ctx.dt)
     var values = local.unsafe_ptr()
     for a in range(entry.element.dofs):
         force[unsafe_offset=a] = values[unsafe_offset=a]
 
 
 struct ContinuumAssemblyCache(Movable):
+    var material_dt: Float64
     var nonlinear: List[Int]
+    var asd_controlled: List[Int]
     var index_by_element: List[Int]
     var entries: List[ContinuumAssemblyEntry]
     var work: ParallelElementWork
 
     def __init__(out self):
+        self.material_dt = 0.0
         self.nonlinear = []
+        self.asd_controlled = []
         self.index_by_element = []
         self.entries = []
         self.work = ParallelElementWork()
@@ -115,6 +125,22 @@ struct ContinuumAssemblyCache(Movable):
                 if p[0] <= 0.0 or p[1] <= 0.0 or p[4] <= 0.0:
                     abort("ElasticCrossAnisotropic requires positive moduli")
                 tangent = cross_anisotropic_tangent(p[0], p[1], p[2], p[3], p[4])
+            if mat.type == "ElasticOrthotropic":
+                tangent = elastic_orthotropic_tangent(mat.orthotropic)
+            if mat.asd_concrete:
+                tangent = mat.asd_concrete.value().initial_tangent()
+            if mat.concrete_damage:
+                tangent = mat.concrete_damage.value().initial_tangent()
+                if components == 3:
+                    tangent = continuum_plane_tangent(
+                        plane_damage_initial_tangent(mat.concrete_damage.value())
+                    )
+            if mat.j2:
+                var initial = j2_trial(mat.j2.value(), J2History(), J2Vector(fill=0.0))
+                tangent = (
+                    continuum_plane_tangent(initial.tangent) if components
+                    == 3 else initial.tangent.copy()
+                )
             if mat.drucker_prager:
                 tangent = mat.drucker_prager.value().elastic_tangent()
             var soil: Optional[ContinuumSoil] = None
@@ -138,10 +164,34 @@ struct ContinuumAssemblyCache(Movable):
                 body *= density
             self.index_by_element[i] = len(self.entries)
             var solid = prepare_continuum(
-                elem.type, coords, elem.thickness, density, body, elem.quad_pressure, tangent, soil^
+                elem.type,
+                coords,
+                elem.thickness,
+                density,
+                body,
+                elem.quad_pressure,
+                tangent,
+                soil^,
+                Bool(mat.j2) or Bool(mat.concrete_damage) or Bool(mat.asd_concrete),
             )
+            if mat.asd_concrete:
+                var length = asd_characteristic_length(coords)
+                solid.set_asd(mat.asd_concrete.value(), length)
+                # These OpenSees brick update paths discard setTrialStrain's status.
+                if (
+                    elem.type != "stdBrick"
+                    and elem.type != "bbarBrick"
+                    and elem.type != "SSPbrick"
+                    and mat.asd_concrete.value().implex
+                    and mat.asd_concrete.value().implex_control
+                ):
+                    self.asd_controlled.append(len(self.entries))
+            if mat.concrete_damage:
+                solid.set_concrete_damage(mat.concrete_damage.value(), components == 3)
             if mat.drucker_prager:
                 solid.set_drucker_prager(mat.drucker_prager.value())
+            if mat.j2:
+                solid.set_j2(mat.j2.value(), elem.formulation == "PlaneStress")
             if solid.is_nonlinear():
                 self.nonlinear.append(len(self.entries))
             max_dofs = max(max_dofs, solid.dofs)
@@ -157,9 +207,19 @@ struct ContinuumAssemblyCache(Movable):
                 work += 6 * len(solid.strains) * matrix_entries
             self.work.plan.append(work)
 
+    def asd_update_failed(self) -> Bool:
+        for i in self.asd_controlled:
+            if self.entries[i].element.asd_update_failed():
+                return True
+        return False
+
     def commit(mut self):
         for i in self.nonlinear:
             self.entries[i].element.commit()
+
+    def revert_trial(mut self):
+        for i in self.nonlinear:
+            self.entries[i].element.revert_trial()
 
     def update_material_stage(mut self, material: Int, stage: Int):
         for i in self.nonlinear:
@@ -187,7 +247,7 @@ struct ContinuumAssemblyCache(Movable):
         if self.work.plan.worker_count(0, length) == 1:
             for i in range(len(self.entries)):
                 ref entry = self.entries[i]
-                entry.add_force(u, tangent, force)
+                entry.add_force(u, tangent, force, self.material_dt)
                 if tangent:
                     sink.add_element_matrix_flat(
                         entry.index,
@@ -198,7 +258,10 @@ struct ContinuumAssemblyCache(Movable):
                     )
             return
         var ctx = _ContinuumComputeContext(
-            unsafe_untrack(self.entries.unsafe_ptr()), unsafe_untrack(Pointer(to=u)), tangent
+            unsafe_untrack(self.entries.unsafe_ptr()),
+            unsafe_untrack(Pointer(to=u)),
+            tangent,
+            self.material_dt,
         )
         for start in range(0, length, self.work.capacity):
             var count = min(length - start, self.work.capacity)
@@ -227,7 +290,7 @@ struct ContinuumAssemblyCache(Movable):
         mut force: List[Float64],
     ):
         ref entry = self.entries[self.index_by_element[index]]
-        entry.add_force(u, True, force)
+        entry.add_force(u, True, force, self.material_dt)
         var count = len(entry.dofs)
         for a in range(count):
             for b in range(count):
@@ -242,7 +305,10 @@ struct ContinuumAssemblyCache(Movable):
                 self.assemble_dense_element(self.entries[i].index, u, K, force)
             return
         var ctx = _ContinuumComputeContext(
-            unsafe_untrack(self.entries.unsafe_ptr()), unsafe_untrack(Pointer(to=u)), True
+            unsafe_untrack(self.entries.unsafe_ptr()),
+            unsafe_untrack(Pointer(to=u)),
+            True,
+            self.material_dt,
         )
         for start in range(0, length, self.work.capacity):
             var count = min(length - start, self.work.capacity)
@@ -324,6 +390,15 @@ struct ContinuumAssemblyCache(Movable):
                             var c = free_index[dof_pool[ib]]
                             if c >= 0:
                                 mass[r][c] += value * coeff_pool[ia] * coeff_pool[ib]
+
+    def asd_response(
+        self, index: Int, point: Int, name: String, average: Bool, args: Array[Float64, 3]
+    ) -> List[Float64]:
+        if not self.contains(index):
+            abort("ASDConcrete3D recorder requires a supported continuum element")
+        return self.entries[self.index_by_element[index]].element.asd_response(
+            point, name, average, args
+        )
 
     def response(
         self,

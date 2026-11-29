@@ -380,6 +380,9 @@ def _material_dependency_ids(material):
         "DamperMaterial",
         "InitStrainMaterial",
         "InitStressMaterial",
+        "PlaneStress",
+        "BeamFiber",
+        "BeamFiber2d",
         "PlateFiber",
         "PlateFromPlaneStress",
         "PlateRebar",
@@ -1016,10 +1019,17 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
         elif rec_type in {"quad_stress", "quad_strain", "quad_state"}:
             output = rec.get("output", rec_type)
             point = rec.get("integration_point", 1)
-            response = rec_type.removeprefix("quad_")
+            response = rec.get("response", rec_type.removeprefix("quad_"))
             suffix = (
                 f" {rec['stress_components']}" if "stress_components" in rec else ""
             )
+            if rec.get("average"):
+                suffix = " -avg"
+            if rec.get("response_args"):
+                prefix = (
+                    " -lchRef" if response in {"crackStrain", "crushStrain"} else ""
+                )
+                suffix = prefix + " " + " ".join(map(str, rec["response_args"]))
             for elem_id in rec["elements"]:
                 filename = f"{output}_ele{elem_id}.out"
                 material_prefix = (
@@ -1809,6 +1819,75 @@ def main():
                 nu = params["nu"]
                 rho = params.get("rho", 0.0)
                 f.write(f"nDMaterial ElasticIsotropic {mat['id']} {E} {nu} {rho}\n")
+            elif mat["type"] == "ASDConcrete3D":
+                words = [
+                    "nDMaterial",
+                    "ASDConcrete3D",
+                    str(mat["id"]),
+                    str(params["E"]),
+                    str(params["nu"]),
+                ]
+                for key in ("fc", "ft", "rho", "Kc", "eta", "cdf", "implexAlpha"):
+                    if key in params:
+                        words.extend([f"-{key}", str(params[key])])
+                for key in ("Te", "Ts", "Td", "Ce", "Cs", "Cd"):
+                    if key in params:
+                        words.extend(
+                            [f"-{key}", "{" + " ".join(map(str, params[key])) + "}"]
+                        )
+                for key in ("tangent", "implex"):
+                    if params.get(key):
+                        words.append(f"-{key}")
+                if "lch_ref" in params:
+                    words.extend(["-autoRegularization", str(params["lch_ref"])])
+                if "nct" in params or "ncc" in params:
+                    words.extend(
+                        [
+                            "-crackPlanes",
+                            str(params.get("nct", 0)),
+                            str(params.get("ncc", 0)),
+                            str(params.get("smoothingAngle", 45)),
+                        ]
+                    )
+                if (
+                    "implexErrorTolerance" in params
+                    or "implexTimeReductionLimit" in params
+                ):
+                    words.extend(
+                        [
+                            "-implexControl",
+                            str(params.get("implexErrorTolerance", 0.05)),
+                            str(params.get("implexTimeReductionLimit", 0.01)),
+                        ]
+                    )
+                f.write(" ".join(words) + "\n")
+            elif mat["type"] in {
+                "PlasticDamageConcrete3d",
+                "PlasticDamageConcretePlaneStress",
+            }:
+                keys = ("E", "nu", "ft", "fc")
+                values = [params[key] for key in keys]
+                values.extend(
+                    params.get(key, default)
+                    for key, default in (
+                        ("beta", 0.6),
+                        ("Ap", 0.5),
+                        ("An", 2.0),
+                        ("Bn", 0.75),
+                    )
+                )
+                f.write(
+                    f"nDMaterial {mat['type']} {mat['id']} {' '.join(map(str, values))}\n"
+                )
+            elif mat["type"] == "J2Plasticity":
+                params = mat["params"]
+                values = " ".join(
+                    str(params[key])
+                    for key in ("K", "G", "sig0", "sigInf", "delta", "H")
+                )
+                f.write(
+                    f"nDMaterial J2Plasticity {mat['id']} {values} {params.get('eta', 0)}\n"
+                )
             elif mat["type"] == "DruckerPrager":
                 keys = (
                     "bulk",
@@ -1834,6 +1913,12 @@ def main():
                     str(params[key]) for key in ("E", "nu", "fc", "ft", "Es")
                 )
                 f.write(f"nDMaterial ConcreteS {mat['id']} {values}\n")
+            elif mat["type"] == "ElasticOrthotropic":
+                keys = ("Ex", "Ey", "Ez", "vxy", "vyz", "vzx", "Gxy", "Gyz", "Gzx")
+                values = " ".join(str(params[key]) for key in keys)
+                f.write(
+                    f"nDMaterial ElasticOrthotropic {mat['id']} {values} {params.get('rho', 0)}\n"
+                )
             elif mat["type"] == "PlaneStressUserMaterial":
                 nstatevs = params["nstatevs"]
                 nprops = params["nprops"]
@@ -1845,6 +1930,14 @@ def main():
                 prop_text = " ".join(str(value) for value in props)
                 f.write(
                     f"nDMaterial PlaneStressUserMaterial {mat['id']} {nstatevs} {nprops} {prop_text}\n"
+                )
+            elif mat["type"] in {"BeamFiber", "BeamFiber2d"}:
+                f.write(
+                    f"nDMaterial {mat['type']} {mat['id']} {int(params['material'])}\n"
+                )
+            elif mat["type"] == "PlaneStress":
+                f.write(
+                    f"nDMaterial PlaneStress {mat['id']} {int(params['material'])}\n"
                 )
             elif mat["type"] == "PlateFiber":
                 material = int(params["material"])
@@ -1982,7 +2075,48 @@ def main():
                         f"{sec_type} requires at least one uniaxial response"
                     )
                 f.write(f"section Aggregator {sec['id']} {' '.join(tokens)}\n")
-            elif sec["type"] in ("FiberSection2d", "FiberSection3d"):
+            elif sec["type"] == "Iso2spring":
+                keys = ("tol", "k1", "Fy", "k2", "kv", "hb", "Pe")
+                values = " ".join(str(params[key]) for key in keys)
+                f.write(
+                    f"section Iso2spring {sec['id']} {values} {params.get('Po', 0)}\n"
+                )
+            elif sec["type"] == "Elliptical2":
+                keys = ("E1", "E2", "sigY1", "sigY2", "Hiso", "Hkin1", "Hkin2")
+                values = " ".join(str(params[key]) for key in keys)
+                codes = f"{params.get('code1', 'Mz')} {params.get('code2', 'Vy')}"
+                f.write(f"section Elliptical2 {sec['id']} {values} {codes}\n")
+            elif sec["type"] == "RCSection2d":
+                keys = (
+                    "core",
+                    "cover_material",
+                    "steel",
+                    "h",
+                    "b",
+                    "cover",
+                    "Atop",
+                    "Abottom",
+                    "Aside",
+                )
+                values = " ".join(str(params[key]) for key in keys)
+                counts = f"{params.get('nfcore', 1)} {params.get('nfcover', 1)} {params.get('nfs', 2)}"
+                f.write(f"section RCSection2d {sec['id']} {values} {counts}\n")
+            elif sec["type"] == "WFSection2d":
+                keys = ("material", "d", "tw", "bf", "tf", "nfdw", "nftf")
+                values = " ".join(str(params[key]) for key in keys)
+                counts = f" {params.get('nfbf', 1)} {params.get('nftw', 1)}"
+                flags = f" -nd {params['alpha']}" if "alpha" in params else ""
+                if "GJ" in params:
+                    flags += f" -GJ {params['GJ']}"
+                if params.get("warping"):
+                    flags += " -warping"
+                f.write(f"section WFSection2d {sec['id']} {values}{counts}{flags}\n")
+            elif sec["type"] in (
+                "FiberSection2d",
+                "FiberSection3d",
+                "NDFiberSection2d",
+                "NDFiberSection3d",
+            ):
                 sec_type = sec["type"]
                 patches = params.get("patches", [])
                 layers = params.get("layers", [])
@@ -1991,7 +2125,13 @@ def main():
                     raise ValueError(
                         f"{sec_type} requires at least one patch, layer, or fiber"
                     )
-                if sec_type == "FiberSection3d":
+                nd_fiber = sec_type.startswith("ND")
+                if nd_fiber:
+                    flags = " -noCentroid" if params.get("no_centroid") else ""
+                    if sec_type.endswith("3d"):
+                        flags += f" -GJ {params.get('GJ', 1.0)}"
+                    f.write(f"section NDFiber {sec['id']}{flags} {{\n")
+                elif sec_type == "FiberSection3d":
                     G = params.get("G", 0.0)
                     J = params.get("J", 0.0)
                     if G > 0.0 and J > 0.0:
@@ -2008,7 +2148,7 @@ def main():
                     mat = patch["material"]
                     if mat not in materials:
                         raise ValueError(f"{sec_type} patch material {mat} not found")
-                    if materials[mat]["type"] == "ElasticIsotropic":
+                    if not nd_fiber and materials[mat]["type"] == "ElasticIsotropic":
                         raise ValueError(
                             f"{sec_type} patch requires uniaxial material (not ElasticIsotropic)"
                         )
@@ -2070,7 +2210,7 @@ def main():
                     mat = layer["material"]
                     if mat not in materials:
                         raise ValueError(f"{sec_type} layer material {mat} not found")
-                    if materials[mat]["type"] == "ElasticIsotropic":
+                    if not nd_fiber and materials[mat]["type"] == "ElasticIsotropic":
                         raise ValueError(
                             f"{sec_type} layer requires uniaxial material (not ElasticIsotropic)"
                         )
@@ -2114,7 +2254,7 @@ def main():
                     mat = fiber["material"]
                     if mat not in materials:
                         raise ValueError(f"{sec_type} fiber material {mat} not found")
-                    if materials[mat]["type"] == "ElasticIsotropic":
+                    if not nd_fiber and materials[mat]["type"] == "ElasticIsotropic":
                         raise ValueError(
                             f"{sec_type} fiber requires uniaxial material (not ElasticIsotropic)"
                         )
@@ -2178,6 +2318,7 @@ def main():
                 if sec["type"] not in (
                     "ElasticSection3d",
                     "FiberSection3d",
+                    "NDFiberSection3d",
                     "AggregatorSection3d",
                 ):
                     raise ValueError(
@@ -2185,6 +2326,9 @@ def main():
                     )
             elif sec["type"] not in (
                 "FiberSection2d",
+                "NDFiberSection2d",
+                "WFSection2d",
+                "RCSection2d",
                 "ElasticSection2d",
                 "AggregatorSection2d",
             ):
@@ -2271,6 +2415,7 @@ def main():
                     if sec["type"] not in (
                         "ElasticSection3d",
                         "FiberSection3d",
+                        "NDFiberSection3d",
                         "AggregatorSection3d",
                     ):
                         raise ValueError(
@@ -2278,6 +2423,9 @@ def main():
                         )
                 elif sec["type"] not in (
                     "FiberSection2d",
+                    "NDFiberSection2d",
+                    "WFSection2d",
+                    "RCSection2d",
                     "ElasticSection2d",
                     "AggregatorSection2d",
                 ):
@@ -2375,12 +2523,18 @@ def main():
                 if ndm == 2 and ndf == 3:
                     allowed_sec_types = (
                         "FiberSection2d",
+                        "WFSection2d",
+                        "RCSection2d",
+                        "Elliptical2",
+                        "Iso2spring",
                         "ElasticSection2d",
                         "AggregatorSection2d",
                     )
                 elif ndm == 3 and ndf == 6:
                     allowed_sec_types = (
                         "FiberSection3d",
+                        "Elliptical2",
+                        "Iso2spring",
                         "ElasticSection3d",
                         "AggregatorSection3d",
                     )
@@ -2392,7 +2546,17 @@ def main():
                     raise ValueError(
                         f"zeroLengthSection requires one of {', '.join(allowed_sec_types)}"
                     )
-                f.write(f"element zeroLengthSection {elem['id']} {n1} {n2} {sec_id}\n")
+                line = f"element zeroLengthSection {elem['id']} {n1} {n2} {sec_id}"
+                orient = elem.get("orient", {})
+                if orient:
+                    x = orient.get("x", (1.0, 0.0, 0.0))
+                    y = orient.get(
+                        "y", (-x[1], x[0], 0.0) if ndm == 2 else _choose_ref_y_from_x(x)
+                    )
+                    line += f" -orient {_format_list(x)} {_format_list(y)}"
+                if "doRayleigh" in elem:
+                    line += f" -doRayleigh {int(elem['doRayleigh'])}"
+                f.write(line + "\n")
             elif elem["type"] == "CatenaryCable":
                 n1, n2 = elem["nodes"]
                 keys = (

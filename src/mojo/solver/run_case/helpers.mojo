@@ -1,4 +1,6 @@
 from materials.uniaxial.core import uni_mat_needs_trial_rate
+from solver.assembly.coupled_section_cache import CoupledSectionCache
+from elements.nd_beam_column import nd_section_record
 from elements.force_beam_column2d import force_beam_column2d_basic_displacement
 from elements.beam_loads import beam2d_thermal_load
 from sections.thermal_profile2d import ThermalProfile2d
@@ -2622,6 +2624,14 @@ def _force_beam_column2d_section_response_from_basic_state(
     if section_no < 1 or section_no > num_int_pts:
         abort("section recorder section index out of range")
     var ip = section_no - 1
+    if sections_by_id[elem.section].nd_fiber:
+        return nd_section_record(
+            fiber_section_defs[fiber_section_index_by_id[elem.section]].nd_section.value(),
+            elem_uniaxial_offsets[elem_index],
+            ip,
+            want_deformation,
+        )
+
     var i1 = elem.node_index_1
     var i2 = elem.node_index_2
     var node1 = nodes[i1]
@@ -3261,7 +3271,28 @@ def _section_response_for_recorder(
     force_basic_counts: List[Int],
     mut force_basic_q: List[Float64],
     want_deformation: Bool,
+    coupled_sections: CoupledSectionCache,
 ) raises -> List[Float64]:
+    if coupled_sections.contains(elem_index):
+        if section_no != 1:
+            abort("zeroLengthSection has one section")
+        return coupled_sections.record(elem_index, want_deformation)
+    if elem.section >= 0 and sections_by_id[elem.section].nd_fiber:
+        if section_no < 1 or section_no > elem.num_int_pts:
+            abort("NDFiber section recorder index out of range")
+        if ndf == 3:
+            return nd_section_record(
+                fiber_section_defs[fiber_section_index_by_id[elem.section]].nd_section.value(),
+                elem_uniaxial_offsets[elem_index],
+                section_no - 1,
+                want_deformation,
+            )
+        return nd_section_record(
+            fiber_section3d_defs[fiber_section3d_index_by_id[elem.section]].nd_section.value(),
+            elem_uniaxial_offsets[elem_index],
+            section_no - 1,
+            want_deformation,
+        )
     if elem.type_tag == ElementTypeTag.ForceBeamColumn2d:
         return _force_beam_column2d_section_response(
             elem_index,
@@ -3498,6 +3529,11 @@ def _element_force_global_for_recorder(
     mut frame3d: Frame3dAssemblyScratch,
     velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
+    if surface.coupled_sections.contains(elem_index):
+        ref entry = surface.coupled_sections.elements[
+            surface.coupled_sections.index_by_element[elem_index]
+        ]
+        return entry.evaluate(u, False).force.copy()
     if elem.type_tag == ElementTypeTag.Continuum:
         return surface.continuum.resisting_force(elem_index, u)
     if elem.type_tag == ElementTypeTag.Shell and elem.type == "shell":
@@ -4515,6 +4551,18 @@ def _solid_response_for_recorder(
         )
     if recorder.integration_point < 0:
         abort("solid material recorder requires a positive integration point")
+    if want_state and recorder.material_response.byte_length() > 0:
+        return surface.continuum.asd_response(
+            index,
+            recorder.integration_point,
+            recorder.material_response,
+            recorder.material_response_average,
+            [
+                recorder.material_response_args[0],
+                recorder.material_response_args[1],
+                recorder.material_response_args[2],
+            ],
+        )
     return surface.record_quad(
         index,
         recorder.integration_point,

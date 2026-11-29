@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_j2_plasticity_viscous_plate_fiber",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/j2_plasticity_viscous_plate_fiber.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Viscous J2 plasticity under reversing load."
+}

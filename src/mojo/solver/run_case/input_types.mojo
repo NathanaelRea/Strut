@@ -15,6 +15,11 @@ from materials.pressure_depend_multi_yield import PressureDependMultiYieldDef
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
 from materials.pressure_independ_multi_yield import PressureIndependMultiYieldDef
 from elements.continuum import continuum_nodes
+from materials.elastic_orthotropic import OrthotropicProperties
+from materials.j2_plasticity import J2Definition
+from materials.plastic_damage_concrete import PlasticDamageConcrete
+from materials.asd_concrete_3d import ASDConcrete3D, asd_crack_normals
+from materials.asd_concrete_hardening import ASDHardeningLaw, asd_strength_laws
 from materials.drucker_prager import DruckerPragerDefinition
 from std.collections import Array, List
 from std.pathlib import Path
@@ -22,6 +27,13 @@ from std.memory import ArcPointer
 from std.os import abort
 from elements.hinge_radau2d import HingeRadau2d
 from elements.force_beam_column_cbdi import CbdiSettings
+from sections.elliptical import EllipticalDefinition
+from sections.iso2spring import Iso2springDefinition
+from sections.section_integration_2d import (
+    IntegratedFiber,
+    reinforced_concrete_fibers,
+    wide_flange_fibers,
+)
 from sections.thermal_profile2d import ThermalProfile2d
 
 from materials.fsam import FSAMInput
@@ -147,6 +159,11 @@ struct SectionInput(ImplicitlyCopyable, Movable):
     var fiber_count: Int
     var plate_mod: Float64
     var plate_fiber_material: Int
+    var plate_fiber_gauss: Bool
+    var nd_fiber: Bool
+    var nd_fiber_alpha: Float64
+    var elliptical: Optional[EllipticalDefinition]
+    var iso2spring: Optional[Iso2springDefinition]
     var shell_layer_offset: Int
     var shell_layer_count: Int
     var hinge_radau: HingeRadau2d
@@ -184,6 +201,11 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.fiber_count = 0
         self.plate_mod = 1.0
         self.plate_fiber_material = -1
+        self.plate_fiber_gauss = False
+        self.nd_fiber = False
+        self.nd_fiber_alpha = 1.0
+        self.elliptical = None
+        self.iso2spring = None
         self.shell_layer_offset = 0
         self.shell_layer_count = 0
         self.hinge_radau = HingeRadau2d()
@@ -221,6 +243,11 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.fiber_count = 0
         self.plate_mod = 1.0
         self.plate_fiber_material = -1
+        self.plate_fiber_gauss = False
+        self.nd_fiber = False
+        self.nd_fiber_alpha = 1.0
+        self.elliptical = None
+        self.iso2spring = None
         self.shell_layer_offset = 0
         self.shell_layer_count = 0
         self.hinge_radau = HingeRadau2d()
@@ -367,7 +394,11 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var Es: Float64
     var nu: Float64
     var rho: Float64
+    var asd_concrete: Optional[ASDConcrete3D]
+    var concrete_damage: Optional[PlasticDamageConcrete]
+    var j2: Optional[J2Definition]
     var drucker_prager: Optional[DruckerPragerDefinition]
+    var orthotropic: OrthotropicProperties
     var cross_anisotropic: Array[Float64, 5]
     var viscous_coefficient: Float64
     var elastic_negative_modulus: Optional[Float64]
@@ -451,7 +482,11 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.Es = 0.0
         self.nu = 0.0
         self.rho = 0.0
+        self.asd_concrete = None
+        self.concrete_damage = None
+        self.j2 = None
         self.drucker_prager = None
+        self.orthotropic = OrthotropicProperties(fill=0.0)
         self.cross_anisotropic = Array[Float64, 5](fill=0.0)
         self.viscous_coefficient = 0.0
         self.elastic_negative_modulus = None
@@ -533,7 +568,11 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.Es = copy.Es
         self.nu = copy.nu
         self.rho = copy.rho
+        self.asd_concrete = copy.asd_concrete
+        self.concrete_damage = copy.concrete_damage
+        self.j2 = copy.j2
         self.drucker_prager = copy.drucker_prager
+        self.orthotropic = copy.orthotropic.copy()
         self.cross_anisotropic = copy.cross_anisotropic.copy()
         self.viscous_coefficient = copy.viscous_coefficient
         self.elastic_negative_modulus = copy.elastic_negative_modulus
@@ -1457,6 +1496,9 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
     var material_stress: Bool
     var integration_point: Int
     var stress_components: Int
+    var material_response: String
+    var material_response_average: Bool
+    var material_response_args: SIMD[DType.float64, 4]
     var wall_response: String
     var type_tag: Int
     var output: String
@@ -1483,6 +1525,9 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
         self.material_stress = False
         self.integration_point = 0
         self.stress_components = 0
+        self.material_response = ""
+        self.material_response_average = False
+        self.material_response_args = SIMD[DType.float64, 4](0.0)
         self.wall_response = ""
         self.type_tag = RecorderTypeTag.Unknown
         self.output = ""
@@ -2738,6 +2783,38 @@ def _json_get_int(
     return _json_int_value(doc, node_index, String(key))
 
 
+def _elliptical_response_code(code: String) -> Int:
+    if code == "P":
+        return 0
+    if code == "Vy":
+        return 1
+    if code == "Vz":
+        return 2
+    if code == "T":
+        return 3
+    if code == "My":
+        return 4
+    if code == "Mz":
+        return 5
+    abort("invalid Elliptical2 section response code")
+
+
+def _append_integrated_section_fibers(
+    mut case_input: CaseInput,
+    mut parsed: SectionInput,
+    integrated: List[IntegratedFiber],
+):
+    parsed.fiber_offset = len(case_input.fibers)
+    parsed.fiber_count = len(integrated)
+    for fiber in integrated:
+        var item = FiberInput()
+        item.y = fiber.y
+        item.z = fiber.z
+        item.area = fiber.area
+        item.material = fiber.material
+        case_input.fibers.append(item)
+
+
 def _json_get_bool(
     doc: JsonDocument, object_index: Int, key: StringSpan, default: Bool
 ) raises -> Bool:
@@ -2749,6 +2826,70 @@ def _json_get_bool(
 
 def _json_has_key(doc: JsonDocument, object_index: Int, key: StringSpan) raises -> Bool:
     return _json_key(doc, object_index, key) >= 0
+
+
+def _asd_hardening_values(doc: JsonDocument, params: Int, key: StringSpan) raises -> List[Float64]:
+    var index = _json_key(doc, params, key)
+    var result: List[Float64] = []
+    for i in range(_json_expect_array_len(doc, index, String(key))):
+        result.append(_json_number_value(doc, doc.array_item(index, i), String(key)))
+    return result^
+
+
+def _parse_asd_concrete(doc: JsonDocument, params: Int, modulus: Float64) raises -> ASDConcrete3D:
+    var nu = _json_get_float(doc, params, "nu", 0.0)
+    var kc = _json_get_float(doc, params, "Kc", 2.0 / 3.0)
+    if modulus <= 0.0 or kc < 2.0 / 3.0 or kc > 1.0:
+        abort("ASDConcrete3D requires positive E and Kc between 2/3 and 1")
+    var auto_regularize = _json_has_key(doc, params, "lch_ref")
+    var length = _json_get_float(doc, params, "lch_ref", 1.0)
+    var tensile: ASDHardeningLaw
+    var compressive: ASDHardeningLaw
+    if _json_has_key(doc, params, "fc"):
+        var fc = _json_get_float(doc, params, "fc", 0.0)
+        var ft = _json_get_float(doc, params, "ft", 0.1 * fc)
+        var generated = asd_strength_laws(modulus, fc, ft, length, auto_regularize)
+        tensile = generated[0]
+        compressive = generated[1]
+        length = generated[2]
+    else:
+        tensile = ASDHardeningLaw(
+            modulus,
+            _asd_hardening_values(doc, params, "Te"),
+            _asd_hardening_values(doc, params, "Ts"),
+            _asd_hardening_values(doc, params, "Td"),
+        )
+        compressive = ASDHardeningLaw(
+            modulus,
+            _asd_hardening_values(doc, params, "Ce"),
+            _asd_hardening_values(doc, params, "Cs"),
+            _asd_hardening_values(doc, params, "Cd"),
+        )
+    var ft_max = tensile.max_stress()
+    var ratio = max(5.0, compressive.max_stress() / ft_max) if ft_max > 0.0 else 1.0
+    return ASDConcrete3D(
+        modulus,
+        nu,
+        kc,
+        _json_get_float(doc, params, "eta", 0.0),
+        _json_get_float(doc, params, "cdf", 0.0),
+        tensile^,
+        compressive^,
+        ratio,
+        asd_crack_normals(_json_get_int(doc, params, "nct", 0)),
+        asd_crack_normals(_json_get_int(doc, params, "ncc", 0)),
+        abs(_json_get_float(doc, params, "smoothingAngle", 45.0)) * 3.14159265358979323846 / 180.0,
+        length,
+        auto_regularize,
+        _json_get_bool(doc, params, "tangent", False),
+        _json_get_bool(doc, params, "implex", False),
+        _json_get_float(doc, params, "implexAlpha", 1.0),
+        _json_has_key(doc, params, "implexErrorTolerance")
+        or _json_has_key(doc, params, "implexTimeReductionLimit"),
+        _json_get_float(doc, params, "implexErrorTolerance", 0.05),
+        _json_get_float(doc, params, "implexTimeReductionLimit", 0.01),
+        1.0,
+    )
 
 
 def _json_get_array_item(
@@ -4055,6 +4196,14 @@ def parse_case_input_native_from_source(
                 parsed.plate_mod = _json_get_float(doc, params, "Ep_mod", 1.0)
             if parsed.type == "PlateFiber":
                 parsed.plate_fiber_material = _json_get_int(doc, params, "material", -1)
+                var integration = _json_get_string(doc, params, "integration", "Lobatto")
+                if (
+                    integration != "Lobatto"
+                    and integration != "Legendre"
+                    and integration != "Gauss"
+                ):
+                    abort("unsupported PlateFiber thickness integration rule")
+                parsed.plate_fiber_gauss = integration != "Lobatto"
             if parsed.type == "HingeRadauSection2d":
                 parsed.hinge_radau.section_i = _json_get_int(doc, params, "section_i", -1)
                 parsed.hinge_radau.section_j = _json_get_int(doc, params, "section_j", -1)
@@ -4104,6 +4253,79 @@ def parse_case_input_native_from_source(
                 parsed.shear_z_material = _json_get_int(doc, params, "shear_z_material", -1)
             if _json_has_key(doc, params, "base_section"):
                 parsed.base_section = _json_get_int(doc, params, "base_section", -1)
+            if parsed.type == "Iso2spring":
+                parsed.iso2spring = Iso2springDefinition(
+                    _json_get_float(doc, params, "tol", 1.0e-12),
+                    _json_get_float(doc, params, "k1", 0.0),
+                    _json_get_float(doc, params, "Fy", 0.0),
+                    _json_get_float(doc, params, "k2", 0.0),
+                    _json_get_float(doc, params, "kv", 0.0),
+                    _json_get_float(doc, params, "hb", 0.0),
+                    _json_get_float(doc, params, "Pe", 0.0),
+                    _json_get_float(doc, params, "Po", 0.0),
+                )
+            if parsed.type == "Elliptical2":
+                parsed.elliptical = EllipticalDefinition(
+                    _json_get_float(doc, params, "E1", 0.0),
+                    _json_get_float(doc, params, "E2", 0.0),
+                    _json_get_float(doc, params, "sigY1", 0.0),
+                    _json_get_float(doc, params, "sigY2", 0.0),
+                    _json_get_float(doc, params, "Hiso", 0.0),
+                    _json_get_float(doc, params, "Hkin1", 0.0),
+                    _json_get_float(doc, params, "Hkin2", 0.0),
+                    _elliptical_response_code(_json_get_string(doc, params, "code1", "Mz")),
+                    _elliptical_response_code(_json_get_string(doc, params, "code2", "Vy")),
+                )
+            if parsed.type == "WFSection2d":
+                if case_input.model.ndm != 2:
+                    abort("WFSection2d requires a 2D model")
+                parsed.type = "FiberSection2d"
+                parsed.nd_fiber = _json_has_key(doc, params, "alpha")
+                parsed.nd_fiber_alpha = _json_get_float(doc, params, "alpha", 1.0)
+                var integrated = wide_flange_fibers(
+                    _json_get_int(doc, params, "material", -1),
+                    _json_get_float(doc, params, "d", 0.0),
+                    _json_get_float(doc, params, "tw", 0.0),
+                    _json_get_float(doc, params, "bf", 0.0),
+                    _json_get_float(doc, params, "tf", 0.0),
+                    _json_get_int(doc, params, "nfdw", 0),
+                    _json_get_int(doc, params, "nftf", 0),
+                    _json_get_int(doc, params, "nfbf", 1),
+                    _json_get_int(doc, params, "nftw", 1),
+                )
+                _append_integrated_section_fibers(case_input, parsed, integrated)
+                case_input.sections.append(parsed)
+                continue
+            if parsed.type == "RCSection2d":
+                if case_input.model.ndm != 2:
+                    abort("RCSection2d requires a 2D model")
+                parsed.type = "FiberSection2d"
+                var integrated = reinforced_concrete_fibers(
+                    _json_get_int(doc, params, "core", -1),
+                    _json_get_int(doc, params, "cover_material", -1),
+                    _json_get_int(doc, params, "steel", -1),
+                    _json_get_float(doc, params, "h", 0.0),
+                    _json_get_float(doc, params, "b", 0.0),
+                    _json_get_float(doc, params, "cover", 0.0),
+                    _json_get_float(doc, params, "Atop", 0.0),
+                    _json_get_float(doc, params, "Abottom", 0.0),
+                    _json_get_float(doc, params, "Aside", 0.0),
+                    _json_get_int(doc, params, "nfcore", 1),
+                    _json_get_int(doc, params, "nfcover", 1),
+                    _json_get_int(doc, params, "nfs", 2),
+                )
+                _append_integrated_section_fibers(case_input, parsed, integrated)
+                case_input.sections.append(parsed)
+                continue
+            if parsed.type == "NDFiberSection2d" or parsed.type == "NDFiberSection3d":
+                parsed.nd_fiber = True
+                # The Tcl builder passes the centroid flag in the alpha slot.
+                parsed.nd_fiber_alpha = 0.0 if _json_get_bool(
+                    doc, params, "no_centroid", False
+                ) else 1.0
+                parsed.type = (
+                    "FiberSection2d" if parsed.type == "NDFiberSection2d" else "FiberSection3d"
+                )
             if parsed.type == "FiberSection2d" or parsed.type == "FiberSection3d":
                 var patches_raw = _json_key(doc, params, "patches")
                 parsed.fiber_patch_offset = len(case_input.fiber_patches)
@@ -4436,6 +4658,32 @@ def parse_case_input_native_from_source(
                 parsed.viscous_coefficient = _json_get_float(doc, params, "eta", 0.0)
                 if _json_has_key(doc, params, "Eneg"):
                     parsed.elastic_negative_modulus = _json_get_float(doc, params, "Eneg", parsed.E)
+            if parsed.type == "ASDConcrete3D":
+                parsed.asd_concrete = _parse_asd_concrete(doc, params, parsed.E)
+            if (
+                parsed.type == "PlasticDamageConcrete3d"
+                or parsed.type == "PlasticDamageConcretePlaneStress"
+            ):
+                parsed.concrete_damage = PlasticDamageConcrete(
+                    parsed.E,
+                    _json_get_float(doc, params, "nu", 0.0),
+                    _json_get_float(doc, params, "ft", 0.0),
+                    _json_get_float(doc, params, "fc", 0.0),
+                    _json_get_float(doc, params, "beta", 0.6),
+                    _json_get_float(doc, params, "Ap", 0.5),
+                    _json_get_float(doc, params, "An", 2.0),
+                    _json_get_float(doc, params, "Bn", 0.75),
+                )
+            if parsed.type == "J2Plasticity":
+                parsed.j2 = J2Definition(
+                    _json_get_float(doc, params, "K", 0.0),
+                    _json_get_float(doc, params, "G", 0.0),
+                    _json_get_float(doc, params, "sig0", 0.0),
+                    _json_get_float(doc, params, "sigInf", 0.0),
+                    _json_get_float(doc, params, "delta", 0.0),
+                    _json_get_float(doc, params, "H", 0.0),
+                    _json_get_float(doc, params, "eta", 0.0),
+                )
             if parsed.type == "DruckerPrager":
                 parsed.drucker_prager = DruckerPragerDefinition(
                     _json_get_float(doc, params, "bulk", 0.0),
@@ -4450,6 +4698,18 @@ def parse_case_input_native_from_source(
                     _json_get_float(doc, params, "hardening", 0.0),
                     _json_get_float(doc, params, "isotropic_fraction", 1.0),
                 )
+            if parsed.type == "ElasticOrthotropic":
+                parsed.orthotropic = [
+                    _json_get_float(doc, params, "Ex", 0.0),
+                    _json_get_float(doc, params, "Ey", 0.0),
+                    _json_get_float(doc, params, "Ez", 0.0),
+                    _json_get_float(doc, params, "vxy", 0.0),
+                    _json_get_float(doc, params, "vyz", 0.0),
+                    _json_get_float(doc, params, "vzx", 0.0),
+                    _json_get_float(doc, params, "Gxy", 0.0),
+                    _json_get_float(doc, params, "Gyz", 0.0),
+                    _json_get_float(doc, params, "Gzx", 0.0),
+                ]
             if parsed.type == "ElasticCrossAnisotropic":
                 parsed.cross_anisotropic = [
                     _json_get_float(doc, params, "Eh", 0.0),
@@ -5319,6 +5579,16 @@ def parse_case_input_native_from_source(
                 )
                 if parsed.type_tag == RecorderTypeTag.QuadState:
                     output = "quad_state"
+                    parsed.material_response = _json_get_string(doc, rec, "response", "")
+                    parsed.material_response_average = _json_get_bool(doc, rec, "average", False)
+                    var args = _json_key(doc, rec, "response_args")
+                    var argc = _json_expect_array_len(doc, args, "response_args")
+                    if argc > 3:
+                        abort("material recorder accepts up to 3 response arguments")
+                    for j in range(argc):
+                        parsed.material_response_args[j] = _json_number_value(
+                            doc, doc.array_item(args, j), "response_args"
+                        )
                 parsed.output = _json_get_string(doc, rec, "output", output)
                 parsed.integration_point = _json_get_int(doc, rec, "integration_point", 1) - 1
                 if parsed.integration_point < -1 or parsed.integration_point >= 27:

@@ -3186,6 +3186,95 @@ class TclStrutBuilder:
                 }
             )
             return ""
+        if material_type == "ASDConcrete3D":
+            if len(args) < 4:
+                raise self._error(
+                    "ASDConcrete3D expects tag E nu and hardening data",
+                    "nDMaterial",
+                    args,
+                )
+            params: dict[str, Any] = {"E": float(args[2]), "nu": float(args[3])}
+            scalar_keys = {
+                "-rho": "rho",
+                "-fc": "fc",
+                "-ft": "ft",
+                "-Kc": "Kc",
+                "-eta": "eta",
+                "-cdf": "cdf",
+                "-implexAlpha": "implexAlpha",
+                "-autoRegularization": "lch_ref",
+            }
+            list_keys = {"-Te", "-Ts", "-Td", "-Ce", "-Cs", "-Cd"}
+            grouped = {
+                "-implexControl": ("implexErrorTolerance", "implexTimeReductionLimit"),
+                "-crackPlanes": ("nct", "ncc", "smoothingAngle"),
+            }
+            idx = 4
+            while idx < len(args):
+                option = args[idx]
+                idx += 1
+                if option in {"-implex", "-tangent"}:
+                    params[option[1:]] = True
+                elif option in scalar_keys and idx < len(args):
+                    params[scalar_keys[option]] = float(args[idx])
+                    idx += 1
+                elif option in grouped and idx + len(grouped[option]) <= len(args):
+                    for key in grouped[option]:
+                        params[key] = (
+                            int(args[idx])
+                            if key in {"nct", "ncc"}
+                            else float(args[idx])
+                        )
+                        idx += 1
+                elif option in list_keys and idx < len(args):
+                    values = []
+                    while idx < len(args):
+                        try:
+                            value = float(args[idx])
+                        except ValueError:
+                            break
+                        values.append(value)
+                        idx += 1
+                    if not values:
+                        values = list(map(float, self.interp.tk.splitlist(args[idx])))
+                        idx += 1
+                    params[option[1:]] = values
+                elif option in scalar_keys or option in list_keys or option in grouped:
+                    raise self._error(
+                        f"missing ASDConcrete3D arguments for {option}",
+                        "nDMaterial",
+                        args,
+                    )
+            self._upsert_material({"id": tag, "type": material_type, "params": params})
+            return ""
+        if material_type in {
+            "PlasticDamageConcrete",
+            "PlasticDamageConcrete3d",
+            "PlasticDamageConcretePlaneStress",
+        }:
+            if not 6 <= len(args) <= 10:
+                raise self._error(
+                    "PlasticDamageConcrete3d expects tag E nu ft fc ?beta Ap An Bn?",
+                    "nDMaterial",
+                    args,
+                )
+            keys = ("E", "nu", "ft", "fc", "beta", "Ap", "An", "Bn")
+            params = dict(zip(keys, map(float, args[2:])))
+            if material_type == "PlasticDamageConcrete":
+                material_type = "PlasticDamageConcrete3d"
+            self._upsert_material({"id": tag, "type": material_type, "params": params})
+            return ""
+        if material_type in {"J2Plasticity", "J2"}:
+            if len(args) not in {8, 9}:
+                raise self._error(
+                    "J2Plasticity expects tag K G sig0 sigInf delta H ?eta?",
+                    "nDMaterial",
+                    args,
+                )
+            keys = ("K", "G", "sig0", "sigInf", "delta", "H", "eta")
+            params = dict(zip(keys, map(float, args[2:])))
+            self._upsert_material({"id": tag, "type": "J2Plasticity", "params": params})
+            return ""
         if material_type == "DruckerPrager":
             keys = (
                 "bulk",
@@ -3208,6 +3297,19 @@ class TclStrutBuilder:
                 )
             params = dict(zip(keys, map(float, args[2:])))
             self._upsert_material({"id": tag, "type": material_type, "params": params})
+            return ""
+        if material_type in {"ElasticOrthotropic", "ElasticOrthotropic3D"}:
+            if len(args) not in {11, 12}:
+                raise self._error(
+                    "ElasticOrthotropic expects tag Ex Ey Ez vxy vyz vzx Gxy Gyz Gzx ?rho?",
+                    "nDMaterial",
+                    args,
+                )
+            keys = ("Ex", "Ey", "Ez", "vxy", "vyz", "vzx", "Gxy", "Gyz", "Gzx", "rho")
+            params = dict(zip(keys, map(float, args[2:])))
+            self._upsert_material(
+                {"id": tag, "type": "ElasticOrthotropic", "params": params}
+            )
             return ""
         if material_type == "ElasticCrossAnisotropic":
             if len(args) not in {7, 8}:
@@ -3399,6 +3501,26 @@ class TclStrutBuilder:
                         "props": [float(value) for value in args[4:]],
                     },
                 }
+            )
+            return ""
+        if material_type in {
+            "BeamFiber",
+            "BeamFiberMaterial",
+            "BeamFiber2d",
+            "BeamFiberMaterial2d",
+        }:
+            if len(args) != 3:
+                raise self._error("BeamFiber expects tag matTag", "nDMaterial", args)
+            kind = "BeamFiber2d" if material_type.endswith("2d") else "BeamFiber"
+            self._upsert_material(
+                {"id": tag, "type": kind, "params": {"material": int(args[2])}}
+            )
+            return ""
+        if material_type == "PlaneStress":
+            if len(args) != 3:
+                raise self._error("PlaneStress expects tag matTag", "nDMaterial", args)
+            self._upsert_material(
+                {"id": tag, "type": "PlaneStress", "params": {"material": int(args[2])}}
             )
             return ""
         if material_type == "PlateFiber":
@@ -4697,7 +4819,96 @@ class TclStrutBuilder:
             # Trusses read the axial material directly; aggregators still need
             # the section itself, so fall through to the generic handler.
             self.axial_section_materials[int(args[1])] = (1.0, int(args[2]))
-        if section_type in {"Fiber", "FiberThermal"}:
+        if section_type == "Iso2spring":
+            if len(args) not in {9, 10}:
+                raise self._error(
+                    "Iso2spring expects tag tol k1 Fy k2 kv hb Pe ?Po?", "section", args
+                )
+            keys = ("tol", "k1", "Fy", "k2", "kv", "hb", "Pe", "Po")
+            params = dict(zip(keys, map(float, args[2:])))
+            self._upsert_section(
+                {"id": int(args[1]), "type": "Iso2spring", "params": params}
+            )
+            return ""
+        if section_type in {"Elliptical", "Elliptical2"}:
+            if len(args) not in {9, 11}:
+                raise self._error(
+                    "Elliptical2 expects tag E1 E2 sigY1 sigY2 Hiso Hkin1 Hkin2 ?code1 code2?",
+                    "section",
+                    args,
+                )
+            keys = ("E1", "E2", "sigY1", "sigY2", "Hiso", "Hkin1", "Hkin2")
+            params: dict[str, Any] = dict(zip(keys, map(float, args[2:9])))
+            if len(args) == 11:
+                params.update(code1=args[9], code2=args[10])
+            self._upsert_section(
+                {"id": int(args[1]), "type": "Elliptical2", "params": params}
+            )
+            return ""
+        if section_type == "RCSection2d":
+            if len(args) != 14:
+                raise self._error(
+                    "RCSection2d expects tag coreTag coverTag steelTag h b cover Atop Abottom Aside nfcore nfcover nfs",
+                    "section",
+                    args,
+                )
+            materials = dict(
+                zip(("core", "cover_material", "steel"), map(int, args[2:5]))
+            )
+            dimensions = dict(
+                zip(
+                    ("h", "b", "cover", "Atop", "Abottom", "Aside"),
+                    map(float, args[5:11]),
+                )
+            )
+            counts = dict(zip(("nfcore", "nfcover", "nfs"), map(int, args[11:14])))
+            self._upsert_section(
+                {
+                    "id": int(args[1]),
+                    "type": "RCSection2d",
+                    "params": {**materials, **dimensions, **counts},
+                }
+            )
+            return ""
+        if section_type in {"WFSection2d", "WSection2d"}:
+            positional = []
+            flags: dict[str, Any] = {}
+            index = 1
+            while index < len(args):
+                token = args[index]
+                if token in {"-nd", "-GJ"}:
+                    if index + 1 == len(args):
+                        raise self._error(
+                            f"{section_type} {token} expects a value", "section", args
+                        )
+                    flags["alpha" if token == "-nd" else "GJ"] = float(args[index + 1])
+                    index += 2
+                elif token == "-warping":
+                    flags["warping"] = True
+                    index += 1
+                else:
+                    positional.append(token)
+                    index += 1
+            if len(positional) not in {8, 10}:
+                raise self._error(
+                    f"{section_type} expects tag matTag d tw bf tf nfdw nftf ?nfbf nftw?",
+                    "section",
+                    args,
+                )
+            section_tag, material = map(int, positional[:2])
+            dimensions = dict(zip(("d", "tw", "bf", "tf"), map(float, positional[2:6])))
+            counts = dict(
+                zip(("nfdw", "nftf", "nfbf", "nftw"), map(int, positional[6:]))
+            )
+            self._upsert_section(
+                {
+                    "id": section_tag,
+                    "type": "WFSection2d",
+                    "params": {"material": material, **dimensions, **counts, **flags},
+                }
+            )
+            return ""
+        if section_type in {"Fiber", "FiberThermal", "NDFiber"}:
             model = self._require_model("section", args)
             if section_type == "FiberThermal" and int(model["ndm"]) != 2:
                 raise self._error("FiberThermal requires a 2D model", "section", args)
@@ -4710,8 +4921,13 @@ class TclStrutBuilder:
             tag = int(args[1])
             body_index = 2
             torsion_gj: Optional[float] = None
+            no_centroid = False
             while body_index < len(args) - 1:
                 option = args[body_index]
+                if section_type == "NDFiber" and option == "-noCentroid":
+                    no_centroid = True
+                    body_index += 1
+                    continue
                 if option == "-GJ":
                     if body_index + 1 >= len(args) - 1:
                         raise self._error(
@@ -4746,6 +4962,12 @@ class TclStrutBuilder:
             section_output_type = (
                 "FiberSection3d" if int(model["ndm"]) == 3 else "FiberSection2d"
             )
+            if section_type == "NDFiber":
+                section_output_type = "ND" + section_output_type
+                if int(model["ndm"]) == 3 and torsion_gj is None:
+                    raise self._error(
+                        "3D NDFiber requires -GJ or -torsion", "section", args
+                    )
             self.current_section = PendingFiberSection(
                 id=tag,
                 section_type=section_output_type,
@@ -4763,6 +4985,11 @@ class TclStrutBuilder:
                         params["fibers"] = list(self.current_section.fibers)
                     if section_type == "FiberThermal":
                         params["thermal"] = True
+                    if section_type == "NDFiber":
+                        if no_centroid:
+                            params["no_centroid"] = True
+                        if torsion_gj is not None:
+                            params["GJ"] = torsion_gj
                     if self.current_section.section_type == "FiberSection3d":
                         if self.current_section.torsion_gj is not None:
                             # The runtime stores G and J separately but only uses the
@@ -6049,14 +6276,31 @@ class TclStrutBuilder:
             self.elements.append(element)
             return ""
         if element_type == "zeroLengthSection":
-            self.elements.append(
-                {
-                    "id": int(args[1]),
-                    "type": "zeroLengthSection",
-                    "nodes": [int(args[2]), int(args[3])],
-                    "section": int(args[4]),
-                }
-            )
+            element = {
+                "id": int(args[1]),
+                "type": "zeroLengthSection",
+                "nodes": [int(args[2]), int(args[3])],
+                "section": int(args[4]),
+            }
+            index = 5
+            while index < len(args):
+                if args[index] == "-orient":
+                    size = 6
+                    if index + size >= len(args):
+                        raise self._error(
+                            "zeroLengthSection orientation is incomplete",
+                            "element",
+                            args,
+                        )
+                    values = list(map(float, args[index + 1 : index + 1 + size]))
+                    element["orient"] = {"x": values[:3], "y": values[3:]}
+                    index += size + 1
+                elif args[index] == "-doRayleigh" and index + 1 < len(args):
+                    element["doRayleigh"] = bool(int(args[index + 1]))
+                    index += 2
+                else:
+                    index += 1
+            self.elements.append(element)
             return ""
         if element_type == "twoNodeLink":
             model = self._require_model("element", args)
@@ -6915,16 +7159,50 @@ class TclStrutBuilder:
             ):
                 remainder = ("material", "1", *remainder)
                 kind = "material"
-            if kind in {"material", "integrPoint"} and len(remainder) in {3, 4}:
+            if kind in {"material", "integrPoint"} and len(remainder) >= 3:
                 point = int(remainder[1])
                 response = remainder[2]
-                if point < 1 or response not in {
-                    "stress",
-                    "stresses",
-                    "strain",
-                    "strains",
-                    "state",
-                }:
+                asd_responses = {
+                    "damage",
+                    "equivalentPlasticStrain",
+                    "equivalentTotalStrain",
+                    "crackWidth",
+                    "crackPattern",
+                    "crushPattern",
+                    "crackInfo",
+                    "crushInfo",
+                    "crackStrain",
+                    "crushStrain",
+                    "implexError",
+                    "time",
+                }
+                asd_aliases = {
+                    name[0].upper() + name[1:]: name for name in asd_responses
+                }
+                asd_aliases.update({"cw": "crackWidth"})
+                response = asd_aliases.get(response, response)
+                asd_response = response in asd_responses or response in {
+                    "Te",
+                    "Ts",
+                    "Tq",
+                    "Ce",
+                    "Cs",
+                    "Cq",
+                }
+                if point < 1 or (
+                    not asd_response
+                    and (
+                        len(remainder) > 4
+                        or response
+                        not in {
+                            "stress",
+                            "stresses",
+                            "strain",
+                            "strains",
+                            "state",
+                        }
+                    )
+                ):
                     raise self._error(
                         "unsupported solid material recorder response", "recorder", args
                     )
@@ -6932,7 +7210,7 @@ class TclStrutBuilder:
                     "quad_stress"
                     if response in {"stress", "stresses"}
                     else "quad_state"
-                    if response == "state"
+                    if response == "state" or asd_response
                     else "quad_strain"
                 )
                 for elem_id in elements:
@@ -6955,6 +7233,36 @@ class TclStrutBuilder:
                     recorder.update(sampling)
                     if len(remainder) == 4 and typ == "quad_stress":
                         recorder["stress_components"] = int(remainder[3])
+                    if asd_response:
+                        recorder["response"] = response
+                        if (
+                            response in {"crackInfo", "crushInfo"}
+                            and len(remainder) == 6
+                        ):
+                            recorder["response_args"] = list(map(float, remainder[3:]))
+                        elif (
+                            response in {"crackStrain", "crushStrain"}
+                            and len(remainder) == 5
+                            and remainder[3] == "-lchRef"
+                        ):
+                            recorder["response_args"] = [float(remainder[4])]
+                        elif response in {
+                            "damage",
+                            "equivalentPlasticStrain",
+                            "equivalentTotalStrain",
+                            "crackWidth",
+                        } and remainder[3:] == ("-avg",):
+                            recorder["average"] = True
+                        elif (
+                            response
+                            in {"crackInfo", "crushInfo", "crackStrain", "crushStrain"}
+                            or len(remainder) != 3
+                        ):
+                            raise self._error(
+                                "invalid ASDConcrete3D recorder arguments",
+                                "recorder",
+                                args,
+                            )
                     self._append_recorder(recorder)
                 return ""
             if kind.lower() in {"rcpanel", "rc_panel", "sheardef", "curvature"} and all(
@@ -7064,8 +7372,14 @@ class TclStrutBuilder:
                         "recorder",
                         args,
                     )
-                section_idx = int(remainder[1])
-                response = remainder[2]
+                if len(remainder) == 2 and all(
+                    element_by_id[e]["type"] == "zeroLengthSection" for e in elements
+                ):
+                    section_idx = 1
+                    response = remainder[1]
+                else:
+                    section_idx = int(remainder[1])
+                    response = remainder[2]
                 if response == "fiber":
                     return ""
                 if response in {"force", "forces"}:

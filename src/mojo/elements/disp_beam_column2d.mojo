@@ -4,6 +4,12 @@ from std.os import abort
 
 from elements.beam_loads import beam2d_basic_fixed_end_and_reactions, beam2d_thermal_load
 from elements.beam_integration import beam_integration_rule
+from elements.nd_beam_column import nd_disp_beam_response
+from elements.force_beam_column2d import (
+    force_beam_column2d_basic_displacement,
+    nd_beam2d_basic_to_global,
+)
+from sections.nd_fiber import SectionVector
 from elements.utils import (
     _beam2d_transform_force_local_to_global_in_place,
     _beam2d_transform_stiffness_local_to_global_in_place,
@@ -155,6 +161,40 @@ def disp_beam_column2d_global_tangent_and_internal(
     var xis: List[Float64] = []
     var weights: List[Float64] = []
     beam_integration_rule(integration, num_int_pts, xis, weights)
+    if sec_def.nd_section:
+        var displacement = force_beam_column2d_basic_displacement(
+            L, u_local, geom_transf == "Corotational"
+        )
+        var basic: SectionVector = [
+            displacement[0],
+            displacement[1],
+            displacement[2],
+            0.0,
+            0.0,
+            0.0,
+        ]
+        var result = nd_disp_beam_response(
+            sec_def.nd_section.value(),
+            elem_state_offset,
+            L,
+            xis,
+            weights,
+            basic,
+        )
+        var fixed_end = beam2d_basic_fixed_end_and_reactions(
+            element_loads,
+            elem_load_offsets,
+            elem_load_pool,
+            elem_index,
+            load_scale,
+            L,
+        )
+        comptime for j in range(3):
+            result.force[j] += fixed_end[j]
+        nd_beam2d_basic_to_global(
+            L, c, s, u_local, geom_transf, result, fixed_end, k_global_out, f_global_out
+        )
+        return
     var has_element_loads = (
         load_scale != 0.0
         and elem_index + 1 < len(elem_load_offsets)

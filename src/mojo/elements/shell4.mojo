@@ -2,6 +2,7 @@ from std.collections import Array, List
 from std.math import atan2, cos, sin, sqrt
 from materials import UniMaterialDef, UniMaterialState
 from materials.concrete_s import ConcreteSState
+from sections.shell_layered import ShellNDLayerState
 from std.os import abort
 from std.sys import simd_width_of
 
@@ -403,6 +404,7 @@ def shell4_layered_stiffness_and_residual[
     uniaxial_defs: Pointer[UniMaterialDef, _],
     states: MutPointer[UniMaterialState, _],
     concrete_states: MutPointer[ConcreteSState, _],
+    j2_states: MutPointer[ShellNDLayerState, _],
     geometry: Pointer[Float64, _],
     u: Pointer[Float64, _],
     matrix: MutPointer[Float64, _],
@@ -413,6 +415,7 @@ def shell4_layered_stiffness_and_residual[
     ].unsafe_dangling(),
     trial_strain: MutPointer[Float64, _] = Pointer[Float64, MutUntrackedOrigin].unsafe_dangling(),
     geometric: MutPointer[Float64, _] = Pointer[Float64, MutUntrackedOrigin].unsafe_dangling(),
+    dt: Float64 = 0.0,
 ):
     # Strain, stress and tangent occupy disjoint slices of the workspace.
     var strain = scratch.unsafe_origin_cast[MutUntrackedOrigin]()
@@ -440,9 +443,11 @@ def shell4_layered_stiffness_and_residual[
             uniaxial_defs,
             states.unsafe_offset(gp * len(sec_def.rebars)),
             concrete_states.unsafe_offset(gp * len(sec_def.concretes)),
+            j2_states.unsafe_offset(gp * len(sec_def.j2_layers)),
             strain,
             stress,
             d,
+            dt,
         )
         var tau_drill = ktt * shell4_dot_row(drill, u) * dvol
         for col in range(0, 24, _WIDTH):

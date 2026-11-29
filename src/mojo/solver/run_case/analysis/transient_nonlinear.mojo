@@ -600,6 +600,8 @@ def _replace_nldkgq_initial_stiffness(
         unsafe_untrack(definitions.unsafe_ptr()),
         unsafe_untrack(states.unsafe_ptr()),
         unsafe_untrack(cache.concrete_states.unsafe_ptr()),
+        0.0,
+        unsafe_untrack(cache.j2_states.unsafe_ptr()),
         unsafe_untrack(cache.layered_geometry.unsafe_ptr()),
         unsafe_untrack(cache.elastic_matrices.unsafe_ptr()),
         unsafe_untrack(cache.nonlinear.unsafe_ptr()),
@@ -1349,6 +1351,7 @@ def run_transient_nonlinear(
     mut session: SessionProgress,
     additional_plain_loads: List[PlainPatternLoads] = [],
 ) raises:
+    shell_cache.start_material_time(analysis.start_time)
     var bearing_state_ids = bearing_history_state_ids(
         typed_elements, two_node_link_elem_indices, elem_uniaxial_offsets, elem_uniaxial_state_ids
     )
@@ -2593,7 +2596,7 @@ def run_transient_nonlinear(
         var attempt_krylov_max_dim = primary_krylov_max_dim
         for attempt in range(retry_attempt_count):
             if attempt > 0:
-                shell_cache.shell.revert_trial()
+                shell_cache.revert_trial()
                 force_beam_column3d_scratch.revert_corotational()
                 copy_float64_contiguous(u_f, u_step_base_f, free_count)
                 _scatter_free_vector_to_full(free, u_f, u)
@@ -2812,7 +2815,10 @@ def run_transient_nonlinear(
                         frame_assemble_stiffness,
                         asm_end_us,
                     )
-                if bearing_update_failed(bearing_state_ids, uniaxial_states):
+                if (
+                    bearing_update_failed(bearing_state_ids, uniaxial_states)
+                    or shell_cache.asd_update_failed()
+                ):
                     break
                 var krylov_max_dim = attempt_krylov_max_dim
                 if krylov_max_dim > free_count:
@@ -3477,7 +3483,10 @@ def run_transient_nonlinear(
                         mpc_force_work,
                         runtime_metrics,
                     )
-                    if bearing_update_failed(bearing_state_ids, uniaxial_states):
+                    if (
+                        bearing_update_failed(bearing_state_ids, uniaxial_states)
+                        or shell_cache.asd_update_failed()
+                    ):
                         break
                     assembled_at_trial = reuse_updated_assembly
                     var search = LineSearch(
@@ -3609,12 +3618,18 @@ def run_transient_nonlinear(
                             mpc_force_work,
                             runtime_metrics,
                         )
-                        if bearing_update_failed(bearing_state_ids, uniaxial_states):
+                        if (
+                            bearing_update_failed(bearing_state_ids, uniaxial_states)
+                            or shell_cache.asd_update_failed()
+                        ):
                             break
                         search.evaluate(du_f, R_f, free_count)
                     for i in range(free_count):
                         du_f[i] *= search.solution_eta
-                if bearing_update_failed(bearing_state_ids, uniaxial_states):
+                if (
+                    bearing_update_failed(bearing_state_ids, uniaxial_states)
+                    or shell_cache.asd_update_failed()
+                ):
                     break
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                     broyden_history_s.append(_copy_vector(du_f, free_count))
@@ -3689,6 +3704,8 @@ def run_transient_nonlinear(
             or len(bearing_state_ids) > 0
             or has_soil_materials
             or len(shell_cache.continuum.nonlinear) > 0
+            or len(shell_cache.shell.j2_states) > 0
+            or len(shell_cache.coupled_sections.elements) > 0
             or len(shell_cache.sfi_wall_indices) > 0
         )
         if converged:
@@ -3846,7 +3863,10 @@ def run_transient_nonlinear(
                         frame_assemble_stiffness,
                         asm_end_us,
                     )
-                converged = not bearing_update_failed(bearing_state_ids, uniaxial_states)
+                converged = not (
+                    bearing_update_failed(bearing_state_ids, uniaxial_states)
+                    or shell_cache.asd_update_failed()
+                )
 
         if not converged:
             if session.enabled:
@@ -3882,7 +3902,7 @@ def run_transient_nonlinear(
                     )
                 _copy_nonlinear_vector(force_basic_q, force_basic_q_base)
                 _copy_uniaxial_states(uniaxial_states, uniaxial_states_base)
-                shell_cache.shell.revert_trial()
+                shell_cache.revert_trial()
                 force_beam_column3d_scratch.revert_corotational()
                 fiber_section2d_revert_trial_runtime_all(fiber_section_defs)
                 fiber_section3d_revert_trial_runtime_all(fiber_section3d_defs)
@@ -3946,7 +3966,7 @@ def run_transient_nonlinear(
         if not standard_newmark:
             t += (1.0 - integration.time_fraction) * dt
         _uniaxial_commit_active_states(uniaxial_states, elem_uniaxial_state_ids)
-        shell_cache.commit()
+        shell_cache.commit(t)
         force_beam_column3d_scratch.commit_corotational()
         fiber_section2d_commit_runtime_all(fiber_section_defs)
         fiber_section3d_commit_runtime_all(fiber_section3d_defs)
@@ -3990,7 +4010,11 @@ def run_transient_nonlinear(
         var F_int_reaction: List[Float64] = []
         var use_solver_internal_for_reaction = False
         if record_reactions:
-            if reaction_internal_current and len(shell_cache.shell.nonlinear) == 0:
+            if (
+                reaction_internal_current
+                and len(shell_cache.shell.nonlinear) == 0
+                and not shell_cache.shell.has_asd_concrete
+            ):
                 use_solver_internal_for_reaction = True
             else:
                 F_int_reaction = assemble_internal_forces_typed_soa(
@@ -4531,6 +4555,7 @@ def run_transient_nonlinear(
                                 force_basic_counts,
                                 force_basic_q,
                                 want_defo,
+                                shell_cache.coupled_sections,
                             )
                         var file_index = recorder_section_file_indices[
                             section_file_index_offset + eidx * rec.section_count + sidx

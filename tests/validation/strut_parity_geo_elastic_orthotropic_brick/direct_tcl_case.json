@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_elastic_orthotropic_brick",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/elastic_orthotropic_brick.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "ElasticOrthotropic response under reversing load in a brick."
+}

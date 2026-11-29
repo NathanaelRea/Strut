@@ -5,6 +5,8 @@ from std.time import perf_counter_ns
 
 from elements.beam_loads import beam2d_basic_fixed_end_and_reactions, beam2d_section_load_response
 from elements.beam_integration import BeamIntegrationCache, beam_integration_cache_ensure
+from elements.nd_beam_column import nd_force_beam_response, nd_initial_basic_stiffness
+from sections.nd_fiber import NDSectionResponse, SectionVector
 from elements.hinge_radau2d import HingeRadau2d
 from elements.force_beam_column_cbdi import cbdi_elastic_basic_state, cbdi_elastic_2d_update
 from elements.utils import (
@@ -813,6 +815,28 @@ def force_beam_column2d_initial_global_stiffness(
 ):
     var length = hypot(x2 - x1, y2 - y1)
     beam_integration_cache_ensure(scratch.integration_cache, integration, num_points)
+    if section.nd_section:
+        var basic = NDSectionResponse()
+        basic.tangent = nd_initial_basic_stiffness(
+            section.nd_section.value(),
+            length,
+            scratch.integration_cache.xis,
+            scratch.integration_cache.weights,
+        )
+        var zero: List[Float64] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        var force: List[Float64] = []
+        nd_beam2d_basic_to_global(
+            length,
+            (x2 - x1) / length,
+            (y2 - y1) / length,
+            zero,
+            "Linear",
+            basic,
+            (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+            stiffness,
+            force,
+        )
+        return
     var basic = _force_beam_column2d_initial_basic_tangent(
         length,
         scratch.integration_cache.xis,
@@ -1514,6 +1538,48 @@ def force_beam_column2d_global_tangent_and_internal(
         s = scratch.cached_sin[elem_index]
     _beam2d_transform_u_global_to_local(c, s, u_elem_global, scratch.u_local)
 
+    if sec_def.nd_section:
+        var displacement = force_beam_column2d_basic_displacement(
+            L,
+            scratch.u_local,
+            geom_transf == "Corotational",
+        )
+        var basic: SectionVector = [
+            displacement[0],
+            displacement[1],
+            displacement[2],
+            0.0,
+            0.0,
+            0.0,
+        ]
+        var loads: List[SectionVector] = []
+        for ip in range(num_int_pts):
+            var load = beam2d_section_load_response(
+                element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+                elem_index,
+                load_scale,
+                scratch.integration_cache.xis[ip] * L,
+                L,
+            )
+            loads.append([load[0], load[1], load[2], 0.0, 0.0, 0.0])
+        var result = nd_force_beam_response(
+            sec_def.nd_section.value(),
+            elem_state_offset,
+            L,
+            scratch.integration_cache.xis,
+            scratch.integration_cache.weights,
+            basic,
+            loads,
+        )
+        for j in range(3):
+            force_basic_q_state[force_basic_q_offset + j] = result.force[j]
+        nd_beam2d_basic_to_global(
+            L, c, s, scratch.u_local, geom_transf, result, fixed_end, k_global_out, f_global_out
+        )
+        return
+
     var predictor_state_count = 3 + 2 * num_int_pts
     var active_basic_count = force_beam_column2d_fiber_state_count(num_int_pts)
     if force_basic_q_count < active_basic_count:
@@ -2017,6 +2083,46 @@ def _force_beam_column2d_basic_to_global(
 
     _beam2d_transform_stiffness_local_to_global_in_place(k_global_out, c, s)
     _beam2d_transform_force_local_to_global_in_place(f_global_out, c, s)
+
+
+def nd_beam2d_basic_to_global(
+    length: Float64,
+    c: Float64,
+    s: Float64,
+    u_local: List[Float64],
+    geom_transf: String,
+    result: NDSectionResponse,
+    fixed_end: Tuple[Float64, Float64, Float64, Float64, Float64, Float64],
+    mut stiffness: List[List[Float64]],
+    mut force: List[Float64],
+):
+    ref q = result.force
+    ref k = result.tangent
+    var empty: List[List[Float64]] = []
+    _force_beam_column2d_basic_to_global(
+        -1,
+        length,
+        c,
+        s,
+        u_local,
+        geom_transf,
+        q[0],
+        q[1],
+        q[2],
+        k[0],
+        k[1],
+        k[2],
+        k[6],
+        k[7],
+        k[8],
+        k[12],
+        k[13],
+        k[14],
+        fixed_end,
+        empty,
+        stiffness,
+        force,
+    )
 
 
 def elastic_beam_column2d_global_tangent_and_internal[

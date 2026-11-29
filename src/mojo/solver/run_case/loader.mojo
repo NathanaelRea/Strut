@@ -12,7 +12,9 @@ from elements.continuum import continuum_dimension
 from elements.force_beam_column2d import force_beam_column2d_fiber_state_count
 from elements.force_beam_column_cbdi import CBDI_2D_STATE_SIZE
 from elements.force_beam_column3d import force_beam_column3d_fiber_state_count
+from sections.nd_fiber_input import nd_fiber_from_input
 from sections.plate_fiber import elastic_plate_fiber_base
+from sections.shell_layered import plate_fiber_section_definition
 from elements.shell_mass import ShellMass, shell_quad_mass, shell_triangle_mass
 from materials.uniaxial.core import CoupledForceHistory
 from elements import (
@@ -1195,10 +1197,28 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             sec.plate_fiber_material = _remap_compact_index_or_abort(
                 sec.plate_fiber_material, material_index_by_raw_id, "plate fiber material"
             )
-            var material = elastic_plate_fiber_base(sec.plate_fiber_material, typed_materials_by_id)
-            sec.E = material.E
-            sec.nu = material.nu
-            sec.rho = material.rho
+            if sec.plate_fiber_material < 0:
+                abort("PlateFiber material not found")
+            var material = typed_materials_by_id[sec.plate_fiber_material]
+            var wrapped = material.type == "PlateFiber"
+            if wrapped:
+                if material.base_material < 0:
+                    abort("PlateFiber base material not found")
+                material = typed_materials_by_id[material.base_material]
+            if material.j2 or (
+                wrapped
+                and (
+                    material.type == "ElasticOrthotropic"
+                    or material.type == "PlasticDamageConcrete3d"
+                    or material.type == "ASDConcrete3D"
+                )
+            ):
+                sec.type = "LayeredShellSection"
+            else:
+                material = elastic_plate_fiber_base(sec.plate_fiber_material, typed_materials_by_id)
+                sec.E = material.E
+                sec.nu = material.nu
+                sec.rho = material.rho
         sec.id = i
         sections[i] = sec
     var typed_sections_by_id: List[SectionInput] = []
@@ -1542,7 +1562,12 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             mat_type == "Fatigue"
             or mat_type == "ElasticIsotropic"
             or mat_type == "FSAM"
+            or mat_type == "ElasticOrthotropic"
             or mat_type == "ElasticCrossAnisotropic"
+            or mat_type == "J2Plasticity"
+            or mat_type == "PlasticDamageConcrete3d"
+            or mat_type == "ASDConcrete3D"
+            or mat_type == "PlasticDamageConcretePlaneStress"
             or mat_type == "DruckerPrager"
             or mat_type == "PressureIndependMultiYield"
             or mat_type == "PressureDependMultiYield"
@@ -1551,6 +1576,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "ContactMaterial2D"
             or mat_type == "PlaneStressUserMaterial"
             or mat_type == "ConcreteS"
+            or mat_type == "BeamFiber"
+            or mat_type == "BeamFiber2d"
+            or mat_type == "PlaneStress"
             or mat_type == "PlateFromPlaneStress"
             or mat_type == "PlateFiber"
             or mat_type == "PlateRebar"
@@ -1603,7 +1631,27 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         var sec = sections[i]
         var sec_type = sec.type
         var sid = sec.id
-        if sec_type == "FiberSection2d":
+        if sec.nd_fiber:
+            var nd_section = nd_fiber_from_input(
+                sec,
+                fiber_patches,
+                fiber_layers,
+                section_fibers,
+                typed_materials_by_id,
+            )
+            if sec_type == "FiberSection2d":
+                var definition = FiberSection2dDef()
+                definition.fiber_count = len(nd_section.cells)
+                definition.nd_section = nd_section^
+                fiber_section_defs.append(definition^)
+                fiber_section_index_by_id[sid] = len(fiber_section_defs) - 1
+            else:
+                var definition = FiberSection3dDef()
+                definition.fiber_count = len(nd_section.cells)
+                definition.nd_section = nd_section^
+                fiber_section3d_defs.append(definition^)
+                fiber_section3d_index_by_id[sid] = len(fiber_section3d_defs) - 1
+        elif sec_type == "FiberSection2d":
             _ensure_id_slot(fiber_section_index_by_id, sid)
             append_fiber_section2d_from_input(
                 sec,
@@ -1639,13 +1687,21 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             )
         elif sec_type == "LayeredShellSection":
             _ensure_id_slot(layered_shell_section_index_by_id, sid)
-            append_layered_shell_section_from_input(
-                layered_shell_section_defs,
-                sec,
-                shell_layers,
-                typed_materials_by_id,
-                uniaxial_def_by_id,
-            )
+            if sec.plate_fiber_material >= 0:
+                ref plate = typed_materials_by_id[sec.plate_fiber_material]
+                var wrapped = plate.type == "PlateFiber"
+                var material = plate.base_material if wrapped else sec.plate_fiber_material
+                layered_shell_section_defs.append(
+                    plate_fiber_section_definition(sec, typed_materials_by_id[material], wrapped)
+                )
+            else:
+                append_layered_shell_section_from_input(
+                    layered_shell_section_defs,
+                    sec,
+                    shell_layers,
+                    typed_materials_by_id,
+                    uniaxial_def_by_id,
+                )
             layered_shell_section_index_by_id[sid] = len(layered_shell_section_defs) - 1
 
     # Resolve hinge ends after all fiber layouts and aggregator bases exist.
@@ -1786,6 +1842,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         if elem.type_tag == ElementTypeTag.Unknown:
             abort("unsupported element type: " + elem.type)
 
+        if elem.type_tag == ElementTypeTag.FourNodeQuad and elem.material >= 0:
+            if typed_materials_by_id[elem.material].type == "PlasticDamageConcretePlaneStress":
+                elem.type_tag = ElementTypeTag.Continuum
+
         if elem.node_1 >= len(id_to_index) or id_to_index[elem.node_1] < 0:
             abort("element node not found")
         if elem.node_2 >= len(id_to_index) or id_to_index[elem.node_2] < 0:
@@ -1911,7 +1971,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             if sec.type != "FiberSection2d" and sec.type != "ElasticSection2d":
                 abort("dispBeamColumn2d requires FiberSection2d or ElasticSection2d")
             if elem.geom_tag == GeomTransfTag.Corotational and (
-                sec.type != "ElasticSection2d" or sec.shear_rigidity_y == 0.0
+                (sec.type != "ElasticSection2d" or sec.shear_rigidity_y == 0.0) and not sec.nd_fiber
             ):
                 abort("Corotational dispBeamColumn2d requires an elastic shear section")
             elem.dof_count = 6
@@ -1983,7 +2043,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 typed_sections_by_id[elem.section] = sec
             if sec.type != "ElasticSection3d" and sec.type != "FiberSection3d":
                 abort(beam_col_type + " requires ElasticSection3d or FiberSection3d")
-            if sec.type == "FiberSection3d" and (sec.G <= 0.0 or sec.J <= 0.0):
+            if sec.type == "FiberSection3d" and not sec.nd_fiber and (sec.G <= 0.0 or sec.J <= 0.0):
                 abort(beam_col_type + " with FiberSection3d requires positive G and J")
             if elem.cbdi.enabled() and (
                 elem.type_tag != ElementTypeTag.ForceBeamColumn3d
@@ -2207,6 +2267,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     sec.type != "FiberSection2d"
                     and sec.type != "ElasticSection2d"
                     and sec.type != "AggregatorSection2d"
+                    and not sec.elliptical
+                    and not sec.iso2spring
                 ):
                     abort(
                         "zeroLengthSection (2D) requires FiberSection2d, ElasticSection2d, or"
@@ -2227,6 +2289,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     sec.type != "FiberSection3d"
                     and sec.type != "ElasticSection3d"
                     and sec.type != "AggregatorSection3d"
+                    and not sec.elliptical
+                    and not sec.iso2spring
                 ):
                     abort(
                         "zeroLengthSection (3D) requires FiberSection3d, ElasticSection3d, or"
@@ -2292,7 +2356,22 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             if elem.material < 0:
                 abort("continuum element material not found")
             ref material = typed_materials_by_id[elem.material]
-            if material.drucker_prager:
+            if material.j2:
+                ref definition = material.j2.value()
+                if elem.type != "stdBrick" and elem.type != "SSPquad":
+                    abort("J2Plasticity requires stdBrick or SSPquad")
+                if definition.bulk <= 0.0 or definition.shear <= 0.0:
+                    abort("J2Plasticity requires positive elastic moduli")
+            elif material.asd_concrete:
+                if ndm != 3 or elem.type == "quad3d":
+                    abort("ASDConcrete3D requires a 3D continuum element")
+            elif material.concrete_damage:
+                if material.type == "PlasticDamageConcrete3d":
+                    if ndm != 3 or elem.type == "quad3d":
+                        abort("PlasticDamageConcrete3d requires a 3D continuum element")
+                elif ndm != 2 or elem.formulation != "PlaneStress":
+                    abort("PlasticDamageConcretePlaneStress requires a plane-stress element")
+            elif material.drucker_prager:
                 ref definition = material.drucker_prager.value()
                 if elem.type != "stdBrick" or definition.bulk <= 0.0 or definition.shear <= 0.0:
                     abort("DruckerPrager requires stdBrick and positive elastic moduli")
@@ -2307,7 +2386,12 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 ):
                     abort("continuum soil material requires PlaneStrain SSPquad or 3D stdBrick")
             elif material.type != "ElasticIsotropic" and (
-                material.type != "ElasticCrossAnisotropic" or ndm != 3 or elem.type == "quad3d"
+                (
+                    material.type != "ElasticCrossAnisotropic"
+                    and material.type != "ElasticOrthotropic"
+                )
+                or ndm != 3
+                or elem.type == "quad3d"
             ):
                 abort("unsupported continuum element material: " + material.type)
             if ndm == 2 or elem.type == "quad3d":
@@ -2868,6 +2952,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 elem_uniaxial_counts[e] = state_count
                 for _ in range(state_count):
                     elem_uniaxial_state_ids.append(-1)
+                if sec_def.nd_section and sec_def.nd_section.value().nonlinear:
+                    used_nonelastic_uniaxial = True
+                    force_beam_has_nonelastic = True
                 for i in range(sec_def.nonlinear_count):
                     var mat_def = sec_def.nonlinear_mat_defs[i]
                     if not uni_mat_is_elastic(mat_def):
@@ -2895,6 +2982,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 elem_uniaxial_counts[e] = state_count
                 for _ in range(state_count):
                     elem_uniaxial_state_ids.append(-1)
+                if sec_def.nd_section and sec_def.nd_section.value().nonlinear:
+                    used_nonelastic_uniaxial = True
+                    force_beam_has_nonelastic = True
                 for i in range(sec_def.nonlinear_count):
                     var mat_def = sec_def.nonlinear_mat_defs[i]
                     if not uni_mat_is_elastic(mat_def):
@@ -2929,6 +3019,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     sec_def, num_int_pts
                 )
                 elem_uniaxial_counts[e] = state_count
+                if sec_def.nd_section and sec_def.nd_section.value().nonlinear:
+                    used_nonelastic_uniaxial = True
+                    force_beam_has_nonelastic = True
                 if sec_def.has_nonelastic:
                     used_nonelastic_uniaxial = True
                     if elem.type_tag == ElementTypeTag.ForceBeamColumn3d:
@@ -2941,7 +3034,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             var sec_id = elem.section
             elem_uniaxial_offsets[e] = len(elem_uniaxial_state_ids)
             var sec = typed_sections_by_id[sec_id]
-            if sec.type == "FiberSection2d":
+            if sec.elliptical or sec.iso2spring:
+                elem_uniaxial_counts[e] = 0
+                used_nonelastic_uniaxial = True
+            elif sec.type == "FiberSection2d":
                 var sec_index = fiber_section_index_by_id[sec_id]
                 if sec_index < 0 or sec_index >= len(fiber_section_defs):
                     abort("zeroLengthSection fiber section not found")
@@ -3058,6 +3154,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         elem_uniaxial_state_ids.append(state_id)
 
     var shell_cache = SurfaceAssemblyCache()
+    shell_cache.coupled_sections.prepare(typed_elements, typed_sections_by_id)
     for e in range(len(typed_elements)):
         if typed_elements[e].type_tag == ElementTypeTag.SFIMVLEM:
             shell_cache.sfi_wall_indices.append(e)

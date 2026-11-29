@@ -1,5 +1,7 @@
 """Geometry and workspace owned by one loaded model."""
 
+from materials.asd_concrete_3d import asd_characteristic_length
+
 from elements.shell_asd_q4 import asd_shell_elastic_geometry
 from elements.shell_asd_transform import (
     ASDFrame,
@@ -28,6 +30,7 @@ from elements.shell4 import (
 from elements.shell_mass import ShellMass
 from elements.shell_nldkgq import ShellNLDKGQState
 from materials.concrete_s import ConcreteSState
+from sections.shell_layered import ShellNDLayerState
 from std.os import abort
 from materials import UniMaterialDef, UniMaterialState
 from sections import LayeredShellSectionDef, layered_shell_set_trial_from_offset
@@ -50,6 +53,7 @@ struct ShellAssemblyEntry(ImplicitlyCopyable, Movable):
     var offset: Int
     var state_offset: Int
     var concrete_offset: Int
+    var j2_offset: Int
     var dof_count: Int
     var nonlinear_index: Int
     var corotational_index: Int
@@ -81,6 +85,9 @@ struct ShellAssemblyCache(Movable):
     var layered_geometry: List[Float64]
     var elastic_matrices: List[Float64]
     var concrete_states: List[ConcreteSState]
+    var j2_states: List[ShellNDLayerState]
+    var has_asd_concrete: Bool
+    var material_dt: Float64
     var work: ParallelElementWork
     var has_alternative_shells: Bool
 
@@ -93,6 +100,9 @@ struct ShellAssemblyCache(Movable):
         self.layered_geometry = []
         self.elastic_matrices = []
         self.concrete_states = []
+        self.j2_states = []
+        self.has_asd_concrete = False
+        self.material_dt = 0.0
         self.work = ParallelElementWork()
         self.has_alternative_shells = False
 
@@ -100,12 +110,16 @@ struct ShellAssemblyCache(Movable):
         """Commit every ConcreteS trial state. Rebar states commit with the uniaxial list."""
         for i in range(len(self.concrete_states)):
             self.concrete_states[i].commit()
+        for i in range(len(self.j2_states)):
+            self.j2_states[i].commit()
         for i in range(len(self.nonlinear)):
             self.nonlinear[i].commit()
         for i in range(len(self.corotational)):
             self.corotational[i].commit()
 
     def revert_trial(mut self):
+        for i in range(len(self.j2_states)):
+            self.j2_states[i].revert_trial()
         for i in range(len(self.nonlinear)):
             self.nonlinear[i].revert()
         for i in range(len(self.corotational)):
@@ -167,7 +181,15 @@ struct ShellAssemblyCache(Movable):
             ref sec = sections[elem.section]
             if elem.type != "ASDShellQ4" and sec.type == "LayeredShellSection":
                 ref definition = layered_sections[section_index[elem.section]]
-                self.work.plan.append(32 + 8 * (len(definition.concretes) + len(definition.rebars)))
+                self.work.plan.append(
+                    32
+                    + 8
+                    * (
+                        len(definition.concretes)
+                        + len(definition.rebars)
+                        + len(definition.j2_layers)
+                    )
+                )
             elif elem.type == "ShellNLDKGQ" or elem.type == "ASDShellQ4":
                 self.work.plan.append(128)
             else:
@@ -207,7 +229,11 @@ struct ShellAssemblyCache(Movable):
                 var tangent: Array[Float64, 64]
                 if sec.type == "LayeredShellSection":
                     ref definition = layered_sections[section_index[elem.section]]
-                    if len(definition.rebars) != 0 or len(definition.concretes) != 0:
+                    if (
+                        len(definition.rebars) != 0
+                        or len(definition.concretes) != 0
+                        or len(definition.j2_layers) != 0
+                    ):
                         abort("ASDShellQ4 currently requires an elastic shell section")
                     tangent = definition.elastic_tangent.copy()
                 elif sec.type == "PlateFiber":
@@ -243,7 +269,7 @@ struct ShellAssemblyCache(Movable):
                     asd_linear_stiffness(local, frame, matrix)
                 self.entries.append(
                     ShellAssemblyEntry(
-                        -1, elastic_offset, 0, 0, SHELL4_DOFS, -1, corotational_index
+                        -1, elastic_offset, 0, 0, 0, SHELL4_DOFS, -1, corotational_index
                     )
                 )
                 elastic_offset += SHELL4_MATRIX_SIZE
@@ -259,12 +285,26 @@ struct ShellAssemblyCache(Movable):
                 self.concrete_states.resize(
                     concrete_offset + 4 * len(definition.concretes), ConcreteSState()
                 )
+                var j2_offset = len(self.j2_states)
+                var length = 0.0
+                for layer in definition.j2_layers:
+                    if layer.asd:
+                        self.has_asd_concrete = True
+                        var points: List[SIMD[DType.float64, 4]] = []
+                        for j in range(elem.node_count):
+                            points.append(SIMD[DType.float64, 4](x[j], y[j], z[j], 0.0))
+                        length = asd_characteristic_length(points)
+                        break
+                for _ in range(4):
+                    for layer in definition.j2_layers:
+                        self.j2_states.append(ShellNDLayerState(layer, length))
                 self.entries.append(
                     ShellAssemblyEntry(
                         section,
                         layer_offset,
                         state_offset,
                         concrete_offset,
+                        j2_offset,
                         elem.dof_count,
                         nonlinear_index,
                         -1,
@@ -280,7 +320,7 @@ struct ShellAssemblyCache(Movable):
             else:
                 self.entries.append(
                     ShellAssemblyEntry(
-                        -1, elastic_offset, 0, 0, elem.dof_count, nonlinear_index, -1
+                        -1, elastic_offset, 0, 0, 0, elem.dof_count, nonlinear_index, -1
                     )
                 )
                 if nonlinear_index >= 0:
@@ -346,11 +386,13 @@ struct ShellAssemblyCache(Movable):
                     uniaxial_defs.unsafe_ptr(),
                     uniaxial_states.unsafe_ptr().unsafe_offset(entry.state_offset),
                     self.concrete_states.unsafe_ptr().unsafe_offset(entry.concrete_offset),
+                    self.j2_states.unsafe_ptr().unsafe_offset(entry.j2_offset),
                     self.layered_geometry.unsafe_ptr().unsafe_offset(entry.offset),
                     displacement,
                     self.work.matrices.unsafe_ptr(),
                     Pointer(to=local_force[0]),
                     Pointer(to=scratch[0]),
+                    dt=self.material_dt,
                 )
                 for a in range(SHELL4_DOFS):
                     values.append(local_force[a])
@@ -417,9 +459,14 @@ struct ShellAssemblyCache(Movable):
                     self.concrete_states.unsafe_ptr().unsafe_offset(
                         entry.concrete_offset + gp * len(section.concretes)
                     ),
+                    self.j2_states.unsafe_ptr().unsafe_offset(
+                        entry.j2_offset + gp * len(section.j2_layers)
+                    ),
                     Pointer(to=strain[0]),
                     Pointer(to=resultants[0]),
                     Pointer(to=elastic_tangent[0]),
+                    dt=self.material_dt,
+                    use_trial_stress=True,
                 )
                 for row in range(8):
                     values.append(resultants[row])
