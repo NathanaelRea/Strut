@@ -7,7 +7,7 @@ from elements.ssp_brick_up import (
     SpatialVector,
     SSPBrickUPGeometry,
 )
-from materials.bounding_surface_points import BoundingSurfacePoints
+from materials.soil_material_points import SoilMaterialPoints
 from materials.multi_yield import SoilTangent, SoilVector
 from materials.pressure_depend_multi_yield import (
     PressureDependMultiYieldDef,
@@ -43,7 +43,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
     var element: Int
     var material: Int
     var stage: Int
-    var bounding_surface: BoundingSurfacePoints
+    var soil_points: SoilMaterialPoints
     var pimy_definition: Int
     var pimy: List[PressureIndependMultiYieldState]
     var pdmy_definition: Int
@@ -72,8 +72,11 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         self.element = element
         self.material = elem.material
         self.stage = 0
-        self.bounding_surface = BoundingSurfacePoints(
-            material.bounding_cam_clay, material.j2_cyclic_bounding_surface, 1
+        self.soil_points = SoilMaterialPoints(
+            material.bounding_cam_clay,
+            material.j2_cyclic_bounding_surface,
+            1,
+            material.pressure_dependent_elastic,
         )
         self.pimy_definition = material.pimy_index
         self.pimy = []
@@ -90,9 +93,9 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
             self.elastic_tangent = self.pdmy[0].tangent(
                 definitions[self.pdmy_definition], 0, 3, True
             )
-        elif material.j2_cyclic_bounding_surface:
-            self.elastic_tangent = self.bounding_surface.initial_tangent(0)
-        elif not self.bounding_surface.active():
+        elif material.j2_cyclic_bounding_surface or material.pressure_dependent_elastic:
+            self.elastic_tangent = self.soil_points.initial_tangent(0)
+        elif not self.soil_points.active():
             self.elastic_tangent = _elastic_solid_tangent(material.E, material.nu)
 
         var coordinates = BrickCoordinates(fill=SpatialVector(fill=0.0))
@@ -199,11 +202,11 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
             stress = self.pdmy[0].stress_t.vector()
             if form_tangent:
                 tangent = self.pdmy[0].tangent(definition, self.stage, 3)
-        elif self.bounding_surface.active():
-            self.bounding_surface.step(0, strain)
-            stress = self.bounding_surface.stress(0)
+        elif self.soil_points.active():
+            self.soil_points.step(0, strain)
+            stress = self.soil_points.stress(0)
             if form_tangent:
-                tangent = self.bounding_surface.tangent(0)
+                tangent = self.soil_points.tangent(0)
         else:
             stress = _solid_stress(tangent, strain)
         for i in range(32):
@@ -217,8 +220,8 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         u: BrickUPVector,
         definitions: List[PressureDependMultiYieldDef],
     ) -> List[Float64]:
-        if self.bounding_surface.active():
-            return self.bounding_surface.record(0, want_stress, 3)
+        if self.soil_points.active():
+            return self.soil_points.record(0, want_stress, 3)
         var result: List[Float64] = []
         var response: SoilVector
         if self.pimy_definition >= 0:
@@ -243,8 +246,18 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
             )
         return result^
 
+    def update_pressure_elastic_parameter(mut self, name: String, value: Float64):
+        self.soil_points.pressure_elastic_points[0].update_parameter(name, value)
+        if name == "rho":
+            # SSPbrickUP caches the solid mass on setDomain but reads density for body forces.
+            for i in range(8):
+                for axis in range(3):
+                    self.external_force[4 * i + axis] = (
+                        value * self.geometry.body_weights[i] * self.body[axis]
+                    )
+
     def commit(mut self):
-        self.bounding_surface.commit()
+        self.soil_points.commit()
         if self.pimy_definition >= 0:
             self.pimy[0].commit(self.stage)
         if self.pdmy_definition >= 0:

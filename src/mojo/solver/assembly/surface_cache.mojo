@@ -4,7 +4,7 @@ from solver.assembly.continuum_cache import ContinuumAssemblyCache
 from solver.assembly.parallel_elements import ParallelElementWork
 from std.collections import List
 from std.os import abort
-from materials.bounding_surface_points import BoundingSurfacePoints
+from materials.soil_material_points import SoilMaterialPoints
 from materials.initial_state_analysis import InitialStateAnalysisPoint
 
 from elements.quad4 import (
@@ -44,7 +44,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
     var soil_definition: Int
     var pressure_dependent_definition: Int
     var stage: Int
-    var bounding_surface: BoundingSurfacePoints
+    var soil_points: SoilMaterialPoints
     var body_x: Float64
     var body_y: Float64
     var pressure_force: QuadVector
@@ -76,7 +76,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
         self.soil_definition = material.pimy_index
         self.pressure_dependent_definition = material.pdmy_index
         self.stage = 0
-        self.bounding_surface = BoundingSurfacePoints(
+        self.soil_points = SoilMaterialPoints(
             material.bounding_cam_clay, material.j2_cyclic_bounding_surface, 4
         )
         self.body_x = elem.quad_body_x
@@ -97,7 +97,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
             ref definition = pressure_dependent_definitions[self.pressure_dependent_definition]
             for _ in range(4):
                 self.pressure_dependent_soil.append(PressureDependMultiYieldState(definition))
-        elif not self.bounding_surface.active():
+        elif not self.soil_points.active():
             self.elastic_tangent = quad4_elastic_tangent(
                 material.E, material.nu, elem.formulation == "PlaneStrain"
             )
@@ -150,11 +150,11 @@ struct QuadAssemblyEntry(Copyable, Movable):
                 stress = state.stress_t.vector()
                 if form_tangent:
                     tangent = quad4_plane_tangent(state.tangent(definition, self.stage, 2))
-            elif self.bounding_surface.active():
-                self.bounding_surface.step(i, strain)
-                stress = self.bounding_surface.stress(i)
+            elif self.soil_points.active():
+                self.soil_points.step(i, strain)
+                stress = self.soil_points.stress(i)
                 if form_tangent:
-                    tangent = quad4_plane_tangent(self.bounding_surface.tangent(i))
+                    tangent = quad4_plane_tangent(self.soil_points.tangent(i))
             else:
                 stress[0] = tangent[0] * strain[0] + tangent[1] * strain[1]
                 stress[1] = tangent[3] * strain[0] + tangent[4] * strain[1]
@@ -171,8 +171,8 @@ struct QuadAssemblyEntry(Copyable, Movable):
         u: QuadVector,
         pressure_dependent_definitions: List[PressureDependMultiYieldDef],
     ) -> List[Float64]:
-        if self.bounding_surface.active():
-            return self.bounding_surface.record(point, want_stress, 2)
+        if self.soil_points.active():
+            return self.soil_points.record(point, want_stress, 2)
         if self.soil_definition >= 0:
             ref state = self.soil[point]
             if want_stress:
@@ -213,7 +213,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
         ]
 
     def commit(mut self):
-        self.bounding_surface.commit()
+        self.soil_points.commit()
         for i in range(len(self.soil)):
             self.soil[i].commit(self.stage)
         for i in range(len(self.pressure_dependent_soil)):
@@ -234,7 +234,7 @@ struct SurfaceAssemblyCache(Movable):
     var up_quad_index: List[Int]
     var up_bricks: List[SSPBrickUPAssemblyEntry]
     var up_brick_index: List[Int]
-    var has_bounding_surface: Bool
+    var has_soil_points: Bool
     var has_viscous_j2: Bool
     var j2_time: Float64
     var j2_committed_time: Float64
@@ -255,7 +255,7 @@ struct SurfaceAssemblyCache(Movable):
         self.up_quad_index = []
         self.up_bricks = []
         self.up_brick_index = []
-        self.has_bounding_surface = False
+        self.has_soil_points = False
         self.has_viscous_j2 = False
         self.j2_time = 0.0
         self.j2_committed_time = 0.0
@@ -271,22 +271,23 @@ struct SurfaceAssemblyCache(Movable):
         node_offsets: List[Int],
         node_pool: List[Int],
     ):
-        if len(indices) == 0:
-            return
-        self.quad_index.resize(len(elements), -1)
-        self.contact_index.resize(len(elements), -1)
-        self.up_quad_index.resize(len(elements), -1)
         for material in materials:
-            self.has_bounding_surface = (
-                self.has_bounding_surface
+            self.has_soil_points = (
+                self.has_soil_points
                 or Bool(material.bounding_cam_clay)
                 or Bool(material.j2_cyclic_bounding_surface)
             )
+            self.has_soil_points = self.has_soil_points or Bool(material.pressure_dependent_elastic)
             if (
                 material.j2_cyclic_bounding_surface
                 and material.j2_cyclic_bounding_surface.value().viscosity != 0.0
             ):
                 self.has_viscous_j2 = True
+        if len(indices) == 0:
+            return
+        self.quad_index.resize(len(elements), -1)
+        self.contact_index.resize(len(elements), -1)
+        self.up_quad_index.resize(len(elements), -1)
         self.up_brick_index.resize(len(elements), -1)
         for e in indices:
             ref elem = elements[e]
@@ -536,9 +537,7 @@ struct SurfaceAssemblyCache(Movable):
 
     def has_soil_materials(self) -> Bool:
         return (
-            self.has_bounding_surface
-            or len(self.pimy_definitions) > 0
-            or len(self.pdmy_definitions) > 0
+            self.has_soil_points or len(self.pimy_definitions) > 0 or len(self.pdmy_definitions) > 0
         )
 
     def capture_initial_state(mut self):
@@ -580,7 +579,7 @@ struct SurfaceAssemblyCache(Movable):
     ) -> List[Float64]:
         if element < len(self.up_brick_index) and self.up_brick_index[element] >= 0:
             if want_state:
-                return self.up_bricks[self.up_brick_index[element]].bounding_surface.record(
+                return self.up_bricks[self.up_brick_index[element]].soil_points.record(
                     0, False, 3, True
                 )
             var local_u = BrickUPVector(fill=0.0)
@@ -592,7 +591,7 @@ struct SurfaceAssemblyCache(Movable):
         if element < len(self.up_quad_index) and self.up_quad_index[element] >= 0:
             ref entry = self.up_quads[self.up_quad_index[element]]
             if want_state:
-                return entry.bounding_surface.record(point, False, 2, True)
+                return entry.soil_points.record(point, False, 2, True)
             var local_u = QuadUPVector(fill=0.0)
             for i in range(entry.dofs):
                 local_u[i] = u[elem_dof_pool[dof_offset + i]]
@@ -606,9 +605,7 @@ struct SurfaceAssemblyCache(Movable):
         if element >= len(self.quad_index) or self.quad_index[element] < 0:
             abort("material recorder requires a supported solid element")
         if want_state:
-            return self.quads[self.quad_index[element]].bounding_surface.record(
-                point, False, 2, True
-            )
+            return self.quads[self.quad_index[element]].soil_points.record(point, False, 2, True)
         if point < 0 or point >= 4:
             abort("fourNodeQuad material recorder integration point out of range")
         var local_u = QuadVector(fill=0.0)
@@ -626,43 +623,58 @@ struct SurfaceAssemblyCache(Movable):
         self.j2_time = time
         var increment = dt if dt > 0.0 else time - self.j2_committed_time
         for i in range(len(self.quads)):
-            self.quads[i].bounding_surface.dt = increment
+            self.quads[i].soil_points.dt = increment
         for i in range(len(self.up_quads)):
-            self.up_quads[i].bounding_surface.dt = increment
+            self.up_quads[i].soil_points.dt = increment
         for i in range(len(self.up_bricks)):
-            self.up_bricks[i].bounding_surface.dt = increment
+            self.up_bricks[i].soil_points.dt = increment
         for i in self.continuum.nonlinear:
             ref soil = self.continuum.entries[i].element.soil
             if soil:
-                soil.value().bounding_surface.dt = increment
+                soil.value().soil_points.dt = increment
 
     def update_bounding_surface_stage(mut self, stage: Int, cam_clay: Bool):
         for i in range(len(self.quads)):
-            _update_bounding_surface_stage(self.quads[i].bounding_surface, stage, cam_clay)
+            _update_bounding_surface_stage(self.quads[i].soil_points, stage, cam_clay)
         for i in range(len(self.up_quads)):
-            _update_bounding_surface_stage(self.up_quads[i].bounding_surface, stage, cam_clay)
+            _update_bounding_surface_stage(self.up_quads[i].soil_points, stage, cam_clay)
         for i in range(len(self.up_bricks)):
-            _update_bounding_surface_stage(self.up_bricks[i].bounding_surface, stage, cam_clay)
+            _update_bounding_surface_stage(self.up_bricks[i].soil_points, stage, cam_clay)
         for i in self.continuum.nonlinear:
             ref soil = self.continuum.entries[i].element.soil
             if soil:
-                _update_bounding_surface_stage(soil.value().bounding_surface, stage, cam_clay)
+                _update_bounding_surface_stage(soil.value().soil_points, stage, cam_clay)
 
-    def update_clay_parameter(mut self, element: Int, point: Int, name: String, value: Float64):
-        if self.quad_index[element] >= 0:
+    def update_soil_parameter(mut self, element: Int, point: Int, name: String, value: Float64):
+        if element < len(self.quad_index) and self.quad_index[element] >= 0:
             ref entry = self.quads[self.quad_index[element]]
+            if entry.soil_definition < 0:
+                abort("soil parameter update does not match the element material")
             ref definition = self.pimy_definitions[entry.soil_definition]
             _update_clay_points(entry.soil, definition, point, name, value)
-        elif self.up_quad_index[element] >= 0:
+        elif element < len(self.up_quad_index) and self.up_quad_index[element] >= 0:
             ref entry = self.up_quads[self.up_quad_index[element]]
+            if entry.pimy_definition < 0:
+                abort("soil parameter update does not match the element material")
             ref definition = self.pimy_definitions[entry.pimy_definition]
             _update_clay_points(entry.pimy, definition, point, name, value)
-        elif self.up_brick_index[element] >= 0:
+        elif element < len(self.up_brick_index) and self.up_brick_index[element] >= 0:
             ref entry = self.up_bricks[self.up_brick_index[element]]
+            if entry.soil_points.pressure_elastic_definition:
+                if point < 0 or point > 1:
+                    abort("invalid PressureDependentElastic3D parameter point")
+                entry.update_pressure_elastic_parameter(name, value)
+                return
+            if entry.pimy_definition < 0:
+                abort("soil parameter update does not match the element material")
             ref definition = self.pimy_definitions[entry.pimy_definition]
             _update_clay_points(entry.pimy, definition, point, name, value)
         elif self.continuum.contains(element):
-            ref soil = self.continuum.entries[self.continuum.index_by_element[element]].element.soil
+            ref solid = self.continuum.entries[self.continuum.index_by_element[element]].element
+            ref soil = solid.soil
+            if soil and soil.value().soil_points.pressure_elastic_definition:
+                solid.update_pressure_elastic_parameter(point, name, value)
+                return
             if not soil or not soil.value().pimy:
                 abort("clay parameter update requires MultiYieldSurfaceClay")
             ref material = soil.value()
@@ -683,7 +695,7 @@ struct SurfaceAssemblyCache(Movable):
                 self.up_bricks[i].stage = stage
 
 
-def _update_bounding_surface_stage(mut points: BoundingSurfacePoints, stage: Int, cam_clay: Bool):
+def _update_bounding_surface_stage(mut points: SoilMaterialPoints, stage: Int, cam_clay: Bool):
     if cam_clay and points.cam_definition or not cam_clay and points.j2_definition:
         points.stage = stage
 

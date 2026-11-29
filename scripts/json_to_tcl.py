@@ -1686,6 +1686,18 @@ def main():
                 nu = params["nu"]
                 rho = params.get("rho", 0.0)
                 f.write(f"nDMaterial ElasticIsotropic {mat['id']} {E} {nu} {rho}\n")
+            elif mat["type"] == "PressureDependentElastic3D":
+                values = [
+                    params["E"],
+                    params["nu"],
+                    params.get("rho", 0.0),
+                    params.get("pressure_exponent", 0.6),
+                    params.get("reference_pressure", 100.0),
+                    params.get("cutoff_pressure", 0.5),
+                ]
+                f.write(
+                    f"nDMaterial PressureDependentElastic3D {mat['id']} {_format_list(values)}\n"
+                )
             elif mat["type"] == "J2CyclicBoundingSurface":
                 keys = ("G", "K", "su", "rho", "h", "m", "h0", "chi", "beta")
                 values = _format_list([params[key] for key in keys])
@@ -2573,7 +2585,7 @@ def main():
                                 f"-ele {elem['id']} {prefix}materialState\n"
                             )
                             break
-                for update in stage.get("clay_parameter_updates", []):
+                for update in stage.get("soil_parameter_updates", []):
                     point = update.get("point", 0)
                     prefix = f"material {point} " if point else ""
                     f.write(

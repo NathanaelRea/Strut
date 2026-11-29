@@ -579,7 +579,7 @@ class TclStrutBuilder:
         self.material_stages: dict[int, int] = {}
         self.bounding_cam_clay_stage: int | None = None
         self.j2_cyclic_bounding_surface_stage: int | None = None
-        self.clay_parameter_updates: list[dict] = []
+        self.soil_parameter_updates: list[dict] = []
         self.permeability_parameters: dict[int, tuple[int, str]] = {}
         self.permeability_updates: dict[tuple[int, str], float] = {}
         self.active_pressure_motions: dict[int, dict[str, float]] | None = None
@@ -1920,7 +1920,7 @@ class TclStrutBuilder:
             or "contact_friction" in stage
         ):
             return False
-        if stage.get("permeability_updates") or stage.get("clay_parameter_updates"):
+        if stage.get("permeability_updates") or stage.get("soil_parameter_updates"):
             return False
         if "initial_state_reset" in stage:
             return False
@@ -2933,7 +2933,7 @@ class TclStrutBuilder:
         self.removed_nodes.clear()
         self.removed_elements.clear()
         self.material_stages.clear()
-        self.clay_parameter_updates.clear()
+        self.soil_parameter_updates.clear()
         self.permeability_parameters.clear()
         self.permeability_updates.clear()
         self.prescribed_pressures.clear()
@@ -3181,6 +3181,29 @@ class TclStrutBuilder:
                 params["rho"] = float(args[4])
             self._upsert_material(
                 {"id": tag, "type": "ElasticIsotropic", "params": params}
+            )
+            return ""
+        if material_type == "PressureDependentElastic3D":
+            keys = (
+                "E",
+                "nu",
+                "rho",
+                "pressure_exponent",
+                "reference_pressure",
+                "cutoff_pressure",
+            )
+            if len(args) < 5:
+                raise self._error(
+                    "PressureDependentElastic3D expects tag, E, nu, rho and optional pressure parameters",
+                    "nDMaterial",
+                    args,
+                )
+            self._upsert_material(
+                {
+                    "id": tag,
+                    "type": material_type,
+                    "params": dict(zip(keys, map(float, args[2:]))),
+                }
             )
             return ""
         if material_type == "J2CyclicBoundingSurface":
@@ -8524,9 +8547,9 @@ class TclStrutBuilder:
             stage["j2_cyclic_bounding_surface_stage"] = (
                 self.j2_cyclic_bounding_surface_stage
             )
-        if self.clay_parameter_updates:
-            stage["clay_parameter_updates"] = self.clay_parameter_updates
-            self.clay_parameter_updates = []
+        if self.soil_parameter_updates:
+            stage["soil_parameter_updates"] = self.soil_parameter_updates
+            self.soil_parameter_updates = []
         if self.permeability_updates:
             stage["permeability_updates"] = [
                 {"element": elem, "axis": axis, "value": value}
@@ -8691,9 +8714,15 @@ class TclStrutBuilder:
                 ):
                     self.j2_cyclic_bounding_surface_stage = int(value)
                 continue
-            if material["type"] != "MultiYieldSurfaceClay":
+            if material["type"] == "MultiYieldSurfaceClay":
+                if arguments[-1] not in {"G", "K", "cohesion"}:
+                    continue
+            elif material["type"] == "PressureDependentElastic3D":
+                if arguments[-1] not in {"E", "nu", "v", "rho"}:
+                    continue
+            else:
                 continue
-            self.clay_parameter_updates.append(
+            self.soil_parameter_updates.append(
                 {
                     "element": elem["id"],
                     "point": point,
@@ -8713,7 +8742,8 @@ class TclStrutBuilder:
         if (
             len(args) >= 5
             and args[0] == "-value"
-            and args[-1] in {"G", "K", "cohesion", "materialState"}
+            and args[-1]
+            in {"G", "K", "cohesion", "E", "nu", "v", "rho", "materialState"}
         ):
             return self._set_soil_parameter(args)
         if (

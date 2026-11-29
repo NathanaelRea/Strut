@@ -1226,11 +1226,11 @@ def run_case_input(
                 shell_cache.update_bounding_surface_stage(
                     stage.j2_cyclic_bounding_surface_stage.value(), False
                 )
-            for update in stage.clay_parameter_updates:
+            for update in stage.soil_parameter_updates:
                 var id = update.element
                 if id < 0 or id >= len(elem_id_to_index) or elem_id_to_index[id] < 0:
-                    abort("clay parameter update references a missing element")
-                shell_cache.update_clay_parameter(
+                    abort("soil parameter update references a missing element")
+                shell_cache.update_soil_parameter(
                     elem_id_to_index[id], update.point, update.name, update.value
                 )
             for update in stage.permeability_updates:

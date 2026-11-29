@@ -1526,6 +1526,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "MultiYieldSurfaceClay"
             or mat_type == "BoundingCamClay"
             or mat_type == "J2CyclicBoundingSurface"
+            or mat_type == "PressureDependentElastic3D"
             or mat_type == "PressureDependMultiYield"
             or mat_type == "PressureDependMultiYield02"
             or mat_type == "InitialStateAnalysisWrapper"
@@ -2225,6 +2226,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 mat.type != "ElasticIsotropic"
                 and not mat.bounding_cam_clay
                 and not mat.j2_cyclic_bounding_surface
+                and not mat.pressure_dependent_elastic
                 and not (
                     (mat.pdmy_index >= 0 or mat.type == "MultiYieldSurfaceClay")
                     and mat.soil_dimensions == 3
@@ -2292,6 +2294,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 ref definition = material.drucker_prager.value()
                 if elem.type != "stdBrick" or definition.bulk <= 0.0 or definition.shear <= 0.0:
                     abort("DruckerPrager requires stdBrick and positive elastic moduli")
+            elif material.pressure_dependent_elastic:
+                if elem.type != "stdBrick":
+                    abort("PressureDependentElastic3D requires stdBrick")
             elif material.bounding_cam_clay or material.j2_cyclic_bounding_surface:
                 if elem.type != "stdBrick" and not (
                     elem.type == "SSPquad" and elem.formulation == "PlaneStrain"

@@ -9,7 +9,7 @@ from elements.continuum import (
     prepare_continuum,
 )
 from materials.elastic_cross_anisotropic import cross_anisotropic_tangent
-from materials.bounding_surface_points import BoundingSurfacePoints
+from materials.soil_material_points import SoilMaterialPoints
 from materials.pressure_depend_multi_yield import (
     PressureDependMultiYieldDef,
     PressureDependMultiYieldState,
@@ -120,16 +120,29 @@ struct ContinuumAssemblyCache(Movable):
             if mat.drucker_prager:
                 tangent = mat.drucker_prager.value().elastic_tangent()
             var soil: Optional[ContinuumSoil] = None
-            if mat.bounding_cam_clay or mat.j2_cyclic_bounding_surface:
+            if (
+                mat.bounding_cam_clay
+                or mat.j2_cyclic_bounding_surface
+                or mat.pressure_dependent_elastic
+            ):
                 tangent = ContinuumTangent(fill=0.0)
                 if mat.j2_cyclic_bounding_surface:
                     tangent = continuum_soil_tangent(
                         mat.j2_cyclic_bounding_surface.value().initial_tangent(), components
                     )
+                if mat.pressure_dependent_elastic:
+                    ref definition = mat.pressure_dependent_elastic.value()
+                    tangent = continuum_soil_tangent(
+                        definition.tangent(definition.modulus), components
+                    )
                 soil = ContinuumSoil(
                     elem.material,
                     0,
-                    BoundingSurfacePoints(mat.bounding_cam_clay, mat.j2_cyclic_bounding_surface),
+                    SoilMaterialPoints(
+                        mat.bounding_cam_clay,
+                        mat.j2_cyclic_bounding_surface,
+                        pressure_elastic_definition=mat.pressure_dependent_elastic,
+                    ),
                     None,
                     None,
                     [],
@@ -140,7 +153,7 @@ struct ContinuumAssemblyCache(Movable):
                 var initial = PressureIndependMultiYieldState(definition).initial_tangent()
                 tangent = continuum_soil_tangent(initial, components)
                 soil = ContinuumSoil(
-                    elem.material, 0, BoundingSurfacePoints(), definition.copy(), None, [], []
+                    elem.material, 0, SoilMaterialPoints(), definition.copy(), None, [], []
                 )
             elif mat.pdmy_index >= 0:
                 ref definition = pdmy[mat.pdmy_index]
@@ -149,7 +162,7 @@ struct ContinuumAssemblyCache(Movable):
                     initial.tangent(definition, 0, 3, initial=True), components
                 )
                 soil = ContinuumSoil(
-                    elem.material, 0, BoundingSurfacePoints(), None, definition.copy(), [], []
+                    elem.material, 0, SoilMaterialPoints(), None, definition.copy(), [], []
                 )
             var density = elem.quad_density if elem.quad_density != 0.0 else mat.rho
             var body = ContinuumVector(

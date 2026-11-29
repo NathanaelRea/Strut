@@ -329,7 +329,7 @@ upgrade under `3.7.1` so both existing dialects pick it up automatically.
   `peak_shear_strain`, `friction_angle`, `reference_pressure`, `pressure_exponent`,
   and `yield_surfaces`. Use `reduction_curve` for a flat list of strain and
   modulus-ratio pairs. OpenSees creates this material in plastic mode.
-  A staged analysis can supply `clay_parameter_updates` entries with `element`,
+  A staged analysis can supply `soil_parameter_updates` entries with `element`,
   `name` (`G`, `K`, or `cohesion`), `value`, and optional one-based
   `point`. Omit `point` to update all integration points of the element.
   The Tcl equivalent is `setParameter -value value -ele tag ?material point? name`.
@@ -351,6 +351,13 @@ upgrade under `3.7.1` so both existing dialects pick it up automatically.
   (viscoelastic). Tcl uses `updateMaterialStage -material tag -stage stage`
   or `setParameter -value stage -ele tag materialState materialTag`.
   Route the latter through `material point` for `quad` and `stdBrick`.
+
+- `PressureDependentElastic3D` takes `E`, `nu`, and `rho`. Optional
+  `pressure_exponent`, `reference_pressure`, and `cutoff_pressure` default to
+  0.6, 100, and 0.5. It provides three-dimensional copies for `stdBrick` and
+  `SSPbrickUP`. The same `soil_parameter_updates` entries support `E`, `nu`
+  (or `v`), and `rho`. Use a one-based integration point for a targeted
+  `stdBrick` update or omit the point to update the element's copies.
 
 ### Multi-domain and live Tcl
 

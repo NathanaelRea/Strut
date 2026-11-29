@@ -74,6 +74,20 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut** Accepts the argument as `h0` for Tcl and JSON interchange and follows the reference hardening function.
 - **Tests** `strut_parity_geo_j2_cyclic_bounding_surface_quad`.
 
+## PressureDependentElastic3D recorders can recompute the last stress
+
+- **Source** `material/nD/PressureDependentElastic3D.cpp:151–226` and `:235–241`.
+- **Effect** The modulus scales with the signed committed mean stress, clamped from below at the cutoff. Compression therefore uses the cutoff for the usual positive cutoff value. The stress recorder recomputes stress with the newly committed pressure and can differ from the stress used during equilibrium.
+- **Strut** Scales the modulus with the same signed pressure and recomputes recorded stresses after commit.
+- **Tests** `strut_parity_geo_pressure_dependent_elastic_brick` ramps the signed pressure above the cutoff before cyclic shear.
+
+## SSPbrickUP caches solid mass when material density changes
+
+- **Source** `element/UWelements/SSPbrickUP.cpp:334`, `:765–780`, and `:2282–2303`.
+- **Effect** The element uses the new material density for body forces but retains the mass assembled when it joined the domain.
+- **Strut** Changes body forces and retains the cached solid mass for `PressureDependentElastic3D` density updates.
+- **Tests** The pressure-dependent elastic material supports the update. The current strict parity fixture updates Young's modulus.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.
