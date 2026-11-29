@@ -5,7 +5,8 @@ from elements.zero_length_contact import (
     ContactNodeDofs,
     ZeroLengthContactVector,
 )
-from std.math import sqrt
+from std.math import sqrt, tan
+from elements.segment_contact2d import SegmentContact2D, SegmentContactPoint
 from elements.beam_contact2d import BeamContact2D, ContactDofs, ContactVector, Point2d
 from tag_types import ElementTypeTag
 from solver.assembly.continuum_cache import ContinuumAssemblyCache
@@ -313,6 +314,8 @@ struct SurfaceAssemblyCache(Movable):
     var zero_length_contact_elements: List[Int]
     var spatial_contacts: List[ZeroLengthContact3D]
     var spatial_contact_index: List[Int]
+    var segment_contacts: List[SegmentContact2D]
+    var segment_contact_index: List[Int]
     var contact_friction: Bool
     var quad_index: List[Int]
     var up_quads: List[QuadUPAssemblyEntry]
@@ -342,6 +345,8 @@ struct SurfaceAssemblyCache(Movable):
         self.zero_length_contact_elements = []
         self.spatial_contacts = []
         self.spatial_contact_index = []
+        self.segment_contacts = []
+        self.segment_contact_index = []
         self.contact_friction = True
         self.quad_index = []
         self.up_quads = []
@@ -373,6 +378,7 @@ struct SurfaceAssemblyCache(Movable):
         self.contact_index.resize(len(elements), -1)
         self.zero_length_contact_index.resize(len(elements), -1)
         self.spatial_contact_index.resize(len(elements), -1)
+        self.segment_contact_index.resize(len(elements), -1)
         self.up_quad_index.resize(len(elements), -1)
         self.up_brick_index.resize(len(elements), -1)
         for e in indices:
@@ -403,6 +409,24 @@ struct SurfaceAssemblyCache(Movable):
                         materials[elem.material],
                         self.pimy_definitions,
                         self.pdmy_definitions,
+                    )
+                )
+                continue
+            if elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D:
+                var points = List[SegmentContactPoint](capacity=elem.node_count)
+                for i in range(elem.node_count):
+                    ref node = nodes[node_pool[node_offsets[e] + i]]
+                    points.append(SegmentContactPoint(node.x, node.y))
+                self.zero_length_contact_elements.append(e)
+                self.segment_contact_index[e] = len(self.segment_contacts)
+                self.segment_contacts.append(
+                    SegmentContact2D(
+                        points^,
+                        elem.variable_dofs.value().copy(),
+                        elem.contact_secondary_count,
+                        elem.contact_normal_stiffness,
+                        elem.contact_tangential_stiffness,
+                        tan(elem.contact_friction_ratio * 3.141592653589793 / 180.0),
                     )
                 )
                 continue
@@ -564,7 +588,16 @@ struct SurfaceAssemblyCache(Movable):
             u, tangent, matrix
         )
 
+    def evaluate_segment_contact(
+        mut self, element: Int, u: List[Float64], tangent: Bool, mut matrix: List[Float64]
+    ) -> List[Float64]:
+        return self.segment_contacts[self.segment_contact_index[element]].evaluate(
+            u, tangent, matrix
+        )
+
     def commit_zero_length_contacts(mut self, u: List[Float64]):
+        for i in range(len(self.segment_contacts)):
+            self.segment_contacts[i].commit(u)
         for i in range(len(self.zero_length_contacts)):
             self.zero_length_contacts[i].commit(u)
         for i in range(len(self.spatial_contacts)):

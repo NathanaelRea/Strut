@@ -719,6 +719,8 @@ def _find_damping_input(dampings: List[DampingInput], tag: Int) -> Int:
 
 
 def _elem_dof(elem: ElementInput, idx: Int) -> Int:
+    if elem.variable_dofs:
+        return elem.variable_dofs.value()[idx]
     if elem.type_tag == ElementTypeTag.SFIMVLEM and idx >= 6:
         return node_dof_index(elem.wall_internal_node_start + idx - 6, 1, 3)
     if idx == 0:
@@ -2344,6 +2346,23 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 elem.solid_extra_nodes = nodes^
             elem.dof_count = ndf * elem.node_count
             continuum_indices.append(i)
+        elif elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D:
+            if ndm != 2:
+                abort("zeroLengthContactNTS2D requires a planar model")
+            if elem.solid_extra_nodes:
+                var nodes = elem.solid_extra_nodes.value().copy()
+                for j in range(len(nodes)):
+                    nodes[j] = _remap_compact_index_or_abort(nodes[j], id_to_index, "contact node")
+                elem.solid_extra_nodes = nodes^
+            elem.dof_count = 2 * elem.node_count
+            var dofs = List[Int](capacity=elem.dof_count)
+            for j in range(elem.node_count):
+                var node = _elem_node(elem, j)
+                if typed_nodes[node].ndf != 2:
+                    abort("zeroLengthContactNTS2D requires two translational DOFs at every node")
+                dofs.append(node_dof_index(node, 1, ndf))
+                dofs.append(node_dof_index(node, 2, ndf))
+            elem.variable_dofs = dofs^
         elif elem.type_tag == ElementTypeTag.ZeroLengthContact3D:
             if (
                 ndm != 3
@@ -2625,6 +2644,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or elem.type_tag == ElementTypeTag.BeamContact2D
             or elem.type_tag == ElementTypeTag.ZeroLengthContact2D
             or elem.type_tag == ElementTypeTag.ZeroLengthContact3D
+            or elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
         ):
             quad_elem_indices.append(e)
         elif elem.type_tag == ElementTypeTag.Shell:
@@ -3230,6 +3250,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or elem.type_tag == ElementTypeTag.BeamContact2D
             or elem.type_tag == ElementTypeTag.ZeroLengthContact2D
             or elem.type_tag == ElementTypeTag.ZeroLengthContact3D
+            or elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
         ):
             continue
         if elem.type_tag == ElementTypeTag.Tri31:

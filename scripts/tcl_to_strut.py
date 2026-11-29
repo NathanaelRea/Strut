@@ -5393,6 +5393,34 @@ class TclStrutBuilder:
         if not args:
             raise self._error("element type is required", "element", args)
         element_type = self._normalize_alias("element", args[0])
+        if element_type == "zeroLengthContactNTS2D":
+            if (
+                len(args) < 12
+                or args[2] != "-sNdNum"
+                or args[4] not in {"-pNdNum", "-mNdNum"}
+                or args[6] != "-Nodes"
+            ):
+                raise self._error(
+                    "zeroLengthContactNTS2D expects tag -sNdNum count -pNdNum count -Nodes tags Kn Kt phi",
+                    "element",
+                    args,
+                )
+            secondary, primary = int(args[3]), int(args[5])
+            end = 7 + secondary + primary
+            if secondary < 0 or primary < 0 or len(args) != end + 3:
+                raise self._error("invalid contact node counts", "element", args)
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": element_type,
+                    "secondary_count": secondary,
+                    "nodes": list(map(int, args[7:end])),
+                    "Kn": float(args[end]),
+                    "Kt": float(args[end + 1]),
+                    "phi": float(args[end + 2]),
+                }
+            )
+            return ""
         if element_type == "zeroLengthContact3D":
             if len(args) < 9:
                 raise self._error(

@@ -130,6 +130,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** Uses the same direction-specific inequalities.
 - **Tests:** The 3D plane and radial cyclic fixtures start at zero gap. The fixture for the plane uses the Z-normal direction.
 
+## zeroLengthContactNTS2D commits slip according to the last tested pair
+
+- **Source:** `element/zeroLength/ZeroLengthContactNTS2D.cpp:320–327,614–625,684–699`.
+- **Effect:** Each pair replaces the element contact flag. Commit copies the entire shear-gap vector only if the last tested pair is sliding. The pair loop also clears the reported pressure vector before each search.
+- **Strut:** Reproduces the last-pair rule for the committed shear history.
+- **Tests:** `strut_parity_elem_zero_length_contact_nts2d_short` has one segment, so sliding is committed. `strut_parity_elem_zero_length_contact_nts2d_long` slides against an interior segment, so the final inactive pair prevents that update. Both compare the assembled global force.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

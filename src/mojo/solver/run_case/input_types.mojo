@@ -675,6 +675,7 @@ struct ElementInput(Copyable, Movable):
     var contact_friction_ratio: Float64
     var contact_normal_x: Float64
     var contact_normal_y: Float64
+    var contact_secondary_count: Int
     var contact_direction: Int
     var contact_cohesion: Float64
     var contact_origin_x: Float64
@@ -733,6 +734,7 @@ struct ElementInput(Copyable, Movable):
     var dof_22: Int
     var dof_23: Int
     var dof_24: Int
+    var variable_dofs: Optional[List[Int]]
     var extra_dofs: Array[Int, 8]
 
     def __init__(out self):
@@ -814,6 +816,7 @@ struct ElementInput(Copyable, Movable):
         self.contact_friction_ratio = 0.0
         self.contact_normal_x = 0.0
         self.contact_normal_y = 0.0
+        self.contact_secondary_count = 0
         self.contact_direction = 0
         self.contact_cohesion = 0.0
         self.contact_origin_x = 0.0
@@ -872,6 +875,7 @@ struct ElementInput(Copyable, Movable):
         self.dof_22 = -1
         self.dof_23 = -1
         self.dof_24 = -1
+        self.variable_dofs = None
         self.extra_dofs = Array[Int, 8](fill=-1)
 
 
@@ -1657,6 +1661,8 @@ def element_type_tag(type_name: String) -> Int:
         return ElementTypeTag.QuadUP
     if continuum_nodes(type_name) > 0:
         return ElementTypeTag.Continuum
+    if type_name == "zeroLengthContactNTS2D":
+        return ElementTypeTag.ZeroLengthContactNTS2D
     if type_name == "zeroLengthContact3D":
         return ElementTypeTag.ZeroLengthContact3D
     if type_name == "zeroLengthContact2D":
@@ -4584,7 +4590,25 @@ def parse_case_input_native_from_source(
                 )
         var node_count = _json_expect_array_len(doc, nodes, "element nodes")
         var solid_nodes = continuum_nodes(parsed.type)
-        if (
+        if parsed.type == "zeroLengthContactNTS2D":
+            parsed.contact_secondary_count = _json_get_int(doc, elem, "secondary_count", 0)
+            if (
+                node_count < 2
+                or parsed.contact_secondary_count < 0
+                or parsed.contact_secondary_count > node_count
+            ):
+                abort("zeroLengthContactNTS2D has invalid secondary or primary node counts")
+            parsed.contact_normal_stiffness = _required_material_param(doc, elem, "Kn")
+            parsed.contact_tangential_stiffness = _required_material_param(doc, elem, "Kt")
+            parsed.contact_friction_ratio = _required_material_param(doc, elem, "phi")
+            if node_count > 4:
+                var extra_nodes: List[Int] = []
+                for n in range(4, node_count):
+                    extra_nodes.append(
+                        _json_int_value(doc, doc.array_item(nodes, n), "element nodes")
+                    )
+                parsed.solid_extra_nodes = extra_nodes^
+        elif (
             parsed.type == "9_4_QuadUP"
             or parsed.type == "quadUP"
             or parsed.type == "SSPbrickUP"

@@ -13,6 +13,7 @@ struct ElementTypeTag:
     comptime BeamContact2D = 30
     comptime ZeroLengthContact2D = 32
     comptime ZeroLengthContact3D = 33
+    comptime ZeroLengthContactNTS2D = 34
     comptime FourNodeQuad = 8
     comptime Shell = 9
     comptime ZeroLengthSection = 10

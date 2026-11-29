@@ -3499,6 +3499,9 @@ def _element_force_global_for_recorder(
     mut frame3d: Frame3dAssemblyScratch,
     velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
+    if elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D:
+        var scratch: List[Float64] = []
+        return surface.evaluate_segment_contact(elem_index, u, False, scratch)
     if (
         elem.type_tag == ElementTypeTag.ZeroLengthContact2D
         or elem.type_tag == ElementTypeTag.ZeroLengthContact3D
