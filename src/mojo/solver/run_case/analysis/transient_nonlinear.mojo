@@ -201,6 +201,7 @@ def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Boo
             or elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
             or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
             or elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex
+            or elem.type_tag == ElementTypeTag.ASDEmbeddedNode
             or elem.type_tag == ElementTypeTag.PileToe3D
         ):
             return True
@@ -1217,6 +1218,15 @@ def _assemble_link_filter_pair(
     )
     var matrix: List[Float64] = []
     for e in surface.zero_length_contact_elements:
+        if typed_elements[e].type_tag == ElementTypeTag.ASDEmbeddedNode:
+            mats.assembler.add_element_matrix_flat(
+                e,
+                elem_free_pool,
+                elem_dof_offsets[e],
+                typed_elements[e].dof_count,
+                surface.penalty_matrices[surface.penalty_matrix_index[e]],
+            )
+            continue
         if (
             typed_elements[e].type_tag == ElementTypeTag.ZeroLengthContactNTS2D
             or typed_elements[e].type_tag == ElementTypeTag.ZeroLengthInterface2D

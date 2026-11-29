@@ -6,6 +6,7 @@ from elements.zero_length_contact import (
     ZeroLengthContactVector,
 )
 from std.math import sqrt, tan
+from elements.asd_embedded_node import embedded_node_stiffness
 from elements.pile_toe3d import pile_toe_stiffness
 from elements.asd_zero_length_contact import ASDZeroLengthContact
 from elements.segment_contact2d import SegmentContact2D, SegmentContactPoint
@@ -426,6 +427,27 @@ struct SurfaceAssemblyCache(Movable):
                         self.pdmy_definitions,
                     )
                 )
+                continue
+            if elem.type_tag == ElementTypeTag.ASDEmbeddedNode:
+                var points = List[ContactPoint3D](capacity=elem.node_count)
+                var dof_counts = List[Int](capacity=elem.node_count)
+                for i in range(elem.node_count):
+                    ref node = nodes[node_pool[node_offsets[e] + i]]
+                    points.append(ContactPoint3D(node.x, node.y, node.z, 0.0))
+                    dof_counts.append(node.ndf)
+                self.penalty_matrix_index[e] = len(self.penalty_matrices)
+                self.penalty_matrices.append(
+                    embedded_node_stiffness(
+                        points,
+                        dof_counts,
+                        ndm,
+                        elem.embedded_rotations,
+                        elem.embedded_pressure,
+                        elem.embedded_penalty,
+                        elem.embedded_pressure_penalty,
+                    )
+                )
+                self.zero_length_contact_elements.append(e)
                 continue
             if elem.type_tag == ElementTypeTag.PileToe3D:
                 self.pile_toe_elements.append(e)

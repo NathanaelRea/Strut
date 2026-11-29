@@ -103,6 +103,8 @@ def _elem_dir(elem: ElementInput, idx: Int) -> Int:
 
 
 def _elem_dof(elem: ElementInput, idx: Int) -> Int:
+    if elem.variable_dofs:
+        return elem.variable_dofs.value()[idx]
     if elem.type_tag == ElementTypeTag.SFIMVLEM and idx >= 6:
         return 3 * (elem.wall_internal_node_start + idx - 6)
     if idx == 0:
@@ -3499,6 +3501,16 @@ def _element_force_global_for_recorder(
     mut frame3d: Frame3dAssemblyScratch,
     velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
+    if elem.type_tag == ElementTypeTag.ASDEmbeddedNode:
+        ref stiffness = surface.penalty_matrices[surface.penalty_matrix_index[elem_index]]
+        var size = elem.dof_count
+        var force = List[Float64](capacity=size)
+        for i in range(size):
+            var total = 0.0
+            for j in range(size):
+                total += stiffness[i * size + j] * u[_elem_dof(elem, j)]
+            force.append(total)
+        return force^
     if elem.type_tag == ElementTypeTag.PileToe3D:
         ref stiffness = surface.penalty_matrices[surface.penalty_matrix_index[elem_index]]
         var reaction = List[Float64](capacity=6)

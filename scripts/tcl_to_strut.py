@@ -5393,6 +5393,34 @@ class TclStrutBuilder:
         if not args:
             raise self._error("element type is required", "element", args)
         element_type = self._normalize_alias("element", args[0])
+        if element_type == "ASDEmbeddedNodeElement":
+            if len(args) < 6:
+                raise self._error(
+                    "ASDEmbeddedNodeElement expects tag constrained R1 R2 R3 ?R4? ?-rot|-p? ?-K K? ?-KP KP?",
+                    "element",
+                    args,
+                )
+            element = {
+                "id": int(args[1]),
+                "type": element_type,
+                "nodes": list(map(int, args[2:6])),
+            }
+            for index, option in enumerate(args[6:], start=6):
+                if option == "-rot" or option == "-p":
+                    element[option[1:]] = True
+                elif option == "-K" or option == "-KP":
+                    if index + 1 == len(args):
+                        raise self._error(f"missing {option} value", "element", args)
+                    element[option[1:]] = float(args[index + 1])
+                elif index == 6:
+                    try:
+                        element["nodes"].append(int(option))
+                    except ValueError:
+                        pass
+            if element.get("rot") and element.get("p"):
+                raise self._error("cannot combine -rot and -p", "element", args)
+            self.elements.append(element)
+            return ""
         if element_type in {"PileToe3D", "PileToe3d"}:
             if len(args) != 8:
                 raise self._error(

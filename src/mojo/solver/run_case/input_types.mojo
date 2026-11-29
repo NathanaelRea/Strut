@@ -677,6 +677,10 @@ struct ElementInput(Copyable, Movable):
     var contact_normal_y: Float64
     var contact_normal_z: Float64
     var contact_implex: Bool
+    var embedded_rotations: Bool
+    var embedded_pressure: Bool
+    var embedded_penalty: Float64
+    var embedded_pressure_penalty: Float64
     var pile_toe_radius: Float64
     var pile_toe_subgrade: Float64
     var contact_secondary_count: Int
@@ -824,6 +828,10 @@ struct ElementInput(Copyable, Movable):
         self.contact_normal_y = 0.0
         self.contact_normal_z = 0.0
         self.contact_implex = False
+        self.embedded_rotations = False
+        self.embedded_pressure = False
+        self.embedded_penalty = 1.0e18
+        self.embedded_pressure_penalty = 1.0e18
         self.pile_toe_radius = 0.0
         self.pile_toe_subgrade = 0.0
         self.contact_secondary_count = 0
@@ -1677,6 +1685,8 @@ def element_type_tag(type_name: String) -> Int:
         return ElementTypeTag.Continuum
     if type_name == "zeroLengthContactASDimplex":
         return ElementTypeTag.ZeroLengthContactASDimplex
+    if type_name == "ASDEmbeddedNodeElement":
+        return ElementTypeTag.ASDEmbeddedNode
     if type_name == "PileToe3D" or type_name == "PileToe3d":
         return ElementTypeTag.PileToe3D
     if type_name == "zeroLengthInterface2D":
@@ -4661,6 +4671,20 @@ def parse_case_input_native_from_source(
                         _json_int_value(doc, doc.array_item(nodes, n), "element nodes")
                     )
                 parsed.solid_extra_nodes = extra_nodes^
+        elif parsed.type == "ASDEmbeddedNodeElement":
+            if node_count != 4 and node_count != 5:
+                abort(
+                    "ASDEmbeddedNodeElement requires a constrained node and three or four retained"
+                    " nodes"
+                )
+            parsed.embedded_rotations = _json_get_bool(doc, elem, "rot", False)
+            parsed.embedded_pressure = _json_get_bool(doc, elem, "p", False)
+            if parsed.embedded_rotations and parsed.embedded_pressure:
+                abort("ASDEmbeddedNodeElement cannot use both -rot and -p")
+            parsed.embedded_penalty = _json_get_float(doc, elem, "K", 1.0e18)
+            parsed.embedded_pressure_penalty = _json_get_float(
+                doc, elem, "KP", parsed.embedded_penalty
+            )
         elif (
             parsed.type == "9_4_QuadUP"
             or parsed.type == "quadUP"

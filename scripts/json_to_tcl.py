@@ -2220,6 +2220,17 @@ def main():
 
         # Elements (elasticBeamColumn2d, truss, zeroLength, zeroLengthSection, twoNodeLink, fourNodeQuad/bbarQuad, shell)
         for elem in elements:
+            if elem["type"] == "ASDEmbeddedNodeElement":
+                cmd = f"element ASDEmbeddedNodeElement {elem['id']} {_format_list(elem['nodes'])}"
+                if elem.get("rot"):
+                    cmd += " -rot"
+                if elem.get("p"):
+                    cmd += " -p"
+                for key in ("K", "KP"):
+                    if key in elem:
+                        cmd += f" -{key} {elem[key]}"
+                f.write(cmd + "\n")
+                continue
             if elem["type"] in {"PileToe3D", "PileToe3d"}:
                 name = elem.get("geomTransf", "Linear")
                 vecxz = _element_vecxz({**elem, "nodes": elem["nodes"][1:]}, node_by_id)

@@ -410,7 +410,7 @@ def _compute_surface_element(
     ref dofs = ctx.dof_pool[]
     var tangent = ctx.tangent
     var flat: List[Float64] = []
-    if elem.type_tag == ElementTypeTag.PileToe3D:
+    if elem.type_tag == ElementTypeTag.PileToe3D or elem.type_tag == ElementTypeTag.ASDEmbeddedNode:
         ref stiffness = cache.penalty_matrices[cache.penalty_matrix_index[e]]
         var size = elem.dof_count
         for i in range(size):
@@ -732,7 +732,7 @@ def _assemble_surface_element(
     mut K: List[List[Float64]],
     mut F_int: List[Float64],
 ) raises:
-    if elem.type_tag == ElementTypeTag.PileToe3D:
+    if elem.type_tag == ElementTypeTag.PileToe3D or elem.type_tag == ElementTypeTag.ASDEmbeddedNode:
         ref stiffness = shell_cache.penalty_matrices[shell_cache.penalty_matrix_index[e]]
         var size = elem.dof_count
         for i in range(size):

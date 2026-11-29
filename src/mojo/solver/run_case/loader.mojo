@@ -2346,6 +2346,23 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 elem.solid_extra_nodes = nodes^
             elem.dof_count = ndf * elem.node_count
             continuum_indices.append(i)
+        elif elem.type_tag == ElementTypeTag.ASDEmbeddedNode:
+            if ndm != 2 and ndm != 3:
+                abort("ASDEmbeddedNodeElement requires a planar or spatial model")
+            if ndm == 2 and elem.node_count == 5:
+                abort("ASDEmbeddedNodeElement tetrahedral support requires three dimensions")
+            var dofs: List[Int] = []
+            for j in range(elem.node_count):
+                var node = _elem_node(elem, j)
+                var count = typed_nodes[node].ndf
+                if (ndm == 2 and count != 2 and count != 3) or (
+                    ndm == 3 and count != 3 and count != 4 and count != 6
+                ):
+                    abort("unsupported node DOF count for ASDEmbeddedNodeElement")
+                for d in range(count):
+                    dofs.append(node_dof_index(node, d + 1, ndf))
+            elem.dof_count = len(dofs)
+            elem.variable_dofs = dofs^
         elif elem.type_tag == ElementTypeTag.PileToe3D:
             if ndm != 3 or typed_nodes[elem.node_index_1].ndf != 6:
                 abort("PileToe3D requires a spatial toe node with six DOFs")
@@ -2684,6 +2701,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
             or elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex
             or elem.type_tag == ElementTypeTag.PileToe3D
+            or elem.type_tag == ElementTypeTag.ASDEmbeddedNode
         ):
             quad_elem_indices.append(e)
         elif elem.type_tag == ElementTypeTag.Shell:
@@ -3294,6 +3312,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
             or elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex
             or elem.type_tag == ElementTypeTag.PileToe3D
+            or elem.type_tag == ElementTypeTag.ASDEmbeddedNode
         ):
             continue
         if elem.type_tag == ElementTypeTag.Tri31:

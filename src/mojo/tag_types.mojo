@@ -17,6 +17,7 @@ struct ElementTypeTag:
     comptime ZeroLengthContactASDimplex = 35
     comptime ZeroLengthInterface2D = 36
     comptime PileToe3D = 37
+    comptime ASDEmbeddedNode = 38
     comptime FourNodeQuad = 8
     comptime Shell = 9
     comptime ZeroLengthSection = 10

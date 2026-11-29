@@ -172,6 +172,20 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** Uses the same global directions and includes stiffness-proportional Rayleigh in the effective tangent only.
 - **Tests:** `strut_parity_elem_pile_toe_3d` uses a beam along global Y. `strut_parity_elem_pile_toe_3d_transient` checks Newmark steps with stiffness-proportional Rayleigh coefficients.
 
+## ASDEmbeddedNodeElement ignores the global Z offset in two spatial triangle modes
+
+- **Source:** `element/CEqElement/ASDEmbeddedNodeElement.cpp:1007–1015,1197–1205`.
+- **Effect:** The displacement-only and pressure-coupled triangle paths zero the third column of the inverse Jacobian. This removes the global Z offset from retained-node interpolation even for a tilted plane.
+- **Strut:** Preserves that projection in those modes and uses the local-plane transformation from the separate rotational path.
+- **Tests:** `strut_parity_elem_asd_embedded_node_triangle_displacement` and `strut_parity_elem_asd_embedded_node_triangle_spatial_pressure` place the constrained node off the tilted retained plane and compare every retained-node force component.
+
+## ASDEmbeddedNodeElement uses signed planar area and tetrahedral volume
+
+- **Source:** `element/CEqElement/ASDEmbeddedNodeElement.cpp:822–851,877–913,939–975,1265–1299,1327–1366,1397–1435`.
+- **Effect:** Planar triangle penalties use the square root of signed area, so a clockwise triangle produces a non-finite stiffness. Tetrahedral penalties use the real cube root of signed volume, so reversing the tetrahedron changes the sign of its stiffness.
+- **Strut:** Preserves the signed scales. Spatial triangles use the positively oriented local triangle plane, as in OpenSees.
+- **Tests:** The embedded-node cyclic fixtures use ordered support and compare constrained displacements and the complete retained-node force vectors.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.
