@@ -208,3 +208,10 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect:** The reference switches between retaining, pushing, and popping loading surfaces by comparing nearly equal stress-plane radii with no tolerance. On some paths, roundoff changes the nested surface and later committed stresses.
 - **Strut:** Preserves the comparisons and the push and pop sequence. The enabled fixtures choose strain amplitudes where each solver follows the same sequence.
 - **Tests:** `strut_parity_geo_stress_density_single_*` uses amplitudes of 0.00007 in quad and quadUP, 0.00012 in SSPquad, and 0.00008 in 9_4_QuadUP. The strict harness thresholds are the defaults.
+
+## PressureDependMultiYield03 keeps a pointer to the factory's temporary reduction curve
+
+- **Source:** `material/nD/soil/PressureDependMultiYield03.cpp:129–183`, `:462–463`, and `:1090–1106`.
+- **Effect:** The Tcl factory deletes the tabulated curve after construction. Later strength-parameter updates pass the saved pointer back to surface initialization.
+- **Strut:** Owns a copy of the curve and rebuilds surfaces from that copy. It derives the friction angle and limits the phase angle using the curve at initialization.
+- **Tests:** `strut_parity_geo_pdmy03_single_curve` exercises tabulated surfaces. The strength updates in `strut_parity_geo_pdmy03_single_quad` use the analytical surfaces.

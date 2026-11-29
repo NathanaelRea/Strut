@@ -1,5 +1,5 @@
 from std.collections import List
-from std.math import cos, exp, log, sin, sqrt
+from std.math import asin, cos, exp, log, sin, sqrt
 from std.os import abort
 from simd_math import pow_nonneg
 from materials.pressure_depend_multi_yield_03 import PressureDependMultiYield03Parameters
@@ -158,6 +158,11 @@ struct PressureDependMultiYieldDef(Copyable, Movable):
             phi = 3.0 * strength / (6.0 + strength)
             if phi < 0.0 or phi > 1.0:
                 abort("PressureDependMultiYield reduction curve has invalid friction angle")
+            if self.variant_03:
+                friction_angle = asin(phi) * 180.0 / _PI
+                phase_angle = min(phase_angle, friction_angle)
+                self.friction_angle = friction_angle
+                self.phase_angle = phase_angle
         var phase_sine = min(phi, sin(min(phase_angle, friction_angle) * _PI / 180.0))
         if self.variant_03 and not has_curve:
             phase_sine = sin(phase_angle * _PI / 180.0)
