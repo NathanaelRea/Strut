@@ -1084,6 +1084,7 @@ def _beam_column3d_element_force_global(
                 elem.num_int_pts,
                 elem.cbdi,
                 sec.elastic_force,
+                sec.mixed_elastic,
             )
             if local_elastic_force:
                 var q = scratch.elastic_basic_force
@@ -1093,6 +1094,29 @@ def _beam_column3d_element_force_global(
                 var length = sqrt(dx * dx + dy * dy + dz * dz)
                 var vy = (q[1] + q[2]) / length
                 var vz = (q[3] + q[4]) / length
+                if sec.mixed_elastic:
+                    var fixed = beam3d_basic_fixed_end_and_reactions(
+                        element_loads,
+                        elem_load_offsets,
+                        elem_load_pool,
+                        elem_index,
+                        load_scale,
+                        length,
+                    )
+                    return [
+                        -q[0] + fixed[5],
+                        vy + fixed[6],
+                        -vz + fixed[8],
+                        -q[5],
+                        q[3],
+                        q[1],
+                        q[0],
+                        -vy + fixed[7],
+                        vz + fixed[9],
+                        q[5],
+                        q[4],
+                        q[2],
+                    ]
                 return [-q[0], vy, -vz, -q[5], q[3], q[1], q[0], -vy, vz, q[5], q[4], q[2]]
         elif elem.type_tag == ElementTypeTag.DispBeamColumn3d:
             disp_beam_column3d_global_tangent_and_internal(
@@ -2000,6 +2024,7 @@ def _force_beam_column2d_element_force_global(
         if (
             sec.cbdi.enabled()
             or sec.elastic_force
+            or sec.mixed_elastic
             or sec.shear_rigidity_y != 0.0
             or sec.hinge_radau.is_defined()
             or geom == GeomTransfTag.Corotational
@@ -2040,10 +2065,25 @@ def _force_beam_column2d_element_force_global(
                 var dy = node2.y - node1.y
                 var length = sqrt(dx * dx + dy * dy)
                 var fixed = beam2d_basic_fixed_end_and_reactions(
-                    element_loads, elem_load_offsets, elem_load_pool, elem_index, load_scale, length
+                    element_loads,
+                    elem_load_offsets,
+                    elem_load_pool,
+                    elem_index,
+                    load_scale,
+                    length,
+                    include_point_loads=not sec.mixed_elastic,
                 )
-                var shear = (q[1] + q[2]) / length
-                return [-q[0] + fixed[3], shear + fixed[4], q[1], q[0], -shear + fixed[5], q[2]]
+                var moment_i = scratch.mixed_end_force[1] if sec.mixed_elastic else q[1]
+                var moment_j = scratch.mixed_end_force[2] if sec.mixed_elastic else q[2]
+                var shear = (moment_i + moment_j) / length
+                return [
+                    -q[0] + fixed[3],
+                    shear + fixed[4],
+                    moment_i,
+                    q[0],
+                    -shear + fixed[5],
+                    moment_j,
+                ]
             return force^
         var k_global: List[List[Float64]] = []
         if geom == GeomTransfTag.Linear:
@@ -2716,11 +2756,13 @@ def _force_beam_column2d_section_response_from_basic_state(
         load_scale,
         xi * L,
         L,
+        include_point_loads=not sec.mixed_elastic,
     )
     var axial_force = q0 + load_response[0]
     var moment_z = (xi - 1.0) * q1 + xi * q2 + load_response[1]
     if sec.type == "ElasticSection2d" and (
         sec.elastic_force
+        or sec.mixed_elastic
         or sec.shear_rigidity_y != 0.0
         or sec.hinge_radau.is_defined()
         or elem.geom_tag == GeomTransfTag.Corotational
@@ -3112,7 +3154,7 @@ def _beam_column3d_section_response(
     var shear_z = sec.shear_rigidity_z
     var has_shear = shear_y != 0.0 or shear_z != 0.0
     if elem.type_tag == ElementTypeTag.ForceBeamColumn3d and (
-        sec.elastic_force or has_shear or elem.cbdi.enabled()
+        sec.elastic_force or sec.mixed_elastic or has_shear or elem.cbdi.enabled()
     ):
         var scratch = ForceBeamColumn3dScratch()
         var stiffness: List[List[Float64]] = []
@@ -3150,8 +3192,9 @@ def _beam_column3d_section_response(
             num_int_pts,
             elem.cbdi,
             sec.elastic_force,
+            sec.mixed_elastic,
         )
-        var q = scratch.elastic_basic_force
+        var q = scratch.mixed_section_force if sec.mixed_elastic else scratch.elastic_basic_force
         var sp = beam3d_section_load_response(
             element_loads, elem_load_offsets, elem_load_pool, elem_index, load_scale, xi * L, L
         )
@@ -3900,9 +3943,13 @@ def _element_local_force_for_recorder(
                 elem_load_offsets,
                 elem_load_pool,
                 1.0,
-                local_elastic_force=sections_by_id[elem.section].elastic_force,
+                local_elastic_force=sections_by_id[elem.section].elastic_force
+                or sections_by_id[elem.section].mixed_elastic,
             )
-            if sections_by_id[elem.section].elastic_force:
+            if (
+                sections_by_id[elem.section].elastic_force
+                or sections_by_id[elem.section].mixed_elastic
+            ):
                 return f_global^
         else:
             f_global = _disp_beam_column2d_element_force_global(
@@ -3969,9 +4016,10 @@ def _element_local_force_for_recorder(
             elem_load_offsets,
             elem_load_pool,
             1.0,
-            local_elastic_force=sections_by_id[elem.section].elastic_force,
+            local_elastic_force=sections_by_id[elem.section].elastic_force
+            or sections_by_id[elem.section].mixed_elastic,
         )
-        if sections_by_id[elem.section].elastic_force:
+        if sections_by_id[elem.section].elastic_force or sections_by_id[elem.section].mixed_elastic:
             return f_global^
         return _beam3d_force_global_to_local(
             elem, nodes[elem.node_index_1], nodes[elem.node_index_2], f_global

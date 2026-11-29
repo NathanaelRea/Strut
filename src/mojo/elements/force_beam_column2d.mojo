@@ -1,3 +1,4 @@
+from elements.mixed_beam_column_elastic import mixed_elastic_bending
 from std.collections import List
 from std.math import atan2, hypot, sqrt
 from std.os import abort
@@ -42,6 +43,7 @@ from sections import (
 struct ForceBeamColumn2dScratch(Copyable, Movable):
     var reuse_trial_state: Bool
     var compatibility_failed: Bool
+    var mixed_end_force: StaticTuple[Float64, 3]
     var integration_cache: BeamIntegrationCache
     var section_load_axial: List[Float64]
     var section_load_moment: List[Float64]
@@ -77,6 +79,7 @@ struct ForceBeamColumn2dScratch(Copyable, Movable):
     def __init__(out self):
         self.reuse_trial_state = False
         self.compatibility_failed = False
+        self.mixed_end_force = StaticTuple[Float64, 3](fill=0.0)
         self.integration_cache = BeamIntegrationCache()
         self.section_load_axial = []
         self.section_load_moment = []
@@ -2061,7 +2064,13 @@ def elastic_beam_column2d_global_tangent_and_internal[
     var v1 = scratch.u_local[2] - chord_rotation
     var v2 = scratch.u_local[5] - chord_rotation
     var fixed = beam2d_basic_fixed_end_and_reactions(
-        element_loads, elem_load_offsets, elem_load_pool, elem_index, load_scale, length
+        element_loads,
+        elem_load_offsets,
+        elem_load_pool,
+        elem_index,
+        load_scale,
+        length,
+        include_point_loads=not sec.mixed_elastic,
     )
     var ea = sec.E * sec.A
     var ei = sec.E * sec.I
@@ -2135,7 +2144,35 @@ def elastic_beam_column2d_global_tangent_and_internal[
     var q0 = fixed[0]
     var q1 = fixed[1]
     var q2 = fixed[2]
-    if force_based:
+    var natural1 = 0.0
+    var natural2 = 0.0
+    if sec.mixed_elastic:
+        beam_integration_cache_ensure(scratch.integration_cache, integration, num_int_pts)
+        var moments: List[Float64] = []
+        var axial_load = 0.0
+        for ip in range(num_int_pts):
+            var load = beam2d_section_load_response(
+                element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+                elem_index,
+                load_scale,
+                scratch.integration_cache.xis[ip] * length,
+                length,
+                include_point_loads=False,
+            )
+            axial_load += scratch.integration_cache.weights[ip] * load[0]
+            moments.append(load[1])
+        var mixed = mixed_elastic_bending(length, ei, scratch.integration_cache, moments, v1, v2)
+        q0 = -axial_load
+        q1 = mixed.end1
+        q2 = mixed.end2
+        k11 = mixed.k11
+        k12 = mixed.k12
+        k22 = mixed.k22
+        natural1 = mixed.natural1
+        natural2 = mixed.natural2
+    elif force_based:
         var f00 = 0.0
         var f11 = 0.0
         var f12 = 0.0
@@ -2198,8 +2235,9 @@ def elastic_beam_column2d_global_tangent_and_internal[
         q2 = -k12 * v1_load - k22 * v2_load
 
     q0 += ka * axial
-    q1 += k11 * v1 + k12 * v2
-    q2 += k12 * v1 + k22 * v2
+    if not sec.mixed_elastic:
+        q1 += k11 * v1 + k12 * v2
+        q2 += k12 * v1 + k22 * v2
     _force_beam_column2d_basic_to_global(
         -1,
         length,
@@ -2224,4 +2262,7 @@ def elastic_beam_column2d_global_tangent_and_internal[
         k_global,
         f_global,
     )
+    if sec.mixed_elastic:
+        scratch.mixed_end_force = StaticTuple[Float64, 3](q0, q1, q2)
+        return (q0, natural1, natural2)
     return (q0, q1, q2)

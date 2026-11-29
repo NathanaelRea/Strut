@@ -1,3 +1,4 @@
+from elements.mixed_beam_column_elastic import mixed_elastic_bending
 from elements.fiber_beam_shear_3d import FiberBeamShear3D
 from elements.force_beam_column_cbdi import CbdiSettings, cbdi_elastic_basic_state
 from std.collections import List
@@ -51,6 +52,7 @@ struct ForceBeamColumn3dScratch(Copyable, Movable):
     var integration_cache: BeamIntegrationCache
     var R: Beam3dMat3
     var u_local: Beam3dVec12
+    var mixed_section_force: StaticTuple[Float64, 6]
     var elastic_basic_force: StaticTuple[Float64, 6]
     var section_load_axial: List[Float64]
     var section_load_my: List[Float64]
@@ -112,6 +114,7 @@ struct ForceBeamColumn3dScratch(Copyable, Movable):
         self.corotational_states = []
         self.integration_cache = BeamIntegrationCache()
         self.R = Beam3dMat3(fill=0.0)
+        self.mixed_section_force = StaticTuple[Float64, 6](fill=0.0)
         self.elastic_basic_force = StaticTuple[Float64, 6](fill=0.0)
         self.u_local = Beam3dVec12(fill=0.0)
         self.section_load_axial = []
@@ -1785,6 +1788,7 @@ def force_beam_column3d_global_tangent_and_internal(
     num_int_pts: Int = 3,
     cbdi: CbdiSettings = CbdiSettings(0, 0.0),
     elastic_force: Bool = False,
+    mixed_elastic: Bool = False,
 ):
     _ensure_force_beam_column3d_geometry_cache(
         elem_index, x1, y1, z1, x2, y2, z2, has_vecxz, vecxz_x, vecxz_y, vecxz_z, scratch
@@ -1958,6 +1962,40 @@ def force_beam_column3d_global_tangent_and_internal(
     var q_basic_3 = k_y[0] * v_basic_3 + k_y[1] * v_basic_4 + k_y[3]
     var q_basic_4 = k_y[1] * v_basic_3 + k_y[2] * v_basic_4 + k_y[4]
     var q_basic_5 = torsion_k * torsion_basic
+    if mixed_elastic:
+        beam_integration_cache_ensure(scratch.integration_cache, integration, num_int_pts)
+        var moments_y: List[Float64] = []
+        var moments_z: List[Float64] = []
+        var axial_load = 0.0
+        for ip in range(num_int_pts):
+            var load = beam3d_section_load_response(
+                element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+                elem_index,
+                load_scale,
+                scratch.integration_cache.xis[ip] * L,
+                L,
+            )
+            axial_load += scratch.integration_cache.weights[ip] * load[0]
+            moments_y.append(load[1])
+            moments_z.append(load[2])
+        var y = mixed_elastic_bending(
+            L, E * Iy, scratch.integration_cache, moments_y, v_basic_3, v_basic_4
+        )
+        var z = mixed_elastic_bending(
+            L, E * Iz, scratch.integration_cache, moments_z, v_basic_1, v_basic_2
+        )
+        k_y = (y.k11, y.k12, y.k22, 0.0, 0.0)
+        k_z = (z.k11, z.k12, z.k22, 0.0, 0.0)
+        q_basic_0 = axial_k * v_basic_0 - axial_load
+        q_basic_1 = z.end1
+        q_basic_2 = z.end2
+        q_basic_3 = y.end1
+        q_basic_4 = y.end2
+        scratch.mixed_section_force = StaticTuple[Float64, 6](
+            q_basic_0, z.natural1, z.natural2, y.natural1, y.natural2, q_basic_5
+        )
 
     _zero_static_tuple(scratch.k_basic_flat)
     scratch.k_basic_flat[0] = axial_k

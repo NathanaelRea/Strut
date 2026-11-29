@@ -407,7 +407,7 @@ def _assemble_frame2d_native_soa_indices[
             continue
         if initial_tangent:
             var initial: List[List[Float64]] = []
-            if sec.elastic_force:
+            if sec.elastic_force or sec.mixed_elastic:
                 var zero: List[Float64] = []
                 zero.resize(6, 0.0)
                 var force: List[Float64] = []
@@ -518,6 +518,7 @@ def _assemble_frame2d_native_soa_indices[
             if (
                 sec.cbdi.enabled()
                 or sec.elastic_force
+                or sec.mixed_elastic
                 or sec.shear_rigidity_y != 0.0
                 or sec.hinge_radau.is_defined()
                 or elem_geom_tags[e] == GeomTransfTag.Corotational
@@ -828,6 +829,7 @@ def _assemble_frame2d_soa_indices(
             if (
                 sec.cbdi.enabled()
                 or sec.elastic_force
+                or sec.mixed_elastic
                 or sec.shear_rigidity_y != 0.0
                 or sec.hinge_radau.is_defined()
                 or elem_geom_tags[e] == GeomTransfTag.Corotational
@@ -1181,6 +1183,7 @@ def _assemble_frame2d_element(
         if (
             sec.cbdi.enabled()
             or sec.elastic_force
+            or sec.mixed_elastic
             or sec.shear_rigidity_y != 0.0
             or sec.hinge_radau.is_defined()
             or elem.geom_tag == GeomTransfTag.Corotational

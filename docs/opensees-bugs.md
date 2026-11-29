@@ -103,6 +103,15 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** Reproduces the sign used by the elastic force element.
 - **Tests:** `strut_parity_elem_elastic_force_beam_column_3d`.
 
+## mixedBeamColumn in 2D ignores two-dimensional beam point loads
+
+- **Source:** `element/mixedBeamColumn/MixedBeamColumn2d.cpp:1055–1092`.
+- **Effect:** The 2D implementation checks for a 3D load tag and leaves the
+  load and reaction accumulators unchanged for a 2D point load.
+- **Strut:** Reproduces the ignored load for the mixed element.
+- **Tests:** `strut_parity_elem_mixed_beam_column_2d` applies a point load
+  alongside an active uniform beam load.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

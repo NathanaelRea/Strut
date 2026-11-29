@@ -3121,15 +3121,18 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             )
             and typed_sections_by_id[mass_elem.section].timoshenko
         )
-        var elastic_force_with_mass = (
+        var beam_mass_without_excitation = (
             mass_elem.rho != 0.0
             and (
                 mass_elem.type_tag == ElementTypeTag.ForceBeamColumn2d
                 or mass_elem.type_tag == ElementTypeTag.ForceBeamColumn3d
             )
-            and typed_sections_by_id[mass_elem.section].elastic_force
+            and (
+                typed_sections_by_id[mass_elem.section].elastic_force
+                or typed_sections_by_id[mass_elem.section].mixed_elastic
+            )
         )
-        if timoshenko_with_mass or elastic_force_with_mass:
+        if timoshenko_with_mass or beam_mass_without_excitation:
             var dofs: List[Int] = []
             for i in range(elem_dof_offsets[e], elem_dof_offsets[e + 1]):
                 dofs.append(elem_dof_pool[i])

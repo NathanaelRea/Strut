@@ -5705,6 +5705,7 @@ class TclStrutBuilder:
         if element_type in {
             "forceBeamColumn",
             "elasticForceBeamColumn",
+            "mixedBeamColumn",
             "forceBeamColumnCBDI",
             "dispBeamColumn",
             "dispBeamColumnThermal",
@@ -5712,10 +5713,11 @@ class TclStrutBuilder:
             model = self._require_model("element", args)
             cbdi = element_type == "forceBeamColumnCBDI"
             elastic_force = element_type == "elasticForceBeamColumn"
+            mixed = element_type == "mixedBeamColumn"
             thermal = element_type == "dispBeamColumnThermal"
             output_type = (
                 "forceBeamColumn"
-                if cbdi or elastic_force
+                if cbdi or elastic_force or mixed
                 else "dispBeamColumn"
                 if thermal
                 else element_type
@@ -5727,6 +5729,21 @@ class TclStrutBuilder:
             integration_args = (
                 tuple(self.interp.tk.splitlist(args[5])) if len(args) >= 6 else ()
             )
+            if mixed and "-geomNonlinear" in args:
+                raise self._error(
+                    "mixedBeamColumn internal geometric nonlinearity is unsupported",
+                    "element",
+                    args,
+                )
+            if mixed and "-doRayleigh" in args:
+                index = args.index("-doRayleigh")
+                if index + 1 >= len(args) or args[index + 1] != "1":
+                    raise self._error(
+                        "mixedBeamColumn requires -doRayleigh 1",
+                        "element",
+                        args,
+                    )
+                args = args[:index] + args[index + 2 :]
             integration_tag = (
                 int(args[5])
                 if len(integration_args) == 1
@@ -5767,6 +5784,13 @@ class TclStrutBuilder:
                 section_id = int(args[5])
                 transf_tag = int(args[6])
                 options = self._parse_beam_options(args[7:], command_args=args)
+            if mixed and not (
+                integration_tag in self.beam_integrations
+                and (len(args) == 6 or args[6].startswith("-"))
+            ):
+                raise self._error(
+                    "mixedBeamColumn requires a beamIntegration tag", "element", args
+                )
             self._validate_beam_integration(output_type, integration, num_int_pts, args)
             geom = self.geom_transforms.get(transf_tag)
             if geom is None:
@@ -5775,11 +5799,20 @@ class TclStrutBuilder:
                 )
             ndim = int(model["ndm"])
             output_type = f"{output_type}{ndim}d"
-            if elastic_force:
+            if elastic_force or mixed:
                 sec = self.sections_by_id.get(section_id)
                 if sec is None or sec["type"] != f"ElasticSection{ndim}d":
                     raise self._error(
-                        f"elasticForceBeamColumn requires ElasticSection{ndim}d",
+                        f"{element_type} requires ElasticSection{ndim}d",
+                        "element",
+                        args,
+                    )
+                if mixed and (
+                    sec["params"].get("shear_rigidity_y")
+                    or sec["params"].get("shear_rigidity_z")
+                ):
+                    raise self._error(
+                        "mixedBeamColumn requires an elastic section without shear",
                         "element",
                         args,
                     )
@@ -5788,7 +5821,10 @@ class TclStrutBuilder:
                     {
                         "id": section_id,
                         "type": sec["type"],
-                        "params": {**sec["params"], "elastic_force": True},
+                        "params": {
+                            **sec["params"],
+                            ("mixed_elastic" if mixed else "elastic_force"): True,
+                        },
                     },
                     generated=True,
                 )
@@ -7695,7 +7731,7 @@ class TclStrutBuilder:
                 "3D beamWithHinges currently supports nodal loads", "eleLoad", args
             )
         load_type = args[idx + 1]
-        if load_type not in {"-beamUniform", "-beamThermal"}:
+        if load_type not in {"-beamUniform", "-beamPoint", "-beamThermal"}:
             raise self._error(
                 f"unsupported eleLoad type `{load_type}`", "eleLoad", args
             )
@@ -7716,6 +7752,16 @@ class TclStrutBuilder:
                     "beamThermal locations must increase", "eleLoad", args
                 )
             payload.update(temperatures=temperatures, locations=locations)
+        elif load_type == "-beamPoint":
+            components = (
+                ("py", "pz", "x", "px") if model["ndm"] == 3 else ("py", "x", "px")
+            )
+            if len(values) not in {len(components) - 1, len(components)}:
+                syntax = "Py Pz x ?Px?" if model["ndm"] == 3 else "Py x ?Px?"
+                raise self._error(f"beamPoint expects `{syntax}`", "eleLoad", args)
+            payload.update(zip(components, values))
+            if not 0.0 <= payload["x"] <= 1.0:
+                raise self._error("beamPoint x must be in [0, 1]", "eleLoad", args)
         else:
             components = ("wy", "wz", "wx") if model["ndm"] == 3 else ("wy", "wx")
             if len(values) not in {len(components) - 1, len(components)}:

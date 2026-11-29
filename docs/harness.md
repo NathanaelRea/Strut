@@ -243,6 +243,16 @@ uniform elastic sections, with optional shear rigidity. Element mass
 (`rho`) is lumped. OpenSees uses the initial section flexibility for
 the element response even during nonlinear geometry updates.
 
+### mixedBeamColumn
+
+Use a `forceBeamColumn2d` or `forceBeamColumn3d` element with
+`mixed_elastic: true` in the matching elastic section's `params`.
+The Tcl form uses a tagged `beamIntegration` rule with a uniform elastic
+section without shear. The element uses OpenSees' mixed compatibility
+projection, including its dependence on the quadrature rule. External
+coordinate transformations support PDelta and Corotational response.
+Internal `-geomNonlinear` and `-doRayleigh 0` remain unsupported.
+
 ## Harness Workflow
 
 1. JSON-authored cases use `scripts/json_to_tcl.py` to convert JSON models to deterministic Tcl when OpenSees reference generation is needed.
