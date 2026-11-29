@@ -1,4 +1,9 @@
-from solver.run_case.nonlinear_acceleration import AccelerationOptions, NewtonTangent, SecantHistory
+from solver.run_case.nonlinear_acceleration import (
+    AccelerationOptions,
+    is_accelerated_newton,
+    NewtonTangent,
+    SecantHistory,
+)
 from solver.run_case.nonlinear_line_search import LineSearch, LineSearchKind, LineSearchOptions
 from solver.run_case.analysis.transient_state import TransientState
 from solver.run_case.session import SessionProgress
@@ -144,7 +149,7 @@ def _static_nonlinear_algorithm_mode(algorithm_tag: Int, algorithm: String, labe
         or algorithm_tag == AnalysisAlgorithmTag.BFGSSecant
         or algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
         or algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
-        or algorithm_tag == AnalysisAlgorithmTag.SecantNewton
+        or is_accelerated_newton(algorithm_tag)
     ):
         # These algorithms still use Newton tangents, but add their own
         # per-iteration correction logic below.
@@ -1410,10 +1415,12 @@ def run_static_nonlinear_load_control(
             var broyden_prev_residual: List[Float64] = []
             var has_broyden_prev_residual = False
             krylov_history.reset()
-            var secant = attempt_algorithm_tag == AnalysisAlgorithmTag.SecantNewton
+            var accelerated = is_accelerated_newton(attempt_algorithm_tag)
             var acceleration_options = retry_acceleration_options[attempt]
-            if secant and acceleration_options.increment == NewtonTangent.NoTangent:
-                abort("SecantNewton -increment noTangent needs a static displacement predictor")
+            if accelerated and acceleration_options.increment == NewtonTangent.NoTangent:
+                abort(
+                    "Newton acceleration -increment noTangent needs a static displacement predictor"
+                )
             var secant_history = SecantHistory()
             var checks_residual = attempt_test_mode == NonlinearTestTypeTag.NormUnbalance
             completed_updates = 0
@@ -1447,11 +1454,11 @@ def run_static_nonlinear_load_control(
                 if krylov_max_dim > free_count:
                     krylov_max_dim = free_count
                 var acceleration_tangent = secant_history.tangent(
-                    acceleration_options, iter_idx == 0
-                ) if secant else NewtonTangent.Reuse
+                    attempt_algorithm_tag, acceleration_options, iter_idx
+                ) if accelerated else NewtonTangent.Reuse
                 var initial_acceleration_tangent = acceleration_tangent == NewtonTangent.Initial
                 var refresh_tangent: Bool
-                if secant:
+                if accelerated:
                     refresh_tangent = (
                         acceleration_tangent == NewtonTangent.Current
                         or initial_acceleration_tangent
@@ -1859,7 +1866,7 @@ def run_static_nonlinear_load_control(
                         and not bfgs
                         and attempt_algorithm_tag != AnalysisAlgorithmTag.Broyden
                         and attempt_algorithm_tag != AnalysisAlgorithmTag.KrylovNewton
-                        and not secant
+                        and not accelerated
                     )
                     var force_refactor = direct_newton_solve or not tangent_factored
                     if use_native_direct_solve:
@@ -1879,7 +1886,7 @@ def run_static_nonlinear_load_control(
                     for i in range(free_count):
                         lu_rhs[i] = F_f[i]
                     solve(backend, lu_rhs, u_f)
-                if secant:
+                if attempt_algorithm_tag == AnalysisAlgorithmTag.SecantNewton:
                     secant_history.accelerate(acceleration_options, u_f, F_f, free_count)
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
                     _copy_nonlinear_vector(krylov_base_direction, u_f, free_count)
@@ -3645,15 +3652,15 @@ def run_static_nonlinear_displacement_control(
                         var krylov_max_dim = attempt_krylov_max_dim
                         if krylov_max_dim > free_count + 1:
                             krylov_max_dim = free_count + 1
-                        var secant = iteration_algorithm_tag == AnalysisAlgorithmTag.SecantNewton
+                        var accelerated = is_accelerated_newton(iteration_algorithm_tag)
                         var acceleration_tangent = secant_history.tangent(
-                            acceleration_options, iter_idx == 1
-                        ) if secant else NewtonTangent.Reuse
+                            iteration_algorithm_tag, acceleration_options, iter_idx - 1
+                        ) if accelerated else NewtonTangent.Reuse
                         var initial_acceleration_tangent = (
                             acceleration_tangent == NewtonTangent.Initial
                         )
                         var refresh_tangent: Bool
-                        if secant:
+                        if accelerated:
                             refresh_tangent = acceleration_tangent != NewtonTangent.Reuse
                         elif bfgs and not is_predictor:
                             refresh_tangent = bfgs_history.refresh
@@ -4137,7 +4144,7 @@ def run_static_nonlinear_displacement_control(
                                 and not (bfgs and not is_predictor)
                                 and iteration_algorithm_tag != AnalysisAlgorithmTag.Broyden
                                 and iteration_algorithm_tag != AnalysisAlgorithmTag.KrylovNewton
-                                and not secant
+                                and not accelerated
                             )
                             var force_refactor = direct_newton_solve or not tangent_factored
                             if use_native_direct_solve:
@@ -4165,7 +4172,7 @@ def run_static_nonlinear_displacement_control(
                                 or iteration_algorithm_tag == AnalysisAlgorithmTag.Broyden
                                 or iteration_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
                                 or iteration_algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
-                                or secant
+                                or accelerated
                             ):
                                 abort("HSConstraint supports Newton and ModifiedNewton algorithms")
                             if (
@@ -4270,7 +4277,7 @@ def run_static_nonlinear_displacement_control(
                             if is_predictor:
                                 failure_status = -2
                             break
-                        if secant:
+                        if iteration_algorithm_tag == AnalysisAlgorithmTag.SecantNewton:
                             secant_history.accelerate(
                                 acceleration_options, aug_rhs_solve, R_f, free_count
                             )

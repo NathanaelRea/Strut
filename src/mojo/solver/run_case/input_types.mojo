@@ -1,4 +1,8 @@
-from solver.run_case.nonlinear_acceleration import AccelerationOptions, NewtonTangent
+from solver.run_case.nonlinear_acceleration import (
+    AccelerationOptions,
+    is_accelerated_newton,
+    NewtonTangent,
+)
 from solver.run_case.nonlinear_line_search import LineSearchKind, LineSearchOptions
 from solver.run_case.nonlinear_convergence import ConvergenceTestOptions
 from solver.run_case.analysis.hs_constraint import HSConstraint
@@ -1854,6 +1858,8 @@ def analysis_algorithm_tag(algorithm_name: String) -> Int:
         return AnalysisAlgorithmTag.KrylovNewton
     if algorithm_name == "SecantNewton":
         return AnalysisAlgorithmTag.SecantNewton
+    if algorithm_name == "RaphsonNewton":
+        return AnalysisAlgorithmTag.RaphsonNewton
     return AnalysisAlgorithmTag.Unknown
 
 
@@ -2759,7 +2765,7 @@ def parse_analysis_input_from_native(
                 attempt.line_search = _line_search_options(
                     doc, attempt_index, attempt_algorithm_options_index
                 )
-            if attempt.algorithm_tag == AnalysisAlgorithmTag.SecantNewton:
+            if is_accelerated_newton(attempt.algorithm_tag):
                 attempt.acceleration = _acceleration_options(doc, attempt_algorithm_options_index)
             attempt.krylov_max_dim = _json_get_int(
                 doc,
@@ -2803,7 +2809,7 @@ def parse_analysis_input_from_native(
         primary_attempt.line_search = _line_search_options(
             doc, analysis_index, primary_algorithm_options_index
         )
-    if primary_attempt.algorithm_tag == AnalysisAlgorithmTag.SecantNewton:
+    if is_accelerated_newton(primary_attempt.algorithm_tag):
         primary_attempt.acceleration = _acceleration_options(doc, primary_algorithm_options_index)
     primary_attempt.krylov_max_dim = _json_get_int(
         doc, primary_algorithm_options_index, "maxDim", 0

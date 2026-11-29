@@ -3549,3 +3549,19 @@ def test_convert_static_bfgs_secant():
     options = analysis["algorithm_options"]
     assert options["tangent"] == "secant"
     assert options["max_iters"] == 4
+
+
+def test_convert_raphson_newton_options(tmp_path):
+    case = _convert_direct_tcl_manifest("strut_parity_analysis_raphson_newton_static")
+    analyses = [stage["analysis"] for stage in case["analysis"]["stages"]]
+    assert analyses[0]["algorithm"] == "RaphsonNewton"
+    assert analyses[0]["algorithm_options"]["increment"] == "initial"
+    assert analyses[1]["algorithm_options"]["iterate"] == "noTangent"
+    script = tmp_path / "case.tcl"
+    script.write_text(
+        "wipe\nmodel basic -ndm 1 -ndf 1\nalgorithm RaphsonNewton -maxDim 3\n"
+    )
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match="unsupported RaphsonNewton option"
+    ):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)

@@ -1,4 +1,9 @@
-from solver.run_case.nonlinear_acceleration import AccelerationOptions, NewtonTangent, SecantHistory
+from solver.run_case.nonlinear_acceleration import (
+    AccelerationOptions,
+    is_accelerated_newton,
+    NewtonTangent,
+    SecantHistory,
+)
 from solver.run_case.nonlinear_line_search import LineSearch, LineSearchKind, LineSearchOptions
 from elements.shell_asd_transform import asd_corotational_response
 from elements.shell4 import SHELL4_DOFS, SHELL4_MATRIX_SIZE, SHELL4_SCRATCH_SIZE
@@ -962,7 +967,7 @@ def _transient_nonlinear_algorithm_mode(
         or is_bfgs(algorithm_tag)
         or algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
         or algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
-        or algorithm_tag == AnalysisAlgorithmTag.SecantNewton
+        or is_accelerated_newton(algorithm_tag)
     ):
         # These algorithms still use Newton tangents, but add their own
         # per-iteration correction logic below.
@@ -2537,7 +2542,7 @@ def run_transient_nonlinear(
 
             var test_options = retry_test_optionss[attempt]
             var test_state = ConvergenceTestState()
-            var secant = attempt_algorithm_tag == AnalysisAlgorithmTag.SecantNewton
+            var accelerated = is_accelerated_newton(attempt_algorithm_tag)
             var acceleration_options = retry_acceleration_options[attempt]
             var secant_history = SecantHistory()
             var tangent_initialized = False
@@ -2716,10 +2721,10 @@ def run_transient_nonlinear(
                 if krylov_max_dim > free_count:
                     krylov_max_dim = free_count
                 var acceleration_tangent = secant_history.tangent(
-                    acceleration_options, iteration == 0
-                ) if secant else NewtonTangent.Reuse
+                    attempt_algorithm_tag, acceleration_options, iteration
+                ) if accelerated else NewtonTangent.Reuse
                 var need_tangent_matrix: Bool
-                if secant:
+                if accelerated:
                     need_tangent_matrix = acceleration_tangent != NewtonTangent.Reuse
                 elif bfgs:
                     need_tangent_matrix = bfgs_history.refresh
@@ -2932,14 +2937,14 @@ def run_transient_nonlinear(
                         converged = test_result > 0
                         break
 
-                if secant and need_tangent_matrix:
+                if accelerated and need_tangent_matrix:
                     use_mass_tangent = acceleration_tangent == NewtonTangent.NoTangent
                 var effective_matrix_changed = (
                     need_tangent_matrix
                     or not k_eff_initialized
                     or (
                         not bfgs
-                        and not secant
+                        and not accelerated
                         and (has_zero_length_dampers or len(mats.asd_initial_tangents) > 0)
                     )
                 )
@@ -2949,7 +2954,7 @@ def run_transient_nonlinear(
                     and not bfgs
                     and attempt_algorithm_tag != AnalysisAlgorithmTag.Broyden
                     and attempt_algorithm_tag != AnalysisAlgorithmTag.KrylovNewton
-                    and not secant
+                    and not accelerated
                 )
                 if direct_newton_solve:
                     if do_profile:
@@ -3058,7 +3063,7 @@ def run_transient_nonlinear(
                             solve_end_us,
                         )
 
-                if secant:
+                if attempt_algorithm_tag == AnalysisAlgorithmTag.SecantNewton:
                     _copy_nonlinear_vector(linear_correction, du_f, free_count)
                     secant_history.accelerate(acceleration_options, du_f, R_f, free_count)
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
@@ -3123,7 +3128,7 @@ def run_transient_nonlinear(
                 # OpenSees keeps the linear correction in the SOE during the
                 # Krylov update. CTestNormDispIncr reads that correction.
                 ref test_update = linear_correction if (
-                    secant
+                    attempt_algorithm_tag == AnalysisAlgorithmTag.SecantNewton
                     or attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
                     or ((broyden or bfgs) and not need_tangent_matrix)
                 ) else du_f

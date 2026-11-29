@@ -1,3 +1,4 @@
+from tag_types import AnalysisAlgorithmTag
 from std.collections import List
 
 from solver.run_case.helpers import _copy_nonlinear_vector
@@ -44,10 +45,15 @@ struct SecantHistory(Movable):
         self.previous_residual = []
         self.residual_change = []
 
-    def tangent(mut self, options: AccelerationOptions, first: Bool) -> Int:
-        if first:
+    def tangent(mut self, tag: Int, options: AccelerationOptions, iteration: Int) -> Int:
+        if iteration == 0:
             self.iteration = 0
             return options.increment
+        if tag == AnalysisAlgorithmTag.RaphsonNewton:
+            return (
+                options.iterate if options.iterate
+                != NewtonTangent.NoTangent else NewtonTangent.Reuse
+            )
         if options.terms <= 1:
             if self.iteration > options.max_dim:
                 self.iteration = 0
@@ -104,3 +110,7 @@ struct SecantHistory(Movable):
         _copy_nonlinear_vector(self.previous_direction, direction, count)
         _copy_nonlinear_vector(self.previous_residual, residual, count)
         self.iteration += 1
+
+
+def is_accelerated_newton(tag: Int) -> Bool:
+    return tag == AnalysisAlgorithmTag.SecantNewton or tag == AnalysisAlgorithmTag.RaphsonNewton

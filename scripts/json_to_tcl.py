@@ -594,7 +594,7 @@ def _algorithm_cmd(algorithm_name, cfg):
         if max_dim is None:
             return "KrylovNewton"
         return f"KrylovNewton -maxDim {int(max_dim)}"
-    if algorithm_name == "SecantNewton":
+    if algorithm_name in {"SecantNewton", "RaphsonNewton"}:
         for field in ("increment", "iterate"):
             if field in algorithm_options and algorithm_options[field] not in {
                 "current",
@@ -626,6 +626,7 @@ _NONLINEAR_ALGORITHMS = (
     "BFGS",
     "NewtonLineSearch",
     "SecantNewton",
+    "RaphsonNewton",
 )
 
 
