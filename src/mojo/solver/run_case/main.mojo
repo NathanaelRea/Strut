@@ -1043,6 +1043,7 @@ def run_case_input(
                     fiber_section_defs,
                     fiber_section3d_defs,
                     shell_cache,
+                    frame3d_scratch,
                 ):
                     continue
                 if op == "loadConst":
@@ -2454,6 +2455,7 @@ def run_case_input(
                         force_basic_counts,
                         force_basic_q,
                         shell_cache.continuum,
+                        frame3d_scratch,
                     )
                     var line = _format_values_line(f_elem)
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
@@ -2491,6 +2493,7 @@ def run_case_input(
                         force_basic_offsets,
                         force_basic_counts,
                         force_basic_q,
+                        frame3d_scratch,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     var file_path = output_file_path(out_dir, filename)
@@ -2596,6 +2599,7 @@ def run_case_input(
                         force_basic_counts,
                         force_basic_q,
                         shell_cache.continuum,
+                        frame3d_scratch,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     _update_envelope(
@@ -2638,6 +2642,7 @@ def run_case_input(
                         force_basic_offsets,
                         force_basic_counts,
                         force_basic_q,
+                        frame3d_scratch,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     _update_envelope(

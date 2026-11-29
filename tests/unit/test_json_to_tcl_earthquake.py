@@ -199,9 +199,9 @@ def test_json_to_tcl_emits_ordered_solver_chain_retry_algorithms():
     text = _run_json_to_tcl(case)
 
     assert "test EnergyIncr 1e-09 15\n" in text
-    assert "algorithm Broyden 6\n" in text
+    assert "algorithm Broyden -count 6\n" in text
     assert "algorithm NewtonLineSearch 0.7\n" in text
-    assert text.index("algorithm Broyden 6\n") < text.index(
+    assert text.index("algorithm Broyden -count 6\n") < text.index(
         "algorithm NewtonLineSearch 0.7\n"
     )
 

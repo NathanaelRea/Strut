@@ -72,7 +72,10 @@ numberer Plain
 system BandGeneral
 test NormDispIncr 1.0e-10 40 0
 algorithm Newton
-rayleigh 0.05 0.0 0.0 0.0
+if {![info exists rayleighCoefficients]} {
+    set rayleighCoefficients {0.05 0.0 0.0 0.0}
+}
+eval rayleigh $rayleighCoefficients
 integrator Newmark 0.5 0.25
 analysis Transient
 analyze 40 0.015

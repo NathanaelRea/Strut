@@ -1,8 +1,7 @@
 {
   "name": "strut_parity_elem_elastic_beam3d_corot",
   "entry_tcl": "tests/fixtures/strut_parity/elem_elastic_beam3d_corot.tcl",
-  "enabled": false,
-  "disabled_reason": "3D elasticBeamColumn with Corotational transformation matches OpenSees on node displacements and support reactions across all steps, but mismatches element_force and element_local_force starting at step 1 (e.g. ele 4 free-tip dof 11 moment ref=6.263015e-14 got=-2.579631e-01; ele 1 localForce dof 3 ref=-1.654040e+00 got=-1.600983e+00, rel=3.208e-02): Strut's elasticBeamColumn3d force/localForce recorders do not use the deformed corotational element frame/resisting forces.",
+  "enabled": true,
   "parity_tolerance": {},
   "parity_tolerance_by_category": {},
   "parity_tolerance_by_recorder": {},

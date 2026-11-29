@@ -44,7 +44,8 @@ struct _ShellComputeData(ImplicitlyCopyable):
 
     @always_inline
     def evaluate_special[
-        tangent: Bool
+        tangent: Bool,
+        initial: Bool = False,
     ](
         self,
         entry: ShellAssemblyEntry,
@@ -56,7 +57,7 @@ struct _ShellComputeData(ImplicitlyCopyable):
         if entry.nonlinear_index >= 0:
             ref state = self.nonlinear[unsafe_offset=entry.nonlinear_index]
             if entry.section < 0:
-                state.evaluate[tangent](
+                state.evaluate[tangent, initial](
                     state.elastic_section.copy(),
                     self.definitions,
                     self.states,
@@ -67,7 +68,7 @@ struct _ShellComputeData(ImplicitlyCopyable):
                     scratch,
                 )
             else:
-                state.evaluate[tangent](
+                state.evaluate[tangent, initial](
                     self.section_defs[unsafe_offset=entry.section],
                     self.definitions,
                     self.states.unsafe_offset(entry.state_offset),
