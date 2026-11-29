@@ -118,13 +118,15 @@ def test_write_opensees_examples_markdown_groups_examples_by_opensees_time(
     assert "# Benchmarks: Strut and OpenSees" in text
     assert "cantilever_medium" in text
     assert "bench_ex5" in text
-    assert "7 of 7 cases have timings for both engines." in text
-    assert "| Validation suite, 7 comparable cases |" in text
+    assert "4 of 4 cases have timings for both engines." in text
+    assert "3 more cases ran under 10 ms on every engine and are left out" in text
+    assert "| Validation suite, 4 comparable cases |" in text
     assert "#### Over one second" in text
     assert "#### 10 ms to one second" in text
-    assert "#### Under 10 ms" in text
+    assert "Under 10 ms" not in text
     assert 'title "OpenSees examples manual: over one second"' in text
-    assert 'title "OpenSees examples manual: under 10 ms"' not in text
+    assert "ex80_midframe_run_balanced" not in text
+    assert "ex60_genericframe2d_analyze_dynamic_eq_uniform" not in text
     hidden = plot_benchmarks.HIDDEN_LABEL_CHAR
     assert f'x-axis ["{hidden}", "1", "{hidden * 2}", "{hidden * 3}", "2"]' in text
     assert 'y-axis "Analysis time (s)" 0 --> 3.85' in text
@@ -139,13 +141,6 @@ def test_write_opensees_examples_markdown_groups_examples_by_opensees_time(
     )
     assert (
         "| 2 | `ex50_frame2d_analyze_static_cycle` | 3.00 s | 1.50 s | 2.0x faster |"
-        in text
-    )
-    assert (
-        "| 1 | `ex80_midframe_run_balanced` | 2.50 ms | 1.75 ms | 1.4x faster |" in text
-    )
-    assert (
-        "| 2 | `ex60_genericframe2d_analyze_dynamic_eq_uniform` | 8 µs | 5 µs | 1.4x faster |"
         in text
     )
 
@@ -365,21 +360,26 @@ def test_markdown_lists_all_families_and_absolute_losses_with_e2e(tmp_path):
     cases = [
         {
             "name": "gallery_slow",
-            "opensees": {"analysis_us": 600},
-            "strut": {"analysis_us": 900},
+            "opensees": {"analysis_us": 60_000},
+            "strut": {"analysis_us": 90_000},
         },
         {
             "name": "opensees_source_example_99",
-            "opensees": {"analysis_us": 100},
-            "strut": {"analysis_us": 310},
+            "opensees": {"analysis_us": 10_000},
+            "strut": {"analysis_us": 31_000},
         },
         {
             "name": "opensees_example_soil",
             "tcl_source": "OpenSeesExamplesPractical/soil.tcl",
-            "opensees": {"analysis_us": 51},
-            "strut": {"analysis_us": 52},
+            "opensees": {"analysis_us": 51_000},
+            "strut": {"analysis_us": 52_000},
         },
-        {"name": "strut_incomplete", "strut": {"analysis_us": 10}},
+        {"name": "strut_incomplete", "strut": {"analysis_us": 10_000}},
+        {
+            "name": "strut_tiny",
+            "opensees": {"analysis_us": 9_000},
+            "strut": {"analysis_us": 9_900},
+        },
     ]
     path = tmp_path / "summary.json"
     path.write_text(json.dumps({"cases": cases}))
@@ -413,11 +413,13 @@ def test_markdown_lists_all_families_and_absolute_losses_with_e2e(tmp_path):
     assert "### STAIRlab gallery" in text
     assert "### Strut validation cases" in text
     assert "strut_incomplete" in text
+    assert "strut_tiny" not in text
+    assert "1 more case ran under 10 ms on every engine" in text
     loss_section, e2e_section = text.split("## Cases where Strut takes longer")[
         1
     ].split("## End-to-end time")
     assert loss_section.index("gallery_slow") < loss_section.index(
         "opensees_source_example_99"
     )
-    assert "| `opensees_example_soil` | 51 µs | 52 µs | 1 µs |" in loss_section
+    assert "| `opensees_example_soil` | 51.0 ms | 52.0 ms | 1.00 ms |" in loss_section
     assert "| `gallery_live` | live | 10.0 ms | 500 ms |" in e2e_section

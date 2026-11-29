@@ -33,11 +33,15 @@ MASK_COLOR = "#808080"
 # Mermaid needs every x label to be unique. Bars that carry no label get a
 # run of zero-width spaces: unique, and invisible in the chart.
 HIDDEN_LABEL_CHAR = chr(0x200B)
-# (heading, lower bound on the OpenSees time in seconds, has a chart)
+# Cases where every engine finishes faster than this are left off the page:
+# at that size timer and scheduler noise swamps the difference.
+MIN_PUBLISHED_SECONDS = 0.010
+# (heading, lower bound on the OpenSees time in seconds, has a chart). Every
+# published case has some engine at or above MIN_PUBLISHED_SECONDS, so the
+# last band takes the rest.
 EXAMPLE_GROUPS = (
     ("Over one second", 1.0, True),
-    ("10 ms to one second", 0.010, True),
-    ("Under 10 ms", 0.0, False),
+    ("10 ms to one second", 0.0, True),
 )
 
 
@@ -53,6 +57,29 @@ def _case_times(case: dict) -> dict[str, float]:
         if _is_time(seconds):
             times[key] = seconds
     return times
+
+
+def _is_published(times: dict[str, float]) -> bool:
+    return max(times.values(), default=0.0) >= MIN_PUBLISHED_SECONDS
+
+
+def _published(
+    rows: list[tuple[dict, dict[str, float]]],
+) -> tuple[list[tuple[dict, dict[str, float]]], int]:
+    """The rows worth publishing, and how many were left out."""
+    kept = [(case, times) for case, times in rows if _is_published(times)]
+    return kept, len(rows) - len(kept)
+
+
+def _omitted_sentence(omitted: int) -> str:
+    if not omitted:
+        return ""
+    cases = "case" if omitted == 1 else "cases"
+    return (
+        f"{omitted} more {cases} ran under "
+        f"{MIN_PUBLISHED_SECONDS * 1e3:g} ms on every engine and are left out, "
+        "since timing noise dominates at that size."
+    )
 
 
 TIME_UNITS = (("s", 1.0), ("ms", 1e-3), ("µs", 1e-6), ("ns", 1e-9))
@@ -352,11 +379,15 @@ def _case_family(case: dict) -> str:
     return FAMILIES[5]
 
 
-def _benchmark_cases(summary: dict) -> list[tuple[dict, dict[str, float]]]:
-    return sorted(
-        ((case, _case_times(case)) for case in summary.get("cases", [])),
-        key=lambda row: (-row[1].get("opensees", 0), row[0]["name"]),
+def _benchmark_cases(
+    summary: dict,
+) -> tuple[list[tuple[dict, dict[str, float]]], int]:
+    """Published cases, slowest OpenSees time first, and how many were omitted."""
+    rows, omitted = _published(
+        [(case, _case_times(case)) for case in summary.get("cases", [])]
     )
+    rows.sort(key=lambda row: (-row[1].get("opensees", 0), row[0]["name"]))
+    return rows, omitted
 
 
 def _timing_keys(
@@ -371,7 +402,7 @@ def _timing_keys(
 
 
 def _analysis_lines(summary: dict, *, include_mp: bool) -> list[str]:
-    rows = _benchmark_cases(summary)
+    rows, omitted = _benchmark_cases(summary)
     if not rows:
         return []
     keys = _timing_keys(rows, include_mp)
@@ -381,6 +412,7 @@ def _analysis_lines(summary: dict, *, include_mp: bool) -> list[str]:
         "## Analysis time",
         "",
         f"{paired} of {len(rows)} cases have timings for both engines. {_runs_phrase(summary)}".rstrip(),
+        *([_omitted_sentence(omitted)] if omitted else []),
         "",
     ]
     headers = ["#", "Case", *[names[key] for key in keys], "Strut is"]
@@ -479,6 +511,7 @@ def _e2e_lines(summary: dict, *, include_mp: bool) -> list[str]:
             if _is_time(seconds):
                 times[key] = seconds
         rows.append((case, times))
+    rows, omitted = _published(rows)
     keys = _timing_keys(rows, include_mp)
     if not keys:
         return []
@@ -489,6 +522,7 @@ def _e2e_lines(summary: dict, *, include_mp: bool) -> list[str]:
         "## End-to-end time",
         "",
         f"{paired} of {len(rows)} cases have timings for both engines. {_runs_phrase(summary)}".rstrip(),
+        *([_omitted_sentence(omitted)] if omitted else []),
         "Wall-clock time includes process startup, input processing, analysis and recorder output.",
         "JSON-authored cases start from JSON in Strut and emitted Tcl in OpenSees.",
         "",
@@ -529,7 +563,7 @@ def _summary_lines(
             )
     examples = [
         (case["name"], times, case.get("dofs"))
-        for case, times in _benchmark_cases(summary)
+        for case, times in _benchmark_cases(summary)[0]
         if summary.get("mode") != "e2e" and "opensees" in times and "strut" in times
     ]
     if examples:
