@@ -967,7 +967,9 @@ def _static_nonlinear_displacement_control_post_lines(
     return lines
 
 
-def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
+def _emit_recorders(
+    f, recorders, node_by_id, ndf, direct_material_recorders, mitc4_tags
+):
     for rec in recorders:
         rec_type = rec["type"]
         # Direct Tcl imports emit canonical recorder files with values only.
@@ -1017,7 +1019,7 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
             for elem_id in rec["elements"]:
                 filename = f"{output}_ele{elem_id}.out"
                 material_prefix = (
-                    "" if elem_id in ssp_quad_tags else f"material {point} "
+                    "" if elem_id in direct_material_recorders else f"material {point} "
                 )
                 command = f"{material_prefix}{response}{suffix}"
                 if elem_id in mitc4_tags and point == 0:
@@ -1173,8 +1175,10 @@ def main():
     nodes = _require_field(data, "nodes")
     elements = _require_field(data, "elements")
     mitc4_tags = {element["id"] for element in elements if element["type"] == "shell"}
-    ssp_quad_tags = {
-        element["id"] for element in elements if element["type"] == "SSPquad"
+    direct_material_recorders = {
+        element["id"]
+        for element in elements
+        if element["type"] in {"SSPquad", "SSPbrickUP"}
     }
     sections = {sec["id"]: sec for sec in data.get("sections", [])}
     materials = {mat["id"]: mat for mat in data.get("materials", [])}
@@ -1250,9 +1254,10 @@ def main():
                 node_id = entry["node"]
                 dof = entry["dof"]
                 value = entry["value"]
-                if dof < 1 or dof > ndf:
-                    raise ValueError(f"mass dof {dof} out of range 1..{ndf}")
-                vec = mass_map.setdefault(node_id, [0.0] * ndf)
+                node_ndf = node_by_id.get(node_id, {}).get("ndf", ndf)
+                if not 1 <= dof <= node_ndf:
+                    raise ValueError(f"mass dof {dof} out of range 1..{node_ndf}")
+                vec = mass_map.setdefault(node_id, [0.0] * node_ndf)
                 vec[dof - 1] += value
             for node_id, vec in mass_map.items():
                 if node_id not in node_by_id:
@@ -2387,6 +2392,33 @@ def main():
                 if mass != 0.0:
                     line += f" -mass {mass}"
                 f.write(line + "\n")
+            elif elem["type"] in {"quadUP", "9_4_QuadUP", "SSPbrickUP"}:
+                command = elem["type"]
+                nodes = _format_list(elem["nodes"])
+                values = [] if command == "SSPbrickUP" else [elem["thickness"]]
+                values.extend(
+                    elem[key]
+                    for key in (
+                        "material",
+                        "fluid_bulk",
+                        "fluid_density",
+                        "perm_x",
+                        "perm_y",
+                    )
+                )
+                if command == "SSPbrickUP":
+                    values.extend(
+                        elem[key] for key in ("perm_z", "void_ratio", "stabilization")
+                    )
+                    body_axes = ("body_x", "body_y", "body_z")
+                else:
+                    body_axes = ("body_x", "body_y")
+                values.extend(elem.get(axis, 0.0) for axis in body_axes)
+                if command == "quadUP" and "pressure" in elem:
+                    values.append(elem["pressure"])
+                f.write(
+                    f"element {command} {elem['id']} {nodes} {_format_list(values)}\n"
+                )
             elif elem["type"] in {
                 "stdBrick",
                 "bbarBrick",
@@ -2498,10 +2530,13 @@ def main():
                     load_map = {}
                     for load in loads:
                         node_id = load["node"]
-                        vec = load_map.setdefault(node_id, [0.0] * ndf)
+                        node_ndf = node_by_id.get(node_id, {}).get("ndf", ndf)
+                        vec = load_map.setdefault(node_id, [0.0] * node_ndf)
                         dof = load["dof"]
-                        if dof < 1 or dof > ndf:
-                            raise ValueError(f"load dof {dof} out of range 1..{ndf}")
+                        if not 1 <= dof <= node_ndf:
+                            raise ValueError(
+                                f"load dof {dof} out of range 1..{node_ndf}"
+                            )
                         vec[dof - 1] += load["value"]
                     for node_id, vec in load_map.items():
                         f.write(f"  load {node_id} {' '.join(str(v) for v in vec)}\n")
@@ -2591,7 +2626,7 @@ def main():
                     ],
                     node_by_id,
                     ndf,
-                    ssp_quad_tags,
+                    direct_material_recorders,
                     mitc4_tags,
                 )
                 if not isinstance(stage, dict):
@@ -2653,11 +2688,12 @@ def main():
                             load_map = {}
                             for load in stage_loads:
                                 node_id = load["node"]
-                                vec = load_map.setdefault(node_id, [0.0] * ndf)
+                                node_ndf = node_by_id.get(node_id, {}).get("ndf", ndf)
+                                vec = load_map.setdefault(node_id, [0.0] * node_ndf)
                                 dof = load["dof"]
-                                if dof < 1 or dof > ndf:
+                                if not 1 <= dof <= node_ndf:
                                     raise ValueError(
-                                        f"load dof {dof} out of range 1..{ndf}"
+                                        f"load dof {dof} out of range 1..{node_ndf}"
                                     )
                                 vec[dof - 1] += load["value"]
                             for node_id, vec in load_map.items():
@@ -2702,13 +2738,15 @@ def main():
                         f.write(f"pattern Plain {active_constant_tag} Constant {{\n")
                         constant_nodes = {}
                         for load in stage_constants[0]:
+                            node_id = load["node"]
+                            node_ndf = node_by_id.get(node_id, {}).get("ndf", ndf)
                             dof = int(load["dof"])
-                            if not 1 <= dof <= ndf:
+                            if not 1 <= dof <= node_ndf:
                                 raise ValueError(
-                                    f"load dof {dof} out of range 1..{ndf}"
+                                    f"load dof {dof} out of range 1..{node_ndf}"
                                 )
                             values = constant_nodes.setdefault(
-                                load["node"], [0.0] * ndf
+                                node_id, [0.0] * node_ndf
                             )
                             values[dof - 1] += load["value"]
                         for node_id, values in constant_nodes.items():
@@ -3271,7 +3309,9 @@ def main():
             raise ValueError(f"unsupported analysis type: {analysis_type}")
 
         # Recorders
-        _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags)
+        _emit_recorders(
+            f, recorders, node_by_id, ndf, direct_material_recorders, mitc4_tags
+        )
 
         if analysis_type == "transient_linear" or (
             analysis_type == "transient_nonlinear" and transient_nonlinear_emits_analyze
