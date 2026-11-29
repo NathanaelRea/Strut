@@ -644,6 +644,9 @@ struct ElementInput(Copyable, Movable):
     var thermal_beam: Bool
     var rho: Float64
     var use_cmass: Bool
+    var shell_reduced: Bool
+    var shell_nonlinear_drilling: Bool
+    var shell_local_x: Array[Float64, 3]
     var shell_eas: Bool
     var shell_drilling_stab: Float64
     var quad_pressure: Float64
@@ -773,6 +776,9 @@ struct ElementInput(Copyable, Movable):
         self.num_int_pts = 3
         self.rho = 0.0
         self.use_cmass = False
+        self.shell_reduced = False
+        self.shell_nonlinear_drilling = False
+        self.shell_local_x = Array[Float64, 3](fill=0.0)
         self.shell_eas = True
         self.shell_drilling_stab = 0.01
         self.quad_pressure = 0.0
@@ -1633,6 +1639,7 @@ def element_type_tag(type_name: String) -> Int:
         or type_name == "ShellNLDKGT"
         or type_name == "ShellMITC9"
         or type_name == "ASDShellQ4"
+        or type_name == "ASDShellT3"
     ):
         return ElementTypeTag.Shell
     return ElementTypeTag.Unknown
@@ -4558,6 +4565,17 @@ def parse_case_input_native_from_source(
         if parsed.type == "ASDShellQ4":
             parsed.shell_eas = _json_get_bool(doc, elem, "eas", True)
             parsed.shell_drilling_stab = _json_get_float(doc, elem, "drilling_stab", 0.01)
+        if parsed.type == "ASDShellT3":
+            parsed.shell_reduced = _json_get_bool(doc, elem, "reduced_integration", False)
+            parsed.shell_nonlinear_drilling = _json_get_bool(doc, elem, "nonlinear_drilling", False)
+            var axis = _json_key(doc, elem, "local_x")
+            if _json_has_value(doc, axis):
+                if _json_expect_array_len(doc, axis, "ASDShellT3 local_x") != 3:
+                    abort("ASDShellT3 local_x requires three components")
+                for component in range(3):
+                    parsed.shell_local_x[component] = _json_number_value(
+                        doc, doc.array_item(axis, component), "ASDShellT3 local_x"
+                    )
         var vecxz = _json_key(doc, elem, "vecxz")
         if _json_has_value(doc, vecxz):
             var vec_count = _json_expect_array_len(doc, vecxz, "element vecxz")

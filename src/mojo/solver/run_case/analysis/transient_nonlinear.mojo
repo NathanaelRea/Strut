@@ -567,7 +567,7 @@ def _transient_residual(
     ref force = (Pointer(to=mpc_force_work) if has_transformation_mpc else Pointer(to=raw_force))[]
     if len(mats.updating_shell_masses) > 0:
         _update_nonlinear_shell_mass(mats, shell_cache, u)
-    if len(mats.asd_initial_tangents) > 0:
+    if len(mats.asd_initial_tangents) > 0 or len(mats.asd_t3_initial_tangents) > 0:
         _update_asd_initial_stiffness(
             mats,
             shell_cache,
@@ -580,6 +580,38 @@ def _transient_residual(
     _assemble_transient_residual(
         mats, P_ext_f, force, free, F_zero_length_damp_f, v_trial, a_trial, u_f, R_f
     )
+
+
+def _restore_asd_t3_committed_rayleigh(
+    mut mats: TransientSparseMatrices,
+    mut shell_cache: SurfaceAssemblyCache,
+    shell_indices: List[Int],
+    elem_dof_offsets: List[Int],
+    elem_free_pool: List[Int],
+):
+    # ASDShellT3 never calls Element::commitState, so the element's
+    # betaKcomm contribution stays at the stiffness captured on activation.
+    ref cache = shell_cache.shell
+    if len(cache.asd_triangles) == 0:
+        return
+    swap(mats.assembler.values, mats.k_comm)
+    swap(mats.assembler.support_values, mats.support_k_comm)
+    var delta = Array[Float64, 18 * 18](fill=0.0)
+    for e in shell_indices:
+        ref entry = cache.entries[cache.entry_by_element[e]]
+        if entry.asd_triangle_index < 0:
+            continue
+        ref state = cache.asd_triangles[entry.asd_triangle_index]
+        if len(state.rayleigh_frozen_tangent) == 0:
+            state.rayleigh_frozen_tangent = state.rayleigh_trial_tangent.copy()
+            continue
+        for i in range(len(delta)):
+            delta[i] = state.rayleigh_frozen_tangent[i] - state.rayleigh_trial_tangent[i]
+        mats.assembler.add_element_matrix_borrowed(
+            e, elem_free_pool, elem_dof_offsets[e], 18, Pointer(to=delta[0]), len(delta)
+        )
+    swap(mats.assembler.values, mats.k_comm)
+    swap(mats.assembler.support_values, mats.support_k_comm)
 
 
 def _replace_nldkgq_initial_stiffness(
@@ -604,6 +636,7 @@ def _replace_nldkgq_initial_stiffness(
         unsafe_untrack(cache.elastic_matrices.unsafe_ptr()),
         unsafe_untrack(cache.nonlinear.unsafe_ptr()),
         unsafe_untrack(cache.corotational.unsafe_ptr()),
+        unsafe_untrack(cache.asd_triangles.unsafe_ptr()),
     )
     swap(mats.assembler.values, mats.k_init)
     swap(mats.assembler.support_values, mats.support_k_init)
@@ -668,6 +701,29 @@ def _update_asd_initial_stiffness[
     swap(mats.assembler.support_values, mats.support_k_init)
     for e in shell_indices:
         ref entry = cache.entries[cache.entry_by_element[e]]
+        if entry.asd_triangle_index >= 0:
+            var triangle = entry.asd_triangle_index
+            ref state = cache.asd_triangles[triangle]
+            ref previous = mats.asd_t3_initial_tangents[triangle]
+            var delta = Array[Float64, 18 * 18](fill=0.0)
+            for i in range(len(delta)):
+                delta[i] = state.rayleigh_trial_tangent[i] - previous[i]
+                previous[i] = state.rayleigh_trial_tangent[i]
+            comptime if not capture:
+                var offset = elem_dof_offsets[e]
+                mats.assembler.add_element_matrix_borrowed(
+                    e, elem_free_pool, offset, 18, Pointer(to=delta[0]), len(delta)
+                )
+                if mats.use_k_init_damp:
+                    swap(mats.assembler.values, mats.k_init_damp)
+                    var support_count = mats.assembler.support_count
+                    mats.assembler.support_count = 0
+                    mats.assembler.add_element_matrix_borrowed(
+                        e, elem_free_pool, offset, 18, Pointer(to=delta[0]), len(delta)
+                    )
+                    mats.assembler.support_count = support_count
+                    swap(mats.assembler.values, mats.k_init_damp)
+            continue
         var index = entry.corotational_index
         if index < 0:
             continue
@@ -1734,6 +1790,14 @@ def run_transient_nonlinear(
     var tangent_a = a0
     var beta_sum = rayleigh_beta_k + rayleigh_beta_k_init + rayleigh_beta_k_comm
     var need_comm_tangent = rayleigh_beta_k_comm != 0.0
+    for i in range(len(shell_cache.shell.asd_triangles)):
+        ref state = shell_cache.shell.asd_triangles[i]
+        if need_comm_tangent or rayleigh_beta_k_init != 0.0:
+            state.rayleigh_trial_tangent.resize(18 * 18, 0.0)
+        else:
+            state.rayleigh_trial_tangent.clear()
+        if not need_comm_tangent:
+            state.rayleigh_frozen_tangent.clear()
     var need_link_rayleigh_filter = beta_sum != 0.0 and _has_nonparticipating_link_for_rayleigh(
         typed_elements
     )
@@ -2000,6 +2064,10 @@ def run_transient_nonlinear(
             swap(mats.assembler.values, mats.k_init)
     if need_comm_tangent:
         copy_values(mats.k_comm, mats.assembler.values)
+        mats.support_k_comm = mats.assembler.support_values.copy()
+        _restore_asd_t3_committed_rayleigh(
+            mats, shell_cache, shell_elem_indices, elem_dof_offsets, elem_free_pool
+        )
     if need_link_rayleigh_filter:
         _assemble_link_filter_pair(
             mats,
@@ -2023,15 +2091,13 @@ def run_transient_nonlinear(
         if need_comm_damp_tangent:
             link_filtered_values(
                 mats.k_comm_damp,
-                mats.assembler.values,
+                mats.k_comm,
                 mats.k_link_all,
                 mats.k_link_rayleigh,
             )
     else:
         if need_comm_damp_tangent:
-            copy_values(mats.k_comm_damp, mats.assembler.values)
-    if need_comm_tangent:
-        mats.support_k_comm = mats.assembler.support_values.copy()
+            copy_values(mats.k_comm_damp, mats.k_comm)
     if rayleigh_beta_k_init != 0.0:
         mats.support_k_init = mats.assembler.support_values.copy()
         if len(shell_cache.shell.nonlinear) > 0:
@@ -2047,7 +2113,11 @@ def run_transient_nonlinear(
                 elem_free_pool,
                 u,
             )
-        if len(shell_cache.shell.corotational) > 0:
+        if len(shell_cache.shell.corotational) > 0 or len(shell_cache.shell.asd_triangles) > 0:
+            mats.asd_t3_initial_tangents.resize(
+                len(shell_cache.shell.asd_triangles),
+                Array[Float64, 18 * 18](fill=0.0),
+            )
             mats.asd_initial_tangents.resize(
                 len(shell_cache.shell.corotational),
                 Array[Float64, SHELL4_MATRIX_SIZE](fill=0.0),
@@ -2989,7 +3059,7 @@ def run_transient_nonlinear(
 
                 if len(mats.updating_shell_masses) > 0:
                     _update_nonlinear_shell_mass(mats, shell_cache, u)
-                if len(mats.asd_initial_tangents) > 0:
+                if len(mats.asd_initial_tangents) > 0 or len(mats.asd_t3_initial_tangents) > 0:
                     _update_asd_initial_stiffness(
                         mats,
                         shell_cache,
@@ -3656,6 +3726,7 @@ def run_transient_nonlinear(
             or has_soil_materials
             or len(shell_cache.continuum.nonlinear) > 0
             or len(shell_cache.sfi_wall_indices) > 0
+            or len(shell_cache.shell.asd_triangles) > 0
         )
         if converged:
             if not standard_newmark:
@@ -3877,6 +3948,10 @@ def run_transient_nonlinear(
             reaction_internal_current = True
             if need_comm_tangent:
                 copy_values(mats.k_comm, mats.assembler.values)
+                mats.support_k_comm = mats.assembler.support_values.copy()
+                _restore_asd_t3_committed_rayleigh(
+                    mats, shell_cache, shell_elem_indices, elem_dof_offsets, elem_free_pool
+                )
                 if need_link_rayleigh_filter:
                     _assemble_link_filter_pair(
                         mats,
@@ -3907,7 +3982,6 @@ def run_transient_nonlinear(
                 else:
                     if need_comm_damp_tangent:
                         copy_values(mats.k_comm_damp, mats.k_comm)
-                mats.support_k_comm = mats.assembler.support_values.copy()
         if do_profile:
             var t_commit_start = Int(perf_counter_ns())
             var commit_start_us = (t_commit_start - t0) // 1000
@@ -3967,7 +4041,11 @@ def run_transient_nonlinear(
         var F_int_reaction: List[Float64] = []
         var use_solver_internal_for_reaction = False
         if record_reactions:
-            if reaction_internal_current and len(shell_cache.shell.nonlinear) == 0:
+            if (
+                reaction_internal_current
+                and len(shell_cache.shell.nonlinear) == 0
+                and not shell_cache.shell.has_nonlinear_asd_drilling
+            ):
                 use_solver_internal_for_reaction = True
             else:
                 F_int_reaction = assemble_internal_forces_typed_soa(

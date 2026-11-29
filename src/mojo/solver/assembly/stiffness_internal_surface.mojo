@@ -1,3 +1,4 @@
+from elements.shell_asd_t3 import ASDShellT3State
 from elements.shell_mitc9 import SHELL9_DOFS, shell9_response
 from std.collections import Array, List
 from elements.quad4 import QuadMatrix, QuadVector
@@ -42,6 +43,7 @@ struct _ShellComputeData(ImplicitlyCopyable):
     var elastic: Pointer[Float64, ImmUntrackedOrigin]
     var nonlinear: Pointer[ShellNLDKGQState, MutUntrackedOrigin]
     var corotational: Pointer[ASDCorotational, MutUntrackedOrigin]
+    var asd_triangles: Pointer[ASDShellT3State, MutUntrackedOrigin]
 
     @always_inline
     def evaluate_special[
@@ -55,6 +57,29 @@ struct _ShellComputeData(ImplicitlyCopyable):
         force: MutPointer[Float64, _],
         scratch: MutPointer[Float64, _],
     ) -> Bool:
+        if entry.asd_triangle_index >= 0:
+            ref state = self.asd_triangles[unsafe_offset=entry.asd_triangle_index]
+            if entry.section < 0:
+                state.evaluate_for_assembly[tangent](
+                    state.elastic.copy(),
+                    self.definitions,
+                    self.states,
+                    self.concrete_states,
+                    u,
+                    matrix,
+                    force,
+                )
+            else:
+                state.evaluate_for_assembly[tangent](
+                    self.section_defs[unsafe_offset=entry.section],
+                    self.definitions,
+                    self.states.unsafe_offset(entry.state_offset),
+                    self.concrete_states.unsafe_offset(entry.concrete_offset),
+                    u,
+                    matrix,
+                    force,
+                )
+            return True
         if entry.nonlinear_index >= 0:
             ref state = self.nonlinear[unsafe_offset=entry.nonlinear_index]
             if entry.section < 0:
@@ -315,6 +340,7 @@ def _assemble_shell_soa[
         unsafe_untrack(cache.elastic_matrices.unsafe_ptr()),
         unsafe_untrack(cache.nonlinear.unsafe_ptr()),
         unsafe_untrack(cache.corotational.unsafe_ptr()),
+        unsafe_untrack(cache.asd_triangles.unsafe_ptr()),
     )
     var maps = _ShellElementMaps(
         unsafe_untrack(shell_indices.unsafe_ptr()),
@@ -802,6 +828,7 @@ def _assemble_surface_element(
             unsafe_untrack(shell_cache.shell.elastic_matrices.unsafe_ptr()),
             unsafe_untrack(shell_cache.shell.nonlinear.unsafe_ptr()),
             unsafe_untrack(shell_cache.shell.corotational.unsafe_ptr()),
+            unsafe_untrack(shell_cache.shell.asd_triangles.unsafe_ptr()),
         )
         var entry = shell_cache.shell.entries[shell_cache.shell.entry_by_element[e]]
         var dof_map = Array[Int, SHELL9_DOFS](fill=0)

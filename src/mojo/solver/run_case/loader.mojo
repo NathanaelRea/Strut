@@ -462,6 +462,7 @@ def _element_supports_linear_transient_fast_path(
             elem.type_tag == ElementTypeTag.Shell
             and elem.type != "ShellNLDKGQ"
             and elem.type != "ShellNLDKGT"
+            and elem.type != "ASDShellT3"
             and (elem.type != "ASDShellQ4" or elem.geom_tag != GeomTransfTag.Corotational)
         )
     ):
@@ -2376,7 +2377,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             if ndm != 3 or ndf != 6:
                 abort("shell requires ndm=3, ndf=6")
             var expected_nodes = 3 if elem.type == "ShellDKGT" else 4
-            if elem.type == "ShellNLDKGT":
+            if elem.type == "ShellNLDKGT" or elem.type == "ASDShellT3":
                 expected_nodes = 3
             elif elem.type == "ShellMITC9":
                 expected_nodes = 9
@@ -3027,7 +3028,12 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         if sec_index < 0 or sec_index >= len(layered_shell_section_defs):
             abort("LayeredShellSection definition not found")
         shell_elem_instance_offsets[e] = layered_shell_instance_counts[sec_index]
-        layered_shell_instance_counts[sec_index] += 9 if elem.type == "ShellMITC9" else 4
+        var point_count = 4
+        if elem.type == "ShellMITC9":
+            point_count = 9
+        elif elem.type == "ASDShellT3":
+            point_count = 3
+        layered_shell_instance_counts[sec_index] += point_count
     var first_shell_rebar_state = len(uniaxial_states)
     if layered_shell_runtime_alloc_instances(
         layered_shell_section_defs,
@@ -3076,6 +3082,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         layered_shell_section_index_by_id,
         layered_shell_section_uniaxial_offsets,
         shell_elem_instance_offsets,
+        uniaxial_defs,
     )
 
     var total_dofs = node_count * ndf
@@ -3233,7 +3240,14 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             var cx = ay * bz - az * by
             var cy = az * bx - ax * bz
             var cz = ax * by - ay * bx
-            var weights = shell_triangle_mass(0.5 * sqrt(cx * cx + cy * cy + cz * cz), rho_area)
+            var area = 0.5 * sqrt(cx * cx + cy * cy + cz * cz)
+            if elem.type == "ASDShellT3":
+                for node in range(3):
+                    for d in range(3):
+                        M_total[dofs[node] + d] += rho_area * area / 3.0
+                        M_rayleigh_total[dofs[node] + d] += rho_area * area / 3.0
+                continue
+            var weights = shell_triangle_mass(area, rho_area)
             shell_cache.shell.masses.append(ShellMass(e, dofs^, weights^, 3, rho_area))
             continue
         var n4 = typed_nodes[elem.node_index_4]

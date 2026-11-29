@@ -18,6 +18,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** uses the committed tangent.
 - **Tests:** disabled, `strut_parity_elem_shell_asdshellq4_corot_beta_k_comm`. Resetting and reapplying Rayleigh after each OpenSees commit brings all 96 steps into strict parity.
 
+## ASDShellT3 keeps the tangent captured by Rayleigh damping
+
+- **Source:** `element/shell/ASDShellT3.cpp:803–827` does not call `Element::commitState()`. The base class captures the tangent on activation in `element/Element.cpp:185–197`.
+- **Effect:** `betaKcomm` keeps using the stiffness captured on activation.
+- **Strut:** retains the captured ASDShellT3 contribution in the transient Rayleigh matrix.
+- **Tests:** the transient segment of `strut_parity_elem_shell_asdshellt3_reduced` applies `betaKcomm`.
+
 ## ShellNLDKGQ initial stiffness uses a transposed rotation
 
 - **Source:** `element/shell/ShellNLDKGQ.cpp:942–962`. `getInitialStiff()` fills the global-to-local matrix with the basis vectors as columns. The residual and current tangent use rows, at `:1602–1622`.

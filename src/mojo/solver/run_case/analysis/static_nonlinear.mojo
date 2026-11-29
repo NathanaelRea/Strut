@@ -1288,9 +1288,9 @@ def run_static_nonlinear_load_control(
     var krylov_factor_work: List[Float64] = []
     var krylov_rhs_work: List[Float64] = []
     var krylov_base_direction: List[Float64] = []
-    var record_updated_shell_reactions = len(
-        shell_cache.shell.nonlinear
-    ) > 0 and _has_recorder_type(recorders, RecorderTypeTag.NodeReaction)
+    var record_updated_shell_reactions = (
+        len(shell_cache.shell.nonlinear) > 0 or shell_cache.shell.has_nonlinear_asd_drilling
+    ) and _has_recorder_type(recorders, RecorderTypeTag.NodeReaction)
     var step_limit = steps
     var step = 0
     while step < step_limit:
@@ -2267,8 +2267,8 @@ def run_static_nonlinear_load_control(
             var t_step_end = Int(perf_counter_ns())
             var step_end_us = (t_step_end - t0) // 1000
             _append_event(events, events_need_comma, "C", frame_nonlinear_step, step_end_us)
-        # ShellNLDKGQ projects its newly committed geometry when a reaction
-        # recorder requests resisting forces after the step.
+        # Updated-basis shells and nonlinear drilling use the newly
+        # committed state when a reaction recorder requests resisting forces.
         var evaluations = 2 if record_updated_shell_reactions else 1
         for evaluation in range(evaluations if converged else 0):
             if len(F_int_reaction) == 0 or evaluation > 0:
@@ -5178,7 +5178,9 @@ def run_static_nonlinear_displacement_control(
             )
         var F_int_reaction: List[Float64] = []
         var reassemble_reactions = (
-            len(committed_F_int) != total_dofs or len(shell_cache.shell.nonlinear) > 0
+            len(committed_F_int) != total_dofs
+            or len(shell_cache.shell.nonlinear) > 0
+            or shell_cache.shell.has_nonlinear_asd_drilling
         )
         if has_reaction_recorder:
             if not reassemble_reactions:

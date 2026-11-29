@@ -5929,16 +5929,20 @@ class TclStrutBuilder:
             "ShellNLDKGQ",
             "ShellNLDKGT",
             "ShellMITC9",
+            "ASDShellT3",
             "ASDShellQ4",
         }:
             model = self._require_model("element", args)
             if int(model["ndm"]) != 3 or int(model["ndf"]) != 6:
                 raise self._error("shell requires ndm=3 and ndf=6", "element", args)
-            node_count = 3 if element_type in {"ShellDKGT", "ShellNLDKGT"} else 4
+            node_count = (
+                3 if element_type in {"ShellDKGT", "ShellNLDKGT", "ASDShellT3"} else 4
+            )
             if element_type == "ShellMITC9":
                 node_count = 9
             if len(args) < node_count + 3 or (
-                len(args) > node_count + 3 and element_type != "ASDShellQ4"
+                len(args) > node_count + 3
+                and element_type not in {"ASDShellQ4", "ASDShellT3"}
             ):
                 raise self._error(
                     f"{element_type} expects an id, {node_count} nodes and a section tag",
@@ -5959,14 +5963,29 @@ class TclStrutBuilder:
                 flag = args[i]
                 if flag in {"-corotational", "-Corotational"}:
                     element["geomTransf"] = "Corotational"
-                elif flag == "-noeas":
+                elif element_type == "ASDShellT3" and flag == "-reducedIntegration":
+                    element["reduced_integration"] = True
+                elif element_type == "ASDShellT3" and flag == "-drillingNL":
+                    element["nonlinear_drilling"] = True
+                elif (
+                    element_type == "ASDShellT3"
+                    and flag == "-local"
+                    and i + 3 < len(args)
+                ):
+                    element["local_x"] = [float(value) for value in args[i + 1 : i + 4]]
+                    i += 3
+                elif flag == "-noeas" and element_type == "ASDShellQ4":
                     element["eas"] = False
-                elif flag == "-drillingStab" and i + 1 < len(args):
+                elif (
+                    flag == "-drillingStab"
+                    and element_type == "ASDShellQ4"
+                    and i + 1 < len(args)
+                ):
                     i += 1
                     element["drilling_stab"] = min(1.0, max(0.0, float(args[i])))
                 else:
                     raise self._error(
-                        f"unsupported ASDShellQ4 option `{flag}`", "element", args
+                        f"unsupported {element_type} option `{flag}`", "element", args
                     )
                 i += 1
             self.elements.append(element)

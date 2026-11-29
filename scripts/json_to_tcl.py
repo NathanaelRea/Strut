@@ -2375,6 +2375,7 @@ def main():
                 "ShellNLDKGQ",
                 "ShellNLDKGT",
                 "ShellMITC9",
+                "ASDShellT3",
                 "ASDShellQ4",
             }:
                 shell_type = "ShellMITC4" if elem["type"] == "shell" else elem["type"]
@@ -2387,6 +2388,15 @@ def main():
                         options += " -noeas"
                     if "drilling_stab" in elem:
                         options += f" -drillingStab {elem['drilling_stab']}"
+                if shell_type == "ASDShellT3":
+                    if elem.get("geomTransf") == "Corotational":
+                        options += " -corotational"
+                    if elem.get("reduced_integration"):
+                        options += " -reducedIntegration"
+                    if elem.get("nonlinear_drilling"):
+                        options += " -drillingNL"
+                    if "local_x" in elem:
+                        options += " -local " + " ".join(map(str, elem["local_x"]))
                 f.write(
                     f"element {shell_type} {elem['id']} {shell_nodes} {elem['section']}{options}\n"
                 )
