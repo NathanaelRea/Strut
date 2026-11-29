@@ -9,7 +9,7 @@ from elements.continuum import (
     prepare_continuum,
 )
 from materials.elastic_cross_anisotropic import cross_anisotropic_tangent
-from materials.bounding_cam_clay import BoundingCamClayPoints
+from materials.bounding_surface_points import BoundingSurfacePoints
 from materials.pressure_depend_multi_yield import (
     PressureDependMultiYieldDef,
     PressureDependMultiYieldState,
@@ -120,12 +120,16 @@ struct ContinuumAssemblyCache(Movable):
             if mat.drucker_prager:
                 tangent = mat.drucker_prager.value().elastic_tangent()
             var soil: Optional[ContinuumSoil] = None
-            if mat.bounding_cam_clay:
+            if mat.bounding_cam_clay or mat.j2_cyclic_bounding_surface:
                 tangent = ContinuumTangent(fill=0.0)
+                if mat.j2_cyclic_bounding_surface:
+                    tangent = continuum_soil_tangent(
+                        mat.j2_cyclic_bounding_surface.value().initial_tangent(), components
+                    )
                 soil = ContinuumSoil(
                     elem.material,
                     0,
-                    BoundingCamClayPoints(mat.bounding_cam_clay),
+                    BoundingSurfacePoints(mat.bounding_cam_clay, mat.j2_cyclic_bounding_surface),
                     None,
                     None,
                     [],
@@ -136,7 +140,7 @@ struct ContinuumAssemblyCache(Movable):
                 var initial = PressureIndependMultiYieldState(definition).initial_tangent()
                 tangent = continuum_soil_tangent(initial, components)
                 soil = ContinuumSoil(
-                    elem.material, 0, BoundingCamClayPoints(), definition.copy(), None, [], []
+                    elem.material, 0, BoundingSurfacePoints(), definition.copy(), None, [], []
                 )
             elif mat.pdmy_index >= 0:
                 ref definition = pdmy[mat.pdmy_index]
@@ -145,7 +149,7 @@ struct ContinuumAssemblyCache(Movable):
                     initial.tangent(definition, 0, 3, initial=True), components
                 )
                 soil = ContinuumSoil(
-                    elem.material, 0, BoundingCamClayPoints(), None, definition.copy(), [], []
+                    elem.material, 0, BoundingSurfacePoints(), None, definition.copy(), [], []
                 )
             var density = elem.quad_density if elem.quad_density != 0.0 else mat.rho
             var body = ContinuumVector(

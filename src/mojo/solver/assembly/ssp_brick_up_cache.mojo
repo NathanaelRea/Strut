@@ -7,7 +7,7 @@ from elements.ssp_brick_up import (
     SpatialVector,
     SSPBrickUPGeometry,
 )
-from materials.bounding_cam_clay import BoundingCamClayPoints
+from materials.bounding_surface_points import BoundingSurfacePoints
 from materials.multi_yield import SoilTangent, SoilVector
 from materials.pressure_depend_multi_yield import (
     PressureDependMultiYieldDef,
@@ -43,7 +43,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
     var element: Int
     var material: Int
     var stage: Int
-    var bounding_cam_clay: BoundingCamClayPoints
+    var bounding_surface: BoundingSurfacePoints
     var pimy_definition: Int
     var pimy: List[PressureIndependMultiYieldState]
     var pdmy_definition: Int
@@ -72,7 +72,9 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         self.element = element
         self.material = elem.material
         self.stage = 0
-        self.bounding_cam_clay = BoundingCamClayPoints(material.bounding_cam_clay, 1)
+        self.bounding_surface = BoundingSurfacePoints(
+            material.bounding_cam_clay, material.j2_cyclic_bounding_surface, 1
+        )
         self.pimy_definition = material.pimy_index
         self.pimy = []
         self.pdmy_definition = material.pdmy_index
@@ -88,7 +90,9 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
             self.elastic_tangent = self.pdmy[0].tangent(
                 definitions[self.pdmy_definition], 0, 3, True
             )
-        elif not self.bounding_cam_clay.definition:
+        elif material.j2_cyclic_bounding_surface:
+            self.elastic_tangent = self.bounding_surface.initial_tangent(0)
+        elif not self.bounding_surface.active():
             self.elastic_tangent = _elastic_solid_tangent(material.E, material.nu)
 
         var coordinates = BrickCoordinates(fill=SpatialVector(fill=0.0))
@@ -195,11 +199,11 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
             stress = self.pdmy[0].stress_t.vector()
             if form_tangent:
                 tangent = self.pdmy[0].tangent(definition, self.stage, 3)
-        elif self.bounding_cam_clay.definition:
-            self.bounding_cam_clay.step(0, strain)
-            stress = self.bounding_cam_clay.points[0].stress
+        elif self.bounding_surface.active():
+            self.bounding_surface.step(0, strain)
+            stress = self.bounding_surface.stress(0)
             if form_tangent:
-                tangent = self.bounding_cam_clay.points[0].tangent
+                tangent = self.bounding_surface.tangent(0)
         else:
             stress = _solid_stress(tangent, strain)
         for i in range(32):
@@ -213,8 +217,8 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         u: BrickUPVector,
         definitions: List[PressureDependMultiYieldDef],
     ) -> List[Float64]:
-        if self.bounding_cam_clay.definition:
-            return self.bounding_cam_clay.record(0, want_stress, 3)
+        if self.bounding_surface.active():
+            return self.bounding_surface.record(0, want_stress, 3)
         var result: List[Float64] = []
         var response: SoilVector
         if self.pimy_definition >= 0:
@@ -240,7 +244,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         return result^
 
     def commit(mut self):
-        self.bounding_cam_clay.commit()
+        self.bounding_surface.commit()
         if self.pimy_definition >= 0:
             self.pimy[0].commit(self.stage)
         if self.pdmy_definition >= 0:

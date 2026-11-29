@@ -345,6 +345,13 @@ upgrade under `3.7.1` so both existing dialects pick it up automatically.
   deviatoric strain norm, plastic strain norm, loading radius, and bounding
   radius.
 
+- `J2CyclicBoundingSurface` takes `G`, `K`, `su`, `rho`, `h`, `m`, `h0`,
+  `chi`, and `beta` in Tcl argument order. A staged analysis can specify
+  `j2_cyclic_bounding_surface_stage` as 0 (elastic), 1 (elastoplastic), or 2
+  (viscoelastic). Tcl uses `updateMaterialStage -material tag -stage stage`
+  or `setParameter -value stage -ele tag materialState materialTag`.
+  Route the latter through `material point` for `quad` and `stdBrick`.
+
 ### Multi-domain and live Tcl
 
 Replay keeps a single Tcl interpreter, so script variables and procedures

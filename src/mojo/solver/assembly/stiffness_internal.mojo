@@ -2265,6 +2265,8 @@ def assemble_global_stiffness_and_internal_native_soa[
     domain_time: Optional[Float64] = None,
     update_bearing: Bool = True,
 ) raises:
+    if shell_cache.has_viscous_j2:
+        shell_cache.update_j2_time(domain_time.value() if domain_time else load_scale, dt)
     _zero_vector(F_int)
     backend.zero_matrix()
 

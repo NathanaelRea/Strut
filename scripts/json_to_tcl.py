@@ -1686,6 +1686,10 @@ def main():
                 nu = params["nu"]
                 rho = params.get("rho", 0.0)
                 f.write(f"nDMaterial ElasticIsotropic {mat['id']} {E} {nu} {rho}\n")
+            elif mat["type"] == "J2CyclicBoundingSurface":
+                keys = ("G", "K", "su", "rho", "h", "m", "h0", "chi", "beta")
+                values = _format_list([params[key] for key in keys])
+                f.write(f"nDMaterial J2CyclicBoundingSurface {mat['id']} {values}\n")
             elif mat["type"] == "BoundingCamClay":
                 keys = ("rho", "C", "bulk", "OCR", "mu_o", "alpha", "lambda", "h", "m")
                 values = _format_list([params[key] for key in keys])
@@ -2546,6 +2550,15 @@ def main():
                 )
                 if not isinstance(stage, dict):
                     raise ValueError("analysis.stages entries must be objects")
+                if "j2_cyclic_bounding_surface_stage" in stage:
+                    for elem in elements:
+                        mat = materials.get(elem.get("material"), {})
+                        if mat.get("type") == "J2CyclicBoundingSurface":
+                            f.write(
+                                f"updateMaterialStage -material {mat['id']} "
+                                f"-stage {stage['j2_cyclic_bounding_surface_stage']}\n"
+                            )
+                            break
                 if "bounding_cam_clay_stage" in stage:
                     for elem in elements:
                         mat = materials.get(elem.get("material"), {})

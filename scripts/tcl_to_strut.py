@@ -578,6 +578,7 @@ class TclStrutBuilder:
         self.removed_elements: set[int] = set()
         self.material_stages: dict[int, int] = {}
         self.bounding_cam_clay_stage: int | None = None
+        self.j2_cyclic_bounding_surface_stage: int | None = None
         self.clay_parameter_updates: list[dict] = []
         self.permeability_parameters: dict[int, tuple[int, str]] = {}
         self.permeability_updates: dict[tuple[int, str], float] = {}
@@ -1914,6 +1915,8 @@ class TclStrutBuilder:
             self.last_stage.get("material_stages") != stage.get("material_stages")
             or self.last_stage.get("bounding_cam_clay_stage")
             != stage.get("bounding_cam_clay_stage")
+            or self.last_stage.get("j2_cyclic_bounding_surface_stage")
+            != stage.get("j2_cyclic_bounding_surface_stage")
             or "contact_friction" in stage
         ):
             return False
@@ -3178,6 +3181,22 @@ class TclStrutBuilder:
                 params["rho"] = float(args[4])
             self._upsert_material(
                 {"id": tag, "type": "ElasticIsotropic", "params": params}
+            )
+            return ""
+        if material_type == "J2CyclicBoundingSurface":
+            keys = ("G", "K", "su", "rho", "h", "m", "h0", "chi", "beta")
+            if len(args) != 11:
+                raise self._error(
+                    "J2CyclicBoundingSurface requires tag, G, K, su, rho, h, m, h0, chi and beta",
+                    "nDMaterial",
+                    args,
+                )
+            self._upsert_material(
+                {
+                    "id": tag,
+                    "type": material_type,
+                    "params": dict(zip(keys, map(float, args[2:]))),
+                }
             )
             return ""
         if material_type == "BoundingCamClay":
@@ -8501,6 +8520,10 @@ class TclStrutBuilder:
             ]
         if self.bounding_cam_clay_stage is not None:
             stage["bounding_cam_clay_stage"] = self.bounding_cam_clay_stage
+        if self.j2_cyclic_bounding_surface_stage is not None:
+            stage["j2_cyclic_bounding_surface_stage"] = (
+                self.j2_cyclic_bounding_surface_stage
+            )
         if self.clay_parameter_updates:
             stage["clay_parameter_updates"] = self.clay_parameter_updates
             self.clay_parameter_updates = []
@@ -8615,7 +8638,9 @@ class TclStrutBuilder:
         self.permeability_updates[self.permeability_parameters[int(args[0])]] = value
         return "0"
 
-    def _set_soil_parameter(self, args: tuple[str, ...]) -> str:
+    def _set_soil_parameter(
+        self, args: tuple[str, ...], material_tag: int | None = None
+    ) -> str:
         value = float(args[1])
         arguments = args[3:]
         point = 0
@@ -8659,6 +8684,12 @@ class TclStrutBuilder:
                     point or elem["type"] not in {"fourNodeQuad", "stdBrick"}
                 ):
                     self.bounding_cam_clay_stage = int(value)
+                if (
+                    material["type"] == "J2CyclicBoundingSurface"
+                    and material_tag == material["id"]
+                    and (point or elem["type"] not in {"fourNodeQuad", "stdBrick"})
+                ):
+                    self.j2_cyclic_bounding_surface_stage = int(value)
                 continue
             if material["type"] != "MultiYieldSurfaceClay":
                 continue
@@ -8673,6 +8704,12 @@ class TclStrutBuilder:
         return ""
 
     def _cmd_set_parameter(self, *args: str) -> str:
+        if (
+            len(args) >= 6
+            and args[0] in {"-val", "-value"}
+            and args[-2] == "materialState"
+        ):
+            return self._set_soil_parameter(args[:-1], int(args[-1]))
         if (
             len(args) >= 5
             and args[0] == "-value"
@@ -8841,6 +8878,14 @@ class TclStrutBuilder:
         material = self.materials_by_id.get(tag)
         if material is None:
             # OpenSees registers a domain parameter even when no element matches the tag.
+            return ""
+        if material["type"] == "J2CyclicBoundingSurface":
+            if any(
+                elem.get("material") == tag
+                and elem["type"] in _SOLID_INTEGRATION_POINTS
+                for elem in self.elements
+            ):
+                self.j2_cyclic_bounding_surface_stage = stage
             return ""
         if material["type"] in {"MultiYieldSurfaceClay", "BoundingCamClay"}:
             return ""

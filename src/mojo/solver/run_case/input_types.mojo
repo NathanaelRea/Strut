@@ -16,6 +16,7 @@ from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02P
 from materials.pressure_independ_multi_yield import PressureIndependMultiYieldDef
 from elements.continuum import continuum_nodes
 from materials.bounding_cam_clay import BoundingCamClayDef
+from materials.j2_cyclic_bounding_surface import J2CyclicBoundingSurfaceDef
 from materials.drucker_prager import DruckerPragerDefinition
 from std.collections import Array, List
 from std.pathlib import Path
@@ -367,6 +368,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var nu: Float64
     var rho: Float64
     var bounding_cam_clay: Optional[BoundingCamClayDef]
+    var j2_cyclic_bounding_surface: Optional[J2CyclicBoundingSurfaceDef]
     var drucker_prager: Optional[DruckerPragerDefinition]
     var cross_anisotropic: Array[Float64, 5]
     var viscous_coefficient: Float64
@@ -452,6 +454,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.nu = 0.0
         self.rho = 0.0
         self.bounding_cam_clay = None
+        self.j2_cyclic_bounding_surface = None
         self.drucker_prager = None
         self.cross_anisotropic = Array[Float64, 5](fill=0.0)
         self.viscous_coefficient = 0.0
@@ -535,6 +538,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.nu = copy.nu
         self.rho = copy.rho
         self.bounding_cam_clay = copy.bounding_cam_clay
+        self.j2_cyclic_bounding_surface = copy.j2_cyclic_bounding_surface
         self.drucker_prager = copy.drucker_prager
         self.cross_anisotropic = copy.cross_anisotropic.copy()
         self.viscous_coefficient = copy.viscous_coefficient
@@ -1382,6 +1386,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
     var refresh_static_reference: Bool
     var material_stages: List[MaterialStageInput]
     var bounding_cam_clay_stage: Optional[Int]
+    var j2_cyclic_bounding_surface_stage: Optional[Int]
     var clay_parameter_updates: List[ClayParameterUpdate]
     var has_initial_state_reset: Bool
     var contact_friction: Optional[Bool]
@@ -1414,6 +1419,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.refresh_static_reference = False
         self.material_stages = []
         self.bounding_cam_clay_stage = None
+        self.j2_cyclic_bounding_surface_stage = None
         self.clay_parameter_updates = []
         self.has_initial_state_reset = False
         self.contact_friction = None
@@ -1446,6 +1452,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.refresh_static_reference = copy.refresh_static_reference
         self.material_stages = copy.material_stages.copy()
         self.bounding_cam_clay_stage = copy.bounding_cam_clay_stage
+        self.j2_cyclic_bounding_surface_stage = copy.j2_cyclic_bounding_surface_stage
         self.clay_parameter_updates = copy.clay_parameter_updates.copy()
         self.has_initial_state_reset = copy.has_initial_state_reset
         self.contact_friction = copy.contact_friction
@@ -3558,6 +3565,10 @@ def parse_stage_input_from_native(
         stage.bounding_cam_clay_stage = _json_get_int(
             doc, stage_index, "bounding_cam_clay_stage", 1
         )
+    if _json_has_key(doc, stage_index, "j2_cyclic_bounding_surface_stage"):
+        stage.j2_cyclic_bounding_surface_stage = _json_get_int(
+            doc, stage_index, "j2_cyclic_bounding_surface_stage", 1
+        )
     var clay_updates = _json_key(doc, stage_index, "clay_parameter_updates")
     if _json_has_value(doc, clay_updates):
         for i in range(_json_expect_array_len(doc, clay_updates, "clay parameter updates")):
@@ -4238,6 +4249,19 @@ def parse_case_input_native_from_source(
                 parsed.viscous_coefficient = _json_get_float(doc, params, "eta", 0.0)
                 if _json_has_key(doc, params, "Eneg"):
                     parsed.elastic_negative_modulus = _json_get_float(doc, params, "Eneg", parsed.E)
+            if parsed.type == "J2CyclicBoundingSurface":
+                parsed.rho = _json_get_float(doc, params, "rho", 0.0)
+                parsed.j2_cyclic_bounding_surface = J2CyclicBoundingSurfaceDef(
+                    _json_get_float(doc, params, "G", 0.0),
+                    _json_get_float(doc, params, "K", 0.0),
+                    _json_get_float(doc, params, "su", 0.0),
+                    parsed.rho,
+                    _json_get_float(doc, params, "h", 0.0),
+                    _json_get_float(doc, params, "m", 0.0),
+                    _json_get_float(doc, params, "h0", 0.0),
+                    _json_get_float(doc, params, "chi", 0.0),
+                    _json_get_float(doc, params, "beta", 0.0),
+                )
             if parsed.type == "BoundingCamClay":
                 parsed.rho = _json_get_float(doc, params, "rho", 0.0)
                 parsed.bounding_cam_clay = BoundingCamClayDef(

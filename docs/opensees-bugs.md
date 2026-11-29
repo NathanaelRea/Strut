@@ -53,6 +53,27 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut** Initializes the reference pressure to zero and sets it from the elastic confinement step. The trial tangent follows the OpenSees stress update.
 - **Tests** `strut_parity_geo_bounding_cam_clay_quad` uses a zero pressure coefficient and an explicit elastic confinement stage.
 
+## J2CyclicBoundingSurface uses integer division in the tangent
+
+- **Source** `material/nD/UWmaterials/J2CyclicBoundingSurface.cpp:510–535` and `:726–754`.
+- **Effect** The expression `1 / 3` is zero, so the fourth-order deviatoric operator used in the tangent is the identity matrix. The elastic predictor and viscosity also use the resulting matrix.
+- **Strut** Uses the same stiffness, including the unprojected normal terms.
+- **Tests** `strut_parity_geo_j2_cyclic_bounding_surface_quad` exercises the elastic predictor and subsequent cyclic plastic response.
+
+## J2CyclicBoundingSurface can return stale stress on a small deviatoric increment
+
+- **Source** `material/nD/UWmaterials/J2CyclicBoundingSurface.cpp:295–303`, `:362–368`, and `:417–426`.
+- **Effect** The early return updates the effective stress with the volumetric increment but skips the total stress assignment. The element reads the total stress, which is still the most recent trial value.
+- **Strut** Retains the total stress through the same early-return path.
+- **Tests** `strut_parity_geo_j2_cyclic_bounding_surface_quad` enters the material with zero strain increments during the stage switch.
+
+## J2CyclicBoundingSurface accepts an unused initial hardening parameter
+
+- **Source** `material/nD/UWmaterials/J2CyclicBoundingSurface.cpp:116–128`, `:164–176`, and `:538–542`.
+- **Effect** The factory accepts and stores the argument labeled `k_in`. The hardening function uses only `h` and `m`.
+- **Strut** Accepts the argument as `h0` for Tcl and JSON interchange and follows the reference hardening function.
+- **Tests** `strut_parity_geo_j2_cyclic_bounding_surface_quad`.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

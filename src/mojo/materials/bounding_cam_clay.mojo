@@ -1,5 +1,4 @@
 from std.collections import List
-from std.os import abort
 from std.math import atan, cos, exp, log, pow, sqrt
 from std.utils import StaticTuple
 
@@ -476,45 +475,3 @@ def _strain_norm(vector: SoilVector) -> Float64:
     for i in range(3):
         squared += vector[i] * vector[i] + 0.5 * vector[i + 3] * vector[i + 3]
     return sqrt(squared)
-
-
-struct BoundingCamClayPoints(Copyable, Movable):
-    var definition: Optional[BoundingCamClayDef]
-    var stage: Int
-    var points: List[BoundingCamClayState]
-
-    def __init__(out self, definition: Optional[BoundingCamClayDef] = None, count: Int = 0):
-        self.definition = definition
-        self.stage = 1
-        self.points = []
-        if definition:
-            self.add_points(count)
-
-    def add_points(mut self, count: Int):
-        for _ in range(count):
-            self.points.append(BoundingCamClayState(self.definition.value()))
-
-    def step(mut self, point: Int, strain: SoilVector):
-        self.points[point].set_trial_strain(self.definition.value(), self.stage, strain)
-
-    def commit(mut self):
-        for i in range(len(self.points)):
-            self.points[i].commit()
-
-    def record(
-        self, point: Int, stress: Bool, dimensions: Int, internal: Bool = False
-    ) -> List[Float64]:
-        if point < 0 or point >= len(self.points):
-            abort("BoundingCamClay recorder point out of range")
-        ref material = self.points[point]
-        var result: List[Float64] = []
-        if internal:
-            for i in range(7):
-                result.append(material.state[i])
-        else:
-            var value = material.stress if stress else material.strain
-            if dimensions == 2:
-                return [value[0], value[1], value[3]]
-            for i in range(6):
-                result.append(value[i])
-        return result^

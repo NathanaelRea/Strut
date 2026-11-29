@@ -1219,7 +1219,13 @@ def run_case_input(
                 )
                 shell_cache.update_material_stage(stage_material, update.stage)
             if stage.bounding_cam_clay_stage:
-                shell_cache.update_bounding_cam_clay_stage(stage.bounding_cam_clay_stage.value())
+                shell_cache.update_bounding_surface_stage(
+                    stage.bounding_cam_clay_stage.value(), True
+                )
+            if stage.j2_cyclic_bounding_surface_stage:
+                shell_cache.update_bounding_surface_stage(
+                    stage.j2_cyclic_bounding_surface_stage.value(), False
+                )
             for update in stage.clay_parameter_updates:
                 var id = update.element
                 if id < 0 or id >= len(elem_id_to_index) or elem_id_to_index[id] < 0:
@@ -1246,6 +1252,8 @@ def run_case_input(
             var stage_analysis_targets_pool = stage.analysis_integrator_targets_pool.copy()
             var stage_analysis_solver_chain_pool = stage.analysis_solver_chain_pool.copy()
             var stage_analysis = stage.analysis
+            if shell_cache.has_viscous_j2 and stage_analysis.has_start_time:
+                shell_cache.reset_j2_time(stage_analysis.start_time)
             if (
                 len(shell_cache.contacts) > 0
                 and stage_analysis.system_tag == AnalysisSystemTag.SuperLU
