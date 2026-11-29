@@ -1477,7 +1477,11 @@ def run_static_nonlinear_load_control(
                 )
                 if reuse_loaded_beam_state:
                     force_beam_column2d_scratch.reuse_trial_state = reuse_trial_state
-                    force_beam_column3d_scratch.set_reuse_trial_state(reuse_trial_state)
+                    # The condensed 3D gravity assembly evaluates the force state
+                    # with its transformed displacements.
+                    force_beam_column3d_scratch.set_reuse_trial_state(
+                        reuse_trial_state and not has_transformation_mpc
+                    )
                 if use_native_tangent_assembly:
                     assemble_global_stiffness_and_internal_native_soa(
                         typed_nodes,

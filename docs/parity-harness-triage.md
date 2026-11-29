@@ -51,7 +51,8 @@ DisplacementControl predictor forms its tangent before updating the domain
 Newton updates the domain and forms the unbalance before testing convergence
 (`SRC/analysis/algorithm/equiSolnAlgo/NewtonRaphson.cpp:193`). Strut was
 recomputing the loaded force-beam trial state before the first correction and
-again on subsequent tangent and commit assemblies.
+again on subsequent tangent and commit assemblies. The condensed 3D
+Transformation gravity path retains its existing assembly sequence.
 
 - Ex5 and Ex6 previously took three iterations at the final gravity step
   while OpenSees took four. With the updated sequence, Ex5 Push matches all
@@ -73,7 +74,9 @@ again on subsequent tangent and commit assemblies.
   numberer changed, OpenSees itself changes its iteration count at call 33,
   its status at call 455, and its transverse displacement history by up to
   `8.000e-3`. Using FullGeneral with RCM changes that history by up to
-  `6.779e-2`. The first remaining Strut status difference is at call 454.
+  `6.779e-2`. The retained trial stress fix also affects this cyclic path.
+  The final branch first differs in status at call 456 and issues 781 calls
+  to OpenSees' 780. Both engines still commit 780 steps.
 - Ex7's live and history runs both failed lateral step 22 when Strut's automatic
   cutbacks were off. Batch and history runs could subdivide the displacement
   within a recorder step. With trial-state reuse, live Ex7 completes all 100
