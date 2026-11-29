@@ -1040,6 +1040,8 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
             output = rec.get("output", "continuum_response")
             response = rec["response"]
             if "material_response" in rec:
+                if response == "spring":
+                    response += " " + str(rec["component"])
                 response += " " + rec["material_response"]
             for elem_id in rec["elements"]:
                 f.write(
@@ -2136,6 +2138,7 @@ def main():
             _emit_damping(f, damping)
 
         # Elements (elasticBeamColumn2d, truss, zeroLength, zeroLengthSection, twoNodeLink, fourNodeQuad/bbarQuad, shell)
+        emitted_joint_damage = set()
         for elem in elements:
             if elem["type"] in ("elasticBeamColumn2d", "elasticBeamColumn3d") and (
                 params := sections[elem["section"]]["params"]
@@ -2302,13 +2305,23 @@ def main():
                     "element CoupledZeroLength " + " ".join(map(str, values)) + "\n"
                 )
             elif elem["type"] == "Joint2D":
+                tags = elem.get("joint_damage_tags", [])
+                for tag, args in elem.get("joint_damage_tcl", {}).items():
+                    if tag not in emitted_joint_damage:
+                        f.write("damageModel " + " ".join(args) + "\n")
+                        emitted_joint_damage.add(tag)
+                material_tags = elem["joint_materials"]
+                if len(tags) == 1:
+                    material_tags = material_tags[-1:]
                 values = [
                     elem["id"],
                     *elem["nodes"],
                     elem["center_node"],
-                    *elem["joint_materials"],
+                    *material_tags,
                     elem.get("large_displacement", 0),
                 ]
+                if tags:
+                    values.extend(["-damage", *tags])
                 f.write("element Joint2D " + " ".join(map(str, values)) + "\n")
                 if any(elem.get("center_fix", ())):
                     f.write(

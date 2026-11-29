@@ -276,6 +276,31 @@ _SYSTEM_NAME_ALIASES = {
     "Umfpack": "UmfPack",
 }
 
+_JOINT2D_RESPONSES = {
+    "node": "internalNode",
+    "internalNode": "internalNode",
+    "size": "jointSize",
+    "jointSize": "jointSize",
+    "moment": "moment",
+    "force": "moment",
+    "defo": "deformation",
+    "deformations": "deformation",
+    "deformation": "deformation",
+    "defoANDforce": "deformationANDforce",
+    "deformationANDforce": "deformationANDforce",
+    "deformationsANDforces": "deformationANDforce",
+    "stiff": "stiffness",
+    "stiffness": "stiffness",
+    "plasticRotation": "plasticRotation",
+    "plasticDeformation": "plasticRotation",
+    "damage": "damage",
+    "damages": "damage",
+    "spring": "spring",
+    "material": "spring",
+    "energy": "energy",
+    "Energy": "energy",
+}
+
 _BEAM_COLUMN_JOINT_SPRINGS = (
     "node1barslipl",
     "node1barslipr",
@@ -556,6 +581,7 @@ class TclStrutBuilder:
         self.friction_models: dict[int, dict[str, Any]] = {}
         self.materials: list[dict[str, Any]] = []
         self.materials_by_id: dict[int, dict[str, Any]] = {}
+        self.joint_damage_models: dict[int, dict[str, Any]] = {}
         self.material_ids_by_e: dict[float, int] = {}
         self.sections: list[dict[str, Any]] = []
         self.sections_by_id: dict[int, dict[str, Any]] = {}
@@ -671,6 +697,9 @@ class TclStrutBuilder:
         )
         self.interp.createcommand(
             "frictionModel", self._wrap_command(self._cmd_friction_model)
+        )
+        self.interp.createcommand(
+            "damageModel", self._wrap_command(self._cmd_damage_model)
         )
         self.interp.createcommand(
             "uniaxialMaterial", self._wrap_command(self._cmd_uniaxial_material)
@@ -1052,6 +1081,7 @@ class TclStrutBuilder:
             "test",
             "timeSeries",
             "frictionModel",
+            "damageModel",
             "uniaxialMaterial",
             "updateMaterialStage",
             "updateParameter",
@@ -2933,6 +2963,7 @@ class TclStrutBuilder:
         self.friction_models.clear()
         self.materials.clear()
         self.materials_by_id.clear()
+        self.joint_damage_models.clear()
         self.material_ids_by_e.clear()
         self.sections.clear()
         self.sections_by_id.clear()
@@ -3813,6 +3844,45 @@ class TclStrutBuilder:
             + rotation
         )
         return {"values": normalized}
+
+    def _cmd_damage_model(self, *args: str) -> str:
+        model, tag, *values = args
+        measure = ""
+        if model == "NormalizedPeak" and len(values) == 3:
+            measure = values.pop().lower()
+            if measure in {"plasticdefo", "plasticstrain", "plasticdeformation"}:
+                measure = "plastic"
+            elif measure == "totalenergy":
+                measure = "energy"
+            elif measure in {"strain", "defo"}:
+                measure = "deformation"
+            if measure not in {"force", "deformation", "plastic", "energy"}:
+                raise self._error("invalid NormalizedPeak measure", "damageModel", args)
+        elif (
+            model == "HystereticEnergy"
+            and len(values) == 2
+            or model == "ParkAng"
+            and len(values) == 3
+        ):
+            pass
+        elif model == "Mehanny" and len(values) in {5, 7, 9}:
+            values = [
+                *values,
+                *({5: ["0", "0", "1", "1"], 7: ["1", "1"], 9: []}[len(values)]),
+            ]
+        else:
+            raise self._error(
+                "unsupported Joint2D damage model or argument count",
+                "damageModel",
+                args,
+            )
+        self.joint_damage_models[int(tag)] = {
+            "model": model,
+            "measure": measure,
+            "parameters": [float(v) for v in values],
+            "tcl_args": list(args),
+        }
+        return ""
 
     def _cmd_uniaxial_material(self, *args: str) -> str:
         if len(args) < 2:
@@ -5423,15 +5493,39 @@ class TclStrutBuilder:
             raise self._error("element type is required", "element", args)
         element_type = self._normalize_alias("element", args[0])
         if element_type in {"Joint2D", "joint2D"}:
-            if len(args) not in {9, 13} or "-damage" in args or int(args[-1]) != 0:
+            damage_start = next(
+                (i for i, arg in enumerate(args) if arg.lower() == "-damage"), len(args)
+            )
+            properties, damage_args = args[:damage_start], args[damage_start + 1 :]
+            if len(properties) not in {9, 13} or len(damage_args) not in {
+                0,
+                1 if len(properties) == 9 else 5,
+            }:
                 raise self._error(
-                    "Joint2D requires LrgDsp=0 and supports one panel tag or five spring tags",
-                    "element",
-                    args,
+                    "invalid Joint2D material or damage arguments", "element", args
                 )
-            materials = [int(arg) for arg in args[7:-1]]
+            mode = int(properties[-1])
+            if mode not in {0, 1, 2}:
+                raise self._error("invalid Joint2D LrgDsp", "element", args)
+            materials = [int(arg) for arg in properties[7:-1]]
             if len(materials) == 1:
                 materials = [0, 0, 0, 0, *materials]
+            damage_tags = [int(arg) for arg in damage_args]
+            for tag in damage_tags:
+                if tag and tag not in self.joint_damage_models:
+                    raise self._error(
+                        "Joint2D damage model is undefined", "element", args
+                    )
+            # The short syntax resolves its damage tag in an inner scope and
+            # never passes that model to the joint constructor.
+            damage = (
+                [
+                    self.joint_damage_models.get(tag) if tag and material else None
+                    for tag, material in zip(damage_tags, materials)
+                ]
+                if len(damage_tags) == 5
+                else []
+            )
             self.elements.append(
                 {
                     "id": int(args[1]),
@@ -5439,7 +5533,14 @@ class TclStrutBuilder:
                     "nodes": [int(arg) for arg in args[2:6]],
                     "center_node": int(args[6]),
                     "joint_materials": materials,
-                    "large_displacement": 0,
+                    "large_displacement": mode,
+                    "joint_damage": damage,
+                    "joint_damage_tags": damage_tags,
+                    "joint_damage_tcl": {
+                        str(tag): self.joint_damage_models[tag]["tcl_args"]
+                        for tag in damage_tags
+                        if tag
+                    },
                 }
             )
             return ""
@@ -7056,6 +7157,34 @@ class TclStrutBuilder:
                     "Element recorder response is required", "recorder", args
                 )
             kind = remainder[0]
+            if elements and all(
+                element_by_id[e]["type"] == "Joint2D" for e in elements
+            ):
+                joint_response = _JOINT2D_RESPONSES.get(kind.lstrip("-"))
+                if joint_response:
+                    for element in elements:
+                        recorder = {
+                            "type": "continuum_response",
+                            "elements": [element],
+                            "response": joint_response,
+                            "output": output,
+                            "raw_path": raw_file,
+                            "include_time": include_time,
+                            **sampling,
+                        }
+                        if joint_response == "spring":
+                            if len(remainder) != 3:
+                                raise self._error(
+                                    "Joint2D spring recorder requires a spring and response",
+                                    "recorder",
+                                    args,
+                                )
+                            recorder["component"] = int(remainder[1])
+                            recorder["material_response"] = remainder[2]
+                        if "precision" in options:
+                            recorder["precision"] = options["precision"]
+                        self._append_recorder(recorder)
+                    return ""
             if elements and all(
                 element_by_id[e]["type"] == "beamColumnJoint" for e in elements
             ):

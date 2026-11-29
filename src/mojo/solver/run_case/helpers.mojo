@@ -4750,6 +4750,7 @@ def _solid_response_for_recorder(
             recorder.continuum_response,
             recorder.integration_point,
             recorder.continuum_material_response,
+            u,
         )
     if recorder.type_tag == RecorderTypeTag.SfiWallResponse:
         if elem.type_tag != ElementTypeTag.SFIMVLEM:

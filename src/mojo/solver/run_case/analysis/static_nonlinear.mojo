@@ -1,3 +1,9 @@
+from tag_types import ConstraintHandlerTag
+from solver.run_case.joint2d_transform import (
+    Joint2DStep,
+    project_joint2d_arms,
+    refresh_joint2d_scatter,
+)
 from solver.assembly.frame_mass import clear_frame_excitation
 from solver.run_case.nonlinear_acceleration import (
     AccelerationOptions,
@@ -874,7 +880,7 @@ def run_static_nonlinear_load_control(
     mpc_slave_dof: List[Bool],
     mpc_row_offsets: List[Int],
     mpc_dof_pool: List[Int],
-    mpc_coeff_pool: List[Float64],
+    base_mpc_coeff_pool: List[Float64],
     constrained: List[Bool],
     mut force_beam_column3d_scratch: Frame3dAssemblyScratch,
     mut runtime_metrics: RuntimeProfileMetrics,
@@ -961,6 +967,12 @@ def run_static_nonlinear_load_control(
             break
     var use_penalty = analysis.constraints == "Penalty"
     var has_transformation_mpc = base_has_transformation_mpc and not use_penalty
+    ref joint_arms = shell_cache.continuum.joint2d_arms
+    var use_joint_constraint = (
+        len(joint_arms) > 0 and analysis.constraints_tag == ConstraintHandlerTag.Transformation
+    )
+    var joint_step = Joint2DStep()
+    var mpc_coeff_pool = base_mpc_coeff_pool.copy()
     var penalty = PenaltyConstraints()
     var penalty_free: List[Int] = []
     var penalty_free_index: List[Int] = []
@@ -1309,6 +1321,19 @@ def run_static_nonlinear_load_control(
             var t_step_start = Int(perf_counter_ns())
             var step_start_us = (t_step_start - t0) // 1000
             _append_event(events, events_need_comma, "O", frame_nonlinear_step, step_start_us)
+        if use_joint_constraint:
+            joint_step.begin(
+                joint_arms, u, constrained, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
+            )
+            if needs_sparse_global_matrix:
+                refresh_joint2d_scatter(
+                    sparse_assembler.scatter,
+                    elem_dof_pool,
+                    free_index,
+                    mpc_row_offsets,
+                    mpc_dof_pool,
+                    mpc_coeff_pool,
+                )
         var step_size = current_step_size
         if adaptive_step:
             step_size = adapt_static_increment(
@@ -1339,6 +1364,8 @@ def run_static_nonlinear_load_control(
                 mpc_coeff_pool,
                 len(prescribed_dofs) > 0,
             )
+            if use_joint_constraint:
+                joint_step.restore(joint_arms, u)
         _update_active_nodal_load(F_const, F_pattern, scale, F_step)
         if len(additional_plain_loads) > 0:
             add_plain_pattern_nodal_loads(
@@ -1364,6 +1391,12 @@ def run_static_nonlinear_load_control(
                 time_series_values,
                 time_series_times,
             )
+        if use_joint_constraint:
+            var collapsed = _collapse_vector_by_mpc(
+                F_step, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
+            )
+            for row in free:
+                F_step[row] = collapsed[row]
         if do_profile:
             var t_reset_start = Int(perf_counter_ns())
             _append_event(
@@ -2019,6 +2052,10 @@ def run_static_nonlinear_load_control(
                     var value = u[idx] + du
                     u[idx] = value
                 if has_transformation_mpc:
+                    if use_joint_constraint:
+                        joint_step.prepare_increment(
+                            joint_arms, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
+                        )
                     _enforce_mpc_values(
                         u,
                         constrained,
@@ -2028,6 +2065,8 @@ def run_static_nonlinear_load_control(
                         mpc_coeff_pool,
                         len(prescribed_dofs) > 0,
                     )
+                    if use_joint_constraint:
+                        joint_step.restore(joint_arms, u)
                 var line_search = attempt_algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
                 var check_updated_residual = test_needs_updated_residual(attempt_test_mode)
                 var check_bfgs_residual = bfgs and checks_residual and not refresh_tangent
@@ -2122,6 +2161,10 @@ def run_static_nonlinear_load_control(
                         for i in range(free_count):
                             u[free[i]] += delta_eta * u_f[i]
                         if has_transformation_mpc:
+                            if use_joint_constraint:
+                                joint_step.prepare_increment(
+                                    joint_arms, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
+                                )
                             _enforce_mpc_values(
                                 u,
                                 constrained,
@@ -2131,6 +2174,8 @@ def run_static_nonlinear_load_control(
                                 mpc_coeff_pool,
                                 len(prescribed_dofs) > 0,
                             )
+                            if use_joint_constraint:
+                                joint_step.restore(joint_arms, u)
                         F_int_reaction = _static_load_control_residual(
                             typed_nodes,
                             typed_elements,
@@ -2397,6 +2442,8 @@ def run_static_nonlinear_load_control(
             force_basic_q,
             force_beam_column2d_scratch.u_local,
         )
+        if use_joint_constraint:
+            project_joint2d_arms(joint_arms, u)
         var sfi_reactions_updated = False
         for r in range(len(recorders)):
             var rec = recorders[r]
@@ -3025,7 +3072,7 @@ def run_static_nonlinear_displacement_control(
     mpc_slave_dof: List[Bool],
     mpc_row_offsets: List[Int],
     mpc_dof_pool: List[Int],
-    mpc_coeff_pool: List[Float64],
+    base_mpc_coeff_pool: List[Float64],
     mut force_beam_column3d_scratch: Frame3dAssemblyScratch,
     mut runtime_metrics: RuntimeProfileMetrics,
     mut session: SessionProgress,
@@ -3123,6 +3170,12 @@ def run_static_nonlinear_displacement_control(
             break
     var use_penalty = analysis.constraints == "Penalty"
     var has_transformation_mpc = base_has_transformation_mpc and not use_penalty
+    ref joint_arms = shell_cache.continuum.joint2d_arms
+    var use_joint_constraint = (
+        len(joint_arms) > 0 and analysis.constraints_tag == ConstraintHandlerTag.Transformation
+    )
+    var joint_step = Joint2DStep()
+    var mpc_coeff_pool = base_mpc_coeff_pool.copy()
     var penalty = PenaltyConstraints()
     var penalty_free: List[Int] = []
     var no_series_data: List[Float64] = []
@@ -3364,6 +3417,12 @@ def run_static_nonlinear_displacement_control(
     var load_factor = analysis.start_time
     var path_previous_increment = session.path_increment
     var has_pattern_reference_load = False
+    if use_joint_constraint:
+        var initial_pattern = _collapse_vector_by_mpc(
+            F_pattern, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
+        )
+        for i in range(free_count):
+            F_pattern_free[i] = initial_pattern[free[i]]
     for i in range(free_count):
         if abs(F_pattern_free[i]) > 0.0:
             has_pattern_reference_load = True
@@ -3620,6 +3679,29 @@ def run_static_nonlinear_displacement_control(
             var t_step_start = Int(perf_counter_ns())
             var step_start_us = (t_step_start - t0) // 1000
             _append_event(events, events_need_comma, "O", frame_nonlinear_step, step_start_us)
+        if use_joint_constraint:
+            joint_step.begin(
+                joint_arms, u, constrained, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
+            )
+            if needs_sparse_global_matrix:
+                refresh_joint2d_scatter(
+                    sparse_assembler.scatter,
+                    elem_dof_pool,
+                    free_index_native,
+                    mpc_row_offsets,
+                    mpc_dof_pool,
+                    mpc_coeff_pool,
+                )
+            var pattern = _collapse_vector_by_mpc(
+                F_pattern, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
+            )
+            var held = _collapse_vector_by_mpc(
+                F_const, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
+            )
+            for i in range(free_count):
+                F_const_free[i] = held[free[i]]
+                F_pattern_free[i] = pattern[free[i]]
+                aug_load_column_free[i] = -load_scale_derivative * F_pattern_free[i]
         if has_transformation_mpc:
             _enforce_mpc_values(
                 u,
@@ -3629,6 +3711,8 @@ def run_static_nonlinear_displacement_control(
                 mpc_dof_pool,
                 mpc_coeff_pool,
             )
+            if use_joint_constraint:
+                joint_step.restore(joint_arms, u)
 
         var target: Float64
         if path_active:
@@ -4595,6 +4679,10 @@ def run_static_nonlinear_displacement_control(
                             else:
                                 displacement_updates += 1
                         if has_transformation_mpc:
+                            if use_joint_constraint:
+                                joint_step.prepare_increment(
+                                    joint_arms, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
+                                )
                             _enforce_mpc_values(
                                 u,
                                 constrained,
@@ -4603,6 +4691,8 @@ def run_static_nonlinear_displacement_control(
                                 mpc_dof_pool,
                                 mpc_coeff_pool,
                             )
+                            if use_joint_constraint:
+                                joint_step.restore(joint_arms, u)
                         var line_search = (
                             iteration_algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
                         )
@@ -4762,6 +4852,13 @@ def run_static_nonlinear_displacement_control(
                                             u[free[i]] += delta_eta * sol_aug[i]
                                         load_factor += delta_eta * sol_aug[free_count]
                                     if has_transformation_mpc:
+                                        if use_joint_constraint:
+                                            joint_step.prepare_increment(
+                                                joint_arms,
+                                                mpc_row_offsets,
+                                                mpc_dof_pool,
+                                                mpc_coeff_pool,
+                                            )
                                         _enforce_mpc_values(
                                             u,
                                             constrained,
@@ -4770,6 +4867,8 @@ def run_static_nonlinear_displacement_control(
                                             mpc_dof_pool,
                                             mpc_coeff_pool,
                                         )
+                                        if use_joint_constraint:
+                                            joint_step.restore(joint_arms, u)
                                     _static_displacement_control_residual(
                                         typed_nodes,
                                         typed_elements,
@@ -5225,6 +5324,8 @@ def run_static_nonlinear_displacement_control(
                     domain_time=load_factor,
                 )
 
+        if use_joint_constraint:
+            project_joint2d_arms(joint_arms, u)
         var sfi_reactions_updated = False
         for r in range(len(recorders)):
             var rec = recorders[r]

@@ -1,3 +1,4 @@
+from elements.joint2d_damage import Joint2DDamageDef
 from elements.beam_integration import BeamPointQuadrature
 from std.utils import StaticTuple
 from solver.run_case.nonlinear_acceleration import (
@@ -663,6 +664,7 @@ struct ElementInput(Copyable, Movable):
     var joint_center_fix: Int
     var joint_large_displacement: Int
     var joint_materials: List[Int]
+    var joint_damage: List[Optional[Joint2DDamageDef]]
     var joint_height_factor: Float64
     var joint_width_factor: Float64
     var area: Float64
@@ -800,6 +802,7 @@ struct ElementInput(Copyable, Movable):
         self.joint_center_fix = 0
         self.joint_large_displacement = 0
         self.joint_materials = []
+        self.joint_damage = []
         self.joint_height_factor = 1.0
         self.joint_width_factor = 1.0
         self.area = 0.0
@@ -4596,6 +4599,27 @@ def parse_case_input_native_from_source(
             for i in range(5):
                 var tag = _json_int_value(doc, doc.array_item(joint_mats, i), "Joint2D material")
                 parsed.joint_materials.append(-1 if i < 4 and tag == 0 else tag)
+            var damage = _json_key(doc, elem, "joint_damage")
+            if _json_has_value(doc, damage):
+                var count = _json_expect_array_len(doc, damage, "Joint2D damage")
+                for i in range(count):
+                    var entry = doc.array_item(damage, i)
+                    if not _json_has_value(doc, entry):
+                        parsed.joint_damage.append(None)
+                        continue
+                    var model = _json_get_string(doc, entry, "model", "")
+                    var measure = _json_get_string(doc, entry, "measure", "")
+                    var values = _json_key(doc, entry, "parameters")
+                    var args: List[Float64] = []
+                    for j in range(
+                        _json_expect_array_len(doc, values, "Joint2D damage parameters")
+                    ):
+                        args.append(
+                            _json_number_value(
+                                doc, doc.array_item(values, j), "Joint2D damage parameter"
+                            )
+                        )
+                    parsed.joint_damage.append(Joint2DDamageDef(model, measure, args^))
         var mat_ids = _json_key(doc, elem, "materials")
         if _json_has_value(doc, mat_ids):
             var material_count = _json_expect_array_len(doc, mat_ids, "element materials")

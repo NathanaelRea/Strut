@@ -70,8 +70,8 @@ def expand_joint2d_center_nodes(mut input: CaseInput) raises:
         var center = elem.joint_center
         if center < 0 or center in original_nodes:
             abort("Joint2D center must be a new node tag")
-        if elem.joint_large_displacement != 0:
-            abort("Joint2D currently requires LrgDsp=0")
+        if elem.joint_large_displacement < 0 or elem.joint_large_displacement > 2:
+            abort("Joint2D LrgDsp must be 0, 1, or 2")
         var tags: List[Int] = [elem.node_1, elem.node_2, elem.node_3, elem.node_4]
         for tag in tags:
             if tag not in original_nodes:

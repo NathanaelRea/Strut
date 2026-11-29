@@ -1,3 +1,4 @@
+from solver.run_case.joint2d_transform import Joint2DArm
 from elements.joint2d import Joint2D, Joint2DSpring
 from elements.beam_column_joint import BeamColumnJoint
 from elements.zero_length_nd import prepare_zero_length_nd
@@ -71,6 +72,7 @@ def _compute_continuum(
 
 struct ContinuumAssemblyCache(Movable):
     var nonlinear: List[Int]
+    var joint2d_arms: List[Joint2DArm]
     var accumulated_joint_deformation: List[Float64]
     var index_by_element: List[Int]
     var entries: List[ContinuumAssemblyEntry]
@@ -78,13 +80,19 @@ struct ContinuumAssemblyCache(Movable):
 
     def __init__(out self):
         self.nonlinear = []
+        self.joint2d_arms = []
         self.accumulated_joint_deformation = []
         self.index_by_element = []
         self.entries = []
         self.work = ParallelElementWork()
 
     def record_response(
-        mut self, element: Int, response: String, component: Int, material_response: String
+        mut self,
+        element: Int,
+        response: String,
+        component: Int,
+        material_response: String,
+        u: List[Float64],
     ) -> List[Float64]:
         var index = self.index_by_element[element]
         if index < 0:
@@ -93,6 +101,10 @@ struct ContinuumAssemblyCache(Movable):
         if entry.element.beam_column_joint:
             return entry.element.beam_column_joint.value().record(
                 response, component, material_response, self.accumulated_joint_deformation
+            )
+        if entry.element.joint2d:
+            return entry.element.joint2d.value().record(
+                response, component, material_response, entry.gather(u)
             )
         abort("continuum response is unsupported for this element")
 
@@ -128,22 +140,47 @@ struct ContinuumAssemblyCache(Movable):
                 var springs: List[Joint2DSpring] = []
                 for j in range(4):
                     var tag = elem.joint_materials[j]
+                    self.joint2d_arms.append(
+                        Joint2DArm(
+                            dofs[3 * j],
+                            dofs[12],
+                            coords[j][0] - coords[4][0],
+                            coords[j][1] - coords[4][1],
+                            elem.joint_large_displacement,
+                            tag < 0,
+                        )
+                    )
                     if tag >= 0:
                         var retained = 17 if j % 2 == 0 else 14
                         springs.append(
                             Joint2DSpring(
-                                3 * j + 2, retained, uniaxial_defs[uniaxial_def_by_id[tag]]
+                                3 * j + 2,
+                                retained,
+                                uniaxial_defs[uniaxial_def_by_id[tag]],
+                                elem.joint_damage[j].copy() if len(elem.joint_damage) > j else None,
                             )
                         )
                 springs.append(
                     Joint2DSpring(
-                        17, 14, uniaxial_defs[uniaxial_def_by_id[elem.joint_materials[4]]]
+                        17,
+                        14,
+                        uniaxial_defs[uniaxial_def_by_id[elem.joint_materials[4]]],
+                        elem.joint_damage[4].copy() if len(elem.joint_damage) > 4 else None,
                     )
                 )
                 self.index_by_element[i] = len(self.entries)
                 self.nonlinear.append(len(self.entries))
                 max_dofs = max(max_dofs, elem.dof_count)
-                var solid = prepare_joint2d_element(elem.dof_count, Joint2D(springs^))
+                var solid = prepare_joint2d_element(
+                    elem.dof_count,
+                    Joint2D(
+                        springs^,
+                        coords[2][0] - coords[0][0],
+                        coords[2][1] - coords[0][1],
+                        coords[3][0] - coords[1][0],
+                        coords[3][1] - coords[1][1],
+                    ),
+                )
                 self.entries.append(ContinuumAssemblyEntry(i, dofs^, solid^))
                 continue
             if elem.type == "beamColumnJoint":

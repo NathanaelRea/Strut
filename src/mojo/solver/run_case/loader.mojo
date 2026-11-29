@@ -3940,7 +3940,15 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             mpc_dof_pool[base + 2] = mpc_row_dof_3[i]
             mpc_coeff_pool[base + 2] = mpc_row_coeff_3[i]
 
-    if not root_uses_penalty:
+    var joint2d_static = (
+        len(shell_cache.continuum.joint2d_arms) > 0
+        and (
+            analysis_type_tag == AnalysisTypeTag.StaticNonlinear
+            or analysis_type_tag == AnalysisTypeTag.Staged
+        )
+        and constraints_handler_tag == ConstraintHandlerTag.Transformation
+    )
+    if not root_uses_penalty and not joint2d_static:
         F_total = _collapse_vector_by_mpc(F_total, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool)
 
     var active_index_by_dof: List[Int] = []

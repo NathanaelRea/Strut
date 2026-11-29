@@ -620,3 +620,7 @@ The `elem_beam_column_joint_recorders_2d` and
 histories over cyclic loading. The `elem_beam_column_joint_fallback_3d` case
 exercises the local line search and substep cutback when the spring response
 changes rapidly.
+
+The Joint2D recorder cases cover the Transformation handler’s static
+displacement reset, both time-varying arm modes with a connected truss, and
+cyclic NormalizedPeak, ParkAng, Mehanny, and HystereticEnergy histories.

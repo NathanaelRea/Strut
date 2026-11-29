@@ -198,11 +198,12 @@ Each entry gives the source location, the effect, what Strut does, and where it 
   resulting arm displacement snapshots can reflect the current step
   increment for an otherwise free retained rotation. The center rotation
   and released arm rotation retain their full history.
-- **Strut:** The reduction evaluates the full displacement of each arm.
-  Parity for the affected OpenSees constrained arm snapshots is outstanding.
-- **Tests:** `strut_parity_elem_joint2d_panel` and
-  `strut_parity_elem_joint2d_springs` check the center and released arm
-  rotation histories with fixed center DOFs.
+- **Strut:** The static Transformation reduction resets all controlled rows
+  of the arm when any retained equation is fixed. It applies the subsequent
+  Newton increments using the same retained degrees of freedom.
+- **Tests:** `strut_parity_elem_joint2d_recorders` checks both constrained
+  arms as well as the center and released rotation. The large-displacement
+  cases exercise the same reset with time-varying arm coefficients.
 
 ## Commands the pinned binary rejects or crashes on
 
@@ -247,3 +248,25 @@ external and internal displacements to everything previously recorded, even
 across joints in the same model. Strut carries the accumulator across calls
 in the assembly cache. `elem_beam_column_joint_recorders_3d` covers the
 accumulating response through multiple cyclic reversals.
+
+### Joint2D short-syntax damage and Kratzig history
+
+In `SRC/element/joint/Joint2D.cpp:305`, the short syntax declares a second
+panel damage pointer inside the lookup block. The pointer given to the element
+remains null, so the damage recorder reports zero even though Tcl required a
+registered damage tag. Strut validates the tag and leaves the spring without
+a damage model for this syntax. `elem_joint2d_short_damage` verifies the zero
+history. The long syntax copies the supplied damage models to their springs.
+
+In `SRC/damage/Kratzig.cpp:68–194`, most sign branches leave some of the
+positive and negative history variables uninitialized, then use them in the
+damage calculation and assign them to committed history. The pinned binary
+reads those variables from floating-point registers with no preceding write
+on the first positive branch. Strut rejects Kratzig for Joint2D because that
+response has no defined source behavior to reproduce.
+
+`SRC/damage/HystereticEnergy.cpp:91–143` selects its excursion update with
+exact comparisons against zero. Near an elastic branch, it also restores all
+recoverable energy when subtraction produces a negative roundoff remainder.
+Strut retains these comparisons. The hysteretic energy case crosses zero
+between committed steps and yields both springs on the first step.
