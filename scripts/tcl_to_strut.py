@@ -5729,12 +5729,9 @@ class TclStrutBuilder:
             integration_args = (
                 tuple(self.interp.tk.splitlist(args[5])) if len(args) >= 6 else ()
             )
-            if mixed and "-geomNonlinear" in args:
-                raise self._error(
-                    "mixedBeamColumn internal geometric nonlinearity is unsupported",
-                    "element",
-                    args,
-                )
+            mixed_geom_nonlinear = mixed and "-geomNonlinear" in args
+            if mixed_geom_nonlinear:
+                args = tuple(arg for arg in args if arg != "-geomNonlinear")
             if mixed and "-doRayleigh" in args:
                 index = args.index("-doRayleigh")
                 if index + 1 >= len(args) or args[index + 1] != "1":
@@ -5824,6 +5821,11 @@ class TclStrutBuilder:
                         "params": {
                             **sec["params"],
                             ("mixed_elastic" if mixed else "elastic_force"): True,
+                            **(
+                                {"mixed_geom_nonlinear": True}
+                                if mixed_geom_nonlinear
+                                else {}
+                            ),
                         },
                     },
                     generated=True,

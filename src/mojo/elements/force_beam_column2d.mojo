@@ -1,8 +1,10 @@
+from elements.mixed_beam_column_geometry import mixed_elastic_geometric_response
 from elements.mixed_beam_column_elastic import mixed_elastic_bending
 from std.collections import List
 from std.math import atan2, hypot, sqrt
 from std.os import abort
 from std.time import perf_counter_ns
+from std.utils import StaticTuple
 
 from elements.beam_loads import beam2d_basic_fixed_end_and_reactions, beam2d_section_load_response
 from elements.beam_integration import BeamIntegrationCache, beam_integration_cache_ensure
@@ -2074,6 +2076,66 @@ def elastic_beam_column2d_global_tangent_and_internal[
     )
     var ea = sec.E * sec.A
     var ei = sec.E * sec.I
+    if sec.mixed_elastic and sec.mixed_geom_nonlinear:
+        beam_integration_cache_ensure(scratch.integration_cache, integration, num_int_pts)
+        var loads: List[List[Float64]] = []
+        for ip in range(num_int_pts):
+            var load = beam2d_section_load_response(
+                element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+                elem_index,
+                load_scale,
+                scratch.integration_cache.xis[ip] * length,
+                length,
+                include_point_loads=False,
+            )
+            loads.append([load[0], load[1]])
+        var current_length = length + axial if geom_transf == "Corotational" else length
+        var q: List[Float64] = []
+        var force: List[Float64] = []
+        var tangent: List[List[Float64]] = []
+        mixed_elastic_geometric_response(
+            length,
+            current_length,
+            scratch.integration_cache,
+            [axial, v1, v2],
+            [ea, ei],
+            loads,
+            q,
+            force,
+            tangent,
+        )
+        _force_beam_column2d_basic_to_global(
+            -1,
+            length,
+            c,
+            s,
+            scratch.u_local,
+            geom_transf,
+            force[0],
+            force[1],
+            force[2],
+            tangent[0][0],
+            tangent[0][1],
+            tangent[0][2],
+            tangent[1][0],
+            tangent[1][1],
+            tangent[1][2],
+            tangent[2][0],
+            tangent[2][1],
+            tangent[2][2],
+            fixed,
+            scratch.basic_map_cache,
+            k_global,
+            f_global,
+        )
+        if len(cbdi_state) >= 6:
+            cbdi_state[3] = v1
+            cbdi_state[4] = v2
+            cbdi_state[5] = current_length
+        scratch.mixed_end_force = StaticTuple[Float64, 3](force[0], force[1], force[2])
+        return (q[0], -q[1], q[2])
     if sec.cbdi.enabled():
         beam_integration_cache_ensure(scratch.integration_cache, integration, num_int_pts)
         # OpenSees CBDI2d includes fixed-end reactions in the transform,

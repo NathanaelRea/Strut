@@ -123,6 +123,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
     var Iy: Float64
     var G: Float64
     var J: Float64
+    var mixed_geom_nonlinear: Bool
     var mixed_elastic: Bool
     var elastic_force: Bool
     var timoshenko: Bool
@@ -164,6 +165,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.Iy = 0.0
         self.G = 0.0
         self.J = 0.0
+        self.mixed_geom_nonlinear = False
         self.mixed_elastic = False
         self.elastic_force = False
         self.timoshenko = False
@@ -205,6 +207,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.Iy = 0.0
         self.G = 0.0
         self.J = 0.0
+        self.mixed_geom_nonlinear = False
         self.mixed_elastic = False
         self.elastic_force = False
         self.timoshenko = False
@@ -3859,6 +3862,7 @@ def parse_case_input_native_from_source(
                 parsed.G = _json_get_float(doc, params, "G", 0.0)
             if _json_has_key(doc, params, "J"):
                 parsed.J = _json_get_float(doc, params, "J", 0.0)
+            parsed.mixed_geom_nonlinear = _json_get_bool(doc, params, "mixed_geom_nonlinear", False)
             parsed.mixed_elastic = _json_get_bool(doc, params, "mixed_elastic", False)
             parsed.elastic_force = _json_get_bool(doc, params, "elastic_force", False)
             parsed.timoshenko = _json_get_bool(doc, params, "timoshenko", False)

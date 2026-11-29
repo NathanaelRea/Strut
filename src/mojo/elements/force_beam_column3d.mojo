@@ -1,3 +1,4 @@
+from elements.mixed_beam_column_geometry import mixed_elastic_geometric_response
 from elements.mixed_beam_column_elastic import mixed_elastic_bending
 from elements.fiber_beam_shear_3d import FiberBeamShear3D
 from elements.force_beam_column_cbdi import CbdiSettings, cbdi_elastic_basic_state
@@ -52,6 +53,7 @@ struct ForceBeamColumn3dScratch(Copyable, Movable):
     var integration_cache: BeamIntegrationCache
     var R: Beam3dMat3
     var u_local: Beam3dVec12
+    var mixed_geometry: StaticTuple[Float64, 5]
     var mixed_section_force: StaticTuple[Float64, 6]
     var elastic_basic_force: StaticTuple[Float64, 6]
     var section_load_axial: List[Float64]
@@ -114,6 +116,7 @@ struct ForceBeamColumn3dScratch(Copyable, Movable):
         self.corotational_states = []
         self.integration_cache = BeamIntegrationCache()
         self.R = Beam3dMat3(fill=0.0)
+        self.mixed_geometry = StaticTuple[Float64, 5](fill=0.0)
         self.mixed_section_force = StaticTuple[Float64, 6](fill=0.0)
         self.elastic_basic_force = StaticTuple[Float64, 6](fill=0.0)
         self.u_local = Beam3dVec12(fill=0.0)
@@ -1789,6 +1792,7 @@ def force_beam_column3d_global_tangent_and_internal(
     cbdi: CbdiSettings = CbdiSettings(0, 0.0),
     elastic_force: Bool = False,
     mixed_elastic: Bool = False,
+    mixed_geom_nonlinear: Bool = False,
 ):
     _ensure_force_beam_column3d_geometry_cache(
         elem_index, x1, y1, z1, x2, y2, z2, has_vecxz, vecxz_x, vecxz_y, vecxz_z, scratch
@@ -1962,7 +1966,7 @@ def force_beam_column3d_global_tangent_and_internal(
     var q_basic_3 = k_y[0] * v_basic_3 + k_y[1] * v_basic_4 + k_y[3]
     var q_basic_4 = k_y[1] * v_basic_3 + k_y[2] * v_basic_4 + k_y[4]
     var q_basic_5 = torsion_k * torsion_basic
-    if mixed_elastic:
+    if mixed_elastic and not mixed_geom_nonlinear:
         beam_integration_cache_ensure(scratch.integration_cache, integration, num_int_pts)
         var moments_y: List[Float64] = []
         var moments_z: List[Float64] = []
@@ -2007,6 +2011,51 @@ def force_beam_column3d_global_tangent_and_internal(
     scratch.k_basic_flat[19] = k_y[1]
     scratch.k_basic_flat[23] = k_y[1]
     scratch.k_basic_flat[24] = k_y[2]
+    if mixed_elastic and mixed_geom_nonlinear:
+        beam_integration_cache_ensure(scratch.integration_cache, integration, num_int_pts)
+        var loads: List[List[Float64]] = []
+        for ip in range(num_int_pts):
+            var load = beam3d_section_load_response(
+                element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+                elem_index,
+                load_scale,
+                scratch.integration_cache.xis[ip] * L,
+                L,
+            )
+            loads.append([load[0], load[2], load[1]])
+        var current_length = corotational.value().length if geom_transf == "Corotational" else L
+        var q: List[Float64] = []
+        var force: List[Float64] = []
+        var tangent: List[List[Float64]] = []
+        mixed_elastic_geometric_response(
+            L,
+            current_length,
+            scratch.integration_cache,
+            [v_basic_0, v_basic_1, v_basic_2, v_basic_3, v_basic_4],
+            [E * A, E * Iz, E * Iy],
+            loads,
+            q,
+            force,
+            tangent,
+        )
+        torsion_k = G * J / current_length
+        q_basic_0 = force[0]
+        q_basic_1 = force[1]
+        q_basic_2 = force[2]
+        q_basic_3 = force[3]
+        q_basic_4 = force[4]
+        q_basic_5 = torsion_k * torsion_basic
+        scratch.mixed_section_force = StaticTuple[Float64, 6](
+            q[0], -q[1], q[2], -q[3], q[4], q_basic_5
+        )
+        scratch.mixed_geometry = StaticTuple[Float64, 5](
+            current_length, v_basic_1, v_basic_2, v_basic_3, v_basic_4
+        )
+        for i in range(5):
+            for j in range(5):
+                scratch.k_basic_flat[_mat5_index(i, j)] = tangent[i][j]
     if cbdi.enabled():
         beam_integration_cache_ensure(scratch.integration_cache, integration, num_int_pts)
         var loads: List[List[Float64]] = []

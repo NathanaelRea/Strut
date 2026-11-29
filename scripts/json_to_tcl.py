@@ -2206,9 +2206,14 @@ def main():
                     element_cmd = "mixedBeamColumn"
                 if elem.get("cbdi"):
                     element_cmd = "forceBeamColumnCBDI"
+                geometry_option = (
+                    " -geomNonlinear"
+                    if sec["params"].get("mixed_geom_nonlinear")
+                    else ""
+                )
                 f.write(
                     f"element {element_cmd} {elem['id']} {n1} {n2} {transf_tag} {int_tag}"
-                    f"{_element_mass_option(elem)}\n"
+                    f"{_element_mass_option(elem)}{geometry_option}\n"
                 )
             elif elem["type"] == "elasticBeamColumn3d":
                 sec = sections[elem["section"]]

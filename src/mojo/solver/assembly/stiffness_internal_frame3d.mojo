@@ -202,6 +202,7 @@ def _frame3d_element_tangent_and_force(
                 elem.cbdi,
                 sec.elastic_force,
                 sec.mixed_elastic,
+                sec.mixed_geom_nonlinear,
             )
         else:
             disp_beam_column3d_global_tangent_and_internal(
@@ -858,6 +859,7 @@ def _assemble_frame3d_soa_indices(
                         elem.cbdi,
                         sec.elastic_force,
                         sec.mixed_elastic,
+                        sec.mixed_geom_nonlinear,
                     )
                 else:
                     disp_beam_column3d_global_tangent_and_internal(
@@ -1184,6 +1186,7 @@ def _assemble_frame3d_element[
                     elem.cbdi,
                     sec.elastic_force,
                     sec.mixed_elastic,
+                    sec.mixed_geom_nonlinear,
                 )
             else:
                 disp_beam_column3d_global_tangent_and_internal(

@@ -112,6 +112,16 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Tests:** `strut_parity_elem_mixed_beam_column_2d` applies a point load
   alongside an active uniform beam load.
 
+## mixedBeamColumn in 2D uses different axial strain and derivative terms
+
+- **Source:** `element/mixedBeamColumn/MixedBeamColumn2d.cpp:1545–1548`
+  and `:1612–1614`. The 3D strain expression includes the corresponding
+  quadratic term at `MixedBeamColumn3d.cpp:1732`.
+- **Effect:** The 2D compatible axial strain omits the quadratic axial term,
+  while its force projection and tangent use a derivative containing that term.
+- **Strut:** Reproduces the 2D strain and derivative independently.
+- **Tests:** `strut_parity_elem_mixed_beam_column_geom_2d`.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

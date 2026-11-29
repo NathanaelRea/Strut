@@ -1,3 +1,4 @@
+from elements.mixed_beam_column_geometry import mixed_moment_lever
 from solver.assembly.frame_mass import add_frame_recorded_excitation
 from elements.elastic_timoshenko import add_timoshenko_uniform_load
 from elements.elastic_timoshenko import elastic_timoshenko_2d, elastic_timoshenko_3d
@@ -1085,6 +1086,7 @@ def _beam_column3d_element_force_global(
                 elem.cbdi,
                 sec.elastic_force,
                 sec.mixed_elastic,
+                sec.mixed_geom_nonlinear,
             )
             if local_elastic_force:
                 var q = scratch.elastic_basic_force
@@ -2075,12 +2077,13 @@ def _force_beam_column2d_element_force_global(
                 )
                 var moment_i = scratch.mixed_end_force[1] if sec.mixed_elastic else q[1]
                 var moment_j = scratch.mixed_end_force[2] if sec.mixed_elastic else q[2]
+                var normal = scratch.mixed_end_force[0] if sec.mixed_elastic else q[0]
                 var shear = (moment_i + moment_j) / length
                 return [
-                    -q[0] + fixed[3],
+                    -normal + fixed[3],
                     shear + fixed[4],
                     moment_i,
-                    q[0],
+                    normal,
                     -shear + fixed[5],
                     moment_j,
                 ]
@@ -2760,6 +2763,13 @@ def _force_beam_column2d_section_response_from_basic_state(
     )
     var axial_force = q0 + load_response[0]
     var moment_z = (xi - 1.0) * q1 + xi * q2 + load_response[1]
+    if sec.mixed_geom_nonlinear:
+        moment_z += q0 * mixed_moment_lever(
+            xi,
+            force_basic_q[q_offset + 5],
+            force_basic_q[q_offset + 3],
+            force_basic_q[q_offset + 4],
+        )
     if sec.type == "ElasticSection2d" and (
         sec.elastic_force
         or sec.mixed_elastic
@@ -3193,6 +3203,7 @@ def _beam_column3d_section_response(
             elem.cbdi,
             sec.elastic_force,
             sec.mixed_elastic,
+            sec.mixed_geom_nonlinear,
         )
         var q = scratch.mixed_section_force if sec.mixed_elastic else scratch.elastic_basic_force
         var sp = beam3d_section_load_response(
@@ -3201,6 +3212,10 @@ def _beam_column3d_section_response(
         var axial = q[0] + sp[0]
         var mz = (xi - 1.0) * q[1] + xi * q[2] + sp[2]
         var my = (xi - 1.0) * q[3] + xi * q[4] + sp[1]
+        if sec.mixed_geom_nonlinear:
+            ref g = scratch.mixed_geometry
+            mz += q[0] * mixed_moment_lever(xi, g[0], g[1], g[2])
+            my += q[0] * mixed_moment_lever(xi, g[0], g[3], g[4])
         if elem.cbdi.enabled():
             var mz_load: List[Float64] = []
             var my_load: List[Float64] = []

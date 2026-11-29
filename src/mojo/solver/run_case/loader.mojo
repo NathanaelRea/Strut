@@ -2821,7 +2821,11 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             if sec.type == "FiberSection2d" or sec.hinge_radau.is_defined():
                 force_basic_counts[e] = force_beam_column2d_fiber_state_count(elem.num_int_pts)
             elif sec.type == "ElasticSection2d":
-                force_basic_counts[e] = CBDI_2D_STATE_SIZE if elem.cbdi.enabled() else 3
+                force_basic_counts[
+                    e
+                ] = (
+                    CBDI_2D_STATE_SIZE if elem.cbdi.enabled() else 6 if sec.mixed_geom_nonlinear else 3
+                )
             else:
                 abort(beam_col_type + " requires FiberSection2d or ElasticSection2d")
             for _ in range(force_basic_counts[e]):
