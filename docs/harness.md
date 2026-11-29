@@ -37,6 +37,7 @@ Minimum required fields (v1.0):
   - `ElasticMultiLinear` takes equally sized `params.strains` and `params.stresses` lists with at least two points. `params.eta` defaults to zero.
   - `MultiLinear` takes `params.strains` in increasing positive order and the corresponding `params.stresses`. It uses the supplied points to form the symmetric initial backbone.
   - `ElasticPPGap` takes `params.E`, `params.Fy`, and `params.gap`. Optional `params.eta` sets the post-yield stiffness ratio and `params.damage` enables gap growth without recentering.
+  - `ElasticBilin` takes `E1P`, `E2P`, and `eps2P`, plus the optional group `E1N`, `E2N`, and `eps2N`. The Tcl alias `ElasticBilinear` uses the same schema.
 - `sections`: list of `{ id, type, params }`
   - Elastic: `ElasticSection2d`, `ElasticSection3d`, `ElasticMembranePlateSection`
   - Fiber (infrastructure): `FiberSection2d`, `FiberSection3d`
