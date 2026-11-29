@@ -73,6 +73,7 @@ struct FiberCell(Defaultable, ImplicitlyCopyable, Movable):
 
 
 struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
+    var elastic_force_points: Bool
     var mixed: Bool
     var mixed_points: List[MixedPointSection]
     var mixed_quadrature: BeamPointQuadrature
@@ -208,6 +209,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
     var runtime_c2_dept_t: List[Float64]
 
     def __init__(out self):
+        self.elastic_force_points = False
         self.mixed = False
         self.mixed_points = []
         self.mixed_quadrature = BeamPointQuadrature()
@@ -343,6 +345,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_c2_dept_t = []
 
     def __init__(out self, fiber_offset: Int, fiber_count: Int, y_bar: Float64):
+        self.elastic_force_points = False
         self.mixed = False
         self.mixed_points = []
         self.mixed_quadrature = BeamPointQuadrature()
@@ -478,6 +481,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_c2_dept_t = []
 
     def __init__(out self, *, copy: Self):
+        self.elastic_force_points = copy.elastic_force_points
         self.mixed = copy.mixed
         self.mixed_points = copy.mixed_points.copy()
         self.mixed_quadrature = copy.mixed_quadrature

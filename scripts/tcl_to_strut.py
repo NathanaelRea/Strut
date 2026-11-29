@@ -4438,9 +4438,9 @@ class TclStrutBuilder:
                 sections = custom_beam_sections(integration, args[2:])
             except (ValueError, IndexError) as exc:
                 raise self._error(str(exc), "beamIntegration", args) from exc
-            if not 2 <= len(sections) <= 10:
+            if not 1 <= len(sections) <= 20:
                 raise self._error(
-                    "custom beam integration needs 2 to 10 sections",
+                    "custom beam integration needs 1 to 20 sections",
                     "beamIntegration",
                     args,
                 )
@@ -5845,6 +5845,8 @@ class TclStrutBuilder:
             cbdi = element_type == "forceBeamColumnCBDI"
             elastic_force = element_type == "elasticForceBeamColumn"
             mixed = element_type == "mixedBeamColumn"
+            if elastic_force:
+                args = tuple("-cMass" if arg == "-cmass" else arg for arg in args)
             thermal = element_type == "dispBeamColumnThermal"
             output_type = (
                 "forceBeamColumn"
@@ -5890,7 +5892,7 @@ class TclStrutBuilder:
                 section_id = points[0]
                 num_int_pts = len(points)
                 if custom_quadrature or any(tag != section_id for tag in points):
-                    if not mixed:
+                    if not mixed and not elastic_force:
                         raise self._error(
                             f"{element_type} requires uniform integration sections",
                             "element",
@@ -5931,6 +5933,12 @@ class TclStrutBuilder:
                 raise self._error(
                     "mixedBeamColumn requires a beamIntegration tag", "element", args
                 )
+            if mixed and num_int_pts > 10:
+                raise self._error(
+                    "mixedBeamColumn supports at most 10 integration points",
+                    "element",
+                    args,
+                )
             if not custom_quadrature:
                 self._validate_beam_integration(
                     output_type, integration, num_int_pts, args
@@ -5942,6 +5950,10 @@ class TclStrutBuilder:
                 )
             ndim = int(model["ndm"])
             output_type = f"{output_type}{ndim}d"
+            if elastic_force and not nonuniform_sections:
+                source = self.sections_by_id.get(section_id)
+                if source is not None and source["type"] == f"FiberSection{ndim}d":
+                    nonuniform_sections = (section_id,) * num_int_pts
             if nonuniform_sections:
                 point_sections = [
                     self.sections_by_id.get(tag) for tag in nonuniform_sections
@@ -5950,19 +5962,19 @@ class TclStrutBuilder:
                     section is None
                     or section["type"]
                     not in {f"ElasticSection{ndim}d", f"FiberSection{ndim}d"}
-                    or section["params"].get("shear_rigidity_y")
-                    or section["params"].get("shear_rigidity_z")
+                    or (mixed and section["params"].get("shear_rigidity_y"))
+                    or (mixed and section["params"].get("shear_rigidity_z"))
                     for section in point_sections
                 ):
                     raise self._error(
-                        "mixedBeamColumn requires elastic or fiber sections without shear",
+                        f"{element_type} section type is unsupported by its integration rule",
                         "element",
                         args,
                     )
                 first = point_sections[0]["params"]
                 section_id = self._next_free_section_id()
                 params = {
-                    "mixed_fiber": True,
+                    ("mixed_fiber" if mixed else "elastic_force"): True,
                     "mixed_sections": list(nonuniform_sections),
                     "mixed_geom_nonlinear": mixed_geom_nonlinear,
                 }

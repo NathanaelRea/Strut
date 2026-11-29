@@ -236,12 +236,14 @@ lumped or consistent mass (`rho` and `cMass` on the element) are supported.
 ### elasticForceBeamColumn
 
 Use a `forceBeamColumn2d` or `forceBeamColumn3d` element with
-`elastic_force: true` in the matching elastic section's `params`.
-The converter accepts a tagged beam integration rule, inline integration,
-and the legacy point-count syntax. The current section support covers
-uniform elastic sections, with optional shear rigidity. Element mass
-(`rho`) is lumped. OpenSees uses the initial section flexibility for
-the element response even during nonlinear geometry updates.
+`elastic_force: true` in the section's `params`. The converter accepts
+a tagged beam integration rule, inline integration, and the legacy
+point-count syntax. A generated section can refer to elastic and fiber
+sections through `mixed_sections` in integration order. Elastic
+sections can include shear rigidity. OpenSees uses initial section
+flexibility for the element response and updates each actual section's
+material state for its recorder response. Element mass (`rho`) is
+lumped. OpenSees accepts `-cmass` and still returns lumped mass.
 
 ### mixedBeamColumn
 

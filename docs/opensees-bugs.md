@@ -122,6 +122,18 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** Reproduces the 2D strain and derivative independently.
 - **Tests:** `strut_parity_elem_mixed_beam_column_geom_2d`.
 
+## ElasticForceBeamColumn advertises and ignores `-cmass`
+
+- **Source:** `element/forceBeamColumn/ElasticForceBeamColumn2d.cpp:83–112`
+  and `:530–541`, and `ElasticForceBeamColumn3d.cpp:83–112` and
+  `:522–535`.
+- **Effect:** The factory advertises `-cmass` but parses only `-mass`.
+  The mass methods always return lumped translational mass. Pinned Tcl
+  runs with `-cmass` or `-cMass` produced the same histories as the
+  default.
+- **Strut:** Accepts both spellings and uses lumped mass.
+- **Tests:** `strut_parity_elem_elastic_force_beam_column_mass`.
+
 ## Tcl spells Newton–Cotes beam integration `NewtoCotes`
 
 - **Source:** `modelbuilder/tcl/TclModelBuilder.cpp:1466–1467`, compared with
@@ -208,3 +220,14 @@ Strut does not implement these. The converter reports them as unsupported.
 ## Adding an entry
 
 When parity work turns up OpenSees behavior that looks wrong, match it in Strut anyway unless it crashes or cannot be matched. Then add an entry here with the source location, the effect, what Strut does, and the affected cases. Keep the full measurements in the case's `disabled_reason` and refer to the case from here.
+
+### Elastic force beam-column never commits its sections
+
+Both `SRC/element/forceBeamColumn/ElasticForceBeamColumn2d.cpp:316` and
+`ElasticForceBeamColumn3d.cpp:316` forward commit and revert to their coordinate
+transformation only. The fiber sections still evaluate trial stresses for
+recorders, but they keep their initial committed material history across load
+reversals. Strut likewise evaluates these fibers without committing or reverting
+their material state. The cyclic `elem_elastic_force_beam_column_sections_2d`
+and `elem_elastic_force_beam_column_sections_3d` parity cases exercise this
+through the first integration point’s recorded forces.

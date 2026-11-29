@@ -1040,6 +1040,7 @@ def _resolve_composite_definition(
 def _allocate_mixed_section_fiber_states(
     points: List[MixedPointSection],
     num_int_pts: Int,
+    trial_only: Bool,
     definitions: List[UniMaterialDef],
     mut states: List[UniMaterialState],
     mut state_definitions: List[Int],
@@ -1054,7 +1055,9 @@ def _allocate_mixed_section_fiber_states(
         for fiber in point.fibers:
             var definition = definitions[fiber.material]
             state_ids.append(len(states))
-            states.append(UniMaterialState(definition))
+            var state = UniMaterialState(definition)
+            state.trial_only = trial_only
+            states.append(state^)
             state_definitions.append(fiber.material)
             if not uni_mat_is_elastic(definition):
                 force_beam_has_nonelastic = True
@@ -1679,9 +1682,11 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
     for sec in sections:
         if sec.mixed_point_count == 0:
             continue
-        if not sec.mixed_fiber or (sec.type != "FiberSection2d" and sec.type != "FiberSection3d"):
+        if (not sec.mixed_fiber and not sec.elastic_force) or (
+            sec.type != "FiberSection2d" and sec.type != "FiberSection3d"
+        ):
             abort(
-                "mixedBeamColumn integration section set requires mixed_fiber on a dimensioned"
+                "beam integration section set requires a dimensioned mixed or elastic force beam"
                 " section"
             )
         var sid = sec.id
@@ -1698,6 +1703,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             if source.mixed_point_count > 0:
                 abort("mixedBeamColumn integration section must reference a base section")
             var point = MixedPointSection(order, source.G * source.J, state_offset)
+            if sec.elastic_force:
+                point.shear_y = source.shear_rigidity_y
+                point.shear_z = source.shear_rigidity_z
             if (is_3d and source.type == "ElasticSection3d") or (
                 not is_3d and source.type == "ElasticSection2d"
             ):
@@ -1738,7 +1746,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             points.append(point^)
         if is_3d:
             var definition = FiberSection3dDef()
-            definition.mixed = True
+            definition.mixed = sec.mixed_fiber
+            definition.elastic_force_points = sec.elastic_force
             definition.mixed_geom_nonlinear = sec.mixed_geom_nonlinear
             definition.mixed_points = points^
             definition.mixed_quadrature = sec.mixed_quadrature
@@ -1747,7 +1756,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             fiber_section3d_defs.append(definition^)
         else:
             var definition = FiberSection2dDef()
-            definition.mixed = True
+            definition.mixed = sec.mixed_fiber
+            definition.elastic_force_points = sec.elastic_force
             definition.mixed_geom_nonlinear = sec.mixed_geom_nonlinear
             definition.mixed_points = points^
             definition.mixed_quadrature = sec.mixed_quadrature
@@ -1971,6 +1981,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             var sec = typed_sections_by_id[elem.section]
             if elem.integration == "Custom" and sec.mixed_quadrature.count != elem.num_int_pts:
                 abort("custom beam integration requires matching point data")
+            if (sec.mixed_elastic or sec.mixed_fiber) and elem.num_int_pts > 10:
+                abort("mixedBeamColumn supports at most 10 integration points")
 
             if sec.id < 0:
                 abort(beam_col_type + " section not found")
@@ -2096,6 +2108,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             var sec = typed_sections_by_id[elem.section]
             if elem.integration == "Custom" and sec.mixed_quadrature.count != elem.num_int_pts:
                 abort("custom beam integration requires matching point data")
+            if (sec.mixed_elastic or sec.mixed_fiber) and elem.num_int_pts > 10:
+                abort("mixedBeamColumn supports at most 10 integration points")
 
             if sec.id < 0:
                 abort(beam_col_type + " section not found")
@@ -3021,7 +3035,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             )
             if sec.type == "FiberSection2d" or sec.hinge_radau.is_defined():
                 force_basic_counts[e] = force_beam_column2d_fiber_state_count(elem.num_int_pts)
-                if sec.mixed_fiber:
+                if sec.mixed_fiber or sec.mixed_point_count > 0:
                     force_basic_counts[e] += mixed_beam_history_size(3, elem.num_int_pts)
             elif sec.type == "ElasticSection2d":
                 force_basic_counts[
@@ -3054,6 +3068,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     elem_uniaxial_counts[e] = _allocate_mixed_section_fiber_states(
                         sec_def.mixed_points,
                         num_int_pts,
+                        sec_def.elastic_force_points,
                         uniaxial_defs,
                         uniaxial_states,
                         uniaxial_state_defs,
@@ -3124,7 +3139,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 var state_count = num_int_pts * sec_def.fiber_count
                 if elem.type_tag == ElementTypeTag.ForceBeamColumn3d:
                     force_basic_counts[e] = force_beam_column3d_fiber_state_count(num_int_pts)
-                    if sec.mixed_fiber:
+                    if sec.mixed_fiber or sec.mixed_point_count > 0:
                         force_basic_counts[e] += mixed_beam_history_size(5, num_int_pts)
                     for _ in range(force_basic_counts[e]):
                         force_basic_q.append(0.0)
@@ -3132,6 +3147,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     elem_uniaxial_counts[e] = _allocate_mixed_section_fiber_states(
                         sec_def.mixed_points,
                         num_int_pts,
+                        sec_def.elastic_force_points,
                         uniaxial_defs,
                         uniaxial_states,
                         uniaxial_state_defs,

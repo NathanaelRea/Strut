@@ -861,6 +861,8 @@ def _revert_material_point(mut state: UniMaterialPointState) -> Bool:
 
 
 def uniaxial_commit[keep_fatigue_stress: Bool = False](mut state: UniMaterialState):
+    if state.trial_only:
+        return
     if len(state.bearing_history) != 0:
         state.bearing_history[0].commit()
     if len(state.fsam) != 0:
@@ -935,6 +937,8 @@ def _revert_composite_children(
 
 
 def uniaxial_revert_trial(mut state: UniMaterialState):
+    if state.trial_only:
+        return
     if len(state.fsam) != 0:
         state.fsam[0].revert()
     if _revert_material_point(state) and state.components:

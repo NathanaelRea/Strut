@@ -22,15 +22,15 @@ struct BeamIntegrationCache(Copyable, Movable):
 
 struct BeamPointQuadrature(ImplicitlyCopyable, Movable):
     var count: Int
-    var locations: StaticTuple[Float64, 10]
-    var shifts: StaticTuple[Float64, 10]
-    var weights: StaticTuple[Float64, 10]
+    var locations: StaticTuple[Float64, 20]
+    var shifts: StaticTuple[Float64, 20]
+    var weights: StaticTuple[Float64, 20]
 
     def __init__(out self):
         self.count = 0
-        self.locations = StaticTuple[Float64, 10](fill=0.0)
-        self.shifts = StaticTuple[Float64, 10](fill=0.0)
-        self.weights = StaticTuple[Float64, 10](fill=0.0)
+        self.locations = StaticTuple[Float64, 20](fill=0.0)
+        self.shifts = StaticTuple[Float64, 20](fill=0.0)
+        self.weights = StaticTuple[Float64, 20](fill=0.0)
 
     def fill_cache(self, mut cache: BeamIntegrationCache):
         cache.xis.resize(self.count, 0.0)
@@ -316,7 +316,7 @@ def beam_integration_is_supported(integration: String, num_int_pts: Int) -> Bool
 def beam_integration_validate_or_abort(
     beam_col_type: String, integration: String, num_int_pts: Int
 ):
-    if integration == "Custom" and 2 <= num_int_pts and num_int_pts <= 10:
+    if integration == "Custom" and 1 <= num_int_pts and num_int_pts <= 20:
         return
     if not beam_integration_is_supported(integration, num_int_pts):
         abort(beam_col_type + " unsupported beam integration rule or point count: " + integration)

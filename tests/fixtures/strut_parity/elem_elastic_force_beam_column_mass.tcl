@@ -6,7 +6,7 @@ fix 1 1 1 1
 mass 2 0.4 0.7 0.05
 geomTransf Linear 1
 section Elastic 1 30000 0.38 0.021 4500 0.316
-element elasticForceBeamColumn 1 1 2 2 1 1 -mass 2.1
+element elasticForceBeamColumn 1 1 2 2 1 1 -mass 2.1 -cmass
 timeSeries Trig 1 0.0 3.0 0.53 -factor 5.0
 pattern UniformExcitation 1 2 -accel 1
 recorder Node -precision 16 -file disp.out -node 2 -dof 1 2 3 disp

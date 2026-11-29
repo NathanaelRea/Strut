@@ -128,7 +128,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
     var mixed_geom_nonlinear: Bool
     var mixed_fiber: Bool
     var mixed_point_count: Int
-    var mixed_sections: StaticTuple[Int, 10]
+    var mixed_sections: StaticTuple[Int, 20]
     var mixed_quadrature: BeamPointQuadrature
     var mixed_elastic: Bool
     var elastic_force: Bool
@@ -174,7 +174,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.mixed_geom_nonlinear = False
         self.mixed_fiber = False
         self.mixed_point_count = 0
-        self.mixed_sections = StaticTuple[Int, 10](fill=-1)
+        self.mixed_sections = StaticTuple[Int, 20](fill=-1)
         self.mixed_quadrature = BeamPointQuadrature()
         self.mixed_elastic = False
         self.elastic_force = False
@@ -220,7 +220,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.mixed_geom_nonlinear = False
         self.mixed_fiber = False
         self.mixed_point_count = 0
-        self.mixed_sections = StaticTuple[Int, 10](fill=-1)
+        self.mixed_sections = StaticTuple[Int, 20](fill=-1)
         self.mixed_quadrature = BeamPointQuadrature()
         self.mixed_elastic = False
         self.elastic_force = False
@@ -3910,8 +3910,8 @@ def parse_case_input_native_from_source(
                 parsed.mixed_point_count = _json_expect_array_len(
                     doc, mixed_sections, "mixed sections"
                 )
-                if parsed.mixed_point_count < 2 or parsed.mixed_point_count > 10:
-                    abort("mixedBeamColumn requires 2 to 10 integration sections")
+                if parsed.mixed_point_count < 1 or parsed.mixed_point_count > 20:
+                    abort("beam section set requires 1 to 20 integration sections")
                 for point in range(parsed.mixed_point_count):
                     parsed.mixed_sections[point] = _json_int_value(
                         doc, doc.array_item(mixed_sections, point), "mixed section tag"

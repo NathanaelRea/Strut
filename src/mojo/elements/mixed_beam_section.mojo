@@ -20,12 +20,16 @@ struct MixedPointSection(Copyable, Movable):
     var initial_tangent: List[List[Float64]]
     var fibers: List[MixedPointFiber]
     var torsional_rigidity: Float64
+    var shear_y: Float64
+    var shear_z: Float64
     var state_offset: Int
 
     def __init__(out self, order: Int, torsional_rigidity: Float64, state_offset: Int):
         self.initial_tangent = _zero_matrix(order, order)
         self.fibers = []
         self.torsional_rigidity = torsional_rigidity
+        self.shear_y = 0.0
+        self.shear_z = 0.0
         self.state_offset = state_offset
 
     def add_fiber(mut self, fiber: MixedPointFiber, definition: UniMaterialDef):

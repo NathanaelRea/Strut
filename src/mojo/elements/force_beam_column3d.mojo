@@ -1,3 +1,9 @@
+from elements.elastic_force_beam_sections import (
+    elastic_force_section_flexibilities,
+    elastic_force_update_basic,
+    elastic_force_point_deformation,
+    elastic_force_torsional_stiffness,
+)
 from elements.mixed_beam_column import (
     MixedBeamLinearization,
     mixed_section_shape,
@@ -2929,12 +2935,16 @@ def _force_beam_column3d_fiber_with_section[
     var ky_offset = eps0_offset + num_int_pts
     var kz_offset = ky_offset + num_int_pts
 
-    if sec_def.mixed:
+    if sec_def.mixed or sec_def.elastic_force_points:
         var history_offset = force_basic_q_offset + state_count
         var initialized = force_basic_q_state[history_offset] != 0.0
         var state = read_mixed_beam_history(force_basic_q_state, history_offset, 5, num_int_pts)
         var displacement: List[Float64] = [v_basic_0, v_basic_1, v_basic_2, v_basic_3, v_basic_4]
-        if not initialized:
+        if not initialized and sec_def.elastic_force_points:
+            elastic_force_section_flexibilities(
+                sec_def.mixed_points, scratch.integration_cache, L, state
+            )
+        elif not initialized:
             var initial = MixedBeamLinearization(5)
             var zero: List[Float64] = [0.0, 0.0, 0.0, 0.0, 0.0]
             for point in range(num_int_pts):
@@ -2970,7 +2980,10 @@ def _force_beam_column3d_fiber_with_section[
             current_length = corotational.value().length
         var previous_axial_force = state.force[0]
         if not initialized or not scratch.reuse_trial_state or displacement != state.basic:
-            state.predict(displacement)
+            if sec_def.elastic_force_points:
+                elastic_force_update_basic(displacement, state)
+            else:
+                state.predict(displacement)
             var linearization = MixedBeamLinearization(5)
             for point in range(num_int_pts):
                 ref section = state.sections[point]
@@ -2993,7 +3006,12 @@ def _force_beam_column3d_fiber_with_section[
                     scratch.integration_cache.xis[point] * L,
                     L,
                 )
-                section.predict(shape, state.natural, [load[0], load[2], load[1]])
+                if sec_def.elastic_force_points:
+                    elastic_force_point_deformation(
+                        state.force, xi, [load[0], load[2], load[1]], section
+                    )
+                else:
+                    section.predict(shape, state.natural, [load[0], load[2], load[1]])
                 if has_mixed_points:
                     var response = sec_def.mixed_points[point].set_trial(
                         section.deformation,
@@ -3002,7 +3020,10 @@ def _force_beam_column3d_fiber_with_section[
                         elem_state_ids,
                         elem_state_offset,
                     )
-                    section.set_response(response[0].copy(), response[1].copy())
+                    if sec_def.elastic_force_points:
+                        section.stress = response[0].copy()
+                    else:
+                        section.set_response(response[0].copy(), response[1].copy())
                 else:
                     var response = fiber_section3d_set_trial_instance(
                         sec_def,
@@ -3019,17 +3040,19 @@ def _force_beam_column3d_fiber_with_section[
                             [response.k12, response.k23, response.k22],
                         ],
                     )
-                linearization.add_section(
-                    shape,
-                    section,
-                    L * scratch.integration_cache.weights[point],
-                    current_length,
-                    sec_def.mixed_geom_nonlinear,
-                )
+                if sec_def.mixed:
+                    linearization.add_section(
+                        shape,
+                        section,
+                        L * scratch.integration_cache.weights[point],
+                        current_length,
+                        sec_def.mixed_geom_nonlinear,
+                    )
                 force_basic_q_state[eps0_offset + point] = section.deformation[0]
                 force_basic_q_state[ky_offset + point] = section.deformation[2]
                 force_basic_q_state[kz_offset + point] = section.deformation[1]
-            linearization.finish(state)
+            if sec_def.mixed:
+                linearization.finish(state)
             for i in range(5):
                 force_basic_q_state[force_basic_q_offset + i] = state.force[i]
             write_mixed_beam_history(force_basic_q_state, history_offset, state)
@@ -3043,11 +3066,17 @@ def _force_beam_column3d_fiber_with_section[
         var q4 = state.force[4]
         var torsion_k = G * J / current_length
         var torsion_force = torsion_k * torsion_basic
-        if has_mixed_points:
+        if sec_def.elastic_force_points:
+            torsion_k = elastic_force_torsional_stiffness(
+                sec_def.mixed_points, scratch.integration_cache, L
+            )
+            torsion_force = torsion_k * torsion_basic
+        elif has_mixed_points:
             torsion_force = (
                 sec_def.mixed_points[0].torsional_rigidity * torsion_basic / current_length
             )
             torsion_k = sec_def.mixed_points[num_int_pts - 1].torsional_rigidity / current_length
+        force_basic_q_state[kz_offset + num_int_pts + 5] = torsion_force
         scratch.elastic_basic_force = StaticTuple[Float64, 6](q0, q1, q2, q3, q4, torsion_force)
         if corotational:
             _force_beam_column3d_corotational_response(
@@ -3067,6 +3096,7 @@ def _force_beam_column3d_fiber_with_section[
                 scratch,
                 k_global_out,
                 f_global_out,
+                geometric_tangent=not sec_def.elastic_force_points,
             )
             return
         _beam3d_assemble_local_stiffness_from_basic(
@@ -3081,7 +3111,8 @@ def _force_beam_column3d_fiber_with_section[
         scratch.f_local[7] += fe7
         scratch.f_local[8] += fe9
         if geom_transf == "PDelta":
-            _beam3d_add_axial_geometric_stiffness_flat(scratch.k_local_flat, q0, inv_L)
+            if not sec_def.elastic_force_points:
+                _beam3d_add_axial_geometric_stiffness_flat(scratch.k_local_flat, q0, inv_L)
             _beam3d_add_axial_geometric_force(scratch.f_local, scratch.u_local, q0, inv_L)
         _beam3d_transform_stiffness_local_to_global_flat(
             scratch.R, scratch.k_local_flat, scratch.k_work_flat, k_global_out

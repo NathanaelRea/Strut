@@ -1185,7 +1185,7 @@ def _beam_column3d_element_force_global(
             abort(beam_col_type + " fiber section not found")
         if elem.type_tag == ElementTypeTag.ForceBeamColumn3d:
             var scratch = ForceBeamColumn3dScratch()
-            if sec.mixed_fiber:
+            if sec.mixed_fiber or sec.elastic_force:
                 scratch.reuse_trial_state = True
             force_beam_column3d_fiber_global_tangent_and_internal(
                 elem_index,
@@ -1223,7 +1223,7 @@ def _beam_column3d_element_force_global(
                 k_global,
                 f_elem,
             )
-            if local_elastic_force and sec.mixed_fiber:
+            if local_elastic_force and (sec.mixed_fiber or sec.elastic_force):
                 var q = scratch.elastic_basic_force
                 var dx = node2.x - node1.x
                 var dy = node2.y - node1.y
@@ -1239,6 +1239,8 @@ def _beam_column3d_element_force_global(
                 )
                 var vy = (q[1] + q[2]) / length
                 var vz = (q[3] + q[4]) / length
+                if sec.elastic_force:
+                    return [-q[0], vy, -vz, -q[5], q[3], q[1], q[0], -vy, vz, q[5], q[4], q[2]]
                 return [
                     -q[0] + fixed[5],
                     vy + fixed[6],
@@ -2783,9 +2785,24 @@ def _force_beam_column2d_section_response_from_basic_state(
             3,
             num_int_pts,
         )
-        if want_deformation:
-            return history.sections[ip].deformation.copy()
-        return history.sections[ip].stress.copy()
+        ref point = fiber_section_defs[fiber_section_index_by_id[elem.section]].mixed_points[ip]
+        var values = (
+            history.sections[ip]
+            .deformation.copy() if want_deformation else history.sections[ip]
+            .stress.copy()
+        )
+        if sec.elastic_force and point.shear_y > 0.0:
+            var xi = sec.mixed_quadrature.locations[
+                ip
+            ] if sec.mixed_quadrature.count != 0 else _beam_integration_xi_for_section(
+                elem.integration, num_int_pts, ip
+            )
+            var load = beam2d_section_load_response(
+                element_loads, elem_load_offsets, elem_load_pool, elem_index, load_scale, xi * L, L
+            )
+            var shear = (q1 + q2) / L + load[2]
+            values.append(shear / point.shear_y if want_deformation else shear)
+        return values^
     if sec.cbdi.enabled():
         var curvature = cbdi_elastic_curvature(
             L, sec.E * sec.I, elem.integration, num_int_pts, ip, q0, q1, q2
@@ -3117,6 +3134,44 @@ def _beam_column3d_section_response(
             var rot_i = (dx * u_elem[3] + dy * u_elem[4] + dz * u_elem[5]) / L
             var rot_j = (dx * u_elem[9] + dy * u_elem[10] + dz * u_elem[11]) / L
             var twist = (rot_j - rot_i) / L
+            if sec.elastic_force and sec.mixed_point_count != 0:
+                var history = read_mixed_beam_history(
+                    force_basic_q,
+                    q_offset + force_beam_column3d_fiber_state_count(num_int_pts),
+                    5,
+                    num_int_pts,
+                )
+                ref point = fiber_section3d_defs[sec_index].mixed_points[section_no - 1]
+                ref section = history.sections[section_no - 1]
+                var torsion = force_basic_q[kz_offset + num_int_pts + 5]
+                var torsion_value = (
+                    torsion / point.torsional_rigidity if want_deformation else torsion
+                )
+                var response = (
+                    section.deformation.copy() if want_deformation else section.stress.copy()
+                )
+                if point.shear_y > 0.0 or point.shear_z > 0.0:
+                    var load = beam3d_section_load_response(
+                        element_loads,
+                        elem_load_offsets,
+                        elem_load_pool,
+                        elem_index,
+                        load_scale,
+                        xi * L,
+                        L,
+                    )
+                    var shear_y = (q1 + q2) / L + load[3]
+                    var shear_z = (q3 + q4) / L - load[4]
+                    return [
+                        response[0],
+                        response[1],
+                        shear_y / point.shear_y if want_deformation else shear_y,
+                        response[2],
+                        shear_z / point.shear_z if want_deformation else shear_z,
+                        torsion_value,
+                    ]
+                response.append(torsion_value)
+                return response^
             if want_deformation:
                 return _expand_torsion_response(
                     sec,
