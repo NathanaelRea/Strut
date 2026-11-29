@@ -103,6 +103,7 @@ Open:
 | 2026-11-27 | Parallel copies of 2D fiber histories. | 1.7% slower on Ex5 and 0.9% slower on Ex6 at 1t. | rejected |
 | 2026-11-28 | Unroll quad4 strain interpolation, extract the plane tangent by fixed indices, and assemble accepted transient trial states without a tangent when committed-stiffness damping and reaction recorders do not need it. | `total_stress_single` 1t, first locked pair 6.205 s → 3.894 s at loads 15.29 and 6.55. All 4,492 recorder files matched byte for byte. | kept |
 | 2026-11-28 | Retain the last trial response for each 2D and 3D fiber section with built-in constitutive kernels. Exact deformation keys apply only while its trial and committed histories are unchanged. | Bounds-checked trial, commit, and revert regression passed. Locked analysis timings are pending. | open |
+| 2026-11-28 | Reuse the serial 2D fiber worker’s element tangent and force buffers across elements and sweeps. | Combined Ex5 build, first locked 1t pair 626 → 339 ms at loads 9.22 and 7.65, with byte-identical recorders. Isolated time unmeasured. | kept |
 
 Known limit: the 3D fiber sweep stops scaling at 4 threads. On the 768-element synthetic frame, tangent compute takes 1024 / 576 / 400 / 386 ms at 1 / 2 / 4 / 8 threads. The fiber state it touches is 183 MB against 96 MB of L3; with a quarter of the concrete fibers the same sweep scales 4.8x on 8 threads. Workers are busy (83% of region wall time) and dispatch is microseconds, so this is memory traffic, not scheduling.
 

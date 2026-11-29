@@ -271,13 +271,14 @@ def _assemble_frame2d_native_soa_indices[
             for e in frame2d_elem_indices:
                 sweep.work.plan.append(elem_uniaxial_counts[e])
         workers = sweep.work.plan.worker_count(0, count)
-        if workers > 1:
-            sweep.ensure_workers(workers)
-            for worker in range(len(sweep.workers)):
-                sweep.workers[
-                    worker
-                ].kernel.reuse_trial_state = force_beam_column2d_scratch.reuse_trial_state
-                sweep.workers[worker].kernel.compatibility_failed = False
+    if len(fiber_section_defs) > 0:
+        sweep.ensure_workers(workers)
+    if workers > 1:
+        for worker in range(len(sweep.workers)):
+            sweep.workers[
+                worker
+            ].kernel.reuse_trial_state = force_beam_column2d_scratch.reuse_trial_state
+            sweep.workers[worker].kernel.compatibility_failed = False
     var tangent = backend.accepts_element_matrices()
     var ctx = _Frame2dComputeContext(
         unsafe_untrack(Pointer(to=frame2d_elem_indices)),
@@ -549,6 +550,7 @@ def _assemble_frame2d_native_soa_indices[
             PROFILE_FRAME_ASSEMBLE_FIBER_SECTION_RESPONSE,
             t0,
         )
+        ref output = sweep.workers[0]
         _evaluate_frame2d_fiber(
             ctx,
             e,
@@ -559,8 +561,8 @@ def _assemble_frame2d_native_soa_indices[
             y2,
             u_elem6,
             force_beam_column2d_scratch,
-            k_global,
-            f_global,
+            output.matrix,
+            output.force,
         )
         _profile_scope_close(
             do_profile,
@@ -576,7 +578,7 @@ def _assemble_frame2d_native_soa_indices[
             PROFILE_FRAME_ASSEMBLE_FIBER_MATRIX_SCATTER,
             t0,
         )
-        backend.add_element_matrix(e, elem_free_pool, free_offset, 6, k_global)
+        backend.add_element_matrix(e, elem_free_pool, free_offset, 6, output.matrix)
         _profile_scope_close(
             do_profile,
             events,
@@ -592,7 +594,7 @@ def _assemble_frame2d_native_soa_indices[
             t0,
         )
         for a in range(6):
-            F_int[dof_map6[a]] += f_global[a]
+            F_int[dof_map6[a]] += output.force[a]
         _profile_scope_close(
             do_profile,
             events,
