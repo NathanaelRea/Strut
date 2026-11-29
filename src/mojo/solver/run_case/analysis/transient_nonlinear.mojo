@@ -466,6 +466,7 @@ def _transient_residual(
             runtime_metrics,
             v_full,
             dt,
+            domain_time=t,
         )
     else:
         F_int = assemble_internal_forces_typed_soa(
@@ -526,6 +527,7 @@ def _transient_residual(
             force_beam_column3d_scratch,
             v_full,
             dt,
+            domain_time=t,
         )
     if has_zero_length_dampers:
         F_zero_length_damp.resize(node_count * ndf, 0.0)
@@ -1920,6 +1922,7 @@ def run_transient_nonlinear(
         frame_assemble_uniaxial,
         frame_assemble_fiber,
         runtime_metrics,
+        domain_time=analysis.start_time,
     )
     if do_profile:
         var t_asm_end = Int(perf_counter_ns())
@@ -2743,6 +2746,7 @@ def run_transient_nonlinear(
                         runtime_metrics,
                         v,
                         dt,
+                        domain_time=t,
                     )
                 if do_profile:
                     var t_asm_iter_end = Int(perf_counter_ns())
@@ -3773,6 +3777,7 @@ def run_transient_nonlinear(
                     runtime_metrics,
                     v,
                     dt,
+                    domain_time=t,
                 )
                 if do_profile:
                     var t_asm_post_end = Int(perf_counter_ns())

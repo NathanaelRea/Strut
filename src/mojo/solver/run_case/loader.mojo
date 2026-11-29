@@ -1,4 +1,5 @@
 from elements.bearing_state import BearingHistory, BEARING_EPSILON, TriplePendulumHistory
+from elements.rubber_bearing import RubberBearingHistory
 from solver.run_case.analysis.penalty import PenaltyMPRows
 from sections.beam_aggregator import (
     axial_bending_components,
@@ -2034,7 +2035,14 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 if ndm != 3 or elem.material_count != 4:
                     abort("TripleFrictionPendulum requires 3D/6-DOF nodes and four materials")
             else:
-                if elem.type == "RJWatsonEqsBearing":
+                var rubber = len(elem.rubber_bearing) != 0
+                if rubber:
+                    if ndm != 3 or elem.material_count != 0:
+                        abort(
+                            elem.type
+                            + " requires 3D/6-DOF nodes and defines its own material response"
+                        )
+                elif elem.type == "RJWatsonEqsBearing":
                     if elem.material_count != ndf:
                         abort("RJWatsonEqsBearing requires axial, shear, and rotational materials")
                 elif elem.material_count != (2 if ndm == 2 else 4):
@@ -2051,8 +2059,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                         abort("coincident bearing nodes require both orientation vectors")
                     if ndm == 3 and not elem.has_orient_y:
                         elem.has_orient_y = True
-                        elem.orient_y_1 = 0.0
-                        elem.orient_y_2 = 1.0
+                        elem.orient_y_1 = -1.0 if rubber else 0.0
+                        elem.orient_y_2 = 0.0 if rubber else 1.0
                         elem.orient_y_3 = 0.0
             elem.dof_count = 2 * ndf
             for d in range(ndf):
@@ -2638,6 +2646,18 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 elem_uniaxial_state_ids.append(len(uniaxial_states))
                 uniaxial_states.append(panel_state^)
                 uniaxial_state_defs.append(-1)
+            used_nonelastic_uniaxial = True
+        elif len(elem.rubber_bearing) != 0:
+            elem_uniaxial_offsets[e] = len(elem_uniaxial_state_ids)
+            elem_uniaxial_counts[e] = 1
+            var rubber = RubberBearingHistory(elem.rubber_bearing[0])
+            var history = BearingHistory(rubber.initial_tangent[1])
+            history.rubber.append(rubber^)
+            var state = UniMaterialState()
+            state.bearing_history.append(history^)
+            elem_uniaxial_state_ids.append(len(uniaxial_states))
+            uniaxial_states.append(state^)
+            uniaxial_state_defs.append(-1)
             used_nonelastic_uniaxial = True
         elif elem.type_tag == ElementTypeTag.Bearing:
             elem_uniaxial_offsets[e] = len(elem_uniaxial_state_ids)

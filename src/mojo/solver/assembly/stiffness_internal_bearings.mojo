@@ -6,6 +6,7 @@ from elements.elastomeric_bearing_bouc_wen import update_elastomeric_bouc_wen
 from elements.elastomeric_bearing_plasticity import update_elastomeric_plasticity
 from elements.flat_slider_bearing import update_flat_slider
 from elements.link import link_orientation_matrix
+from elements.rubber_bearing import update_rubber_bearing
 from elements.single_fp_bearing import single_fp_axial_displacement, update_single_fp
 from elements.triple_friction_pendulum import update_triple_pendulum_shear
 from materials import (
@@ -432,6 +433,49 @@ def _triple_pendulum_tangent(
     return matrix^
 
 
+def _rubber_bearing_response(
+    elem: ElementInput,
+    geometry: BearingGeometry,
+    local: BearingVector,
+    velocity: BearingVector,
+    time: Float64,
+    mut history: BearingHistory,
+    form_tangent: Bool,
+    initial_tangent: Bool,
+    update: Bool,
+) -> Tuple[BearingVector, BearingFlatMatrix]:
+    ref rubber = history.rubber[0]
+    if update:
+        history.displacement = geometry.basic_values(local)
+        if not update_rubber_bearing(
+            rubber,
+            history.displacement,
+            history.committed_displacement,
+            velocity,
+            time,
+            history.committed_internal,
+            history.internal,
+            history.force,
+            history.shear_tangent,
+        ):
+            abort(elem.type + " element " + String(elem.id) + " local iteration did not converge")
+    var force = geometry.global_force(geometry.local_force(history.force, local, False))
+    if not form_tangent:
+        return (force^, BearingFlatMatrix(fill=0))
+
+    var basic = BearingMatrix(fill=BearingVector(fill=0))
+    for i in range(6):
+        basic[i][i] = rubber.initial_tangent[i]
+    var geometric = BearingMatrix(fill=BearingVector(fill=0))
+    if not initial_tangent:
+        basic[0][0] = rubber.axial_tangent
+        for i in range(2):
+            for j in range(2):
+                basic[i + 1][j + 1] = history.shear_tangent[i][j]
+        geometric = geometry.geometric_matrix(history.force, False)
+    return (force^, geometry.global_tangent(basic, geometric))
+
+
 def bearing_response(
     elem: ElementInput,
     nodes: List[NodeInput],
@@ -447,6 +491,7 @@ def bearing_response(
     form_tangent: Bool,
     initial_tangent: Bool,
     update: Bool,
+    time: Float64,
 ) -> Tuple[BearingVector, BearingFlatMatrix]:
     if elem.type == "TripleFrictionPendulum":
         if update:
@@ -473,6 +518,18 @@ def bearing_response(
         return (force^, tangent^)
     var geometry = BearingGeometry(elem, nodes, ndf)
     var local = geometry.local_values(elem, u)
+    if len(elem.rubber_bearing) != 0:
+        return _rubber_bearing_response(
+            elem,
+            geometry,
+            local,
+            geometry.basic_values(geometry.local_values(elem, v)),
+            time,
+            states[state_ids[offset]].bearing_history[0],
+            form_tangent,
+            initial_tangent,
+            update,
+        )
     if update:
         var velocity = geometry.basic_values(geometry.local_values(elem, v))
         _bearing_update(

@@ -573,6 +573,7 @@ def _assemble_two_node_link_element(
             True,
             False,
             update_bearing,
+            load_scale,
         )
         for i in range(elem.dof_count):
             var row = _elem_dof(elem, i)
@@ -769,6 +770,7 @@ def _assemble_two_node_link_element_native[
     elem_load_pool: List[Int] = List[Int](),
     load_scale: Float64 = 1.0,
     update_bearing: Bool = True,
+    domain_time: Optional[Float64] = None,
 ):
     if elem.type_tag == ElementTypeTag.Bearing:
         var response = bearing_response(
@@ -786,6 +788,7 @@ def _assemble_two_node_link_element_native[
             backend.accepts_element_matrices(),
             initial_wall_tangent,
             update_bearing,
+            domain_time.value() if domain_time else load_scale,
         )
         for i in range(elem.dof_count):
             F_int[_elem_dof(elem, i)] += response[0][i]

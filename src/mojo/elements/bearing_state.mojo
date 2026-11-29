@@ -1,5 +1,6 @@
 from std.collections import List
 from elements.friction_model import FrictionModel, friction_response
+from elements.rubber_bearing import RubberBearingHistory
 
 comptime BearingVector = Array[Float64, 12]
 comptime BearingMatrix = Array[BearingVector, 12]
@@ -39,6 +40,7 @@ struct BearingHistory(Copyable, Movable):
     var contact: Bool
     var uplift_scale: Float64
     var triple: List[TriplePendulumHistory]
+    var rubber: List[RubberBearingHistory]
 
     def __init__(out self, stiffness: Float64 = 0.0):
         self.internal = BearingShear(fill=0)
@@ -51,12 +53,15 @@ struct BearingHistory(Copyable, Movable):
         self.contact = True
         self.uplift_scale = 1.0
         self.triple = []
+        self.rubber = []
 
     def commit(mut self):
         self.committed_displacement = self.displacement.copy()
         self.committed_internal = self.internal.copy()
         if len(self.triple) != 0:
             self.triple[0].commit()
+        if len(self.rubber) != 0:
+            self.rubber[0].commit(self.displacement, self.force)
 
 
 def bearing_sign(value: Float64) -> Float64:

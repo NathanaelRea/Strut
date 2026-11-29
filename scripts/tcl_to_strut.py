@@ -18,6 +18,9 @@ _BEARING_TYPES = {
     "singleFPBearing",
     "RJWatsonEqsBearing",
     "TripleFrictionPendulum",
+    "ElastomericX",
+    "LeadRubberX",
+    "HDR",
 }
 _SOLID_NODE_COUNTS = {
     "stdBrick": 8,
@@ -5224,6 +5227,8 @@ class TclStrutBuilder:
         ndm, ndf = int(model["ndm"]), int(model["ndf"])
         if kind == "TripleFrictionPendulum":
             return self._cmd_triple_friction_pendulum(args, ndm, ndf)
+        if kind in {"ElastomericX", "LeadRubberX", "HDR"}:
+            return self._cmd_rubber_bearing(kind, args, ndm, ndf)
         if (ndm, ndf) not in {(2, 3), (3, 6)}:
             raise self._error(
                 f"{kind} requires 2D/3-DOF or 3D/6-DOF nodes", "element", args
@@ -5398,6 +5403,81 @@ class TclStrutBuilder:
                 "tol": tol,
             }
         )
+        return ""
+
+    def _cmd_rubber_bearing(
+        self, kind: str, args: tuple[str, ...], ndm: int, ndf: int
+    ) -> str:
+        if (ndm, ndf) != (3, 6):
+            raise self._error(f"{kind} requires 3D/6-DOF nodes", "element", args)
+        geometry = ("Gr", "Kbulk", "D1", "D2", "ts", "tr", "n")
+        options = ("kc", "PhiM", "ac", "shearDist", "mass")
+        if kind == "HDR":
+            required = (
+                *geometry,
+                "a1",
+                "a2",
+                "a3",
+                "b1",
+                "b2",
+                "b3",
+                "c1",
+                "c2",
+                "c3",
+                "c4",
+            )
+            options += ("tc",)
+            tags = ()
+        else:
+            required = ("qd", "alpha", *geometry)
+            options += ("cd", "tc")
+            tags = (
+                "cavitation",
+                "buckling",
+                "shear_stiffness_variation",
+                "vertical_stiffness_variation",
+            )
+            if kind == "LeadRubberX":
+                options += (
+                    "lead_density",
+                    "lead_specific_heat",
+                    "steel_conductivity",
+                    "steel_diffusivity",
+                )
+                tags += ("lead_heating",)
+        required_end = 4 + len(required)
+        orientation_end = required_end + 6
+        numeric_end = orientation_end + len(options)
+        if len(args) != required_end and not orientation_end <= len(
+            args
+        ) <= numeric_end + len(tags):
+            raise self._error(
+                f"{kind} expects {' '.join(required)} after its nodes, optionally followed by six orientation components and positional options",
+                "element",
+                args,
+            )
+        try:
+            tag, first, last = map(int, args[1:4])
+            element: dict[str, Any] = {
+                "id": tag,
+                "type": kind,
+                "nodes": [first, last],
+                **dict(zip(required, map(float, args[4:required_end]))),
+            }
+            if len(args) >= orientation_end:
+                orientation = list(map(float, args[required_end:orientation_end]))
+                element["orient"] = {"x": orientation[:3], "y": orientation[3:]}
+                for key, value in zip(
+                    options, map(float, args[orientation_end:numeric_end])
+                ):
+                    element[key] = [value] if key == "shearDist" else value
+                for key, value in zip(tags, map(int, args[numeric_end:])):
+                    element[key] = value == 1
+        except ValueError:
+            raise self._error(
+                f"invalid {kind} positional argument", "element", args
+            ) from None
+        self.elements.append(element)
         return ""
 
     def _cmd_zero_length(self, args: tuple[str, ...]) -> str:

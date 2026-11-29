@@ -187,3 +187,55 @@ def test_triple_friction_pendulum_invalid_arguments(tmp_path, old, new, message)
     path.write_text(source.read_text().replace(old, new))
     with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
         tcl_to_strut.convert_tcl_to_case(path, REPO_ROOT)
+
+
+@pytest.mark.parametrize(
+    "kind,fixture",
+    [
+        ("ElastomericX", "elem_elastomeric_x_cyclic.tcl"),
+        ("LeadRubberX", "elem_lead_rubber_x_uniform.tcl"),
+        ("HDR", "elem_hdr_cyclic.tcl"),
+    ],
+)
+def test_rubber_bearing_factory_order(kind, fixture):
+    element = tcl_to_strut.convert_tcl_to_case(FIXTURES / fixture, REPO_ROOT)[
+        "elements"
+    ][0]
+    assert element["type"] == kind
+    assert element["orient"] == {"x": [0.0, 0.0, 1.0], "y": [-0.9, -0.4, 0.0]}
+    assert [element[key] for key in ("D1", "D2", "ts", "tr", "n", "tc")] == [
+        0.075,
+        0.56,
+        0.0027,
+        0.008,
+        15.0,
+        0.015,
+    ]
+    assert element["shearDist"] == [0.4]
+    if kind == "HDR":
+        assert [element[key] for key in ("a1", "b2", "c4")] == [800.0, 160.0, 0.35]
+    else:
+        for flag in (
+            "cavitation",
+            "buckling",
+            "shear_stiffness_variation",
+            "vertical_stiffness_variation",
+        ):
+            assert element[flag] is True
+    if kind == "LeadRubberX":
+        assert element["lead_heating"] is True
+        assert element["lead_density"] == 11200.0
+        assert element["steel_diffusivity"] == 1.41e-5
+
+
+def test_rubber_bearing_rejects_partial_orientation(tmp_path):
+    path = tmp_path / "partial_orientation.tcl"
+    path.write_text(
+        "model basic -ndm 3 -ndf 6\n"
+        "node 1 0 0 0\nnode 2 0 0 0.3\n"
+        "element ElastomericX 1 1 2 70 0.125 600 1600000 0.075 0.56 0.0027 0.008 15 0 0 1\n"
+    )
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match="six orientation components"
+    ):
+        tcl_to_strut.convert_tcl_to_case(path, REPO_ROOT)
