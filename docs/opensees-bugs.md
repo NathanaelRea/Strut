@@ -53,3 +53,10 @@ Strut does not implement these. The converter reports them as unsupported.
 ## Adding an entry
 
 When parity work turns up OpenSees behavior that looks wrong, match it in Strut anyway unless it crashes or cannot be matched. Then add an entry here with the source location, the effect, what Strut does, and the affected cases. Keep the full measurements in the case's `disabled_reason` and refer to the case from here.
+
+## SteelMP retains the previous trial response at the committed strain
+
+- **Source:** `material/uniaxial/SteelMP.cpp:132–157` and `:159–188`.
+- **Effect:** When the strain increment is at most machine epsilon, the trial call restores committed history but leaves stress and tangent from the previous trial. The Tcl factory at lines 68–78 also ignores one or two trailing optional arguments before switching to a five-number read.
+- **Strut:** reproduces both behaviors.
+- **Tests:** `strut_parity_material_steel_mp` covers the cyclic constitutive path.

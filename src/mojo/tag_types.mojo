@@ -231,6 +231,7 @@ struct UniMaterialTypeTag:
     comptime SelfCentering = 37
     comptime HystereticSM = 38
     comptime IMKBilin = 39
+    comptime SteelMP = 41
     comptime IMKPinching = 40
 
 

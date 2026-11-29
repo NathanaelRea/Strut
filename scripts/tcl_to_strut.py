@@ -1245,6 +1245,8 @@ class TclStrutBuilder:
             )
         if mat_type == "Steel4":
             return params["values"][1]
+        if mat_type == "SteelMP":
+            return params["E0"]
         if mat_type == "BoucWen":
             alpha, stiffness = params["alpha"], params["k0"]
             return alpha * stiffness + (1.0 - alpha) * stiffness * params["A0"]
@@ -4284,6 +4286,18 @@ class TclStrutBuilder:
                     initial_stress,
                 ]
             }
+        elif mat_type == "SteelMP":
+            count = len(args) - 2
+            if count < 3 or 6 <= count < 8:
+                raise self._error(
+                    "SteelMP expects tag Fy E0 b and optional R0 cR1 cR2 a1 a2",
+                    "uniaxialMaterial",
+                    args,
+                )
+            keys = ("Fy", "E0", "b", "R0", "cR1", "cR2", "a1", "a2")
+            params = dict(
+                zip(keys, map(float, args[2:10] if count >= 8 else args[2:5]))
+            )
         elif mat_type == "BoucWen":
             if not 9 <= len(args) - 2 <= 11:
                 raise self._error(

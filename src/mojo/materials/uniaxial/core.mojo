@@ -22,6 +22,7 @@ from materials.uniaxial.concrete04 import Concrete04History
 from materials.uniaxial.concrete06 import Concrete06History, concrete06_initial_tangent
 from materials.uniaxial.steel4 import Steel4History
 from materials.uniaxial.bouc_wen import BoucWenHistory, bouc_wen_initial_tangent
+from materials.uniaxial.steel_mp import SteelMPHistory
 from materials.uniaxial.self_centering import SelfCenteringHistory
 from materials.uniaxial.hysteretic_sm import HystereticSMHistory
 from materials.uniaxial.imk import IMKHistory
@@ -393,6 +394,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
     var concrete04: List[Concrete04History]
     var concrete06: List[Concrete06History]
     var steel4: List[Steel4History]
+    var steel_mp: List[SteelMPHistory]
     var bouc_wen: List[BoucWenHistory]
     var self_centering: List[SelfCenteringHistory]
     var hysteretic_sm: List[HystereticSMHistory]
@@ -471,6 +473,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.concrete04 = []
         self.concrete06 = []
         self.steel4 = []
+        self.steel_mp = []
         self.bouc_wen = []
         self.self_centering = []
         self.hysteretic_sm = []
@@ -559,6 +562,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.concrete04 = []
         self.concrete06 = []
         self.steel4 = []
+        self.steel_mp = []
         self.bouc_wen = []
         self.self_centering = []
         self.hysteretic_sm = []
@@ -576,6 +580,9 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         if mat_def.mat_type == UniMaterialTypeTag.SelfCentering:
             var history = SelfCenteringHistory(mat_def.p0, mat_def.p2, mat_def.p3)
             self.self_centering = [history, history]
+        if mat_def.mat_type == UniMaterialTypeTag.SteelMP:
+            var history = SteelMPHistory(mat_def.p0 / mat_def.p1)
+            self.steel_mp = [history, history]
         if mat_def.mat_type == UniMaterialTypeTag.BoucWen:
             var history = BoucWenHistory(0.0, 0.0)
             self.bouc_wen = [history, history]
@@ -834,6 +841,11 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         else:
             for i in range(len(self.self_centering)):
                 self.self_centering[i] = existing.self_centering[i]
+        if len(self.steel_mp) != len(existing.steel_mp):
+            self.steel_mp = existing.steel_mp.copy()
+        else:
+            for i in range(len(self.steel_mp)):
+                self.steel_mp[i] = existing.steel_mp[i]
         if len(self.bouc_wen) != len(existing.bouc_wen):
             self.bouc_wen = existing.bouc_wen.copy()
         else:
@@ -904,6 +916,8 @@ def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
         return mat_def.p0
     if mat_def.mat_type == UniMaterialTypeTag.HystereticSM:
         return mat_def.p0
+    if mat_def.mat_type == UniMaterialTypeTag.SteelMP:
+        return mat_def.p1
     if mat_def.mat_type == UniMaterialTypeTag.SelfCentering:
         return mat_def.p0
     if mat_def.mat_type == UniMaterialTypeTag.BoucWen:

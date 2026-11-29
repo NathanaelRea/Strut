@@ -132,6 +132,7 @@ def _is_supported_uniaxial_material(type_name: String) -> Bool:
         or type_name == "Concrete04"
         or type_name == "Concrete06"
         or type_name == "Steel4"
+        or type_name == "SteelMP"
         or type_name == "BoucWen"
         or type_name == "SelfCentering"
         or type_name == "HystereticSM"
