@@ -101,6 +101,7 @@ struct ShellAssemblyCache(Movable):
     var has_alternative_shells: Bool
     var wall_committed_tangents: Dict[Int, List[Float64]]
     var has_massive_wall: Bool
+    var has_damped_asd_t3: Bool
     var has_nonlinear_asd_drilling: Bool
 
     def __init__(out self):
@@ -117,6 +118,7 @@ struct ShellAssemblyCache(Movable):
         self.has_alternative_shells = False
         self.wall_committed_tangents = {}
         self.has_massive_wall = False
+        self.has_damped_asd_t3 = False
         self.has_nonlinear_asd_drilling = False
 
     def commit_layered_states(mut self):

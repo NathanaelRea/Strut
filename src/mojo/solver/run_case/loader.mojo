@@ -1,3 +1,4 @@
+from elements.shell_asd_t3 import ASDT3SecStif
 from elements.mvlem_3d import MVLEM3DGeometry, WallCornerPoints, WallPoint, prepare_wall3d_height
 from elements.bearing_state import BearingHistory, BEARING_EPSILON, TriplePendulumHistory
 from elements.multi_fp_2d import MultiFP2dHistory
@@ -3174,6 +3175,21 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         shell_elem_instance_offsets,
         uniaxial_defs,
     )
+    for e in shell_elem_indices:
+        ref elem = typed_elements[e]
+        if elem.type != "ASDShellT3" or elem.damping_tag < 0:
+            continue
+        var index = _find_damping_input(dampings, elem.damping_tag)
+        if index < 0:
+            abort("ASDShellT3 damping tag not found")
+        ref input = dampings[index]
+        ref entry = shell_cache.shell.entries[shell_cache.shell.entry_by_element[e]]
+        shell_cache.shell.asd_triangles[entry.asd_triangle_index].damping.append(
+            ASDT3SecStif(
+                input.beta, input.activate_time, input.deactivate_time, input.factor_ts_index
+            )
+        )
+        shell_cache.shell.has_damped_asd_t3 = True
 
     var total_dofs = node_count * ndf
     var F_total: List[Float64] = []

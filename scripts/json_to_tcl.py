@@ -479,12 +479,14 @@ def _emit_damping(f, damping):
     if "beta" not in damping:
         raise ValueError("SecStif damping requires beta")
     line = f"damping SecStif {damping_tag} {damping['beta']}"
-    if "activateTime" in damping:
-        line += f" -activateTime {damping['activateTime']}"
-    if "deactivateTime" in damping:
-        line += f" -deactivateTime {damping['deactivateTime']}"
-    if "factor" in damping:
-        line += f" -factor {damping['factor']}"
+    for flag, field in (
+        ("activateTime", "activate_time"),
+        ("deactivateTime", "deactivate_time"),
+        ("factor", "factor_time_series"),
+    ):
+        value = damping.get(flag, damping.get(field))
+        if value is not None:
+            line += f" -{flag} {value}"
     f.write(line + "\n")
 
 
@@ -2441,6 +2443,8 @@ def main():
                         options += " -drillingNL"
                     if "local_x" in elem:
                         options += " -local " + " ".join(map(str, elem["local_x"]))
+                    if "damp" in elem:
+                        options += f" -damp {elem['damp']}"
                 f.write(
                     f"element {shell_type} {elem['id']} {shell_nodes} {elem['section']}{options}\n"
                 )

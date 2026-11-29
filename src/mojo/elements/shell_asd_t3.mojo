@@ -192,6 +192,56 @@ def _triangle_b(
     return b^
 
 
+struct ASDT3SecStif(Movable):
+    var beta: Float64
+    var activate: Float64
+    var deactivate: Float64
+    var factor_series: Int
+    var current: Array[_Section, 3]
+    var committed: Array[_Section, 3]
+    var damping_force: Array[_Section, 3]
+    var updating: Bool
+    var static: Bool
+    var stiffness_scale: Float64
+    var force_scale: Float64
+
+    def __init__(
+        out self, beta: Float64, activate: Float64, deactivate: Float64, factor_series: Int
+    ):
+        self.beta = beta
+        self.activate = activate
+        self.deactivate = deactivate
+        self.factor_series = factor_series
+        self.current = Array[_Section, 3](fill=_Section(fill=0.0))
+        self.committed = self.current.copy()
+        self.damping_force = self.current.copy()
+        self.updating = False
+        self.static = True
+        self.stiffness_scale = 1.0
+        self.force_scale = 0.0
+
+    def set_step(mut self, dt: Float64, time: Float64, factor: Float64, retain_force: Bool = False):
+        self.updating = dt > 0.0
+        self.static = not self.updating and not retain_force
+        var rate = 0.0
+        if self.updating and time > self.activate and time < self.deactivate:
+            rate = self.beta / dt
+        self.stiffness_scale = 1.0 + rate
+        self.force_scale = rate * factor
+
+    def apply(mut self, gp: Int, mut stress: _Section, mut tangent: _Tangent):
+        if self.updating:
+            self.current[gp] = stress.copy()
+            for i in range(8):
+                self.damping_force[gp][i] = self.force_scale * (stress[i] - self.committed[gp][i])
+        elif self.static:
+            self.damping_force[gp] = _Section(fill=0.0)
+        for i in range(8):
+            stress[i] += self.damping_force[gp][i]
+        for i in range(64):
+            tangent[i] *= self.stiffness_scale
+
+
 struct ASDShellT3State(Movable):
     var transform: ASDCorotational
     var corotational: Bool
@@ -211,6 +261,7 @@ struct ASDShellT3State(Movable):
     var stress_c: _Section
     var damage: Float64
     var damage_c: Float64
+    var damping: List[ASDT3SecStif]
     var rayleigh_trial_tangent: List[Float64]
     var rayleigh_frozen_tangent: List[Float64]
 
@@ -238,6 +289,7 @@ struct ASDShellT3State(Movable):
         self.stress_c = self.strain.copy()
         self.damage = 0.0
         self.damage_c = 0.0
+        self.damping = []
         self.rayleigh_trial_tangent = []
         self.rayleigh_frozen_tangent = []
 
@@ -266,6 +318,8 @@ struct ASDShellT3State(Movable):
         self.strain_c = self.strain.copy()
         self.stress_c = self.stress.copy()
         self.damage_c = self.damage
+        if len(self.damping) > 0:
+            self.damping[0].committed = self.damping[0].current.copy()
 
     def revert(mut self):
         self.transform.revert()
@@ -273,6 +327,8 @@ struct ASDShellT3State(Movable):
         self.strain = self.strain_c.copy()
         self.stress = self.stress_c.copy()
         self.damage = self.damage_c
+        if len(self.damping) > 0:
+            self.damping[0].current = self.damping[0].committed.copy()
 
     def evaluate[
         tangent: Bool
@@ -330,6 +386,8 @@ struct ASDShellT3State(Movable):
                     self.strain = strain.copy()
                     self.stress = stress.copy()
                     self.update_damage(d)
+            if len(self.damping) > 0:
+                self.damping[0].apply(gp, stress, d)
             for col in range(_DOFS):
                 b[6 * SHELL4_DOFS + col] *= shear_scale
                 b[7 * SHELL4_DOFS + col] *= shear_scale

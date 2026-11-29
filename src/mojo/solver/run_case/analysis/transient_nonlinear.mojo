@@ -1299,6 +1299,30 @@ def _assemble_link_filter_pair(
     mats.assembler.support_values = support_tangent^
 
 
+def _set_asd_t3_damping_step(
+    mut surface: SurfaceAssemblyCache,
+    time: Float64,
+    dt: Float64,
+    time_series: List[TimeSeriesInput],
+    time_series_values: List[Float64],
+    time_series_times: List[Float64],
+    retain_force: Bool = False,
+) raises:
+    if not surface.shell.has_damped_asd_t3:
+        return
+    for i in range(len(surface.shell.asd_triangles)):
+        ref state = surface.shell.asd_triangles[i]
+        if len(state.damping) == 0:
+            continue
+        ref damping = state.damping[0]
+        var factor = 1.0
+        if dt > 0.0 and damping.factor_series >= 0:
+            factor = eval_time_series_input(
+                time_series[damping.factor_series], time, time_series_values, time_series_times
+            )
+        damping.set_step(dt, time, factor, retain_force)
+
+
 def run_transient_nonlinear(
     analysis: AnalysisInput,
     mut transient_state: TransientState,
@@ -2592,6 +2616,9 @@ def run_transient_nonlinear(
 
         var committed_time = t
         t += dt if standard_newmark else integration.time_fraction * dt
+        _set_asd_t3_damping_step(
+            shell_cache, t, dt, time_series, time_series_values, time_series_times
+        )
         if len(mats.supports.dofs) > 0:
             mats.supports.update(t, time_series, time_series_values, time_series_times)
             if not use_penalty:
@@ -4074,6 +4101,16 @@ def run_transient_nonlinear(
             t += (1.0 - integration.time_fraction) * dt
         _uniaxial_commit_active_states(uniaxial_states, elem_uniaxial_state_ids)
         shell_cache.commit()
+        # Domain::commit zeros getDT before reactions read the retained damping force.
+        _set_asd_t3_damping_step(
+            shell_cache,
+            t,
+            0.0,
+            time_series,
+            time_series_values,
+            time_series_times,
+            retain_force=True,
+        )
         force_beam_column3d_scratch.commit_corotational()
         fiber_section2d_commit_runtime_all(fiber_section_defs)
         fiber_section3d_commit_runtime_all(fiber_section3d_defs)
@@ -4122,6 +4159,7 @@ def run_transient_nonlinear(
                 and len(shell_cache.shell.nonlinear) == 0
                 and not shell_cache.shell.has_nonlinear_asd_drilling
                 and not shell_cache.shell.has_massive_wall
+                and not shell_cache.shell.has_damped_asd_t3
             ):
                 use_solver_internal_for_reaction = True
             else:
@@ -4733,6 +4771,9 @@ def run_transient_nonlinear(
                 force_beam_column3d_scratch,
             )
             step_limit += more_steps
+    _set_asd_t3_damping_step(
+        shell_cache, t, 0.0, time_series, time_series_values, time_series_times
+    )
     clear(backend)
     _flush_envelope_outputs(
         envelope_files,

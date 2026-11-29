@@ -130,6 +130,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** The recorder uses converged panel stresses until the reaction calculation refreshes them. A transient read before that refresh uses the reference's inertia projection and Rayleigh terms.
 - **Tests:** `strut_parity_elem_sfi_mvlem_3d_cyclic` records global force on both sides of the nodal reaction recorder.
 
+## ASDShellT3 SecStif uses the time-series factor for force only
+
+- **Source:** `damping/SecStifDamping.cpp:112–156` and `domain/domain/Domain.cpp:2154–2178`.
+- **Effect:** The optional time-series factor scales the secant damping force. It has no effect on the stiffness multiplier. The strict time window applies to both calculations. The domain resets its step size to zero before recording reactions, and the damping force remains whatever the last positive-step evaluation computed.
+- **Strut:** Each section point keeps separate trial and committed force histories. The damping force uses the optional time-series factor, and the section tangent uses the unscaled stiffness multiplier. Postcommit reactions use the retained force.
+- **Tests:** `strut_parity_elem_shell_asdshellt3_secstif` covers activation and deactivation. `tests/mojo/asd_t3_secstif_response.mojo` checks time-series scaling and independent point histories.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.
@@ -139,6 +146,7 @@ Strut does not implement these. The converter reports them as unsupported.
 - **`MinUnbalDispNorm dlambda1 -det`:** without the full positional adaptive arguments, this can segfault. The converter requires the full form before `-det`.
 - **`ArcLength`/`ArcLength1`:** the Tcl parser accepts only `s alpha` and rejects the determinant and adaptive options.
 - **`DistributedDisplacementControl`, `ParallelDisplacementControl`, `LoadPath`:** rejected by the single-process executable.
+- **`ASDShellT3 -damp` with a SecStif factor time series:** the pinned binary recorded all 104 steps and segfaulted during teardown. `damping/SecStifDamping.cpp:69–75,161–167` passes the time-series pointer to every copy and deletes it in the destructor. Strut evaluates the factor by its time-series index. The standalone section test covers this option.
 - **`TensionOnly`:** registered only for Python. The Tcl interpreter rejects it, so Strut tests it against hand-derived strain histories.
 
 ## Adding an entry

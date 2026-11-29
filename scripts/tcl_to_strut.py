@@ -527,6 +527,7 @@ class TclStrutBuilder:
         self.node_ndfs: dict[int, int] = {}
         self.geom_transforms: dict[int, GeomTransformDef] = {}
         self.friction_models: dict[int, dict[str, Any]] = {}
+        self.dampings: dict[int, dict[str, Any]] = {}
         self.materials: list[dict[str, Any]] = []
         self.materials_by_id: dict[int, dict[str, Any]] = {}
         self.material_ids_by_e: dict[float, int] = {}
@@ -716,6 +717,7 @@ class TclStrutBuilder:
             self.interp.createcommand(
                 command, self._wrap_command(self._cmd_imposed_motion)
             )
+        self.interp.createcommand("damping", self._wrap_command(self._cmd_damping))
         self.interp.createcommand("rayleigh", self._wrap_command(self._cmd_rayleigh))
         self.interp.createcommand("region", self._wrap_command(self._cmd_region))
         self.interp.createcommand("section", self._wrap_command(self._cmd_section))
@@ -872,6 +874,7 @@ class TclStrutBuilder:
                 for node_id in sorted(self.nodes)
             ],
             friction_models=list(self.friction_models.values()),
+            dampings=list(self.dampings.values()),
             materials=[Material(material) for material in self.materials],
             sections=[Section(section) for section in self.sections],
             elements=[Element(element) for element in self.elements],
@@ -986,6 +989,7 @@ class TclStrutBuilder:
             "layer",
             "mass",
             "modalDamping",
+            "damping",
             "model",
             "nDMaterial",
             "nodeEigenvector",
@@ -2889,6 +2893,7 @@ class TclStrutBuilder:
         self.node_ndfs.clear()
         self.geom_transforms.clear()
         self.friction_models.clear()
+        self.dampings.clear()
         self.materials.clear()
         self.materials_by_id.clear()
         self.material_ids_by_e.clear()
@@ -6040,6 +6045,18 @@ class TclStrutBuilder:
                     element["nonlinear_drilling"] = True
                 elif (
                     element_type == "ASDShellT3"
+                    and flag == "-damp"
+                    and i + 1 < len(args)
+                ):
+                    i += 1
+                    damping = int(args[i])
+                    if damping not in self.dampings:
+                        raise self._error(
+                            "ASDShellT3 damping tag not found", "element", args
+                        )
+                    element["damp"] = damping
+                elif (
+                    element_type == "ASDShellT3"
                     and flag == "-local"
                     and i + 3 < len(args)
                 ):
@@ -8983,6 +9000,34 @@ class TclStrutBuilder:
             "modal_damping": ratios,
             "modal_damping_num_modes": count,
         }
+        return ""
+
+    def _cmd_damping(self, *args: str) -> str:
+        if (
+            len(args) < 3
+            or args[0] not in {"SecStif", "SecStiff"}
+            or len(args) % 2 == 0
+        ):
+            raise self._error(
+                "expected damping SecStif tag beta and options", "damping", args
+            )
+        tag = int(args[1])
+        beta = float(args[2])
+        if beta <= 0.0 or tag in self.dampings:
+            raise self._error(
+                "invalid or repeated SecStif damping definition", "damping", args
+            )
+        data = {"type": "SecStif", "id": tag, "beta": beta}
+        for key, value in zip(args[3::2], args[4::2], strict=True):
+            if key in {"-activateTime", "-ActivateTime"}:
+                data["activate_time"] = float(value)
+            elif key in {"-deactivateTime", "-DeactivateTime"}:
+                data["deactivate_time"] = float(value)
+            elif key in {"-fact", "-factor"}:
+                data["factor_time_series"] = int(value)
+            else:
+                raise self._error("unknown SecStif damping option", "damping", args)
+        self.dampings[tag] = data
         return ""
 
     def _cmd_rayleigh(self, *args: str) -> str:
