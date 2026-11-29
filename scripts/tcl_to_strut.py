@@ -1376,6 +1376,50 @@ class TclStrutBuilder:
                         )
         return options
 
+    def _acceleration_options(self, name: str, args: tuple[str, ...]) -> dict[str, Any]:
+        options: dict[str, Any] = {}
+        tokens = iter(args)
+        for flag in tokens:
+            if flag == "-initial":
+                # OpenSees 3.8.0 accepts this bare flag without changing either tangent.
+                continue
+            if flag not in {
+                "-iterate",
+                "-increment",
+                "-maxDim",
+                "-numTerms",
+                "-cutOut",
+                "-cutout",
+            }:
+                raise self._error(
+                    f"unsupported {name} option `{flag}`", "algorithm", args
+                )
+            value = next(tokens, None)
+            if value is None:
+                raise self._error(f"{name} {flag} requires a value", "algorithm", args)
+            try:
+                if flag in {"-iterate", "-increment"}:
+                    if value not in {"current", "initial", "noTangent"}:
+                        raise ValueError
+                    options[flag[1:]] = value
+                elif flag in {"-maxDim", "-numTerms"}:
+                    options[flag[1:]] = self.interp.tk.getint(value)
+                else:
+                    second = next(tokens, None)
+                    if second is None:
+                        raise self._error(
+                            f"{name} {flag} requires R1 and R2", "algorithm", args
+                        )
+                    options["cutOut"] = [
+                        self.interp.tk.getdouble(value),
+                        self.interp.tk.getdouble(second),
+                    ]
+            except (ValueError, tkinter.TclError):
+                raise self._error(
+                    f"invalid {name} {flag} value", "algorithm", args
+                ) from None
+        return options
+
     def _line_search_options(self, args: tuple[str, ...]) -> dict[str, Any]:
         options: dict[str, Any] = {}
         # Keep the legacy one-number form used in older Strut inputs.
@@ -2051,6 +2095,10 @@ class TclStrutBuilder:
                 settings["fallback_line_search_eta"] = options["alpha"]
             else:
                 settings["fallback_line_search_options"] = options
+        if algorithm_args[0] == "SecantNewton":
+            settings["fallback_acceleration_options"] = self._acceleration_options(
+                algorithm_args[0], algorithm_args[1:]
+            )
         if algorithm_args[0] == "KrylovNewton":
             for i, token in enumerate(algorithm_args[1:], start=1):
                 if token == "-maxDim" and i + 1 < len(algorithm_args):
@@ -6573,6 +6621,8 @@ class TclStrutBuilder:
                 options.update(self._bfgs_options(args[1:]))
             if args[0] == "NewtonLineSearch":
                 options.update(self._line_search_options(args[1:]))
+            if args[0] == "SecantNewton":
+                options.update(self._acceleration_options(args[0], args[1:]))
             if args[0] == "KrylovNewton":
                 for i, token in enumerate(args[1:], start=1):
                     if token == "-maxDim" and i + 1 < len(args):
@@ -6721,6 +6771,10 @@ class TclStrutBuilder:
             retry_attempt["algorithm_options"] = {
                 "alpha": attempt["fallback_line_search_eta"]
             }
+        elif "fallback_acceleration_options" in attempt:
+            retry_attempt["algorithm_options"] = dict(
+                attempt["fallback_acceleration_options"]
+            )
         elif "fallback_krylov_max_dim" in attempt:
             retry_attempt["algorithm_options"] = {
                 "maxDim": attempt["fallback_krylov_max_dim"]

@@ -12,6 +12,7 @@ from tag_types import ElementTypeTag
 from materials import (
     UniMaterialDef,
     UniMaterialState,
+    uni_mat_initial_tangent,
     uniaxial_set_trial_strain,
     uniaxial_set_trial_strain_rate,
 )
@@ -420,6 +421,7 @@ def _assemble_zero_length_element_native[
     elem_free_pool: List[Int],
     mut backend: S,
     mut F_int: List[Float64],
+    initial_tangent: Bool = False,
 ):
     if elem.type == "CoupledZeroLength":
         var index = elem_uniaxial_state_ids[elem_uniaxial_offsets[e]]
@@ -483,7 +485,7 @@ def _assemble_zero_length_element_native[
         ref state = uniaxial_states[state_index]
         uniaxial_set_trial_strain(mat_def, state, strain)
         var force = state.sig_t
-        var tangent = state.tangent_t
+        var tangent = uni_mat_initial_tangent(mat_def) if initial_tangent else state.tangent_t
         for i in range(elem.dof_count):
             var ri = row[i]
             if ri == 0.0:
@@ -743,6 +745,7 @@ def _assemble_two_node_link_element_native[
     elem_load_offsets: List[Int] = List[Int](),
     elem_load_pool: List[Int] = List[Int](),
     load_scale: Float64 = 1.0,
+    initial_tangent: Bool = False,
 ):
     if elem.type_tag == ElementTypeTag.CatenaryCable:
         var response = _catenary_response(
@@ -890,7 +893,7 @@ def _assemble_two_node_link_element_native[
         else:
             uniaxial_set_trial_strain(mat_def, state, ub)
             q_basic[m] = state.sig_t
-            k_basic[m] = state.tangent_t
+            k_basic[m] = uni_mat_initial_tangent(mat_def) if initial_tangent else state.tangent_t
     var k_local = _LinkMatrix(fill=_LinkVector(fill=0.0))
     for m in range(count):
         for i in range(elem.dof_count):
@@ -906,7 +909,8 @@ def _assemble_two_node_link_element_native[
         for m in range(count):
             p_local[i] += tlb[m][i] * q_basic[m]
     _two_node_link_add_pdelta_forces(ndm, ndf, elem, length, ul, q_basic, p_local)
-    _two_node_link_add_pdelta_stiff(ndm, ndf, elem, length, q_basic, k_local)
+    if not initial_tangent:
+        _two_node_link_add_pdelta_stiff(ndm, ndf, elem, length, q_basic, k_local)
     var p_global = _LinkVector(fill=0.0)
     var assemble_tangent = backend.accepts_element_matrices()
     var k_global = _LinkFlatMatrix(fill=0.0)

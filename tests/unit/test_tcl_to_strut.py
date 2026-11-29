@@ -3507,3 +3507,35 @@ def test_max_disp_incr_matches_open_sees_infinity_norm(tmp_path, mode):
         outputs.append((out / "disp_node2.out").read_text())
     assert outputs[0]
     assert outputs[0] == outputs[1]
+
+
+def test_convert_secant_newton_options():
+    case = _convert_direct_tcl_manifest("strut_parity_analysis_secant_newton_transient")
+    stages = case["analysis"]["stages"]
+    assert stages[0]["analysis"]["algorithm"] == "SecantNewton"
+    assert stages[0]["analysis"]["algorithm_options"]["increment"] == "current"
+    assert stages[1]["analysis"]["algorithm_options"]["maxDim"] == 2
+    assert stages[1]["analysis"]["algorithm_options"]["numTerms"] == 1
+    options = stages[2]["analysis"]["algorithm_options"]
+    assert options["iterate"] == "current"
+    assert options["increment"] == "initial"
+    assert options["cutOut"] == [1.15, 0.15]
+
+
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        ("-iterate secant", "invalid SecantNewton -iterate value"),
+        ("-increment", "SecantNewton -increment requires a value"),
+        ("-maxDim 2.5", "invalid SecantNewton -maxDim value"),
+        ("-cutOut 3.5", "SecantNewton -cutOut requires R1 and R2"),
+        ("-unknown 1", "unsupported SecantNewton option"),
+    ],
+)
+def test_convert_rejects_bad_secant_newton_arguments(tmp_path, options, message):
+    script = tmp_path / "case.tcl"
+    script.write_text(
+        f"wipe\nmodel basic -ndm 1 -ndf 1\nalgorithm SecantNewton {options}\n"
+    )
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)

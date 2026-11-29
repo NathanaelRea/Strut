@@ -594,6 +594,26 @@ def _algorithm_cmd(algorithm_name, cfg):
         if max_dim is None:
             return "KrylovNewton"
         return f"KrylovNewton -maxDim {int(max_dim)}"
+    if algorithm_name == "SecantNewton":
+        for field in ("increment", "iterate"):
+            if field in algorithm_options and algorithm_options[field] not in {
+                "current",
+                "initial",
+                "noTangent",
+            }:
+                raise ValueError(f"unsupported {algorithm_name} {field} tangent")
+        flags = "".join(
+            f" -{field} {algorithm_options[field]}"
+            for field in ("increment", "iterate")
+            if field in algorithm_options
+        )
+        for field in ("maxDim", "numTerms"):
+            if field in algorithm_options:
+                flags += f" -{field} {int(algorithm_options[field])}"
+        if "cutOut" in algorithm_options:
+            r1, r2 = algorithm_options["cutOut"]
+            flags += f" -cutOut {float(r1)} {float(r2)}"
+        return algorithm_name + flags
     return algorithm_name
 
 
@@ -605,6 +625,7 @@ _NONLINEAR_ALGORITHMS = (
     "Broyden",
     "BFGS",
     "NewtonLineSearch",
+    "SecantNewton",
 )
 
 

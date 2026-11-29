@@ -112,6 +112,7 @@ struct AnalysisAlgorithmTag:
     comptime BFGS = 7
     comptime BFGSInitial = 8
     comptime BFGSSecant = 9
+    comptime SecantNewton = 10
 
 
 struct NonlinearTestTypeTag:

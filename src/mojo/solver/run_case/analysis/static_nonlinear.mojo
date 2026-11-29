@@ -1,3 +1,4 @@
+from solver.run_case.nonlinear_acceleration import AccelerationOptions, NewtonTangent, SecantHistory
 from solver.run_case.nonlinear_line_search import LineSearch, LineSearchKind, LineSearchOptions
 from solver.run_case.analysis.transient_state import TransientState
 from solver.run_case.session import SessionProgress
@@ -142,6 +143,7 @@ def _static_nonlinear_algorithm_mode(algorithm_tag: Int, algorithm: String, labe
         or algorithm_tag == AnalysisAlgorithmTag.BFGS
         or algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
         or algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
+        or algorithm_tag == AnalysisAlgorithmTag.SecantNewton
     ):
         # These algorithms still use Newton tangents, but add their own
         # per-iteration correction logic below.
@@ -530,6 +532,7 @@ def _append_static_retry_attempt(
     algorithm_tag: Int,
     broyden_count: Int,
     line_search_options: LineSearchOptions,
+    acceleration_options: AccelerationOptions,
     krylov_max_dim: Int,
     test_type: String,
     test_type_tag: Int,
@@ -545,6 +548,7 @@ def _append_static_retry_attempt(
     mut retry_tols: List[Float64],
     mut retry_broyden_counts: List[Int],
     mut retry_line_search_options: List[LineSearchOptions],
+    mut retry_acceleration_options: List[AccelerationOptions],
     mut retry_krylov_max_dims: List[Int],
 ):
     if algorithm.byte_length() == 0:
@@ -559,6 +563,7 @@ def _append_static_retry_attempt(
     retry_tols.append(tol)
     retry_broyden_counts.append(broyden_count)
     retry_line_search_options.append(line_search_options)
+    retry_acceleration_options.append(acceleration_options)
     retry_krylov_max_dims.append(krylov_max_dim)
 
 
@@ -573,6 +578,7 @@ def _append_static_retry_attempt_from_input(
     mut retry_tols: List[Float64],
     mut retry_broyden_counts: List[Int],
     mut retry_line_search_options: List[LineSearchOptions],
+    mut retry_acceleration_options: List[AccelerationOptions],
     mut retry_krylov_max_dims: List[Int],
 ):
     _append_static_retry_attempt(
@@ -580,6 +586,7 @@ def _append_static_retry_attempt_from_input(
         attempt.algorithm_tag,
         attempt.broyden_count,
         attempt.line_search,
+        attempt.acceleration,
         attempt.krylov_max_dim,
         attempt.test_type,
         attempt.test_type_tag,
@@ -595,6 +602,7 @@ def _append_static_retry_attempt_from_input(
         retry_tols,
         retry_broyden_counts,
         retry_line_search_options,
+        retry_acceleration_options,
         retry_krylov_max_dims,
     )
 
@@ -612,6 +620,7 @@ def _collect_static_solver_chain(
     mut retry_tols: List[Float64],
     mut retry_broyden_counts: List[Int],
     mut retry_line_search_options: List[LineSearchOptions],
+    mut retry_acceleration_options: List[AccelerationOptions],
     mut retry_krylov_max_dims: List[Int],
 ):
     for i in range(analysis.solver_chain_count):
@@ -626,6 +635,7 @@ def _collect_static_solver_chain(
             retry_tols,
             retry_broyden_counts,
             retry_line_search_options,
+            retry_acceleration_options,
             retry_krylov_max_dims,
         )
     if len(retry_algorithm_modes) == 0:
@@ -634,6 +644,7 @@ def _collect_static_solver_chain(
             analysis.algorithm_tag,
             0,
             LineSearchOptions(LineSearchKind.InitialInterpolated, 0.8, 10, 0.1, 10.0, 1),
+            AccelerationOptions(),
             0,
             analysis.test_type,
             analysis.test_type_tag,
@@ -649,6 +660,7 @@ def _collect_static_solver_chain(
             retry_tols,
             retry_broyden_counts,
             retry_line_search_options,
+            retry_acceleration_options,
             retry_krylov_max_dims,
         )
     if (
@@ -698,6 +710,7 @@ def _collect_static_solver_chain(
         auto_algorithm_tag,
         0,
         LineSearchOptions(LineSearchKind.InitialInterpolated, 0.8, 10, 0.1, 10.0, 1),
+        AccelerationOptions(),
         0,
         auto_test_type,
         auto_test_type_tag,
@@ -713,6 +726,7 @@ def _collect_static_solver_chain(
         retry_tols,
         retry_broyden_counts,
         retry_line_search_options,
+        retry_acceleration_options,
         retry_krylov_max_dims,
     )
 
@@ -878,6 +892,7 @@ def run_static_nonlinear_load_control(
     var retry_tols: List[Float64] = []
     var retry_broyden_counts: List[Int] = []
     var retry_line_search_options: List[LineSearchOptions] = []
+    var retry_acceleration_options: List[AccelerationOptions] = []
     var retry_krylov_max_dims: List[Int] = []
     _collect_static_solver_chain(
         analysis,
@@ -892,6 +907,7 @@ def run_static_nonlinear_load_control(
         retry_tols,
         retry_broyden_counts,
         retry_line_search_options,
+        retry_acceleration_options,
         retry_krylov_max_dims,
     )
     if len(retry_algorithm_modes) == 0:
@@ -907,7 +923,10 @@ def run_static_nonlinear_load_control(
     var primary_krylov_max_dim = default_krylov_max_dim(retry_krylov_max_dims[0])
     var chain_has_modified_newton_initial = False
     for i in range(retry_attempt_count):
-        if retry_algorithm_modes[i] == NonlinearAlgorithmMode.ModifiedNewtonInitial:
+        if (
+            retry_algorithm_modes[i] == NonlinearAlgorithmMode.ModifiedNewtonInitial
+            or retry_acceleration_options[i].uses_initial()
+        ):
             chain_has_modified_newton_initial = True
             break
     var use_penalty = analysis.constraints == "Penalty"
@@ -1154,7 +1173,7 @@ def run_static_nonlinear_load_control(
             frame_assemble_fiber,
             runtime_metrics,
             initial_wall_tangent=True,
-            initial_frame_tangent=True,
+            initial_element_tangent=True,
         )
         if not use_banded_loadcontrol:
             copy_values(K_init_values, sparse_assembler.values)
@@ -1392,6 +1411,11 @@ def run_static_nonlinear_load_control(
             var broyden_prev_residual: List[Float64] = []
             var has_broyden_prev_residual = False
             krylov_history.reset()
+            var secant = attempt_algorithm_tag == AnalysisAlgorithmTag.SecantNewton
+            var acceleration_options = retry_acceleration_options[attempt]
+            if secant and acceleration_options.increment == NewtonTangent.NoTangent:
+                abort("SecantNewton -increment noTangent needs a static displacement predictor")
+            var secant_history = SecantHistory()
             var checks_residual = attempt_test_mode == NonlinearTestTypeTag.NormUnbalance
             completed_updates = 0
             var broyden = attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden
@@ -1421,8 +1445,17 @@ def run_static_nonlinear_load_control(
                 var krylov_max_dim = attempt_krylov_max_dim
                 if krylov_max_dim > free_count:
                     krylov_max_dim = free_count
+                var acceleration_tangent = secant_history.tangent(
+                    acceleration_options, iter_idx == 0
+                ) if secant else NewtonTangent.Reuse
+                var initial_acceleration_tangent = acceleration_tangent == NewtonTangent.Initial
                 var refresh_tangent: Bool
-                if bfgs:
+                if secant:
+                    refresh_tangent = (
+                        acceleration_tangent == NewtonTangent.Current
+                        or initial_acceleration_tangent
+                    )
+                elif bfgs:
                     refresh_tangent = bfgs_history.refresh
                 elif attempt_algorithm_mode == NonlinearAlgorithmMode.Newton:
                     if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
@@ -1444,6 +1477,7 @@ def run_static_nonlinear_load_control(
                 var use_native_direct_solve = (
                     native_direct_backend_available
                     and attempt_algorithm_mode != NonlinearAlgorithmMode.ModifiedNewtonInitial
+                    and not acceleration_options.uses_initial()
                 )
                 var use_native_tangent_assembly = use_native_direct_solve and refresh_tangent
                 var use_native_internal_force_only = (
@@ -1731,7 +1765,9 @@ def run_static_nonlinear_load_control(
                             for i in range(free_count):
                                 var row_i = free[i]
                                 F_f[i] = F_step[row_i] - F_int[row_i]
-                            if not use_native_direct_solve:
+                            if initial_acceleration_tangent:
+                                copy_values(K_ff_values, K_init_values)
+                            elif not use_native_direct_solve:
                                 copy_values(K_ff_values, sparse_assembler.values)
                             tangent_initialized = True
                             tangent_factored = False
@@ -1822,6 +1858,7 @@ def run_static_nonlinear_load_control(
                         and not bfgs
                         and attempt_algorithm_tag != AnalysisAlgorithmTag.Broyden
                         and attempt_algorithm_tag != AnalysisAlgorithmTag.KrylovNewton
+                        and not secant
                     )
                     var force_refactor = direct_newton_solve or not tangent_factored
                     if use_native_direct_solve:
@@ -1841,6 +1878,8 @@ def run_static_nonlinear_load_control(
                     for i in range(free_count):
                         lu_rhs[i] = F_f[i]
                     solve(backend, lu_rhs, u_f)
+                if secant:
+                    secant_history.accelerate(acceleration_options, u_f, F_f, free_count)
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
                     _copy_nonlinear_vector(krylov_base_direction, u_f, free_count)
                     _ = krylov_apply_acceleration(
@@ -2960,6 +2999,7 @@ def run_static_nonlinear_displacement_control(
     var retry_tols: List[Float64] = []
     var retry_broyden_counts: List[Int] = []
     var retry_line_search_options: List[LineSearchOptions] = []
+    var retry_acceleration_options: List[AccelerationOptions] = []
     var retry_krylov_max_dims: List[Int] = []
     _collect_static_solver_chain(
         analysis,
@@ -2974,6 +3014,7 @@ def run_static_nonlinear_displacement_control(
         retry_tols,
         retry_broyden_counts,
         retry_line_search_options,
+        retry_acceleration_options,
         retry_krylov_max_dims,
     )
     if len(retry_algorithm_modes) == 0:
@@ -2989,7 +3030,10 @@ def run_static_nonlinear_displacement_control(
     var primary_krylov_max_dim = default_krylov_max_dim(retry_krylov_max_dims[0])
     var chain_has_modified_newton_initial = False
     for i in range(retry_attempt_count):
-        if retry_algorithm_modes[i] == NonlinearAlgorithmMode.ModifiedNewtonInitial:
+        if (
+            retry_algorithm_modes[i] == NonlinearAlgorithmMode.ModifiedNewtonInitial
+            or retry_acceleration_options[i].uses_initial()
+        ):
             chain_has_modified_newton_initial = True
             break
     var use_penalty = analysis.constraints == "Penalty"
@@ -3355,7 +3399,7 @@ def run_static_nonlinear_displacement_control(
             frame_assemble_fiber,
             runtime_metrics,
             initial_wall_tangent=True,
-            initial_frame_tangent=True,
+            initial_element_tangent=True,
         )
         copy_values(K_init_values, sparse_assembler.values)
         for slot in range(len(penalty.stiffness)):
@@ -3542,6 +3586,8 @@ def run_static_nonlinear_displacement_control(
                     var tangent_factored = False
                     var broyden_updates = 0
                     krylov_history.reset()
+                    var acceleration_options = retry_acceleration_options[attempt]
+                    var secant_history = SecantHistory()
                     # OpenSees DisplacementControl takes a predictor with the
                     # current tangent in newStep(), before the solution algorithm
                     # applies its own tangent policy and convergence test.
@@ -3579,8 +3625,20 @@ def run_static_nonlinear_displacement_control(
                         var krylov_max_dim = attempt_krylov_max_dim
                         if krylov_max_dim > free_count + 1:
                             krylov_max_dim = free_count + 1
+                        var secant = iteration_algorithm_tag == AnalysisAlgorithmTag.SecantNewton
+                        var acceleration_tangent = secant_history.tangent(
+                            acceleration_options, iter_idx == 1
+                        ) if secant else NewtonTangent.Reuse
+                        var initial_acceleration_tangent = (
+                            acceleration_tangent == NewtonTangent.Initial
+                        )
                         var refresh_tangent: Bool
-                        if bfgs and not is_predictor:
+                        if secant:
+                            refresh_tangent = (
+                                acceleration_tangent == NewtonTangent.Current
+                                or initial_acceleration_tangent
+                            )
+                        elif bfgs and not is_predictor:
                             refresh_tangent = bfgs_history.refresh
                         elif iteration_algorithm_mode == NonlinearAlgorithmMode.Newton:
                             if iteration_algorithm_tag == AnalysisAlgorithmTag.Broyden:
@@ -3603,7 +3661,10 @@ def run_static_nonlinear_displacement_control(
                             and iteration_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
                         ):
                             krylov_history.reset()
-                        var use_native_direct_solve = native_direct_backend_available
+                        var use_native_direct_solve = (
+                            native_direct_backend_available
+                            and not acceleration_options.uses_initial()
+                        )
                         var use_native_tangent_assembly = (
                             use_native_direct_solve
                             and refresh_tangent
@@ -3921,7 +3982,9 @@ def run_static_nonlinear_displacement_control(
                                         + load_ext_scale * F_pattern_free[i]
                                         - F_int[row_i]
                                     )
-                                if not use_native_direct_solve:
+                                if initial_acceleration_tangent:
+                                    copy_values(K_ff_values, K_init_values)
+                                elif not use_native_direct_solve:
                                     copy_values(K_ff_values, sparse_assembler.values)
                                 tangent_initialized = True
                                 tangent_factored = False
@@ -4047,6 +4110,7 @@ def run_static_nonlinear_displacement_control(
                                 and not (bfgs and not is_predictor)
                                 and iteration_algorithm_tag != AnalysisAlgorithmTag.Broyden
                                 and iteration_algorithm_tag != AnalysisAlgorithmTag.KrylovNewton
+                                and not secant
                             )
                             var force_refactor = direct_newton_solve or not tangent_factored
                             if use_native_direct_solve:
@@ -4074,6 +4138,7 @@ def run_static_nonlinear_displacement_control(
                                 or iteration_algorithm_tag == AnalysisAlgorithmTag.Broyden
                                 or iteration_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
                                 or iteration_algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
+                                or secant
                             ):
                                 abort("HSConstraint supports Newton and ModifiedNewton algorithms")
                             if (
@@ -4178,6 +4243,19 @@ def run_static_nonlinear_displacement_control(
                             if is_predictor:
                                 failure_status = -2
                             break
+                        if secant:
+                            secant_history.accelerate(
+                                acceleration_options, aug_rhs_solve, R_f, free_count
+                            )
+                            if not _apply_displacement_control(
+                                aug_rhs_solve,
+                                aug_load_solve,
+                                control_free,
+                                control_row,
+                                rhs_aug[free_count],
+                                sol_aug,
+                            ):
+                                break
                         if iteration_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
                             _copy_nonlinear_vector(krylov_base_sol_aug, sol_aug, free_count + 1)
                             _ = krylov_apply_acceleration(
@@ -4500,7 +4578,10 @@ def run_static_nonlinear_displacement_control(
                             )
                         if is_predictor:
                             tangent_initialized = False
-                            tangent_factored = False
+                            tangent_factored = (
+                                attempt_algorithm_tag == AnalysisAlgorithmTag.SecantNewton
+                                and acceleration_options.increment == NewtonTangent.NoTangent
+                            )
                             continue
                         if bfgs:
                             if not refresh_tangent:

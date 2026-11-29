@@ -1,0 +1,106 @@
+from std.collections import List
+
+from solver.run_case.helpers import _copy_nonlinear_vector
+
+
+struct NewtonTangent:
+    comptime Current = 0
+    comptime Initial = 1
+    comptime NoTangent = 2
+    comptime Reuse = 3
+
+
+struct AccelerationOptions(ImplicitlyCopyable, Movable):
+    var increment: Int
+    var iterate: Int
+    var max_dim: Int
+    var terms: Int
+    var cut_out: Bool
+    var r1: Float64
+    var r2: Float64
+
+    def __init__(out self):
+        self.increment = NewtonTangent.Current
+        self.iterate = NewtonTangent.Current
+        self.max_dim = 3
+        self.terms = 2
+        self.cut_out = False
+        self.r1 = 3.5
+        self.r2 = 0.3
+
+    def uses_initial(self) -> Bool:
+        return self.increment == NewtonTangent.Initial or self.iterate == NewtonTangent.Initial
+
+
+struct SecantHistory(Movable):
+    var iteration: Int
+    var previous_direction: List[Float64]
+    var previous_residual: List[Float64]
+    var residual_change: List[Float64]
+
+    def __init__(out self):
+        self.iteration = 0
+        self.previous_direction = []
+        self.previous_residual = []
+        self.residual_change = []
+
+    def tangent(mut self, options: AccelerationOptions, first: Bool) -> Int:
+        if first:
+            self.iteration = 0
+            return options.increment
+        if options.terms <= 1:
+            if self.iteration > options.max_dim:
+                self.iteration = 0
+                if options.iterate != NewtonTangent.NoTangent:
+                    return options.iterate
+        elif self.iteration >= options.max_dim and options.iterate != NewtonTangent.NoTangent:
+            self.iteration = 0
+            return options.iterate
+        return NewtonTangent.Reuse
+
+    def accelerate(
+        mut self,
+        options: AccelerationOptions,
+        mut direction: List[Float64],
+        residual: List[Float64],
+        count: Int,
+    ):
+        if self.iteration > 0:
+            self.residual_change.resize(count, 0.0)
+            var old_dot_change = 0.0
+            var old_dot_residual = 0.0
+            var direction_dot_change = 0.0
+            for i in range(count):
+                var change = residual[i] - self.previous_residual[i]
+                self.residual_change[i] = change
+                old_dot_change += self.previous_direction[i] * change
+                old_dot_residual += self.previous_direction[i] * residual[i]
+                direction_dot_change += direction[i] * change
+
+            var inverse = 1.0 / old_dot_change
+            var c = old_dot_residual * inverse
+            var a = 1.0 - c
+            var d = -c - a * direction_dot_change * inverse
+            var ratio = d / a
+            var cut_out = options.cut_out and (
+                a > options.r1
+                or a < 1.0 / options.r1
+                or (options.terms > 1 and (ratio > options.r2 or ratio < -0.5 * options.r2))
+            )
+            if not cut_out:
+                if options.terms <= 1:
+                    for i in range(count):
+                        direction[i] *= a
+                elif options.terms == 2:
+                    for i in range(count):
+                        direction[i] = a * direction[i] + d * self.previous_direction[i]
+                else:
+                    # SecantAccelerator3 assigns r_1 before subtracting it
+                    # from vStar, so the two r_1 products in B vanish.
+                    for i in range(count):
+                        direction[i] = a * direction[i] - c * self.previous_direction[i]
+                        direction[i] += c * self.residual_change[i]
+
+        _copy_nonlinear_vector(self.previous_direction, direction, count)
+        _copy_nonlinear_vector(self.previous_residual, residual, count)
+        self.iteration += 1

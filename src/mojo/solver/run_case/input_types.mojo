@@ -1,3 +1,4 @@
+from solver.run_case.nonlinear_acceleration import AccelerationOptions, NewtonTangent
 from solver.run_case.nonlinear_line_search import LineSearchKind, LineSearchOptions
 from solver.run_case.nonlinear_convergence import ConvergenceTestOptions
 from solver.run_case.analysis.hs_constraint import HSConstraint
@@ -1044,6 +1045,7 @@ struct SolverAttemptInput(ImplicitlyCopyable, Movable):
     var algorithm_tag: Int
     var broyden_count: Int
     var line_search: LineSearchOptions
+    var acceleration: AccelerationOptions
     var krylov_max_dim: Int
     var test_type: String
     var test_type_tag: Int
@@ -1058,6 +1060,7 @@ struct SolverAttemptInput(ImplicitlyCopyable, Movable):
         self.line_search = LineSearchOptions(
             LineSearchKind.InitialInterpolated, 0.8, 10, 0.1, 10.0, 1
         )
+        self.acceleration = AccelerationOptions()
         self.krylov_max_dim = 0
         self.test_type = "NormUnbalance"
         self.test_type_tag = NonlinearTestTypeTag.NormUnbalance
@@ -1849,6 +1852,8 @@ def analysis_algorithm_tag(algorithm_name: String) -> Int:
         return AnalysisAlgorithmTag.NewtonLineSearch
     if algorithm_name == "KrylovNewton":
         return AnalysisAlgorithmTag.KrylovNewton
+    if algorithm_name == "SecantNewton":
+        return AnalysisAlgorithmTag.SecantNewton
     return AnalysisAlgorithmTag.Unknown
 
 
@@ -2181,6 +2186,32 @@ def _algorithm_options_tag(doc: JsonDocument, tag: Int, options_index: Int) rais
     if tangent != "current":
         abort("unsupported BFGS tangent: " + tangent)
     return tag
+
+
+def _acceleration_tangent(value: String) raises -> Int:
+    if value == "current":
+        return NewtonTangent.Current
+    if value == "initial":
+        return NewtonTangent.Initial
+    if value == "noTangent":
+        return NewtonTangent.NoTangent
+    abort("unsupported Newton acceleration tangent: " + value)
+
+
+def _acceleration_options(doc: JsonDocument, index: Int) raises -> AccelerationOptions:
+    var options = AccelerationOptions()
+    options.increment = _acceleration_tangent(_json_get_string(doc, index, "increment", "current"))
+    options.iterate = _acceleration_tangent(_json_get_string(doc, index, "iterate", "current"))
+    options.max_dim = _json_get_int(doc, index, "maxDim", 3)
+    options.terms = _json_get_int(doc, index, "numTerms", 2)
+    var cutout = _json_key(doc, index, "cutOut")
+    if cutout >= 0:
+        if _json_expect_array_len(doc, cutout, "cutOut") != 2:
+            abort("SecantNewton cutOut must contain R1 and R2")
+        options.cut_out = True
+        options.r1 = _json_number_value(doc, doc.array_item(cutout, 0), "cutOut R1")
+        options.r2 = _json_number_value(doc, doc.array_item(cutout, 1), "cutOut R2")
+    return options
 
 
 def _line_search_options(doc: JsonDocument, index: Int, options: Int) raises -> LineSearchOptions:
@@ -2728,6 +2759,8 @@ def parse_analysis_input_from_native(
                 attempt.line_search = _line_search_options(
                     doc, attempt_index, attempt_algorithm_options_index
                 )
+            if attempt.algorithm_tag == AnalysisAlgorithmTag.SecantNewton:
+                attempt.acceleration = _acceleration_options(doc, attempt_algorithm_options_index)
             attempt.krylov_max_dim = _json_get_int(
                 doc,
                 attempt_index,
@@ -2770,6 +2803,8 @@ def parse_analysis_input_from_native(
         primary_attempt.line_search = _line_search_options(
             doc, analysis_index, primary_algorithm_options_index
         )
+    if primary_attempt.algorithm_tag == AnalysisAlgorithmTag.SecantNewton:
+        primary_attempt.acceleration = _acceleration_options(doc, primary_algorithm_options_index)
     primary_attempt.krylov_max_dim = _json_get_int(
         doc, primary_algorithm_options_index, "maxDim", 0
     )

@@ -1,3 +1,4 @@
+from solver.run_case.nonlinear_acceleration import AccelerationOptions, NewtonTangent, SecantHistory
 from solver.run_case.nonlinear_line_search import LineSearch, LineSearchKind, LineSearchOptions
 from elements.shell_asd_transform import asd_corotational_response
 from elements.shell4 import SHELL4_DOFS, SHELL4_MATRIX_SIZE, SHELL4_SCRATCH_SIZE
@@ -961,6 +962,7 @@ def _transient_nonlinear_algorithm_mode(
         or is_bfgs(algorithm_tag)
         or algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
         or algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
+        or algorithm_tag == AnalysisAlgorithmTag.SecantNewton
     ):
         # These algorithms still use Newton tangents, but add their own
         # per-iteration correction logic below.
@@ -973,6 +975,7 @@ def _append_transient_solver_attempt(
     algorithm_tag: Int,
     broyden_count: Int,
     line_search_options: LineSearchOptions,
+    acceleration_options: AccelerationOptions,
     krylov_max_dim: Int,
     test_type: String,
     test_type_tag: Int,
@@ -988,6 +991,7 @@ def _append_transient_solver_attempt(
     mut retry_tols: List[Float64],
     mut retry_broyden_counts: List[Int],
     mut retry_line_search_options: List[LineSearchOptions],
+    mut retry_acceleration_options: List[AccelerationOptions],
     mut retry_krylov_max_dims: List[Int],
 ):
     if algorithm.byte_length() == 0:
@@ -1004,6 +1008,7 @@ def _append_transient_solver_attempt(
     retry_tols.append(tol)
     retry_broyden_counts.append(broyden_count)
     retry_line_search_options.append(line_search_options)
+    retry_acceleration_options.append(acceleration_options)
     retry_krylov_max_dims.append(krylov_max_dim)
 
 
@@ -1018,6 +1023,7 @@ def _append_transient_solver_attempt_from_input(
     mut retry_tols: List[Float64],
     mut retry_broyden_counts: List[Int],
     mut retry_line_search_options: List[LineSearchOptions],
+    mut retry_acceleration_options: List[AccelerationOptions],
     mut retry_krylov_max_dims: List[Int],
 ):
     _append_transient_solver_attempt(
@@ -1025,6 +1031,7 @@ def _append_transient_solver_attempt_from_input(
         attempt.algorithm_tag,
         attempt.broyden_count,
         attempt.line_search,
+        attempt.acceleration,
         attempt.krylov_max_dim,
         attempt.test_type,
         attempt.test_type_tag,
@@ -1040,6 +1047,7 @@ def _append_transient_solver_attempt_from_input(
         retry_tols,
         retry_broyden_counts,
         retry_line_search_options,
+        retry_acceleration_options,
         retry_krylov_max_dims,
     )
 
@@ -1055,6 +1063,7 @@ def _collect_transient_solver_chain(
     mut retry_tols: List[Float64],
     mut retry_broyden_counts: List[Int],
     mut retry_line_search_options: List[LineSearchOptions],
+    mut retry_acceleration_options: List[AccelerationOptions],
     mut retry_krylov_max_dims: List[Int],
 ):
     for i in range(analysis.solver_chain_count):
@@ -1069,6 +1078,7 @@ def _collect_transient_solver_chain(
             retry_tols,
             retry_broyden_counts,
             retry_line_search_options,
+            retry_acceleration_options,
             retry_krylov_max_dims,
         )
     if len(retry_algorithm_modes) == 0:
@@ -1077,6 +1087,7 @@ def _collect_transient_solver_chain(
             analysis.algorithm_tag,
             0,
             LineSearchOptions(LineSearchKind.InitialInterpolated, 0.8, 10, 0.1, 10.0, 1),
+            AccelerationOptions(),
             0,
             analysis.test_type,
             analysis.test_type_tag,
@@ -1092,6 +1103,7 @@ def _collect_transient_solver_chain(
             retry_tols,
             retry_broyden_counts,
             retry_line_search_options,
+            retry_acceleration_options,
             retry_krylov_max_dims,
         )
     if analysis.has_solver_chain_override or len(retry_algorithm_modes) != 1:
@@ -1105,6 +1117,7 @@ def _collect_transient_solver_chain(
         AnalysisAlgorithmTag.Newton,
         0,
         LineSearchOptions(LineSearchKind.InitialInterpolated, 0.8, 10, 0.1, 10.0, 1),
+        AccelerationOptions(),
         0,
         analysis.test_type,
         analysis.test_type_tag,
@@ -1120,6 +1133,7 @@ def _collect_transient_solver_chain(
         retry_tols,
         retry_broyden_counts,
         retry_line_search_options,
+        retry_acceleration_options,
         retry_krylov_max_dims,
     )
 
@@ -1348,6 +1362,7 @@ def run_transient_nonlinear(
     var retry_tols: List[Float64] = []
     var retry_broyden_counts: List[Int] = []
     var retry_line_search_options: List[LineSearchOptions] = []
+    var retry_acceleration_options: List[AccelerationOptions] = []
     var retry_krylov_max_dims: List[Int] = []
     _collect_transient_solver_chain(
         analysis,
@@ -1360,6 +1375,7 @@ def run_transient_nonlinear(
         retry_tols,
         retry_broyden_counts,
         retry_line_search_options,
+        retry_acceleration_options,
         retry_krylov_max_dims,
     )
     if len(retry_algorithm_modes) == 0:
@@ -1551,8 +1567,11 @@ def run_transient_nonlinear(
     # Newmark zeros the physical element tangent for CURRENT_SECANT, while
     # still assembling the nodal mass, nodal Rayleigh damping and constraints.
     var secant_mass: List[Float64] = []
-    for tag in retry_algorithm_tags:
-        if tag == AnalysisAlgorithmTag.BFGSSecant:
+    for i in range(retry_attempt_count):
+        if (
+            retry_algorithm_tags[i] == AnalysisAlgorithmTag.BFGSSecant
+            or retry_acceleration_options[i].increment == NewtonTangent.NoTangent
+        ):
             var nodal_mass: List[Float64] = []
             nodal_mass.resize(total_dofs, 0.0)
             for mass in nodal_masses:
@@ -1687,6 +1706,12 @@ def run_transient_nonlinear(
     var need_current_damp_tangent = (
         has_coupled_elements or need_link_rayleigh_filter
     ) and rayleigh_beta_k != 0.0
+    var need_acceleration_initial = False
+    for options in retry_acceleration_options:
+        if options.uses_initial():
+            need_acceleration_initial = True
+            break
+    var acceleration_initial: List[Float64] = []
     var need_initial_tangent = rayleigh_beta_k_init != 0.0
     for i in range(retry_attempt_count):
         if retry_algorithm_modes[i] == NonlinearAlgorithmMode.ModifiedNewtonInitial:
@@ -1789,77 +1814,91 @@ def run_transient_nonlinear(
             PROFILE_FRAME_UNIAXIAL_COPY_RESET,
             (t_reset_end - t0) // 1000,
         )
-    assemble_global_stiffness_and_internal_native_soa(
-        typed_nodes,
-        typed_elements,
-        node_x,
-        node_y,
-        node_z,
-        elem_dof_offsets,
-        elem_dof_pool,
-        elem_dof_offsets,
-        elem_free_pool,
-        elem_node_offsets,
-        elem_node_pool,
-        elem_primary_material_ids,
-        elem_type_tags,
-        elem_geom_tags,
-        elem_section_ids,
-        elem_integration_tags,
-        elem_num_int_pts,
-        elem_area,
-        elem_thickness,
-        frame2d_elem_indices,
-        frame3d_elem_indices,
-        truss_elem_indices,
-        zero_length_elem_indices,
-        two_node_link_elem_indices,
-        zero_length_section_elem_indices,
-        quad_elem_indices,
-        shell_elem_indices,
-        active_element_load_state.element_loads,
-        active_element_load_state.elem_load_offsets,
-        active_element_load_state.elem_load_pool,
-        1.0,
-        typed_sections_by_id,
-        typed_materials_by_id,
-        id_to_index,
-        node_count,
-        ndf,
-        ndm,
-        u,
-        uniaxial_defs,
-        uniaxial_state_defs,
-        uniaxial_states,
-        elem_uniaxial_offsets,
-        elem_uniaxial_counts,
-        elem_uniaxial_state_ids,
-        force_basic_offsets,
-        force_basic_counts,
-        force_basic_q,
-        fiber_section_defs,
-        fiber_section_cells,
-        fiber_section_index_by_id,
-        fiber_section3d_defs,
-        fiber_section3d_cells,
-        fiber_section3d_index_by_id,
-        layered_shell_section_defs,
-        shell_cache,
-        force_beam_column2d_scratch,
-        force_beam_column3d_scratch,
-        asm_dof_map6,
-        asm_dof_map12,
-        asm_u_elem6,
-        mats.assembler,
-        F_int,
-        do_profile,
-        t0,
-        events,
-        events_need_comma,
-        frame_assemble_uniaxial,
-        frame_assemble_fiber,
-        runtime_metrics,
-    )
+    if need_acceleration_initial:
+        zero_values(acceleration_initial, mats.nnz())
+    # Form the true initial tangent for Newton algorithms on staged models.
+    # Form the current tangent last for committed stiffness and damping setup.
+    for tangent_pass in range(1 + Int(need_acceleration_initial)):
+        var initial_tangent = need_acceleration_initial and tangent_pass == 0
+        assemble_global_stiffness_and_internal_native_soa(
+            typed_nodes,
+            typed_elements,
+            node_x,
+            node_y,
+            node_z,
+            elem_dof_offsets,
+            elem_dof_pool,
+            elem_dof_offsets,
+            elem_free_pool,
+            elem_node_offsets,
+            elem_node_pool,
+            elem_primary_material_ids,
+            elem_type_tags,
+            elem_geom_tags,
+            elem_section_ids,
+            elem_integration_tags,
+            elem_num_int_pts,
+            elem_area,
+            elem_thickness,
+            frame2d_elem_indices,
+            frame3d_elem_indices,
+            truss_elem_indices,
+            zero_length_elem_indices,
+            two_node_link_elem_indices,
+            zero_length_section_elem_indices,
+            quad_elem_indices,
+            shell_elem_indices,
+            active_element_load_state.element_loads,
+            active_element_load_state.elem_load_offsets,
+            active_element_load_state.elem_load_pool,
+            1.0,
+            typed_sections_by_id,
+            typed_materials_by_id,
+            id_to_index,
+            node_count,
+            ndf,
+            ndm,
+            u,
+            uniaxial_defs,
+            uniaxial_state_defs,
+            uniaxial_states,
+            elem_uniaxial_offsets,
+            elem_uniaxial_counts,
+            elem_uniaxial_state_ids,
+            force_basic_offsets,
+            force_basic_counts,
+            force_basic_q,
+            fiber_section_defs,
+            fiber_section_cells,
+            fiber_section_index_by_id,
+            fiber_section3d_defs,
+            fiber_section3d_cells,
+            fiber_section3d_index_by_id,
+            layered_shell_section_defs,
+            shell_cache,
+            force_beam_column2d_scratch,
+            force_beam_column3d_scratch,
+            asm_dof_map6,
+            asm_dof_map12,
+            asm_u_elem6,
+            mats.assembler,
+            F_int,
+            do_profile,
+            t0,
+            events,
+            events_need_comma,
+            frame_assemble_uniaxial,
+            frame_assemble_fiber,
+            runtime_metrics,
+            initial_wall_tangent=initial_tangent,
+            initial_element_tangent=initial_tangent,
+        )
+        if initial_tangent:
+            if has_coupled_elements:
+                shell_cache.replace_quad_up_stiffness_with_initial(
+                    mats.assembler, elem_dof_offsets, elem_free_pool
+                )
+            swap(mats.assembler.values, acceleration_initial)
     if do_profile:
         var t_asm_end = Int(perf_counter_ns())
         var asm_end_us = (t_asm_end - t0) // 1000
@@ -2498,10 +2537,14 @@ def run_transient_nonlinear(
 
             var test_options = retry_test_optionss[attempt]
             var test_state = ConvergenceTestState()
+            var secant = attempt_algorithm_tag == AnalysisAlgorithmTag.SecantNewton
+            var acceleration_options = retry_acceleration_options[attempt]
+            var secant_history = SecantHistory()
             var tangent_initialized = False
             # Set when the previous iteration's updated residual already assembled
             # the tangent and internal force at the current trial state.
             var assembled_at_trial = False
+            var use_mass_tangent = attempt_algorithm_tag == AnalysisAlgorithmTag.BFGSSecant
             var k_eff_initialized = False
             var k_eff_factored = False
             var broyden_history_s: List[List[Float64]] = []
@@ -2672,8 +2715,13 @@ def run_transient_nonlinear(
                 var krylov_max_dim = attempt_krylov_max_dim
                 if krylov_max_dim > free_count:
                     krylov_max_dim = free_count
+                var acceleration_tangent = secant_history.tangent(
+                    acceleration_options, iteration == 0
+                ) if secant else NewtonTangent.Reuse
                 var need_tangent_matrix: Bool
-                if bfgs:
+                if secant:
+                    need_tangent_matrix = acceleration_tangent != NewtonTangent.Reuse
+                elif bfgs:
                     need_tangent_matrix = bfgs_history.refresh
                 elif attempt_algorithm_mode == NonlinearAlgorithmMode.Newton:
                     if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
@@ -2757,7 +2805,10 @@ def run_transient_nonlinear(
                     mats.support_k_current = mats.assembler.support_values.copy()
                 if attempt_algorithm_mode == NonlinearAlgorithmMode.Newton:
                     if need_tangent_matrix:
-                        copy_values(mats.k_tangent, mats.assembler.values)
+                        if acceleration_tangent == NewtonTangent.Initial:
+                            copy_values(mats.k_tangent, acceleration_initial)
+                        else:
+                            copy_values(mats.k_tangent, mats.assembler.values)
                         if need_current_damp_tangent:
                             copy_values(mats.k_damp, mats.k_current_damp)
                         tangent_initialized = True
@@ -2881,11 +2932,15 @@ def run_transient_nonlinear(
                         converged = test_result > 0
                         break
 
+                if secant and need_tangent_matrix:
+                    use_mass_tangent = acceleration_tangent == NewtonTangent.NoTangent
                 var effective_matrix_changed = (
                     need_tangent_matrix
                     or not k_eff_initialized
                     or (
-                        not bfgs and (has_zero_length_dampers or len(mats.asd_initial_tangents) > 0)
+                        not bfgs
+                        and not secant
+                        and (has_zero_length_dampers or len(mats.asd_initial_tangents) > 0)
                     )
                 )
 
@@ -2894,6 +2949,7 @@ def run_transient_nonlinear(
                     and not bfgs
                     and attempt_algorithm_tag != AnalysisAlgorithmTag.Broyden
                     and attempt_algorithm_tag != AnalysisAlgorithmTag.KrylovNewton
+                    and not secant
                 )
                 if direct_newton_solve:
                     if do_profile:
@@ -2945,7 +3001,7 @@ def run_transient_nonlinear(
                         fac_start_us = (t_fac_start - t0) // 1000
                     var did_factor = effective_matrix_changed or not k_eff_factored
                     if did_factor:
-                        if attempt_algorithm_tag == AnalysisAlgorithmTag.BFGSSecant:
+                        if use_mass_tangent:
                             mats.k_effective.resize(len(secant_mass), 0.0)
                             for slot in range(len(secant_mass)):
                                 var value = a1 * (rayleigh_alpha_m * secant_mass[slot])
@@ -3002,6 +3058,9 @@ def run_transient_nonlinear(
                             solve_end_us,
                         )
 
+                if secant:
+                    _copy_nonlinear_vector(linear_correction, du_f, free_count)
+                    secant_history.accelerate(acceleration_options, du_f, R_f, free_count)
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
                     _copy_nonlinear_vector(linear_correction, du_f, free_count)
                     if has_coupled_elements:
@@ -3064,7 +3123,8 @@ def run_transient_nonlinear(
                 # OpenSees keeps the linear correction in the SOE during the
                 # Krylov update. CTestNormDispIncr reads that correction.
                 ref test_update = linear_correction if (
-                    attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
+                    secant
+                    or attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
                     or ((broyden or bfgs) and not need_tangent_matrix)
                 ) else du_f
 
