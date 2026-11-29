@@ -89,3 +89,122 @@ struct ZeroLengthContact2D(Copyable, Movable):
         var trial = self.kt * (slip - self.stick)
         if sqrt(trial * trial) - self.friction * self.pressure > 0.0:
             self.stick = slip
+
+
+comptime ContactPoint3D = SIMD[DType.float64, 4]
+
+
+@fieldwise_init
+struct ZeroLengthContact3D(Copyable, Movable):
+    var dofs: ContactNodeDofs
+    var secondary: ContactPoint3D
+    var primary: ContactPoint3D
+    var origin: ContactPoint3D
+    var direction: Int
+    var kn: Float64
+    var kt: Float64
+    var friction: Float64
+    var cohesion: Float64
+    var stick1: Float64
+    var stick2: Float64
+    var slip1: Float64
+    var slip2: Float64
+    var sliding: Bool
+
+    def evaluate(
+        mut self, u: List[Float64], form_tangent: Bool, mut tangent: List[Float64]
+    ) -> ZeroLengthContactVector:
+        var force = ZeroLengthContactVector(fill=0.0)
+        if form_tangent:
+            tangent.resize(36, 0.0)
+            for i in range(36):
+                tangent[i] = 0.0
+        self.sliding = False
+        var ui = ContactPoint3D(u[self.dofs[0]], u[self.dofs[1]], u[self.dofs[2]], 0.0)
+        var uj = ContactPoint3D(u[self.dofs[3]], u[self.dofs[4]], u[self.dofs[5]], 0.0)
+        var secondary = self.secondary + ui - self.origin
+        var primary = self.primary + uj - self.origin
+        var normal = ContactPoint3D(0.0)
+        var t1 = ContactPoint3D(0.0)
+        var t2 = ContactPoint3D(0.0)
+        var gap: Float64
+        if self.direction == 0:
+            var rs = sqrt(secondary[0] * secondary[0] + secondary[1] * secondary[1])
+            var rm = sqrt(primary[0] * primary[0] + primary[1] * primary[1])
+            gap = rs - rm
+            if gap < 0.0:
+                return force^
+            normal[0] = -primary[0] / rm
+            normal[1] = -primary[1] / rm
+            t1[2] = 1.0
+            t2[0] = -primary[1] / rm
+            t2[1] = primary[0] / rm
+        else:
+            var axis = self.direction - 1
+            gap = primary[axis] - secondary[axis]
+            if gap < 0.0 or (self.direction == 2 and gap == 0.0):
+                return force^
+            normal[axis] = 1.0
+            t1[(axis + 1) % 3] = 1.0
+            t2[(axis + 2) % 3] = 1.0
+
+        var n = Array[Float64, 6](fill=0.0)
+        var first = Array[Float64, 6](fill=0.0)
+        var second = Array[Float64, 6](fill=0.0)
+        for i in range(3):
+            n[i] = normal[i]
+            n[i + 3] = -normal[i]
+            first[i] = t1[i]
+            first[i + 3] = -t1[i]
+            second[i] = t2[i]
+            second[i + 3] = -t2[i]
+        self.slip1 = 0.0
+        self.slip2 = 0.0
+        for i in range(6):
+            var displacement = u[self.dofs[i]]
+            self.slip1 += first[i] * displacement
+            self.slip2 += second[i] * displacement
+        var pressure = self.kn * gap
+        var trial1 = self.kt * (self.slip1 - self.stick1)
+        var trial2 = self.kt * (self.slip2 - self.stick2)
+        var norm = sqrt(trial1 * trial1 + trial2 * trial2)
+        var bound = self.friction * pressure + self.cohesion
+        self.sliding = norm - bound > 0.0
+        var shear1 = bound * trial1 / norm if self.sliding else trial1
+        var shear2 = bound * trial2 / norm if self.sliding else trial2
+        for i in range(6):
+            force[i] = -pressure * n[i] + shear1 * first[i] + shear2 * second[i]
+        if not form_tangent:
+            return force^
+        if self.sliding:
+            var p1 = trial1 / norm
+            var p2 = trial2 / norm
+            var c1 = self.friction * self.kn
+            var c2 = self.kt * bound / norm
+            for i in range(6):
+                for j in range(6):
+                    tangent[i * 6 + j] = (
+                        self.kn * (n[i] * n[j])
+                        - c1 * (p1 * first[i] * n[j] + p2 * second[i] * n[j])
+                        + c2
+                        * (
+                            (1.0 - p1 * p1) * first[i] * first[j]
+                            - p1 * p2 * first[i] * second[j]
+                            - p1 * p2 * second[i] * first[j]
+                            + (1.0 - p1 * p2) * second[i] * second[j]
+                        )
+                    )
+        else:
+            for i in range(6):
+                for j in range(6):
+                    tangent[i * 6 + j] = self.kn * (n[i] * n[j]) + self.kt * (
+                        first[i] * first[j] + second[i] * second[j]
+                    )
+        return force^
+
+    def commit(mut self, u: List[Float64]):
+        var scratch: List[Float64] = []
+        _ = self.evaluate(u, False, scratch)
+        if self.sliding:
+            self.stick1 = self.slip1
+            self.stick2 = self.slip2

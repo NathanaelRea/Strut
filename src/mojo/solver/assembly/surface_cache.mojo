@@ -1,5 +1,7 @@
 from elements.zero_length_contact import (
     ZeroLengthContact2D,
+    ZeroLengthContact3D,
+    ContactPoint3D,
     ContactNodeDofs,
     ZeroLengthContactVector,
 )
@@ -308,6 +310,9 @@ struct SurfaceAssemblyCache(Movable):
     var contact_index: List[Int]
     var zero_length_contacts: List[ZeroLengthContact2D]
     var zero_length_contact_index: List[Int]
+    var zero_length_contact_elements: List[Int]
+    var spatial_contacts: List[ZeroLengthContact3D]
+    var spatial_contact_index: List[Int]
     var contact_friction: Bool
     var quad_index: List[Int]
     var up_quads: List[QuadUPAssemblyEntry]
@@ -334,6 +339,9 @@ struct SurfaceAssemblyCache(Movable):
         self.contact_index = []
         self.zero_length_contacts = []
         self.zero_length_contact_index = []
+        self.zero_length_contact_elements = []
+        self.spatial_contacts = []
+        self.spatial_contact_index = []
         self.contact_friction = True
         self.quad_index = []
         self.up_quads = []
@@ -364,6 +372,7 @@ struct SurfaceAssemblyCache(Movable):
         self.quad_index.resize(len(elements), -1)
         self.contact_index.resize(len(elements), -1)
         self.zero_length_contact_index.resize(len(elements), -1)
+        self.spatial_contact_index.resize(len(elements), -1)
         self.up_quad_index.resize(len(elements), -1)
         self.up_brick_index.resize(len(elements), -1)
         for e in indices:
@@ -397,7 +406,38 @@ struct SurfaceAssemblyCache(Movable):
                     )
                 )
                 continue
+            if elem.type_tag == ElementTypeTag.ZeroLengthContact3D:
+                ref first = nodes[elem.node_index_1]
+                ref second = nodes[elem.node_index_2]
+                var dofs = ContactNodeDofs(fill=0)
+                for i in range(6):
+                    dofs[i] = _elem_dof(elem, i)
+                var direction = elem.contact_direction
+                if direction < 0 or direction > 3:
+                    direction = 0
+                self.zero_length_contact_elements.append(e)
+                self.spatial_contact_index[e] = len(self.spatial_contacts)
+                self.spatial_contacts.append(
+                    ZeroLengthContact3D(
+                        dofs^,
+                        ContactPoint3D(first.x, first.y, first.z, 0.0),
+                        ContactPoint3D(second.x, second.y, second.z, 0.0),
+                        ContactPoint3D(elem.contact_origin_x, elem.contact_origin_y, 0.0, 0.0),
+                        direction,
+                        elem.contact_normal_stiffness,
+                        elem.contact_tangential_stiffness,
+                        elem.contact_friction_ratio,
+                        elem.contact_cohesion,
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        False,
+                    )
+                )
+                continue
             if elem.type_tag == ElementTypeTag.ZeroLengthContact2D:
+                self.zero_length_contact_elements.append(e)
                 ref first = nodes[elem.node_index_1]
                 ref second = nodes[elem.node_index_2]
                 var dofs = ContactNodeDofs(fill=0)
@@ -516,6 +556,10 @@ struct SurfaceAssemblyCache(Movable):
     def evaluate_zero_length_contact(
         mut self, element: Int, u: List[Float64], tangent: Bool, mut matrix: List[Float64]
     ) -> ZeroLengthContactVector:
+        if self.spatial_contact_index[element] >= 0:
+            return self.spatial_contacts[self.spatial_contact_index[element]].evaluate(
+                u, tangent, matrix
+            )
         return self.zero_length_contacts[self.zero_length_contact_index[element]].evaluate(
             u, tangent, matrix
         )
@@ -523,6 +567,8 @@ struct SurfaceAssemblyCache(Movable):
     def commit_zero_length_contacts(mut self, u: List[Float64]):
         for i in range(len(self.zero_length_contacts)):
             self.zero_length_contacts[i].commit(u)
+        for i in range(len(self.spatial_contacts)):
+            self.spatial_contacts[i].commit(u)
 
     def evaluate_contact(
         mut self, element: Int, u: List[Float64], form_tangent: Bool, mut tangent: List[Float64]

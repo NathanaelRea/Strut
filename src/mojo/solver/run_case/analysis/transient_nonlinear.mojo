@@ -195,7 +195,10 @@ from tag_types import (
 def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Bool:
     for e in range(len(elements)):
         var elem = elements[e].copy()
-        if elem.type_tag == ElementTypeTag.ZeroLengthContact2D:
+        if (
+            elem.type_tag == ElementTypeTag.ZeroLengthContact2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthContact3D
+        ):
             return True
         if (
             elem.type_tag == ElementTypeTag.ZeroLength
@@ -1209,10 +1212,8 @@ def _assemble_link_filter_pair(
         F_link_scratch,
     )
     var matrix: List[Float64] = []
-    for i in range(len(surface.zero_length_contacts)):
-        ref contact = surface.zero_length_contacts[i]
-        _ = contact.evaluate(u, True, matrix)
-        var e = contact.element
+    for e in surface.zero_length_contact_elements:
+        _ = surface.evaluate_zero_length_contact(e, u, True, matrix)
         mats.assembler.add_element_matrix_flat(
             e, elem_free_pool, elem_dof_offsets[e], typed_elements[e].dof_count, matrix
         )

@@ -2208,6 +2208,19 @@ def main():
 
         # Elements (elasticBeamColumn2d, truss, zeroLength, zeroLengthSection, twoNodeLink, fourNodeQuad/bbarQuad, shell)
         for elem in elements:
+            if elem["type"] == "zeroLengthContact3D":
+                nodes_text = _format_list(elem["nodes"])
+                direction = elem.get("direction", 0)
+                origin = (
+                    " " + _format_list(elem["origin"])
+                    if direction == 0 and "origin" in elem
+                    else ""
+                )
+                f.write(
+                    f"element zeroLengthContact3D {elem['id']} {nodes_text} "
+                    f"{elem['Kn']} {elem['Kt']} {elem['friction']} {elem['cohesion']} {direction}{origin}\n"
+                )
+                continue
             if elem["type"] == "zeroLengthContact2D":
                 nodes_text = _format_list(elem["nodes"])
                 normal = _format_list(elem["normal"])

@@ -3499,7 +3499,10 @@ def _element_force_global_for_recorder(
     mut frame3d: Frame3dAssemblyScratch,
     velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
-    if elem.type_tag == ElementTypeTag.ZeroLengthContact2D:
+    if (
+        elem.type_tag == ElementTypeTag.ZeroLengthContact2D
+        or elem.type_tag == ElementTypeTag.ZeroLengthContact3D
+    ):
         var scratch: List[Float64] = []
         var local_force = surface.evaluate_zero_length_contact(elem_index, u, False, scratch)
         var force = List[Float64](capacity=elem.dof_count)

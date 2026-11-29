@@ -116,6 +116,20 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** Commits the same stick point and reevaluates the force recorder against it.
 - **Tests:** `strut_parity_elem_zero_length_contact_2d` records the repeating stick-slip force history and reversals under constant normal compression.
 
+## zeroLengthContact3D uses a cross term in its second sliding tangent
+
+- **Source:** `element/zeroLength/ZeroLengthContact3D.cpp:1093–1107`. The second tangential diagonal term uses `1 - Pt1*Pt2`.
+- **Effect:** The matrix used by Newton differs from the derivative of the second sliding shear component.
+- **Strut:** Uses the source coefficient in plane and cylindrical contact.
+- **Tests:** `strut_parity_elem_zero_length_contact_3d_plane` and `strut_parity_elem_zero_length_contact_3d_radial` both drive two shear components through sliding.
+
+## zeroLengthContact3D opens the Y-normal plane at zero gap
+
+- **Source:** `element/zeroLength/ZeroLengthContact3D.cpp:750–769`.
+- **Effect:** The Y-normal plane requires strictly positive overlap. The X- and Z-normal planes and the cylindrical surface include zero gap in contact.
+- **Strut:** Uses the same direction-specific inequalities.
+- **Tests:** The 3D plane and radial cyclic fixtures start at zero gap. The fixture for the plane uses the Z-normal direction.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

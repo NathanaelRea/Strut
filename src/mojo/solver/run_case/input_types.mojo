@@ -675,6 +675,10 @@ struct ElementInput(Copyable, Movable):
     var contact_friction_ratio: Float64
     var contact_normal_x: Float64
     var contact_normal_y: Float64
+    var contact_direction: Int
+    var contact_cohesion: Float64
+    var contact_origin_x: Float64
+    var contact_origin_y: Float64
     var element_mass: Float64
     var do_rayleigh: Bool
     var has_orient_x: Bool
@@ -810,6 +814,10 @@ struct ElementInput(Copyable, Movable):
         self.contact_friction_ratio = 0.0
         self.contact_normal_x = 0.0
         self.contact_normal_y = 0.0
+        self.contact_direction = 0
+        self.contact_cohesion = 0.0
+        self.contact_origin_x = 0.0
+        self.contact_origin_y = 0.0
         self.element_mass = 0.0
         self.do_rayleigh = False
         self.has_orient_x = False
@@ -1649,6 +1657,8 @@ def element_type_tag(type_name: String) -> Int:
         return ElementTypeTag.QuadUP
     if continuum_nodes(type_name) > 0:
         return ElementTypeTag.Continuum
+    if type_name == "zeroLengthContact3D":
+        return ElementTypeTag.ZeroLengthContact3D
     if type_name == "zeroLengthContact2D":
         return ElementTypeTag.ZeroLengthContact2D
     if type_name == "BeamContact2D":
@@ -4484,6 +4494,24 @@ def parse_case_input_native_from_source(
         parsed.id = _json_get_int(doc, elem, "id", 0)
         parsed.type = _json_get_string(doc, elem, "type", "")
         var nodes = _json_require_key(doc, elem, "nodes")
+        if parsed.type == "zeroLengthContact3D":
+            if _json_expect_array_len(doc, nodes, "zeroLengthContact3D nodes") != 2:
+                abort("zeroLengthContact3D requires two nodes")
+            parsed.contact_normal_stiffness = _required_material_param(doc, elem, "Kn")
+            parsed.contact_tangential_stiffness = _required_material_param(doc, elem, "Kt")
+            parsed.contact_friction_ratio = _required_material_param(doc, elem, "friction")
+            parsed.contact_cohesion = _required_material_param(doc, elem, "cohesion")
+            parsed.contact_direction = _json_get_int(doc, elem, "direction", 0)
+            var origin = _json_key(doc, elem, "origin")
+            if _json_has_value(doc, origin):
+                if _json_expect_array_len(doc, origin, "zeroLengthContact3D origin") != 2:
+                    abort("zeroLengthContact3D requires a two-component radial origin")
+                parsed.contact_origin_x = _json_number_value(
+                    doc, doc.array_item(origin, 0), "contact origin"
+                )
+                parsed.contact_origin_y = _json_number_value(
+                    doc, doc.array_item(origin, 1), "contact origin"
+                )
         if parsed.type == "zeroLengthContact2D":
             if _json_expect_array_len(doc, nodes, "zeroLengthContact2D nodes") != 2:
                 abort("zeroLengthContact2D requires two nodes")
