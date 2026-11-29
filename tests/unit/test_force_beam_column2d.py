@@ -298,6 +298,8 @@ def test_force_beam_column2d_displacement_control_broyden_matches_newton_on_elas
     base_case = _base_force_beam_case(
         {"id": 1, "type": "Elastic", "params": {"E": 30000000000.0}}
     )
+    # Give the tip a nonzero bending moment for the force comparison.
+    base_case["loads"].append({"node": 2, "dof": 3, "value": 0.1})
     base_case["analysis"] = {
         "type": "static_nonlinear",
         "steps": 3,
