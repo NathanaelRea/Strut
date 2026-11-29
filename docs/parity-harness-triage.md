@@ -40,6 +40,35 @@ A full-precision mismatch in Ex4 static push also extends beyond its first near-
 - For Ex2c push, tightening the OpenSees test by `1e-4` changes the final free-end section moment from `-5.683e-4` to `-1.171e-3`. The tighter run still has 20 commits and its axial displacement history differs by up to `5.044e-9`. Switching to FullGeneral changes the axial displacement history by only `1.735e-16`. This establishes convergence-test sensitivity, with the element-level residual difference unresolved.
 - AISC25 CBDI calls 37–40 still return `-3` in Strut with either ProfileSPD or BandGeneral, and with Plain or RCM numbering. OpenSees converges in 5, 5, 5 and 6 iterations on all three tested configurations. Raising the Strut cap from six to seven in a diagnostic copy permits all 64 commits. The original six-iteration fixture remains disabled.
 
+## Dynamics follow-up
+
+Ex8 uses Linear transforms and puts mass on the floor nodes' X and Z translations. Before gravity, the two engines agree on the first three modes within `7e-12`. After gravity, OpenSees reads the current assembled tangent in `SRC/analysis/analysis/StaticAnalysis.cpp:272` and `DirectIntegrationAnalysis.cpp:325`. For each force beam, `SRC/element/forceBeamColumn/ForceBeamColumn3d.cpp:759` transforms its stored basic tangent. Strut's dense modal assembly used the trial compatibility solver, which ran another update at the same displacement because the element still carried its frozen distributed load. The extra update changed the basic tangent. Modal assembly now reads the stored tangent for initialized Linear and PDelta 3D fiber force beams. A loaded 3D cantilever reproduces the difference without a diaphragm.
+
+Default `eigen 3` and explicit `-genBandArpack` both select ArpackSOE in `SRC/tcl/commands.cpp:5673` and `:5693`. They returned the same three eigenvalues for Ex8. The six-mode ARPACK probe could not build an Arnoldi factorization, so the table includes FullGenLapack for all six finite modes. Changing the OpenSees gravity constraints from the harness's Penalty compatibility path to Transformation changed the first three post-gravity eigenvalues by at most `3.7e-8`. Rebuilding the dynamic analysis with `wipeAnalysis` reproduced the original values. The modes used for Rayleigh damping are 1 and 3.
+
+| Mode | OpenSees default | OpenSees FullGenLapack | Strut before | Strut after |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 99.383437461419945 | 99.383437460094868 | 99.410800926557002 | 99.383437461651511 |
+| 2 | 113.60177998745098 | 113.60177998624501 | 113.62871786940481 | 113.60177998772708 |
+| 3 | 1917.2230327251511 | 1917.2230327328066 | 1918.2790362818505 | 1917.2230327280815 |
+| 4 | | 2229.8989960392082 | 2231.3209802892006 | 2229.8989960488375 |
+| 5 | | 3056.0030180476206 | 3056.1892440158222 | 3056.0030180480862 |
+| 6 | | 21743.050183458694 | 21746.311794462694 | 21743.050183464271 |
+
+The nine frame histories still fail strict parity at the original convergence tolerances. Both engines produce the same row count in each case. Ex8 uniform's peak DOF 1 top-node error falls from `2.503e-5` to `8.109e-7` with the eigen fix alone.
+
+| Dynamic variant | Ex7 peak top-node DOF 1 error | Ex8 peak top-node DOF 1 error |
+| --- | ---: | ---: |
+| Bidirectional earthquake | `1.780e-7` | `1.818e-7` |
+| Multiple-support earthquake | `1.025e-7` | `6.195e-8` |
+| Uniform earthquake | `1.857e-7` | `8.109e-7` |
+| Multiple-support sine | `9.768e-9` | `5.946e-8` |
+| Uniform sine | | `2.319e-7` |
+
+Ex2c's free-tip section recorder has a peak reference moment of `0.013020292572264225`, giving a near-zero floor of `1.302e-10`. Its final moment difference is `5.422e-4`. Both engines read the accepted section resultants. OpenSees delegates to the section response in `SRC/element/forceBeamColumn/ForceBeamColumn2d.cpp:3126` and accepts the last compatibility iteration by work at `:1541`. The tip's applied moment is zero. OpenSees and Strut have final free-equation residual norms of `7.378e-5` and `1.585e-5`, with tip-moment residuals of `-7.337e-5` and `+1.445e-5`. Subtracting each element's tip end moment from the corresponding section moment leaves section equilibrium residuals of `-4.949e-4` and `-4.058e-5`. The difference in the nodal moments contributes `8.782e-5` to the final gap and the difference in the section residuals contributes `4.543e-4`. Tightening only OpenSees' element compatibility tolerance from `1e-12` to `1e-16` changes its final section moment to `1.187e-5` and reduces its final section residual to `2.86e-12`. The stock script remains disabled.
+
+For the viscous damper, OpenSees default ARPACK and explicit `-genBandArpack` first return `80.568157657877038` and `alphaM=0.35903906786393491`. A fifth identical call in the same domain returns `80.568157657877023` and `alphaM=0.35903906786393486`. ARPACK requests its starting vector with `info=0` and uses the analysis linear solver for shift-invert in `SRC/system_of_eqn/eigenSOE/ArpackSolver.cpp:205` and `:248`. Selecting BandGeneral before the first eigen call yields `80.568120933073857`. FullGenLapack yields `80.568106912912782` and changes OpenSees' displacement history by `7.849e-7`. The corresponding flags in Strut's Tcl frontend all use its independent massless-DOF condensation and symmetric eigensolver. They return `80.5682373046875` and cannot select OpenSees' arithmetic. With the stock OpenSees coefficient injected into Strut for diagnosis, the peak displacement difference is `2.193e-11` and the acceleration history still differs by up to `2.468e-4`. The case remains disabled.
+
 ## Audited cases
 
 | Case | Category | Outcome and evidence |

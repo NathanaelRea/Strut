@@ -7,5 +7,5 @@
     "Ex8.genericFrame3D.build.RCsec.tcl",
     "Ex8.genericFrame3D.analyze.Dynamic.EQ.Uniform.tcl"
   ],
-  "disabled_reason": "Initial eigenvalues match to 7e-12, but post-gravity modes 1 and 3 are 99.38343746 and 1917.22303273 in OpenSees versus 99.41080093 and 1918.27903628 in Strut. In a diagnostic run with identical Rayleigh coefficients and both convergence tests tightened by 1e-4, peak DOF 1 history error drops from 2.503e-5 to 1.883e-9."
+  "disabled_reason": "Post-gravity modes 1 and 3 now agree within 3e-9. Both engines record 1010 rows at the original convergence tolerances. The first top-node mismatch is node 30303, step 13, DOF 1, absolute error 2.268e-9. Peak top-node DOF 1 error is 8.109e-7."
 }

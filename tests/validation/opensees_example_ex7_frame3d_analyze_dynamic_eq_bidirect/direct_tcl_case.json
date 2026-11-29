@@ -7,5 +7,5 @@
     "Ex7.Frame3D.build.RCsec.tcl",
     "Ex7.Frame3D.analyze.Dynamic.EQ.bidirect.tcl"
   ],
-  "disabled_reason": "Full-precision node 141 mismatch at step 13, DOF 1. OpenSees -1.841296e-04, Strut -1.841315e-04, absolute error 1.914e-09, relative error 1.040e-05."
+  "disabled_reason": "Both engines record 1010 rows at the original convergence tolerances. The first top-node mismatch is node 141, step 13, DOF 1, absolute error 1.923e-9. Peak top-node DOF 1 error is 1.780e-7."
 }
