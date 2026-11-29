@@ -1,0 +1,78 @@
+from materials import UniMaterialDef, UniMaterialState
+from sections.fiber2d import (
+    FiberCell,
+    _build_fiber_section2d_def,
+    fiber_section2d_commit_from_offset,
+    fiber_section2d_revert_trial_from_offset,
+    fiber_section2d_runtime_alloc_instances,
+    fiber_section2d_set_trial_from_offset,
+)
+from sections.fiber3d import (
+    _build_fiber_section3d_def,
+    fiber_section3d_commit_from_offset,
+    fiber_section3d_revert_trial_from_offset,
+    fiber_section3d_runtime_alloc_instances,
+    fiber_section3d_set_trial_instance,
+)
+from std.testing import assert_equal, assert_false, assert_true
+from tag_types import UniMaterialTypeTag
+
+
+def main() raises:
+    var states: List[UniMaterialState] = []
+    var concrete = UniMaterialDef(
+        UniMaterialTypeTag.Concrete02,
+        -5.0,
+        -0.002,
+        -1.0,
+        -0.006,
+        0.1,
+        0.5,
+        280.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    )
+    var materials: List[UniMaterialDef] = [concrete]
+    var fibers: List[FiberCell] = [
+        FiberCell(-1.0, -1.0, 1.0, 0),
+        FiberCell(1.0, -1.0, 1.0, 0),
+        FiberCell(-1.0, 1.0, 1.0, 0),
+        FiberCell(1.0, 1.0, 1.0, 0),
+    ]
+    var sec2 = _build_fiber_section2d_def(0, 4, 0.0, fibers, materials)
+    var sec3 = _build_fiber_section3d_def(0, 4, 0.0, 0.0, fibers, materials)
+    var offset2 = fiber_section2d_runtime_alloc_instances(sec2, 2)
+    var offset3 = fiber_section3d_runtime_alloc_instances(sec3, 2)
+
+    var before2 = fiber_section2d_set_trial_from_offset(sec2, states, offset2, 4, -0.001, 0.0)
+    var before3 = fiber_section3d_set_trial_instance(sec3, 0, -0.001, 0.0, 0.0)
+    assert_true(sec2.trial_response[0].matches(SIMD[DType.float64, 2](-0.001, 0.0)))
+    assert_false(sec2.trial_response[0].matches(SIMD[DType.float64, 2](-0.001, -0.0)))
+    assert_true(sec3.trial_response[0].matches(SIMD[DType.float64, 4](-0.001, 0.0, 0.0, 0.0)))
+    assert_false(sec3.trial_response[0].matches(SIMD[DType.float64, 4](-0.001, -0.0, 0.0, 0.0)))
+    assert_false(sec2.trial_response[1].valid)
+    assert_false(sec3.trial_response[1].valid)
+    var repeat2 = fiber_section2d_set_trial_from_offset(sec2, states, offset2, 4, -0.001, 0.0)
+    var repeat3 = fiber_section3d_set_trial_instance(sec3, 0, -0.001, 0.0, 0.0)
+    assert_equal(before2.axial_force, repeat2.axial_force)
+    assert_equal(before3.axial_force, repeat3.axial_force)
+
+    fiber_section2d_revert_trial_from_offset(sec2, states, offset2, 4)
+    fiber_section3d_revert_trial_from_offset(sec3, states, offset3, 4)
+    assert_false(sec2.trial_response[0].valid)
+    assert_false(sec3.trial_response[0].valid)
+    var retest2 = fiber_section2d_set_trial_from_offset(sec2, states, offset2, 4, -0.001, 0.0)
+    var retest3 = fiber_section3d_set_trial_instance(sec3, 0, -0.001, 0.0, 0.0)
+    assert_equal(before2.k11, retest2.k11)
+    assert_equal(before3.k11, retest3.k11)
+
+    fiber_section2d_commit_from_offset(sec2, states, offset2, 4)
+    fiber_section3d_commit_from_offset(sec3, states, offset3, 4)
+    assert_false(sec2.trial_response[0].valid)
+    assert_false(sec3.trial_response[0].valid)
+    var unload2 = fiber_section2d_set_trial_from_offset(sec2, states, offset2, 4, -0.0005, 0.0)
+    var unload3 = fiber_section3d_set_trial_instance(sec3, 0, -0.0005, 0.0, 0.0)
+    assert_true(unload2.axial_force > before2.axial_force)
+    assert_true(unload3.axial_force > before3.axial_force)

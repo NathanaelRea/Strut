@@ -2,7 +2,8 @@ from std.algorithm import vectorize
 from std.collections import List
 from std.sys import align_of, size_of
 
-from std.memory import unsafe_memcpy
+from std.memory import bitcast, unsafe_memcpy
+from std.sys.defines import get_defined_string
 from materials import UniMaterialDef
 from materials.uniaxial.concrete01 import _concrete01_reload
 from materials.uniaxial.core import _abs, _sign
@@ -13,6 +14,40 @@ from solver.simd_contiguous import (
     load_float64_contiguous_simd,
     store_float64_contiguous_simd,
 )
+
+
+# Checked builds evaluate every cache hit so validation also exercises the
+# original material updates and compares all force and tangent components.
+comptime CHECK_FIBER_TRIAL_RESPONSE = get_defined_string["ASSERT", "none"]() != "none"
+
+
+@always_inline
+def fiber_same_bits(a: Float64, b: Float64) -> Bool:
+    return bitcast[DType.uint64, 1](a) == bitcast[DType.uint64, 1](b)
+
+
+struct FiberTrialResponse[Response: Defaultable & ImplicitlyCopyable & Deinitable, width: Int](
+    ImplicitlyCopyable, Movable
+):
+    var valid: Bool
+    var deformation: SIMD[DType.uint64, Self.width]
+    var response: Self.Response
+
+    def __init__(out self):
+        self.valid = False
+        self.deformation = 0
+        self.response = Self.Response()
+
+    def __init__(out self, deformation: SIMD[DType.float64, Self.width], response: Self.Response):
+        self.valid = True
+        self.deformation = bitcast[DType.uint64, Self.width](deformation)
+        self.response = response
+
+    @always_inline
+    def matches(self, deformation: SIMD[DType.float64, Self.width]) -> Bool:
+        return self.valid and all(
+            self.deformation.eq(bitcast[DType.uint64, Self.width](deformation))
+        )
 
 
 @always_inline

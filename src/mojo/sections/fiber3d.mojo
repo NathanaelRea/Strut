@@ -22,6 +22,9 @@ from materials import (
 )
 from sections.fiber2d import FiberCell
 from sections.fiber_kernels import (
+    CHECK_FIBER_TRIAL_RESPONSE,
+    FiberTrialResponse,
+    fiber_same_bits,
     _concrete01_eval_simd_step,
     _concrete02_eval_simd_step,
     _fiber_copy_float64_range_simd,
@@ -132,6 +135,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
     var other_mat_defs: List[UniMaterialDef]
 
     # Per-definition runtime state bookkeeping
+    var trial_response: List[FiberTrialResponse[FiberSection3dResponse, 4]]
     var runtime_state_offset_base: Int
     var runtime_state_count: Int
     var runtime_instance_count: Int
@@ -285,6 +289,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.other_z_rel = []
         self.other_area = []
         self.other_mat_defs = []
+        self.trial_response = []
         self.runtime_state_offset_base = 0
         self.runtime_state_count = 0
         self.runtime_instance_count = 0
@@ -431,6 +436,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.other_z_rel = copy.other_z_rel.copy()
         self.other_area = copy.other_area.copy()
         self.other_mat_defs = copy.other_mat_defs.copy()
+        self.trial_response = copy.trial_response.copy()
         self.runtime_state_offset_base = copy.runtime_state_offset_base
         self.runtime_state_count = copy.runtime_state_count
         self.runtime_instance_count = copy.runtime_instance_count
@@ -1149,6 +1155,11 @@ def fiber_section3d_runtime_alloc_instances(
             for i in range(sec_def.other_count):
                 sec_def.runtime_other_states.append(UniMaterialState(sec_def.other_mat_defs[i]))
 
+    if sec_def.nonlinear_count > 0 and sec_def.other_count == 0:
+        sec_def.trial_response.resize(
+            sec_def.runtime_instance_count + instance_count,
+            FiberTrialResponse[FiberSection3dResponse, 4](),
+        )
     sec_def.runtime_state_count = new_count
     sec_def.runtime_instance_count += instance_count
     return sec_def.runtime_state_offset_base + old_count
@@ -2808,6 +2819,42 @@ def fiber_section3d_set_trial_instance(
     kappa_y: Float64,
     kappa_z: Float64,
 ) -> FiberSection3dResponse:
+    if len(sec_def.trial_response) == 0:
+        return _fiber_section3d_evaluate_trial(sec_def, inst, eps0, kappa_y, kappa_z)
+    var deformation = SIMD[DType.float64, 4](eps0, kappa_y, kappa_z, 0.0)
+    # The indexed material kernels overwrite trial histories from the
+    # committed histories. The previous trial is still live until commit,
+    # revert, or another evaluation of this section instance.
+    if sec_def.trial_response[inst].matches(deformation):
+        var cached = sec_def.trial_response[inst].response
+        comptime if CHECK_FIBER_TRIAL_RESPONSE:
+            var recomputed = _fiber_section3d_evaluate_trial(sec_def, inst, eps0, kappa_y, kappa_z)
+            debug_assert[assert_mode="safe"](
+                fiber_same_bits(cached.axial_force, recomputed.axial_force)
+                and fiber_same_bits(cached.moment_y, recomputed.moment_y)
+                and fiber_same_bits(cached.moment_z, recomputed.moment_z)
+                and fiber_same_bits(cached.k11, recomputed.k11)
+                and fiber_same_bits(cached.k12, recomputed.k12)
+                and fiber_same_bits(cached.k13, recomputed.k13)
+                and fiber_same_bits(cached.k22, recomputed.k22)
+                and fiber_same_bits(cached.k23, recomputed.k23)
+                and fiber_same_bits(cached.k33, recomputed.k33),
+                "cached 3D fiber trial response differs from recomputation",
+            )
+        return cached
+
+    var value = _fiber_section3d_evaluate_trial(sec_def, inst, eps0, kappa_y, kappa_z)
+    sec_def.trial_response[inst] = FiberTrialResponse[FiberSection3dResponse, 4](deformation, value)
+    return value
+
+
+def _fiber_section3d_evaluate_trial(
+    mut sec_def: FiberSection3dDef,
+    inst: Int,
+    eps0: Float64,
+    kappa_y: Float64,
+    kappa_z: Float64,
+) -> FiberSection3dResponse:
     var axial_force = 0.0
     var moment_y = 0.0
     var moment_z = 0.0
@@ -3147,6 +3194,8 @@ def fiber_section3d_commit_from_offset(
     var inst = _fiber_section3d_runtime_instance_index(
         sec_def, section_state_offset, section_state_count
     )
+    if len(sec_def.trial_response) > 0:
+        sec_def.trial_response[inst].valid = False
     if sec_def.steel02_padded_count > 0:
         _fiber_section3d_commit_steel02_range_simd[FLOAT64_SIMD_WIDTH](
             sec_def,
@@ -3182,6 +3231,8 @@ def fiber_section3d_revert_trial_from_offset(
     var inst = _fiber_section3d_runtime_instance_index(
         sec_def, section_state_offset, section_state_count
     )
+    if len(sec_def.trial_response) > 0:
+        sec_def.trial_response[inst].valid = False
     if sec_def.steel02_padded_count > 0:
         _fiber_section3d_revert_steel02_range_simd[FLOAT64_SIMD_WIDTH](
             sec_def,
@@ -3271,6 +3322,8 @@ def _fiber_section3d_store_runtime[commit: Bool](mut defs: List[FiberSection3dDe
         var instances = sec_def.runtime_instance_count
         if instances <= 0:
             continue
+        for inst in range(len(sec_def.trial_response)):
+            sec_def.trial_response[inst].valid = False
         var work = (
             sec_def.runtime_s2_state_count
             + sec_def.runtime_c1_state_count
