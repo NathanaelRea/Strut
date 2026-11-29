@@ -691,6 +691,7 @@ struct ElementInput(Copyable, Movable):
     var wall3d: List[MVLEM3DGeometry]
     var wall3d_thickness_modifier: Float64
     var wall3d_poisson: Float64
+    var wall3d_modulus: Float64
     var wall_internal_node_start: Int
     var has_shear_dist: Bool
     var shear_dist_1: Float64
@@ -826,6 +827,7 @@ struct ElementInput(Copyable, Movable):
         self.wall3d = []
         self.wall3d_thickness_modifier = 0.63
         self.wall3d_poisson = 0.25
+        self.wall3d_modulus = 0.0
         self.wall_internal_node_start = -1
         self.has_shear_dist = False
         self.shear_dist_1 = 0.5
@@ -1611,6 +1613,8 @@ def element_type_tag(type_name: String) -> Int:
         return ElementTypeTag.MVLEM
     if type_name == "CatenaryCable":
         return ElementTypeTag.CatenaryCable
+    if type_name == "SFI_MVLEM_3D":
+        return ElementTypeTag.SFIMVLEM3D
     if type_name == "SFI_MVLEM":
         return ElementTypeTag.SFIMVLEM
     if (
@@ -4435,10 +4439,20 @@ def parse_case_input_native_from_source(
                 _json_get_int(doc, elem, "substeps", 0),
                 _json_get_int(doc, elem, "mass_type", 0),
             )
-        if parsed.type == "SFI_MVLEM":
-            if _json_expect_array_len(doc, nodes, "SFI_MVLEM nodes") != 2:
-                abort("SFI_MVLEM requires two nodes")
-            parsed.wall.c = _required_material_param(doc, elem, "c")
+        if parsed.type == "SFI_MVLEM" or parsed.type == "SFI_MVLEM_3D":
+            var spatial = parsed.type == "SFI_MVLEM_3D"
+            var expected = 4 if spatial else 2
+            if _json_expect_array_len(doc, nodes, "SFI_MVLEM nodes") != expected:
+                abort(parsed.type + " has an invalid node count")
+            if spatial:
+                parsed.wall.c = _json_get_float(doc, elem, "c", 0.4)
+                parsed.wall3d_thickness_modifier = _json_get_float(
+                    doc, elem, "thickness_modifier", 0.63
+                )
+                parsed.wall3d_poisson = _json_get_float(doc, elem, "poisson", 0.25)
+                parsed.wall3d_modulus = _json_get_float(doc, elem, "elastic_modulus", 0.0)
+            else:
+                parsed.wall.c = _required_material_param(doc, elem, "c")
             var panels = _json_require_key(doc, elem, "panels")
             for i in range(_json_expect_array_len(doc, panels, "SFI_MVLEM panels")):
                 var panel = doc.array_item(panels, i)
@@ -4650,7 +4664,7 @@ def parse_case_input_native_from_source(
         if parsed.type == "MVLEM":
             _ = _required_material_param(doc, elem, "density")
             parsed.do_rayleigh = True
-        if parsed.type == "MVLEM_3D":
+        if parsed.type == "MVLEM_3D" or parsed.type == "SFI_MVLEM_3D":
             parsed.do_rayleigh = True
             parsed.rho = _json_get_float(doc, elem, "density", 0.0)
         if parsed.type == "SFI_MVLEM":

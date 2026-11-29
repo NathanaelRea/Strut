@@ -60,6 +60,7 @@ def _assembly_filter_accepts_element(elem: ElementInput, filter_mode: Int) -> Bo
         or elem.type_tag == ElementTypeTag.Bearing
         or elem.type_tag == ElementTypeTag.MVLEM
         or elem.type_tag == ElementTypeTag.MVLEM3D
+        or elem.type_tag == ElementTypeTag.SFIMVLEM3D
         or elem.type_tag == ElementTypeTag.SFIMVLEM
         or elem.type_tag == ElementTypeTag.Truss
     )
@@ -237,6 +238,8 @@ def _elem_dir(elem: ElementInput, idx: Int) -> Int:
 def _elem_dof(elem: ElementInput, idx: Int) -> Int:
     if idx >= 24 and elem.type == "ShellMITC9":
         return 6 * elem.extra_node_indices[idx // 6 - 4] + idx % 6
+    if elem.type_tag == ElementTypeTag.SFIMVLEM3D and idx >= 24:
+        return 6 * (elem.wall_internal_node_start + idx - 24)
     if elem.type_tag == ElementTypeTag.SFIMVLEM and idx >= 6:
         return 3 * (elem.wall_internal_node_start + idx - 6)
     if idx == 0:

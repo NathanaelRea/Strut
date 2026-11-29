@@ -1872,6 +1872,8 @@ class TclStrutBuilder:
             width = 2 if ndm == 2 else 3
         elif elem_type in _BEARING_TYPES:
             width = 2 * ndf
+        elif elem_type in {"MVLEM_3D", "SFI_MVLEM_3D"}:
+            width = 24
         elif elem_type in {
             "corotTruss",
             "zeroLength",
@@ -5465,14 +5467,17 @@ class TclStrutBuilder:
                 }
             )
             return ""
-        if element_type == "SFI_MVLEM":
-            if len(args) < 6:
+        if element_type in {"SFI_MVLEM", "SFI_MVLEM_3D"}:
+            spatial = element_type == "SFI_MVLEM_3D"
+            if len(args) < (7 if spatial else 6):
                 raise self._error(
-                    "SFI_MVLEM expects id iNode jNode m c and panel options",
+                    "SFI_MVLEM_3D expects id iNode jNode kNode lNode m and panel options"
+                    if spatial
+                    else "SFI_MVLEM expects id iNode jNode m c and panel options",
                     "element",
                     args,
                 )
-            count = int(args[4])
+            count = int(args[6] if spatial else args[4])
             if not 1 <= count <= 999:
                 raise self._error("invalid SFI_MVLEM panel count", "element", args)
             options = {
@@ -5481,9 +5486,25 @@ class TclStrutBuilder:
                 "-mat": ("material", int),
             }
             values = {}
-            i = 6
+            controls = {}
+            scalar_options = (
+                {
+                    "-CoR": "c",
+                    "-ThickMod": "thickness_modifier",
+                    "-Poisson": "poisson",
+                    "-Density": "density",
+                    "-Eave": "elastic_modulus",
+                }
+                if spatial
+                else {}
+            )
+            i = 7 if spatial else 6
             while i < len(args):
                 flag = args[i]
+                if flag in scalar_options and i + 1 < len(args):
+                    controls[scalar_options[flag]] = float(args[i + 1])
+                    i += 2
+                    continue
                 if flag not in options or i + count >= len(args):
                     raise self._error(
                         f"invalid SFI_MVLEM option `{flag}`", "element", args
@@ -5503,8 +5524,11 @@ class TclStrutBuilder:
                 {
                     "id": int(args[1]),
                     "type": element_type,
-                    "nodes": [int(args[2]), int(args[3])],
-                    "c": float(args[5]),
+                    "nodes": list(map(int, args[2:6]))
+                    if spatial
+                    else [int(args[2]), int(args[3])],
+                    "c": 0.4 if spatial else float(args[5]),
+                    **controls,
                     "panels": [
                         {name: data[k] for name, data in values.items()}
                         for k in range(count)
@@ -6809,7 +6833,8 @@ class TclStrutBuilder:
                     )
                 return ""
             if kind.lower() in {"rcpanel", "rc_panel", "sheardef", "curvature"} and all(
-                element_by_id[elem_id]["type"] == "SFI_MVLEM" for elem_id in elements
+                element_by_id[elem_id]["type"] in {"SFI_MVLEM", "SFI_MVLEM_3D"}
+                for elem_id in elements
             ):
                 response = kind.lower()
                 panel = 1
@@ -6831,6 +6856,11 @@ class TclStrutBuilder:
                             "raw_path": raw_file,
                             "include_time": include_time,
                             **sampling,
+                            **(
+                                {"precision": options["precision"]}
+                                if "precision" in options
+                                else {}
+                            ),
                         }
                     )
                 return ""
@@ -6988,7 +7018,15 @@ class TclStrutBuilder:
 
         if recorder_type == "EnvelopeElement":
             known_elements = {int(element["id"]) for element in self.elements}
-            if not remainder or remainder[0] not in {"force", "forces", "localForce"}:
+            if not remainder or remainder[0] not in {
+                "force",
+                "forces",
+                "forceG",
+                "forcesG",
+                "globalForce",
+                "globalForces",
+                "localForce",
+            }:
                 raise self._error(
                     "unsupported EnvelopeElement response", "recorder", args
                 )

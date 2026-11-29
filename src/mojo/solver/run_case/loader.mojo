@@ -725,6 +725,8 @@ def _find_damping_input(dampings: List[DampingInput], tag: Int) -> Int:
 def _elem_dof(elem: ElementInput, idx: Int) -> Int:
     if idx >= 24 and elem.type == "ShellMITC9":
         return 6 * elem.extra_node_indices[idx // 6 - 4] + idx % 6
+    if elem.type_tag == ElementTypeTag.SFIMVLEM3D and idx >= 24:
+        return 6 * (elem.wall_internal_node_start + idx - 24)
     if elem.type_tag == ElementTypeTag.SFIMVLEM and idx >= 6:
         return node_dof_index(elem.wall_internal_node_start + idx - 6, 1, 3)
     if idx == 0:
@@ -895,7 +897,11 @@ def _accumulate_beam_element_lumped_mass(
     ndf: Int,
     mut m_total: List[Float64],
 ):
-    if rho == 0.0 or elem.type_tag == ElementTypeTag.MVLEM3D:
+    if (
+        rho == 0.0
+        or elem.type_tag == ElementTypeTag.MVLEM3D
+        or elem.type_tag == ElementTypeTag.SFIMVLEM3D
+    ):
         return
     if (
         elem.type_tag == ElementTypeTag.DispBeamColumn2d
@@ -1733,7 +1739,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     material_index_by_raw_id,
                     "MVLEM steel material",
                 )
-        if elem.type_tag == ElementTypeTag.SFIMVLEM:
+        if elem.type_tag == ElementTypeTag.SFIMVLEM or elem.type_tag == ElementTypeTag.SFIMVLEM3D:
             for j in range(len(elem.wall.fibers)):
                 ref panel = elem.wall.fibers[j]
                 panel.concrete = _remap_compact_index_or_abort(
@@ -2051,11 +2057,12 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             for d in range(ndf):
                 _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
                 _set_elem_dof(elem, d + ndf, node_dof_index(elem.node_index_2, d + 1, ndf))
-        elif elem.type_tag == ElementTypeTag.MVLEM3D:
+        elif elem.type_tag == ElementTypeTag.MVLEM3D or elem.type_tag == ElementTypeTag.SFIMVLEM3D:
+            var sfi = elem.type_tag == ElementTypeTag.SFIMVLEM3D
             if ndm != 3 or ndf != 6 or elem.node_count != 4:
-                abort("MVLEM_3D requires four 3D, 6-DOF nodes")
-            if len(elem.wall.fibers) == 0:
-                abort("MVLEM_3D requires at least one fiber")
+                abort(elem.type + " requires four 3D, 6-DOF nodes")
+            if len(elem.wall.fibers) == 0 or (sfi and len(elem.wall.fibers) > 999):
+                abort(elem.type + " has an invalid fiber count")
             # OpenSees swaps the last two user nodes in its constructor.
             swap(elem.node_index_3, elem.node_index_4)
             var points = WallCornerPoints(fill=WallPoint(0.0))
@@ -2067,18 +2074,27 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     _set_elem_dof(elem, n * 6 + d, node_dof_index(node, d + 1, ndf))
             elem.dof_count = 24
             var area = elem.wall.set_height(prepare_wall3d_height(points))
-            var modulus = 0.0
-            for fiber in elem.wall.fibers:
-                if (
-                    fiber.concrete >= len(uniaxial_def_by_id)
-                    or uniaxial_def_by_id[fiber.concrete] < 0
-                ):
-                    abort("MVLEM_3D requires a uniaxial concrete material")
-                modulus += (
-                    uni_mat_initial_tangent(uniaxial_defs[uniaxial_def_by_id[fiber.concrete]])
-                    * (fiber.concrete_area + fiber.steel_area)
-                    / area
-                )
+            var modulus = elem.wall3d_modulus
+            if modulus <= 0.0:
+                modulus = 0.0
+                for fiber in elem.wall.fibers:
+                    var material = fiber.concrete
+                    if sfi:
+                        ref panel = typed_materials_by_id[material]
+                        if not panel.fsam:
+                            abort("SFI_MVLEM_3D requires an FSAM material for each panel")
+                        material = _remap_compact_index_or_abort(
+                            panel.fsam.value().concrete,
+                            material_index_by_raw_id,
+                            "FSAM concrete material",
+                        )
+                    if material >= len(uniaxial_def_by_id) or uniaxial_def_by_id[material] < 0:
+                        abort(elem.type + " requires a uniaxial concrete material")
+                    modulus += (
+                        uni_mat_initial_tangent(uniaxial_defs[uniaxial_def_by_id[material]])
+                        * (fiber.concrete_area + fiber.steel_area)
+                        / area
+                    )
             elem.wall3d.append(
                 MVLEM3DGeometry(
                     points,
@@ -2087,8 +2103,27 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     elem.wall3d_poisson,
                     elem.wall3d_thickness_modifier,
                     elem.rho,
+                    compare_edge_lengths=not sfi,
                 )
             )
+            if sfi:
+                elem.wall_internal_node_start = len(typed_nodes)
+                elem.dof_count += len(elem.wall.fibers)
+                ref axes = elem.wall3d[0].axes
+                var width = 0.0
+                for fiber in elem.wall.fibers:
+                    width += fiber.width
+                var x0 = (points[0] * axes[0]).reduce_add()
+                var y = (0.5 * (points[0] + points[2]) * axes[1]).reduce_add()
+                var z = (points[0] * axes[2]).reduce_add()
+                for j in range(len(elem.wall.fibers)):
+                    var tag = -(elem.id * 1000 + j + 1)
+                    var x = x0 + elem.wall.fibers[j].center + 0.5 * width
+                    var point = axes[0] * x + axes[1] * y + axes[2] * z
+                    var node = NodeInput(tag, point[0], point[1], point[2], True)
+                    node.ndf = 1
+                    typed_nodes.append(node)
+                    node_ids.append(tag)
         elif elem.type_tag == ElementTypeTag.MVLEM or elem.type_tag == ElementTypeTag.SFIMVLEM:
             if ndm != 2 or ndf != 3 or elem.node_count != 2:
                 abort("MVLEM requires two 2D, 3-DOF nodes")
@@ -2606,6 +2641,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             elem.type_tag == ElementTypeTag.TwoNodeLink
             or elem.type_tag == ElementTypeTag.MVLEM
             or elem.type_tag == ElementTypeTag.MVLEM3D
+            or elem.type_tag == ElementTypeTag.SFIMVLEM3D
             or elem.type_tag == ElementTypeTag.SFIMVLEM
             or elem.type_tag == ElementTypeTag.CatenaryCable
             or elem.type_tag == ElementTypeTag.Bearing
@@ -2733,7 +2769,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 uniaxial_state_defs.append(def_index)
                 if not uni_mat_is_elastic(mat_def):
                     used_nonelastic_uniaxial = True
-        elif elem.type_tag == ElementTypeTag.SFIMVLEM:
+        elif elem.type_tag == ElementTypeTag.SFIMVLEM or elem.type_tag == ElementTypeTag.SFIMVLEM3D:
             elem_uniaxial_offsets[e] = len(elem_uniaxial_state_ids)
             elem_uniaxial_counts[e] = len(elem.wall.fibers)
             for fiber in elem.wall.fibers:
@@ -3100,7 +3136,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
 
     var shell_cache = SurfaceAssemblyCache()
     for e in range(len(typed_elements)):
-        if typed_elements[e].type_tag == ElementTypeTag.SFIMVLEM:
+        if (
+            typed_elements[e].type_tag == ElementTypeTag.SFIMVLEM
+            or typed_elements[e].type_tag == ElementTypeTag.SFIMVLEM3D
+        ):
             shell_cache.sfi_wall_indices.append(e)
     swap(shell_cache.pimy_definitions, input.pimy_definitions)
     swap(shell_cache.pdmy_definitions, input.pdmy_definitions)
@@ -3241,14 +3280,24 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
 
     for e in range(elem_count):
         ref elem = typed_elements[e]
-        if elem.type_tag == ElementTypeTag.MVLEM3D and elem.wall3d[0].node_mass != 0.0:
+        if (
+            elem.type_tag == ElementTypeTag.MVLEM3D or elem.type_tag == ElementTypeTag.SFIMVLEM3D
+        ) and elem.wall3d[0].node_mass != 0.0:
             var dofs = Array[Int, 4](fill=0)
             var weights = Array[Float64, 16](fill=0.0)
             for n in range(4):
                 dofs[n] = _elem_dof(elem, 6 * n)
                 weights[5 * n] = elem.wall3d[0].node_mass
             shell_cache.shell.masses.append(
-                ShellMass(e, dofs^, weights^, 4, 0.0, Optional(elem.wall3d[0].mass_metric()))
+                ShellMass(
+                    e,
+                    dofs^,
+                    weights^,
+                    4,
+                    0.0,
+                    Optional(elem.wall3d[0].mass_metric()),
+                    extra_dofs=elem.dof_count - 24,
+                )
             )
             shell_cache.shell.has_massive_wall = True
 

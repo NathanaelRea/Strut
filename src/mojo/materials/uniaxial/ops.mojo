@@ -814,6 +814,8 @@ def fsam_set_trial_strain(mut state: UniMaterialState, strain: PanelVector):
 
 def _commit_fsam(mut state: UniMaterialState):
     state.fsam[0].converged_stress = state.fsam[0].trial.stress
+    for i in range(3):
+        state.fsam[0].converged_tangent[i] = state.fsam[0].trial.tangent[i][i]
     var strain = state.fsam[0].trial.strain
     fsam_set_trial_strain(state, strain)
     var crack_count = state.fsam[0].crack_count

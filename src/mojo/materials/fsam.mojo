@@ -112,6 +112,7 @@ struct FSAMState(ImplicitlyCopyable, Movable):
     var trial: FSAMResponse
     var committed: FSAMResponse
     var converged_stress: PanelVector
+    var converged_tangent: PanelVector
 
     def __init__(out self, *, copy: Self):
         self.params = copy.params
@@ -122,6 +123,7 @@ struct FSAMState(ImplicitlyCopyable, Movable):
         self.trial = copy.trial
         self.committed = copy.committed
         self.converged_stress = copy.converged_stress
+        self.converged_tangent = copy.converged_tangent
 
     def __init__(out self, params: FSAMParameters):
         self.params = params
@@ -132,6 +134,7 @@ struct FSAMState(ImplicitlyCopyable, Movable):
         self.trial = FSAMResponse(params)
         self.committed = self.trial
         self.converged_stress = PanelVector(0.0)
+        self.converged_tangent = PanelVector(0.0)
 
     def set_strain(mut self, strain: PanelVector):
         self.trial.strain = strain

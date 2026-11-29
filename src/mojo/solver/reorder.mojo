@@ -2,6 +2,7 @@ from std.collections import List
 from std.os import abort
 
 from solver.run_case.input_types import ElementInput
+from tag_types import ElementTypeTag
 
 
 def _append_unique(mut items: List[Int], value: Int):
@@ -27,6 +28,8 @@ def _elem_node_index(elem: ElementInput, idx: Int) -> Int:
         return elem.node_index_3
     if idx == 3:
         return elem.node_index_4
+    if elem.type_tag == ElementTypeTag.SFIMVLEM3D:
+        return elem.wall_internal_node_start + idx - 4
     if elem.solid_extra_nodes:
         return elem.solid_extra_nodes.value()[idx - 4]
     return elem.extra_node_indices[idx - 4]
@@ -42,6 +45,8 @@ def build_node_adjacency_typed(elements: List[ElementInput], node_count: Int) ->
     for e in range(len(elements)):
         var elem = elements[e].copy()
         var node_len = elem.node_count
+        if elem.type_tag == ElementTypeTag.SFIMVLEM3D:
+            node_len += len(elem.wall.fibers)
         if node_len < 2:
             continue
         var idxs: List[Int] = []

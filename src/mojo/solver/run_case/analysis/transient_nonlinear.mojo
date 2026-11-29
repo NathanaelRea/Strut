@@ -1,3 +1,7 @@
+from solver.run_case.analysis.wall3d_inertia import (
+    add_sfi_wall_inertia_correction,
+    sfi_wall_record_transient_force,
+)
 from solver.run_case.analysis.wall3d_rayleigh import (
     capture_wall3d_committed_rayleigh,
     replace_wall3d_rayleigh,
@@ -845,6 +849,10 @@ def _assemble_transient_residual(
         if mats.has_c_zero_length:
             mats.supports.subtract_force(mats.support_c_material, mats.supports.velocity, 1.0, R_f)
         mats.supports.subtract_force(mats.support_mass, mats.supports.acceleration, 1.0, R_f)
+        if len(mats.support_inertia_correction) > 0:
+            mats.supports.subtract_force(
+                mats.support_inertia_correction, mats.supports.acceleration, 1.0, R_f
+            )
 
 
 def _uniaxial_revert_trial_active_states(
@@ -1733,6 +1741,9 @@ def run_transient_nonlinear(
         mats.support_mass = mats.assembler.support_values.copy()
         if rayleigh_alpha_m != 0.0:
             mats.support_mass_rayleigh = mats.support_mass.copy()
+    add_sfi_wall_inertia_correction(
+        mats, typed_elements, two_node_link_elem_indices, elem_dof_offsets, elem_free_pool
+    )
     if len(uniform_excitations) > 0 and len(shell_cache.shell.masses) > 0:
         if has_coupled_elements:
             excitation_mass = shell_excitation_mass(shell_cache.shell.masses, excitation_mass)
@@ -1793,7 +1804,10 @@ def run_transient_nonlinear(
     var rayleigh_wall_indices: List[Int] = []
     if need_comm_tangent or rayleigh_beta_k_init != 0.0:
         for e in two_node_link_elem_indices:
-            if typed_elements[e].type_tag == ElementTypeTag.MVLEM3D:
+            if (
+                typed_elements[e].type_tag == ElementTypeTag.MVLEM3D
+                or typed_elements[e].type_tag == ElementTypeTag.SFIMVLEM3D
+            ):
                 rayleigh_wall_indices.append(e)
     for i in range(len(shell_cache.shell.asd_triangles)):
         ref state = shell_cache.shell.asd_triangles[i]
@@ -4269,7 +4283,20 @@ def run_transient_nonlinear(
                     var elem_index = recorder_element_indices[elem_index_offset + eidx]
                     if not elem_force_cached[elem_index]:
                         var elem = typed_elements[elem_index].copy()
-                        if elem.type_tag == ElementTypeTag.ForceBeamColumn2d and (
+                        if elem.type_tag == ElementTypeTag.SFIMVLEM3D and not sfi_reactions_updated:
+                            elem_force_values[elem_index] = sfi_wall_record_transient_force(
+                                elem_index,
+                                elem,
+                                u,
+                                v,
+                                a,
+                                elem_uniaxial_offsets[elem_index],
+                                elem_uniaxial_state_ids,
+                                uniaxial_states,
+                                mats,
+                                shell_cache.shell,
+                            )
+                        elif elem.type_tag == ElementTypeTag.ForceBeamColumn2d and (
                             typed_sections_by_id[elem.section].type == "FiberSection2d"
                             or typed_sections_by_id[elem.section].hinge_radau.is_defined()
                         ):
@@ -4478,7 +4505,20 @@ def run_transient_nonlinear(
                     var elem_index = recorder_element_indices[elem_index_offset + eidx]
                     if not elem_force_cached[elem_index]:
                         var elem = typed_elements[elem_index].copy()
-                        if elem.type_tag == ElementTypeTag.ForceBeamColumn2d and (
+                        if elem.type_tag == ElementTypeTag.SFIMVLEM3D and not sfi_reactions_updated:
+                            elem_force_values[elem_index] = sfi_wall_record_transient_force(
+                                elem_index,
+                                elem,
+                                u,
+                                v,
+                                a,
+                                elem_uniaxial_offsets[elem_index],
+                                elem_uniaxial_state_ids,
+                                uniaxial_states,
+                                mats,
+                                shell_cache.shell,
+                            )
+                        elif elem.type_tag == ElementTypeTag.ForceBeamColumn2d and (
                             typed_sections_by_id[elem.section].type == "FiberSection2d"
                             or typed_sections_by_id[elem.section].hinge_radau.is_defined()
                         ):

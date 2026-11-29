@@ -1104,8 +1104,9 @@ def _emit_recorders(
             output = rec.get("output", "envelope_element_force")
             for elem_id in rec["elements"]:
                 filename = f"{output}_ele{elem_id}.out"
+                response = "forcesG" if elem_id in wall3d_tags else "forces"
                 f.write(
-                    f"recorder EnvelopeElement {time_flag}-file {filename} -ele {elem_id} forces\n"
+                    f"recorder EnvelopeElement {time_flag}-file {filename} -ele {elem_id} {response}\n"
                 )
         elif rec_type == "envelope_element_local_force":
             output = rec.get("output", "envelope_element_local_force")
@@ -2295,16 +2296,29 @@ def main():
                 )
                 values = _format_list(elem[key] for key in keys)
                 f.write(f"element CatenaryCable {elem['id']} {n1} {n2} {values}\n")
-            elif elem["type"] == "SFI_MVLEM":
-                n1, n2 = elem["nodes"]
+            elif elem["type"] in {"SFI_MVLEM", "SFI_MVLEM_3D"}:
+                spatial = elem["type"] == "SFI_MVLEM_3D"
+                nodes = _format_list(elem["nodes"])
                 panels = elem["panels"]
-                line = f"element SFI_MVLEM {elem['id']} {n1} {n2} {len(panels)} {elem['c']}"
+                line = f"element {elem['type']} {elem['id']} {nodes} {len(panels)}"
+                if not spatial:
+                    line += f" {elem['c']}"
                 for flag, key in (
                     ("-thick", "thickness"),
                     ("-width", "width"),
                     ("-mat", "material"),
                 ):
                     line += f" {flag} {_format_list(panel[key] for panel in panels)}"
+                if spatial:
+                    for flag, key in (
+                        ("CoR", "c"),
+                        ("ThickMod", "thickness_modifier"),
+                        ("Poisson", "poisson"),
+                        ("Density", "density"),
+                        ("Eave", "elastic_modulus"),
+                    ):
+                        if key in elem:
+                            line += f" -{flag} {elem[key]}"
                 f.write(line + "\n")
             elif elem["type"] in {"MVLEM", "MVLEM_3D"}:
                 fibers = elem["fibers"]

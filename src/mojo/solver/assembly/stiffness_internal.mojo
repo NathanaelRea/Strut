@@ -3520,6 +3520,7 @@ def _assemble_global_stiffness_and_internal_filtered[
             elem_type == ElementTypeTag.TwoNodeLink
             or elem_type == ElementTypeTag.MVLEM
             or elem_type == ElementTypeTag.MVLEM3D
+            or elem_type == ElementTypeTag.SFIMVLEM3D
             or elem_type == ElementTypeTag.SFIMVLEM
             or elem_type == ElementTypeTag.CatenaryCable
             or elem_type == ElementTypeTag.Bearing

@@ -269,6 +269,7 @@ struct MVLEM3DGeometry(Copyable, Movable):
         poisson: Float64,
         thickness_modifier: Float64,
         density: Float64,
+        compare_edge_lengths: Bool = True,
     ):
         var width = 0.0
         var area = 0.0
@@ -282,8 +283,7 @@ struct MVLEM3DGeometry(Copyable, Movable):
         if (
             bottom == 0.0
             or top == 0.0
-            or bottom / top < 0.99
-            or bottom / top > 1.01
+            or (compare_edge_lengths and (bottom / top < 0.99 or bottom / top > 1.01))
             or width / bottom < 0.99
             or width / bottom > 1.01
             or width / top < 0.99

@@ -13,7 +13,7 @@ def add_shell_mass_sparse(
     var unused_free_pool: List[Int] = []
     swap(assembler.values, values)
     for mass in masses:
-        var ndof = 6 * mass.node_count
+        var ndof = 6 * mass.node_count + mass.extra_dofs
         matrix.resize(ndof * ndof, 0.0)
         for i in range(mass.node_count):
             for j in range(mass.node_count):

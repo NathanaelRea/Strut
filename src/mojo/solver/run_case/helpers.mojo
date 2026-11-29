@@ -1,3 +1,4 @@
+from elements.sfi_mvlem_3d import sfi_mvlem_3d_in_plane, sfi_mvlem_3d_recorded_force
 from elements.mvlem_3d import mvlem_3d_recorded_response, mvlem_3d_response
 from elements.force_beam_column2d import force_beam_column2d_basic_displacement
 from elements.beam_loads import beam2d_thermal_load
@@ -104,6 +105,8 @@ def _elem_dir(elem: ElementInput, idx: Int) -> Int:
 
 
 def _elem_dof(elem: ElementInput, idx: Int) -> Int:
+    if elem.type_tag == ElementTypeTag.SFIMVLEM3D and idx >= 24:
+        return 6 * (elem.wall_internal_node_start + idx - 24)
     if elem.type_tag == ElementTypeTag.SFIMVLEM and idx >= 6:
         return 3 * (elem.wall_internal_node_start + idx - 6)
     if idx == 0:
@@ -3632,6 +3635,15 @@ def _element_force_global_for_recorder(
             elem_uniaxial_state_ids,
             uniaxial_states,
         )
+    if elem.type_tag == ElementTypeTag.SFIMVLEM3D:
+        return sfi_mvlem_3d_recorded_force(
+            elem.wall3d[0],
+            elem.wall,
+            _gather_element_u(_elem_dof_map(elem), u),
+            elem_uniaxial_offsets[elem_index],
+            elem_uniaxial_state_ids,
+            uniaxial_states,
+        )
     if elem.type_tag == ElementTypeTag.MVLEM3D:
         var response = mvlem_3d_response(
             elem.wall3d[0],
@@ -4449,14 +4461,27 @@ def _refresh_sfi_reactions(
 ):
     for e in wall_indices:
         ref elem = elements[e]
-        var correction = sfi_mvlem_recorded_force(
-            elem.wall,
-            state_offsets[e],
-            state_ids,
-            states,
-            refresh_for_reaction=True,
-            assembled_after_commit=assembled_after_commit,
-        )
+        var correction: List[Float64]
+        if elem.type_tag == ElementTypeTag.SFIMVLEM3D:
+            correction = sfi_mvlem_3d_recorded_force(
+                elem.wall3d[0],
+                elem.wall,
+                [],
+                state_offsets[e],
+                state_ids,
+                states,
+                refresh_for_reaction=True,
+                assembled_after_commit=assembled_after_commit,
+            )
+        else:
+            correction = sfi_mvlem_recorded_force(
+                elem.wall,
+                state_offsets[e],
+                state_ids,
+                states,
+                refresh_for_reaction=True,
+                assembled_after_commit=assembled_after_commit,
+            )
         for j in range(elem.dof_count):
             internal_force[_elem_dof(elem, j)] += correction[j]
 
@@ -4488,14 +4513,37 @@ def _solid_response_for_recorder(
                 uniaxial_states,
                 recorder.wall_response,
             )
-        if elem.type_tag != ElementTypeTag.SFIMVLEM:
-            abort("wall response recorder requires SFI_MVLEM")
-        if recorder.wall_response == "sheardef":
-            return [
-                sfi_mvlem_shear_deformation(elem.wall, _gather_element_u(_elem_dof_map(elem), u))
-            ]
-        if recorder.wall_response == "curvature":
-            return [(u[_elem_dof(elem, 5)] - u[_elem_dof(elem, 2)]) / elem.wall.height]
+        if elem.type_tag != ElementTypeTag.SFIMVLEM and elem.type_tag != ElementTypeTag.SFIMVLEM3D:
+            abort("wall response recorder requires an SFI_MVLEM element")
+        if elem.type_tag == ElementTypeTag.SFIMVLEM3D:
+            if recorder.wall_response == "sheardef":
+                return [
+                    sfi_mvlem_shear_deformation(
+                        elem.wall,
+                        sfi_mvlem_3d_in_plane(
+                            elem.wall3d[0], _gather_element_u(_elem_dof_map(elem), u)
+                        ),
+                    )
+                ]
+            if recorder.wall_response == "curvature":
+                return mvlem_3d_recorded_response(
+                    elem.wall3d[0],
+                    elem.wall,
+                    _gather_element_u(_elem_dof_map(elem), u),
+                    state_offsets[index],
+                    state_ids,
+                    uniaxial_states,
+                    "curvature",
+                )
+        else:
+            if recorder.wall_response == "sheardef":
+                return [
+                    sfi_mvlem_shear_deformation(
+                        elem.wall, _gather_element_u(_elem_dof_map(elem), u)
+                    )
+                ]
+            if recorder.wall_response == "curvature":
+                return [(u[_elem_dof(elem, 5)] - u[_elem_dof(elem, 2)]) / elem.wall.height]
         var panel = recorder.integration_point
         if panel < 0 or panel >= len(elem.wall.fibers):
             abort("SFI_MVLEM recorder panel index out of range")

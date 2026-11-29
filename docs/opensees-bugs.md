@@ -109,6 +109,27 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** The supported `forceG` recorder evaluates the requested wall's global force. The local-force recorder is unsupported.
 - **Tests:** `strut_parity_elem_mvlem_3d_cyclic` records `forceG`.
 
+## SFI_MVLEM_3D uses a different mass operator in the dynamic residual
+
+- **Source:** `element/mvlem/SFI_MVLEM_3D.cpp:2276–2303,2330–2376,2489–2547` and `matrix/Vector.cpp:329–405`.
+- **Effect:** The element assembles its mass using the full `24 + m` transformation. For the residual acceleration it multiplies that matrix into a 24-entry vector, so the column-major pointer advances by 24 instead of `24 + m`. The residual also adds the ordinary element force twice when density is nonzero. The uniform excitation contribution is discarded when the resisting force overwrites the scratch vectors.
+- **Strut:** The mass and Rayleigh mass terms use the full transformation. Transient assembly applies the reference's packed-matrix interpretation to the residual inertia only, doubles the material and elastic force when density is nonzero, and omits the element mass from ground-excitation loads.
+- **Tests:** `strut_parity_elem_sfi_mvlem_3d_cyclic` uses positive density. Concentrated masses give the reference a convergent transient despite the mismatched residual and tangent.
+
+## SFI_MVLEM_3D keeps the stiffness captured when Rayleigh damping is enabled
+
+- **Source:** `element/mvlem/SFI_MVLEM_3D.cpp:854–865` and `element/Element.cpp:81–88,185–201`.
+- **Effect:** Wall commit advances the FSAM states without refreshing the base element's committed-stiffness Rayleigh tangent.
+- **Strut:** The wall keeps the tangent captured when the committed-stiffness coefficient is enabled. Initial and current stiffness damping use their respective tangents.
+- **Tests:** `strut_parity_elem_sfi_mvlem_3d_cyclic` enables current, initial, and committed-stiffness Rayleigh damping for its transient steps.
+
+## SFI_MVLEM_3D global recorder uses the cached force
+
+- **Source:** `element/mvlem/SFI_MVLEM_3D.cpp:3030–3053`.
+- **Effect:** The corner-force recorder reads the last evaluated force. A transient force recorded before a reaction recorder includes inertia and damping, while the same force after the reaction recorder reflects the recomputed ordinary resisting force. A material commit can also change the stresses used by the reaction calculation.
+- **Strut:** The recorder uses converged panel stresses until the reaction calculation refreshes them. A transient read before that refresh uses the reference's inertia projection and Rayleigh terms.
+- **Tests:** `strut_parity_elem_sfi_mvlem_3d_cyclic` records global force on both sides of the nodal reaction recorder.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

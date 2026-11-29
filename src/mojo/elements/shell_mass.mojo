@@ -9,6 +9,7 @@ struct ShellMass(ImplicitlyCopyable, Movable):
     var dofs: Array[Int, 4]
     var weights: Array[Float64, 16]
     var node_count: Int
+    var extra_dofs: Int
     var rho_area: Float64
     var translation_metric: Optional[Array[Float64, 9]]
 
@@ -23,11 +24,13 @@ struct ShellMass(ImplicitlyCopyable, Movable):
         node_count: Int,
         rho_area: Float64,
         var translation_metric: Optional[Array[Float64, 9]] = None,
+        extra_dofs: Int = 0,
     ):
         self.element = element
         self.dofs = dofs^
         self.weights = weights^
         self.node_count = node_count
+        self.extra_dofs = extra_dofs
         self.rho_area = rho_area
         self.translation_metric = translation_metric^
         self.wide_dofs = []
@@ -40,6 +43,7 @@ struct ShellMass(ImplicitlyCopyable, Movable):
         self.dofs = Array[Int, 4](fill=0)
         self.weights = Array[Float64, 16](fill=0.0)
         self.node_count = len(dofs)
+        self.extra_dofs = 0
         self.rho_area = rho_area
         self.translation_metric = None
         self.wide_dofs = dofs^
@@ -60,6 +64,7 @@ struct ShellMass(ImplicitlyCopyable, Movable):
         self.dofs = copy.dofs.copy()
         self.weights = copy.weights.copy()
         self.node_count = copy.node_count
+        self.extra_dofs = copy.extra_dofs
         self.rho_area = copy.rho_area
         self.translation_metric = copy.translation_metric.copy()
         self.wide_dofs = copy.wide_dofs.copy()
