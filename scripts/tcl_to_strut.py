@@ -1383,6 +1383,32 @@ class TclStrutBuilder:
                 )
         return options
 
+    def _express_newton_options(self, args: tuple[str, ...]) -> dict[str, Any]:
+        options: dict[str, Any] = {}
+        try:
+            if args:
+                options["nIter"] = self.interp.tk.getint(args[0])
+            if len(args) > 1:
+                options["kMultiplier"] = self.interp.tk.getdouble(args[1])
+        except (ValueError, tkinter.TclError):
+            raise self._error(
+                "ExpressNewton expects an iteration count followed by a stiffness multiplier",
+                "algorithm",
+                args,
+            ) from None
+        for flag in args[2:]:
+            if flag in {"-initialTangent", "-InitialTangent"}:
+                options["tangent"] = "initial"
+            elif flag in {"-currentTangent", "-CurrentTangent"}:
+                options["tangent"] = "current"
+            elif flag in {"-factorOnce", "-FactorOnce"}:
+                options["factorOnce"] = True
+            else:
+                raise self._error(
+                    f"unsupported ExpressNewton option `{flag}`", "algorithm", args
+                )
+        return options
+
     def _acceleration_options(self, name: str, args: tuple[str, ...]) -> dict[str, Any]:
         options: dict[str, Any] = {}
         tokens = iter(args)
@@ -2103,6 +2129,10 @@ class TclStrutBuilder:
         if algorithm_args[0] in {"SecantNewton", "RaphsonNewton", "PeriodicNewton"}:
             settings["fallback_acceleration_options"] = self._acceleration_options(
                 algorithm_args[0], algorithm_args[1:]
+            )
+        if algorithm_args[0] == "ExpressNewton":
+            settings["fallback_acceleration_options"] = self._express_newton_options(
+                algorithm_args[1:]
             )
         if algorithm_args[0] == "KrylovNewton":
             for i, token in enumerate(algorithm_args[1:], start=1):
@@ -6628,6 +6658,8 @@ class TclStrutBuilder:
                 options.update(self._line_search_options(args[1:]))
             if args[0] in {"SecantNewton", "RaphsonNewton", "PeriodicNewton"}:
                 options.update(self._acceleration_options(args[0], args[1:]))
+            if args[0] == "ExpressNewton":
+                options.update(self._express_newton_options(args[1:]))
             if args[0] == "KrylovNewton":
                 for i, token in enumerate(args[1:], start=1):
                     if token == "-maxDim" and i + 1 < len(args):

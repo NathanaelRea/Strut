@@ -1,5 +1,6 @@
 from solver.run_case.nonlinear_acceleration import (
     AccelerationOptions,
+    apply_tangent_weights,
     is_accelerated_newton,
     NewtonTangent,
     SecantHistory,
@@ -968,6 +969,7 @@ def _transient_nonlinear_algorithm_mode(
         or algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
         or algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
         or is_accelerated_newton(algorithm_tag)
+        or algorithm_tag == AnalysisAlgorithmTag.ExpressNewton
     ):
         # These algorithms still use Newton tangents, but add their own
         # per-iteration correction logic below.
@@ -1386,6 +1388,8 @@ def run_transient_nonlinear(
     if len(retry_algorithm_modes) == 0:
         abort("transient_nonlinear solver_chain must contain at least one attempt")
     var retry_attempt_count = len(retry_algorithm_modes)
+    var express_tangent_formed: List[Bool] = []
+    express_tangent_formed.resize(retry_attempt_count, False)
     var primary_algorithm_tag = retry_algorithm_tags[0]
     var primary_algorithm_mode = retry_algorithm_modes[0]
     var primary_test_mode = retry_test_modes[0]
@@ -1708,8 +1712,13 @@ def run_transient_nonlinear(
         or rayleigh.has_regional_damping()
         or has_modal_damping
     )
+    var has_weighted_newton = False
+    for tag in retry_algorithm_tags:
+        if tag == AnalysisAlgorithmTag.ExpressNewton:
+            has_weighted_newton = True
+            break
     var need_current_damp_tangent = (
-        has_coupled_elements or need_link_rayleigh_filter
+        has_coupled_elements or need_link_rayleigh_filter or has_weighted_newton
     ) and rayleigh_beta_k != 0.0
     var need_acceleration_initial = False
     for options in retry_acceleration_options:
@@ -1717,6 +1726,7 @@ def run_transient_nonlinear(
             need_acceleration_initial = True
             break
     var acceleration_initial: List[Float64] = []
+    var no_tangent_constraints: List[Float64] = []
     var need_initial_tangent = rayleigh_beta_k_init != 0.0
     for i in range(retry_attempt_count):
         if retry_algorithm_modes[i] == NonlinearAlgorithmMode.ModifiedNewtonInitial:
@@ -1740,7 +1750,9 @@ def run_transient_nonlinear(
     mats.beta_k_init = rayleigh_beta_k_init
     mats.beta_k_comm = rayleigh_beta_k_comm
     mats.use_k_damp = need_current_damp_tangent
-    mats.use_current_k_damp = has_coupled_elements and need_current_damp_tangent
+    mats.use_current_k_damp = (
+        has_coupled_elements or has_weighted_newton
+    ) and need_current_damp_tangent
     mats.use_k_init_damp = need_initial_damp_tangent
     mats.use_k_comm_damp = need_comm_damp_tangent
     mats.has_c_zero_length = has_zero_length_damp_mats
@@ -2544,14 +2556,18 @@ def run_transient_nonlinear(
             var test_state = ConvergenceTestState()
             var accelerated = is_accelerated_newton(attempt_algorithm_tag)
             var acceleration_options = retry_acceleration_options[attempt]
+            var express = attempt_algorithm_tag == AnalysisAlgorithmTag.ExpressNewton
+            var reuse_express_tangent = (
+                express and acceleration_options.factor_once and express_tangent_formed[attempt]
+            )
             var secant_history = SecantHistory()
             var tangent_initialized = False
             # Set when the previous iteration's updated residual already assembled
             # the tangent and internal force at the current trial state.
             var assembled_at_trial = False
             var use_mass_tangent = attempt_algorithm_tag == AnalysisAlgorithmTag.BFGSSecant
-            var k_eff_initialized = False
-            var k_eff_factored = False
+            var k_eff_initialized = reuse_express_tangent
+            var k_eff_factored = reuse_express_tangent
             var broyden_history_s: List[List[Float64]] = []
             var broyden_history_z: List[List[Float64]] = []
             var broyden_prev_residual: List[Float64] = []
@@ -2570,13 +2586,19 @@ def run_transient_nonlinear(
                 bfgs_history.reset_attempt()
             var broyden_count = _default_broyden_count(attempt_broyden_count)
             var max_updates = (
-                attempt_max_iters
+                acceleration_options.fixed_iterations if express else attempt_max_iters
                 * (1 + bfgs_count) if bfgs else attempt_max_iters
                 * (1 + broyden_count) if broyden else attempt_max_iters
             )
+            if express:
+                converged = max_updates == 0
             for iteration in range(
                 max_updates
-                + Int(not bfgs and attempt_test_mode == NonlinearTestTypeTag.NormUnbalance)
+                + Int(
+                    not express
+                    and not bfgs
+                    and attempt_test_mode == NonlinearTestTypeTag.NormUnbalance
+                )
             ):
                 var iter_closed = False
                 var use_imposed_predictor = (
@@ -2724,7 +2746,9 @@ def run_transient_nonlinear(
                     attempt_algorithm_tag, acceleration_options, iteration
                 ) if accelerated else NewtonTangent.Reuse
                 var need_tangent_matrix: Bool
-                if accelerated:
+                if express:
+                    need_tangent_matrix = iteration == 0 and not reuse_express_tangent
+                elif accelerated:
                     need_tangent_matrix = acceleration_tangent != NewtonTangent.Reuse
                 elif bfgs:
                     need_tangent_matrix = bfgs_history.refresh
@@ -2814,6 +2838,15 @@ def run_transient_nonlinear(
                             copy_values(mats.k_tangent, acceleration_initial)
                         else:
                             copy_values(mats.k_tangent, mats.assembler.values)
+                        if express:
+                            apply_tangent_weights(
+                                mats.k_tangent,
+                                acceleration_initial,
+                                no_tangent_constraints,
+                                acceleration_options.initial_weight,
+                                acceleration_options.current_weight,
+                            )
+                            express_tangent_formed[attempt] = True
                         if need_current_damp_tangent:
                             copy_values(mats.k_damp, mats.k_current_damp)
                         tangent_initialized = True
@@ -2914,6 +2947,7 @@ def run_transient_nonlinear(
                     attempt_test_mode == NonlinearTestTypeTag.NormUnbalance
                     and iteration > 0
                     and not bfgs
+                    and not express
                     and (not broyden or len(broyden_history_z) > 0)
                 ):
                     var test_result = test_state.residual_result(
@@ -2945,6 +2979,7 @@ def run_transient_nonlinear(
                     or (
                         not bfgs
                         and not accelerated
+                        and not express
                         and (has_zero_length_dampers or len(mats.asd_initial_tangents) > 0)
                     )
                 )
@@ -2955,6 +2990,7 @@ def run_transient_nonlinear(
                     and attempt_algorithm_tag != AnalysisAlgorithmTag.Broyden
                     and attempt_algorithm_tag != AnalysisAlgorithmTag.KrylovNewton
                     and not accelerated
+                    and not express
                 )
                 if direct_newton_solve:
                     if do_profile:
@@ -3424,7 +3460,11 @@ def run_transient_nonlinear(
                 reaction_internal_current = assembled_at_trial
 
                 var test_after_update = not broyden or not need_tangent_matrix
-                if bfgs:
+                if express:
+                    if iteration + 1 == max_updates:
+                        converged = True
+                        break
+                elif bfgs:
                     if not need_tangent_matrix:
                         var result = bfgs_history.test(
                             attempt_test_mode,

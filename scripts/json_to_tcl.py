@@ -614,6 +614,16 @@ def _algorithm_cmd(algorithm_name, cfg):
             r1, r2 = algorithm_options["cutOut"]
             flags += f" -cutOut {float(r1)} {float(r2)}"
         return algorithm_name + flags
+    if algorithm_name == "ExpressNewton":
+        iterations = int(algorithm_options.get("nIter", 2))
+        multiplier = float(algorithm_options.get("kMultiplier", 1.0))
+        tangent = algorithm_options.get("tangent", "current")
+        if tangent not in {"current", "initial"}:
+            raise ValueError(f"unsupported ExpressNewton tangent: {tangent}")
+        factor_once = (
+            " -factorOnce" if algorithm_options.get("factorOnce", False) else ""
+        )
+        return f"ExpressNewton {iterations} {multiplier} -{tangent}Tangent{factor_once}"
     return algorithm_name
 
 
@@ -628,6 +638,7 @@ _NONLINEAR_ALGORITHMS = (
     "SecantNewton",
     "RaphsonNewton",
     "PeriodicNewton",
+    "ExpressNewton",
 )
 
 

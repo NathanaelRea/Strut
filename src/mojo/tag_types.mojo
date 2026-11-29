@@ -115,6 +115,7 @@ struct AnalysisAlgorithmTag:
     comptime SecantNewton = 10
     comptime RaphsonNewton = 11
     comptime PeriodicNewton = 12
+    comptime ExpressNewton = 13
 
 
 struct NonlinearTestTypeTag:

@@ -1,5 +1,6 @@
 from solver.run_case.nonlinear_acceleration import (
     AccelerationOptions,
+    apply_tangent_weights,
     is_accelerated_newton,
     NewtonTangent,
     SecantHistory,
@@ -150,6 +151,7 @@ def _static_nonlinear_algorithm_mode(algorithm_tag: Int, algorithm: String, labe
         or algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
         or algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
         or is_accelerated_newton(algorithm_tag)
+        or algorithm_tag == AnalysisAlgorithmTag.ExpressNewton
     ):
         # These algorithms still use Newton tangents, but add their own
         # per-iteration correction logic below.
@@ -917,6 +919,8 @@ def run_static_nonlinear_load_control(
     if len(retry_algorithm_modes) == 0:
         abort("static_nonlinear solver_chain must contain at least one attempt")
     var retry_attempt_count = len(retry_algorithm_modes)
+    var express_tangent_formed: List[Bool] = []
+    express_tangent_formed.resize(retry_attempt_count, False)
     var primary_algorithm_tag = retry_algorithm_tags[0]
     var primary_algorithm_mode = retry_algorithm_modes[0]
     var primary_test_mode = retry_test_modes[0]
@@ -925,6 +929,11 @@ def run_static_nonlinear_load_control(
     var primary_broyden_count = retry_broyden_counts[0]
     var primary_line_search = retry_line_search_options[0]
     var primary_krylov_max_dim = default_krylov_max_dim(retry_krylov_max_dims[0])
+    var chain_has_express = False
+    for tag in retry_algorithm_tags:
+        if tag == AnalysisAlgorithmTag.ExpressNewton:
+            chain_has_express = True
+            break
     var chain_has_modified_newton_initial = False
     for i in range(retry_attempt_count):
         if (
@@ -976,6 +985,7 @@ def run_static_nonlinear_load_control(
         and integrator_tag == IntegratorTypeTag.LoadControl
         and primary_algorithm_mode != NonlinearAlgorithmMode.ModifiedNewtonInitial
         and not chain_has_modified_newton_initial
+        and not chain_has_express
     )
     var bw_nl = 0
     if use_banded_loadcontrol:
@@ -1007,6 +1017,7 @@ def run_static_nonlinear_load_control(
         use_banded_loadcontrol
         or not native_direct_backend_available
         or chain_has_modified_newton_initial
+        or chain_has_express
     )
     var sparse_pattern = SparsePattern()
     var sparse_assembler = SparseAssembler(ElementScatterMap(), 0)
@@ -1417,12 +1428,18 @@ def run_static_nonlinear_load_control(
             krylov_history.reset()
             var accelerated = is_accelerated_newton(attempt_algorithm_tag)
             var acceleration_options = retry_acceleration_options[attempt]
+            var express = attempt_algorithm_tag == AnalysisAlgorithmTag.ExpressNewton
+            var reuse_express_tangent = (
+                express and acceleration_options.factor_once and express_tangent_formed[attempt]
+            )
             if accelerated and acceleration_options.increment == NewtonTangent.NoTangent:
                 abort(
                     "Newton acceleration -increment noTangent needs a static displacement predictor"
                 )
             var secant_history = SecantHistory()
-            var checks_residual = attempt_test_mode == NonlinearTestTypeTag.NormUnbalance
+            var checks_residual = (
+                not express and attempt_test_mode == NonlinearTestTypeTag.NormUnbalance
+            )
             completed_updates = 0
             var broyden = attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden
             if attempt_algorithm_tag == AnalysisAlgorithmTag.BFGSSecant:
@@ -1433,10 +1450,13 @@ def run_static_nonlinear_load_control(
                 bfgs_history.reset_attempt()
             var broyden_count = _default_broyden_count(attempt_broyden_count)
             var max_updates = (
-                attempt_max_iters
+                acceleration_options.fixed_iterations if express else attempt_max_iters
                 * (1 + bfgs_count) if bfgs else attempt_max_iters
                 * (1 + broyden_count) if broyden else attempt_max_iters
             )
+            if express:
+                tangent_factored = reuse_express_tangent
+                converged = max_updates == 0
             for iter_idx in range(max_updates + Int(checks_residual)):
                 if runtime_metrics.enabled:
                     runtime_metrics.global_nonlinear_iterations += 1
@@ -1458,7 +1478,9 @@ def run_static_nonlinear_load_control(
                 ) if accelerated else NewtonTangent.Reuse
                 var initial_acceleration_tangent = acceleration_tangent == NewtonTangent.Initial
                 var refresh_tangent: Bool
-                if accelerated:
+                if express:
+                    refresh_tangent = iter_idx == 0 and not reuse_express_tangent
+                elif accelerated:
                     refresh_tangent = (
                         acceleration_tangent == NewtonTangent.Current
                         or initial_acceleration_tangent
@@ -1486,6 +1508,7 @@ def run_static_nonlinear_load_control(
                     native_direct_backend_available
                     and attempt_algorithm_mode != NonlinearAlgorithmMode.ModifiedNewtonInitial
                     and not acceleration_options.uses_initial()
+                    and not express
                 )
                 var use_native_tangent_assembly = use_native_direct_solve and refresh_tangent
                 var use_native_internal_force_only = (
@@ -1777,6 +1800,15 @@ def run_static_nonlinear_load_control(
                                 copy_values(K_ff_values, K_init_values)
                             elif not use_native_direct_solve:
                                 copy_values(K_ff_values, sparse_assembler.values)
+                            if express:
+                                apply_tangent_weights(
+                                    K_ff_values,
+                                    K_init_values,
+                                    penalty.stiffness,
+                                    acceleration_options.initial_weight,
+                                    acceleration_options.current_weight,
+                                )
+                                express_tangent_formed[attempt] = True
                             tangent_initialized = True
                             tangent_factored = False
                         else:
@@ -1867,6 +1899,7 @@ def run_static_nonlinear_load_control(
                         and attempt_algorithm_tag != AnalysisAlgorithmTag.Broyden
                         and attempt_algorithm_tag != AnalysisAlgorithmTag.KrylovNewton
                         and not accelerated
+                        and not express
                     )
                     var force_refactor = direct_newton_solve or not tangent_factored
                     if use_native_direct_solve:
@@ -2172,7 +2205,12 @@ def run_static_nonlinear_load_control(
                         frame_nonlinear_iter,
                         iter_end_us,
                     )
-                if bfgs:
+                if express:
+                    if completed_updates == max_updates:
+                        step_converged_iters = completed_updates
+                        converged = True
+                        break
+                elif bfgs:
                     if not refresh_tangent:
                         var result = bfgs_history.test(
                             attempt_test_mode,
@@ -3028,6 +3066,8 @@ def run_static_nonlinear_displacement_control(
     if len(retry_algorithm_modes) == 0:
         abort("static_nonlinear solver_chain must contain at least one attempt")
     var retry_attempt_count = len(retry_algorithm_modes)
+    var express_tangent_formed: List[Bool] = []
+    express_tangent_formed.resize(retry_attempt_count, False)
     var primary_algorithm_tag = retry_algorithm_tags[0]
     var primary_algorithm_mode = retry_algorithm_modes[0]
     var primary_test_mode = retry_test_modes[0]
@@ -3036,6 +3076,11 @@ def run_static_nonlinear_displacement_control(
     var primary_broyden_count = retry_broyden_counts[0]
     var primary_line_search = retry_line_search_options[0]
     var primary_krylov_max_dim = default_krylov_max_dim(retry_krylov_max_dims[0])
+    var chain_has_express = False
+    for tag in retry_algorithm_tags:
+        if tag == AnalysisAlgorithmTag.ExpressNewton:
+            chain_has_express = True
+            break
     var chain_has_modified_newton_initial = False
     for i in range(retry_attempt_count):
         if (
@@ -3096,6 +3141,7 @@ def run_static_nonlinear_displacement_control(
         not native_direct_backend_available
         or chain_has_modified_newton_initial
         or chain_uses_tangent_scratch
+        or chain_has_express
     )
     var free_index_native: List[Int] = []
     free_index_native.resize(total_dofs, -1)
@@ -3610,11 +3656,19 @@ def run_static_nonlinear_displacement_control(
                     var broyden_updates = 0
                     krylov_history.reset()
                     var acceleration_options = retry_acceleration_options[attempt]
+                    var express = attempt_algorithm_tag == AnalysisAlgorithmTag.ExpressNewton
+                    var reuse_express_tangent = (
+                        express
+                        and acceleration_options.factor_once
+                        and express_tangent_formed[attempt]
+                    )
                     var secant_history = SecantHistory()
                     # OpenSees DisplacementControl takes a predictor with the
                     # current tangent in newStep(), before the solution algorithm
                     # applies its own tangent policy and convergence test.
-                    var checks_residual = attempt_test_mode == NonlinearTestTypeTag.NormUnbalance
+                    var checks_residual = (
+                        not express and attempt_test_mode == NonlinearTestTypeTag.NormUnbalance
+                    )
                     var broyden = attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden
                     var bfgs = is_bfgs(attempt_algorithm_tag)
                     var bfgs_secant = attempt_algorithm_tag == AnalysisAlgorithmTag.BFGSSecant
@@ -3626,7 +3680,7 @@ def run_static_nonlinear_displacement_control(
                         bfgs_history.reset_attempt()
                     var broyden_count = _default_broyden_count(attempt_broyden_count)
                     var max_updates = (
-                        attempt_max_iters
+                        acceleration_options.fixed_iterations if express else attempt_max_iters
                         * (1 + bfgs_count) if bfgs else attempt_max_iters
                         * (1 + broyden_count) if broyden else attempt_max_iters
                     )
@@ -3660,7 +3714,9 @@ def run_static_nonlinear_displacement_control(
                             acceleration_tangent == NewtonTangent.Initial
                         )
                         var refresh_tangent: Bool
-                        if accelerated:
+                        if express and not is_predictor:
+                            refresh_tangent = iter_idx == 1 and not reuse_express_tangent
+                        elif accelerated:
                             refresh_tangent = acceleration_tangent != NewtonTangent.Reuse
                         elif bfgs and not is_predictor:
                             refresh_tangent = bfgs_history.refresh
@@ -3688,6 +3744,7 @@ def run_static_nonlinear_displacement_control(
                         var use_native_direct_solve = (
                             native_direct_backend_available
                             and not acceleration_options.uses_initial()
+                            and not express
                             and not uses_tangent_scratch
                         )
                         var use_native_tangent_assembly = (
@@ -4020,6 +4077,15 @@ def run_static_nonlinear_displacement_control(
                                     copy_values(K_ff_values, K_init_values)
                                 elif not use_native_direct_solve:
                                     copy_values(K_ff_values, sparse_assembler.values)
+                                if express and not is_predictor:
+                                    apply_tangent_weights(
+                                        K_ff_values,
+                                        K_init_values,
+                                        penalty.stiffness,
+                                        acceleration_options.initial_weight,
+                                        acceleration_options.current_weight,
+                                    )
+                                    express_tangent_formed[attempt] = True
                                 tangent_initialized = True
                                 tangent_factored = False
                             else:
@@ -4145,6 +4211,7 @@ def run_static_nonlinear_displacement_control(
                                 and iteration_algorithm_tag != AnalysisAlgorithmTag.Broyden
                                 and iteration_algorithm_tag != AnalysisAlgorithmTag.KrylovNewton
                                 and not accelerated
+                                and not express
                             )
                             var force_refactor = direct_newton_solve or not tangent_factored
                             if use_native_direct_solve:
@@ -4173,6 +4240,7 @@ def run_static_nonlinear_displacement_control(
                                 or iteration_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
                                 or iteration_algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
                                 or accelerated
+                                or express
                             ):
                                 abort("HSConstraint supports Newton and ModifiedNewton algorithms")
                             if (
@@ -4612,9 +4680,17 @@ def run_static_nonlinear_displacement_control(
                             )
                         if is_predictor:
                             tangent_initialized = False
-                            tangent_factored = False
+                            if express and max_updates == 0:
+                                converged = True
+                                break
+                            tangent_factored = reuse_express_tangent
                             continue
-                        if bfgs:
+                        if express:
+                            if iter_idx == max_updates:
+                                converged_iters = iter_idx
+                                converged = True
+                                break
+                        elif bfgs:
                             if not refresh_tangent:
                                 var result = bfgs_history.test(
                                     attempt_test_mode,

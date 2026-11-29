@@ -19,6 +19,10 @@ struct AccelerationOptions(ImplicitlyCopyable, Movable):
     var cut_out: Bool
     var r1: Float64
     var r2: Float64
+    var fixed_iterations: Int
+    var factor_once: Bool
+    var initial_weight: Float64
+    var current_weight: Float64
 
     def __init__(out self):
         self.increment = NewtonTangent.Current
@@ -28,9 +32,17 @@ struct AccelerationOptions(ImplicitlyCopyable, Movable):
         self.cut_out = False
         self.r1 = 3.5
         self.r2 = 0.3
+        self.fixed_iterations = 2
+        self.factor_once = False
+        self.initial_weight = 0.0
+        self.current_weight = 1.0
 
     def uses_initial(self) -> Bool:
-        return self.increment == NewtonTangent.Initial or self.iterate == NewtonTangent.Initial
+        return (
+            self.increment == NewtonTangent.Initial
+            or self.iterate == NewtonTangent.Initial
+            or self.initial_weight != 0.0
+        )
 
 
 struct SecantHistory(Movable):
@@ -125,3 +137,19 @@ def is_accelerated_newton(tag: Int) -> Bool:
         or tag == AnalysisAlgorithmTag.RaphsonNewton
         or tag == AnalysisAlgorithmTag.PeriodicNewton
     )
+
+
+def apply_tangent_weights(
+    mut values: List[Float64],
+    initial: List[Float64],
+    constraints: List[Float64],
+    initial_weight: Float64,
+    current_weight: Float64,
+):
+    var has_constraints = len(constraints) > 0
+    for slot in range(len(values)):
+        var constraint = constraints[slot] if has_constraints else 0.0
+        var value = (values[slot] - constraint) * current_weight
+        if initial_weight != 0.0:
+            value += (initial[slot] - constraint) * initial_weight
+        values[slot] = value + constraint

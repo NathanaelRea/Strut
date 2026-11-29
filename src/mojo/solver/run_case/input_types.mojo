@@ -1862,6 +1862,8 @@ def analysis_algorithm_tag(algorithm_name: String) -> Int:
         return AnalysisAlgorithmTag.RaphsonNewton
     if algorithm_name == "PeriodicNewton":
         return AnalysisAlgorithmTag.PeriodicNewton
+    if algorithm_name == "ExpressNewton":
+        return AnalysisAlgorithmTag.ExpressNewton
     return AnalysisAlgorithmTag.Unknown
 
 
@@ -2206,8 +2208,21 @@ def _acceleration_tangent(value: String) raises -> Int:
     abort("unsupported Newton acceleration tangent: " + value)
 
 
-def _acceleration_options(doc: JsonDocument, index: Int) raises -> AccelerationOptions:
+def _acceleration_options(doc: JsonDocument, tag: Int, index: Int) raises -> AccelerationOptions:
     var options = AccelerationOptions()
+    if tag == AnalysisAlgorithmTag.ExpressNewton:
+        options.fixed_iterations = max(0, _json_get_int(doc, index, "nIter", 2))
+        options.factor_once = _json_get_bool(doc, index, "factorOnce", False)
+        var multiplier = _json_get_float(doc, index, "kMultiplier", 1.0)
+        var tangent = _acceleration_tangent(_json_get_string(doc, index, "tangent", "current"))
+        if tangent == NewtonTangent.Initial:
+            options.initial_weight = multiplier
+            options.current_weight = 0.0
+        elif tangent == NewtonTangent.Current:
+            options.current_weight = multiplier
+        else:
+            abort("ExpressNewton tangent must be initial or current")
+        return options
     options.increment = _acceleration_tangent(_json_get_string(doc, index, "increment", "current"))
     options.iterate = _acceleration_tangent(_json_get_string(doc, index, "iterate", "current"))
     options.max_dim = _json_get_int(doc, index, "maxDim", 3)
@@ -2767,8 +2782,13 @@ def parse_analysis_input_from_native(
                 attempt.line_search = _line_search_options(
                     doc, attempt_index, attempt_algorithm_options_index
                 )
-            if is_accelerated_newton(attempt.algorithm_tag):
-                attempt.acceleration = _acceleration_options(doc, attempt_algorithm_options_index)
+            if (
+                is_accelerated_newton(attempt.algorithm_tag)
+                or attempt.algorithm_tag == AnalysisAlgorithmTag.ExpressNewton
+            ):
+                attempt.acceleration = _acceleration_options(
+                    doc, attempt.algorithm_tag, attempt_algorithm_options_index
+                )
             attempt.krylov_max_dim = _json_get_int(
                 doc,
                 attempt_index,
@@ -2811,8 +2831,13 @@ def parse_analysis_input_from_native(
         primary_attempt.line_search = _line_search_options(
             doc, analysis_index, primary_algorithm_options_index
         )
-    if is_accelerated_newton(primary_attempt.algorithm_tag):
-        primary_attempt.acceleration = _acceleration_options(doc, primary_algorithm_options_index)
+    if (
+        is_accelerated_newton(primary_attempt.algorithm_tag)
+        or primary_attempt.algorithm_tag == AnalysisAlgorithmTag.ExpressNewton
+    ):
+        primary_attempt.acceleration = _acceleration_options(
+            doc, primary_attempt.algorithm_tag, primary_algorithm_options_index
+        )
     primary_attempt.krylov_max_dim = _json_get_int(
         doc, primary_algorithm_options_index, "maxDim", 0
     )
