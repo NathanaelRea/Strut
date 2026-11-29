@@ -109,6 +109,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut** Reproduces the factor of eight.
 - **Tests** `strut_parity_geo_cyc_liq_cp_brick` enters the plastic shear correction.
 
+## FluidSolidPorous shares its atmospheric pressure across wrapper tags
+
+- **Source** `material/nD/soil/FluidSolidPorousMaterial.cpp:28`, `:116`, and `:284–288`.
+- **Effect** The last wrapper declaration sets the atmospheric pressure used by every wrapper's excess pressure cap. The tangent still includes the full combined bulk modulus at the cap.
+- **Strut** Uses the last declared atmospheric pressure and retains the reference tangent.
+- **Tests** `strut_parity_geo_fluid_solid_porous_sspbrickup` verifies the combined bulk modulus and pressure response below the cap.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

@@ -1,6 +1,7 @@
 from std.collections import Array, List
 from dense_linalg import lu_factorize_into, lu_solve_into
 from std.math import sqrt
+from materials.fluid_solid_porous import FluidSolidPorousPoints
 from materials.soil_material_points import SoilMaterialPoints
 from materials.drucker_prager import (
     DruckerPragerDefinition,
@@ -388,12 +389,14 @@ struct ContinuumSoil(Copyable, Movable):
     var material: Int
     var stage: Int
     var soil_points: SoilMaterialPoints
+    var porous: FluidSolidPorousPoints
     var pimy: Optional[PressureIndependMultiYieldDef]
     var pdmy: Optional[PressureDependMultiYieldDef]
     var independent: List[PressureIndependMultiYieldState]
     var dependent: List[PressureDependMultiYieldState]
 
     def commit(mut self):
+        self.porous.commit()
         self.soil_points.commit()
         for i in range(len(self.independent)):
             self.independent[i].commit(self.stage)
@@ -417,7 +420,12 @@ struct ContinuumSoil(Copyable, Movable):
                 for j in range(3, 6):
                     value[j] *= 2.0
         if dimensions == 2:
-            if not stress or components == 3 or (self.pimy and self.pimy.value().clay):
+            if (
+                not stress
+                or components == 3
+                or self.porous.tag >= 0
+                or (self.pimy and self.pimy.value().clay)
+            ):
                 return [value[0], value[1], value[3]]
             if components == 4:
                 return [value[0], value[1], value[2], value[3]]
@@ -425,7 +433,7 @@ struct ContinuumSoil(Copyable, Movable):
         var result: List[Float64] = []
         for j in range(6):
             result.append(value[j])
-        if stress and components != 6:
+        if stress and components != 6 and self.porous.tag < 0:
             result.append(ratio)
         return result^
 
@@ -566,6 +574,10 @@ struct ContinuumElement(Copyable, Movable):
                 stress = state.stress_t.vector()
                 if form_tangent:
                     tangent = state.tangent(definition, soil.stage, dimensions)
+            var pressure = soil.porous.trial_pressure(p, strain, stress)
+            for i in range(dimensions):
+                stress[i] += pressure
+            soil.porous.add_tangent(tangent)
             var weight = self.weights[p]
             for j in range(self.components):
                 var component = 3 if plane and j == 2 else j
@@ -606,6 +618,8 @@ struct ContinuumElement(Copyable, Movable):
             for i in range(6):
                 result.append(trial.stress[i] if stress else trial.strain[i])
             return result^
+        if state and self.soil and self.soil.value().porous.tag >= 0:
+            return self.soil.value().porous.record(point)
         if self.soil and self.soil.value().soil_points.active():
             return self.soil.value().soil_points.record(
                 point, stress, 2 if self.components == 3 else 3, state
@@ -965,6 +979,8 @@ def prepare_continuum(
         _add_brick_stabilization(K, coords, points, center, average, tangent)
     if soil:
         ref material = soil.value()
+        if material.porous.tag >= 0:
+            material.porous.add_points(len(strains))
         if material.soil_points.active():
             material.soil_points.add_points(len(strains))
         elif material.pimy:

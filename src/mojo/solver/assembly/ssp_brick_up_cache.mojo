@@ -7,6 +7,7 @@ from elements.ssp_brick_up import (
     SpatialVector,
     SSPBrickUPGeometry,
 )
+from materials.fluid_solid_porous import FluidSolidPorousPoints
 from materials.soil_material_points import SoilMaterialPoints
 from materials.multi_yield import SoilTangent, SoilVector
 from materials.pressure_depend_multi_yield import (
@@ -44,6 +45,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
     var material: Int
     var stage: Int
     var soil_points: SoilMaterialPoints
+    var porous: FluidSolidPorousPoints
     var pimy_definition: Int
     var pimy: List[PressureIndependMultiYieldState]
     var pdmy_definition: Int
@@ -70,7 +72,15 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         definitions: List[PressureDependMultiYieldDef],
     ):
         self.element = element
-        self.material = elem.material
+        var wraps_porous = material.type == "FluidSolidPorous"
+        self.material = material.base_material if wraps_porous else elem.material
+        self.porous = FluidSolidPorousPoints(
+            elem.material if wraps_porous else -1,
+            3,
+            material.porous_bulk,
+            material.porous_atmospheric,
+            1,
+        )
         self.stage = 0
         self.soil_points = SoilMaterialPoints(
             material.bounding_cam_clay,
@@ -214,6 +224,10 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
                 tangent = self.soil_points.tangent(0)
         else:
             stress = _solid_stress(tangent, strain)
+        var pressure = self.porous.trial_pressure(0, strain, stress)
+        for i in range(3):
+            stress[i] += pressure
+        self.porous.add_tangent(tangent)
         for i in range(32):
             force[i] = -self.external_force[i]
         self.geometry.add_solid_response(stress, tangent, u, form_tangent, force, matrix)
@@ -243,9 +257,9 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
             response = _solid_stress(self.elastic_tangent, strain) if want_stress else strain
         for i in range(6):
             result.append(response[i])
-        if self.pimy_definition >= 0 and want_stress and components != 6:
+        if self.pimy_definition >= 0 and want_stress and components != 6 and self.porous.tag < 0:
             result.append(self.pimy[0].committed_stress_ratio(self.stage))
-        if self.pdmy_definition >= 0 and want_stress and components != 6:
+        if self.pdmy_definition >= 0 and want_stress and components != 6 and self.porous.tag < 0:
             result.append(
                 self.pdmy[0].committed_stress_ratio(definitions[self.pdmy_definition], self.stage)
             )
@@ -262,6 +276,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
                     )
 
     def commit(mut self):
+        self.porous.commit()
         self.soil_points.commit()
         if self.pimy_definition >= 0:
             self.pimy[0].commit(self.stage)

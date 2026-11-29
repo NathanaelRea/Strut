@@ -365,6 +365,18 @@ upgrade under `3.7.1` so both existing dialects pick it up automatically.
   for the plastic response. Tcl sets the shared stage with
   `updateMaterialStage -material tag -stage stage`.
 
+- `FluidSolidPorous` takes `nd`, the underlying `material` tag,
+  `bulkModulus`, and optional `atmPressure` (default 101). The wrapper works
+  with multi-yield soils of the same dimension and with
+  `PressureDependentElastic3D` in three dimensions. It has its own
+  `updateMaterialStage` tag. A `combinedBulkModulus` entry in
+  `soil_parameter_updates` changes the bulk modulus of all copies of the
+  selected wrapper. Tcl uses
+  `setParameter -value value -ele elementTag combinedBulkModulus materialTag`.
+  A `quad_pressure` recorder returns the committed excess pressure and the
+  ratio to the initial minimum normal stress. Regular material stress
+  recorders return the effective stress from the underlying soil.
+
 ### Multi-domain and live Tcl
 
 Replay keeps a single Tcl interpreter, so script variables and procedures

@@ -3301,6 +3301,26 @@ class TclStrutBuilder:
                     params["reduction_curve"] = [float(value) for value in curve]
             self._upsert_material({"id": tag, "type": material_type, "params": params})
             return ""
+        if material_type == "FluidSolidPorous":
+            if not 5 <= len(args) <= 6:
+                raise self._error(
+                    "FluidSolidPorous expects tag nd soilMaterial bulkModulus atmPressure?",
+                    "nDMaterial",
+                    args,
+                )
+            params = {
+                "nd": int(args[2]),
+                "material": int(args[3]),
+                "bulkModulus": float(args[4]),
+            }
+            atmospheric = float(args[5]) if len(args) == 6 else 101.0
+            params["atmPressure"] = atmospheric
+            self._upsert_material({"id": tag, "type": material_type, "params": params})
+            # The OpenSees wrapper stores the most recently declared pressure globally.
+            for material in self.materials_by_id.values():
+                if material["type"] == "FluidSolidPorous":
+                    material["params"]["atmPressure"] = atmospheric
+            return ""
         if material_type == "InitialStateAnalysisWrapper":
             if len(args) != 4:
                 raise self._error(
@@ -6756,7 +6776,7 @@ class TclStrutBuilder:
                             }
                         )
                     return ""
-            if kind in {"stress", "stresses", "strain", "strains"} and all(
+            if kind in {"stress", "stresses", "strain", "strains", "pressure"} and all(
                 element_by_id[elem]["type"] in {"SSPbrickUP", "SSPquad"}
                 for elem in elements
             ):
@@ -6771,6 +6791,7 @@ class TclStrutBuilder:
                     "strain",
                     "strains",
                     "state",
+                    "pressure",
                 }:
                     raise self._error(
                         "unsupported solid material recorder response", "recorder", args
@@ -6780,6 +6801,8 @@ class TclStrutBuilder:
                     if response in {"stress", "stresses"}
                     else "quad_state"
                     if response == "state"
+                    else "quad_pressure"
+                    if response == "pressure"
                     else "quad_strain"
                 )
                 for elem_id in elements:
@@ -8735,6 +8758,22 @@ class TclStrutBuilder:
                 continue
             if point and elem["type"] in {"SSPbrickUP", "SSPquad"}:
                 continue
+            if arguments[-1] == "combinedBulkModulus":
+                if (
+                    material["type"] == "FluidSolidPorous"
+                    and material["id"] == material_tag
+                ):
+                    self.soil_parameter_updates.append(
+                        {
+                            "element": elem["id"],
+                            "point": point,
+                            "name": arguments[-1],
+                            "value": value,
+                        }
+                    )
+                continue
+            if material["type"] == "FluidSolidPorous":
+                material = self.materials_by_id[material["params"]["material"]]
             if arguments[-1] == "materialState":
                 if material["type"] == "BoundingCamClay" and (
                     point or elem["type"] not in {"fourNodeQuad", "stdBrick"}
@@ -8769,7 +8808,7 @@ class TclStrutBuilder:
         if (
             len(args) >= 6
             and args[0] in {"-val", "-value"}
-            and args[-2] == "materialState"
+            and args[-2] in {"materialState", "combinedBulkModulus"}
         ):
             return self._set_soil_parameter(args[:-1], int(args[-1]))
         if (
@@ -8965,6 +9004,7 @@ class TclStrutBuilder:
             "PressureDependMultiYield",
             "PressureDependMultiYield02",
             "InitialStateAnalysisWrapper",
+            "FluidSolidPorous",
         }:
             raise self._error(
                 "unsupported material for updateMaterialStage",

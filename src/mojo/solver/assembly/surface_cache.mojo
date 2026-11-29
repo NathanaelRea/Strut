@@ -4,6 +4,7 @@ from solver.assembly.continuum_cache import ContinuumAssemblyCache
 from solver.assembly.parallel_elements import ParallelElementWork
 from std.collections import List
 from std.os import abort
+from materials.fluid_solid_porous import FluidSolidPorousPoints
 from materials.soil_material_points import SoilMaterialPoints
 from materials.initial_state_analysis import InitialStateAnalysisPoint
 
@@ -45,6 +46,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
     var pressure_dependent_definition: Int
     var stage: Int
     var soil_points: SoilMaterialPoints
+    var porous: FluidSolidPorousPoints
     var body_x: Float64
     var body_y: Float64
     var pressure_force: QuadVector
@@ -72,7 +74,17 @@ struct QuadAssemblyEntry(Copyable, Movable):
         ]
         self.points = quad4_points(x, y, elem.thickness)
         var wraps_initial_state = material.type == "InitialStateAnalysisWrapper"
-        self.material = material.base_material if wraps_initial_state else elem.material
+        var wraps_porous = material.type == "FluidSolidPorous"
+        self.material = (
+            material.base_material if wraps_initial_state or wraps_porous else elem.material
+        )
+        self.porous = FluidSolidPorousPoints(
+            elem.material if wraps_porous else -1,
+            2,
+            material.porous_bulk,
+            material.porous_atmospheric,
+            4,
+        )
         self.soil_definition = material.pimy_index
         self.pressure_dependent_definition = material.pdmy_index
         self.stage = 0
@@ -163,6 +175,14 @@ struct QuadAssemblyEntry(Copyable, Movable):
                 stress[0] = tangent[0] * strain[0] + tangent[1] * strain[1]
                 stress[1] = tangent[3] * strain[0] + tangent[4] * strain[1]
                 stress[3] = tangent[8] * strain[3]
+            var pressure = self.porous.trial_pressure(i, strain, stress)
+            stress[0] += pressure
+            stress[1] += pressure
+            if self.porous.stage != 0:
+                tangent[0] += self.porous.bulk
+                tangent[1] += self.porous.bulk
+                tangent[3] += self.porous.bulk
+                tangent[4] += self.porous.bulk
             point.add_force(stress, self.body_x, self.body_y, force)
             if form_tangent:
                 point.add_stiffness(tangent, matrix)
@@ -181,7 +201,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
             ref state = self.soil[point]
             if want_stress:
                 var s = state.stress_c.vector()
-                if state.clay or stress_components == 3:
+                if self.porous.tag >= 0 or state.clay or stress_components == 3:
                     return [s[0], s[1], s[3]]
                 if stress_components == 4:
                     return [s[0], s[1], s[2], s[3]]
@@ -192,7 +212,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
             ref state = self.pressure_dependent_soil[point]
             if want_stress:
                 var s = state.stress_c.vector()
-                if stress_components == 3:
+                if self.porous.tag >= 0 or stress_components == 3:
                     return [s[0], s[1], s[3]]
                 if stress_components == 4:
                     return [s[0], s[1], s[2], s[3]]
@@ -217,6 +237,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
         ]
 
     def commit(mut self):
+        self.porous.commit()
         self.soil_points.commit()
         for i in range(len(self.soil)):
             self.soil[i].commit(self.stage)
@@ -587,9 +608,10 @@ struct SurfaceAssemblyCache(Movable):
     ) -> List[Float64]:
         if element < len(self.up_brick_index) and self.up_brick_index[element] >= 0:
             if want_state:
-                return self.up_bricks[self.up_brick_index[element]].soil_points.record(
-                    0, False, 3, True
-                )
+                ref entry = self.up_bricks[self.up_brick_index[element]]
+                if entry.porous.tag >= 0:
+                    return entry.porous.record(0)
+                return entry.soil_points.record(0, False, 3, True)
             var local_u = BrickUPVector(fill=0.0)
             for i in range(32):
                 local_u[i] = u[elem_dof_pool[dof_offset + i]]
@@ -599,6 +621,8 @@ struct SurfaceAssemblyCache(Movable):
         if element < len(self.up_quad_index) and self.up_quad_index[element] >= 0:
             ref entry = self.up_quads[self.up_quad_index[element]]
             if want_state:
+                if entry.porous.tag >= 0:
+                    return entry.porous.record(point)
                 return entry.soil_points.record(point, False, 2, True)
             var local_u = QuadUPVector(fill=0.0)
             for i in range(entry.dofs):
@@ -613,7 +637,10 @@ struct SurfaceAssemblyCache(Movable):
         if element >= len(self.quad_index) or self.quad_index[element] < 0:
             abort("material recorder requires a supported solid element")
         if want_state:
-            return self.quads[self.quad_index[element]].soil_points.record(point, False, 2, True)
+            ref entry = self.quads[self.quad_index[element]]
+            if entry.porous.tag >= 0:
+                return entry.porous.record(point)
+            return entry.soil_points.record(point, False, 2, True)
         if point < 0 or point >= 4:
             abort("fourNodeQuad material recorder integration point out of range")
         var local_u = QuadVector(fill=0.0)
@@ -666,6 +693,9 @@ struct SurfaceAssemblyCache(Movable):
                 soil.value().soil_points.update_cyc_liq_cp_stage(stage)
 
     def update_soil_parameter(mut self, element: Int, point: Int, name: String, value: Float64):
+        if name == "combinedBulkModulus":
+            self.update_porous_bulk(self.porous_tag(element), value)
+            return
         if element < len(self.quad_index) and self.quad_index[element] >= 0:
             ref entry = self.quads[self.quad_index[element]]
             if entry.soil_definition < 0:
@@ -702,17 +732,53 @@ struct SurfaceAssemblyCache(Movable):
         else:
             abort("clay parameter update requires a soil element")
 
+    def porous_tag(self, element: Int) -> Int:
+        if element < len(self.quad_index) and self.quad_index[element] >= 0:
+            return self.quads[self.quad_index[element]].porous.tag
+        if element < len(self.up_quad_index) and self.up_quad_index[element] >= 0:
+            return self.up_quads[self.up_quad_index[element]].porous.tag
+        if element < len(self.up_brick_index) and self.up_brick_index[element] >= 0:
+            return self.up_bricks[self.up_brick_index[element]].porous.tag
+        if self.continuum.contains(element):
+            ref solid = self.continuum.entries[self.continuum.index_by_element[element]].element
+            if solid.soil:
+                return solid.soil.value().porous.tag
+        return -1
+
+    def update_porous_bulk(mut self, tag: Int, value: Float64):
+        if tag < 0:
+            abort("combinedBulkModulus requires FluidSolidPorous")
+        for i in range(len(self.quads)):
+            if self.quads[i].porous.tag == tag:
+                self.quads[i].porous.bulk = value
+        for i in range(len(self.up_quads)):
+            if self.up_quads[i].porous.tag == tag:
+                self.up_quads[i].porous.bulk = value
+        for i in range(len(self.up_bricks)):
+            if self.up_bricks[i].porous.tag == tag:
+                self.up_bricks[i].porous.bulk = value
+        for i in self.continuum.nonlinear:
+            ref soil = self.continuum.entries[i].element.soil
+            if soil and soil.value().porous.tag == tag:
+                soil.value().porous.bulk = value
+
     def update_material_stage(mut self, material: Int, stage: Int):
         self.continuum.update_material_stage(material, stage)
         for i in range(len(self.quads)):
             if self.quads[i].material == material:
                 self.quads[i].stage = stage
+            if self.quads[i].porous.tag == material:
+                self.quads[i].porous.stage = stage
         for i in range(len(self.up_quads)):
             if self.up_quads[i].material == material:
                 self.up_quads[i].stage = stage
+            if self.up_quads[i].porous.tag == material:
+                self.up_quads[i].porous.stage = stage
         for i in range(len(self.up_bricks)):
             if self.up_bricks[i].material == material:
                 self.up_bricks[i].stage = stage
+            if self.up_bricks[i].porous.tag == material:
+                self.up_bricks[i].porous.stage = stage
 
 
 def _update_bounding_surface_stage(mut points: SoilMaterialPoints, stage: Int, cam_clay: Bool):

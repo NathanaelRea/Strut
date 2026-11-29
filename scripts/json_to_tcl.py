@@ -370,6 +370,8 @@ def _load_path_time_series_values(ts, case_dir: Path, case_data: dict):
 def _material_dependency_ids(material):
     mat_type = material.get("type")
     params = material.get("params", {})
+    if material.get("type") == "FluidSolidPorous":
+        return [params["material"]]
     if mat_type in {"Parallel", "Series"}:
         return params["materials"]
     if mat_type in {
@@ -1007,7 +1009,7 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
                 f.write(
                     f"recorder Element {precision_flag}-file {filename} {sampling}-ele {elem_id} {dof_flag}force\n"
                 )
-        elif rec_type in {"quad_stress", "quad_strain", "quad_state"}:
+        elif rec_type in {"quad_stress", "quad_strain", "quad_state", "quad_pressure"}:
             output = rec.get("output", rec_type)
             point = rec.get("integration_point", 1)
             response = rec_type.removeprefix("quad_")
@@ -1174,10 +1176,20 @@ def main():
     elements = _require_field(data, "elements")
     mitc4_tags = {element["id"] for element in elements if element["type"] == "shell"}
     ssp_quad_tags = {
-        element["id"] for element in elements if element["type"] == "SSPquad"
+        element["id"]
+        for element in elements
+        if element["type"] in {"SSPquad", "SSPbrickUP"}
     }
     sections = {sec["id"]: sec for sec in data.get("sections", [])}
     materials = {mat["id"]: mat for mat in data.get("materials", [])}
+    porous_atmospheric = next(
+        (
+            mat.get("params", {}).get("atmPressure", 101.0)
+            for mat in reversed(materials.values())
+            if mat["type"] == "FluidSolidPorous"
+        ),
+        101.0,
+    )
     node_by_id = {node["id"]: node for node in nodes}
 
     recorders = data.get("recorders", [])
@@ -1686,6 +1698,16 @@ def main():
                 nu = params["nu"]
                 rho = params.get("rho", 0.0)
                 f.write(f"nDMaterial ElasticIsotropic {mat['id']} {E} {nu} {rho}\n")
+            elif mat["type"] == "FluidSolidPorous":
+                values = [
+                    params["nd"],
+                    params["material"],
+                    params["bulkModulus"],
+                    porous_atmospheric,
+                ]
+                f.write(
+                    f"nDMaterial FluidSolidPorous {mat['id']} {_format_list(values)}\n"
+                )
             elif mat["type"] == "CycLiqCP":
                 keys = (
                     "G0",
@@ -1724,7 +1746,7 @@ def main():
                 keys = ("rho", "C", "bulk", "OCR", "mu_o", "alpha", "lambda", "h", "m")
                 values = _format_list([params[key] for key in keys])
                 f.write(f"nDMaterial BoundingCamClay {mat['id']} {values}\n")
-            elif mat["type"] == "MultiYieldSurfaceClay":
+            elif mat["type"] in {"PressureIndependMultiYield", "MultiYieldSurfaceClay"}:
                 values = [
                     params.get("nd", 2),
                     params.get("rho", 0.0),
@@ -1741,7 +1763,68 @@ def main():
                     -(len(curve) // 2) if curve else params.get("yield_surfaces", 20)
                 )
                 f.write(
-                    f"nDMaterial MultiYieldSurfaceClay {mat['id']} {_format_list(values + curve)}\n"
+                    f"nDMaterial {mat['type']} {mat['id']} {_format_list(values + curve)}\n"
+                )
+            elif mat["type"] in {
+                "PressureDependMultiYield",
+                "PressureDependMultiYield02",
+            }:
+                variant_02 = mat["type"].endswith("02")
+                common = (
+                    "rho",
+                    "G",
+                    "K",
+                    "friction_angle",
+                    "peak_shear_strain",
+                    "reference_pressure",
+                    "pressure_exponent",
+                    "phase_angle",
+                    "contraction",
+                )
+                required = (
+                    ("contraction3", "dilate1", "dilate3")
+                    if variant_02
+                    else (
+                        "dilate1",
+                        "dilate2",
+                        "liquefy_pressure",
+                        "liquefy_size",
+                        "liquefy_translation",
+                    )
+                )
+                values = [params.get("nd", 2)]
+                values.extend(
+                    params.get(key, 100.0 if key == "reference_pressure" else 0.0)
+                    for key in common + required
+                )
+                curve = params.get("reduction_curve", [])
+                values.append(
+                    -(len(curve) // 2) if curve else params.get("yield_surfaces", 20)
+                )
+                values.extend(curve)
+                optional = (
+                    (
+                        ("contraction2", 5.0),
+                        ("dilate2", 3.0),
+                        ("liquefy1", 1.0),
+                        ("liquefy2", 0.0),
+                    )
+                    if variant_02
+                    else ()
+                )
+                optional += (
+                    ("void_ratio", 0.6),
+                    ("vol_limit1", 0.9),
+                    ("vol_limit2", 0.02),
+                    ("vol_limit3", 0.7),
+                    ("atmospheric_pressure", 101.0),
+                    ("cohesion", 0.1 if variant_02 else 0.3),
+                    ("hv", 0.0),
+                    ("pv", 1.0),
+                )
+                values.extend(params.get(name, default) for name, default in optional)
+                f.write(
+                    f"nDMaterial {mat['type']} {mat['id']} {_format_list(values)}\n"
                 )
             elif mat["type"] == "DruckerPrager":
                 keys = (
@@ -2388,6 +2471,30 @@ def main():
                 if mass != 0.0:
                     line += f" -mass {mass}"
                 f.write(line + "\n")
+            elif elem["type"] in {"quadUP", "9_4_QuadUP", "SSPbrickUP"}:
+                kind = elem["type"]
+                values = [elem["id"], *elem["nodes"]]
+                if kind != "SSPbrickUP":
+                    values.append(elem["thickness"])
+                values.extend(
+                    [
+                        elem["material"],
+                        elem["fluid_bulk"],
+                        elem["fluid_density"],
+                        elem["perm_x"],
+                        elem["perm_y"],
+                    ]
+                )
+                if kind == "SSPbrickUP":
+                    values.extend(
+                        [elem["perm_z"], elem["void_ratio"], elem["stabilization"]]
+                    )
+                values.extend([elem.get("body_x", 0.0), elem.get("body_y", 0.0)])
+                if kind == "SSPbrickUP":
+                    values.append(elem.get("body_z", 0.0))
+                elif kind == "quadUP":
+                    values.append(elem.get("pressure", 0.0))
+                f.write(f"element {kind} {_format_list(values)}\n")
             elif elem["type"] in {
                 "stdBrick",
                 "bbarBrick",
@@ -2580,6 +2687,10 @@ def main():
                 )
                 if not isinstance(stage, dict):
                     raise ValueError("analysis.stages entries must be objects")
+                for update in stage.get("material_stages", []):
+                    f.write(
+                        f"updateMaterialStage -material {update['material']} -stage {update['stage']}\n"
+                    )
                 if "cyc_liq_cp_stage" in stage:
                     for elem in elements:
                         mat = materials.get(elem.get("material"), {})
@@ -2614,9 +2725,15 @@ def main():
                 for update in stage.get("soil_parameter_updates", []):
                     point = update.get("point", 0)
                     prefix = f"material {point} " if point else ""
+                    suffix = ""
+                    if update["name"] == "combinedBulkModulus":
+                        target = next(
+                            elem for elem in elements if elem["id"] == update["element"]
+                        )
+                        suffix = f" {target['material']}"
                     f.write(
                         f"setParameter -value {update['value']} -ele {update['element']} "
-                        f"{prefix}{update['name']}\n"
+                        f"{prefix}{update['name']}{suffix}\n"
                     )
                 stage_analysis = stage.get("analysis", stage)
                 if not isinstance(stage_analysis, dict):

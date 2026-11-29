@@ -382,6 +382,8 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var pdmy_index: Int
     var soil_dimensions: Int
     var base_material: Int
+    var porous_bulk: Float64
+    var porous_atmospheric: Float64
     var angle: Float64
     var gmod: Float64
     var contact_parameters: Array[Float64, 4]
@@ -470,6 +472,8 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.pdmy_index = -1
         self.soil_dimensions = 0
         self.base_material = -1
+        self.porous_bulk = 0.0
+        self.porous_atmospheric = 101.0
         self.angle = 0.0
         self.gmod = 0.0
         self.contact_parameters = Array[Float64, 4](fill=0.0)
@@ -556,6 +560,8 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.pdmy_index = copy.pdmy_index
         self.soil_dimensions = copy.soil_dimensions
         self.base_material = copy.base_material
+        self.porous_bulk = copy.porous_bulk
+        self.porous_atmospheric = copy.porous_atmospheric
         self.angle = copy.angle
         self.gmod = copy.gmod
         self.contact_parameters = copy.contact_parameters.copy()
@@ -2115,7 +2121,7 @@ def recorder_type_tag(type_name: String) -> Int:
         return RecorderTypeTag.QuadStress
     if type_name == "quad_strain":
         return RecorderTypeTag.QuadStrain
-    if type_name == "quad_state":
+    if type_name == "quad_state" or type_name == "quad_pressure":
         return RecorderTypeTag.QuadState
     if type_name == "sfi_wall_response":
         return RecorderTypeTag.SfiWallResponse
@@ -4058,6 +4064,13 @@ def parse_case_input_native_from_source(
                     )
                 if parsed.contact_parameters[1] <= 0.0:
                     abort("ContactMaterial2D requires positive tangential stiffness")
+            if parsed.type == "FluidSolidPorous":
+                parsed.base_material = _json_get_int(doc, params, "material", -1)
+                parsed.soil_dimensions = _json_get_int(doc, params, "nd", 0)
+                parsed.porous_bulk = max(0.0, _required_material_param(doc, params, "bulkModulus"))
+                parsed.porous_atmospheric = _json_get_float(doc, params, "atmPressure", 101.0)
+                case_input.materials.append(parsed^)
+                continue
             if parsed.type == "InitialStateAnalysisWrapper":
                 parsed.base_material = _json_get_int(doc, params, "material", -1)
                 parsed.soil_dimensions = _json_get_int(doc, params, "nd", 2)
