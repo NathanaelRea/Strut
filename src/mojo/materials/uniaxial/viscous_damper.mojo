@@ -28,7 +28,31 @@ def _vd_f(K: Float64, C: Float64, Alpha: Float64, v: Float64, fd: Float64) -> Fl
     return (v - _sign(fd) * rate) * K
 
 
-def _vd_dormand_prince(
+def _damper_force_derivative[
+    oil: Bool
+](
+    stiffness: Float64,
+    coefficient: Float64,
+    exponent: Float64,
+    relief: Float64,
+    ratio: Float64,
+    velocity: Float64,
+    force: Float64,
+) -> Float64:
+    comptime if oil:
+        if abs(force) < relief or ratio == 0.0:
+            return (velocity - force / coefficient) * stiffness
+        var sign = -1.0 if force < 0.0 else 1.0
+        return (
+            velocity - (sign * (ratio - 1.0) * relief + force) / (ratio * coefficient)
+        ) * stiffness
+    else:
+        return _vd_f(stiffness, coefficient, exponent, velocity, force)
+
+
+def _vd_dormand_prince[
+    oil: Bool = False
+](
     K: Float64,
     C: Float64,
     Alpha: Float64,
@@ -36,35 +60,48 @@ def _vd_dormand_prince(
     vel1: Float64,
     y0: Float64,
     h: Float64,
+    relief: Float64 = 0.0,
+    ratio: Float64 = 0.0,
 ) -> _VDStepResult:
     var dv = vel1 - vel0
-    var k1 = _vd_f(K, C, Alpha, vel0, y0) * h
-    var k2 = _vd_f(K, C, Alpha, dv * (1.0 / 5.0) + vel0, y0 + (1.0 / 5.0) * k1) * h
+    var k1 = _damper_force_derivative[oil](K, C, Alpha, relief, ratio, vel0, y0) * h
+    var k2 = (
+        _damper_force_derivative[oil](
+            K, C, Alpha, relief, ratio, dv * (1.0 / 5.0) + vel0, y0 + (1.0 / 5.0) * k1
+        )
+        * h
+    )
     var k3 = (
-        _vd_f(
+        _damper_force_derivative[oil](
             K,
             C,
             Alpha,
+            relief,
+            ratio,
             dv * (3.0 / 10.0) + vel0,
             y0 + (3.0 / 40.0) * k1 + (9.0 / 40.0) * k2,
         )
         * h
     )
     var k4 = (
-        _vd_f(
+        _damper_force_derivative[oil](
             K,
             C,
             Alpha,
+            relief,
+            ratio,
             dv * (4.0 / 5.0) + vel0,
             y0 + (44.0 / 45.0) * k1 + (-56.0 / 15.0) * k2 + (32.0 / 9.0) * k3,
         )
         * h
     )
     var k5 = (
-        _vd_f(
+        _damper_force_derivative[oil](
             K,
             C,
             Alpha,
+            relief,
+            ratio,
             dv * (8.0 / 9.0) + vel0,
             y0
             + (19372.0 / 6561.0) * k1
@@ -75,10 +112,12 @@ def _vd_dormand_prince(
         * h
     )
     var k6 = (
-        _vd_f(
+        _damper_force_derivative[oil](
             K,
             C,
             Alpha,
+            relief,
+            ratio,
             vel1,
             y0
             + (9017.0 / 3168.0) * k1
@@ -97,7 +136,7 @@ def _vd_dormand_prince(
         + (-2187.0 / 6784.0) * k5
         + (11.0 / 84.0) * k6
     )
-    var k7 = _vd_f(K, C, Alpha, vel1, yt) * h
+    var k7 = _damper_force_derivative[oil](K, C, Alpha, relief, ratio, vel1, yt) * h
     var error = (
         (71.0 / 57600.0) * k1
         + (-71.0 / 16695.0) * k3
@@ -247,6 +286,17 @@ def _viscous_damper_set_trial(
             else:
                 s = smin
 
+    _apply_damper_gap(state, strain, LGap, fd0)
+
+    state.sig_t = fd0
+    state.tangent_t = 0.0
+    state.vd_vel_t = Vel
+    state.eps_t = strain
+
+
+def _apply_damper_gap(
+    mut state: UniMaterialPointState, strain: Float64, LGap: Float64, mut fd0: Float64
+):
     if LGap > 0.0:
         var d_strain = strain - state.eps_t
         if fd0 > 0.0 and state.sig_t < 0.0:
@@ -265,8 +315,3 @@ def _viscous_damper_set_trial(
         if _abs(state.vd_nugr_t) > 0.0 and state.sig_t == 0.0:
             if strain < state.vd_nugr_t and (strain - state.vd_nugr_t) > -LGap:
                 fd0 = 0.0
-
-    state.sig_t = fd0
-    state.tangent_t = 0.0
-    state.vd_vel_t = Vel
-    state.eps_t = strain

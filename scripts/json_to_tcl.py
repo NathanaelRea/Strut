@@ -376,6 +376,8 @@ def _material_dependency_ids(material):
         "Fatigue",
         "MinMax",
         "TensionOnly",
+        "Damper",
+        "DamperMaterial",
         "InitStrainMaterial",
         "InitStressMaterial",
         "PlateFiber",
@@ -1446,6 +1448,53 @@ def main():
                 f.write(
                     f"uniaxialMaterial RambergOsgoodSteel {mat['id']} {_format_list(values)}\n"
                 )
+            elif mat["type"] == "BilinearOilDamper":
+                values = [params["K"], params["C"]]
+                numerical = {"NM": 1, "RelTol": 1e-6, "AbsTol": 1e-10, "MaxHalf": 15}
+                if params.keys() & ({"Fr", "p", "LGap"} | numerical.keys()):
+                    values.extend((params.get("Fr", 1.0), params.get("p", 1.0)))
+                if "LGap" in params or params.keys() & numerical.keys():
+                    values.append(params.get("LGap", 0.0))
+                if params.keys() & numerical.keys():
+                    values.extend(
+                        params.get(key, default) for key, default in numerical.items()
+                    )
+                f.write(
+                    f"uniaxialMaterial BilinearOilDamper {mat['id']} {_format_list(values)}\n"
+                )
+            elif mat["type"] in {"Maxwell", "MaxwellMaterial"}:
+                values = [params[key] for key in ("K", "C", "alpha", "L")]
+                option = " -returnD" if params.get("returnD") else ""
+                f.write(
+                    f"uniaxialMaterial Maxwell {mat['id']} {_format_list(values)}{option}\n"
+                )
+            elif mat["type"] in {"Hertzdamp", "HertzDamp"}:
+                values = [params[key] for key in ("Kh", "xiNorm", "gap")]
+                if "n" in params:
+                    values.append(params["n"])
+                f.write(
+                    f"uniaxialMaterial Hertzdamp {mat['id']} {_format_list(values)}\n"
+                )
+            elif mat["type"] == "CoulombDamper":
+                values = [params["Tangent"], params["FrictionForce"]]
+                options = [
+                    f"-{key} {params[key]}"
+                    for key in ("tol", "numFlipped")
+                    if key in params
+                ]
+                method = params.get("method", 1)
+                if method == 3:
+                    options.append(
+                        f"-dampOutTangent {params.get('dampOutTangent', 1.0)}"
+                    )
+                elif method == 2:
+                    options.append("-reduceFc")
+                suffix = " " + " ".join(options) if options else ""
+                f.write(
+                    f"uniaxialMaterial CoulombDamper {mat['id']} {_format_list(values)}{suffix}\n"
+                )
+            elif mat["type"] in {"Damper", "DamperMaterial"}:
+                f.write(f"uniaxialMaterial Damper {mat['id']} {params['material']}\n")
             elif mat["type"] == "ViscoelasticGap":
                 values = [params[key] for key in ("K", "C", "gap")]
                 f.write(

@@ -389,6 +389,8 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
     var has_py_tz_qz: Bool
     var py_tz_qz: PyTzQzState
     # ViscousDamper history variables
+    var damping_tangent: Float64
+    var coulomb_flips: Int
     var vd_vel_c: Float64
     var vd_pugr_c: Float64
     var vd_nugr_c: Float64
@@ -474,6 +476,8 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.hysteretic_t = HystereticHistory()
         self.has_py_tz_qz = False
         self.py_tz_qz = PyTzQzState()
+        self.damping_tangent = 0.0
+        self.coulomb_flips = 0
         self.vd_vel_c = 0.0
         self.vd_pugr_c = 0.0
         self.vd_nugr_c = 0.0
@@ -574,6 +578,8 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.has_py_tz_qz = False
         self.py_tz_qz = PyTzQzState()
 
+        self.damping_tangent = 0.0
+        self.coulomb_flips = 0
         self.vd_vel_c = 0.0
         self.vd_pugr_c = 0.0
         self.vd_nugr_c = 0.0
@@ -882,6 +888,8 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.hysteretic_t = existing.hysteretic_t
         self.has_py_tz_qz = existing.has_py_tz_qz
         self.py_tz_qz = existing.py_tz_qz
+        self.damping_tangent = existing.damping_tangent
+        self.coulomb_flips = existing.coulomb_flips
         self.vd_vel_c = existing.vd_vel_c
         self.vd_pugr_c = existing.vd_pugr_c
         self.vd_nugr_c = existing.vd_nugr_c
@@ -997,17 +1005,44 @@ def uni_mat_is_elastic(mat_def: UniMaterialDef) -> Bool:
     )
 
 
+def _uniaxial_tag_needs_rate(tag: Int) -> Bool:
+    return (
+        tag == UniMaterialTypeTag.ViscousDamper
+        or tag == UniMaterialTypeTag.ViscoelasticGap
+        or tag == UniMaterialTypeTag.BilinearOilDamper
+        or tag == UniMaterialTypeTag.Maxwell
+        or tag == UniMaterialTypeTag.Hertzdamp
+        or tag == UniMaterialTypeTag.CoulombDamper
+        or tag == UniMaterialTypeTag.Damper
+    )
+
+
 def uni_mat_needs_trial_rate(mat_def: UniMaterialDef) -> Bool:
-    if (
-        mat_def.mat_type == UniMaterialTypeTag.ViscousDamper
-        or mat_def.mat_type == UniMaterialTypeTag.ViscoelasticGap
-    ):
+    if _uniaxial_tag_needs_rate(mat_def.mat_type):
         return True
     if mat_def.components:
         ref definitions = mat_def.components.value()[]
         for i in range(len(definitions)):
-            var tag = definitions[i].definition.mat_type
-            if tag == UniMaterialTypeTag.ViscousDamper or tag == UniMaterialTypeTag.ViscoelasticGap:
+            if _uniaxial_tag_needs_rate(definitions[i].definition.mat_type):
+                return True
+    return False
+
+
+def _has_trial_damping(mat_def: UniMaterialDefinition) -> Bool:
+    return (
+        mat_def.mat_type == UniMaterialTypeTag.CoulombDamper
+        or mat_def.mat_type == UniMaterialTypeTag.Damper
+        or (mat_def.mat_type == UniMaterialTypeTag.Maxwell and mat_def.p4 != 0.0)
+    )
+
+
+def uni_mat_has_trial_damping(mat_def: UniMaterialDef) -> Bool:
+    if _has_trial_damping(mat_def):
+        return True
+    if mat_def.components:
+        ref definitions = mat_def.components.value()[]
+        for i in range(len(definitions)):
+            if _has_trial_damping(definitions[i].definition):
                 return True
     return False
 
@@ -1022,8 +1057,18 @@ def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
         return mat_def.p0
     if mat_def.mat_type == UniMaterialTypeTag.RambergOsgoodSteel:
         return mat_def.p1
-    if mat_def.mat_type == UniMaterialTypeTag.ViscoelasticGap:
+    if (
+        mat_def.mat_type == UniMaterialTypeTag.ViscoelasticGap
+        or mat_def.mat_type == UniMaterialTypeTag.Hertzdamp
+        or mat_def.mat_type == UniMaterialTypeTag.BilinearOilDamper
+        or mat_def.mat_type == UniMaterialTypeTag.Damper
+    ):
         return 0.0
+    if (
+        mat_def.mat_type == UniMaterialTypeTag.Maxwell
+        or mat_def.mat_type == UniMaterialTypeTag.CoulombDamper
+    ):
+        return mat_def.p0
     if mat_def.mat_type == UniMaterialTypeTag.Concrete07:
         return mat_def.p2
     if mat_def.mat_type == UniMaterialTypeTag.ConfinedConcrete01:

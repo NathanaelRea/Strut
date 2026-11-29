@@ -241,6 +241,11 @@ struct UniMaterialTypeTag:
     comptime Concrete07 = 47
     comptime BarSlip = 48
     comptime ViscoelasticGap = 49
+    comptime BilinearOilDamper = 50
+    comptime Maxwell = 51
+    comptime Hertzdamp = 52
+    comptime CoulombDamper = 53
+    comptime Damper = 54
 
 
 struct NonlinearAlgorithmMode:

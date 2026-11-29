@@ -137,3 +137,24 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect:** The spring and velocity term are summed without a force sign check. A high positive opening rate can produce positive force before the gap opens. The material also inherits a zero damping tangent despite its rate-dependent force.
 - **Strut:** reproduces the force sum, the closed-gap stiffness, and the zero damping tangent.
 - **Tests:** `strut_parity_material_viscoelastic_gap` exercises repeated impact and separation.
+
+## Hertzdamp uses a negative contact tangent and retains the impact coefficient on revert
+
+- **Source:** `material/uniaxial/Hertzdamp.cpp:138–168` and `:218–227`.
+- **Effect:** The reported contact tangent has the opposite sign from the derivative with respect to strain. The impact coefficient is mutable trial state and is omitted from the revert operation.
+- **Strut:** reproduces the tangent sign and preserves the impact coefficient on revert.
+- **Tests:** `strut_parity_material_hertzdamp` exercises contact and rebound.
+
+## CoulombDamper tests the damping coefficient instead of the flip method
+
+- **Source:** `material/uniaxial/CoulombDamperMaterial.cpp:352–407`.
+- **Effect:** After too many sign flips, the damping-tangent mode returns a rate-proportional force only when the configured damping coefficient equals three. The tangent still returns that coefficient for other values.
+- **Strut:** reproduces the force check and tangent.
+- **Tests:** `strut_parity_material_coulomb_damper` covers cyclic sliding and the low-rate transition.
+
+## Maxwell can report an undefined damping tangent at zero strain
+
+- **Source:** `material/uniaxial/Maxwell.cpp:181–189`.
+- **Effect:** With `-returnD`, the damping tangent divides current stress by strain without a zero-strain check.
+- **Strut:** reproduces the quotient.
+- **Tests:** `strut_parity_material_maxwell` covers the regular stress relaxation and reversal path.

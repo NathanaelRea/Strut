@@ -1,3 +1,4 @@
+from materials.uniaxial.core import uni_mat_needs_trial_rate
 from elements.force_beam_column2d import force_beam_column2d_basic_displacement
 from elements.beam_loads import beam2d_thermal_load
 from sections.thermal_profile2d import ThermalProfile2d
@@ -1172,9 +1173,12 @@ def _evaluate_uniaxial_for_recorder(
     rate: Float64,
     dt: Float64,
 ):
-    # Steel02Fatigue updates yield strength during commit. A recorder reads
-    # that step's accepted response before the new yield strength is used.
-    if material.mat_type != UniMaterialTypeTag.Steel02Fatigue:
+    # Record the response evaluated at the accepted trial time, before
+    # commit changes the starting state for a subsequent trial.
+    if material.mat_type != UniMaterialTypeTag.Steel02Fatigue and (
+        not uni_mat_needs_trial_rate(material)
+        or material.mat_type == UniMaterialTypeTag.ViscoelasticGap
+    ):
         uniaxial_set_trial_strain_rate(material, state, strain, rate, dt)
 
 

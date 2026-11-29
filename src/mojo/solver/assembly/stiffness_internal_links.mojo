@@ -718,7 +718,10 @@ def _assemble_two_node_link_element(
             uniaxial_set_trial_strain_rate(mat_def, state, ub, vb, dt)
             q_basic[m] = state.sig_t
             k_basic[m] = state.tangent_t
-        elif mat_def.mat_type == UniMaterialTypeTag.ViscousDamper:
+        elif (
+            mat_def.mat_type == UniMaterialTypeTag.ViscousDamper
+            or mat_def.mat_type == UniMaterialTypeTag.BilinearOilDamper
+        ):
             q_basic[m] = state.sig_c
             k_basic[m] = 0.0
         else:
@@ -787,6 +790,7 @@ def _assemble_two_node_link_element_native[
     load_scale: Float64 = 1.0,
     update_bearing: Bool = True,
     initial_tangent: Bool = False,
+    reuse_rate_response: Bool = False,
     domain_time: Optional[Float64] = None,
 ):
     if elem.type_tag == ElementTypeTag.Bearing:
@@ -951,14 +955,20 @@ def _assemble_two_node_link_element_native[
         var def_index = uniaxial_state_defs[state_index]
         ref mat_def = uniaxial_defs[def_index]
         ref state = uniaxial_states[state_index]
-        if has_vel and uni_mat_needs_trial_rate(mat_def):
+        if reuse_rate_response and uni_mat_needs_trial_rate(mat_def):
+            q_basic[m] = state.sig_t
+            k_basic[m] = state.tangent_t
+        elif has_vel and uni_mat_needs_trial_rate(mat_def):
             var vb = 0.0
             for j in range(elem.dof_count):
                 vb += tlb[m][j] * vl[j]
             uniaxial_set_trial_strain_rate(mat_def, state, ub, vb, dt)
             q_basic[m] = state.sig_t
             k_basic[m] = uni_mat_initial_tangent(mat_def) if initial_tangent else state.tangent_t
-        elif mat_def.mat_type == UniMaterialTypeTag.ViscousDamper:
+        elif (
+            mat_def.mat_type == UniMaterialTypeTag.ViscousDamper
+            or mat_def.mat_type == UniMaterialTypeTag.BilinearOilDamper
+        ):
             q_basic[m] = state.sig_c
             k_basic[m] = 0.0
         else:

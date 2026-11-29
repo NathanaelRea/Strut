@@ -2350,6 +2350,79 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
             _required_material_param(doc, params, "a"),
             _required_material_param(doc, params, "n"),
         )
+    if kind == "ViscousDamper":
+        var exponent = _required_material_param(doc, params, "alpha")
+        return UniMaterialDef(
+            UniMaterialTypeTag.ViscousDamper,
+            _required_material_param(doc, params, "K"),
+            _required_material_param(doc, params, "C"),
+            1.0 if exponent < 0.0 else exponent,
+            _json_get_float(doc, params, "LGap", 0.0),
+            _json_get_float(doc, params, "NM", 1.0),
+            _json_get_float(doc, params, "RelTol", 1.0e-6),
+            _json_get_float(doc, params, "AbsTol", 1.0e-10),
+            _json_get_float(doc, params, "MaxHalf", 15.0),
+            0.0,
+            0.0,
+            0.0,
+        )
+    if kind == "BilinearOilDamper":
+        return UniMaterialDef(
+            UniMaterialTypeTag.BilinearOilDamper,
+            _required_material_param(doc, params, "K"),
+            _required_material_param(doc, params, "C"),
+            _json_get_float(doc, params, "Fr", 1.0),
+            max(_json_get_float(doc, params, "p", 1.0), 0.0),
+            _json_get_float(doc, params, "LGap", 0.0),
+            _json_get_float(doc, params, "NM", 1.0),
+            _json_get_float(doc, params, "RelTol", 1.0e-6),
+            _json_get_float(doc, params, "AbsTol", 1.0e-10),
+            _json_get_float(doc, params, "MaxHalf", 15.0),
+            0.0,
+            0.0,
+        )
+    if kind == "Maxwell" or kind == "MaxwellMaterial":
+        var exponent = _required_material_param(doc, params, "alpha")
+        return UniMaterialDef(
+            UniMaterialTypeTag.Maxwell,
+            _required_material_param(doc, params, "K"),
+            _required_material_param(doc, params, "C"),
+            1.0 if exponent < 0.0 else exponent,
+            _required_material_param(doc, params, "L"),
+            1.0 if _json_get_bool(doc, params, "returnD", False) else 0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        )
+    if kind == "Hertzdamp" or kind == "HertzDamp":
+        return UniMaterialDef(
+            UniMaterialTypeTag.Hertzdamp,
+            _required_material_param(doc, params, "Kh"),
+            _required_material_param(doc, params, "xiNorm"),
+            -abs(_required_material_param(doc, params, "gap")),
+            _json_get_float(doc, params, "n", 1.5),
+        )
+    if kind == "CoulombDamper":
+        var method = _json_get_int(doc, params, "method", 1)
+        if method < 1 or method > 3:
+            raise Error("CoulombDamper method must be 1, 2, or 3")
+        return UniMaterialDef(
+            UniMaterialTypeTag.CoulombDamper,
+            _required_material_param(doc, params, "Tangent"),
+            _required_material_param(doc, params, "FrictionForce"),
+            _json_get_float(doc, params, "tol", 1.0e-6),
+            _json_get_float(doc, params, "dampOutTangent", 1.0),
+            Float64(method),
+            Float64(_json_get_int(doc, params, "numFlipped", 2)),
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        )
     if kind == "ViscoelasticGap":
         return UniMaterialDef(
             UniMaterialTypeTag.ViscoelasticGap,
@@ -4288,6 +4361,12 @@ def parse_case_input_native_from_source(
                 or parsed.type == "ModIMKPinching"
                 or parsed.type == "Bilin02"
                 or parsed.type == "RambergOsgoodSteel"
+                or parsed.type == "BilinearOilDamper"
+                or parsed.type == "CoulombDamper"
+                or parsed.type == "Hertzdamp"
+                or parsed.type == "Maxwell"
+                or parsed.type == "MaxwellMaterial"
+                or parsed.type == "HertzDamp"
                 or parsed.type == "ViscoelasticGap"
                 or parsed.type == "BarSlip"
                 or parsed.type == "Concrete07"

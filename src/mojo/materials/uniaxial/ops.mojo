@@ -32,6 +32,12 @@ from materials.uniaxial.concrete_cm import ConcreteCMTrial
 from materials.uniaxial.mod_imk_pinching import ModIMKPinchingParameters
 from materials.uniaxial.steel_brb import SteelBRBBranch
 from materials.uniaxial.steel_mpf import SteelMPFPoint
+from materials.uniaxial.additional_dampers import (
+    bilinear_oil_damper_set_trial,
+    coulomb_damper_set_trial,
+    hertzdamp_set_trial,
+    maxwell_set_trial,
+)
 from materials.uniaxial.confined_concrete01_trial import confined_concrete01_set_trial
 from materials.uniaxial.steel02 import _steel02_set_trial, steel02_set_trial_at_yield
 from materials.uniaxial.steel01_thermal import steel01_thermal_set_trial
@@ -526,6 +532,14 @@ def _set_trial_with_rate(
 ):
     if mat_def.mat_type == UniMaterialTypeTag.Elastic:
         uniaxial_set_trial_strain_elastic(mat_def, state, eps, strain_rate)
+    elif mat_def.mat_type == UniMaterialTypeTag.BilinearOilDamper:
+        bilinear_oil_damper_set_trial(mat_def, state, eps, strain_rate, dt)
+    elif mat_def.mat_type == UniMaterialTypeTag.Hertzdamp:
+        hertzdamp_set_trial(mat_def, state, eps, strain_rate)
+    elif mat_def.mat_type == UniMaterialTypeTag.Maxwell:
+        maxwell_set_trial(mat_def, state, eps, dt)
+    elif mat_def.mat_type == UniMaterialTypeTag.CoulombDamper:
+        coulomb_damper_set_trial(mat_def, state, eps, strain_rate)
     elif mat_def.mat_type == UniMaterialTypeTag.ViscoelasticGap:
         state.eps_t = eps
         state.sig_t = 0.0
@@ -579,6 +593,13 @@ def _set_composite_child(
     children[index].eps_t = response[0]
     children[index].sig_t = response[1]
     children[index].tangent_t = response[2]
+    children[index].damping_tangent = _composite_damping_tangent(
+        component.definition.mat_type,
+        definitions,
+        children,
+        index + 1,
+        index + 1 + component.descendants,
+    )
 
 
 def _series_flexibility(tangent: Float64) -> Float64:
@@ -639,6 +660,9 @@ def _composite_response(
 ) -> Tuple[Float64, Float64, Float64]:
     if material.mat_type == UniMaterialTypeTag.Series:
         return _series_response(material, definitions, children, start, end, previous, eps, dt)
+    if material.mat_type == UniMaterialTypeTag.Damper:
+        _set_composite_child(definitions, children, start, strain_rate, 0.0, dt)
+        return (eps, children[start].sig_t, 0.0)
     if material.mat_type == UniMaterialTypeTag.TensionOnly:
         _set_composite_child(definitions, children, start, eps, strain_rate, dt)
         return children[start].tension_only_response()
@@ -712,6 +736,25 @@ def initialize_composite_response(
     state.tangent_c = state.tangent_t
 
 
+def _composite_damping_tangent(
+    tag: Int,
+    definitions: List[ParallelComponent],
+    states: List[UniMaterialLeafState],
+    start: Int,
+    end: Int,
+) -> Float64:
+    if tag == UniMaterialTypeTag.Damper:
+        return states[start].tangent_t
+    if tag != UniMaterialTypeTag.Parallel:
+        return 0.0
+    var result = 0.0
+    var i = start
+    while i < end:
+        result += definitions[i].factor * states[i].damping_tangent
+        i += definitions[i].descendants + 1
+    return result
+
+
 def _set_trial_material(
     mat_def: UniMaterialDef,
     mut state: UniMaterialState,
@@ -740,6 +783,9 @@ def _set_trial_material(
     state.eps_t = response[0]
     state.sig_t = response[1]
     state.tangent_t = response[2]
+    state.damping_tangent = _composite_damping_tangent(
+        mat_def.mat_type, definitions, children, 0, len(definitions)
+    )
 
 
 def uniaxial_set_trial_strain[
@@ -858,6 +904,7 @@ def _commit_point[keep_fatigue_stress: Bool = False](mut state: UniMaterialPoint
     if state.has_py_tz_qz:
         state.py_tz_qz.commit()
 
+    state.coulomb_flips = 0
     state.vd_vel_c = state.vd_vel_t
     state.vd_pugr_c = state.vd_pugr_t
     state.vd_nugr_c = state.vd_nugr_t
@@ -930,7 +977,10 @@ def _revert_point(mut state: UniMaterialPointState):
         state.py_tz_qz.revert_trial()
 
     state.vd_vel_t = state.vd_vel_c
-    state.vd_pugr_t = state.vd_pugr_c
+    if state.material_type != UniMaterialTypeTag.Hertzdamp:
+        state.vd_pugr_t = state.vd_pugr_c
+    state.coulomb_flips = 0
+    state.damping_tangent = 0.0
     state.vd_nugr_t = state.vd_nugr_c
 
 

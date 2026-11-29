@@ -1325,8 +1325,12 @@ class TclStrutBuilder:
             epsc0 = float(params["epsc0"])
             if abs(epsc0) > 0.0:
                 return abs(2.0 * fpc / epsc0)
-        if mat_type == "ViscousDamper":
+        if mat_type in {"ViscousDamper", "BilinearOilDamper", "Hertzdamp", "Damper"}:
             return 0.0
+        if mat_type == "Maxwell":
+            return params["K"]
+        if mat_type == "CoulombDamper":
+            return params["Tangent"]
         if mat_type in {
             "Fatigue",
             "MinMax",
@@ -4101,6 +4105,64 @@ class TclStrutBuilder:
                         args,
                     )
                 params[option[1:]] = float(value)
+        elif mat_type == "BilinearOilDamper":
+            if len(args) - 2 not in (2, 4, 5, 9):
+                raise self._error(
+                    "BilinearOilDamper expects 2, 4, 5, or 9 numeric parameters",
+                    "uniaxialMaterial",
+                    args,
+                )
+            keys = ("K", "C", "Fr", "p", "LGap", "NM", "RelTol", "AbsTol", "MaxHalf")
+            params = dict(zip(keys, map(float, args[2:])))
+        elif mat_type in {"Maxwell", "MaxwellMaterial"}:
+            if len(args) not in (6, 7):
+                raise self._error(
+                    "Maxwell expects K C alpha L and an optional -returnD",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(
+                zip(("K", "C", "alpha", "L"), map(float, args[2:6]), strict=True)
+            )
+            if len(args) == 7 and args[-1] in {"-returnD", "-D"}:
+                params["returnD"] = True
+            mat_type = "Maxwell"
+        elif mat_type in {"Hertzdamp", "HertzDamp"}:
+            if len(args) < 5:
+                raise self._error(
+                    "Hertzdamp expects Kh xiNorm gap and optional n",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(zip(("Kh", "xiNorm", "gap", "n"), map(float, args[2:6])))
+            mat_type = "Hertzdamp"
+        elif mat_type == "CoulombDamper":
+            if len(args) < 4:
+                raise self._error(
+                    "CoulombDamper expects Tangent and FrictionForce",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = {"Tangent": float(args[2]), "FrictionForce": float(args[3])}
+            tokens = iter(args[4:])
+            for option in tokens:
+                if option == "-reduceFc":
+                    params["method"] = 2
+                elif option in {"-tol", "-numFlipped", "-dampOutTangent"}:
+                    value = next(tokens, None)
+                    if value is not None:
+                        params[option[1:]] = (
+                            int(value) if option == "-numFlipped" else float(value)
+                        )
+                        if option == "-dampOutTangent" and params["dampOutTangent"] > 0:
+                            params["method"] = 3
+        elif mat_type in {"Damper", "DamperMaterial"}:
+            if len(args) < 3:
+                raise self._error(
+                    "Damper expects tag and base material tag", "uniaxialMaterial", args
+                )
+            params = {"material": int(args[2])}
+            mat_type = "Damper"
         elif mat_type == "ViscousDamper":
             extra = args[2:]
             if len(extra) not in {3, 4, 8}:

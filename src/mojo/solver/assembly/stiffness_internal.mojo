@@ -3868,4 +3868,5 @@ def assemble_link_stiffness_native[
             sink,
             F_scratch,
             update_bearing=False,
+            reuse_rate_response=True,
         )

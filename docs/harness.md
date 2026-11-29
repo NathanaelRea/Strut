@@ -38,6 +38,12 @@ Minimum required fields (v1.0):
   - `MultiLinear` takes `params.strains` in increasing positive order and the corresponding `params.stresses`. It uses the supplied points to form the symmetric initial backbone.
   - `ElasticPPGap` takes `params.E`, `params.Fy`, and `params.gap`. Optional `params.eta` sets the post-yield stiffness ratio and `params.damage` enables gap growth without recentering.
   - `ViscoelasticGap` takes `K`, `C`, and `gap`. OpenSees converts a positive gap to a negative gap. The material applies its spring and rate-dependent forces while the gap is closed.
+  - `ViscousDamper` takes `K`, `C`, and `alpha`, with optional `LGap` and integration controls `NM`, `RelTol`, `AbsTol`, and `MaxHalf`.
+  - `BilinearOilDamper` takes `K` and `C`. Optional `Fr` and `p` default to one, and `LGap` defaults to zero. The optional integration controls `NM`, `RelTol`, `AbsTol`, and `MaxHalf` default to 1, 1e-6, 1e-10, and 15.
+  - `Maxwell` takes `K`, `C`, `alpha`, and `L`. Boolean `returnD` enables the OpenSees damping tangent option.
+  - `Hertzdamp` takes `Kh`, `xiNorm`, and `gap`. Its optional compression exponent `n` defaults to 1.5.
+  - `CoulombDamper` takes `Tangent` and `FrictionForce`. Optional `tol` and `numFlipped` default to 1e-6 and 2. The optional `method` is 1 by default, 2 for Tcl `-reduceFc`, or 3 for Tcl `-dampOutTangent` with the specified `dampOutTangent`.
+  - `Damper` takes the base material tag as `params.material`. It passes the current strain rate to that material as strain and uses its stress as the damping force.
   - `ElasticBilin` takes `E1P`, `E2P`, and `eps2P`, plus the optional group `E1N`, `E2N`, and `eps2N`. The Tcl alias `ElasticBilinear` uses the same schema.
   - `Pinching4` takes `params.values` in OpenSees argument order, with 27 values for symmetric or 38 values for asymmetric behavior. Set `params.damage` to `cycle` or `energy`.
   - `BarSlip` takes `params.values` as ten numbers in OpenSees order, `fc fy Es fu Eh db ld nb width depth`. Set `params.bond` to `strong` or `weak`, and `params.location` to `beamtop`, `beambottom`, or `column`. The optional pair `params.damage` and `params.unit` selects one of `nodamage`, `damage1`, and `damage2`, with units `mpa`, `psi`, `pa`, `psf`, `ksi`, or `ksf`.
