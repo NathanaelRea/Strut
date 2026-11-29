@@ -2904,6 +2904,12 @@ def run_static_nonlinear_load_control(
                 fiber_section3d_defs,
                 shell_cache,
                 force_beam_column3d_scratch,
+                static_output_files,
+                static_output_buffers,
+                envelope_files,
+                envelope_min,
+                envelope_max,
+                envelope_abs,
             )
             step_limit += more_steps
     clear(backend)
@@ -5708,6 +5714,12 @@ def run_static_nonlinear_displacement_control(
                 fiber_section3d_defs,
                 shell_cache,
                 force_beam_column3d_scratch,
+                static_output_files,
+                static_output_buffers,
+                envelope_files,
+                envelope_min,
+                envelope_max,
+                envelope_abs,
                 not has_explicit_targets and not analysis.step_retry_continue_after_failure,
             )
             step_limit += more_steps

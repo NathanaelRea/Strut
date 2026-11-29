@@ -4708,6 +4708,12 @@ def run_transient_nonlinear(
                 fiber_section3d_defs,
                 shell_cache,
                 force_beam_column3d_scratch,
+                transient_output_files,
+                transient_output_buffers,
+                envelope_files,
+                envelope_min,
+                envelope_max,
+                envelope_abs,
             )
             step_limit += more_steps
     clear(backend)

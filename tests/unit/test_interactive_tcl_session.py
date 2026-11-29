@@ -98,16 +98,33 @@ algorithm Newton
 integrator LoadControl 1
 analysis Static
 if {[analyze 1] != 0} {error "first command failed"}
+if {![file exists disp.out]} {error "missing committed recorder file"}
+set recorded [open disp.out]
+set row [read $recorded]
+if {[llength $row] != 1 || abs([lindex $row 0] - 0.005) > 1e-12} {
+    error "wrong first committed recorder row"
+}
 if {abs([nodeDisp 2 1] - 0.005) > 1e-12} {error "wrong committed displacement"}
 if {abs([eleForce 1 2] - 0.05) > 1e-12} {error "wrong committed element force"}
 reactions
 if {abs([nodeReaction 1 1] + 0.05) > 1e-12} {error "wrong committed reaction"}
 if {[analyze 2] != -3} {error "expected failure after one step in the continued command"}
+set row [read $recorded]
+close $recorded
+if {[llength $row] != 1 || abs([lindex $row 0] - 0.01) > 1e-12} {
+    error "the recorder did not expose exactly the committed prefix"
+}
 if {[getTime] != 2} {error "failed step changed the clock"}
 if {abs([nodeDisp 2 1] - 0.01) > 1e-12} {error "failed step changed displacement"}
 test NormDispIncr 1e-12 3
 algorithm ModifiedNewton -initial
 if {[analyze 1] != 0} {error "retry failed"}
+set recorded [open disp.out]
+set rows [read $recorded]
+close $recorded
+if {[llength $rows] != 3 || abs([lindex $rows 2] - 0.1) > 1e-12} {
+    error "wrong committed recorder history after retry"
+}
 if {[getTime] != 3} {error "retry did not advance the clock"}
 if {abs([nodeDisp 2 1] - 0.1) > 1e-12} {error "wrong displacement after retry"}
 if {abs([eleForce 1 2] - 1) > 1e-12} {error "wrong element force after retry"}

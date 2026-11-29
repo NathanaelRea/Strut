@@ -1004,6 +1004,7 @@ def run_case_input(
         var last_load_control_series = -1
 
         if session:
+            step_result.recorder_output_path = output_path
             step_result.model = Pointer(to=state).as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
             step_result.protocol.reply('{"status":0,"compact_repeat":true}')
         var stage_idx = -1
@@ -1016,6 +1017,12 @@ def run_case_input(
                 var op = _json_get_string(command, root, "op", "")
                 if op == "discard":
                     return
+                if op == "flush_recorders":
+                    step_result.write_recorder_files(
+                        transient_output_files, transient_output_buffers
+                    )
+                    step_result.protocol.reply('{"status":0}')
+                    continue
                 if op == "close":
                     make_output_dir(output_path)
                     _write_output_chunk_files(
