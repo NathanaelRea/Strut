@@ -153,7 +153,6 @@ from solver.run_case.helpers import (
     _copy_uniaxial_states,
     _copy_nonlinear_vector,
     _KrylovHistory,
-    _append_output_at_index,
     _element_basic_force_for_recorder,
     _element_deformation_for_recorder,
     _collapse_vector_by_mpc,
@@ -165,7 +164,7 @@ from solver.run_case.helpers import (
     _element_local_force_for_recorder,
     _enforce_mpc_values,
     _flush_envelope_outputs,
-    _format_values_line,
+    _append_recorder_row,
     _has_recorder_type,
     _solid_response_for_recorder,
     _refresh_sfi_reactions,
@@ -4099,10 +4098,10 @@ def run_transient_nonlinear(
                         rec.type_tag != RecorderTypeTag.EnvelopeNodeDisplacement
                         and rec.type_tag != RecorderTypeTag.EnvelopeNodeAcceleration
                     ):
-                        _append_output_at_index(
+                        _append_recorder_row(
                             transient_output_buffers,
                             file_index,
-                            _format_values_line(values),
+                            values,
                         )
                     else:
                         _update_envelope(
@@ -4139,10 +4138,10 @@ def run_transient_nonlinear(
                         elem_uniaxial_offsets,
                         elem_uniaxial_state_ids,
                     )
-                    _append_output_at_index(
+                    _append_recorder_row(
                         transient_output_buffers,
                         recorder_element_file_indices[elem_file_index_offset + eidx],
-                        _format_values_line(values),
+                        values,
                     )
             elif rec.type_tag == RecorderTypeTag.ElementForce:
                 var elem_index_offset = recorder_element_index_offsets[r]
@@ -4207,11 +4206,10 @@ def run_transient_nonlinear(
                     var out_values = _select_element_recorder_dofs(
                         elem_force_values[elem_index], rec, recorder_dofs_pool
                     )
-                    var line = _format_values_line(out_values)
-                    _append_output_at_index(
+                    _append_recorder_row(
                         transient_output_buffers,
                         recorder_element_file_indices[elem_file_index_offset + eidx],
-                        line,
+                        out_values,
                     )
             elif rec.type_tag == RecorderTypeTag.ElementLocalForce:
                 var elem_index_offset = recorder_element_index_offsets[r]
@@ -4248,10 +4246,10 @@ def run_transient_nonlinear(
                         velocity=v,
                     )
                     var out_values = _select_element_recorder_dofs(values, rec, recorder_dofs_pool)
-                    _append_output_at_index(
+                    _append_recorder_row(
                         transient_output_buffers,
                         recorder_element_file_indices[elem_file_index_offset + eidx],
-                        _format_values_line(out_values),
+                        out_values,
                     )
             elif rec.type_tag == RecorderTypeTag.ElementBasicForce:
                 var elem_index_offset = recorder_element_index_offsets[r]
@@ -4275,10 +4273,10 @@ def run_transient_nonlinear(
                         velocity=v,
                     )
                     var out_values = _select_element_recorder_dofs(values, rec, recorder_dofs_pool)
-                    _append_output_at_index(
+                    _append_recorder_row(
                         transient_output_buffers,
                         recorder_element_file_indices[elem_file_index_offset + eidx],
-                        _format_values_line(out_values),
+                        out_values,
                     )
             elif rec.type_tag == RecorderTypeTag.ElementDeformation:
                 var elem_index_offset = recorder_element_index_offsets[r]
@@ -4299,10 +4297,10 @@ def run_transient_nonlinear(
                         elem_uniaxial_state_ids,
                     )
                     var out_values = _select_element_recorder_dofs(values, rec, recorder_dofs_pool)
-                    _append_output_at_index(
+                    _append_recorder_row(
                         transient_output_buffers,
                         recorder_element_file_indices[elem_file_index_offset + eidx],
-                        _format_values_line(out_values),
+                        out_values,
                     )
             elif rec.type_tag == RecorderTypeTag.NodeReaction:
                 if not record_reactions:
@@ -4337,10 +4335,10 @@ def run_transient_nonlinear(
                             dof_index
                         ] if use_solver_internal_for_reaction else F_int_reaction[dof_index]
                         values[j] = internal_force - F_ext_step[dof_index]
-                    _append_output_at_index(
+                    _append_recorder_row(
                         transient_output_buffers,
                         recorder_node_file_indices[node_file_index_offset + nidx],
-                        _format_values_line(values),
+                        values,
                     )
             elif rec.type_tag == RecorderTypeTag.Drift:
                 ref displacement = node_displacement if keep_element_displacement else u
@@ -4348,10 +4346,10 @@ def run_transient_nonlinear(
                     displacement[recorder_drift_j_dof_index[r]]
                     - displacement[recorder_drift_i_dof_index[r]]
                 ) / recorder_drift_denominator[r]
-                _append_output_at_index(
+                _append_recorder_row(
                     transient_output_buffers,
                     recorder_drift_file_index[r],
-                    _format_values_line([value]),
+                    [value],
                 )
             elif rec.type_tag == RecorderTypeTag.EnvelopeElementForce:
                 var elem_index_offset = recorder_element_index_offsets[r]
@@ -4535,10 +4533,10 @@ def run_transient_nonlinear(
                         var file_index = recorder_section_file_indices[
                             section_file_index_offset + eidx * rec.section_count + sidx
                         ]
-                        _append_output_at_index(
+                        _append_recorder_row(
                             transient_output_buffers,
                             file_index,
-                            _format_values_line(values),
+                            values,
                         )
             elif rec.type_tag != RecorderTypeTag.ModalEigen:
                 abort("unsupported recorder type")

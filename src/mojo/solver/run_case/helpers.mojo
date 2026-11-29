@@ -77,6 +77,7 @@ from solver.run_case.input_types import (
     RecorderInput,
     SectionInput,
 )
+from solver.run_case.recorder_text import append_recorder_row
 from sections import (
     LayeredShellSectionDef,
     FiberCell,
@@ -3362,10 +3363,21 @@ def _append_output(
     buffers[index] += line
 
 
-def _append_output_at_index(mut buffers: List[String], file_index: Int, line: String) raises:
+def _append_recorder_row(
+    mut filenames: List[String], mut buffers: List[String], filename: String, values: List[Float64]
+):
+    for i in range(len(filenames)):
+        if filenames[i] == filename:
+            append_recorder_row(buffers[i], values)
+            return
+    filenames.append(filename)
+    buffers.append(_format_values_line(values))
+
+
+def _append_recorder_row(mut buffers: List[String], file_index: Int, values: List[Float64]) raises:
     if file_index < 0 or file_index >= len(buffers):
         abort("output buffer index out of range")
-    buffers[file_index] += line
+    append_recorder_row(buffers[file_index], values)
 
 
 def _has_recorder_type(recorders: List[RecorderInput], wanted_tag: Int) -> Bool:
@@ -3377,11 +3389,7 @@ def _has_recorder_type(recorders: List[RecorderInput], wanted_tag: Int) -> Bool:
 
 def _format_values_line(values: List[Float64]) -> String:
     var line = String()
-    for i in range(len(values)):
-        if i > 0:
-            line += " "
-        line += String(values[i])
-    line += "\n"
+    append_recorder_row(line, values)
     return line
 
 

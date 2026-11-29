@@ -120,7 +120,7 @@ from solver.run_case.helpers import (
     _element_local_force_for_recorder,
     _enforce_mpc_values,
     _flush_envelope_outputs,
-    _format_values_line,
+    _append_recorder_row,
     _has_recorder_type,
     _solid_response_for_recorder,
     _refresh_sfi_reactions,
@@ -2440,11 +2440,11 @@ def run_static_nonlinear_load_control(
                         rec.type_tag != RecorderTypeTag.EnvelopeNodeDisplacement
                         and rec.type_tag != RecorderTypeTag.EnvelopeNodeAcceleration
                     ):
-                        _append_output(
+                        _append_recorder_row(
                             static_output_files,
                             static_output_buffers,
                             filename,
-                            _format_values_line(values),
+                            values,
                         )
                     else:
                         _update_envelope(
@@ -2482,11 +2482,11 @@ def run_static_nonlinear_load_control(
                         elem_uniaxial_offsets,
                         elem_uniaxial_state_ids,
                     )
-                    _append_output(
+                    _append_recorder_row(
                         static_output_files,
                         static_output_buffers,
                         rec.output + "_ele" + String(elem_id) + ".out",
-                        _format_values_line(values),
+                        values,
                     )
             elif (
                 rec.type_tag == RecorderTypeTag.ContactSecondaryForce
@@ -2511,11 +2511,11 @@ def run_static_nonlinear_load_control(
                         values = contact.contact_force()
                     else:
                         values = contact.primary_force()
-                    _append_output(
+                    _append_recorder_row(
                         static_output_files,
                         static_output_buffers,
                         rec.output + "_ele" + String(elem_id) + ".out",
-                        _format_values_line(values),
+                        values,
                     )
             elif rec.type_tag == RecorderTypeTag.ElementForce:
                 for eidx in range(rec.element_count):
@@ -2574,9 +2574,10 @@ def run_static_nonlinear_load_control(
                             layered_shell_section_defs,
                             force_beam_column3d_scratch,
                         )
-                    var line = _format_values_line(f_elem)
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
-                    _append_output(static_output_files, static_output_buffers, filename, line)
+                    _append_recorder_row(
+                        static_output_files, static_output_buffers, filename, f_elem
+                    )
             elif (
                 rec.type_tag == RecorderTypeTag.ElementLocalForce
                 or rec.type_tag == RecorderTypeTag.EnvelopeElementLocalForce
@@ -2637,11 +2638,11 @@ def run_static_nonlinear_load_control(
                         )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     if rec.type_tag == RecorderTypeTag.ElementLocalForce:
-                        _append_output(
+                        _append_recorder_row(
                             static_output_files,
                             static_output_buffers,
                             filename,
-                            _format_values_line(values),
+                            values,
                         )
                     else:
                         _update_envelope(
@@ -2674,11 +2675,11 @@ def run_static_nonlinear_load_control(
                         rec.material_stress,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
-                    _append_output(
+                    _append_recorder_row(
                         static_output_files,
                         static_output_buffers,
                         filename,
-                        _format_values_line(values),
+                        values,
                     )
             elif rec.type_tag == RecorderTypeTag.ElementDeformation:
                 for eidx in range(rec.element_count):
@@ -2700,11 +2701,11 @@ def run_static_nonlinear_load_control(
                         elem_uniaxial_state_ids,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
-                    _append_output(
+                    _append_recorder_row(
                         static_output_files,
                         static_output_buffers,
                         filename,
-                        _format_values_line(values),
+                        values,
                     )
             elif rec.type_tag == RecorderTypeTag.NodeReaction:
                 if not sfi_reactions_updated and len(shell_cache.sfi_wall_indices) > 0:
@@ -2729,22 +2730,22 @@ def run_static_nonlinear_load_control(
                         var idx = node_dof_index(i, dof, ndf)
                         values[j] = F_int_reaction[idx] - F_step[idx]
                     var filename = rec.output + "_node" + String(node_id) + ".out"
-                    _append_output(
+                    _append_recorder_row(
                         static_output_files,
                         static_output_buffers,
                         filename,
-                        _format_values_line(values),
+                        values,
                     )
             elif rec.type_tag == RecorderTypeTag.Drift:
                 var i_node = rec.i_node
                 var j_node = rec.j_node
                 var value = _drift_value(rec, typed_nodes, id_to_index, ndf, u)
                 var filename = rec.output + "_i" + String(i_node) + "_j" + String(j_node) + ".out"
-                _append_output(
+                _append_recorder_row(
                     static_output_files,
                     static_output_buffers,
                     filename,
-                    _format_values_line([value]),
+                    [value],
                 )
             elif rec.type_tag == RecorderTypeTag.EnvelopeElementForce:
                 for eidx in range(rec.element_count):
@@ -2880,11 +2881,11 @@ def run_static_nonlinear_load_control(
                         var filename = (
                             rec.output + "_ele" + String(elem_id) + "_sec" + String(sec_no) + ".out"
                         )
-                        _append_output(
+                        _append_recorder_row(
                             static_output_files,
                             static_output_buffers,
                             filename,
-                            _format_values_line(values),
+                            values,
                         )
             elif rec.type_tag != RecorderTypeTag.ModalEigen:
                 abort("unsupported recorder type")
@@ -5243,11 +5244,11 @@ def run_static_nonlinear_displacement_control(
                         values[j] = value
                     var filename = rec.output + "_node" + String(node_id) + ".out"
                     if rec.type_tag == RecorderTypeTag.NodeDisplacement:
-                        _append_output(
+                        _append_recorder_row(
                             static_output_files,
                             static_output_buffers,
                             filename,
-                            _format_values_line(values),
+                            values,
                         )
                     else:
                         _update_envelope(
@@ -5285,11 +5286,11 @@ def run_static_nonlinear_displacement_control(
                         elem_uniaxial_offsets,
                         elem_uniaxial_state_ids,
                     )
-                    _append_output(
+                    _append_recorder_row(
                         static_output_files,
                         static_output_buffers,
                         rec.output + "_ele" + String(elem_id) + ".out",
-                        _format_values_line(values),
+                        values,
                     )
             elif (
                 rec.type_tag == RecorderTypeTag.ContactSecondaryForce
@@ -5377,9 +5378,10 @@ def run_static_nonlinear_displacement_control(
                             layered_shell_section_defs,
                             force_beam_column3d_scratch,
                         )
-                    var line = _format_values_line(f_elem)
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
-                    _append_output(static_output_files, static_output_buffers, filename, line)
+                    _append_recorder_row(
+                        static_output_files, static_output_buffers, filename, f_elem
+                    )
             elif (
                 rec.type_tag == RecorderTypeTag.ElementLocalForce
                 or rec.type_tag == RecorderTypeTag.EnvelopeElementLocalForce
@@ -5440,11 +5442,11 @@ def run_static_nonlinear_displacement_control(
                         )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     if rec.type_tag == RecorderTypeTag.ElementLocalForce:
-                        _append_output(
+                        _append_recorder_row(
                             static_output_files,
                             static_output_buffers,
                             filename,
-                            _format_values_line(values),
+                            values,
                         )
                     else:
                         _update_envelope(
@@ -5477,11 +5479,11 @@ def run_static_nonlinear_displacement_control(
                         rec.material_stress,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
-                    _append_output(
+                    _append_recorder_row(
                         static_output_files,
                         static_output_buffers,
                         filename,
-                        _format_values_line(values),
+                        values,
                     )
             elif rec.type_tag == RecorderTypeTag.ElementDeformation:
                 for eidx in range(rec.element_count):
@@ -5503,11 +5505,11 @@ def run_static_nonlinear_displacement_control(
                         elem_uniaxial_state_ids,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
-                    _append_output(
+                    _append_recorder_row(
                         static_output_files,
                         static_output_buffers,
                         filename,
-                        _format_values_line(values),
+                        values,
                     )
             elif rec.type_tag == RecorderTypeTag.NodeReaction:
                 if not sfi_reactions_updated and len(shell_cache.sfi_wall_indices) > 0:
@@ -5532,22 +5534,22 @@ def run_static_nonlinear_displacement_control(
                         var idx = node_dof_index(i, dof, ndf)
                         values[j] = F_int_reaction[idx] - F_step[idx]
                     var filename = rec.output + "_node" + String(node_id) + ".out"
-                    _append_output(
+                    _append_recorder_row(
                         static_output_files,
                         static_output_buffers,
                         filename,
-                        _format_values_line(values),
+                        values,
                     )
             elif rec.type_tag == RecorderTypeTag.Drift:
                 var i_node = rec.i_node
                 var j_node = rec.j_node
                 var value = _drift_value(rec, typed_nodes, id_to_index, ndf, u)
                 var filename = rec.output + "_i" + String(i_node) + "_j" + String(j_node) + ".out"
-                _append_output(
+                _append_recorder_row(
                     static_output_files,
                     static_output_buffers,
                     filename,
-                    _format_values_line([value]),
+                    [value],
                 )
             elif rec.type_tag == RecorderTypeTag.EnvelopeElementForce:
                 for eidx in range(rec.element_count):
@@ -5683,11 +5685,11 @@ def run_static_nonlinear_displacement_control(
                         var filename = (
                             rec.output + "_ele" + String(elem_id) + "_sec" + String(sec_no) + ".out"
                         )
-                        _append_output(
+                        _append_recorder_row(
                             static_output_files,
                             static_output_buffers,
                             filename,
-                            _format_values_line(values),
+                            values,
                         )
             elif rec.type_tag != RecorderTypeTag.ModalEigen:
                 abort("unsupported recorder type")
