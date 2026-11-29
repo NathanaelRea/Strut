@@ -687,12 +687,14 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
             self.last_stage["analysis"]["steps"] if self.last_stage else 0
         )
         failed_retry = self._failed_load_control
-        self._append_replay_steps(args)
+        append_status = self._append_replay_steps(args)
         merged = len(self.analysis_stages) == previous_stages
         if self.last_stage is None or (
             merged and self.last_stage["analysis"]["steps"] == previous_last_steps
         ):
-            return "0"
+            if append_status != "0":
+                self._restore_analysis(previous, previous_stages, previous_last_steps)
+            return append_status
         session_result = self._analyze_in_session(
             args, merged, previous["current_time"], previous["load_control_has_run"]
         )

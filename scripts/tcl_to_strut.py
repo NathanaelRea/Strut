@@ -6126,6 +6126,10 @@ class TclStrutBuilder:
         ndf = self.node_ndfs.get(node_id)
         if ndf is None or len(args) < ndf + 1:
             raise self._error("load argument count does not match ndf", "load", args)
+        if len(args) > ndf + 1 and args[ndf + 1] not in {"-const", "-pattern"}:
+            # OpenSees builds the full positional vector and the node rejects
+            # it at load application when its length differs from the node's DOFs.
+            return ""
         for dof, value_text in enumerate(args[1 : ndf + 1], start=1):
             value = float(value_text)
             if abs(value) <= 0.0:
@@ -6626,15 +6630,6 @@ class TclStrutBuilder:
                 stage["pattern"] = {"type": "None"}
                 stage["loads"] = []
                 stage["element_loads"] = []
-            if (
-                self.integrator["type"] == "DisplacementControl"
-                and abs(float(self.integrator.get("du", 0.0))) <= 0.0
-            ):
-                # Ex4 cycle generation emits duplicate zero increments at the
-                # start of each peak sequence. Treat those as no-op analyze
-                # calls so generated cases never contain invalid `du 0` stages.
-                self.pattern_removed = False
-                return "0"
             if self.integrator["type"] == "DisplacementControl" and not self.elements:
                 # A displacement-controlled analyze on a bare node set has no
                 # element stiffness or reference response to advance.
@@ -6646,11 +6641,9 @@ class TclStrutBuilder:
                 and not stage.get("loads")
                 and not stage.get("element_loads")
             ):
-                # Benchmarked OpenSees treats displacement-control stages with an
-                # empty reference load vector as ineffective; preserve the
-                # existing state instead of synthesizing a spurious displacement.
+                # A zero reference displacement cannot produce a predictor.
                 self.pattern_removed = False
-                return "0"
+                return "-2"
             if self.current_rayleigh is not None:
                 stage["rayleigh"] = dict(self.current_rayleigh)
             if self.pending_initialize:

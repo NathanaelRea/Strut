@@ -3053,8 +3053,6 @@ def run_static_nonlinear_displacement_control(
         if not analysis.has_integrator_du:
             abort("DisplacementControl requires du or targets")
         var du_step = analysis.integrator_du
-        if du_step == 0.0:
-            abort("DisplacementControl du must be nonzero")
         current_du_step = du_step
         du_min_mag = abs(du_step)
         if analysis.has_integrator_min_du:
@@ -3327,12 +3325,14 @@ def run_static_nonlinear_displacement_control(
         var step_converged_iters = 0
         var step_accepted_attempt = 0
         var displacement_updates = 0
+        # Even a zero increment takes a predictor and equilibrium corrections.
+        var zero_increment = not hs_active and not has_explicit_targets and current_du_step == 0.0
         while True:
             var remaining = hs.length if hs_active else target - u[control_idx]
             # `min_du` is the cutback floor, not the target-reached tolerance.
             # Using it here skips exact-size displacement steps whenever
             # `remaining == min_du`, which is common for fixed-increment pushover.
-            if abs(remaining) <= target_tol:
+            if abs(remaining) <= target_tol and not zero_increment:
                 break
 
             _copy_nonlinear_vector(u_base, u)
@@ -4398,6 +4398,8 @@ def run_static_nonlinear_displacement_control(
 
             if hs_active:
                 hs_previous_increment = load_factor - lambda_base
+                break
+            if zero_increment:
                 break
 
         if session.failed:
