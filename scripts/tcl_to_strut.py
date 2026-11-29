@@ -5872,6 +5872,7 @@ class TclStrutBuilder:
                     )
                 mixed_rayleigh = int(args[index + 1]) == 1
                 args = args[:index] + args[index + 2 :]
+            custom_quadrature: tuple[str, ...] = ()
             nonuniform_sections: tuple[int, ...] = ()
             integration_tag = (
                 int(args[5])
