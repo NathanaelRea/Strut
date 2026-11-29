@@ -149,7 +149,7 @@ recorder Node -file $dataDir/DFree.out -time -node 2 -dof 1 2 3 disp;		# displac
 recorder Node -file $dataDir/DBase.out -time -node 1 -dof 1 2 3 disp;		# displacements of support nodes
 recorder Node -file $dataDir/RBase.out -time -node 1 -dof 1 2 3 reaction;		# support reaction
 recorder Drift -file $dataDir/Drift.out -time -iNode 1 -jNode 2 -dof 1   -perpDirn 2 ;	# lateral drift
-recorder Element -file $dataDir/FCol.out -time -ele 2 globalForce;						# element forces -- column
+recorder Element -file $dataDir/FCol.out -time -ele 1 globalForce;						# element forces -- column
 recorder Element -file $dataDir/ForceColSec1.out -time -ele 1 section 1 force;				# Column section forces, axial and moment, node i
 recorder Element -file $dataDir/DefoColSec1.out -time -ele 1 section 1 deformation;				# section deformations, axial and curvature, node i
 recorder Element -file $dataDir/ForceColSec$numIntgrPts.out -time -ele 1 section $numIntgrPts force;		# section forces, axial and moment, node j

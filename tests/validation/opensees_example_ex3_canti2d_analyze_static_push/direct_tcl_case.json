@@ -9,5 +9,5 @@
     "Ex3.Canti2D.analyze.Static.Push.tcl"
   ],
   "replay_tcl": "live",
-  "disabled_reason": "Both engines record 62 commits and match all 30 analyze statuses. FCol.out addresses nonexistent element 2. Among the recorders available on both engines, section 5 moment at row 11 is 6.717527e-3 in OpenSees and 9.094947e-13 in Strut."
+  "disabled_reason": "Both engines record 62 rows and match all 30 analyze statuses and iteration counts at call boundaries. FCol.out now addresses element 1. At row 11 the free-end element moment is 1.280854e-3 in OpenSees and 4.157399e-10 in Strut, and the section 5 moments are 6.717527e-3 and 9.094947e-13. Tightening only OpenSees' element compatibility tolerance from 1e-12 to 1e-16 reduces its row 11 section moment to -4.583188e-6."
 }

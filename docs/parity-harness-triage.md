@@ -40,6 +40,67 @@ A full-precision mismatch in Ex4 static push also extends beyond its first near-
 - For Ex2c push, tightening the OpenSees test by `1e-4` changes the final free-end section moment from `-5.683e-4` to `-1.171e-3`. The tighter run still has 20 commits and its axial displacement history differs by up to `5.044e-9`. Switching to FullGeneral changes the axial displacement history by only `1.735e-16`. This establishes convergence-test sensitivity, with the element-level residual difference unresolved.
 - AISC25 CBDI calls 37–40 still return `-3` in Strut with either ProfileSPD or BandGeneral, and with Plain or RCM numbering. OpenSees converges in 5, 5, 5 and 6 iterations on all three tested configurations. Raising the Strut cap from six to seven in a diagnostic copy permits all 64 commits. The original six-iteration fixture remains disabled.
 
+## Static analysis follow-up
+
+Static assembly now reuses the force-beam trial state when the integrator has
+already evaluated the displacement. OpenSees applies the next load without
+updating the elements in `SRC/analysis/integrator/LoadControl.cpp:130`.
+`LoadControl.cpp:148` updates them after a displacement correction. The
+DisplacementControl predictor forms its tangent before updating the domain
+(`SRC/analysis/integrator/DisplacementControl.cpp:226` and `:288`).
+Newton updates the domain and forms the unbalance before testing convergence
+(`SRC/analysis/algorithm/equiSolnAlgo/NewtonRaphson.cpp:193`). Strut was
+recomputing the loaded force-beam trial state before the first correction and
+again on subsequent tangent and commit assemblies.
+
+- Ex5 and Ex6 previously took three iterations at the final gravity step
+  while OpenSees took four. With the updated sequence, Ex5 Push matches all
+  818 analyze statuses and Ex6 Push matches all 102. Their iteration counts
+  at call boundaries and all available recorder histories match. Ex5 Push
+  call 59 converges in one iteration with an energy of `8.8285153e-9` in Strut
+  and `8.8285152e-9` in OpenSees. Ex6 Push call 12 converges in four iterations
+  with final energies of `7.0980636e-12` and `7.0980644e-12`, respectively.
+  Both published pushover fixtures require the fiber stress-strain recorder.
+- Ex5 Cycle now matches all 786 statuses. OpenSees exits call 443 when
+  element 111 runs out of compatibility subdivisions
+  (`SRC/element/forceBeamColumn/ForceBeamColumn2d.cpp:1606`). Strut now checks
+  for that failure during DisplacementControl updates. The following
+  initial-tangent retry took 548 iterations on both engines in the instrumented
+  run. The base reaction and other recorder rows still exceed strict tolerances.
+- Ex6 Cycle now matches the gravity iteration count and converges at call 32.
+  The Strut and OpenSees energy norms at iteration three are `4.825e-8` and
+  `8.374e-9`, respectively. Strut needs a fourth iteration. With only its
+  numberer changed, OpenSees itself changes its iteration count at call 33,
+  its status at call 455, and its transverse displacement history by up to
+  `8.000e-3`. Using FullGeneral with RCM changes that history by up to
+  `6.779e-2`. The first remaining Strut status difference is at call 454.
+- Ex7's live and history runs both failed lateral step 22 when Strut's automatic
+  cutbacks were off. Batch and history runs could subdivide the displacement
+  within a recorder step. With trial-state reuse, live Ex7 completes all 100
+  lateral steps. The sixth energy norm at step 22 is `2.269e-12` in Strut
+  and `3.007e-13` in OpenSees with a limit of `1e-8`. Ex8 completes all
+  3,360 lateral steps and both cycles retain matching analyze statuses and
+  commit counts. Changing only OpenSees' Ex7 system to FullGeneral moves the
+  final section 1 torque from `-3.325e-3` to `5.799e-3`. Changing only its Ex8
+  numberer to Plain moves the corresponding torque from `-2.005e-3` to
+  `-4.847e-3`. Both runs retain the original statuses.
+- Ex2c and Ex3 now record global forces from their existing element 1. Ex3
+  matches the statuses and counts of all 30 analyze calls. At row 11 its
+  section 5 moment is `6.718e-3` in OpenSees and effectively zero in Strut.
+  The OpenSees value becomes `-4.583e-6` when only its element compatibility
+  tolerance changes from `1e-12` to `1e-16`. FullGeneral reproduces the original
+  moment. This leaves a difference in the accepted section state.
+- AISC25 now passes the original six-iteration test and all 64 analyzes. The
+  2D CBDI kernel uses the preceding trial basic force and tangent for its
+  force predictor and local corrections, then publishes the new tangent
+  (`SRC/element/forceBeamColumn/ForceBeamColumnCBDI2d.cpp:853`, `:1162`,
+  and `:1184`). It uses the element work tolerance and iteration limit. The
+  active OpenSees loop has no subdivision. Strut stores the force, displacement,
+  and tangent together so a rejected global step restores the same state
+  (`ForceBeamColumnCBDI2d.cpp:485`). At call 37 the fifth correction norm
+  is `1.292e-16` in Strut and `7.708e-20` in OpenSees, below the published
+  `1e-12` limit. Calls 37–40 take 5, 5, 5, and 6 iterations.
+
 ## Audited cases
 
 | Case | Category | Outcome and evidence |

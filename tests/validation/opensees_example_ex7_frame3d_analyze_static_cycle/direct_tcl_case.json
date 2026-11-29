@@ -8,5 +8,5 @@
     "Ex7.Frame3D.analyze.Static.Cycle.tcl"
   ],
   "replay_tcl": "live",
-  "disabled_reason": "Both engines record 780 displacement rows and match 771 analyze statuses. DefoEle1sec1.out and ForceEle1sec5.out refer to missing elements. The two fiber stress/strain recorder files are also unsupported."
+  "disabled_reason": "Both engines record 780 rows and match all 771 analyze statuses. The two section recorders now refer to element 1111. The two fiber stress-strain recorders are unsupported. Among the comparable histories, DFree.out component 3 differs by 1.929e-9 at row 27."
 }

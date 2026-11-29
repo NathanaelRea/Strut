@@ -300,8 +300,8 @@ recorder Drift -file $dataDir/DrNode.out -time -iNode 111 -jNode 141 -dof 1 -per
 recorder Element -file $dataDir/Fel1.out -time -ele 1111 localForce;				# element forces in local coordinates
 recorder Element -xml $dataDir/PlasticRotation1.out -time -ele 1111 plasticRotation;				# element forces in local coordinates
 recorder Element -file $dataDir/ForceEle1sec1.out -time -ele 1111 section 1 force;			# section forces, axial and moment, node i
-recorder Element -file $dataDir/DefoEle1sec1.out -time -ele 11111 section 1 deformation;		# section deformations, axial and curvature, node i
-recorder Element -file $dataDir/ForceEle1sec$np.out -time -ele 111 section $np force;			# section forces, axial and moment, node j
+recorder Element -file $dataDir/DefoEle1sec1.out -time -ele 1111 section 1 deformation;		# section deformations, axial and curvature, node i
+recorder Element -file $dataDir/ForceEle1sec$np.out -time -ele 1111 section $np force;			# section forces, axial and moment, node j
 recorder Element -file $dataDir/DefoEle1sec$np.out -time -ele 1111 section $np deformation;		# section deformations, axial and curvature, node j
 set yFiber [expr $HCol/2-$cover];								# fiber location for stress-strain recorder, local coords
 set zFiber [expr $BCol/2-$cover];								# fiber location for stress-strain recorder, local coords
