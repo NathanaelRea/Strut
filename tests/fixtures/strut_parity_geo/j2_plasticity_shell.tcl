@@ -33,6 +33,7 @@ recorder Node -file disp.out -time -node 3 4 5 6 -dof 1 3 disp
 recorder Node -file reaction.out -time -node 1 2 -dof 1 3 reaction
 recorder Element -file forces.out -time -ele 1 2 globalForces
 recorder Element -file stresses.out -time -ele 1 2 stresses
+recorder Element -file strains.out -time -ele 1 2 strains
 
 constraints Transformation
 numberer RCM
