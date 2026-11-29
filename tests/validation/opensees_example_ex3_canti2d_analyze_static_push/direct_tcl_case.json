@@ -2,12 +2,11 @@
   "name": "opensees_example_ex3_canti2d_analyze_static_push",
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_3_cantilever_column_with_units/Ex3.Canti2D.analyze.Static.Push.tcl",
   "tcl_source_version": "3.7.1",
-  "enabled": false,
+  "enabled": true,
   "benchmark_size": "medium",
   "source_files": [
     "Ex3.Canti2D.build.InelasticFiberSection.tcl",
     "Ex3.Canti2D.analyze.Static.Push.tcl"
   ],
-  "replay_tcl": "live",
-  "disabled_reason": "Both engines record 62 rows and match all 30 analyze statuses and iteration counts at call boundaries. FCol.out now addresses element 1. At row 11 the free-end element moment is 1.280854e-3 in OpenSees and 4.157399e-10 in Strut, and the section 5 moments are 6.717527e-3 and 9.094947e-13. Tightening only OpenSees' element compatibility tolerance from 1e-12 to 1e-16 reduces its row 11 section moment to -4.583188e-6."
+  "replay_tcl": "live"
 }

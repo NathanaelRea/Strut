@@ -84,12 +84,15 @@ again on subsequent tangent and commit assemblies.
   final section 1 torque from `-3.325e-3` to `5.799e-3`. Changing only its Ex8
   numberer to Plain moves the corresponding torque from `-2.005e-3` to
   `-4.847e-3`. Both runs retain the original statuses.
-- Ex2c and Ex3 now record global forces from their existing element 1. Ex3
-  matches the statuses and counts of all 30 analyze calls. At row 11 its
-  section 5 moment is `6.718e-3` in OpenSees and effectively zero in Strut.
-  The OpenSees value becomes `-4.583e-6` when only its element compatibility
-  tolerance changes from `1e-12` to `1e-16`. FullGeneral reproduces the original
-  moment. This leaves a difference in the accepted section state.
+- Ex2c and Ex3 now record global forces from their existing element 1 and
+  pass strict comparison. Their free-end section moments differed because
+  Concrete02 replaced the last trial stress and tangent with committed values
+  when the trial strain returned to the committed strain. OpenSees retains
+  both trial values and resets the other history variables
+  (`SRC/material/uniaxial/Concrete02.cpp:179`). A material probe applies
+  `-0.001` and then zero strain before committing. OpenSees retains stress
+  `-3` and tangent `2,000` at zero strain. The scalar and fiber paths now
+  apply the same rule. Ex3 retains all 62 recorded rows and 30 analyze statuses.
 - AISC25 now passes the original six-iteration test and all 64 analyzes. The
   2D CBDI kernel uses the preceding trial basic force and tangent for its
   force predictor and local corrections, then publishes the new tangent

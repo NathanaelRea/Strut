@@ -1218,8 +1218,6 @@ def _fiber_section2d_runtime_apply_concrete02(
     sec_def.runtime_c2_eps_t[slot] = strain
     var deps = strain - sec_def.runtime_c2_eps_c[slot]
     if _abs(deps) < 2.220446049250313e-16:
-        sec_def.runtime_c2_sig_t[slot] = sec_def.runtime_c2_sig_c[slot]
-        sec_def.runtime_c2_tangent_t[slot] = sec_def.runtime_c2_tangent_c[slot]
         return
     if strain < sec_def.runtime_c2_ecmin_t[slot]:
         var env = _concrete02_compr_envlp(fc, epsc0, fcu, epscu, strain)
@@ -1483,7 +1481,10 @@ def _fiber_section2d_runtime_apply_concrete02_range_simd_mixed[
 
         var eps_c = load_float64_contiguous_simd[width](sec_def.runtime_c2_eps_c, slot)
         var sig_c = load_float64_contiguous_simd[width](sec_def.runtime_c2_sig_c, slot)
-        var tangent_c = load_float64_contiguous_simd[width](sec_def.runtime_c2_tangent_c, slot)
+        var previous_stress = load_float64_contiguous_simd[width](sec_def.runtime_c2_sig_t, slot)
+        var previous_tangent = load_float64_contiguous_simd[width](
+            sec_def.runtime_c2_tangent_t, slot
+        )
         var ecmin_c = load_float64_contiguous_simd[width](sec_def.runtime_c2_ecmin_c, slot)
         var dept_c = load_float64_contiguous_simd[width](sec_def.runtime_c2_dept_c, slot)
 
@@ -1503,7 +1504,8 @@ def _fiber_section2d_runtime_apply_concrete02_range_simd_mixed[
             strain,
             eps_c,
             sig_c,
-            tangent_c,
+            previous_stress,
+            previous_tangent,
             ecmin_c,
             dept_c,
             fc,
@@ -1573,7 +1575,10 @@ def _fiber_section2d_runtime_apply_concrete02_range_simd_homogeneous[
 
         var eps_c = load_float64_contiguous_simd[width](sec_def.runtime_c2_eps_c, slot)
         var sig_c = load_float64_contiguous_simd[width](sec_def.runtime_c2_sig_c, slot)
-        var tangent_c = load_float64_contiguous_simd[width](sec_def.runtime_c2_tangent_c, slot)
+        var previous_stress = load_float64_contiguous_simd[width](sec_def.runtime_c2_sig_t, slot)
+        var previous_tangent = load_float64_contiguous_simd[width](
+            sec_def.runtime_c2_tangent_t, slot
+        )
         var ecmin_c = load_float64_contiguous_simd[width](sec_def.runtime_c2_ecmin_c, slot)
         var dept_c = load_float64_contiguous_simd[width](sec_def.runtime_c2_dept_c, slot)
 
@@ -1581,7 +1586,8 @@ def _fiber_section2d_runtime_apply_concrete02_range_simd_homogeneous[
             strain,
             eps_c,
             sig_c,
-            tangent_c,
+            previous_stress,
+            previous_tangent,
             ecmin_c,
             dept_c,
             fc,
