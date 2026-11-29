@@ -18,6 +18,8 @@ from elements.continuum import continuum_nodes
 from materials.elastic_orthotropic import OrthotropicProperties
 from materials.j2_plasticity import J2Definition
 from materials.plastic_damage_concrete import PlasticDamageConcrete
+from materials.asd_concrete_3d import ASDConcrete3D, asd_crack_normals
+from materials.asd_concrete_hardening import ASDHardeningLaw, asd_strength_laws
 from materials.drucker_prager import DruckerPragerDefinition
 from std.collections import Array, List
 from std.pathlib import Path
@@ -390,6 +392,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var Es: Float64
     var nu: Float64
     var rho: Float64
+    var asd_concrete: Optional[ASDConcrete3D]
     var concrete_damage: Optional[PlasticDamageConcrete]
     var j2: Optional[J2Definition]
     var drucker_prager: Optional[DruckerPragerDefinition]
@@ -477,6 +480,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.Es = 0.0
         self.nu = 0.0
         self.rho = 0.0
+        self.asd_concrete = None
         self.concrete_damage = None
         self.j2 = None
         self.drucker_prager = None
@@ -562,6 +566,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.Es = copy.Es
         self.nu = copy.nu
         self.rho = copy.rho
+        self.asd_concrete = copy.asd_concrete
         self.concrete_damage = copy.concrete_damage
         self.j2 = copy.j2
         self.drucker_prager = copy.drucker_prager
@@ -1489,6 +1494,9 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
     var material_stress: Bool
     var integration_point: Int
     var stress_components: Int
+    var material_response: String
+    var material_response_average: Bool
+    var material_response_args: SIMD[DType.float64, 4]
     var wall_response: String
     var type_tag: Int
     var output: String
@@ -1515,6 +1523,9 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
         self.material_stress = False
         self.integration_point = 0
         self.stress_components = 0
+        self.material_response = ""
+        self.material_response_average = False
+        self.material_response_args = SIMD[DType.float64, 4](0.0)
         self.wall_response = ""
         self.type_tag = RecorderTypeTag.Unknown
         self.output = ""
@@ -2586,6 +2597,70 @@ def _json_get_bool(
 
 def _json_has_key(doc: JsonDocument, object_index: Int, key: StringSpan) raises -> Bool:
     return _json_key(doc, object_index, key) >= 0
+
+
+def _asd_hardening_values(doc: JsonDocument, params: Int, key: StringSpan) raises -> List[Float64]:
+    var index = _json_key(doc, params, key)
+    var result: List[Float64] = []
+    for i in range(_json_expect_array_len(doc, index, String(key))):
+        result.append(_json_number_value(doc, doc.array_item(index, i), String(key)))
+    return result^
+
+
+def _parse_asd_concrete(doc: JsonDocument, params: Int, modulus: Float64) raises -> ASDConcrete3D:
+    var nu = _json_get_float(doc, params, "nu", 0.0)
+    var kc = _json_get_float(doc, params, "Kc", 2.0 / 3.0)
+    if modulus <= 0.0 or kc < 2.0 / 3.0 or kc > 1.0:
+        abort("ASDConcrete3D requires positive E and Kc between 2/3 and 1")
+    var auto_regularize = _json_has_key(doc, params, "lch_ref")
+    var length = _json_get_float(doc, params, "lch_ref", 1.0)
+    var tensile: ASDHardeningLaw
+    var compressive: ASDHardeningLaw
+    if _json_has_key(doc, params, "fc"):
+        var fc = _json_get_float(doc, params, "fc", 0.0)
+        var ft = _json_get_float(doc, params, "ft", 0.1 * fc)
+        var generated = asd_strength_laws(modulus, fc, ft, length, auto_regularize)
+        tensile = generated[0]
+        compressive = generated[1]
+        length = generated[2]
+    else:
+        tensile = ASDHardeningLaw(
+            modulus,
+            _asd_hardening_values(doc, params, "Te"),
+            _asd_hardening_values(doc, params, "Ts"),
+            _asd_hardening_values(doc, params, "Td"),
+        )
+        compressive = ASDHardeningLaw(
+            modulus,
+            _asd_hardening_values(doc, params, "Ce"),
+            _asd_hardening_values(doc, params, "Cs"),
+            _asd_hardening_values(doc, params, "Cd"),
+        )
+    var ft_max = tensile.max_stress()
+    var ratio = max(5.0, compressive.max_stress() / ft_max) if ft_max > 0.0 else 1.0
+    return ASDConcrete3D(
+        modulus,
+        nu,
+        kc,
+        _json_get_float(doc, params, "eta", 0.0),
+        _json_get_float(doc, params, "cdf", 0.0),
+        tensile^,
+        compressive^,
+        ratio,
+        asd_crack_normals(_json_get_int(doc, params, "nct", 0)),
+        asd_crack_normals(_json_get_int(doc, params, "ncc", 0)),
+        abs(_json_get_float(doc, params, "smoothingAngle", 45.0)) * 3.14159265358979323846 / 180.0,
+        length,
+        auto_regularize,
+        _json_get_bool(doc, params, "tangent", False),
+        _json_get_bool(doc, params, "implex", False),
+        _json_get_float(doc, params, "implexAlpha", 1.0),
+        _json_has_key(doc, params, "implexErrorTolerance")
+        or _json_has_key(doc, params, "implexTimeReductionLimit"),
+        _json_get_float(doc, params, "implexErrorTolerance", 0.05),
+        _json_get_float(doc, params, "implexTimeReductionLimit", 0.01),
+        1.0,
+    )
 
 
 def _json_get_array_item(
@@ -4338,6 +4413,8 @@ def parse_case_input_native_from_source(
                 parsed.viscous_coefficient = _json_get_float(doc, params, "eta", 0.0)
                 if _json_has_key(doc, params, "Eneg"):
                     parsed.elastic_negative_modulus = _json_get_float(doc, params, "Eneg", parsed.E)
+            if parsed.type == "ASDConcrete3D":
+                parsed.asd_concrete = _parse_asd_concrete(doc, params, parsed.E)
             if (
                 parsed.type == "PlasticDamageConcrete3d"
                 or parsed.type == "PlasticDamageConcretePlaneStress"
@@ -5257,6 +5334,16 @@ def parse_case_input_native_from_source(
                 )
                 if parsed.type_tag == RecorderTypeTag.QuadState:
                     output = "quad_state"
+                    parsed.material_response = _json_get_string(doc, rec, "response", "")
+                    parsed.material_response_average = _json_get_bool(doc, rec, "average", False)
+                    var args = _json_key(doc, rec, "response_args")
+                    var argc = _json_expect_array_len(doc, args, "response_args")
+                    if argc > 3:
+                        abort("material recorder accepts up to 3 response arguments")
+                    for j in range(argc):
+                        parsed.material_response_args[j] = _json_number_value(
+                            doc, doc.array_item(args, j), "response_args"
+                        )
                 parsed.output = _json_get_string(doc, rec, "output", output)
                 parsed.integration_point = _json_get_int(doc, rec, "integration_point", 1) - 1
                 if parsed.integration_point < -1 or parsed.integration_point >= 27:

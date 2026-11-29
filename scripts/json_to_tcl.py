@@ -1013,10 +1013,17 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
         elif rec_type in {"quad_stress", "quad_strain", "quad_state"}:
             output = rec.get("output", rec_type)
             point = rec.get("integration_point", 1)
-            response = rec_type.removeprefix("quad_")
+            response = rec.get("response", rec_type.removeprefix("quad_"))
             suffix = (
                 f" {rec['stress_components']}" if "stress_components" in rec else ""
             )
+            if rec.get("average"):
+                suffix = " -avg"
+            if rec.get("response_args"):
+                prefix = (
+                    " -lchRef" if response in {"crackStrain", "crushStrain"} else ""
+                )
+                suffix = prefix + " " + " ".join(map(str, rec["response_args"]))
             for elem_id in rec["elements"]:
                 filename = f"{output}_ele{elem_id}.out"
                 material_prefix = (
@@ -1689,6 +1696,48 @@ def main():
                 nu = params["nu"]
                 rho = params.get("rho", 0.0)
                 f.write(f"nDMaterial ElasticIsotropic {mat['id']} {E} {nu} {rho}\n")
+            elif mat["type"] == "ASDConcrete3D":
+                words = [
+                    "nDMaterial",
+                    "ASDConcrete3D",
+                    str(mat["id"]),
+                    str(params["E"]),
+                    str(params["nu"]),
+                ]
+                for key in ("fc", "ft", "rho", "Kc", "eta", "cdf", "implexAlpha"):
+                    if key in params:
+                        words.extend([f"-{key}", str(params[key])])
+                for key in ("Te", "Ts", "Td", "Ce", "Cs", "Cd"):
+                    if key in params:
+                        words.extend(
+                            [f"-{key}", "{" + " ".join(map(str, params[key])) + "}"]
+                        )
+                for key in ("tangent", "implex"):
+                    if params.get(key):
+                        words.append(f"-{key}")
+                if "lch_ref" in params:
+                    words.extend(["-autoRegularization", str(params["lch_ref"])])
+                if "nct" in params or "ncc" in params:
+                    words.extend(
+                        [
+                            "-crackPlanes",
+                            str(params.get("nct", 0)),
+                            str(params.get("ncc", 0)),
+                            str(params.get("smoothingAngle", 45)),
+                        ]
+                    )
+                if (
+                    "implexErrorTolerance" in params
+                    or "implexTimeReductionLimit" in params
+                ):
+                    words.extend(
+                        [
+                            "-implexControl",
+                            str(params.get("implexErrorTolerance", 0.05)),
+                            str(params.get("implexTimeReductionLimit", 0.01)),
+                        ]
+                    )
+                f.write(" ".join(words) + "\n")
             elif mat["type"] in {
                 "PlasticDamageConcrete3d",
                 "PlasticDamageConcretePlaneStress",

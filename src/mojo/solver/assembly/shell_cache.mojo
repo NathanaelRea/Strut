@@ -1,5 +1,7 @@
 """Geometry and workspace owned by one loaded model."""
 
+from materials.asd_concrete_3d import asd_characteristic_length
+
 from elements.shell_asd_q4 import asd_shell_elastic_geometry
 from elements.shell_asd_transform import (
     ASDFrame,
@@ -84,6 +86,7 @@ struct ShellAssemblyCache(Movable):
     var elastic_matrices: List[Float64]
     var concrete_states: List[ConcreteSState]
     var j2_states: List[ShellNDLayerState]
+    var has_asd_concrete: Bool
     var material_dt: Float64
     var work: ParallelElementWork
     var has_alternative_shells: Bool
@@ -98,6 +101,7 @@ struct ShellAssemblyCache(Movable):
         self.elastic_matrices = []
         self.concrete_states = []
         self.j2_states = []
+        self.has_asd_concrete = False
         self.material_dt = 0.0
         self.work = ParallelElementWork()
         self.has_alternative_shells = False
@@ -114,6 +118,8 @@ struct ShellAssemblyCache(Movable):
             self.corotational[i].commit()
 
     def revert_trial(mut self):
+        for i in range(len(self.j2_states)):
+            self.j2_states[i].revert_trial()
         for i in range(len(self.nonlinear)):
             self.nonlinear[i].revert()
         for i in range(len(self.corotational)):
@@ -280,9 +286,18 @@ struct ShellAssemblyCache(Movable):
                     concrete_offset + 4 * len(definition.concretes), ConcreteSState()
                 )
                 var j2_offset = len(self.j2_states)
+                var length = 0.0
+                for layer in definition.j2_layers:
+                    if layer.asd:
+                        self.has_asd_concrete = True
+                        var points: List[SIMD[DType.float64, 4]] = []
+                        for j in range(elem.node_count):
+                            points.append(SIMD[DType.float64, 4](x[j], y[j], z[j], 0.0))
+                        length = asd_characteristic_length(points)
+                        break
                 for _ in range(4):
                     for layer in definition.j2_layers:
-                        self.j2_states.append(ShellNDLayerState(layer))
+                        self.j2_states.append(ShellNDLayerState(layer, length))
                 self.entries.append(
                     ShellAssemblyEntry(
                         section,

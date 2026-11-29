@@ -1206,6 +1206,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 and (
                     material.type == "ElasticOrthotropic"
                     or material.type == "PlasticDamageConcrete3d"
+                    or material.type == "ASDConcrete3D"
                 )
             ):
                 sec.type = "LayeredShellSection"
@@ -1543,6 +1544,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "ElasticCrossAnisotropic"
             or mat_type == "J2Plasticity"
             or mat_type == "PlasticDamageConcrete3d"
+            or mat_type == "ASDConcrete3D"
             or mat_type == "PlasticDamageConcretePlaneStress"
             or mat_type == "DruckerPrager"
             or mat_type == "PressureIndependMultiYield"
@@ -2336,6 +2338,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     abort("J2Plasticity requires stdBrick or SSPquad")
                 if definition.bulk <= 0.0 or definition.shear <= 0.0:
                     abort("J2Plasticity requires positive elastic moduli")
+            elif material.asd_concrete:
+                if ndm != 3 or elem.type == "quad3d":
+                    abort("ASDConcrete3D requires a 3D continuum element")
             elif material.concrete_damage:
                 if material.type == "PlasticDamageConcrete3d":
                     if ndm != 3 or elem.type == "quad3d":

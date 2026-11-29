@@ -509,6 +509,13 @@ struct SurfaceAssemblyCache(Movable):
     def has_soil_materials(self) -> Bool:
         return len(self.pimy_definitions) > 0 or len(self.pdmy_definitions) > 0
 
+    def revert_trial(mut self):
+        self.shell.revert_trial()
+        self.continuum.revert_trial()
+
+    def asd_update_failed(self) -> Bool:
+        return self.continuum.asd_update_failed()
+
     def start_material_time(mut self, time: Float64):
         self.material_committed_time = time
         self.set_material_time(time)

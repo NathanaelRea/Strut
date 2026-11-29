@@ -1,4 +1,4 @@
-from std.collections import List
+from std.collections import Array, List
 from elements.continuum import (
     ContinuumElement,
     ContinuumSoil,
@@ -9,6 +9,7 @@ from elements.continuum import (
     prepare_continuum,
 )
 from materials.elastic_orthotropic import elastic_orthotropic_tangent
+from materials.asd_concrete_3d import asd_characteristic_length
 from materials.j2_plasticity import J2History, J2Vector, j2_trial
 from materials.plastic_damage_plane_stress import plane_damage_initial_tangent
 from materials.elastic_cross_anisotropic import cross_anisotropic_tangent
@@ -71,6 +72,7 @@ def _compute_continuum(
 struct ContinuumAssemblyCache(Movable):
     var material_dt: Float64
     var nonlinear: List[Int]
+    var asd_controlled: List[Int]
     var index_by_element: List[Int]
     var entries: List[ContinuumAssemblyEntry]
     var work: ParallelElementWork
@@ -78,6 +80,7 @@ struct ContinuumAssemblyCache(Movable):
     def __init__(out self):
         self.material_dt = 0.0
         self.nonlinear = []
+        self.asd_controlled = []
         self.index_by_element = []
         self.entries = []
         self.work = ParallelElementWork()
@@ -124,6 +127,8 @@ struct ContinuumAssemblyCache(Movable):
                 tangent = cross_anisotropic_tangent(p[0], p[1], p[2], p[3], p[4])
             if mat.type == "ElasticOrthotropic":
                 tangent = elastic_orthotropic_tangent(mat.orthotropic)
+            if mat.asd_concrete:
+                tangent = mat.asd_concrete.value().initial_tangent()
             if mat.concrete_damage:
                 tangent = mat.concrete_damage.value().initial_tangent()
                 if components == 3:
@@ -167,8 +172,20 @@ struct ContinuumAssemblyCache(Movable):
                 elem.quad_pressure,
                 tangent,
                 soil^,
-                Bool(mat.j2) or Bool(mat.concrete_damage),
+                Bool(mat.j2) or Bool(mat.concrete_damage) or Bool(mat.asd_concrete),
             )
+            if mat.asd_concrete:
+                var length = asd_characteristic_length(coords)
+                solid.set_asd(mat.asd_concrete.value(), length)
+                # These OpenSees brick update paths discard setTrialStrain's status.
+                if (
+                    elem.type != "stdBrick"
+                    and elem.type != "bbarBrick"
+                    and elem.type != "SSPbrick"
+                    and mat.asd_concrete.value().implex
+                    and mat.asd_concrete.value().implex_control
+                ):
+                    self.asd_controlled.append(len(self.entries))
             if mat.concrete_damage:
                 solid.set_concrete_damage(mat.concrete_damage.value(), components == 3)
             if mat.drucker_prager:
@@ -190,9 +207,19 @@ struct ContinuumAssemblyCache(Movable):
                 work += 6 * len(solid.strains) * matrix_entries
             self.work.plan.append(work)
 
+    def asd_update_failed(self) -> Bool:
+        for i in self.asd_controlled:
+            if self.entries[i].element.asd_update_failed():
+                return True
+        return False
+
     def commit(mut self):
         for i in self.nonlinear:
             self.entries[i].element.commit()
+
+    def revert_trial(mut self):
+        for i in self.nonlinear:
+            self.entries[i].element.revert_trial()
 
     def update_material_stage(mut self, material: Int, stage: Int):
         for i in self.nonlinear:
@@ -363,6 +390,15 @@ struct ContinuumAssemblyCache(Movable):
                             var c = free_index[dof_pool[ib]]
                             if c >= 0:
                                 mass[r][c] += value * coeff_pool[ia] * coeff_pool[ib]
+
+    def asd_response(
+        self, index: Int, point: Int, name: String, average: Bool, args: Array[Float64, 3]
+    ) -> List[Float64]:
+        if not self.contains(index):
+            abort("ASDConcrete3D recorder requires a supported continuum element")
+        return self.entries[self.index_by_element[index]].element.asd_response(
+            point, name, average, args
+        )
 
     def response(
         self,

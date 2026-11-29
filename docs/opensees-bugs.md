@@ -144,3 +144,24 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
   behaviors in the recorder and constitutive update. Affected cases
   are `strut_parity_geo_plastic_damage_concrete_plane_stress` and
   `strut_parity_geo_plastic_damage_concrete_shell`.
+
+- **ASDConcrete3D halves unresolved shear in both spectral projectors.**
+  In `SRC/material/nD/ASDConcrete3DMaterial.cpp`,
+  `StressDecomposition::compute` assigns half of the complement of the
+  principal-axis projectors to tension and half to compression. The
+  complement influences the nominal tangent even if all principal
+  stresses have the same sign. Strut uses the same partition and
+  1e-8 absolute off-diagonal cutoff in `Eigen3`. Affected cases are
+  `strut_parity_geo_asd_concrete_3d_brick`,
+  `strut_parity_geo_asd_concrete_3d_shell`, and
+  `strut_parity_geo_asd_concrete_3d_implex`.
+- **Several elements discard the ASDConcrete3D IMPL-EX error status.**
+  `SRC/element/brick/Brick.cpp` and `SRC/element/UWelements/SSPbrick.cpp`
+  return zero from `update` after calling `setTrialStrain`.
+  `SRC/element/brick/BbarBrick.cpp` likewise discards the result in its
+  residual/tangent routine. `SRC/element/shell/ShellMITC4.cpp` and
+  `ShellNLDKGQ.cpp` read section stresses after a section update without
+  propagating the return code. Strut retains the error for recording and
+  follows the wrapped material's early exit from thickness condensation.
+  The affected transient case is
+  `strut_parity_geo_asd_concrete_3d_implex`.

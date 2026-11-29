@@ -3126,6 +3126,67 @@ class TclStrutBuilder:
                 }
             )
             return ""
+        if material_type == "ASDConcrete3D":
+            if len(args) < 4:
+                raise self._error(
+                    "ASDConcrete3D expects tag E nu and hardening data",
+                    "nDMaterial",
+                    args,
+                )
+            params: dict[str, Any] = {"E": float(args[2]), "nu": float(args[3])}
+            scalar_keys = {
+                "-rho": "rho",
+                "-fc": "fc",
+                "-ft": "ft",
+                "-Kc": "Kc",
+                "-eta": "eta",
+                "-cdf": "cdf",
+                "-implexAlpha": "implexAlpha",
+                "-autoRegularization": "lch_ref",
+            }
+            list_keys = {"-Te", "-Ts", "-Td", "-Ce", "-Cs", "-Cd"}
+            grouped = {
+                "-implexControl": ("implexErrorTolerance", "implexTimeReductionLimit"),
+                "-crackPlanes": ("nct", "ncc", "smoothingAngle"),
+            }
+            idx = 4
+            while idx < len(args):
+                option = args[idx]
+                idx += 1
+                if option in {"-implex", "-tangent"}:
+                    params[option[1:]] = True
+                elif option in scalar_keys and idx < len(args):
+                    params[scalar_keys[option]] = float(args[idx])
+                    idx += 1
+                elif option in grouped and idx + len(grouped[option]) <= len(args):
+                    for key in grouped[option]:
+                        params[key] = (
+                            int(args[idx])
+                            if key in {"nct", "ncc"}
+                            else float(args[idx])
+                        )
+                        idx += 1
+                elif option in list_keys and idx < len(args):
+                    values = []
+                    while idx < len(args):
+                        try:
+                            value = float(args[idx])
+                        except ValueError:
+                            break
+                        values.append(value)
+                        idx += 1
+                    if not values:
+                        values = list(map(float, self.interp.tk.splitlist(args[idx])))
+                        idx += 1
+                    params[option[1:]] = values
+                elif option in scalar_keys or option in list_keys or option in grouped:
+                    raise self._error(
+                        f"missing ASDConcrete3D arguments for {option}",
+                        "nDMaterial",
+                        args,
+                    )
+            self._upsert_material({"id": tag, "type": material_type, "params": params})
+            return ""
         if material_type in {
             "PlasticDamageConcrete",
             "PlasticDamageConcrete3d",
@@ -6851,16 +6912,50 @@ class TclStrutBuilder:
             ):
                 remainder = ("material", "1", *remainder)
                 kind = "material"
-            if kind in {"material", "integrPoint"} and len(remainder) in {3, 4}:
+            if kind in {"material", "integrPoint"} and len(remainder) >= 3:
                 point = int(remainder[1])
                 response = remainder[2]
-                if point < 1 or response not in {
-                    "stress",
-                    "stresses",
-                    "strain",
-                    "strains",
-                    "state",
-                }:
+                asd_responses = {
+                    "damage",
+                    "equivalentPlasticStrain",
+                    "equivalentTotalStrain",
+                    "crackWidth",
+                    "crackPattern",
+                    "crushPattern",
+                    "crackInfo",
+                    "crushInfo",
+                    "crackStrain",
+                    "crushStrain",
+                    "implexError",
+                    "time",
+                }
+                asd_aliases = {
+                    name[0].upper() + name[1:]: name for name in asd_responses
+                }
+                asd_aliases.update({"cw": "crackWidth"})
+                response = asd_aliases.get(response, response)
+                asd_response = response in asd_responses or response in {
+                    "Te",
+                    "Ts",
+                    "Tq",
+                    "Ce",
+                    "Cs",
+                    "Cq",
+                }
+                if point < 1 or (
+                    not asd_response
+                    and (
+                        len(remainder) > 4
+                        or response
+                        not in {
+                            "stress",
+                            "stresses",
+                            "strain",
+                            "strains",
+                            "state",
+                        }
+                    )
+                ):
                     raise self._error(
                         "unsupported solid material recorder response", "recorder", args
                     )
@@ -6868,7 +6963,7 @@ class TclStrutBuilder:
                     "quad_stress"
                     if response in {"stress", "stresses"}
                     else "quad_state"
-                    if response == "state"
+                    if response == "state" or asd_response
                     else "quad_strain"
                 )
                 for elem_id in elements:
@@ -6891,6 +6986,36 @@ class TclStrutBuilder:
                     recorder.update(sampling)
                     if len(remainder) == 4 and typ == "quad_stress":
                         recorder["stress_components"] = int(remainder[3])
+                    if asd_response:
+                        recorder["response"] = response
+                        if (
+                            response in {"crackInfo", "crushInfo"}
+                            and len(remainder) == 6
+                        ):
+                            recorder["response_args"] = list(map(float, remainder[3:]))
+                        elif (
+                            response in {"crackStrain", "crushStrain"}
+                            and len(remainder) == 5
+                            and remainder[3] == "-lchRef"
+                        ):
+                            recorder["response_args"] = [float(remainder[4])]
+                        elif response in {
+                            "damage",
+                            "equivalentPlasticStrain",
+                            "equivalentTotalStrain",
+                            "crackWidth",
+                        } and remainder[3:] == ("-avg",):
+                            recorder["average"] = True
+                        elif (
+                            response
+                            in {"crackInfo", "crushInfo", "crackStrain", "crushStrain"}
+                            or len(remainder) != 3
+                        ):
+                            raise self._error(
+                                "invalid ASDConcrete3D recorder arguments",
+                                "recorder",
+                                args,
+                            )
                     self._append_recorder(recorder)
                 return ""
             if kind.lower() in {"rcpanel", "rc_panel", "sheardef", "curvature"} and all(

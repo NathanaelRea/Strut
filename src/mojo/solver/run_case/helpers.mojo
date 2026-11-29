@@ -4530,6 +4530,18 @@ def _solid_response_for_recorder(
         )
     if recorder.integration_point < 0:
         abort("solid material recorder requires a positive integration point")
+    if want_state and recorder.material_response.byte_length() > 0:
+        return surface.continuum.asd_response(
+            index,
+            recorder.integration_point,
+            recorder.material_response,
+            recorder.material_response_average,
+            [
+                recorder.material_response_args[0],
+                recorder.material_response_args[1],
+                recorder.material_response_args[2],
+            ],
+        )
     return surface.record_quad(
         index,
         recorder.integration_point,

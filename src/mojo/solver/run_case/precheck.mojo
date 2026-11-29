@@ -66,6 +66,7 @@ def _is_supported_material_type(type_name: String) -> Bool:
         or type_name == "ElasticCrossAnisotropic"
         or type_name == "J2Plasticity"
         or type_name == "PlasticDamageConcrete3d"
+        or type_name == "ASDConcrete3D"
         or type_name == "PlasticDamageConcretePlaneStress"
         or type_name == "DruckerPrager"
         or type_name == "PressureIndependMultiYield"

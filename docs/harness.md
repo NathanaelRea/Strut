@@ -628,3 +628,30 @@ and 0.75. Tcl also accepts `PlasticDamageConcrete` as the 3D material name.
 Use the 3D definition in bricks or under `PlateFiber` in a shell section.
 A `PlateFromPlaneStress` layer can use the native plane-stress definition
 or use `PlaneStress` over the 3D definition.
+
+### ASDConcrete3D
+
+Set `params.E` and `params.nu`. Supply `fc` with optional `ft` to
+generate both hardening curves, or supply the equivalent strain and
+stress arrays `Te`, `Ts`, `Ce`, and `Cs` with optional damage arrays
+`Td` and `Cd`. Tcl accepts individual numbers or Tcl lists for curve data.
+When `fc` is supplied, OpenSees generates curves and uses `0.1 * fc` if
+`ft` is omitted.
+
+Optional parameters include `rho`, `Kc`, `eta`, `cdf`, `tangent`,
+`lch_ref` (enables element-length regularization), `nct`, `ncc`, and
+`smoothingAngle` in degrees. IMPL-EX is selected with `implex`. Set
+`implexAlpha` to change its extrapolation factor and
+`implexErrorTolerance` or `implexTimeReductionLimit` to enable error
+control. Use the 3D material in bricks or through `PlateFiber` or
+`PlaneStress` plus `PlateFromPlaneStress` in shells.
+
+For a continuum material point, `quad_state` accepts an ASDConcrete3D
+`response` such as `damage`, `equivalentPlasticStrain`,
+`equivalentTotalStrain`, `crackWidth`, `crackPattern`, or `crushPattern`.
+Add `average: true` to the strain, damage, or crack-width responses for
+the mean over tracked planes. `crackInfo` and `crushInfo` take a
+three-component `response_args` direction. The `crackStrain` and
+`crushStrain` responses take one reference length. The adjusted curve
+responses are `Te`, `Ts`, `Tq`, `Ce`, `Cs`, and `Cq`. Use
+`implexError` or `time` for the integration diagnostics.
