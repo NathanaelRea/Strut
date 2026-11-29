@@ -54,13 +54,13 @@ uv run scripts/run_tcl.py Example_1.tcl
 | nD materials | `ElasticIsotropic`, `ElasticCrossAnisotropic`, `DruckerPrager`, `PressureIndependMultiYield`, `PressureDependMultiYield`, `PressureDependMultiYield02`, `InitialStateAnalysisWrapper`, `ConcreteS`, `FSAM`, `ContactMaterial2D`, `PlateFiber`, `PlateFromPlaneStress`, `PlateRebar` |
 | Geometric transformations | `Linear`, `PDelta`, `Corotational` |
 | Analyses | static and transient, linear and nonlinear; staged; modal eigen; Rayleigh and modal damping; uniform and multiple-support excitation |
-| Integrators | `LoadControl`, `DisplacementControl`, `HSConstraint`, `ArcLength`, `ArcLength1`, `MinUnbalDispNorm`, `Newmark` (D, V, A), `HHT`, `GeneralizedAlpha`, `TRBDF2` / `Bathe`, `BackwardEuler`, `Houbolt`, `WilsonTheta`, `Collocation`, `CentralDifference`, `ExplicitDifference`, `NewmarkExplicit`, `HHTExplicit`, `KRAlphaExplicit`, `AlphaOS`, `AlphaOSGeneralized` |
+| Integrators | `LoadControl`, `DisplacementControl`, `HSConstraint`, `ArcLength`, `ArcLength1`, `MinUnbalDispNorm`, `EQPath`, `Newmark` (D, V, A), `HHT`, `GeneralizedAlpha`, `TRBDF2` / `Bathe`, `BackwardEuler`, `Houbolt`, `WilsonTheta`, `Collocation`, `CentralDifference`, `ExplicitDifference`, `NewmarkExplicit`, `HHTExplicit`, `KRAlphaExplicit`, `AlphaOS`, `AlphaOSGeneralized` |
 | Algorithms | `Linear`, `Newton`, `ModifiedNewton` (also `-initial`), `NewtonLineSearch`, `Broyden`, `BFGS` (also `-initial`, `-count`, and transient `-secant`), `KrylovNewton` |
 | Linear systems | `BandGeneral`, `BandSPD`, `ProfileSPD`, `SuperLU`, `UmfPack`, `FullGeneral`, `SparseSYM`, `Diagonal` (single-update transient analyses) |
 | Constraints | `Plain`, `Transformation`, `Lagrange`, `Penalty`; `equalDOF`, `rigidDiaphragm` |
 | Numberers | `RCM`, `Plain` |
 
-Not yet: `SecantNewton`, static `BFGS -secant`, bearing elements, `TensionOnly`, `EQPath`, and variants such as `CentralDifferenceAlternative`, `CentralDifferenceNoDamping`, `AlphaOS_TP`, and `AlphaOSGeneralized_TP`. OpenSees has many more element and material types than this list. Strut reports an unsupported command with a clear error instead of skipping it.
+Not yet: `SecantNewton`, static `BFGS -secant`, bearing elements, `TensionOnly`, and variants such as `CentralDifferenceAlternative`, `CentralDifferenceNoDamping`, `AlphaOS_TP`, and `AlphaOSGeneralized_TP`. OpenSees has many more element and material types than this list. Strut reports an unsupported command with a clear error instead of skipping it.
 
 ## Choosing a backend
 

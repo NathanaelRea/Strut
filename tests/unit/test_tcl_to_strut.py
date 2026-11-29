@@ -3664,3 +3664,19 @@ def test_reject_named_adaptive_control_arguments(integrator, args, tmp_path):
         tcl_to_strut.TclToStrutError, match=f"unsupported {integrator} option"
     ):
         tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ("0.125", "expects arcLength method"),
+        ("0.125 2.5", "invalid EQPath integrator arguments"),
+        ("0.125 10", "method must be between 1 and 9"),
+        ("0.125 1 -det", "expects arcLength method"),
+    ],
+)
+def test_reject_invalid_eq_path_arguments(args, expected, tmp_path):
+    script = tmp_path / "eq.tcl"
+    script.write_text(f"integrator EQPath {args}\n", encoding="utf-8")
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=expected):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)

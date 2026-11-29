@@ -676,6 +676,7 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
             "pending_time_reset",
             "pending_initialize",
             "load_control_has_run",
+            "static_path_has_run",
             "pattern_removed",
             "uniform_excitation_count_since_analyze",
             "permeability_updates",

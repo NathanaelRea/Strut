@@ -2465,7 +2465,9 @@ def main():
                         "integrator", {"type": "LoadControl"}
                     )
                     integrator_type = integrator.get("type", "LoadControl")
-                    if integrator_type == "LoadControl":
+                    if stage.get("resume_static_path"):
+                        pass
+                    elif integrator_type == "LoadControl":
                         if not stage.get("resume_load_control", False):
                             f.write(
                                 _load_control_integrator_line(
@@ -2495,6 +2497,11 @@ def main():
                                     "}",
                                 ]
                             )
+                    elif integrator_type == "EQPath":
+                        f.write(
+                            f"integrator EQPath {integrator['arc_length']} {integrator['method']}\n"
+                        )
+                        f.write("analysis Static\n")
                     elif integrator_type == "MinUnbalDispNorm":
                         f.write(_min_unbal_disp_norm_integrator_line(integrator) + "\n")
                         f.write("analysis Static\n")
@@ -2775,6 +2782,11 @@ def main():
                             "}",
                         ]
                     )
+            elif integrator_type == "EQPath":
+                f.write(
+                    f"integrator EQPath {integrator['arc_length']} {integrator['method']}\n"
+                )
+                f.write("analysis Static\n")
             elif integrator_type == "MinUnbalDispNorm":
                 f.write(_min_unbal_disp_norm_integrator_line(integrator) + "\n")
                 f.write("analysis Static\n")

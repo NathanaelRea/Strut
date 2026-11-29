@@ -110,6 +110,7 @@ struct IntegratorTypeTag:
     comptime ArcLength = 19
     comptime ArcLength1 = 20
     comptime MinUnbalDispNorm = 21
+    comptime EQPath = 22
 
 
 struct PatternTypeTag:

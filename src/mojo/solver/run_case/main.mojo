@@ -625,6 +625,7 @@ def run_case_input(
             or integrator_tag == IntegratorTypeTag.HSConstraint
             or is_arc_length_integrator(integrator_tag)
             or integrator_tag == IntegratorTypeTag.MinUnbalDispNorm
+            or integrator_tag == IntegratorTypeTag.EQPath
         ):
             var penalty_sp = _build_penalty_sp(
                 state.penalty_sp_dofs, root_sp_constraints, id_to_index, typed_nodes, ndf
@@ -1554,6 +1555,13 @@ def run_case_input(
                     if (
                         not session
                         and not stage_analysis.has_start_time
+                        and stage_idx > 0
+                        and stages[stage_idx - 1].resume_static_path
+                    ):
+                        stage_analysis.start_time = replay_time
+                    elif (
+                        not session
+                        and not stage_analysis.has_start_time
                         and (
                             stage.resume_load_control
                             or (
@@ -1697,12 +1705,21 @@ def run_case_input(
                     or stage_integrator_tag == IntegratorTypeTag.HSConstraint
                     or is_arc_length_integrator(stage_integrator_tag)
                     or stage_integrator_tag == IntegratorTypeTag.MinUnbalDispNorm
+                    or stage_integrator_tag == IntegratorTypeTag.EQPath
                 ):
                     if len(stage_plain_loads) > 0:
                         abort(
                             "Static path-following integrators require proportional Plain"
                             " pattern loads"
                         )
+                    if not session:
+                        if not stage.resume_static_path or not stage.resume_static_path.value():
+                            step_result.reset_static_integrator()
+                        elif stage.refresh_static_reference:
+                            step_result.path_reference.clear()
+                            step_result.displacement_reference.clear()
+                        if stage.resume_static_path and not stage_analysis.has_start_time:
+                            stage_analysis.start_time = replay_time
                     var stage_disp_steps = stage_analysis.steps
                     if session:
                         stage_analysis.integrator_max_cutbacks = 0
@@ -1811,7 +1828,9 @@ def run_case_input(
                         transient_state,
                     )
                     replay_time = stage_final_pattern_scale
-                    if (replay != "" or session) and stage_ts_index >= 0:
+                    if (
+                        replay != "" or session or stage.resume_static_path
+                    ) and stage_ts_index >= 0:
                         var factor = time_series[stage_ts_index].factor
                         if factor != 0.0:
                             replay_time /= factor
@@ -2227,6 +2246,7 @@ def run_case_input(
                 stage_pattern_type_tag = PatternTypeTag.Plain
                 stage_ts_index = -1
                 stage_uniform_excitations = []
+                replay_time = stage.load_const_time
     elif analysis_type_tag == AnalysisTypeTag.ModalEigen:
         run_modal_eigen(
             modal_num_modes,

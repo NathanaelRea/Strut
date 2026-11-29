@@ -10,12 +10,19 @@ from pathlib import Path
 from time import time
 from typing import Any, Optional
 
+_BATCH_CONTINUATION_INTEGRATORS = {
+    "ArcLength",
+    "ArcLength1",
+    "MinUnbalDispNorm",
+    "EQPath",
+}
 _STATIC_PATH_INTEGRATORS = {
     "DisplacementControl",
     "HSConstraint",
     "ArcLength",
     "ArcLength1",
     "MinUnbalDispNorm",
+    "EQPath",
 }
 
 _BRICK_TYPES = {"stdBrick", "bbarBrick", "SSPbrick", "Brick8N", "Brick27N"}
@@ -546,6 +553,7 @@ class TclStrutBuilder:
         self.analysis_type: Optional[str] = None
         self.current_time = 0.0
         self.load_control_has_run = False
+        self.static_path_has_run = False
         self.pending_time_reset = False
         self.initial_state_analysis = False
         self.pending_initial_state_reset: bool | None = None
@@ -1632,7 +1640,13 @@ class TclStrutBuilder:
         )
 
     def _can_merge_stage(self, stage: dict[str, Any]) -> bool:
-        if self.last_stage is None or stage.get("sample_before"):
+        if (
+            self.last_stage is None
+            or stage.get("sample_before")
+            or stage.get("resume_static_path") is False
+            or stage.get("refresh_static_reference")
+            or ("resume_static_path" in stage and "start_time" in stage["analysis"])
+        ):
             return False
         if self.recorders and self.recorders[-1].get("start_stage") == len(
             self.analysis_stages
@@ -2638,6 +2652,7 @@ class TclStrutBuilder:
         self.algorithm_options = None
         self.integrator = None
         self.load_control_has_run = False
+        self.static_path_has_run = False
         self.analysis_type = None
         self.transient_eigen_initialized = False
         self.current_time = 0.0
@@ -6530,6 +6545,7 @@ class TclStrutBuilder:
         if not args:
             raise self._error("integrator type is required", "integrator", args)
         self.load_control_has_run = False
+        self.static_path_has_run = False
         if args[0] == "LoadControl":
             if len(args) < 2:
                 raise self._error(
@@ -6696,6 +6712,22 @@ class TclStrutBuilder:
                     "invalid MinUnbalDispNorm integrator arguments", "integrator", args
                 ) from exc
             self.integrator = integrator
+            return ""
+        if args[0] == "EQPath":
+            if len(args) != 3:
+                raise self._error("EQPath expects arcLength method", "integrator", args)
+            try:
+                length = float(args[1])
+                method = int(args[2])
+            except ValueError as exc:
+                raise self._error(
+                    "invalid EQPath integrator arguments", "integrator", args
+                ) from exc
+            if not 1 <= method <= 9:
+                raise self._error(
+                    "EQPath method must be between 1 and 9", "integrator", args
+                )
+            self.integrator = {"type": "EQPath", "arc_length": length, "method": method}
             return ""
         raise self._error(f"unsupported integrator `{args[0]}`", "integrator", args)
 
@@ -7018,6 +7050,27 @@ class TclStrutBuilder:
                 # A zero reference displacement cannot produce a predictor.
                 self.pattern_removed = False
                 return "-2"
+            if (
+                self.integrator["type"] in _BATCH_CONTINUATION_INTEGRATORS
+                or self.integrator.get("signed_bounds")
+                or self.integrator.get("initial_tangent")
+            ):
+                stage["resume_static_path"] = self.static_path_has_run
+                if self.static_path_has_run and self.last_stage is not None:
+                    if "load_const" in self.last_stage or any(
+                        stage.get(key) != self.last_stage.get(key)
+                        for key in (
+                            "pattern",
+                            "loads",
+                            "element_loads",
+                            "additional_plain_patterns",
+                        )
+                    ):
+                        stage["refresh_static_reference"] = True
+                self.static_path_has_run = True
+                if self.pending_time_reset:
+                    analysis["start_time"] = self.current_time
+                self.pending_time_reset = False
             if self.current_rayleigh is not None:
                 stage["rayleigh"] = dict(self.current_rayleigh)
             if self.pending_initialize:
@@ -7508,6 +7561,7 @@ class TclStrutBuilder:
         self.algorithm_name = None
         self.integrator = None
         self.load_control_has_run = False
+        self.static_path_has_run = False
         self.analysis_type = None
         self.transient_eigen_initialized = False
         self.pending_initialize = False

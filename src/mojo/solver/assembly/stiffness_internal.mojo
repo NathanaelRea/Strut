@@ -2558,6 +2558,7 @@ def assemble_global_stiffness_and_internal_native_soa[
             elem_free_pool,
             backend,
             F_int,
+            initial_frame_tangent,
         )
         _profile_scope_close(
             do_profile,
@@ -2623,6 +2624,7 @@ def assemble_global_stiffness_and_internal_native_soa[
             elem_load_offsets,
             elem_load_pool,
             load_scale,
+            initial_frame_tangent,
         )
         _profile_scope_close(
             do_profile,

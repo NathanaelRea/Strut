@@ -135,6 +135,8 @@ struct SessionProgress(Movable):
     var displacement_reference: List[Float64]
     var path_increment: Float64
     var min_unbal_state: Optional[MinUnbalDispNormState]
+    var eq_path_step: List[Float64]
+    var eq_path_predictor: List[Float64]
     var path_reference: List[Float64]
 
     # The staged dispatcher binds these borrows only for the duration of a
@@ -169,6 +171,8 @@ struct SessionProgress(Movable):
         self.displacement_reference = []
         self.path_increment = 0.0
         self.min_unbal_state = None
+        self.eq_path_step = []
+        self.eq_path_predictor = []
         self.path_reference = []
         self.model = SessionBorrow[RunCaseState].unsafe_dangling()
         self.const_F = SessionBorrow[List[Float64]].unsafe_dangling()
@@ -184,6 +188,8 @@ struct SessionProgress(Movable):
         self.displacement_reference.clear()
         self.path_increment = 0.0
         self.min_unbal_state = None
+        self.eq_path_step.clear()
+        self.eq_path_predictor.clear()
         self.path_reference.clear()
 
     def bind_loads(
