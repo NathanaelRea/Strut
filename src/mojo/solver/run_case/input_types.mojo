@@ -14,7 +14,7 @@ from sections.thermal_profile2d import ThermalProfile2d
 
 from materials.fsam import FSAMInput
 from elements.catenary_cable import CatenaryCable
-from elements.bearing_state import BearingLaw
+from elements.bearing_state import BearingLaw, TriplePendulumParameters
 from elements.friction_model import FrictionModel, FrictionModelTag
 from elements.mvlem import MVLEMFiber, MVLEMGeometry
 from json_native import JsonDocument, JsonValueTag
@@ -650,6 +650,8 @@ struct ElementInput(Copyable, Movable):
     var cable: CatenaryCable
     var bearing: BearingLaw
     var friction: FrictionModel
+    var triple_pendulum: TriplePendulumParameters
+    var pendulum_friction: List[FrictionModel]
     var wall: MVLEMGeometry
     var wall_internal_node_start: Int
     var has_shear_dist: Bool
@@ -775,6 +777,8 @@ struct ElementInput(Copyable, Movable):
         self.cable = CatenaryCable()
         self.bearing = BearingLaw()
         self.friction = FrictionModel()
+        self.triple_pendulum = TriplePendulumParameters()
+        self.pendulum_friction = []
         self.wall = MVLEMGeometry()
         self.wall_internal_node_start = -1
         self.has_shear_dist = False
@@ -1540,6 +1544,7 @@ def element_type_tag(type_name: String) -> Int:
         or type_name == "flatSliderBearing"
         or type_name == "singleFPBearing"
         or type_name == "RJWatsonEqsBearing"
+        or type_name == "TripleFrictionPendulum"
     ):
         return ElementTypeTag.Bearing
     if type_name == "twoNodeLink":
@@ -4150,7 +4155,40 @@ def parse_case_input_native_from_source(
                 )
             parsed.has_shear_dist = shear_dist_count > 0
         parsed.type_tag = element_type_tag(parsed.type)
-        if parsed.type_tag == ElementTypeTag.Bearing:
+        if parsed.type == "TripleFrictionPendulum":
+            var lengths = _json_require_key(doc, elem, "effective_lengths")
+            var limits = _json_require_key(doc, elem, "displacement_limits")
+            var ids = _json_require_key(doc, elem, "friction_models")
+            if (
+                _json_expect_array_len(doc, lengths, "effective_lengths") != 3
+                or _json_expect_array_len(doc, limits, "displacement_limits") != 3
+                or _json_expect_array_len(doc, ids, "friction_models") != 3
+            ):
+                abort("TripleFrictionPendulum requires three lengths, limits, and friction models")
+            for i in range(3):
+                parsed.triple_pendulum.lengths[i] = _json_number_value(
+                    doc, doc.array_item(lengths, i), "effective length"
+                )
+                parsed.triple_pendulum.limits[i] = _json_number_value(
+                    doc, doc.array_item(limits, i), "displacement limit"
+                )
+                var id = _json_int_value(doc, doc.array_item(ids, i), "friction model")
+                var found = False
+                for j in range(len(friction_ids)):
+                    if friction_ids[j] == id:
+                        parsed.pendulum_friction.append(friction_models[j].copy())
+                        found = True
+                        break
+                if not found:
+                    abort("TripleFrictionPendulum friction model not found: " + String(id))
+            parsed.triple_pendulum.weight = _required_material_param(doc, elem, "weight")
+            parsed.triple_pendulum.yield_displacement = _required_material_param(doc, elem, "uy")
+            parsed.triple_pendulum.tension_stiffness = _required_material_param(doc, elem, "kvt")
+            parsed.triple_pendulum.minimum_vertical_force = _required_material_param(
+                doc, elem, "minFv"
+            )
+            parsed.triple_pendulum.tolerance = _required_material_param(doc, elem, "tol")
+        elif parsed.type_tag == ElementTypeTag.Bearing:
             parsed.bearing.stiffness = _required_material_param(doc, elem, "kInit")
             parsed.bearing.iterations = _json_get_int(doc, elem, "maxIter", 25)
             parsed.bearing.tolerance = _json_get_float(doc, elem, "tol", 1e-12)

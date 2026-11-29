@@ -17,6 +17,7 @@ _BEARING_TYPES = {
     "flatSliderBearing",
     "singleFPBearing",
     "RJWatsonEqsBearing",
+    "TripleFrictionPendulum",
 }
 _SOLID_NODE_COUNTS = {
     "stdBrick": 8,
@@ -5221,6 +5222,8 @@ class TclStrutBuilder:
     def _cmd_bearing(self, kind: str, args: tuple[str, ...]) -> str:
         model = self._require_model("element", args)
         ndm, ndf = int(model["ndm"]), int(model["ndf"])
+        if kind == "TripleFrictionPendulum":
+            return self._cmd_triple_friction_pendulum(args, ndm, ndf)
         if (ndm, ndf) not in {(2, 3), (3, 6)}:
             raise self._error(
                 f"{kind} requires 2D/3-DOF or 3D/6-DOF nodes", "element", args
@@ -5349,6 +5352,52 @@ class TclStrutBuilder:
             )
         element["materials"] = [materials[flag] for flag in required]
         self.elements.append(element)
+        return ""
+
+    def _cmd_triple_friction_pendulum(
+        self, args: tuple[str, ...], ndm: int, ndf: int
+    ) -> str:
+        kind = args[0]
+        if (ndm, ndf) != (3, 6):
+            raise self._error(f"{kind} requires 3D/6-DOF nodes", "element", args)
+        if len(args) != 22:
+            raise self._error(
+                f"{kind} expects tag iNode jNode frn1 frn2 frn3 matP matMz matMx matMy "
+                "L1 L2 L3 d1 d2 d3 W uy kvt minFv tol",
+                "element",
+                args,
+            )
+        try:
+            tag, first, last, *ids = map(int, args[1:11])
+            l1, l2, l3, d1, d2, d3, weight, uy, kvt, min_fv, tol = map(float, args[11:])
+        except ValueError:
+            raise self._error(
+                f"invalid {kind} positional argument", "element", args
+            ) from None
+        for friction in ids[:3]:
+            if friction not in self.friction_models:
+                raise self._error(
+                    f"frictionModel {friction} not found", "element", args
+                )
+        for material in ids[3:]:
+            if material not in self.materials_by_id:
+                raise self._error(f"material {material} not found", "element", args)
+        self.elements.append(
+            {
+                "id": tag,
+                "type": kind,
+                "nodes": [first, last],
+                "friction_models": ids[:3],
+                "materials": ids[3:],
+                "effective_lengths": [l1, l2, l3],
+                "displacement_limits": [d1, d2, d3],
+                "weight": weight,
+                "uy": uy,
+                "kvt": kvt,
+                "minFv": min_fv,
+                "tol": tol,
+            }
+        )
         return ""
 
     def _cmd_zero_length(self, args: tuple[str, ...]) -> str:

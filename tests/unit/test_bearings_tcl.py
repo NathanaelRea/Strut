@@ -152,3 +152,38 @@ def test_friction_model_reports_invalid_arguments(tmp_path, command, message):
     path.write_text(source)
     with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
         tcl_to_strut.convert_tcl_to_case(path, REPO_ROOT)
+
+
+def test_triple_friction_pendulum_positional_order():
+    source = (
+        REPO_ROOT
+        / "tests/fixtures/strut_parity/elem_triple_friction_pendulum_cyclic.tcl"
+    )
+    bearing = tcl_to_strut.convert_tcl_to_case(source, REPO_ROOT)["elements"][0]
+    assert bearing["materials"] == [1, 2, 2, 2]
+    assert bearing["friction_models"] == [1, 2, 3]
+    assert bearing["effective_lengths"] == [0.35, 1.55, 2.6]
+    assert bearing["displacement_limits"] == [0.02, 0.065, 0.12]
+    assert bearing["weight"] == 300
+    assert bearing["uy"] == 0.001
+    assert bearing["kvt"] == 0.01
+    assert bearing["minFv"] == 0.03
+    assert bearing["tol"] == 1e-9
+
+
+@pytest.mark.parametrize(
+    "old,new,message",
+    [
+        ("0.001 0.01", "-uy 0.001 0.01", "expects tag iNode"),
+        ("1 2 3 1 2 2 2", "1 2 30 1 2 2 2", "frictionModel 30 not found"),
+    ],
+)
+def test_triple_friction_pendulum_invalid_arguments(tmp_path, old, new, message):
+    source = (
+        REPO_ROOT
+        / "tests/fixtures/strut_parity/elem_triple_friction_pendulum_cyclic.tcl"
+    )
+    path = tmp_path / "invalid_triple_pendulum.tcl"
+    path.write_text(source.read_text().replace(old, new))
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        tcl_to_strut.convert_tcl_to_case(path, REPO_ROOT)

@@ -1,3 +1,6 @@
+from std.collections import List
+from elements.friction_model import FrictionModel, friction_response
+
 comptime BearingVector = Array[Float64, 12]
 comptime BearingMatrix = Array[BearingVector, 12]
 comptime BearingShear = Array[Float64, 2]
@@ -35,6 +38,7 @@ struct BearingHistory(Copyable, Movable):
     var friction_interval: Int
     var contact: Bool
     var uplift_scale: Float64
+    var triple: List[TriplePendulumHistory]
 
     def __init__(out self, stiffness: Float64 = 0.0):
         self.internal = BearingShear(fill=0)
@@ -46,10 +50,13 @@ struct BearingHistory(Copyable, Movable):
         self.friction_interval = 0
         self.contact = True
         self.uplift_scale = 1.0
+        self.triple = []
 
     def commit(mut self):
         self.committed_displacement = self.displacement.copy()
         self.committed_internal = self.internal.copy()
+        if len(self.triple) != 0:
+            self.triple[0].commit()
 
 
 def bearing_sign(value: Float64) -> Float64:
@@ -58,3 +65,85 @@ def bearing_sign(value: Float64) -> Float64:
     if value < 0.0:
         return -1.0
     return 0.0
+
+
+comptime PendulumSurfaces = Array[Float64, 3]
+
+
+@fieldwise_init
+struct TriplePendulumParameters(ImplicitlyCopyable):
+    var lengths: PendulumSurfaces
+    var limits: PendulumSurfaces
+    var weight: Float64
+    var yield_displacement: Float64
+    var tension_stiffness: Float64
+    var minimum_vertical_force: Float64
+    var tolerance: Float64
+
+    def __init__(out self):
+        self = TriplePendulumParameters(
+            PendulumSurfaces(fill=0), PendulumSurfaces(fill=0), 0, 0, 0, 0, 0
+        )
+
+
+@fieldwise_init
+struct PendulumSegment(Copyable, Movable):
+    var displacement: BearingShear
+    var plastic: BearingShear
+    var backstress: BearingShear
+    var tangent: BearingShearMatrix
+
+    def __init__(out self, elastic: Float64):
+        self = PendulumSegment(
+            BearingShear(fill=0),
+            BearingShear(fill=0),
+            BearingShear(fill=0),
+            [[elastic, 0.0], [0.0, elastic]],
+        )
+
+
+@fieldwise_init
+struct PendulumShearState(Copyable, Movable):
+    var segments: Array[PendulumSegment, 3]
+    var friction: PendulumSurfaces
+    var force: BearingShear
+    var tangent: BearingShearMatrix
+
+    def __init__(out self, elastic: Float64):
+        self = PendulumShearState(
+            Array[PendulumSegment, 3](fill=PendulumSegment(elastic)),
+            PendulumSurfaces(fill=0),
+            BearingShear(fill=0),
+            [[elastic / 3.0, 0.0], [0.0, elastic / 3.0]],
+        )
+
+
+struct TriplePendulumHistory(Copyable, Movable):
+    var trial: PendulumShearState
+    var committed: PendulumShearState
+    var elastic: Float64
+    var normal: Float64
+    var committed_normal: Float64
+    var vertical_tangent: Float64
+    var speeds: PendulumSurfaces
+    var friction_intervals: Array[Int, 3]
+
+    def __init__(out self, parameters: TriplePendulumParameters, friction: List[FrictionModel]):
+        self.friction_intervals = Array[Int, 3](fill=0)
+        self.elastic = (
+            3.0
+            * friction_response(
+                friction[0], parameters.weight, 0.0, self.friction_intervals[0]
+            ).coefficient
+            / parameters.yield_displacement
+        )
+        self.committed = PendulumShearState(self.elastic)
+        self.trial = self.committed.copy()
+        self.normal = parameters.weight
+        self.committed_normal = parameters.weight
+        self.vertical_tangent = 0.0
+        self.speeds = PendulumSurfaces(fill=0)
+
+    def commit(mut self):
+        self.committed = self.trial.copy()
+        self.committed_normal = self.normal

@@ -7,6 +7,7 @@ from elements.elastomeric_bearing_plasticity import update_elastomeric_plasticit
 from elements.flat_slider_bearing import update_flat_slider
 from elements.link import link_orientation_matrix
 from elements.single_fp_bearing import single_fp_axial_displacement, update_single_fp
+from elements.triple_friction_pendulum import update_triple_pendulum_shear
 from materials import (
     UniMaterialDef,
     UniMaterialState,
@@ -315,6 +316,122 @@ def _bearing_update(
         states[axial_id].bearing_history[0].force[axis] = states[state_id].sig_t
 
 
+def _pendulum_relative_values(elem: ElementInput, values: List[Float64]) -> BearingVector:
+    # The element is aligned with global Z, X, Y, regardless of nodal offsets.
+    comptime global_axes = [2, 0, 1, 5, 3, 4]
+    var relative = BearingVector(fill=0)
+    if len(values) != 0:
+        for i in range(6):
+            var axis = global_axes[i]
+            relative[i] = values[_elem_dof(elem, axis + 6)] - values[_elem_dof(elem, axis)]
+    return relative^
+
+
+def _triple_pendulum_update(
+    elem: ElementInput,
+    nodes: List[NodeInput],
+    displacement: BearingVector,
+    velocity: BearingVector,
+    dt: Float64,
+    state_ids: List[Int],
+    offset: Int,
+    definitions: List[UniMaterialDef],
+    definition_ids: List[Int],
+    mut states: List[UniMaterialState],
+):
+    var axial_id = state_ids[offset]
+    ref axial_def = definitions[definition_ids[axial_id]]
+    var previous_strain = states[axial_id].eps_t
+    uniaxial_set_trial_strain_rate(axial_def, states[axial_id], displacement[0], velocity[0], dt)
+    var vertical = states[axial_id].sig_t
+    var axial_tangent = states[axial_id].tangent_t
+    if vertical >= 0.0:
+        axial_tangent = uni_mat_initial_tangent(axial_def)
+        if vertical > axial_tangent * BEARING_EPSILON:
+            uniaxial_set_trial_strain_rate(axial_def, states[axial_id], previous_strain, 0.0, dt)
+            axial_tangent = elem.triple_pendulum.tension_stiffness
+        vertical = -elem.triple_pendulum.minimum_vertical_force
+
+    for axis in range(3, 6):
+        var id = state_ids[offset + axis - 2]
+        uniaxial_set_trial_strain_rate(
+            definitions[definition_ids[id]], states[id], displacement[axis], velocity[axis], dt
+        )
+
+    ref bearing = states[axial_id].bearing_history[0]
+    ref history = bearing.triple[0]
+    history.normal = -vertical
+    history.vertical_tangent = axial_tangent
+    update_triple_pendulum_shear(
+        elem.triple_pendulum,
+        elem.pendulum_friction,
+        [displacement[1], displacement[2]],
+        [bearing.committed_displacement[1], bearing.committed_displacement[2]],
+        dt,
+        history,
+    )
+    bearing.displacement = BearingVector(fill=0)
+    for axis in range(3):
+        bearing.displacement[axis] = displacement[axis]
+    var dx = displacement[1]
+    var dy = displacement[2]
+    var fx = -vertical * history.trial.force[0]
+    var fy = -vertical * history.trial.force[1]
+    var height = nodes[elem.node_index_2].z - nodes[elem.node_index_1].z
+    bearing.force[0] = vertical
+    bearing.force[1] = fx
+    bearing.force[2] = fy
+    bearing.force[3] = states[state_ids[offset + 1]].sig_t + (fx * dy - fy * dx) / 2.0
+    bearing.force[4] = states[state_ids[offset + 2]].sig_t + (-vertical * dy + fy * height) / 2.0
+    bearing.force[5] = states[state_ids[offset + 3]].sig_t + (vertical * dx - fx * height) / 2.0
+
+
+def _triple_pendulum_force(basic: BearingVector, record_local: Bool) -> BearingVector:
+    comptime global_axes = [2, 0, 1, 5, 3, 4]
+    var force = BearingVector(fill=0)
+    for axis in range(6):
+        var index = axis if record_local else global_axes[axis]
+        force[index] = -basic[axis] if axis < 3 else basic[axis]
+        force[index + 6] = basic[axis]
+    return force^
+
+
+def _triple_pendulum_tangent(
+    elem: ElementInput,
+    state_ids: List[Int],
+    offset: Int,
+    definitions: List[UniMaterialDef],
+    definition_ids: List[Int],
+    states: List[UniMaterialState],
+    initial_tangent: Bool,
+) -> BearingFlatMatrix:
+    ref history = states[state_ids[offset]].bearing_history[0].triple[0]
+    comptime axes = [2, 5, 3, 4]
+    var matrix = BearingFlatMatrix(fill=0)
+    for i in range(4):
+        var id = state_ids[offset + i]
+        var stiffness = states[id].tangent_t
+        if initial_tangent:
+            stiffness = uni_mat_initial_tangent(definitions[definition_ids[id]])
+        elif i == 0:
+            stiffness = history.vertical_tangent
+        var axis = axes[i]
+        matrix[axis * 12 + axis] = stiffness
+        matrix[(axis + 6) * 12 + axis + 6] = stiffness
+        matrix[axis * 12 + axis + 6] = -stiffness
+        matrix[(axis + 6) * 12 + axis] = -stiffness
+    for i in range(2):
+        for j in range(2):
+            var stiffness = history.normal * history.trial.tangent[i][j]
+            if initial_tangent:
+                stiffness = history.elastic / 3.0 * elem.triple_pendulum.weight if i == j else 0.0
+            matrix[i * 12 + j] = stiffness
+            matrix[(i + 6) * 12 + j + 6] = stiffness
+            matrix[i * 12 + j + 6] = -stiffness
+            matrix[(i + 6) * 12 + j] = -stiffness
+    return matrix^
+
+
 def bearing_response(
     elem: ElementInput,
     nodes: List[NodeInput],
@@ -331,6 +448,29 @@ def bearing_response(
     initial_tangent: Bool,
     update: Bool,
 ) -> Tuple[BearingVector, BearingFlatMatrix]:
+    if elem.type == "TripleFrictionPendulum":
+        if update:
+            _triple_pendulum_update(
+                elem,
+                nodes,
+                _pendulum_relative_values(elem, u),
+                _pendulum_relative_values(elem, v),
+                dt,
+                state_ids,
+                offset,
+                definitions,
+                definition_ids,
+                states,
+            )
+        var force = _triple_pendulum_force(
+            states[state_ids[offset]].bearing_history[0].force, False
+        )
+        var tangent = BearingFlatMatrix(fill=0)
+        if form_tangent:
+            tangent = _triple_pendulum_tangent(
+                elem, state_ids, offset, definitions, definition_ids, states, initial_tangent
+            )
+        return (force^, tangent^)
     var geometry = BearingGeometry(elem, nodes, ndf)
     var local = geometry.local_values(elem, u)
     if update:
@@ -395,6 +535,8 @@ def bearing_force_for_recorder(
     history: BearingHistory,
     record_local: Bool,
 ) -> List[Float64]:
+    if elem.type == "TripleFrictionPendulum":
+        return bearing_vector_to_list(_triple_pendulum_force(history.force, record_local), 12)
     var geometry = BearingGeometry(elem, nodes, ndf)
     var local = geometry.local_values(elem, u)
     var force = geometry.local_force(history.force, local, elem.friction.kind != 0)
