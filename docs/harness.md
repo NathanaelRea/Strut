@@ -359,6 +359,12 @@ upgrade under `3.7.1` so both existing dialects pick it up automatically.
   (or `v`), and `rho`. Use a one-based integration point for a targeted
   `stdBrick` update or omit the point to update the element's copies.
 
+- `CycLiqCP` takes `G0`, `kappa`, `h`, `Mfc`, `dre1`, `Mdc`, `dre2`,
+  `rdr`, `eta`, `dir`, and `ein`, with optional `rho` defaulting to 0.
+  The default elastic initialization uses `cyc_liq_cp_stage` 0. Use stage 1
+  for the plastic response. Tcl sets the shared stage with
+  `updateMaterialStage -material tag -stage stage`.
+
 ### Multi-domain and live Tcl
 
 Replay keeps a single Tcl interpreter, so script variables and procedures

@@ -77,6 +77,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
             material.j2_cyclic_bounding_surface,
             1,
             material.pressure_dependent_elastic,
+            material.cyc_liq_cp,
         )
         self.pimy_definition = material.pimy_index
         self.pimy = []
@@ -93,7 +94,11 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
             self.elastic_tangent = self.pdmy[0].tangent(
                 definitions[self.pdmy_definition], 0, 3, True
             )
-        elif material.j2_cyclic_bounding_surface or material.pressure_dependent_elastic:
+        elif (
+            material.j2_cyclic_bounding_surface
+            or material.pressure_dependent_elastic
+            or material.cyc_liq_cp
+        ):
             self.elastic_tangent = self.soil_points.initial_tangent(0)
         elif not self.soil_points.active():
             self.elastic_tangent = _elastic_solid_tangent(material.E, material.nu)

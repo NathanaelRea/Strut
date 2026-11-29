@@ -124,6 +124,7 @@ struct ContinuumAssemblyCache(Movable):
                 mat.bounding_cam_clay
                 or mat.j2_cyclic_bounding_surface
                 or mat.pressure_dependent_elastic
+                or mat.cyc_liq_cp
             ):
                 tangent = ContinuumTangent(fill=0.0)
                 if mat.j2_cyclic_bounding_surface:
@@ -135,6 +136,10 @@ struct ContinuumAssemblyCache(Movable):
                     tangent = continuum_soil_tangent(
                         definition.tangent(definition.modulus), components
                     )
+                if mat.cyc_liq_cp:
+                    tangent = continuum_soil_tangent(
+                        mat.cyc_liq_cp.value().initial_tangent(), components
+                    )
                 soil = ContinuumSoil(
                     elem.material,
                     0,
@@ -142,6 +147,8 @@ struct ContinuumAssemblyCache(Movable):
                         mat.bounding_cam_clay,
                         mat.j2_cyclic_bounding_surface,
                         pressure_elastic_definition=mat.pressure_dependent_elastic,
+                        cyc_liq_cp_definition=mat.cyc_liq_cp,
+                        plane_strain=components == 3,
                     ),
                     None,
                     None,

@@ -65,7 +65,11 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         self.nodes = elem.node_count
         self.dofs = elem.dof_count
         self.soil_points = SoilMaterialPoints(
-            material.bounding_cam_clay, material.j2_cyclic_bounding_surface, self.nodes
+            material.bounding_cam_clay,
+            material.j2_cyclic_bounding_surface,
+            self.nodes,
+            cyc_liq_cp_definition=material.cyc_liq_cp,
+            plane_strain=True,
         )
         var x = QuadUPShape(fill=0.0)
         var y = QuadUPShape(fill=0.0)

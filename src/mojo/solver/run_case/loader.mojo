@@ -1527,6 +1527,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "BoundingCamClay"
             or mat_type == "J2CyclicBoundingSurface"
             or mat_type == "PressureDependentElastic3D"
+            or mat_type == "CycLiqCP"
             or mat_type == "PressureDependMultiYield"
             or mat_type == "PressureDependMultiYield02"
             or mat_type == "InitialStateAnalysisWrapper"
@@ -2226,6 +2227,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 mat.type != "ElasticIsotropic"
                 and not mat.bounding_cam_clay
                 and not mat.j2_cyclic_bounding_surface
+                and not mat.cyc_liq_cp
                 and not mat.pressure_dependent_elastic
                 and not (
                     (mat.pdmy_index >= 0 or mat.type == "MultiYieldSurfaceClay")
@@ -2259,6 +2261,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 mat.type != "ElasticIsotropic"
                 and not mat.bounding_cam_clay
                 and not mat.j2_cyclic_bounding_surface
+                and not mat.cyc_liq_cp
                 and mat.pimy_index < 0
                 and mat.pdmy_index < 0
             ):
@@ -2267,6 +2270,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 mat.type != "ElasticIsotropic"
                 and not mat.bounding_cam_clay
                 and not mat.j2_cyclic_bounding_surface
+                and not mat.cyc_liq_cp
                 and mat.soil_dimensions != 2
             ):
                 abort("u-p quadrilateral requires plane strain soil material")
@@ -2297,11 +2301,15 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             elif material.pressure_dependent_elastic:
                 if elem.type != "stdBrick":
                     abort("PressureDependentElastic3D requires stdBrick")
-            elif material.bounding_cam_clay or material.j2_cyclic_bounding_surface:
+            elif (
+                material.bounding_cam_clay
+                or material.j2_cyclic_bounding_surface
+                or material.cyc_liq_cp
+            ):
                 if elem.type != "stdBrick" and not (
                     elem.type == "SSPquad" and elem.formulation == "PlaneStrain"
                 ):
-                    abort("bounding-surface soil material requires PlaneStrain SSPquad or stdBrick")
+                    abort("soil material requires PlaneStrain SSPquad or stdBrick")
             elif material.pimy_index >= 0 or material.pdmy_index >= 0:
                 if material.type == "InitialStateAnalysisWrapper" or not (
                     (
@@ -2375,9 +2383,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             var mat = typed_materials_by_id[elem.material]
             if mat.id < 0:
                 abort("material not found")
-            if mat.bounding_cam_clay or mat.j2_cyclic_bounding_surface:
+            if mat.bounding_cam_clay or mat.j2_cyclic_bounding_surface or mat.cyc_liq_cp:
                 if is_triangle or elem.formulation != "PlaneStrain":
-                    abort("bounding-surface soil material requires PlaneStrain quad")
+                    abort("soil material requires PlaneStrain quad")
             elif mat.pimy_index >= 0 or mat.pdmy_index >= 0:
                 if is_triangle or elem.formulation != "PlaneStrain" or mat.soil_dimensions != 2:
                     abort("fourNodeQuad soil material requires 2D PlaneStrain")

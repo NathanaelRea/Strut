@@ -77,7 +77,11 @@ struct QuadAssemblyEntry(Copyable, Movable):
         self.pressure_dependent_definition = material.pdmy_index
         self.stage = 0
         self.soil_points = SoilMaterialPoints(
-            material.bounding_cam_clay, material.j2_cyclic_bounding_surface, 4
+            material.bounding_cam_clay,
+            material.j2_cyclic_bounding_surface,
+            4,
+            cyc_liq_cp_definition=material.cyc_liq_cp,
+            plane_strain=True,
         )
         self.body_x = elem.quad_body_x
         self.body_y = elem.quad_body_y
@@ -277,7 +281,11 @@ struct SurfaceAssemblyCache(Movable):
                 or Bool(material.bounding_cam_clay)
                 or Bool(material.j2_cyclic_bounding_surface)
             )
-            self.has_soil_points = self.has_soil_points or Bool(material.pressure_dependent_elastic)
+            self.has_soil_points = (
+                self.has_soil_points
+                or Bool(material.pressure_dependent_elastic)
+                or Bool(material.cyc_liq_cp)
+            )
             if (
                 material.j2_cyclic_bounding_surface
                 and material.j2_cyclic_bounding_surface.value().viscosity != 0.0
@@ -644,6 +652,18 @@ struct SurfaceAssemblyCache(Movable):
             ref soil = self.continuum.entries[i].element.soil
             if soil:
                 _update_bounding_surface_stage(soil.value().soil_points, stage, cam_clay)
+
+    def update_cyc_liq_cp_stage(mut self, stage: Int):
+        for i in range(len(self.quads)):
+            self.quads[i].soil_points.update_cyc_liq_cp_stage(stage)
+        for i in range(len(self.up_quads)):
+            self.up_quads[i].soil_points.update_cyc_liq_cp_stage(stage)
+        for i in range(len(self.up_bricks)):
+            self.up_bricks[i].soil_points.update_cyc_liq_cp_stage(stage)
+        for i in self.continuum.nonlinear:
+            ref soil = self.continuum.entries[i].element.soil
+            if soil:
+                soil.value().soil_points.update_cyc_liq_cp_stage(stage)
 
     def update_soil_parameter(mut self, element: Int, point: Int, name: String, value: Float64):
         if element < len(self.quad_index) and self.quad_index[element] >= 0:

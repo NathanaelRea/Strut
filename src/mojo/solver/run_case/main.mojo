@@ -1218,6 +1218,8 @@ def run_case_input(
                     == "InitialStateAnalysisWrapper" else update.material
                 )
                 shell_cache.update_material_stage(stage_material, update.stage)
+            if stage.cyc_liq_cp_stage:
+                shell_cache.update_cyc_liq_cp_stage(stage.cyc_liq_cp_stage.value())
             if stage.bounding_cam_clay_stage:
                 shell_cache.update_bounding_surface_stage(
                     stage.bounding_cam_clay_stage.value(), True

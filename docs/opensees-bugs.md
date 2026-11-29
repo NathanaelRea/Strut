@@ -88,6 +88,27 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut** Changes body forces and retains the cached solid mass for `PressureDependentElastic3D` density updates.
 - **Tests** The pressure-dependent elastic material supports the update. The current strict parity fixture updates Young's modulus.
 
+## CycLiqCP reads past the plane-strain input vector
+
+- **Source** `material/nD/CycLiqCPPlaneStrain.cpp:100–109`.
+- **Effect** `setTrialStrain` reads slot 3 for shear in a three-component input. In the pinned release binary, the out-of-range read contributed no measurable shear in a confined quad probe.
+- **Strut** Uses zero plane-strain shear in the constitutive update. The three-dimensional update uses all six components.
+- **Tests** `strut_parity_geo_cyc_liq_cp_brick` verifies the three-dimensional shear path. The confined quad probe produced negligible shear and failed to converge in OpenSees.
+
+## CycLiqCP requires a nonzero stress ratio when entering plastic response
+
+- **Source** `material/nD/CycLiqCP.cpp:620–623` and `matrix/Matrix.cpp` in scalar division.
+- **Effect** Direct entry into stage 1 at an isotropic zero deviatoric stress divides by zero while forming the loading normal.
+- **Strut** Reports the zero stress ratio at the same operation.
+- **Tests** `strut_parity_geo_cyc_liq_cp_brick` seeds its stress ratio with an elastic shear step before switching stages.
+
+## CycLiqCP doubles the plastic tangent contraction twice
+
+- **Source** `material/nD/CycLiqCP.cpp:799–811`.
+- **Effect** The plastic correction denominator adds eight times the same stress-flow contraction.
+- **Strut** Reproduces the factor of eight.
+- **Tests** `strut_parity_geo_cyc_liq_cp_brick` enters the plastic shear correction.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

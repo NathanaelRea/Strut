@@ -578,6 +578,7 @@ class TclStrutBuilder:
         self.removed_elements: set[int] = set()
         self.material_stages: dict[int, int] = {}
         self.bounding_cam_clay_stage: int | None = None
+        self.cyc_liq_cp_stage: int | None = None
         self.j2_cyclic_bounding_surface_stage: int | None = None
         self.soil_parameter_updates: list[dict] = []
         self.permeability_parameters: dict[int, tuple[int, str]] = {}
@@ -1915,6 +1916,7 @@ class TclStrutBuilder:
             self.last_stage.get("material_stages") != stage.get("material_stages")
             or self.last_stage.get("bounding_cam_clay_stage")
             != stage.get("bounding_cam_clay_stage")
+            or self.last_stage.get("cyc_liq_cp_stage") != stage.get("cyc_liq_cp_stage")
             or self.last_stage.get("j2_cyclic_bounding_surface_stage")
             != stage.get("j2_cyclic_bounding_surface_stage")
             or "contact_friction" in stage
@@ -3181,6 +3183,35 @@ class TclStrutBuilder:
                 params["rho"] = float(args[4])
             self._upsert_material(
                 {"id": tag, "type": "ElasticIsotropic", "params": params}
+            )
+            return ""
+        if material_type == "CycLiqCP":
+            keys = (
+                "G0",
+                "kappa",
+                "h",
+                "Mfc",
+                "dre1",
+                "Mdc",
+                "dre2",
+                "rdr",
+                "eta",
+                "dir",
+                "ein",
+                "rho",
+            )
+            if len(args) < 13:
+                raise self._error(
+                    "CycLiqCP requires tag, G0, kappa, h, Mfc, dre1, Mdc, dre2, rdr, eta, dir and ein",
+                    "nDMaterial",
+                    args,
+                )
+            self._upsert_material(
+                {
+                    "id": tag,
+                    "type": material_type,
+                    "params": dict(zip(keys, map(float, args[2:]))),
+                }
             )
             return ""
         if material_type == "PressureDependentElastic3D":
@@ -8543,6 +8574,8 @@ class TclStrutBuilder:
             ]
         if self.bounding_cam_clay_stage is not None:
             stage["bounding_cam_clay_stage"] = self.bounding_cam_clay_stage
+        if self.cyc_liq_cp_stage is not None:
+            stage["cyc_liq_cp_stage"] = self.cyc_liq_cp_stage
         if self.j2_cyclic_bounding_surface_stage is not None:
             stage["j2_cyclic_bounding_surface_stage"] = (
                 self.j2_cyclic_bounding_surface_stage
@@ -8908,6 +8941,14 @@ class TclStrutBuilder:
         material = self.materials_by_id.get(tag)
         if material is None:
             # OpenSees registers a domain parameter even when no element matches the tag.
+            return ""
+        if material["type"] == "CycLiqCP":
+            if any(
+                elem.get("material") == tag
+                and elem["type"] in _SOLID_INTEGRATION_POINTS
+                for elem in self.elements
+            ):
+                self.cyc_liq_cp_stage = stage
             return ""
         if material["type"] == "J2CyclicBoundingSurface":
             if any(

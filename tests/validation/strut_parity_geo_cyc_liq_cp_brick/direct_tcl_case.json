@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_cyc_liq_cp_brick",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/cyc_liq_cp_brick.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "CycLiqCP brick with elastic shear initialization, a plastic stage switch and constant-volume cyclic shear."
+}
