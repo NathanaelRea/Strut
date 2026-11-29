@@ -67,6 +67,20 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** The initial-state wrapper in this u-p coupling path remains unsupported.
 - **Tests:** The active `strut_parity_geo_liq_springs_quad_up` fixture uses bare `PressureDependMultiYield02` material.
 
+## Liquefied spring instances share the most recently constructed source mode
+
+- **Source:** `material/uniaxial/PY/PyLiq1.cpp:74–75,145–169,199–224` and `material/uniaxial/PY/TzLiq1.cpp:44–45,115–134,163–194`.
+- **Effect:** A single variable per family selects soil-element or TimeSeries lookup for all instances. Constructing a TimeSeries instance after creating an attached instance made the pinned binary segfault when the attached instance entered liquefaction. This occurred independently for both families.
+- **Strut:** Stores the source on each material so an unused TimeSeries definition cannot alter an attached spring.
+- **Tests:** Strict attached and TimeSeries cases run independently. A local Strut probe verified byte-for-byte identical attached histories after adding the otherwise unused TimeSeries definition for each family.
+
+## InitialStateAnalysis off leaves an active Newmark integrator's history intact
+
+- **Source:** `domain/domain/Domain.cpp:2214–2244` and `analysis/integrator/Newmark.cpp:211–251`.
+- **Effect:** The domain reverts its nodes and elements, but Newmark keeps its own displacement, velocity, and acceleration vectors. A continuing transient analysis and a new analysis after `wipeAnalysis` therefore use different predictor histories.
+- **Strut:** The reset captures the SSPquadUP wrapper offset and restarts element history. It preserves Newmark's kinematic vectors when the imported Tcl script continues the active integrator.
+- **Tests:** `strut_parity_geo_liq_springs_sspquadup_wrapper_higher_order` continues Newmark after reset. `strut_parity_geo_liq_springs_sspquadup_wrapper_restart` recreates it. Both compare attached spring trajectories, effective stress, and pore pressure.
+
 ## SSPquadUP lower-side pressure is applied to a pore-pressure DOF
 
 - **Source:** `element/UWelements/SSPquadUP.cpp:1318`.

@@ -811,9 +811,7 @@ struct SurfaceAssemblyCache(Movable):
         for i in range(len(entry.solid_points)):
             ref state = entry.pdmy[i]
             if updated:
-                state.set_trial_strain(
-                    definition, entry.stage, entry.solid_points[i].strain(entry.nodes, local_u)
-                )
+                state.set_trial_strain(definition, entry.stage, entry.material_strain(i, local_u))
             var stress = state.stress_t.vector()
             mean += weight * ((2.0 / 3.0) * stress[0] + (1.0 / 3.0) * stress[1])
 
@@ -947,6 +945,8 @@ struct SurfaceAssemblyCache(Movable):
         return len(self.pimy_definitions) > 0 or len(self.pdmy_definitions) > 0
 
     def capture_initial_state(mut self):
+        for i in range(len(self.up_quads)):
+            self.up_quads[i].capture_initial_state()
         for i in range(len(self.quads)):
             ref quad = self.quads[i]
             for gp in range(len(quad.initial_state_points)):

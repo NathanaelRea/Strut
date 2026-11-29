@@ -1431,6 +1431,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
     var has_initial_state_reset: Bool
     var contact_friction: Optional[Bool]
     var capture_initial_state: Bool
+    var preserve_newmark_on_initial_state_reset: Bool
     var removed_nodes: List[Int]
     var removed_elements: List[Int]
     var permeability_updates: List[PermeabilityUpdate]
@@ -1462,6 +1463,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.has_initial_state_reset = False
         self.contact_friction = None
         self.capture_initial_state = False
+        self.preserve_newmark_on_initial_state_reset = False
         self.removed_nodes = []
         self.removed_elements = []
         self.permeability_updates = []
@@ -1493,6 +1495,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.has_initial_state_reset = copy.has_initial_state_reset
         self.contact_friction = copy.contact_friction
         self.capture_initial_state = copy.capture_initial_state
+        self.preserve_newmark_on_initial_state_reset = copy.preserve_newmark_on_initial_state_reset
         self.removed_nodes = copy.removed_nodes.copy()
         self.removed_elements = copy.removed_elements.copy()
         self.permeability_updates = copy.permeability_updates.copy()
@@ -3633,6 +3636,9 @@ def parse_stage_input_from_native(
     if _json_has_key(doc, stage_index, "contact_friction"):
         stage.contact_friction = _json_get_bool(doc, stage_index, "contact_friction", True)
     stage.capture_initial_state = _json_get_bool(doc, stage_index, "initial_state_reset", False)
+    stage.preserve_newmark_on_initial_state_reset = _json_get_bool(
+        doc, stage_index, "preserve_newmark_on_initial_state_reset", False
+    )
     var removed_nodes = _json_key(doc, stage_index, "remove_nodes")
     if _json_has_value(doc, removed_nodes):
         for i in range(_json_expect_array_len(doc, removed_nodes, "removed nodes")):

@@ -3,6 +3,7 @@ from std.os import abort
 from std.utils import StaticTuple
 
 from elements.quad4 import PlaneMatrix, quad4_elastic_tangent, quad4_plane_tangent
+from materials.initial_state_analysis import InitialStateAnalysisPoint
 from elements.quad_up import (
     QuadUPPoint,
     QuadUPShape,
@@ -55,6 +56,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
     var damping: List[Float64]
     var solid_row_mass: QuadUPVector
     var initial_stiffness: List[Float64]
+    var initial_state: Optional[InitialStateAnalysisPoint]
 
     def __init__(
         out self,
@@ -68,7 +70,8 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         pdmy_definitions: List[PressureDependMultiYieldDef],
     ):
         self.element = element
-        self.material = elem.material
+        var wrapped = material.type == "InitialStateAnalysisWrapper"
+        self.material = material.base_material if wrapped else elem.material
         self.stage = 0
         self.stabilized = elem.type == "SSPquadUP"
         self.stabilization = []
@@ -100,6 +103,9 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         self.pdmy = []
         self.elastic_tangent = PlaneMatrix(fill=0.0)
         self.initial_stiffness = []
+        self.initial_state = None
+        if wrapped:
+            self.initial_state = InitialStateAnalysisPoint()
         if self.pimy_definition >= 0:
             for _ in range(len(self.solid_points)):
                 self.pimy.append(
@@ -321,7 +327,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         var tangent = self.elastic_tangent
         for i in range(len(self.solid_points)):
             var point = self.solid_points[i]
-            var strain = point.strain(self.nodes, u)
+            var strain = self.material_strain(i, u)
             var stress = SoilVector(fill=0.0)
             if self.pimy_definition >= 0:
                 ref definition = pimy_definitions[self.pimy_definition]
@@ -347,6 +353,23 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                 force[row + 1] += point.weight * (point.dy[j] * stress[1] + point.dx[j] * stress[3])
             if form_tangent:
                 point.add_stiffness(self.nodes, self.dofs, tangent, matrix)
+
+    def material_strain(self, point: Int, u: QuadUPVector) -> SoilVector:
+        var strain = self.solid_points[point].strain(self.nodes, u)
+        if self.initial_state:
+            return self.initial_state.value().material_strain(strain)
+        return strain
+
+    def capture_initial_state(mut self):
+        if self.initial_state:
+            var strain = (
+                self.pimy[0].strain_c if self.pimy_definition
+                >= 0 else self.pdmy[0].strain_c.vector()
+            )
+            if self.pdmy_definition >= 0:
+                for i in range(3, 6):
+                    strain[i] *= 2.0
+            self.initial_state.value().capture(strain)
 
     def stabilized_stiffness(
         mut self,

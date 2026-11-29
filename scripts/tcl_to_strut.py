@@ -582,6 +582,7 @@ class TclStrutBuilder:
         self.pending_time_reset = False
         self.initial_state_analysis = False
         self.pending_initial_state_reset: bool | None = None
+        self.preserve_newmark_on_initial_state_reset = False
         self.pending_node_removals: list[int] = []
         self.pending_element_removals: list[int] = []
         self.pending_contact_friction: bool | None = None
@@ -2934,6 +2935,7 @@ class TclStrutBuilder:
         self.pending_time_reset = False
         self.initial_state_analysis = False
         self.pending_initial_state_reset = None
+        self.preserve_newmark_on_initial_state_reset = False
         self.pending_node_removals.clear()
         self.pending_element_removals.clear()
         self.pending_contact_friction = None
@@ -7002,6 +7004,8 @@ class TclStrutBuilder:
                         "include_time": include_time,
                     }
                     recorder.update(sampling)
+                    if "precision" in options:
+                        recorder["precision"] = options["precision"]
                     if len(remainder) == 4 and typ == "quad_stress":
                         recorder["stress_components"] = int(remainder[3])
                     self._append_recorder(recorder)
@@ -8110,6 +8114,7 @@ class TclStrutBuilder:
                 )
 
     def _cmd_integrator(self, *args: str) -> str:
+        self.preserve_newmark_on_initial_state_reset = False
         if not args:
             raise self._error("integrator type is required", "integrator", args)
         self.load_control_has_run = False
@@ -8300,6 +8305,7 @@ class TclStrutBuilder:
         raise self._error(f"unsupported integrator `{args[0]}`", "integrator", args)
 
     def _cmd_analysis(self, *args: str) -> str:
+        self.preserve_newmark_on_initial_state_reset = False
         if len(args) != 1 or args[0] not in {"Static", "Transient"}:
             raise self._error("analysis must be Static or Transient", "analysis", args)
         self.analysis_type = args[0]
@@ -8838,7 +8844,10 @@ class TclStrutBuilder:
             self.pending_recorders = []
         if self.pending_initial_state_reset is not None:
             stage["initial_state_reset"] = self.pending_initial_state_reset
+            if self.preserve_newmark_on_initial_state_reset:
+                stage["preserve_newmark_on_initial_state_reset"] = True
             self.pending_initial_state_reset = None
+            self.preserve_newmark_on_initial_state_reset = False
         if self.pending_node_removals:
             stage["remove_nodes"] = self.pending_node_removals
             self.pending_node_removals = []
@@ -9101,6 +9110,13 @@ class TclStrutBuilder:
             self.initial_state_analysis = True
         elif args == ("off",):
             self.pending_initial_state_reset = self.initial_state_analysis
+            self.preserve_newmark_on_initial_state_reset = (
+                self.analysis_type == "Transient"
+                and self.integrator is not None
+                and self.integrator["type"] == "Newmark"
+                and self.last_stage is not None
+                and self.last_stage["analysis"]["type"].startswith("transient_")
+            )
             self.initial_state_analysis = False
             self.current_time = 0.0
             self.pending_time_reset = True
@@ -9147,6 +9163,7 @@ class TclStrutBuilder:
         return ""
 
     def _cmd_wipe_analysis(self, *args: str) -> str:
+        self.preserve_newmark_on_initial_state_reset = False
         if args:
             raise self._error("wipeAnalysis takes no arguments", "wipeAnalysis", args)
         self.constraints_handler = None

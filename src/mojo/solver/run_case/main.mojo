@@ -100,6 +100,7 @@ from solver.run_case.load_state import (
     build_active_element_load_state,
     build_active_nodal_load,
 )
+from materials.uniaxial.core import CoupledForceHistory, UniMaterialState
 from solver.run_case.loader import load_case_state_from_input, resolve_uniform_excitations
 from solver.run_case.precheck import precheck_case_input_native
 from solver.run_case.quad_stage_domain import QuadStageDomain
@@ -1174,9 +1175,21 @@ def run_case_input(
                 has_removed_entities = True
             if stage.has_initial_state_reset:
                 if len(shell_cache.quads) + len(shell_cache.contacts) + len(
-                    frame2d_elem_indices
-                ) != len(typed_elements):
+                    shell_cache.up_quads
+                ) + len(frame2d_elem_indices) + len(zero_length_elem_indices) != len(
+                    typed_elements
+                ):
                     abort("InitialStateAnalysis reset requires a planar quad/beam/contact domain")
+                for e in zero_length_elem_indices:
+                    for i in range(elem_uniaxial_counts[e]):
+                        var p = elem_uniaxial_state_ids[elem_uniaxial_offsets[e] + i]
+                        ref definition = uniaxial_defs[uniaxial_state_defs[p]]
+                        var reset = UniMaterialState(definition)
+                        if uniaxial_states[p].coupled_force:
+                            reset.coupled_force = CoupledForceHistory()
+                        uniaxial_states[p] = reset^
+                shell_cache.py_liq_stage = 0
+                shell_cache.tz_liq_stage = 0
                 for e in frame2d_elem_indices:
                     ref beam = typed_elements[e]
                     if typed_sections_by_id[beam.section].type != "ElasticSection2d":
@@ -1187,8 +1200,12 @@ def run_case_input(
 
                 if stage.capture_initial_state:
                     shell_cache.capture_initial_state()
-                u = _zero_nodal_force_vector(total_dofs)
-                transient_state = TransientState(total_dofs, len(recorders))
+                if stage.preserve_newmark_on_initial_state_reset:
+                    for i in range(len(transient_state.next_sample_times)):
+                        transient_state.next_sample_times[i] = 0.0
+                else:
+                    u = _zero_nodal_force_vector(total_dofs)
+                    transient_state = TransientState(total_dofs, len(recorders))
                 committed_pattern_scale = 0.0
                 for i in range(len(force_basic_q)):
                     force_basic_q[i] = 0.0

@@ -2288,8 +2288,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             if elem.material < 0 or elem.material >= len(typed_materials_by_id):
                 abort("u-p quadrilateral material not found")
             ref mat = typed_materials_by_id[elem.material]
-            if mat.type == "InitialStateAnalysisWrapper" or mat.type == "FluidSolidPorous":
-                abort(mat.type + " requires a displacement-based quadrilateral")
+            if mat.type == "FluidSolidPorous" or (
+                mat.type == "InitialStateAnalysisWrapper" and elem.type != "SSPquadUP"
+            ):
+                abort(mat.type + " requires a displacement-based quadrilateral or SSPquadUP")
             if mat.type != "ElasticIsotropic" and mat.pimy_index < 0 and mat.pdmy_index < 0:
                 abort("u-p quadrilateral requires ElasticIsotropic or a supported soil material")
             if mat.type != "ElasticIsotropic" and mat.soil_dimensions != 2:

@@ -382,6 +382,7 @@ def _material_dependency_ids(material):
         "PlateFromPlaneStress",
         "PlateRebar",
         "FluidSolidPorous",
+        "InitialStateAnalysisWrapper",
     }:
         dep_id = params.get("material")
         if isinstance(dep_id, int):
@@ -442,6 +443,8 @@ def _emit_time_series(f, ts, case_dir: Path, case_data: dict):
         else:
             raise ValueError("Path time_series requires dt or time")
         line += f"-values {{{_format_list(values)}}} -factor {factor}"
+        if "start_time" in ts:
+            line += f" -startTime {ts['start_time']}"
         if ts.get("use_last", False):
             line += " -useLast"
         f.write(line + "\n")
@@ -1200,8 +1203,10 @@ def main():
         for element in elements
         if element["type"] in {"SSPquad", "SSPquadUP"}
     }
-    ssp_quad_up_tags = {
-        element["id"] for element in elements if element["type"] == "SSPquadUP"
+    quad_up_tags = {
+        element["id"]
+        for element in elements
+        if element["type"] in {"quadUP", "9_4_QuadUP", "SSPquadUP"}
     }
     sections = {sec["id"]: sec for sec in data.get("sections", [])}
     materials = {mat["id"]: mat for mat in data.get("materials", [])}
@@ -1770,6 +1775,71 @@ def main():
                     f.write(
                         f"uniaxialMaterial ViscousDamper {mat['id']} {K} {C} {alpha}\n"
                     )
+            elif mat["type"] == "InitialStateAnalysisWrapper":
+                f.write(
+                    f"nDMaterial InitialStateAnalysisWrapper {mat['id']} "
+                    f"{params['material']} {params.get('nd', 2)}\n"
+                )
+            elif mat["type"] in {
+                "PressureDependMultiYield",
+                "PressureDependMultiYield02",
+            }:
+                variant_02 = mat["type"].endswith("02")
+                prefix = (
+                    ("nd", 2),
+                    ("rho", 0.0),
+                    ("G", 0.0),
+                    ("K", 0.0),
+                    ("friction_angle", 0.0),
+                    ("peak_shear_strain", 0.0),
+                    ("reference_pressure", 100.0),
+                    ("pressure_exponent", 0.0),
+                    ("phase_angle", 0.0),
+                    ("contraction", 0.0),
+                )
+                if variant_02:
+                    prefix += (
+                        ("contraction3", 0.0),
+                        ("dilate1", 0.0),
+                        ("dilate3", 0.0),
+                    )
+                    suffix = (
+                        ("contraction2", 5.0),
+                        ("dilate2", 3.0),
+                        ("liquefy1", 1.0),
+                        ("liquefy2", 0.0),
+                    )
+                else:
+                    prefix += (
+                        ("dilate1", 0.0),
+                        ("dilate2", 0.0),
+                        ("liquefy_pressure", 0.0),
+                        ("liquefy_size", 0.0),
+                        ("liquefy_translation", 0.0),
+                    )
+                    suffix = ()
+                suffix += (
+                    ("void_ratio", 0.6),
+                    ("vol_limit1", 0.9),
+                    ("vol_limit2", 0.02),
+                    ("vol_limit3", 0.7),
+                    ("atmospheric_pressure", 101.0),
+                    ("cohesion", 0.1 if variant_02 else 0.3),
+                    ("hv", 0.0),
+                    ("pv", 1.0),
+                )
+                values = [params.get(key, default) for key, default in prefix]
+                curve = params.get("reduction_curve", [])
+                if len(curve) % 2:
+                    raise ValueError("soil reduction curves require pairs of values")
+                values.append(
+                    -(len(curve) // 2) if curve else params.get("yield_surfaces", 20)
+                )
+                values.extend(curve)
+                values.extend(params.get(key, default) for key, default in suffix)
+                f.write(
+                    f"nDMaterial {mat['type']} {mat['id']} {_format_list(values)}\n"
+                )
             elif mat["type"] == "FluidSolidPorous":
                 values = [params[name] for name in ("nd", "material", "bulkModulus")]
                 if "atmPressure" in params:
@@ -2514,6 +2584,24 @@ def main():
                 if mass != 0.0:
                     line += f" -mass {mass}"
                 f.write(line + "\n")
+            elif elem["type"] in {"quadUP", "9_4_QuadUP"}:
+                fields = (
+                    "thickness",
+                    "material",
+                    "fluid_bulk",
+                    "fluid_density",
+                    "perm_x",
+                    "perm_y",
+                )
+                options = ("body_x", "body_y")
+                if elem["type"] == "quadUP":
+                    options += ("pressure",)
+                values = [elem[key] for key in fields]
+                values.extend(elem.get(key, 0.0) for key in options)
+                f.write(
+                    f"element {elem['type']} {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{_format_list(values)}\n"
+                )
             elif elem["type"] == "SSPquadUP":
                 fields = (
                     "thickness",
@@ -2742,6 +2830,18 @@ def main():
                 if stage_type is None:
                     raise ValueError("analysis.stages[].analysis missing type")
 
+                preserve_newmark = stage.get(
+                    "preserve_newmark_on_initial_state_reset", False
+                )
+                if "initial_state_reset" in stage:
+                    if stage_idx == 0 and stage["initial_state_reset"]:
+                        f.write("InitialStateAnalysis on\nremove parameter 0\n")
+                    f.write("InitialStateAnalysis off\nremove parameter 0\n")
+                if stage_idx + 1 < len(stages) and stages[stage_idx + 1].get(
+                    "initial_state_reset", False
+                ):
+                    f.write("InitialStateAnalysis on\nremove parameter 0\n")
+
                 for update in stage.get("material_stages", []):
                     material, value = update["material"], update["stage"]
                     if material_stages.get(material) != value:
@@ -2751,7 +2851,7 @@ def main():
                         material_stages[material] = value
                 for update in stage.get("permeability_updates", []):
                     element = update["element"]
-                    if element in ssp_quad_up_tags:
+                    if element in quad_up_tags:
                         axis = {"x": "hPerm", "y": "vPerm"}[update["axis"]]
                         f.write(
                             f"parameter {next_parameter_tag} element {element} {axis}\n"
@@ -2903,9 +3003,10 @@ def main():
                 )
                 if bool(stage.get("initialize", False)):
                     f.write("initialize\n")
-                f.write(_constraints_line(stage_analysis, stage_constraints) + "\n")
-                f.write(f"numberer {stage_numberer}\n")
-                f.write(stage_system_line + "\n")
+                if not preserve_newmark:
+                    f.write(_constraints_line(stage_analysis, stage_constraints) + "\n")
+                    f.write(f"numberer {stage_numberer}\n")
+                    f.write(stage_system_line + "\n")
 
                 stage_steps = int(stage_analysis.get("steps", 1))
                 if "start_time" in stage_analysis:
@@ -2936,7 +3037,9 @@ def main():
                 stage_dt = None
                 stage_static_nl_post_lines = None
                 stage_transient_nl_emits_analyze = True
-                if stage_type == "static_linear":
+                if preserve_newmark:
+                    stage_dt = float(stage_analysis["dt"])
+                elif stage_type == "static_linear":
                     f.write("test NormUnbalance 1.0e-12 10\n")
                     f.write("algorithm Linear\n")
                     f.write("integrator LoadControl 1.0\n")
