@@ -4494,6 +4494,31 @@ class TclStrutBuilder:
             # Trusses read the axial material directly; aggregators still need
             # the section itself, so fall through to the generic handler.
             self.axial_section_materials[int(args[1])] = (1.0, int(args[2]))
+        if section_type == "RCSection2d":
+            if len(args) != 14:
+                raise self._error(
+                    "RCSection2d expects tag coreTag coverTag steelTag h b cover Atop Abottom Aside nfcore nfcover nfs",
+                    "section",
+                    args,
+                )
+            materials = dict(
+                zip(("core", "cover_material", "steel"), map(int, args[2:5]))
+            )
+            dimensions = dict(
+                zip(
+                    ("h", "b", "cover", "Atop", "Abottom", "Aside"),
+                    map(float, args[5:11]),
+                )
+            )
+            counts = dict(zip(("nfcore", "nfcover", "nfs"), map(int, args[11:14])))
+            self._upsert_section(
+                {
+                    "id": int(args[1]),
+                    "type": "RCSection2d",
+                    "params": {**materials, **dimensions, **counts},
+                }
+            )
+            return ""
         if section_type in {"WFSection2d", "WSection2d"}:
             positional = []
             flags: dict[str, Any] = {}

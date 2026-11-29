@@ -24,7 +24,11 @@ from std.memory import ArcPointer
 from std.os import abort
 from elements.hinge_radau2d import HingeRadau2d
 from elements.force_beam_column_cbdi import CbdiSettings
-from sections.section_integration_2d import wide_flange_fibers
+from sections.section_integration_2d import (
+    IntegratedFiber,
+    reinforced_concrete_fibers,
+    wide_flange_fibers,
+)
 from sections.thermal_profile2d import ThermalProfile2d
 
 from materials.fsam import FSAMInput
@@ -2527,6 +2531,22 @@ def _json_get_int(
     return _json_int_value(doc, node_index, String(key))
 
 
+def _append_integrated_section_fibers(
+    mut case_input: CaseInput,
+    mut parsed: SectionInput,
+    integrated: List[IntegratedFiber],
+):
+    parsed.fiber_offset = len(case_input.fibers)
+    parsed.fiber_count = len(integrated)
+    for fiber in integrated:
+        var item = FiberInput()
+        item.y = fiber.y
+        item.z = fiber.z
+        item.area = fiber.area
+        item.material = fiber.material
+        case_input.fibers.append(item)
+
+
 def _json_get_bool(
     doc: JsonDocument, object_index: Int, key: StringSpan, default: Bool
 ) raises -> Bool:
@@ -3918,15 +3938,28 @@ def parse_case_input_native_from_source(
                     _json_get_int(doc, params, "nfbf", 1),
                     _json_get_int(doc, params, "nftw", 1),
                 )
-                parsed.fiber_offset = len(case_input.fibers)
-                parsed.fiber_count = len(integrated)
-                for fiber in integrated:
-                    var item = FiberInput()
-                    item.y = fiber.y
-                    item.z = fiber.z
-                    item.area = fiber.area
-                    item.material = fiber.material
-                    case_input.fibers.append(item)
+                _append_integrated_section_fibers(case_input, parsed, integrated)
+                case_input.sections.append(parsed)
+                continue
+            if parsed.type == "RCSection2d":
+                if case_input.model.ndm != 2:
+                    abort("RCSection2d requires a 2D model")
+                parsed.type = "FiberSection2d"
+                var integrated = reinforced_concrete_fibers(
+                    _json_get_int(doc, params, "core", -1),
+                    _json_get_int(doc, params, "cover_material", -1),
+                    _json_get_int(doc, params, "steel", -1),
+                    _json_get_float(doc, params, "h", 0.0),
+                    _json_get_float(doc, params, "b", 0.0),
+                    _json_get_float(doc, params, "cover", 0.0),
+                    _json_get_float(doc, params, "Atop", 0.0),
+                    _json_get_float(doc, params, "Abottom", 0.0),
+                    _json_get_float(doc, params, "Aside", 0.0),
+                    _json_get_int(doc, params, "nfcore", 1),
+                    _json_get_int(doc, params, "nfcover", 1),
+                    _json_get_int(doc, params, "nfs", 2),
+                )
+                _append_integrated_section_fibers(case_input, parsed, integrated)
                 case_input.sections.append(parsed)
                 continue
             if parsed.type == "NDFiberSection2d" or parsed.type == "NDFiberSection3d":

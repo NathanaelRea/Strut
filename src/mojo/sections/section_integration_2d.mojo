@@ -54,3 +54,69 @@ def wide_flange_fibers(
         var fiber = fibers[i]
         fibers.append(IntegratedFiber(-fiber.y, fiber.z, fiber.area, fiber.material))
     return fibers^
+
+
+def reinforced_concrete_fibers(
+    core: Int,
+    cover_material: Int,
+    steel: Int,
+    depth: Float64,
+    width: Float64,
+    cover: Float64,
+    top_bar_area: Float64,
+    bottom_bar_area: Float64,
+    side_bar_area: Float64,
+    core_count: Int,
+    cover_count: Int,
+    steel_count: Int,
+) -> List[IntegratedFiber]:
+    var inner_depth = depth - 2.0 * cover
+    var inner_width = width - 2.0 * cover
+    if cover < 0.0 or inner_depth <= 0.0 or inner_width < 0.0:
+        abort("RCSection2d requires a nonnegative cover and positive core depth")
+    if min(top_bar_area, min(bottom_bar_area, side_bar_area)) < 0.0:
+        abort("RCSection2d reinforcement area cannot be negative")
+
+    var ncore = max(1, core_count)
+    var ncover = max(1, cover_count)
+    var nsteel = max(2, steel_count)
+    var fibers: List[IntegratedFiber] = []
+    var dy = inner_depth / Float64(ncore)
+    var y_start = 0.5 * (inner_depth - dy)
+    var core_area = inner_width * inner_depth / Float64(ncore)
+    var side_cover_area = (2.0 * cover) * inner_depth / Float64(ncore)
+    if core_area != 0.0:
+        for i in range(ncore):
+            fibers.append(IntegratedFiber(y_start - dy * Float64(i), 0.0, core_area, core))
+    if side_cover_area != 0.0:
+        for i in range(ncore):
+            fibers.append(
+                IntegratedFiber(y_start - dy * Float64(i), 0.0, side_cover_area, cover_material)
+            )
+
+    var end_cover_area = cover * width / Float64(ncover)
+    if end_cover_area != 0.0:
+        dy = cover / Float64(ncover)
+        y_start = 0.5 * (depth - dy)
+        for i in range(ncover):
+            fibers.append(
+                IntegratedFiber(y_start - dy * Float64(i), 0.0, end_cover_area, cover_material)
+            )
+        for i in range(ncover):
+            fibers.append(
+                IntegratedFiber(-(y_start - dy * Float64(i)), 0.0, end_cover_area, cover_material)
+            )
+
+    var top_y = 0.5 * depth - cover
+    var bottom_y = -0.5 * depth + cover
+    if top_bar_area != 0.0:
+        fibers.append(IntegratedFiber(top_y, 0.0, Float64(nsteel) * top_bar_area, steel))
+    if bottom_bar_area != 0.0:
+        fibers.append(IntegratedFiber(bottom_y, 0.0, Float64(nsteel) * bottom_bar_area, steel))
+    if side_bar_area != 0.0:
+        var spacing = inner_depth / Float64(nsteel - 1)
+        for i in range(1, nsteel - 1):
+            fibers.append(
+                IntegratedFiber(bottom_y + spacing * Float64(i), 0.0, 2.0 * side_bar_area, steel)
+            )
+    return fibers^

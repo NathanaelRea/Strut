@@ -588,3 +588,12 @@ generalized deformations.
 `nfbf` and web-thickness subdivisions `nftw` default to one. Tcl accepts
 `WFSection2d` and `WSection2d`. The `-nd alpha` option maps to
 `params.alpha` and uses the coupled nD beam-column path.
+
+### RCSection2d
+
+`RCSection2d` uses the uniaxial material IDs `params.core`,
+`cover_material`, and `steel`. Geometry uses `h`, `b`, and `cover`.
+The per-bar reinforcement areas are `Atop`, `Abottom`, and `Aside`.
+OpenSees uses at least one subdivision for `nfcore` and `nfcover`
+and at least two bars for `nfs`. The section integrates concrete slices
+across the depth and places the steel at the face and side bar elevations.
