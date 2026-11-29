@@ -1662,7 +1662,12 @@ def main():
                     f.write(
                         f"uniaxialMaterial Concrete02 {mat['id']} {fpc} {epsc0} {fpcu} {epscu}\n"
                     )
-            elif mat["type"] in {"Bilin", "Hysteretic", "ModIMKPeakOriented"}:
+            elif mat["type"] in {
+                "Bilin",
+                "Bilin02",
+                "Hysteretic",
+                "ModIMKPeakOriented",
+            }:
                 values = " ".join(map(str, params["values"]))
                 f.write(f"uniaxialMaterial {mat['type']} {mat['id']} {values}\n")
             elif mat["type"] == "Fatigue":

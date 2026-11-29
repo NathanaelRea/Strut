@@ -44,6 +44,7 @@ struct BilinParameters(ImplicitlyCopyable, Movable):
     var PDPlus: Float64
     var PDNeg: Float64
     var nFactor: Float64
+    var update_capping_slope: Bool
 
     def __init__(out self):
         self = Self(Array[Float64, 24](fill=0.0))
@@ -73,6 +74,7 @@ struct BilinParameters(ImplicitlyCopyable, Movable):
         self.PDPlus = values[21]
         self.PDNeg = values[22]
         self.nFactor = values[23]
+        self.update_capping_slope = True
 
 
 struct BilinHistory(ImplicitlyCopyable, Movable):
@@ -950,20 +952,21 @@ struct BilinHistory(ImplicitlyCopyable, Movable):
                     self.capSlopeNeg = -1.0e-6
                     self.flagstopdeg = 1
                 else:
-                    self.capSlopeNeg = (
-                        self.capSlopeOrigNeg
-                        * (1 + params.nFactor)
-                        / (1 + self.capSlopeOrigNeg * params.nFactor)
-                    )
-                    self.capSlopeNeg = self.capSlopeNeg * (
-                        abs(
-                            (params.KNeg * params.My_neg - self.fyNeg)
-                            / (params.KNeg * params.My_neg - params.My_neg)
+                    if params.update_capping_slope:
+                        self.capSlopeNeg = (
+                            self.capSlopeOrigNeg
+                            * (1 + params.nFactor)
+                            / (1 + self.capSlopeOrigNeg * params.nFactor)
                         )
-                    )
-                    self.capSlopeNeg = self.capSlopeNeg / (
-                        1 + params.nFactor * (1 - self.capSlopeNeg)
-                    )
+                        self.capSlopeNeg = self.capSlopeNeg * (
+                            abs(
+                                (params.KNeg * params.My_neg - self.fyNeg)
+                                / (params.KNeg * params.My_neg - params.My_neg)
+                            )
+                        )
+                        self.capSlopeNeg = self.capSlopeNeg / (
+                            1 + params.nFactor * (1 - self.capSlopeNeg)
+                        )
                     if self.capSlopeNeg >= 0:
                         self.capSlopeNeg = -1.0e-6
                 self.dyNeg = self.fyNeg / self.Ke
@@ -1016,18 +1019,19 @@ struct BilinHistory(ImplicitlyCopyable, Movable):
                     self.capSlope = -1.0e-6
                     self.flagstopdeg = 1
                 else:
-                    self.capSlope = (
-                        self.capSlopeOrig
-                        * (1 + params.nFactor)
-                        / (1 + self.capSlopeOrig * params.nFactor)
-                    )
-                    self.capSlope = self.capSlope * (
-                        abs(
-                            (params.KPos * params.My_pos - self.fyPos)
-                            / (params.KPos * params.My_pos - params.My_pos)
+                    if params.update_capping_slope:
+                        self.capSlope = (
+                            self.capSlopeOrig
+                            * (1 + params.nFactor)
+                            / (1 + self.capSlopeOrig * params.nFactor)
                         )
-                    )
-                    self.capSlope = self.capSlope / (1 + params.nFactor * (1 - self.capSlope))
+                        self.capSlope = self.capSlope * (
+                            abs(
+                                (params.KPos * params.My_pos - self.fyPos)
+                                / (params.KPos * params.My_pos - params.My_pos)
+                            )
+                        )
+                        self.capSlope = self.capSlope / (1 + params.nFactor * (1 - self.capSlope))
                     if self.capSlope >= 0:
                         self.capSlope = -1.0e-6
                 self.dyPos = self.fyPos / self.Ke
