@@ -43,6 +43,7 @@ Minimum required fields (v1.0):
   - `Concrete04` takes `fpc`, `epsc0`, `epscu` and `Ec`, with optional `ft` and `etu` as a pair. The optional terminal tensile stress ratio `beta` defaults to `0.1`.
   - `Concrete06` takes `fc`, `eo`, `r`, `k`, `alphaC`, `fcr`, `ecr`, `b` and `alphaT`.
   - `Steel4` uses 25 normalized `params.values` entries. They contain yield stress and elastic modulus, four kinematic numbers for each direction, five positive and four negative isotropic numbers, two ultimate-strength numbers for each direction, memory size, and initial stress.
+  - `RambergOsgoodSteel` takes `Fy`, `E0`, `a`, and `n`. The pinned OpenSees 3.8.0 factory rejects the command. Strut tests the cyclic response against hand-derived values.
   - `SteelMP` takes `Fy`, `E0`, and `b`. The optional parameters `R0`, `cR1`, `cR2`, `a1`, and `a2` default to 20, 18.5, 0.15, 0, and 0. Tcl supplies these five as a group.
   - `BoucWen` takes `alpha`, `k0`, `n`, `gamma`, `beta`, `A0`, `deltaA`, `deltaNu` and `deltaEta`. Optional `tolerance` and `maxIterations` default to `1e-8` and `20`.
   - `SelfCentering` takes `k1`, `k2`, `ActF` and `beta`. The optional slip deformation `SlipDef`, bearing deformation `BearDef`, and bearing stiffness ratio `rBear` default to zero.

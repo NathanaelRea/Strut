@@ -1245,6 +1245,8 @@ class TclStrutBuilder:
             )
         if mat_type == "Steel4":
             return params["values"][1]
+        if mat_type == "RambergOsgoodSteel":
+            return params["E0"]
         if mat_type == "SteelMP":
             return params["E0"]
         if mat_type == "BoucWen":
@@ -4286,6 +4288,14 @@ class TclStrutBuilder:
                     initial_stress,
                 ]
             }
+        elif mat_type == "RambergOsgoodSteel":
+            if len(args) < 6:
+                raise self._error(
+                    "RambergOsgoodSteel expects tag Fy E0 a n",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(zip(("Fy", "E0", "a", "n"), map(float, args[2:6])))
         elif mat_type == "SteelMP":
             count = len(args) - 2
             if count < 3 or 6 <= count < 8:

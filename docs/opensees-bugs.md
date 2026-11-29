@@ -60,3 +60,10 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect:** When the strain increment is at most machine epsilon, the trial call restores committed history but leaves stress and tangent from the previous trial. The Tcl factory at lines 68–78 also ignores one or two trailing optional arguments before switching to a five-number read.
 - **Strut:** reproduces both behaviors.
 - **Tests:** `strut_parity_material_steel_mp` covers the cyclic constitutive path.
+
+## RambergOsgoodSteel indexes past its Newton scratch array
+
+- **Source:** `material/uniaxial/RambergOsgoodSteel.cpp:252–276`.
+- **Effect:** The iteration that reaches the limit writes and reads `trialSig[1000]` in a 1000-entry array before checking the limit.
+- **Strut:** computes the same 999 scalar Newton updates without array indexing.
+- **Tests:** `tests/mojo/ramberg_osgood_steel_path.mojo` exercises convergent cyclic loading. The pinned Tcl factory rejects the command before parsing parameters at lines 51–61, so the test uses hand-derived stresses and tangents.

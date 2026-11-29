@@ -365,6 +365,21 @@ def _set_trial_component(
         state.sig_t = response[1]
         state.tangent_t = response[2]
         return
+    if mat_def.mat_type == UniMaterialTypeTag.RambergOsgoodSteel:
+        state.ramberg_osgood[1] = state.ramberg_osgood[0]
+        var response = state.ramberg_osgood[1].evaluate(
+            mat_def.p0,
+            mat_def.p1,
+            mat_def.p2,
+            mat_def.p3,
+            eps,
+            state.eps_c,
+            state.sig_c,
+        )
+        state.eps_t = eps
+        state.sig_t = response[0]
+        state.tangent_t = response[1]
+        return
     if mat_def.mat_type == UniMaterialTypeTag.SteelMP:
         state.steel_mp[1] = state.steel_mp[0]
         state.eps_t = eps
@@ -708,6 +723,8 @@ def _commit_point[keep_fatigue_stress: Bool = False](mut state: UniMaterialPoint
         state.concrete06[0] = state.concrete06[1]
     if state.material_type == UniMaterialTypeTag.Steel4:
         state.steel4[0].commit()
+    if state.material_type == UniMaterialTypeTag.RambergOsgoodSteel:
+        state.ramberg_osgood[0] = state.ramberg_osgood[1]
     if state.material_type == UniMaterialTypeTag.SteelMP:
         state.steel_mp[0] = state.steel_mp[1]
     if state.material_type == UniMaterialTypeTag.BoucWen:
@@ -760,6 +777,8 @@ def _commit_point[keep_fatigue_stress: Bool = False](mut state: UniMaterialPoint
 def _revert_point(mut state: UniMaterialPointState):
     if state.fatigue.failed or state.retain_trial_response:
         return
+    if state.material_type == UniMaterialTypeTag.RambergOsgoodSteel:
+        state.ramberg_osgood[1] = state.ramberg_osgood[0]
     if state.material_type == UniMaterialTypeTag.SteelMP:
         state.steel_mp[1] = state.steel_mp[0]
     if state.ratchet:

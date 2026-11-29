@@ -1437,6 +1437,11 @@ def main():
                     str(values[24]),
                 ]
                 f.write(f"uniaxialMaterial Steel4 {mat['id']} {' '.join(tokens)}\n")
+            elif mat["type"] == "RambergOsgoodSteel":
+                values = [params[key] for key in ("Fy", "E0", "a", "n")]
+                f.write(
+                    f"uniaxialMaterial RambergOsgoodSteel {mat['id']} {_format_list(values)}\n"
+                )
             elif mat["type"] == "SteelMP":
                 values = [params[key] for key in ("Fy", "E0", "b")]
                 optional = {"R0": 20.0, "cR1": 18.5, "cR2": 0.15, "a1": 0.0, "a2": 0.0}
