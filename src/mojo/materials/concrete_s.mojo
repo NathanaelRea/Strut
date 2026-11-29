@@ -100,39 +100,40 @@ def concrete_s_set_trial_strain(
     var sx = predictor[0]
     var sy = predictor[1]
     var tau = predictor[2]
-    var equivalent = sqrt(sx * sx - sx * sy + sy * sy + tau * tau * 3.0)
-    var yield_value = equivalent - material.fc
     var mean = 0.5 * (sx + sy)
     var diff = 0.5 * (sx - sy)
     var radius = sqrt(diff * diff + tau * tau)
     var major = mean + radius
     var minor = mean - radius
 
-    if yield_value > 0.0 and major <= material.ft and minor <= material.ft:
-        var inverse_equivalent = 1.0 / equivalent
-        var flow_x = (sx - 0.5 * sy) * inverse_equivalent
-        var flow_y = (sy - 0.5 * sx) * inverse_equivalent
-        var flow_xy = 3.0 * tau * inverse_equivalent
-        var cf = _elastic_product(tangent, flow_x, flow_y, flow_xy)
-        var fcf = flow_x * cf[0] + flow_y * cf[1] + flow_xy * cf[2]
-        var multiplier = yield_value / fcf
-        var correction = _elastic_product(
-            tangent, multiplier * flow_x, multiplier * flow_y, multiplier * flow_xy
-        )
-        sx -= correction[0]
-        sy -= correction[1]
-        tau -= correction[2]
-        var denominator = fcf + 1.0e-3 * material.E
-        for i in range(3):
-            for j in range(3):
-                tangent[3 * i + j] -= cf[i] * cf[j] / denominator
+    if major <= material.ft and minor <= material.ft:
+        var equivalent = sqrt(sx * sx - sx * sy + sy * sy + tau * tau * 3.0)
+        var yield_value = equivalent - material.fc
+        if yield_value > 0.0:
+            var inverse_equivalent = 1.0 / equivalent
+            var flow_x = (sx - 0.5 * sy) * inverse_equivalent
+            var flow_y = (sy - 0.5 * sx) * inverse_equivalent
+            var flow_xy = 3.0 * tau * inverse_equivalent
+            var cf = _elastic_product(tangent, flow_x, flow_y, flow_xy)
+            var fcf = flow_x * cf[0] + flow_y * cf[1] + flow_xy * cf[2]
+            var multiplier = yield_value / fcf
+            var correction = _elastic_product(
+                tangent, multiplier * flow_x, multiplier * flow_y, multiplier * flow_xy
+            )
+            sx -= correction[0]
+            sy -= correction[1]
+            tau -= correction[2]
+            var denominator = fcf + 1.0e-3 * material.E
+            for i in range(3):
+                for j in range(3):
+                    tangent[3 * i + j] -= cf[i] * cf[j] / denominator
+            mean = 0.5 * (sx + sy)
+            diff = 0.5 * (sx - sy)
+            radius = sqrt(diff * diff + tau * tau)
+            major = mean + radius
+            minor = mean - radius
 
-    mean = 0.5 * (sx + sy)
-    diff = 0.5 * (sx - sy)
     var theta = atan2(tau, diff)
-    radius = sqrt(diff * diff + tau * tau)
-    major = mean + radius
-    minor = mean - radius
     if minor > 0.0 and major < -material.fc:
         major = -material.fc
     if major > 0.0 and minor < -material.fc:
@@ -141,7 +142,7 @@ def concrete_s_set_trial_strain(
     # OpenSees keeps the previous trial crack strain when neither surface is
     # exceeded. Its revertToLastCommit() is a no-op, including on retries.
     var tensile_limit = material.ft + material.Ep * state.crack_strain_c
-    yield_value = major - tensile_limit
+    var yield_value = major - tensile_limit
     if yield_value > 0.0:
         state.crack_strain_t = state.crack_strain_c + yield_value * material.inverse_modulus
         major = material.ft + material.Ep * state.crack_strain_t
@@ -155,9 +156,13 @@ def concrete_s_set_trial_strain(
     var c = cos(theta)
     var s = sin(theta)
     state.effective_stress_t = _principal_to_global(major, minor, c, s)
-    var damage = exp(material.beta * state.crack_strain_t)
-    if major > 0.0:
-        major *= damage
-    if minor > 0.0:
-        minor *= damage
-    stress = _principal_to_global(major, minor, c, s)
+    stress = state.effective_stress_t
+    if major > 0.0 or minor > 0.0:
+        var damage_exponent = material.beta * state.crack_strain_t
+        if damage_exponent != 0.0:
+            var damage = exp(damage_exponent)
+            if major > 0.0:
+                major *= damage
+            if minor > 0.0:
+                minor *= damage
+            stress = _principal_to_global(major, minor, c, s)
