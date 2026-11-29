@@ -4041,6 +4041,12 @@ class TclStrutBuilder:
                     args,
                 )
             params = {"values": [float(value) for value in args[2:]]}
+        elif mat_type == "QbSandCPT":
+            if len(args) != 6:
+                raise self._error(
+                    "QbSandCPT expects tag qp D t dcpt", "uniaxialMaterial", args
+                )
+            params = dict(zip(("qp", "D", "t", "dcpt"), map(float, args[2:])))
         elif mat_type in {"PyLiq1", "TzLiq1"}:
             names = (
                 ("soilType", "pult", "y50", "Cd", "c", "pRes")

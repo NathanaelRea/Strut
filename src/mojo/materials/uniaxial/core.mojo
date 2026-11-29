@@ -938,6 +938,9 @@ def uni_mat_is_elastic(mat_def: UniMaterialDef) -> Bool:
 
 
 def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
+    if mat_def.mat_type == UniMaterialTypeTag.QbSandCPT:
+        ref first = mat_def.points.value()[][0]
+        return first.stress / first.strain
     if mat_def.mat_type == UniMaterialTypeTag.PySimple3:
         return mat_def.p2
     if (

@@ -237,6 +237,7 @@ struct UniMaterialTypeTag:
     comptime PySimple3 = 42
     comptime PyLiq1 = 43
     comptime TzLiq1 = 44
+    comptime QbSandCPT = 45
 
 
 struct NonlinearAlgorithmMode:

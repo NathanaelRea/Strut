@@ -1532,6 +1532,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "PySimple3"
             or mat_type == "PyLiq1"
             or mat_type == "TzLiq1"
+            or mat_type == "QbSandCPT"
             or mat_type == "SelfCentering"
             or mat_type == "HystereticSM"
             or mat_type == "IMKBilin"

@@ -39,6 +39,7 @@ from materials.uniaxial.pinching4 import Pinching4History
 from materials.uniaxial.multilinear import StressStrainPoint, elastic_multilinear_response
 from strut_io import CaseSourceInfo, read_text_native
 from solver.time_series import TimeSeriesInput, find_time_series_input
+from materials.uniaxial.sand_cpt import qb_sand_cpt_points
 from tag_types import (
     AnalysisAlgorithmTag,
     AnalysisTypeTag,
@@ -2345,6 +2346,16 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
         var definition = UniMaterialDef(UniMaterialTypeTag.Steel4, values[1], 0.0, 0.0, 0.0)
         definition.parameters = ArcPointer(values^)
         return definition^
+    if kind == "QbSandCPT":
+        var points = qb_sand_cpt_points(
+            _required_material_param(doc, params, "qp"),
+            _required_material_param(doc, params, "D"),
+            _required_material_param(doc, params, "t"),
+            _required_material_param(doc, params, "dcpt"),
+        )
+        var definition = UniMaterialDef(UniMaterialTypeTag.QbSandCPT, 0.0, 0.0, 0.0, 0.0)
+        definition.points = ArcPointer(points^)
+        return definition^
     if kind == "PyLiq1" or kind == "TzLiq1":
         var is_py = kind == "PyLiq1"
         return UniMaterialDef(
@@ -4207,6 +4218,7 @@ def parse_case_input_native_from_source(
                 or parsed.type == "PySimple3"
                 or parsed.type == "PyLiq1"
                 or parsed.type == "TzLiq1"
+                or parsed.type == "QbSandCPT"
                 or parsed.type == "SelfCentering"
                 or parsed.type == "HystereticSM"
                 or parsed.type == "IMKBilin"

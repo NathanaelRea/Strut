@@ -25,6 +25,7 @@ from materials.uniaxial.multilinear import elastic_multilinear_response
 from materials.uniaxial.elastic_pp import elastic_pp_set_trial
 from materials.uniaxial.elastic_bilin import elastic_bilin_set_trial
 from materials.uniaxial.hardening import hardening_set_trial
+from materials.uniaxial.sand_cpt import sand_cpt_response, SAND_CPT_STRAIN_TOLERANCE
 from materials.uniaxial.py_simple3 import py_simple3_response
 from materials.uniaxial.py_simple1 import py_simple1_set_trial
 from materials.uniaxial.qz_simple1 import qz_simple1_set_trial
@@ -266,6 +267,19 @@ def _set_trial_component(
         return
     if mat_def.mat_type == UniMaterialTypeTag.Hysteretic:
         _hysteretic_set_trial(mat_def, state, eps)
+        return
+    if mat_def.mat_type == UniMaterialTypeTag.QbSandCPT:
+        if abs(state.eps_t - eps) < SAND_CPT_STRAIN_TOLERANCE:
+            return
+        state.eps_t = eps
+        if eps <= 0.0:
+            state.sig_t = 0.0
+            state.tangent_t = 0.0
+        else:
+            ref points = mat_def.points.value()[]
+            var response = sand_cpt_response(points, eps, 0, len(points))
+            state.sig_t = response[0]
+            state.tangent_t = response[1]
         return
     if (
         mat_def.mat_type == UniMaterialTypeTag.PySimple1
