@@ -550,6 +550,8 @@ def _revert_material_point(mut state: UniMaterialPointState) -> Bool:
 
 
 def uniaxial_commit[keep_fatigue_stress: Bool = False](mut state: UniMaterialState):
+    if len(state.bearing_history) != 0:
+        state.bearing_history[0].commit()
     if len(state.fsam) != 0:
         _commit_fsam(state)
         return

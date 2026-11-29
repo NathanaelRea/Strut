@@ -44,6 +44,7 @@ uv run scripts/run_tcl.py Example_1.tcl
 | | Supported |
 | --- | --- |
 | Beam-columns | `elasticBeamColumn`, `forceBeamColumn`, `dispBeamColumn`, `beamWithHinges`, `forceBeamColumnCBDI`, `dispBeamColumnThermal` in 2D and 3D |
+| Seismic isolation bearings | `elastomericBearingPlasticity`, `elastomericBearingBoucWen`, `flatSliderBearing`, `singleFPBearing`, and `RJWatsonEqsBearing` (2D and 3D). Friction models include `Coulomb`, `VelDependent`, `VelPressureDep`, `VelNormalFrcDep`, and `VelDepMultiLinear`. |
 | Trusses, links, and springs | `truss`, `corotTruss`, `twoNodeLink`, `zeroLength`, `zeroLengthSection`, `CoupledZeroLength`, `CatenaryCable`, `BeamContact2D` |
 | Walls | `MVLEM`, `SFI_MVLEM` |
 | Shells | `ShellMITC4`, `ShellDKGQ`, `ShellDKGT`, `ShellNLDKGQ`, `ASDShellQ4` |
@@ -60,7 +61,7 @@ uv run scripts/run_tcl.py Example_1.tcl
 | Constraints | `Plain`, `Transformation`, `Lagrange`, `Penalty`; `equalDOF`, `rigidDiaphragm` |
 | Numberers | `RCM`, `Plain` |
 
-Not yet: `SecantNewton`, static `BFGS -secant`, bearing elements, `TensionOnly`, arc-length integrators, and variants such as `CentralDifferenceAlternative`, `CentralDifferenceNoDamping`, `AlphaOS_TP`, and `AlphaOSGeneralized_TP`. OpenSees has many more element and material types than this list. Strut reports an unsupported command with a clear error instead of skipping it.
+Not yet: `SecantNewton`, static `BFGS -secant`, `TripleFrictionPendulum`, `ElastomericX`, `LeadRubberX`, `HDR`, `TensionOnly`, arc-length integrators, and variants such as `CentralDifferenceAlternative`, `CentralDifferenceNoDamping`, `AlphaOS_TP`, and `AlphaOSGeneralized_TP`. OpenSees has many more element and material types than this list. Strut reports an unsupported command with a clear error instead of skipping it.
 
 ## Choosing a backend
 

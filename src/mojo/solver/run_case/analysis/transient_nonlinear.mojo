@@ -180,6 +180,7 @@ def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Boo
         if (
             elem.type_tag == ElementTypeTag.ZeroLength
             or elem.type_tag == ElementTypeTag.TwoNodeLink
+            or elem.type_tag == ElementTypeTag.Bearing
             or elem.type_tag == ElementTypeTag.Truss
         ) and not elem.do_rayleigh:
             return True
@@ -1432,8 +1433,14 @@ def run_transient_nonlinear(
             has_viscous_damper = True
             break
 
+    var has_sliding_bearings = False
+    for element in typed_elements:
+        if element.friction.kind != 0:
+            has_sliding_bearings = True
+            break
+    var needs_trial_velocity = has_viscous_damper or has_sliding_bearings
     var incremental_newmark = not standard_newmark or (
-        has_viscous_damper or has_soil_materials or (ndm == 3 and ndf == 6)
+        needs_trial_velocity or has_soil_materials or (ndm == 3 and ndf == 6)
     )
     var use_opensees_numbering = (
         has_coupled_elements or has_soil_materials
@@ -2639,7 +2646,7 @@ def run_transient_nonlinear(
                             v_trial[eq] = mats.supports.velocity[i]
                         if mats.supports.accelerations[i] >= 0:
                             a_trial[eq] = mats.supports.acceleration[i]
-                if has_viscous_damper:
+                if needs_trial_velocity:
                     _scatter_free_vector_to_full(free, v_trial, v)
                     if has_transformation_mpc:
                         _enforce_mpc_values(
@@ -3678,7 +3685,7 @@ def run_transient_nonlinear(
         if (
             not standard_newmark
             or need_comm_tangent
-            or has_viscous_damper
+            or needs_trial_velocity
             or has_soil_materials
             or len(shell_cache.continuum.nonlinear) > 0
             or len(shell_cache.sfi_wall_indices) > 0

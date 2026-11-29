@@ -162,6 +162,7 @@ class StrutCase:
     time_series: list[TimeSeries]
     analysis: StagedAnalysis
     recorders: list[Recorder]
+    friction_models: list[dict[str, Any]] = field(default_factory=list)
     source_example: Optional[str] = None
     schema_version: str = "1.0"
     enabled: bool = True
@@ -191,6 +192,8 @@ class StrutCase:
             "analysis": self.analysis.to_json_dict(),
             "recorders": [recorder.to_json_dict() for recorder in self.recorders],
         }
+        if self.friction_models:
+            data["friction_models"] = _clone(self.friction_models)
         if self.source_example is not None:
             data["source_example"] = self.source_example
         if self.parity_tolerance is not None:

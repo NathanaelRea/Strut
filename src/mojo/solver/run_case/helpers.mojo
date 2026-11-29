@@ -11,6 +11,10 @@ from solver.assembly.frame3d_scratch import Frame3dAssemblyScratch
 from elements.force_beam_column_cbdi import cbdi_elastic_curvature
 from solver.assembly.surface_cache import SurfaceAssemblyCache
 from elements.coupled_zero_length import evaluate_coupled_zero_length
+from solver.assembly.stiffness_internal_bearings import (
+    bearing_force_for_recorder,
+    bearing_vector_to_list,
+)
 from solver.assembly.stiffness_internal_links import _catenary_response
 from elements.sfi_mvlem import (
     sfi_mvlem_panel_response,
@@ -3542,6 +3546,10 @@ def _element_force_global_for_recorder(
             elem_uniaxial_counts,
             elem_uniaxial_state_ids,
         )
+    if elem.type_tag == ElementTypeTag.Bearing:
+        var id = elem_uniaxial_state_ids[elem_uniaxial_offsets[elem_index]]
+        ref history = uniaxial_states[id].bearing_history[0]
+        return bearing_force_for_recorder(elem, nodes, ndf, u, history, False)
     if elem.type_tag == ElementTypeTag.CatenaryCable:
         return _catenary_response(
             elem_index,
@@ -3641,6 +3649,10 @@ def _element_local_force_for_recorder(
     mut force_basic_q: List[Float64],
     mut frame3d: Frame3dAssemblyScratch,
 ) raises -> List[Float64]:
+    if elem.type_tag == ElementTypeTag.Bearing:
+        var id = elem_uniaxial_state_ids[elem_uniaxial_offsets[elem_index]]
+        ref history = uniaxial_states[id].bearing_history[0]
+        return bearing_force_for_recorder(elem, nodes, ndf, u, history, True)
     var elem_ndm = 2
     if ndf >= 6 or nodes[elem.node_index_1].has_z or nodes[elem.node_index_2].has_z:
         elem_ndm = 3
@@ -3822,6 +3834,10 @@ def _element_basic_force_for_recorder(
     elem_uniaxial_state_ids: List[Int],
     material_stress: Bool,
 ) raises -> List[Float64]:
+    if elem.type_tag == ElementTypeTag.Bearing:
+        var id = elem_uniaxial_state_ids[elem_uniaxial_offsets[elem_index]]
+        ref history = uniaxial_states[id].bearing_history[0]
+        return bearing_vector_to_list(history.force, ndf)
     if elem.type_tag == ElementTypeTag.Truss:
         return _truss_element_force_global(
             elem_index,
@@ -3935,6 +3951,10 @@ def _element_deformation_for_recorder(
     elem_uniaxial_offsets: List[Int],
     elem_uniaxial_state_ids: List[Int],
 ) raises -> List[Float64]:
+    if elem.type_tag == ElementTypeTag.Bearing:
+        var id = elem_uniaxial_state_ids[elem_uniaxial_offsets[elem_index]]
+        ref history = uniaxial_states[id].bearing_history[0]
+        return bearing_vector_to_list(history.displacement, ndf)
     var elem_ndm = 2
     if ndf >= 6 or nodes[elem.node_index_1].has_z or nodes[elem.node_index_2].has_z:
         elem_ndm = 3

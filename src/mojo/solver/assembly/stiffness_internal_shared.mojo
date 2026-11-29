@@ -57,6 +57,7 @@ def _assembly_filter_accepts_element(elem: ElementInput, filter_mode: Int) -> Bo
     var is_link_like = (
         elem.type_tag == ElementTypeTag.ZeroLength
         or elem.type_tag == ElementTypeTag.TwoNodeLink
+        or elem.type_tag == ElementTypeTag.Bearing
         or elem.type_tag == ElementTypeTag.MVLEM
         or elem.type_tag == ElementTypeTag.SFIMVLEM
         or elem.type_tag == ElementTypeTag.Truss

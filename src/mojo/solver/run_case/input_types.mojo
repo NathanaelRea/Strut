@@ -14,6 +14,8 @@ from sections.thermal_profile2d import ThermalProfile2d
 
 from materials.fsam import FSAMInput
 from elements.catenary_cable import CatenaryCable
+from elements.bearing_state import BearingLaw
+from elements.friction_model import FrictionModel, FrictionModelTag
 from elements.mvlem import MVLEMFiber, MVLEMGeometry
 from json_native import JsonDocument, JsonValueTag
 from materials.uniaxial.core import UniMaterialDef
@@ -646,6 +648,8 @@ struct ElementInput(Copyable, Movable):
     var pdelta_3: Float64
     var pdelta_4: Float64
     var cable: CatenaryCable
+    var bearing: BearingLaw
+    var friction: FrictionModel
     var wall: MVLEMGeometry
     var wall_internal_node_start: Int
     var has_shear_dist: Bool
@@ -769,6 +773,8 @@ struct ElementInput(Copyable, Movable):
         self.pdelta_3 = 0.0
         self.pdelta_4 = 0.0
         self.cable = CatenaryCable()
+        self.bearing = BearingLaw()
+        self.friction = FrictionModel()
         self.wall = MVLEMGeometry()
         self.wall_internal_node_start = -1
         self.has_shear_dist = False
@@ -1528,6 +1534,14 @@ def element_type_tag(type_name: String) -> Int:
         return ElementTypeTag.CatenaryCable
     if type_name == "SFI_MVLEM":
         return ElementTypeTag.SFIMVLEM
+    if (
+        type_name == "elastomericBearingPlasticity"
+        or type_name == "elastomericBearingBoucWen"
+        or type_name == "flatSliderBearing"
+        or type_name == "singleFPBearing"
+        or type_name == "RJWatsonEqsBearing"
+    ):
+        return ElementTypeTag.Bearing
     if type_name == "twoNodeLink":
         return ElementTypeTag.TwoNodeLink
     if type_name == "zeroLengthSection":
@@ -3165,6 +3179,69 @@ def parse_stage_input_from_native(
     return stage^
 
 
+def _parse_friction_model(doc: JsonDocument, model: Int) raises -> FrictionModel:
+    var kind = _json_get_string(doc, model, "type", "")
+    var tag = 0
+    var params: List[String] = []
+    if kind == "Coulomb":
+        tag = FrictionModelTag.Coulomb
+        params = ["mu"]
+    elif kind == "VelDependent":
+        tag = FrictionModelTag.VelDependent
+        params = ["muSlow", "muFast", "transRate"]
+    elif kind == "VelPressureDep":
+        tag = FrictionModelTag.VelPressureDep
+        params = ["muSlow", "muFast0", "A", "deltaMu", "alpha", "transRate"]
+    elif kind == "VelNormalFrcDep":
+        tag = FrictionModelTag.VelNormalFrcDep
+        params = ["aSlow", "nSlow", "aFast", "nFast", "alpha0", "alpha1", "alpha2", "maxMuFact"]
+    elif kind == "VelDepMultiLinear":
+        var result = FrictionModel(FrictionModelTag.VelDepMultiLinear)
+        var velocities = _json_require_key(doc, model, "velocities")
+        var coefficients = _json_require_key(doc, model, "coefficients")
+        var count = _json_expect_array_len(doc, velocities, "friction model velocities")
+        if (
+            count < 2
+            or count > 64
+            or count != _json_expect_array_len(doc, coefficients, "friction model coefficients")
+        ):
+            abort("VelDepMultiLinear requires 2 to 64 velocity/coefficient pairs")
+        for i in range(count):
+            var velocity = _json_number_value(
+                doc, doc.array_item(velocities, i), "friction model velocity"
+            )
+            var coefficient = _json_number_value(
+                doc, doc.array_item(coefficients, i), "friction model coefficient"
+            )
+            if (
+                velocity < 0.0
+                or coefficient < 0.0
+                or (i > 0 and velocity <= result.velocities[i - 1])
+            ):
+                abort(
+                    "VelDepMultiLinear requires nonnegative coefficients and strictly increasing"
+                    " nonnegative velocities"
+                )
+            result.velocities.append(velocity)
+            result.coefficients.append(coefficient)
+        return result^
+    else:
+        abort("unsupported friction model type: " + kind)
+    var result = FrictionModel(tag)
+    for i in range(len(params)):
+        result.parameters[i] = _required_material_param(doc, model, params[i])
+    ref p = result.parameters
+    if p[0] <= 0.0:
+        abort("friction model requires a positive coefficient")
+    if tag == FrictionModelTag.VelDependent and (p[1] <= 0.0 or p[2] < 0.0):
+        abort("invalid VelDependent coefficients or transition rate")
+    if tag == FrictionModelTag.VelPressureDep and (p[1] <= 0.0 or p[2] <= 0.0 or p[5] < 0.0):
+        abort("invalid VelPressureDep coefficients, area, or transition rate")
+    if tag == FrictionModelTag.VelNormalFrcDep and (p[2] <= 0.0 or p[1] > 1.0 or p[3] > 1.0):
+        abort("invalid VelNormalFrcDep coefficients or exponents")
+    return result^
+
+
 def parse_case_input_native(doc: JsonDocument) raises -> CaseInput:
     return parse_case_input_native_from_source(doc, CaseSourceInfo(), True)
 
@@ -3742,6 +3819,19 @@ def parse_case_input_native_from_source(
                 parsed.parallel_components = components^
             case_input.materials.append(parsed^)
 
+    var friction_models = List[FrictionModel]()
+    var friction_ids = List[Int]()
+    var friction_raw = _json_key(doc, root, "friction_models")
+    if _json_has_value(doc, friction_raw):
+        for i in range(_json_expect_array_len(doc, friction_raw, "friction_models")):
+            var model = doc.array_item(friction_raw, i)
+            var id = _json_int_value(doc, _json_require_key(doc, model, "id"), "friction model id")
+            for known in friction_ids:
+                if known == id:
+                    abort("duplicate friction model id")
+            friction_ids.append(id)
+            friction_models.append(_parse_friction_model(doc, model))
+
     var elements_raw = _json_require_key(doc, root, "elements")
     for i in range(_json_expect_array_len(doc, elements_raw, "elements")):
         var elem = doc.array_item(elements_raw, i)
@@ -4060,6 +4150,44 @@ def parse_case_input_native_from_source(
                 )
             parsed.has_shear_dist = shear_dist_count > 0
         parsed.type_tag = element_type_tag(parsed.type)
+        if parsed.type_tag == ElementTypeTag.Bearing:
+            parsed.bearing.stiffness = _required_material_param(doc, elem, "kInit")
+            parsed.bearing.iterations = _json_get_int(doc, elem, "maxIter", 25)
+            parsed.bearing.tolerance = _json_get_float(doc, elem, "tol", 1e-12)
+            if (
+                parsed.type == "flatSliderBearing"
+                or parsed.type == "singleFPBearing"
+                or parsed.type == "RJWatsonEqsBearing"
+            ):
+                var id = _json_int_value(
+                    doc, _json_require_key(doc, elem, "friction_model"), "bearing friction model"
+                )
+                for j in range(len(friction_ids)):
+                    if friction_ids[j] == id:
+                        parsed.friction = friction_models[j].copy()
+                        break
+                if parsed.friction.kind == 0:
+                    abort("bearing friction model not found")
+                if not parsed.has_shear_dist:
+                    parsed.shear_dist_1 = 0.0
+                var uplift_default = 1e-6 if parsed.type == "singleFPBearing" else 1e-12
+                parsed.bearing.uplift_factor = _json_get_float(
+                    doc, elem, "kFactUplift", uplift_default
+                )
+                if parsed.type == "singleFPBearing":
+                    parsed.bearing.radius = _required_material_param(doc, elem, "Reff")
+                    parsed.bearing.include_vertical = _json_get_bool(
+                        doc, elem, "inclVertDisp", False
+                    )
+            else:
+                parsed.bearing.yield_force = _required_material_param(doc, elem, "qd")
+                parsed.bearing.alpha1 = _required_material_param(doc, elem, "alpha1")
+                parsed.bearing.alpha2 = _required_material_param(doc, elem, "alpha2")
+                parsed.bearing.exponent = _required_material_param(doc, elem, "mu")
+                if parsed.type == "elastomericBearingBoucWen":
+                    parsed.bearing.eta = _required_material_param(doc, elem, "eta")
+                    parsed.bearing.beta = _required_material_param(doc, elem, "beta")
+                    parsed.bearing.gamma = _required_material_param(doc, elem, "gamma")
         parsed.geom_tag = geom_transf_tag(parsed.geom_transf)
         case_input.elements.append(parsed^)
 

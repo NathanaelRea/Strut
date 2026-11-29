@@ -20,6 +20,7 @@ struct ElementTypeTag:
     comptime QuadUP = 26
     comptime SSPBrickUP = 27
     comptime Continuum = 15
+    comptime Bearing = 31
 
 
 struct ElementLoadTypeTag:

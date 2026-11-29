@@ -120,6 +120,7 @@ def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Boo
         if (
             elem.type_tag == ElementTypeTag.ZeroLength
             or elem.type_tag == ElementTypeTag.TwoNodeLink
+            or elem.type_tag == ElementTypeTag.Bearing
             or elem.type_tag == ElementTypeTag.Truss
         ) and not elem.do_rayleigh:
             return True

@@ -11,6 +11,13 @@ from time import time
 from typing import Any, Optional
 
 _BRICK_TYPES = {"stdBrick", "bbarBrick", "SSPbrick", "Brick8N", "Brick27N"}
+_BEARING_TYPES = {
+    "elastomericBearingPlasticity",
+    "elastomericBearingBoucWen",
+    "flatSliderBearing",
+    "singleFPBearing",
+    "RJWatsonEqsBearing",
+}
 _SOLID_NODE_COUNTS = {
     "stdBrick": 8,
     "bbarBrick": 8,
@@ -491,6 +498,7 @@ class TclStrutBuilder:
         self.nodes: dict[int, dict[str, Any]] = {}
         self.node_ndfs: dict[int, int] = {}
         self.geom_transforms: dict[int, GeomTransformDef] = {}
+        self.friction_models: dict[int, dict[str, Any]] = {}
         self.materials: list[dict[str, Any]] = []
         self.materials_by_id: dict[int, dict[str, Any]] = {}
         self.material_ids_by_e: dict[float, int] = {}
@@ -604,6 +612,9 @@ class TclStrutBuilder:
         self.interp.createcommand("equalDOF", self._wrap_command(self._cmd_equal_dof))
         self.interp.createcommand(
             "rigidDiaphragm", self._wrap_command(self._cmd_rigid_diaphragm)
+        )
+        self.interp.createcommand(
+            "frictionModel", self._wrap_command(self._cmd_friction_model)
         )
         self.interp.createcommand(
             "uniaxialMaterial", self._wrap_command(self._cmd_uniaxial_material)
@@ -831,6 +842,7 @@ class TclStrutBuilder:
                 )
                 for node_id in sorted(self.nodes)
             ],
+            friction_models=list(self.friction_models.values()),
             materials=[Material(material) for material in self.materials],
             sections=[Section(section) for section in self.sections],
             elements=[Element(element) for element in self.elements],
@@ -979,6 +991,7 @@ class TclStrutBuilder:
             "system",
             "test",
             "timeSeries",
+            "frictionModel",
             "uniaxialMaterial",
             "updateMaterialStage",
             "updateParameter",
@@ -1595,6 +1608,8 @@ class TclStrutBuilder:
             width = 6 if ndm == 2 else 12
         elif elem_type == "truss":
             width = 2 if ndm == 2 else 3
+        elif elem_type in _BEARING_TYPES:
+            width = 2 * ndf
         elif elem_type in {
             "corotTruss",
             "zeroLength",
@@ -2597,6 +2612,7 @@ class TclStrutBuilder:
         self.nodes.clear()
         self.node_ndfs.clear()
         self.geom_transforms.clear()
+        self.friction_models.clear()
         self.materials.clear()
         self.materials_by_id.clear()
         self.material_ids_by_e.clear()
@@ -3240,6 +3256,95 @@ class TclStrutBuilder:
             "rigidDiaphragm",
             args,
         )
+
+    def _cmd_friction_model(self, *args: str) -> str:
+        command = "frictionModel"
+        if len(args) < 2:
+            raise self._error("frictionModel expects type and tag", command, args)
+        kind = {
+            "Constant": "Coulomb",
+            "VDependent": "VelDependent",
+            "VPDependent": "VelPressureDep",
+            "VNDependent": "VelNormalFrcDep",
+            "VDependentMultiLinear": "VelDepMultiLinear",
+        }.get(args[0], args[0])
+        tag = int(args[1])
+        if tag in self.friction_models:
+            raise self._error(f"duplicate frictionModel tag {tag}", command, args)
+        entry: dict[str, Any] = {"id": tag, "type": kind}
+        names = {
+            "Coulomb": ("mu",),
+            "VelDependent": ("muSlow", "muFast", "transRate"),
+            "VelPressureDep": (
+                "muSlow",
+                "muFast0",
+                "A",
+                "deltaMu",
+                "alpha",
+                "transRate",
+            ),
+            "VelNormalFrcDep": (
+                "aSlow",
+                "nSlow",
+                "aFast",
+                "nFast",
+                "alpha0",
+                "alpha1",
+                "alpha2",
+                "maxMuFact",
+            ),
+        }
+        if kind == "VelDepMultiLinear":
+            count = (len(args) - 4) // 2
+            if (
+                not 2 <= count <= 64
+                or len(args) != 4 + 2 * count
+                or args[2] != "-vel"
+                or args[3 + count] != "-frn"
+            ):
+                raise self._error(
+                    "VelDepMultiLinear expects -vel velocities -frn coefficients with 2 to 64 pairs",
+                    command,
+                    args,
+                )
+            velocities = list(map(float, args[3 : 3 + count]))
+            coefficients = list(map(float, args[4 + count :]))
+            if min(velocities + coefficients) < 0 or any(
+                left >= right for left, right in zip(velocities, velocities[1:])
+            ):
+                raise self._error(
+                    "VelDepMultiLinear requires nonnegative coefficients and strictly increasing nonnegative velocities",
+                    command,
+                    args,
+                )
+            entry.update(velocities=velocities, coefficients=coefficients)
+        elif kind in names:
+            names_for_kind = names[kind]
+            if len(args) != len(names_for_kind) + 2:
+                raise self._error(
+                    f"{kind} expects {' '.join(names_for_kind)}", command, args
+                )
+            values = dict(zip(names_for_kind, map(float, args[2:])))
+            if any(
+                values.get(name, 1) <= 0
+                for name in ("mu", "muSlow", "muFast", "muFast0", "A", "aSlow", "aFast")
+            ):
+                raise self._error(
+                    f"{kind} requires positive coefficients and area", command, args
+                )
+            if values.get("transRate", 0) < 0 or any(
+                values.get(name, 1) > 1 for name in ("nSlow", "nFast")
+            ):
+                raise self._error(
+                    f"invalid {kind} transition rate or normal-force exponent",
+                    command,
+                    args,
+                )
+            entry.update(values)
+        else:
+            raise self._error(f"unsupported frictionModel type `{kind}`", command, args)
+        self.friction_models[tag] = entry
+        return ""
 
     def _cmd_uniaxial_material(self, *args: str) -> str:
         if len(args) < 2:
@@ -4549,6 +4654,8 @@ class TclStrutBuilder:
             return ""
         if element_type == "zeroLength":
             return self._cmd_zero_length(args)
+        if element_type in _BEARING_TYPES:
+            return self._cmd_bearing(element_type, args)
         if element_type == "CatenaryCable":
             if len(args) != 14:
                 raise self._error(
@@ -5111,6 +5218,139 @@ class TclStrutBuilder:
             (element_type, *args[1:]),
         )
 
+    def _cmd_bearing(self, kind: str, args: tuple[str, ...]) -> str:
+        model = self._require_model("element", args)
+        ndm, ndf = int(model["ndm"]), int(model["ndf"])
+        if (ndm, ndf) not in {(2, 3), (3, 6)}:
+            raise self._error(
+                f"{kind} requires 2D/3-DOF or 3D/6-DOF nodes", "element", args
+            )
+        parameters = {
+            "elastomericBearingPlasticity": ("kInit", "qd", "alpha1", "alpha2", "mu"),
+            "elastomericBearingBoucWen": (
+                "kInit",
+                "qd",
+                "alpha1",
+                "alpha2",
+                "mu",
+                "eta",
+                "beta",
+                "gamma",
+            ),
+            "flatSliderBearing": ("friction_model", "kInit"),
+            "singleFPBearing": ("friction_model", "Reff", "kInit"),
+            "RJWatsonEqsBearing": ("friction_model", "kInit"),
+        }[kind]
+        end = 4 + len(parameters)
+        required = ("-P", "-Mz") if ndm == 2 else ("-P", "-T", "-My", "-Mz")
+        if kind == "RJWatsonEqsBearing":
+            shear = ("-Vy",) if ndm == 2 else ("-Vy", "-Vz")
+            required = ("-P", *shear, *required[1:])
+        if len(args) < end + 2 * len(required):
+            raise self._error(
+                f"{kind} expects tag iNode jNode {' '.join(parameters)} and materials {' '.join(required)}",
+                "element",
+                args,
+            )
+        element: dict[str, Any] = {
+            "id": int(args[1]),
+            "type": kind,
+            "nodes": [int(args[2]), int(args[3])],
+        }
+        for name, value in zip(parameters, args[4:end]):
+            element[name] = int(value) if name == "friction_model" else float(value)
+        if (
+            "friction_model" in element
+            and element["friction_model"] not in self.friction_models
+        ):
+            raise self._error(
+                f"frictionModel {element['friction_model']} not found", "element", args
+            )
+        materials: dict[str, int] = {}
+        iterate = kind != "elastomericBearingPlasticity"
+        uplift = kind in {"singleFPBearing", "RJWatsonEqsBearing"}
+        seen: set[str] = set()
+        idx = end
+        while idx < len(args):
+            flag = args[idx]
+            idx += 1
+            if flag in seen:
+                raise self._error(f"duplicate {kind} option `{flag}`", "element", args)
+            seen.add(flag)
+            if flag in required:
+                if idx == len(args):
+                    raise self._error(
+                        f"{kind} {flag} expects a material tag", "element", args
+                    )
+                tag = int(args[idx])
+                if tag not in self.materials_by_id:
+                    raise self._error(
+                        f"{kind} {flag} material {tag} not found", "element", args
+                    )
+                materials[flag] = tag
+                idx += 1
+            elif flag == "-orient":
+                values: list[float] = []
+                while idx < len(args) and len(values) < 6:
+                    try:
+                        values.append(float(args[idx]))
+                    except ValueError:
+                        break
+                    idx += 1
+                if len(values) == 6:
+                    element["orient"] = {"x": values[:3], "y": values[3:]}
+                elif ndm == 3 and len(values) == 3:
+                    element["orient"] = {"y": values}
+                else:
+                    raise self._error(
+                        f"invalid {kind} -orient vector count", "element", args
+                    )
+                if idx < len(args) and args[idx] in required:
+                    raise self._error(
+                        f"{kind} material flags must precede -orient", "element", args
+                    )
+            elif flag == "-shearDist" and kind == "singleFPBearing" and ndm == 2:
+                raise self._error(
+                    "unsupported 2D singleFPBearing option `-shearDist`: "
+                    "OpenSees 3.8.0 uses the default shear distance",
+                    "element",
+                    args,
+                )
+            elif flag in {"-shearDist", "-mass"} or (flag == "-kFactUplift" and uplift):
+                if idx == len(args):
+                    raise self._error(f"{kind} {flag} expects a value", "element", args)
+                value = float(args[idx])
+                element[flag[1:]] = [value] if flag == "-shearDist" else value
+                idx += 1
+            elif flag == "-doRayleigh" or (
+                flag == "-inclVertDisp" and kind == "singleFPBearing"
+            ):
+                element[flag[1:]] = True
+            elif flag == "-iter" and iterate:
+                try:
+                    element["maxIter"] = int(args[idx])
+                    element["tol"] = float(args[idx + 1])
+                except (IndexError, ValueError):
+                    raise self._error(
+                        f"{kind} -iter expects maxIter and tol", "element", args
+                    ) from None
+                idx += 2
+            else:
+                raise self._error(
+                    f"unsupported {kind} option `{flag}`", "element", args
+                )
+        if missing := [flag for flag in required if flag not in materials]:
+            raise self._error(f"{kind} requires {' '.join(missing)}", "element", args)
+        if args[end : end + 2 * len(required) : 2] != required:
+            raise self._error(
+                f"{kind} requires material flags in order {' '.join(required)}",
+                "element",
+                args,
+            )
+        element["materials"] = [materials[flag] for flag in required]
+        self.elements.append(element)
+        return ""
+
     def _cmd_zero_length(self, args: tuple[str, ...]) -> str:
         model = self._require_model("element", args)
         if len(args) < 8 or args[4] != "-mat":
@@ -5592,7 +5832,7 @@ class TclStrutBuilder:
                 }[kind.removesuffix("s")]
             elif kind in {"force", "forces", "globalForce", "globalForces"}:
                 rec_type = "element_force"
-            elif kind == "localForce":
+            elif kind in {"localForce", "localForces"}:
                 rec_type = "element_local_force"
             elif (
                 kind == "axialForce" or tuple(remainder) == ("material", "stress")
@@ -5612,6 +5852,8 @@ class TclStrutBuilder:
                 "deformations",
                 "basicDeformation",
                 "basicDeformations",
+                "basicDisplacement",
+                "basicDisplacements",
                 "chordRotation",
                 "chordDeformation",
             }:
