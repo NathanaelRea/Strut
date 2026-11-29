@@ -2264,6 +2264,7 @@ def assemble_global_stiffness_and_internal_native_soa[
     initial_element_tangent: Bool = False,
     domain_time: Optional[Float64] = None,
     update_bearing: Bool = True,
+    reuse_sfi3d_trial: Bool = False,
 ) raises:
     _zero_vector(F_int)
     backend.zero_matrix()
@@ -2629,6 +2630,7 @@ def assemble_global_stiffness_and_internal_native_soa[
             initial_tangent=initial_element_tangent,
             update_bearing=update_bearing,
             domain_time=domain_time,
+            reuse_sfi3d_trial=reuse_sfi3d_trial,
         )
         _profile_scope_close(
             do_profile,

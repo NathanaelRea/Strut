@@ -3966,6 +3966,8 @@ def run_static_nonlinear_displacement_control(
                                 frame_assemble_fiber,
                                 runtime_metrics,
                                 domain_time=load_factor,
+                                # DisplacementControl forms the predictor tangent before updating the domain.
+                                reuse_sfi3d_trial=is_predictor,
                             )
                         elif use_native_internal_force_only:
                             F_int = assemble_internal_forces_typed_soa(
@@ -4098,6 +4100,7 @@ def run_static_nonlinear_displacement_control(
                                 frame_assemble_fiber,
                                 runtime_metrics,
                                 domain_time=load_factor,
+                                reuse_sfi3d_trial=is_predictor,
                             )
                             if has_transformation_mpc:
                                 _collapse_vector_by_mpc_reusing(

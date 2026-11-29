@@ -296,5 +296,9 @@ struct FSAMState(ImplicitlyCopyable, Movable):
         return True
 
     def revert(mut self):
-        self.trial = self.committed
-        self.trial_cracks = self.cracks.copy()
+        # OpenSees restores interlock and the second-crack criterion here.
+        # Stress, tangent and strain are replaced by the next trial update.
+        for i in range(1, 3):
+            self.trial_cracks[i].slip = self.cracks[i].slip
+            self.trial_cracks[i].interlock = self.cracks[i].interlock
+        self.trial.material_strain[5] = self.committed.material_strain[5]

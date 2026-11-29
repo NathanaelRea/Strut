@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_elem_sfi_mvlem_3d_high_drift",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_sfi_mvlem_3d_high_drift.tcl",
+  "tcl_source_version": "3.8.0",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "notes": "At the same model and solver tolerances, OpenSees BandGeneral and FullGeneral follow one post-cracking path, while UmfPack and ProfileSPD follow another. This case uses UmfPack in both engines and compares every step at the standard tolerances."
+}

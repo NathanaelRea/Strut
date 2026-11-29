@@ -818,6 +818,7 @@ def _assemble_two_node_link_element_native[
     update_bearing: Bool = True,
     initial_tangent: Bool = False,
     domain_time: Optional[Float64] = None,
+    reuse_sfi3d_trial: Bool = False,
 ):
     if elem.type_tag == ElementTypeTag.Bearing:
         var response = bearing_response(
@@ -900,6 +901,7 @@ def _assemble_two_node_link_element_native[
             initial_wall_tangent,
             form_tangent,
             dt > 0.0,
+            update_materials=not reuse_sfi3d_trial,
         )
         for i in range(elem.dof_count):
             F_int[dofs[i]] += response.force[i]

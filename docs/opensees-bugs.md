@@ -137,6 +137,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** Each section point keeps separate trial and committed force histories. The damping force uses the optional time-series factor, and the section tangent uses the unscaled stiffness multiplier. Postcommit reactions use the retained force.
 - **Tests:** `strut_parity_elem_shell_asdshellt3_secstif` covers activation and deactivation. `tests/mojo/asd_t3_secstif_response.mojo` checks time-series scaling and independent point histories.
 
+## FSAM revert and the SFI_MVLEM_3D predictor retain the last response
+
+- **Source:** `material/nD/FSAM.cpp:802–817,1183–1199`, `element/mvlem/SFI_MVLEM_3D.cpp:893–915,1633–1655`, and `analysis/integrator/DisplacementControl.cpp:223–253`.
+- **Effect:** FSAM revert restores the constituent materials, the interlock history, and the second-crack criterion. Its exposed trial strain, stress, and tangent keep their last values until the next update. DisplacementControl forms its predictor tangent before updating the element. Re-evaluating an already committed strain can change the interlock tangent at the friction limit.
+- **Strut:** FSAM restores the same history fields while retaining its last response. The SFI_MVLEM_3D displacement-control predictor reads the existing trial response. Subsequent corrections update the panels.
+- **Tests:** `tests/mojo/sfi_mvlem_response.mojo` checks the state after revert. `strut_parity_elem_sfi_mvlem_3d_high_drift` uses UmfPack and compares the full higher-drift cyclic and transient histories. OpenSees BandGeneral and FullGeneral follow a different post-cracking path from UmfPack and ProfileSPD on this model.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.
