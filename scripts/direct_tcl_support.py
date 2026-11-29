@@ -577,6 +577,13 @@ def _patch_direct_tcl_compatibility(
             "\nanalyze 40",
         )
 
+    if original_tcl.name == "Ex2b.Canti2D.InelasticSection.Push.tcl":
+        # The cantilever's only element is tag 1.
+        text = text.replace(
+            "Data/FCol.out -time -ele 2 globalForce",
+            "Data/FCol.out -time -ele 1 globalForce",
+        )
+
     if original_tcl.name in {
         "Ex2a.Canti2D.ElasticElement.Push.tcl",
         "Ex2c.Canti2D.InelasticFiberSection.Push.tcl",

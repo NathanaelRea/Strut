@@ -2783,7 +2783,10 @@ def run_static_nonlinear_displacement_control(
     F_const: List[Float64],
     F_pattern: List[Float64],
     constrained: List[Bool],
-    free: List[Int],
+    penalty_sp_dofs: List[Int],
+    penalty_mp_rows: PenaltyMPRows,
+    penalty_sp_values: List[Float64],
+    base_free: List[Int],
     recorders: List[RecorderInput],
     recorder_nodes_pool: List[Int],
     recorder_elements_pool: List[Int],
@@ -2809,7 +2812,7 @@ def run_static_nonlinear_displacement_control(
     frame_nonlinear_iter: Int,
     frame_uniaxial_revert_all: Int,
     frame_uniaxial_commit_all: Int,
-    has_transformation_mpc: Bool,
+    base_has_transformation_mpc: Bool,
     mpc_slave_dof: List[Bool],
     mpc_row_offsets: List[Int],
     mpc_dof_pool: List[Int],
@@ -2893,6 +2896,18 @@ def run_static_nonlinear_displacement_control(
         if retry_algorithm_modes[i] == NonlinearAlgorithmMode.ModifiedNewtonInitial:
             chain_has_modified_newton_initial = True
             break
+    var use_penalty = analysis.constraints == "Penalty"
+    var has_transformation_mpc = base_has_transformation_mpc and not use_penalty
+    var penalty = PenaltyConstraints()
+    var penalty_free: List[Int] = []
+    var no_series_data: List[Float64] = []
+    if use_penalty:
+        if analysis.penalty_sp <= 0.0 or analysis.penalty_mp <= 0.0:
+            abort("Penalty coefficients must be positive")
+        for node in range(node_count):
+            for dof in range(1, typed_nodes[node].ndf + 1):
+                penalty_free.append(node_dof_index(node, dof, ndf))
+    ref free = penalty_free if use_penalty else base_free
     var free_count = len(free)
     var F_const_free: List[Float64] = []
     F_const_free.resize(free_count, 0.0)
@@ -2906,14 +2921,18 @@ def run_static_nonlinear_displacement_control(
     F_int.resize(total_dofs, 0.0)
 
     var backend = LinearSolverBackend()
-    var native_direct_backend_available = not has_transformation_mpc and (
-        analysis.system_tag == AnalysisSystemTag.FullGeneral
-        or analysis.system_tag == AnalysisSystemTag.BandGeneral
-        or analysis.system_tag == AnalysisSystemTag.BandSPD
-        or analysis.system_tag == AnalysisSystemTag.ProfileSPD
-        or analysis.system_tag == AnalysisSystemTag.SuperLU
-        or analysis.system_tag == AnalysisSystemTag.UmfPack
-        or analysis.system_tag == AnalysisSystemTag.SparseSYM
+    var native_direct_backend_available = (
+        not use_penalty
+        and not has_transformation_mpc
+        and (
+            analysis.system_tag == AnalysisSystemTag.FullGeneral
+            or analysis.system_tag == AnalysisSystemTag.BandGeneral
+            or analysis.system_tag == AnalysisSystemTag.BandSPD
+            or analysis.system_tag == AnalysisSystemTag.ProfileSPD
+            or analysis.system_tag == AnalysisSystemTag.SuperLU
+            or analysis.system_tag == AnalysisSystemTag.UmfPack
+            or analysis.system_tag == AnalysisSystemTag.SparseSYM
+        )
     )
     # Global tangent over the shared reduced sparse pattern (MPC-expanded) for
     # every path that does not assemble straight into the backend.
@@ -2931,9 +2950,15 @@ def run_static_nonlinear_displacement_control(
     var K_init_values: List[Float64] = []
     if needs_sparse_global_matrix:
         var no_mass: List[Float64] = []
+        var penalty_offsets: List[Int] = []
+        var penalty_pool: List[Int] = []
+        if use_penalty and len(penalty_mp_rows.dofs) > 0:
+            penalty_offsets = elem_dof_offsets.copy()
+            penalty_pool = elem_dof_pool.copy()
+            penalty_mp_rows.append_pattern(penalty_offsets, penalty_pool)
         sparse_assembler = build_sparse_assembler(
-            elem_dof_offsets,
-            elem_dof_pool,
+            penalty_offsets if len(penalty_offsets) > 0 else elem_dof_offsets,
+            penalty_pool if len(penalty_pool) > 0 else elem_dof_pool,
             free_index_native,
             free_count,
             has_transformation_mpc,
@@ -2944,6 +2969,16 @@ def run_static_nonlinear_displacement_control(
             no_mass,
             sparse_pattern,
         )
+        if use_penalty:
+            penalty.prepare(
+                sparse_pattern,
+                free_index_native,
+                penalty_sp_dofs,
+                penalty_mp_rows,
+                analysis.penalty_sp,
+                analysis.penalty_mp,
+                penalty_sp_values,
+            )
         elem_free_pool_sparse = build_elem_free_pool(elem_dof_pool, free_index_native)
     var elem_free_pool_native: List[Int] = []
     if native_direct_backend_available:
@@ -3001,7 +3036,7 @@ def run_static_nonlinear_displacement_control(
                     has_free_term = True
             if not has_free_term:
                 abort("DisplacementControl dof is constrained")
-        elif constrained[control_idx]:
+        elif constrained[control_idx] and not use_penalty:
             abort("DisplacementControl dof is constrained")
         elif has_transformation_mpc and mpc_slave_dof[control_idx]:
             abort("DisplacementControl dof must be retained for transformation mp_constraints")
@@ -3224,6 +3259,8 @@ def run_static_nonlinear_displacement_control(
             initial_frame_tangent=True,
         )
         copy_values(K_init_values, sparse_assembler.values)
+        for slot in range(len(penalty.stiffness)):
+            K_init_values[slot] += penalty.stiffness[slot]
         if do_profile:
             var t_revert_start = Int(perf_counter_ns())
             var revert_start_us = (t_revert_start - t0) // 1000
@@ -3735,6 +3772,9 @@ def run_static_nonlinear_displacement_control(
                                 frame_kff_extract,
                                 kff_start_us,
                             )
+                        if use_penalty and refresh_tangent:
+                            for slot in range(len(penalty.stiffness)):
+                                sparse_assembler.values[slot] += penalty.stiffness[slot]
                         var load_ext_scale = load_scale
                         if iteration_algorithm_mode == NonlinearAlgorithmMode.Newton:
                             if refresh_tangent:
@@ -3788,6 +3828,11 @@ def run_static_nonlinear_displacement_control(
                                     + load_ext_scale * F_pattern_free[i]
                                     - F_int[free[i]]
                                 )
+                        if use_penalty:
+                            penalty.update_targets(
+                                load_factor, load_scale, time_series, no_series_data, no_series_data
+                            )
+                            penalty.subtract_force(u, R_f, free)
                         if do_profile:
                             var t_kff_end = Int(perf_counter_ns())
                             var kff_end_us = (t_kff_end - t0) // 1000
@@ -3920,9 +3965,22 @@ def run_static_nonlinear_displacement_control(
                                         load_factor + 1.0
                                     )
                                     for i in range(free_count):
-                                        aug_load_column_free[i] = F_int[free[i]] - (
-                                            F_const_free[i] + unit_load_scale * F_pattern_free[i]
+                                        aug_load_column_free[i] = (
+                                            F_const_free[i]
+                                            + unit_load_scale * F_pattern_free[i]
+                                            - F_int[free[i]]
                                         )
+                                    if use_penalty:
+                                        penalty.update_targets(
+                                            load_factor + 1.0,
+                                            unit_load_scale,
+                                            time_series,
+                                            no_series_data,
+                                            no_series_data,
+                                        )
+                                        penalty.subtract_force(u, aug_load_column_free, free)
+                                    for i in range(free_count):
+                                        aug_load_column_free[i] = -aug_load_column_free[i]
                                     if session.enabled:
                                         _copy_nonlinear_vector(
                                             session.displacement_reference, aug_load_column_free
@@ -4111,6 +4169,15 @@ def run_static_nonlinear_displacement_control(
                                 control_idx,
                                 updated_rhs_aug,
                             )
+                            if use_penalty:
+                                penalty.update_targets(
+                                    load_factor,
+                                    load_scale_derivative * load_factor,
+                                    time_series,
+                                    no_series_data,
+                                    no_series_data,
+                                )
+                                penalty.subtract_force(u, updated_rhs_aug, free)
                         if line_search:
                             var line_search_tol = _default_line_search_tol(attempt_line_search_eta)
                             var s0 = -dot_float64_contiguous(sol_aug, rhs_aug, free_count + 1)
@@ -4220,6 +4287,15 @@ def run_static_nonlinear_displacement_control(
                                         control_idx,
                                         updated_rhs_aug,
                                     )
+                                    if use_penalty:
+                                        penalty.update_targets(
+                                            load_factor,
+                                            load_scale_derivative * load_factor,
+                                            time_series,
+                                            no_series_data,
+                                            no_series_data,
+                                        )
+                                        penalty.subtract_force(u, updated_rhs_aug, free)
                                     s = dot_float64_contiguous(
                                         sol_aug, updated_rhs_aug, free_count + 1
                                     )

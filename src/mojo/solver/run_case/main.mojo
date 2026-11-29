@@ -614,6 +614,9 @@ def run_case_input(
             integrator_tag == IntegratorTypeTag.DisplacementControl
             or integrator_tag == IntegratorTypeTag.HSConstraint
         ):
+            var penalty_sp = _build_penalty_sp(
+                state.penalty_sp_dofs, root_sp_constraints, id_to_index, typed_nodes, ndf
+            )
             _ = run_static_nonlinear_displacement_control(
                 analysis,
                 steps,
@@ -676,6 +679,9 @@ def run_case_input(
                 F_const,
                 F_pattern,
                 constrained,
+                penalty_sp[0],
+                state.penalty_mp_rows,
+                penalty_sp[1],
                 free,
                 recorders,
                 recorder_nodes_pool,
@@ -1070,8 +1076,9 @@ def run_case_input(
                     if op == "analyze":
                         if not _json_get_bool(command, root, "resume_integrator", False):
                             step_result.reset_static_integrator()
-                        elif _json_get_bool(command, root, "refresh_hs_reference", False):
+                        elif _json_get_bool(command, root, "refresh_static_reference", False):
                             step_result.hs_reference.clear()
+                            step_result.displacement_reference.clear()
                         session_stage = stage
                         session_stage.pattern.has_pattern = False
                         session_stage.loads = []
@@ -1594,6 +1601,9 @@ def run_case_input(
                     var stage_disp_steps = stage_analysis.steps
                     if session:
                         stage_analysis.integrator_max_cutbacks = 0
+                    var penalty_sp = _build_penalty_sp(
+                        state.penalty_sp_dofs, stage_sp_constraints, id_to_index, typed_nodes, ndf
+                    )
                     stage_final_pattern_scale = run_static_nonlinear_displacement_control(
                         stage_analysis,
                         stage_disp_steps,
@@ -1656,6 +1666,9 @@ def run_case_input(
                         stage_const_F,
                         stage_F,
                         constrained,
+                        penalty_sp[0],
+                        state.penalty_mp_rows,
+                        penalty_sp[1],
                         free,
                         stage_recorders,
                         recorder_nodes_pool,

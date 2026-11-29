@@ -77,6 +77,7 @@ struct PenaltyConstraints(Movable):
         self.alpha_sp = alpha_sp
         self.alpha_mp = alpha_mp
         self.sp_values.resize(len(sp_dofs), 0.0)
+        self.sp_target.resize(len(sp_dofs), 0.0)
         var offset = len(sp_dofs) - len(sp_values)
         for i in range(len(sp_values)):
             self.sp_values[offset + i] = sp_values[i]

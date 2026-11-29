@@ -7,5 +7,5 @@
     "Ex7.Frame3D.build.RCsec.tcl",
     "Ex7.Frame3D.analyze.Static.Push.tcl"
   ],
-  "disabled_reason": "OpenSees records 110 rows and Strut records 111. OpenSees solves with finite Penalty constraints during displacement control, while Strut imposes exact constraints. Node 111 DOF 1 is 9.884504e-9 in OpenSees and zero in Strut."
+  "disabled_reason": "Both engines now use finite Penalty constraints and record 110 rows. The final node 111 DOF 3 differs by 9.041e-7, and the element 1111 local end torque is 3.324563e-3 in OpenSees versus 8.219273e-9 in Strut. In live Tcl, analyze 100 succeeds in OpenSees and returns -3 in Strut after 21 lateral commits. Strut's cutback loop records 114 rows rather than 110."
 }

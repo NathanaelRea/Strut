@@ -6519,27 +6519,28 @@ class TclStrutBuilder:
                 "integrator": dict(self.integrator),
             }
             if self.penalty_coefficients is not None:
-                if self.integrator["type"] != "LoadControl":
+                if self.integrator["type"] not in {
+                    "LoadControl",
+                    "DisplacementControl",
+                }:
                     raise self._error(
-                        "Penalty requires static LoadControl or transient analysis",
+                        "unsupported static integrator for Penalty",
                         "analyze",
                         args,
                     )
                 analysis["penalty_sp"], analysis["penalty_mp"] = (
                     self.penalty_coefficients
                 )
+            if (
+                self.integrator["type"] in {"LoadControl", "DisplacementControl"}
+                and analysis["constraints"] == "Lagrange"
+                and self.model["ndm"] == 3
+                and any(mp["type"] == "rigidDiaphragm" for mp in self.mp_constraints)
+            ):
+                # Match the Tcl compatibility handler for partial-node diaphragms.
+                analysis["constraints"] = "Penalty"
+                analysis["penalty_sp"] = analysis["penalty_mp"] = 1.0e10
             if self.integrator["type"] == "LoadControl":
-                if (
-                    analysis["constraints"] == "Lagrange"
-                    and self.model["ndm"] == 3
-                    and any(
-                        mp["type"] == "rigidDiaphragm" for mp in self.mp_constraints
-                    )
-                ):
-                    # Match the OpenSees Tcl compatibility handler for
-                    # Lagrange with partial-node diaphragm constraints.
-                    analysis["constraints"] = "Penalty"
-                    analysis["penalty_sp"] = analysis["penalty_mp"] = 1.0e10
                 if self.pending_time_reset:
                     analysis["start_time"] = self.current_time
                 self.pending_time_reset = False

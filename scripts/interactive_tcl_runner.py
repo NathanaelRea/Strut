@@ -236,7 +236,7 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
         self._session_series: dict[int, dict[str, Any]] = {}
         self._session_series_source: list[dict[str, Any]] | None = None
         self._session_static_integrator: dict[str, Any] | None = None
-        self._session_hs_load: tuple[Any, Any] | None = None
+        self._session_static_load: tuple[Any, Any, Any] | None = None
         self._session_can_repeat = False
         self._session_transient_dt: str | None = None
         self._session_next_nodes: set[int] = set()
@@ -1006,13 +1006,16 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
                 {"time_series": new_series}, self.entry_path, self.repo_root
             )
         payload = {"op": "analyze", "stage": stage}
+        static_load = None
         if static_control:
             payload["resume_integrator"] = resume_integrator
-        hs_load = None
-        if integrator == "HSConstraint":
-            hs_load = (stage.get("pattern"), stage.get("loads"))
-            if resume_integrator and hs_load != self._session_hs_load:
-                payload["refresh_hs_reference"] = True
+            static_load = (
+                stage.get("pattern"),
+                stage.get("loads"),
+                stage.get("element_loads"),
+            )
+            if resume_integrator and static_load != self._session_static_load:
+                payload["refresh_static_reference"] = True
         if active_recorders != self._session_recorders:
             payload.update(self._session_recorder_payload(active_recorders))
         response = self._session_analyze_request(payload)
@@ -1020,7 +1023,7 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
             self._session_static_integrator = (
                 self.integrator if static_control else None
             )
-            self._session_hs_load = hs_load
+            self._session_static_load = static_load
             self._session_recorders = active_recorders
             self._session_series = dict(self.time_series_by_tag)
             self._session_series_source = self.time_series
@@ -1927,7 +1930,7 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
             self._session_series.clear()
             self._session_series_source = None
             self._session_static_integrator = None
-            self._session_hs_load = None
+            self._session_static_load = None
             self._session_can_repeat = False
             self._session_next_nodes.clear()
             self._session_observed_nodes.clear()

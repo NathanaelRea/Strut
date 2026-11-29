@@ -2,7 +2,6 @@
   "name": "opensees_example_ex2b_canti2d_inelasticsection_push",
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_2b_nonlinear_cantilever_column_uniaxial_inelastic_section/Ex2b.Canti2D.InelasticSection.Push.tcl",
   "tcl_source_version": "3.7.1",
-  "enabled": false,
-  "replay_tcl": "live",
-  "disabled_reason": "Both engines record ten gravity commits and return 0, -2, -2, -2, -2, -2 from the six analyze calls. The oversized lateral load is discarded. FCol.out addresses nonexistent element 2, so OpenSees emits time-only rows and Strut emits no file."
+  "enabled": true,
+  "replay_tcl": "live"
 }

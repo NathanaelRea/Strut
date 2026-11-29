@@ -7,5 +7,5 @@
     "Ex8.genericFrame3D.build.RCsec.tcl",
     "Ex8.genericFrame3D.analyze.Static.Push.tcl"
   ],
-  "disabled_reason": "OpenSees solves with finite Penalty constraints during displacement control, while Strut imposes exact constraints. Node 10101 DOF 1 is 7.258868e-9 in OpenSees and zero in Strut. Final node 30303 DOF 3 differs by 6.419e-6."
+  "disabled_reason": "Both engines now use finite Penalty constraints and record 3,370 rows. Final node 30303 DOF 3 is -1.112716e-8 in OpenSees versus 3.689009e-6 in Strut. Element 20100 local end torque differs by 1.646e-3."
 }
