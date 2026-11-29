@@ -4213,7 +4213,7 @@ def parse_case_input_native_from_source(
                     _json_get_float(doc, params, "nuhh", 0.0),
                     _json_get_float(doc, params, "Ghv", 0.0),
                 ]
-            if parsed.type == "PySimple1":
+            if parsed.type == "PySimple1" or parsed.type == "PySimple2":
                 parsed.soil_type = _json_get_int(doc, params, "soilType", 0)
                 parsed.soil_ultimate = _json_get_float(doc, params, "pult", 0.0)
                 parsed.soil_disp50 = _json_get_float(doc, params, "y50", 0.0)

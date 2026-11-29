@@ -1225,11 +1225,13 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             )
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
             uniaxial_defs.append(mat_def)
-        elif mat_type == "PySimple1" or mat_type == "TzSimple1" or mat_type == "QzSimple1":
+        elif mat_type in ("PySimple1", "PySimple2", "TzSimple1", "QzSimple1"):
             var tag = UniMaterialTypeTag.PySimple1
             var p3 = mat.soil_drag_or_suction
             var p4 = mat.soil_dashpot
-            if mat_type == "TzSimple1":
+            if mat_type == "PySimple2":
+                tag = UniMaterialTypeTag.PySimple2
+            elif mat_type == "TzSimple1":
                 tag = UniMaterialTypeTag.TzSimple1
                 p3 = mat.soil_dashpot
                 p4 = 0.0

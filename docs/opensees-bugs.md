@@ -39,6 +39,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** reproduced.
 - **Tests:** `strut_parity_analysis_arc_length1_line_search_probe` and the other `ArcLength1` cases pass.
 
+## PySimple2 factory gives the material the PySimple1 class tag
+
+- **Source:** `material/uniaxial/PY/PySimple2.cpp:90`.
+- **Effect:** The factory constructs a PySimple2 constitutive object but tags it as PySimple1 for broker-based reconstruction.
+- **Strut:** Uses a distinct material tag to select the PySimple2 constitutive parameters. Strut does not use the OpenSees broker.
+- **Tests:** `strut_parity_material_py_simple2` exercises local construction and cyclic response. It does not transfer material state through an OpenSees channel.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

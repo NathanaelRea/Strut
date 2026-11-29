@@ -1511,9 +1511,10 @@ def main():
                 E0 = params["E0"]
                 b = params["b"]
                 f.write(f"uniaxialMaterial {mat['type']} {mat['id']} {fy} {E0} {b}\n")
-            elif mat["type"] in {"PySimple1", "TzSimple1", "QzSimple1"}:
+            elif mat["type"] in {"PySimple1", "PySimple2", "TzSimple1", "QzSimple1"}:
                 required, optional = {
                     "PySimple1": (("soilType", "pult", "y50", "Cd"), ("c",)),
+                    "PySimple2": (("soilType", "pult", "y50", "Cd"), ("c",)),
                     "TzSimple1": (("tzType", "tult", "z50"), ("c",)),
                     "QzSimple1": (("qzType", "qult", "z50"), ("suction", "c")),
                 }[mat["type"]]

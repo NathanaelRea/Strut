@@ -173,6 +173,7 @@ def uniaxial_set_trial_strain_py_simple1(
         state.tangent_t,
         state.py_tz_qz,
         eps,
+        mat_def.mat_type == UniMaterialTypeTag.PySimple2,
     )
 
 
@@ -260,7 +261,10 @@ def _set_trial_component(
     if mat_def.mat_type == UniMaterialTypeTag.Hysteretic:
         _hysteretic_set_trial(mat_def, state, eps)
         return
-    if mat_def.mat_type == UniMaterialTypeTag.PySimple1:
+    if (
+        mat_def.mat_type == UniMaterialTypeTag.PySimple1
+        or mat_def.mat_type == UniMaterialTypeTag.PySimple2
+    ):
         uniaxial_set_trial_strain_py_simple1(mat_def, state, eps)
         return
     if mat_def.mat_type == UniMaterialTypeTag.TzSimple1:

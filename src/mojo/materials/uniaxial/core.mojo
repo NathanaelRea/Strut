@@ -668,10 +668,19 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
                 self.sig_c = sigini
                 self.sig_t = sigini
 
-        if mat_def.mat_type == UniMaterialTypeTag.PySimple1:
+        if (
+            mat_def.mat_type == UniMaterialTypeTag.PySimple1
+            or mat_def.mat_type == UniMaterialTypeTag.PySimple2
+        ):
             self.has_py_tz_qz = True
             var t0 = py_simple1_init_state(
-                mat_def.p0, mat_def.p1, mat_def.p2, mat_def.p3, mat_def.p4, self.py_tz_qz
+                mat_def.p0,
+                mat_def.p1,
+                mat_def.p2,
+                mat_def.p3,
+                mat_def.p4,
+                self.py_tz_qz,
+                mat_def.mat_type == UniMaterialTypeTag.PySimple2,
             )
             self.tangent_c = t0
             self.tangent_t = t0
@@ -948,9 +957,17 @@ def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
         return mat_def.bilin.Ke0 * (1.0 + mat_def.bilin.nFactor)
     if mat_def.mat_type == UniMaterialTypeTag.Hysteretic:
         return mat_def.hysteretic.positive.slope1
-    if mat_def.mat_type == UniMaterialTypeTag.PySimple1:
+    if (
+        mat_def.mat_type == UniMaterialTypeTag.PySimple1
+        or mat_def.mat_type == UniMaterialTypeTag.PySimple2
+    ):
         return py_simple1_initial_tangent(
-            mat_def.p0, mat_def.p1, mat_def.p2, mat_def.p3, mat_def.p4
+            mat_def.p0,
+            mat_def.p1,
+            mat_def.p2,
+            mat_def.p3,
+            mat_def.p4,
+            mat_def.mat_type == UniMaterialTypeTag.PySimple2,
         )
     if mat_def.mat_type == UniMaterialTypeTag.TzSimple1:
         return tz_simple1_initial_tangent(mat_def.p0, mat_def.p1, mat_def.p2, mat_def.p3)

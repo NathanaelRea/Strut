@@ -232,6 +232,7 @@ struct UniMaterialTypeTag:
     comptime HystereticSM = 38
     comptime IMKBilin = 39
     comptime IMKPinching = 40
+    comptime PySimple2 = 41
 
 
 struct NonlinearAlgorithmMode:

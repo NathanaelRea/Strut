@@ -4010,9 +4010,10 @@ class TclStrutBuilder:
                     args,
                 )
             params = {"values": [float(value) for value in args[2:]]}
-        elif mat_type in {"PySimple1", "TzSimple1", "QzSimple1"}:
+        elif mat_type in {"PySimple1", "PySimple2", "TzSimple1", "QzSimple1"}:
             names, required = {
                 "PySimple1": (("soilType", "pult", "y50", "Cd", "c"), 4),
+                "PySimple2": (("soilType", "pult", "y50", "Cd", "c"), 4),
                 "TzSimple1": (("tzType", "tult", "z50", "c"), 3),
                 "QzSimple1": (("qzType", "qult", "z50", "suction", "c"), 3),
             }[mat_type]
