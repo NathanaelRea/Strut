@@ -736,6 +736,7 @@ def assemble_internal_forces_typed_soa(
     v: List[Float64] = List[Float64](),
     dt: Float64 = 0.0,
     domain_time: Optional[Float64] = None,
+    update_bearing: Bool = True,
 ) raises -> List[Float64]:
     var total_dofs = node_count * ndf
     # No tangent is needed here, so element matrices go to a sink that drops
@@ -822,6 +823,7 @@ def assemble_internal_forces_typed_soa(
         v,
         dt,
         domain_time=domain_time,
+        update_bearing=update_bearing,
     )
     return F_int^
 
@@ -2255,6 +2257,7 @@ def assemble_global_stiffness_and_internal_native_soa[
     initial_wall_tangent: Bool = False,
     initial_frame_tangent: Bool = False,
     domain_time: Optional[Float64] = None,
+    update_bearing: Bool = True,
 ) raises:
     _zero_vector(F_int)
     backend.zero_matrix()
@@ -2613,6 +2616,7 @@ def assemble_global_stiffness_and_internal_native_soa[
             elem_load_offsets,
             elem_load_pool,
             load_scale,
+            update_bearing=update_bearing,
             domain_time=domain_time,
         )
         _profile_scope_close(

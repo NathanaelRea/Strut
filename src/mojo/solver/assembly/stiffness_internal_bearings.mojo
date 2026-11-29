@@ -1,6 +1,5 @@
 from std.collections import List
 from std.math import sqrt
-from std.os import abort
 from elements.bearing_state import BEARING_EPSILON, BearingHistory, BearingMatrix, BearingVector
 from elements.elastomeric_bearing_bouc_wen import update_elastomeric_bouc_wen
 from elements.elastomeric_bearing_plasticity import update_elastomeric_plasticity
@@ -16,7 +15,7 @@ from materials import (
     uniaxial_set_trial_strain_rate,
 )
 from solver.assembly.stiffness_internal_shared import _elem_dof
-from solver.run_case.input_types import ElementInput, NodeInput
+from solver.run_case.input_types import ElementInput, ElementTypeTag, NodeInput
 
 comptime BearingFlatMatrix = Array[Float64, 144]
 
@@ -235,7 +234,7 @@ def _bearing_update(
     definitions: List[UniMaterialDef],
     definition_ids: List[Int],
     mut states: List[UniMaterialState],
-):
+) -> Bool:
     var shear_count = 1 if geometry.ndf == 3 else 2
     var axial_id = state_ids[offset]
     var previous_strain = states[axial_id].eps_t
@@ -268,7 +267,7 @@ def _bearing_update(
             _update_rj_watson_springs(
                 shear_count, velocity, dt, state_ids, offset, definitions, definition_ids, states
             )
-        return
+        return True
 
     if geometry.sliding_at_node_j:
         for axis in range(1, shear_count + 1):
@@ -298,7 +297,7 @@ def _bearing_update(
     else:
         update_elastomeric_plasticity(elem.bearing, shear_count, history)
     if not converged:
-        abort(elem.type + " element " + String(elem.id) + " local iteration did not converge")
+        return False
     if geometry.sliding_at_node_j:
         _update_rj_watson_springs(
             shear_count, velocity, dt, state_ids, offset, definitions, definition_ids, states
@@ -315,6 +314,7 @@ def _bearing_update(
             dt,
         )
         states[axial_id].bearing_history[0].force[axis] = states[state_id].sig_t
+    return True
 
 
 def _pendulum_relative_values(elem: ElementInput, values: List[Float64]) -> BearingVector:
@@ -434,7 +434,6 @@ def _triple_pendulum_tangent(
 
 
 def _rubber_bearing_response(
-    elem: ElementInput,
     geometry: BearingGeometry,
     local: BearingVector,
     velocity: BearingVector,
@@ -447,7 +446,7 @@ def _rubber_bearing_response(
     ref rubber = history.rubber[0]
     if update:
         history.displacement = geometry.basic_values(local)
-        if not update_rubber_bearing(
+        history.local_update_failed = not update_rubber_bearing(
             rubber,
             history.displacement,
             history.committed_displacement,
@@ -457,8 +456,7 @@ def _rubber_bearing_response(
             history.internal,
             history.force,
             history.shear_tangent,
-        ):
-            abort(elem.type + " element " + String(elem.id) + " local iteration did not converge")
+        )
     var force = geometry.global_force(geometry.local_force(history.force, local, False))
     if not form_tangent:
         return (force^, BearingFlatMatrix(fill=0))
@@ -520,7 +518,6 @@ def bearing_response(
     var local = geometry.local_values(elem, u)
     if len(elem.rubber_bearing) != 0:
         return _rubber_bearing_response(
-            elem,
             geometry,
             local,
             geometry.basic_values(geometry.local_values(elem, v)),
@@ -532,7 +529,7 @@ def bearing_response(
         )
     if update:
         var velocity = geometry.basic_values(geometry.local_values(elem, v))
-        _bearing_update(
+        var converged = _bearing_update(
             elem,
             geometry,
             local,
@@ -544,6 +541,7 @@ def bearing_response(
             definition_ids,
             states,
         )
+        states[state_ids[offset]].bearing_history[0].local_update_failed = not converged
     ref history = states[state_ids[offset]].bearing_history[0]
     var sliding = elem.friction.kind != 0
     var force = geometry.global_force(geometry.local_force(history.force, local, sliding))
@@ -607,3 +605,23 @@ def bearing_vector_to_list(values: BearingVector, count: Int) -> List[Float64]:
     for i in range(count):
         result.append(values[i])
     return result^
+
+
+def bearing_history_state_ids(
+    elements: List[ElementInput],
+    link_indices: List[Int],
+    state_offsets: List[Int],
+    state_ids: List[Int],
+) -> List[Int]:
+    var ids: List[Int] = []
+    for e in link_indices:
+        if elements[e].type_tag == ElementTypeTag.Bearing:
+            ids.append(state_ids[state_offsets[e]])
+    return ids^
+
+
+def bearing_update_failed(bearing_ids: List[Int], states: List[UniMaterialState]) -> Bool:
+    for state_id in bearing_ids:
+        if states[state_id].bearing_history[0].local_update_failed:
+            return True
+    return False

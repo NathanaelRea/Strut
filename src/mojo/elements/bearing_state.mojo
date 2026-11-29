@@ -38,6 +38,7 @@ struct BearingHistory(Copyable, Movable):
     var shear_tangent: BearingShearMatrix
     var friction_interval: Int
     var contact: Bool
+    var local_update_failed: Bool
     var uplift_scale: Float64
     var triple: List[TriplePendulumHistory]
     var rubber: List[RubberBearingHistory]
@@ -51,6 +52,7 @@ struct BearingHistory(Copyable, Movable):
         self.shear_tangent = [[stiffness, 0.0], [0.0, stiffness]]
         self.friction_interval = 0
         self.contact = True
+        self.local_update_failed = False
         self.uplift_scale = 1.0
         self.triple = []
         self.rubber = []

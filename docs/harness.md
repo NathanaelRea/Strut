@@ -56,6 +56,7 @@ Minimum required fields (v1.0):
     - The `ElastomericX` Boolean fields `cavitation`, `buckling`, `shear_stiffness_variation`, and `vertical_stiffness_variation` default to false. Their positional Tcl tags enable the feature when equal to 1. Shear damping uses the trial velocity and the elapsed domain time since the last commit.
     - `LeadRubberX` shares the `ElastomericX` inputs. Its optional thermal parameters are `lead_density` (11200), `lead_specific_heat` (130), `steel_conductivity` (50), and `steel_diffusivity` (1.41e-5). Tcl specifies those parameters before the Boolean tags and appends the `lead_heating` tag after them. Heating defaults to false.
     - `HDR` connects two 3D/6-DOF nodes. It takes `Gr`, `Kbulk`, `D1`, `D2`, `ts`, `tr`, `n`, `a1`, `a2`, `a3`, `b1`, `b2`, `b3`, `c1`, `c2`, `c3`, and `c4` in positional Tcl order. It accepts the same optional orientation, cavitation and geometry values as `ElastomericX`. Cavitation, buckling, and vertical stiffness variation are built into the element.
+    - In live Tcl, a local bearing iteration failure returns a failed `analyze` step and restores the committed state so the script can reduce its increment and retry. The displacement-control predictor returns `-2` on a failed update. Failures within the equilibrium algorithm return `-3`.
     - Tcl bearing recorders accept `force`, `localForce`, `basicForce`, and `basicDisplacement`.
   - `MVLEM`: `{ id, type, nodes, density, c, shear_material, fibers }`.
     Each fiber contains `width`, `thickness`, `rho`, `concrete`, and `steel`.

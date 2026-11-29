@@ -37,6 +37,10 @@ from solver.sparse_pattern import (
     build_sparse_assembler,
     copy_values,
 )
+from solver.assembly.stiffness_internal_bearings import (
+    bearing_history_state_ids,
+    bearing_update_failed,
+)
 from solver.assembly import (
     assemble_global_stiffness_and_internal_native_soa,
     assemble_global_stiffness_and_internal_soa,
@@ -887,6 +891,9 @@ def run_static_nonlinear_load_control(
     previous_iterations: Int = 0,
     additional_plain_loads: List[PlainPatternLoads] = [],
 ) raises -> Tuple[Float64, Float64, Int]:
+    var bearing_state_ids = bearing_history_state_ids(
+        typed_elements, two_node_link_elem_indices, elem_uniaxial_offsets, elem_uniaxial_state_ids
+    )
     _write_run_progress_throttled(
         progress_path,
         "running_stage",
@@ -1724,6 +1731,8 @@ def run_static_nonlinear_load_control(
                 if reuse_loaded_beam_state:
                     force_beam_column2d_scratch.reuse_trial_state = False
                     force_beam_column3d_scratch.set_reuse_trial_state(False)
+                if bearing_update_failed(bearing_state_ids, uniaxial_states):
+                    break
                 if use_penalty and refresh_tangent:
                     for slot in range(len(penalty.stiffness)):
                         sparse_assembler.values[slot] += penalty.stiffness[slot]
@@ -2060,6 +2069,8 @@ def run_static_nonlinear_load_control(
                             F_f,
                             domain_time=load_control_time,
                         )
+                        if bearing_update_failed(bearing_state_ids, uniaxial_states):
+                            break
                         if use_penalty:
                             penalty.subtract_force(u, F_f, free)
                         var s = -dot_float64_contiguous(u_f, F_f, free_count)
@@ -2150,6 +2161,8 @@ def run_static_nonlinear_load_control(
                                 F_f,
                                 domain_time=load_control_time,
                             )
+                            if bearing_update_failed(bearing_state_ids, uniaxial_states):
+                                break
                             if use_penalty:
                                 penalty.subtract_force(u, F_f, free)
                             s = dot_float64_contiguous(u_f, F_f, free_count)
@@ -2157,6 +2170,8 @@ def run_static_nonlinear_load_control(
                             eta_prev = eta
                         for i in range(free_count):
                             u_f[i] *= eta_prev
+                if bearing_update_failed(bearing_state_ids, uniaxial_states):
+                    break
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                     broyden_history_s.append(_copy_vector(u_f, free_count))
                 elif attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
@@ -2223,34 +2238,10 @@ def run_static_nonlinear_load_control(
             var t_step_end = Int(perf_counter_ns())
             var step_end_us = (t_step_end - t0) // 1000
             _append_event(events, events_need_comma, "C", frame_nonlinear_step, step_end_us)
-        if not converged:
-            if session.enabled:
-                _copy_nonlinear_vector(u, u_base)
-                _copy_nonlinear_vector(force_basic_q, force_basic_q_base)
-                _copy_uniaxial_states(uniaxial_states, uniaxial_states_base)
-                shell_cache.shell.revert_trial()
-                force_beam_column3d_scratch.revert_corotational()
-                fiber_section2d_revert_trial_runtime_all(fiber_section_defs)
-                fiber_section3d_revert_trial_runtime_all(fiber_section3d_defs)
-                load_control_time = committed_time
-                session.fail(
-                    step,
-                    committed_time,
-                    current_step_size if adaptive_step else 0.0,
-                    completed_updates,
-                )
-                break
-            if adaptive_step and replay_failure_path != "":
-                with open(replay_failure_path, "w") as failure:
-                    failure.write(String(current_step_size) + " " + String(completed_updates))
-            abort("static_nonlinear did not converge")
-        if adaptive_step:
-            if step_converged_iters < 1:
-                step_converged_iters = step_target_iters
-            last_step_iters = step_converged_iters
         # ShellNLDKGQ projects its newly committed geometry when a reaction
         # recorder requests resisting forces after the step.
-        for evaluation in range(2 if record_updated_shell_reactions else 1):
+        var evaluations = 2 if record_updated_shell_reactions else 1
+        for evaluation in range(evaluations if converged else 0):
             if len(F_int_reaction) == 0 or evaluation > 0:
                 F_int_reaction = assemble_internal_forces_typed_soa(
                     typed_nodes,
@@ -2309,8 +2300,12 @@ def run_static_nonlinear_load_control(
                     force_beam_column2d_scratch,
                     force_beam_column3d_scratch,
                     domain_time=load_control_time,
+                    update_bearing=evaluation == 0,
                 )
             if evaluation > 0:
+                break
+            if bearing_update_failed(bearing_state_ids, uniaxial_states):
+                converged = False
                 break
             if do_profile:
                 var t_commit_start = Int(perf_counter_ns())
@@ -2337,6 +2332,31 @@ def run_static_nonlinear_load_control(
                     frame_uniaxial_commit_all,
                     commit_end_us,
                 )
+        if not converged:
+            if session.enabled:
+                _copy_nonlinear_vector(u, u_base)
+                _copy_nonlinear_vector(force_basic_q, force_basic_q_base)
+                _copy_uniaxial_states(uniaxial_states, uniaxial_states_base)
+                shell_cache.shell.revert_trial()
+                force_beam_column3d_scratch.revert_corotational()
+                fiber_section2d_revert_trial_runtime_all(fiber_section_defs)
+                fiber_section3d_revert_trial_runtime_all(fiber_section3d_defs)
+                load_control_time = committed_time
+                session.fail(
+                    step,
+                    committed_time,
+                    current_step_size if adaptive_step else 0.0,
+                    completed_updates,
+                )
+                break
+            if adaptive_step and replay_failure_path != "":
+                with open(replay_failure_path, "w") as failure:
+                    failure.write(String(current_step_size) + " " + String(completed_updates))
+            abort("static_nonlinear did not converge")
+        if adaptive_step:
+            if step_converged_iters < 1:
+                step_converged_iters = step_target_iters
+            last_step_iters = step_converged_iters
         _sync_force_beam_column2d_committed_basic_states(
             typed_nodes,
             typed_elements,
@@ -2980,6 +3000,9 @@ def run_static_nonlinear_displacement_control(
     mut session: SessionProgress,
     committed_motion: TransientState,
 ) raises -> Float64:
+    var bearing_state_ids = bearing_history_state_ids(
+        typed_elements, two_node_link_elem_indices, elem_uniaxial_offsets, elem_uniaxial_state_ids
+    )
     _write_run_progress_throttled(
         progress_path,
         "running_stage",
@@ -3969,6 +3992,10 @@ def run_static_nonlinear_displacement_control(
                         if reuse_loaded_beam_state:
                             force_beam_column2d_scratch.reuse_trial_state = False
                             force_beam_column3d_scratch.set_reuse_trial_state(False)
+                        if bearing_update_failed(bearing_state_ids, uniaxial_states):
+                            if iter_idx <= 1:
+                                failure_status = -2
+                            break
                         # An incompatible element fails the integrator update.
                         if force_beam_column2d_scratch.compatibility_failed:
                             if iter_idx <= 1:
@@ -4418,6 +4445,8 @@ def run_static_nonlinear_displacement_control(
                                 updated_rhs_aug,
                                 domain_time=load_factor,
                             )
+                            if bearing_update_failed(bearing_state_ids, uniaxial_states):
+                                break
                             if force_beam_column2d_scratch.compatibility_failed:
                                 break
                             if use_penalty:
@@ -4539,6 +4568,8 @@ def run_static_nonlinear_displacement_control(
                                         updated_rhs_aug,
                                         domain_time=load_factor,
                                     )
+                                    if bearing_update_failed(bearing_state_ids, uniaxial_states):
+                                        break
                                     if use_penalty:
                                         penalty.update_targets(
                                             load_factor,
@@ -4555,6 +4586,8 @@ def run_static_nonlinear_displacement_control(
                                     eta_prev = eta
                                 for i in range(free_count + 1):
                                     sol_aug[i] *= eta_prev
+                        if bearing_update_failed(bearing_state_ids, uniaxial_states):
+                            break
                         if force_beam_column2d_scratch.compatibility_failed:
                             break
                         if iteration_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
@@ -4625,6 +4658,93 @@ def run_static_nonlinear_displacement_control(
                 if abs(attempt_du) <= min_du:
                     break
 
+            if attempt_ok:
+                var committed_load_scale = load_scale_derivative * load_factor
+                if has_pattern_element_loads:
+                    active_element_load_state = build_active_element_load_state(
+                        const_element_loads,
+                        pattern_element_loads,
+                        committed_load_scale,
+                        typed_elements,
+                        elem_id_to_index,
+                        ndm,
+                        ndf,
+                    )
+                if reuse_loaded_beam_state:
+                    var accepted_test = retry_test_modes[step_accepted_attempt]
+                    var reuse_trial_state = (
+                        accepted_test == 2
+                        or accepted_test == 3
+                        or (
+                            retry_algorithm_tags[step_accepted_attempt]
+                            == AnalysisAlgorithmTag.NewtonLineSearch
+                        )
+                    )
+                    force_beam_column2d_scratch.reuse_trial_state = reuse_trial_state
+                    force_beam_column3d_scratch.set_reuse_trial_state(reuse_trial_state)
+                committed_F_int = assemble_internal_forces_typed_soa(
+                    typed_nodes,
+                    typed_elements,
+                    node_x,
+                    node_y,
+                    node_z,
+                    elem_dof_offsets,
+                    elem_dof_pool,
+                    elem_node_offsets,
+                    elem_node_pool,
+                    elem_primary_material_ids,
+                    elem_type_tags,
+                    elem_geom_tags,
+                    elem_section_ids,
+                    elem_integration_tags,
+                    elem_num_int_pts,
+                    elem_area,
+                    elem_thickness,
+                    frame2d_elem_indices,
+                    frame3d_elem_indices,
+                    truss_elem_indices,
+                    zero_length_elem_indices,
+                    two_node_link_elem_indices,
+                    zero_length_section_elem_indices,
+                    quad_elem_indices,
+                    shell_elem_indices,
+                    active_element_load_state.element_loads,
+                    active_element_load_state.elem_load_offsets,
+                    active_element_load_state.elem_load_pool,
+                    1.0,
+                    typed_sections_by_id,
+                    typed_materials_by_id,
+                    id_to_index,
+                    node_count,
+                    ndf,
+                    ndm,
+                    u,
+                    uniaxial_defs,
+                    uniaxial_state_defs,
+                    uniaxial_states,
+                    elem_uniaxial_offsets,
+                    elem_uniaxial_counts,
+                    elem_uniaxial_state_ids,
+                    force_basic_offsets,
+                    force_basic_counts,
+                    force_basic_q,
+                    fiber_section_defs,
+                    fiber_section_cells,
+                    fiber_section_index_by_id,
+                    fiber_section3d_defs,
+                    fiber_section3d_cells,
+                    fiber_section3d_index_by_id,
+                    layered_shell_section_defs,
+                    shell_cache,
+                    force_beam_column2d_scratch,
+                    force_beam_column3d_scratch,
+                    domain_time=load_factor,
+                )
+                if reuse_loaded_beam_state:
+                    force_beam_column2d_scratch.reuse_trial_state = False
+                    force_beam_column3d_scratch.set_reuse_trial_state(False)
+                attempt_ok = not bearing_update_failed(bearing_state_ids, uniaxial_states)
+
             if not attempt_ok:
                 if (
                     analysis.step_retry_continue_after_failure
@@ -4663,90 +4783,6 @@ def run_static_nonlinear_displacement_control(
                     abort("static_nonlinear did not converge (DisplacementControl predictor)")
                 abort("static_nonlinear did not converge (DisplacementControl)")
 
-            var committed_load_scale = load_scale_derivative * load_factor
-            if has_pattern_element_loads:
-                active_element_load_state = build_active_element_load_state(
-                    const_element_loads,
-                    pattern_element_loads,
-                    committed_load_scale,
-                    typed_elements,
-                    elem_id_to_index,
-                    ndm,
-                    ndf,
-                )
-            if reuse_loaded_beam_state:
-                var accepted_test = retry_test_modes[step_accepted_attempt]
-                var reuse_trial_state = (
-                    accepted_test == 2
-                    or accepted_test == 3
-                    or (
-                        retry_algorithm_tags[step_accepted_attempt]
-                        == AnalysisAlgorithmTag.NewtonLineSearch
-                    )
-                )
-                force_beam_column2d_scratch.reuse_trial_state = reuse_trial_state
-                force_beam_column3d_scratch.set_reuse_trial_state(reuse_trial_state)
-            committed_F_int = assemble_internal_forces_typed_soa(
-                typed_nodes,
-                typed_elements,
-                node_x,
-                node_y,
-                node_z,
-                elem_dof_offsets,
-                elem_dof_pool,
-                elem_node_offsets,
-                elem_node_pool,
-                elem_primary_material_ids,
-                elem_type_tags,
-                elem_geom_tags,
-                elem_section_ids,
-                elem_integration_tags,
-                elem_num_int_pts,
-                elem_area,
-                elem_thickness,
-                frame2d_elem_indices,
-                frame3d_elem_indices,
-                truss_elem_indices,
-                zero_length_elem_indices,
-                two_node_link_elem_indices,
-                zero_length_section_elem_indices,
-                quad_elem_indices,
-                shell_elem_indices,
-                active_element_load_state.element_loads,
-                active_element_load_state.elem_load_offsets,
-                active_element_load_state.elem_load_pool,
-                1.0,
-                typed_sections_by_id,
-                typed_materials_by_id,
-                id_to_index,
-                node_count,
-                ndf,
-                ndm,
-                u,
-                uniaxial_defs,
-                uniaxial_state_defs,
-                uniaxial_states,
-                elem_uniaxial_offsets,
-                elem_uniaxial_counts,
-                elem_uniaxial_state_ids,
-                force_basic_offsets,
-                force_basic_counts,
-                force_basic_q,
-                fiber_section_defs,
-                fiber_section_cells,
-                fiber_section_index_by_id,
-                fiber_section3d_defs,
-                fiber_section3d_cells,
-                fiber_section3d_index_by_id,
-                layered_shell_section_defs,
-                shell_cache,
-                force_beam_column2d_scratch,
-                force_beam_column3d_scratch,
-                domain_time=load_factor,
-            )
-            if reuse_loaded_beam_state:
-                force_beam_column2d_scratch.reuse_trial_state = False
-                force_beam_column3d_scratch.set_reuse_trial_state(False)
             if do_profile:
                 var t_commit_start = Int(perf_counter_ns())
                 var commit_start_us = (t_commit_start - t0) // 1000

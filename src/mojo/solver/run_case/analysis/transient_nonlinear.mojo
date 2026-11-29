@@ -56,6 +56,10 @@ from solver.run_case.linear_solver_backend import (
     load_pattern_values,
     solve,
 )
+from solver.assembly.stiffness_internal_bearings import (
+    bearing_history_state_ids,
+    bearing_update_failed,
+)
 from solver.assembly import (
     assemble_global_stiffness_and_internal_native_soa,
     assemble_link_stiffness_native,
@@ -1356,6 +1360,9 @@ def run_transient_nonlinear(
     mut session: SessionProgress,
     additional_plain_loads: List[PlainPatternLoads] = [],
 ) raises:
+    var bearing_state_ids = bearing_history_state_ids(
+        typed_elements, two_node_link_elem_indices, elem_uniaxial_offsets, elem_uniaxial_state_ids
+    )
     _write_run_progress_throttled(
         progress_path,
         "running_stage",
@@ -2758,6 +2765,8 @@ def run_transient_nonlinear(
                         frame_assemble_stiffness,
                         asm_end_us,
                     )
+                if bearing_update_failed(bearing_state_ids, uniaxial_states):
+                    break
                 var krylov_max_dim = attempt_krylov_max_dim
                 if krylov_max_dim > free_count:
                     krylov_max_dim = free_count
@@ -3378,6 +3387,8 @@ def run_transient_nonlinear(
                             mpc_force_work,
                             runtime_metrics,
                         )
+                        if bearing_update_failed(bearing_state_ids, uniaxial_states):
+                            break
                         assembled_at_trial = reuse_updated_assembly
                         var s = -dot_float64_contiguous(du_f, R_f, free_count)
                         var r0 = abs(s / s0) if line_search and s0 != 0.0 else 0.0
@@ -3506,6 +3517,8 @@ def run_transient_nonlinear(
                                 mpc_force_work,
                                 runtime_metrics,
                             )
+                            if bearing_update_failed(bearing_state_ids, uniaxial_states):
+                                break
                             s = dot_float64_contiguous(du_f, R_f, free_count)
                             r = abs(s / s0)
                             eta_prev = eta
@@ -3516,6 +3529,8 @@ def run_transient_nonlinear(
                                 dot_float64_contiguous(test_update, R_f, free_count)
                             )
                         disp_incr_norm *= abs(eta_prev)
+                if bearing_update_failed(bearing_state_ids, uniaxial_states):
+                    break
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                     broyden_history_s.append(_copy_vector(du_f, free_count))
                 elif attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
@@ -3604,97 +3619,76 @@ def run_transient_nonlinear(
             if converged:
                 break
 
-        if not converged:
-            if session.enabled:
-                _scatter_free_vector_to_full(free, u_step_base_f, u)
-                if has_transformation_mpc:
-                    _enforce_mpc_values(
-                        u, constrained, mpc_slave_dof, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
-                    )
-                _copy_nonlinear_vector(force_basic_q, force_basic_q_base)
-                _copy_uniaxial_states(uniaxial_states, uniaxial_states_base)
-                shell_cache.shell.revert_trial()
-                force_beam_column3d_scratch.revert_corotational()
-                fiber_section2d_revert_trial_runtime_all(fiber_section_defs)
-                fiber_section3d_revert_trial_runtime_all(fiber_section3d_defs)
-                session.fail(step, committed_time)
-                break
-            abort(
-                "transient_nonlinear did not converge at step "
-                + String(step + 1)
-                + " (time "
-                + String(t)
-                + ")"
-            )
-
-        if not standard_newmark:
-            integration.commit(u_n, v_n, a_n, u_f, v_trial, a_trial)
-            reaction_internal_current = False
-        if incremental_newmark:
-            copy_float64_contiguous(v_f, v_trial, free_count)
-            copy_float64_contiguous(a_f, a_trial, free_count)
-        else:
-            _update_post_step_newmark_simd(u_f, u_n, v_n, a_n, a0, a2, a3, gamma, dt, v_f, a_f)
-        _scatter_free_vector_to_full(free, u_f, u)
-        _scatter_free_vector_to_full(free, v_f, v)
-        _scatter_free_vector_to_full(free, a_f, a)
-        if has_transformation_mpc:
-            if do_profile:
-                var t_constraints_start = Int(perf_counter_ns())
-                var constraints_start_us = (t_constraints_start - t0) // 1000
-                _append_event(
-                    events,
-                    events_need_comma,
-                    "O",
-                    frame_constraints,
-                    constraints_start_us,
-                )
-            _enforce_mpc_values(
-                u,
-                constrained,
-                mpc_slave_dof,
-                mpc_row_offsets,
-                mpc_dof_pool,
-                mpc_coeff_pool,
-            )
-            _enforce_mpc_values(
-                v,
-                constrained,
-                mpc_slave_dof,
-                mpc_row_offsets,
-                mpc_dof_pool,
-                mpc_coeff_pool,
-                len(mats.supports.dofs) > 0,
-            )
-            _enforce_mpc_values(
-                a,
-                constrained,
-                mpc_slave_dof,
-                mpc_row_offsets,
-                mpc_dof_pool,
-                mpc_coeff_pool,
-                len(mats.supports.dofs) > 0,
-            )
-            if do_profile:
-                var t_constraints_end = Int(perf_counter_ns())
-                var constraints_end_us = (t_constraints_end - t0) // 1000
-                _append_event(
-                    events,
-                    events_need_comma,
-                    "C",
-                    frame_constraints,
-                    constraints_end_us,
-                )
-
-        if (
+        var refresh_accepted_state = (
             not standard_newmark
             or need_comm_tangent
             or needs_trial_velocity
+            or len(bearing_state_ids) > 0
             or has_soil_materials
             or len(shell_cache.continuum.nonlinear) > 0
             or len(shell_cache.sfi_wall_indices) > 0
-        ):
-            if not reaction_internal_current:
+        )
+        if converged:
+            if not standard_newmark:
+                integration.commit(u_n, v_n, a_n, u_f, v_trial, a_trial)
+                reaction_internal_current = False
+            if incremental_newmark:
+                copy_float64_contiguous(v_f, v_trial, free_count)
+                copy_float64_contiguous(a_f, a_trial, free_count)
+            else:
+                _update_post_step_newmark_simd(u_f, u_n, v_n, a_n, a0, a2, a3, gamma, dt, v_f, a_f)
+            _scatter_free_vector_to_full(free, u_f, u)
+            _scatter_free_vector_to_full(free, v_f, v)
+            _scatter_free_vector_to_full(free, a_f, a)
+            if has_transformation_mpc:
+                if do_profile:
+                    var t_constraints_start = Int(perf_counter_ns())
+                    var constraints_start_us = (t_constraints_start - t0) // 1000
+                    _append_event(
+                        events,
+                        events_need_comma,
+                        "O",
+                        frame_constraints,
+                        constraints_start_us,
+                    )
+                _enforce_mpc_values(
+                    u,
+                    constrained,
+                    mpc_slave_dof,
+                    mpc_row_offsets,
+                    mpc_dof_pool,
+                    mpc_coeff_pool,
+                )
+                _enforce_mpc_values(
+                    v,
+                    constrained,
+                    mpc_slave_dof,
+                    mpc_row_offsets,
+                    mpc_dof_pool,
+                    mpc_coeff_pool,
+                    len(mats.supports.dofs) > 0,
+                )
+                _enforce_mpc_values(
+                    a,
+                    constrained,
+                    mpc_slave_dof,
+                    mpc_row_offsets,
+                    mpc_dof_pool,
+                    mpc_coeff_pool,
+                    len(mats.supports.dofs) > 0,
+                )
+                if do_profile:
+                    var t_constraints_end = Int(perf_counter_ns())
+                    var constraints_end_us = (t_constraints_end - t0) // 1000
+                    _append_event(
+                        events,
+                        events_need_comma,
+                        "C",
+                        frame_constraints,
+                        constraints_end_us,
+                    )
+
+            if refresh_accepted_state and not reaction_internal_current:
                 if do_profile:
                     var t_asm_post_start = Int(perf_counter_ns())
                     var asm_start_us = (t_asm_post_start - t0) // 1000
@@ -3789,6 +3783,57 @@ def run_transient_nonlinear(
                         frame_assemble_stiffness,
                         asm_end_us,
                     )
+                converged = not bearing_update_failed(bearing_state_ids, uniaxial_states)
+
+        if not converged:
+            if session.enabled:
+                _scatter_free_vector_to_full(free, u_n, u)
+                _scatter_free_vector_to_full(free, v_n, v)
+                _scatter_free_vector_to_full(free, a_n, a)
+                if len(mats.supports.dofs) > 0 and not use_penalty:
+                    mats.supports.update(
+                        committed_time, time_series, time_series_values, time_series_times
+                    )
+                    mats.supports.apply(v, a)
+                if has_transformation_mpc:
+                    _enforce_mpc_values(
+                        u, constrained, mpc_slave_dof, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
+                    )
+                    _enforce_mpc_values(
+                        v,
+                        constrained,
+                        mpc_slave_dof,
+                        mpc_row_offsets,
+                        mpc_dof_pool,
+                        mpc_coeff_pool,
+                        len(mats.supports.dofs) > 0,
+                    )
+                    _enforce_mpc_values(
+                        a,
+                        constrained,
+                        mpc_slave_dof,
+                        mpc_row_offsets,
+                        mpc_dof_pool,
+                        mpc_coeff_pool,
+                        len(mats.supports.dofs) > 0,
+                    )
+                _copy_nonlinear_vector(force_basic_q, force_basic_q_base)
+                _copy_uniaxial_states(uniaxial_states, uniaxial_states_base)
+                shell_cache.shell.revert_trial()
+                force_beam_column3d_scratch.revert_corotational()
+                fiber_section2d_revert_trial_runtime_all(fiber_section_defs)
+                fiber_section3d_revert_trial_runtime_all(fiber_section3d_defs)
+                session.fail(step, committed_time)
+                break
+            abort(
+                "transient_nonlinear did not converge at step "
+                + String(step + 1)
+                + " (time "
+                + String(t)
+                + ")"
+            )
+
+        if refresh_accepted_state:
             reaction_internal_current = True
             if need_comm_tangent:
                 copy_values(mats.k_comm, mats.assembler.values)
