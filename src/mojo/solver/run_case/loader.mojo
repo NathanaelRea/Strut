@@ -769,6 +769,8 @@ def _elem_dof(elem: ElementInput, idx: Int) -> Int:
         return elem.dof_23
     if idx == 23:
         return elem.dof_24
+    if idx >= 32 and elem.type_tag == ElementTypeTag.SSPBrickUP:
+        return elem.brick_up_midside_dof(idx)
     return elem.extra_dofs[idx - 24]
 
 
@@ -797,6 +799,7 @@ def _validate_element_load_for_element(
             and elem.type != "bbarQuadUP"
             and elem.type != "brickUP"
             and elem.type != "bbarBrickUP"
+            and elem.type != "20_8_BrickUP"
         ):
             abort("selfWeight requires a supported u-p element")
         return
@@ -2230,7 +2233,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             var supported_material = mat.type == "ElasticIsotropic" or (
                 mat.pdmy_index >= 0 and mat.soil_dimensions == 3
             )
-            if elem.type == "brickUP" or elem.type == "bbarBrickUP":
+            if elem.type != "SSPbrickUP":
                 supported_material = (
                     supported_material
                     or Bool(mat.drucker_prager)
@@ -2246,13 +2249,22 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 )
             if elem.quad_density < 0.0 or min(elem.up_perm_x, elem.up_perm_y, elem.up_perm_z) < 0.0:
                 abort(elem.type + " requires nonnegative fluid density and permeabilities")
-            elem.dof_count = 32
-            for j in range(8):
+            elem.dof_count = 32 + 3 * (elem.node_count - 8)
+            if elem.solid_extra_nodes:
+                var nodes = elem.solid_extra_nodes.value().copy()
+                for n in range(len(nodes)):
+                    nodes[n] = _remap_compact_index_or_abort(nodes[n], id_to_index, "element node")
+                    if nodes[n] < 0:
+                        abort("element node not found")
+                elem.solid_extra_nodes = nodes^
+            for j in range(elem.node_count):
                 var node = _elem_node(elem, j)
-                if typed_nodes[node].ndf != 4:
-                    abort(elem.type + " requires four DOFs at each node")
-                for d in range(4):
-                    _set_elem_dof(elem, 4 * j + d, node_dof_index(node, d + 1, ndf))
+                var local_ndf = 4 if j < 8 else 3
+                if typed_nodes[node].ndf != local_ndf:
+                    abort(elem.type + " requires four DOFs at corners and three at midside nodes")
+                if j < 8:
+                    for d in range(4):
+                        _set_elem_dof(elem, 4 * j + d, node_dof_index(node, d + 1, ndf))
         elif elem.type_tag == ElementTypeTag.QuadUP:
             if ndm != 2 or ndf != 3:
                 abort(elem.type + " requires ndm=2, ndf=3")

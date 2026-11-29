@@ -1,7 +1,8 @@
 from std.collections import List
 from std.os import abort
 
-from elements.brick_up import BrickUPSolid, brick_up_displacements
+from elements.brick_up import BrickUPSolid, brick_up_displacement_dof, brick_up_displacements
+from elements.continuum import ContinuumVector
 from elements.ssp_brick_up import (
     BrickCoordinates,
     BrickUPVector,
@@ -38,6 +39,8 @@ def _solid_stress(tangent: SoilTangent, strain: SoilVector) -> SoilVector:
 
 struct SSPBrickUPAssemblyEntry(Copyable, Movable):
     var element: Int
+    var nodes: Int
+    var dofs: Int
     var material: Int
     var stage: Int
     var pdmy_definition: Int
@@ -67,6 +70,8 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         pimy: List[PressureIndependMultiYieldDef],
     ):
         self.element = element
+        self.nodes = elem.node_count
+        self.dofs = elem.dof_count
         self.material = elem.material
         self.stage = 0
         self.pdmy_definition = material.pdmy_index
@@ -80,10 +85,6 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         else:
             self.elastic_tangent = _elastic_solid_tangent(material.E, material.nu)
 
-        var coordinates = BrickCoordinates(fill=SpatialVector(fill=0.0))
-        for i in range(8):
-            ref node = nodes[node_pool[node_offset + i]]
-            coordinates[i] = SpatialVector(node.x, node.y, node.z)
         self.geometry = None
         self.standard = None
         self.density = elem.quad_density
@@ -93,16 +94,24 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         self.body = SpatialVector(elem.quad_body_x, elem.quad_body_y, elem.up_body_z)
         self.external_force = BrickUPVector(fill=0.0)
         self.solid_mass = []
-        self.solid_mass.resize(1024, 0.0)
+        self.solid_mass.resize(self.dofs * self.dofs, 0.0)
         self.damping = []
-        self.damping.resize(1024, 0.0)
+        self.damping.resize(self.dofs * self.dofs, 0.0)
         self.mass = []
-        if elem.type == "brickUP" or elem.type == "bbarBrickUP":
-            self.standard = BrickUPSolid(elem, material, coordinates, pimy, definitions)
+        if elem.type != "SSPbrickUP":
+            var coords: List[ContinuumVector] = []
+            for i in range(elem.node_count):
+                ref node = nodes[node_pool[node_offset + i]]
+                coords.append(ContinuumVector(node.x, node.y, node.z, 0.0))
+            self.standard = BrickUPSolid(elem, material, coords, pimy, definitions)
             self._form_standard_matrices(elem.up_bulk, elem.up_lumped_mass, material.rho)
             self._form_fluid_terms()
             return
 
+        var coordinates = BrickCoordinates(fill=SpatialVector(fill=0.0))
+        for i in range(8):
+            ref node = nodes[node_pool[node_offset + i]]
+            coordinates[i] = SpatialVector(node.x, node.y, node.z)
         self.geometry = SSPBrickUPGeometry(coordinates, self.elastic_tangent)
         ref geometry = self.geometry.value()
         var volume = geometry.volume
@@ -136,34 +145,44 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
 
     def _form_standard_matrices(mut self, bulk: Float64, lumped: Bool, solid_density: Float64):
         ref standard = self.standard.value()
-        self.mass.resize(1024, 0.0)
+        var width = self.dofs
         for point in standard.points:
-            for i in range(8):
-                var i_shape = point.shape[i][0]
-                var nodal_weight = point.weight * i_shape
+            for i in range(self.nodes):
+                var i_offset = brick_up_displacement_dof(i)
+                var nodal_weight = point.weight * point.shape[i][0]
                 for d in range(3):
-                    var row = 4 * i + d
+                    var row = i_offset + d
                     self.row_mass[row] += nodal_weight * solid_density
                     self.external_force[row] += nodal_weight * solid_density * self.body[d]
-                for j in range(8):
-                    var j_shape = point.shape[j][0]
-                    var weight = nodal_weight * j_shape
-                    if lumped and i == j:
-                        weight = nodal_weight
-                    elif lumped:
-                        weight = 0.0
+                for j in range(self.nodes):
+                    var weight = nodal_weight * point.shape[j][0]
+                    if lumped:
+                        weight = nodal_weight if i == j else 0.0
+                    var j_offset = brick_up_displacement_dof(j)
                     for d in range(3):
-                        var row = 4 * i + d
-                        var col = 4 * j + d
-                        self.solid_mass[row * 32 + col] += weight * solid_density
-                        var coupling = (
-                            -point.weight * standard.coupling_gradient(point, i, d) * j_shape
+                        self.solid_mass[(i_offset + d) * width + j_offset + d] += (
+                            weight * solid_density
                         )
-                        self.damping[row * 32 + 4 * j + 3] += coupling
-                        self.damping[(4 * j + 3) * 32 + row] += coupling
-                    self.mass[(4 * i + 3) * 32 + 4 * j + 3] -= weight / bulk
-        for i in range(1024):
-            self.mass[i] += self.solid_mass[i]
+        self.mass = self.solid_mass.copy()
+        for q in range(len(standard.pressure_points)):
+            ref pressure = standard.pressure_points[q]
+            ref coupling = standard.coupling_points[q]
+            for j in range(8):
+                var pressure_dof = 4 * j + 3
+                var j_shape = pressure.shape[j][0]
+                for i in range(8):
+                    var weight = pressure.weight * pressure.shape[i][0] * j_shape
+                    if lumped:
+                        weight = pressure.weight * j_shape if i == j else 0.0
+                    self.mass[(4 * i + 3) * width + pressure_dof] -= weight / bulk
+                for i in range(self.nodes):
+                    var i_offset = brick_up_displacement_dof(i)
+                    for d in range(3):
+                        var value = (
+                            -coupling.weight * standard.coupling_gradient(coupling, i, d) * j_shape
+                        )
+                        self.damping[(i_offset + d) * width + pressure_dof] += value
+                        self.damping[pressure_dof * width + i_offset + d] += value
 
     def apply_body_factors(mut self, factors: SpatialVector):
         if not self.standard:
@@ -175,9 +194,9 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         ):
             return
         self.body_factors = factors
-        for i in range(8):
+        for i in range(self.nodes):
             for d in range(3):
-                var row = 4 * i + d
+                var row = brick_up_displacement_dof(i) + d
                 self.external_force[row] = self.row_mass[row] * self.body[d] * factors[d]
         self._form_fluid_terms()
 
@@ -186,7 +205,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         for i in range(8):
             var row = 4 * i + 3
             self.external_force[row] = 0.0
-            for point in standard.points:
+            for point in standard.pressure_points:
                 for axis in range(3):
                     self.external_force[row] -= (
                         point.weight
@@ -198,7 +217,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
                     )
             for j in range(8):
                 var coefficient = 0.0
-                for point in standard.points:
+                for point in standard.pressure_points:
                     for axis in range(3):
                         coefficient -= (
                             point.weight
@@ -206,7 +225,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
                             * self.permeability[axis]
                             * standard.fluid_gradient(point, j, axis)
                         )
-                self.damping[32 * row + 4 * j + 3] = coefficient
+                self.damping[self.dofs * row + 4 * j + 3] = coefficient
 
     def _form_fluid_terms(mut self):
         if self.standard:
@@ -260,7 +279,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         mut force: BrickUPVector,
         mut matrix: List[Float64],
     ):
-        for i in range(32):
+        for i in range(self.dofs):
             force[i] = -self.external_force[i]
         if self.standard:
             self.standard.value().add_response(self.stage, u, form_tangent, force, matrix)
@@ -290,7 +309,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
     ) -> List[Float64]:
         if self.standard:
             return self.standard.value().solid.response(
-                brick_up_displacements(u), point, want_stress, want_state, components
+                brick_up_displacements(u, self.nodes), point, want_stress, want_state, components
             )
         var result: List[Float64] = []
         var response: SoilVector

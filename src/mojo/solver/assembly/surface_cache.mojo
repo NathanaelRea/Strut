@@ -331,10 +331,10 @@ struct SurfaceAssemblyCache(Movable):
         var max_dofs = 0
         for e in indices:
             max_dofs = max(max_dofs, elements[e].dof_count)
-        # Bound a batch of 32-DOF u-p matrices to about 2 MB.
-        self.quad_work = ParallelElementWork(
-            min(256, len(indices)), max_dofs * max_dofs, max_dofs, 0, 512
-        )
+        # Bound a batch of u-p matrices to about 2 MB.
+        var matrix_size = max_dofs * max_dofs
+        var capacity = min(256, 262144 // matrix_size, len(indices))
+        self.quad_work = ParallelElementWork(capacity, matrix_size, max_dofs, 0, 512)
         self.quad_work.plan.cumulative.reserve(len(indices) + 1)
         for e in indices:
             ref elem = elements[e]
@@ -429,7 +429,7 @@ struct SurfaceAssemblyCache(Movable):
     ):
         ref entry = self.up_bricks[self.up_brick_index[element]]
         var local_u = BrickUPVector(fill=0.0)
-        for i in range(32):
+        for i in range(entry.dofs):
             local_u[i] = u[dof_pool[dof_offset + i]]
         entry.evaluate(self.pdmy_definitions, local_u, tangent, force, matrix)
 
@@ -449,7 +449,7 @@ struct SurfaceAssemblyCache(Movable):
             )
         for brick in self.up_bricks:
             assembler.add_element_matrix_flat(
-                brick.element, free_dof_pool, dof_offsets[brick.element], 32, brick.mass
+                brick.element, free_dof_pool, dof_offsets[brick.element], brick.dofs, brick.mass
             )
         for i in range(len(mass)):
             mass[i] += assembler.values[i]
@@ -466,7 +466,11 @@ struct SurfaceAssemblyCache(Movable):
                 )
             for brick in self.up_bricks:
                 assembler.add_element_matrix_flat(
-                    brick.element, free_dof_pool, dof_offsets[brick.element], 32, brick.solid_mass
+                    brick.element,
+                    free_dof_pool,
+                    dof_offsets[brick.element],
+                    brick.dofs,
+                    brick.solid_mass,
                 )
             for i in range(len(mass_rayleigh)):
                 mass_rayleigh[i] += assembler.values[i]
@@ -478,7 +482,7 @@ struct SurfaceAssemblyCache(Movable):
             )
         for brick in self.up_bricks:
             assembler.add_element_matrix_flat(
-                brick.element, free_dof_pool, dof_offsets[brick.element], 32, brick.damping
+                brick.element, free_dof_pool, dof_offsets[brick.element], brick.dofs, brick.damping
             )
         damping = assembler.values.copy()
 
@@ -490,7 +494,7 @@ struct SurfaceAssemblyCache(Movable):
                 mass[dof_pool[dof_offsets[entry.element] + i]] += entry.solid_row_mass[i]
 
         for brick in self.up_bricks:
-            for i in range(32):
+            for i in range(brick.dofs):
                 mass[dof_pool[dof_offsets[brick.element] + i]] += brick.row_mass[i]
 
     def replace_quad_up_stiffness_with_initial(
@@ -514,7 +518,7 @@ struct SurfaceAssemblyCache(Movable):
             if brick.standard:
                 brick.standard.value().initial_stiffness_difference(difference)
                 assembler.add_element_matrix_flat(
-                    brick.element, free_dof_pool, dof_offsets[brick.element], 32, difference
+                    brick.element, free_dof_pool, dof_offsets[brick.element], brick.dofs, difference
                 )
 
     def add_up_prescribed_pressure_load(
@@ -540,7 +544,7 @@ struct SurfaceAssemblyCache(Movable):
             _subtract_prescribed_pressure_force(
                 dof_offsets[brick.element],
                 dof_pool,
-                32,
+                brick.dofs,
                 brick.damping,
                 brick.mass,
                 velocity,
@@ -595,10 +599,11 @@ struct SurfaceAssemblyCache(Movable):
         want_state: Bool = False,
     ) -> List[Float64]:
         if element < len(self.up_brick_index) and self.up_brick_index[element] >= 0:
+            ref entry = self.up_bricks[self.up_brick_index[element]]
             var local_u = BrickUPVector(fill=0.0)
-            for i in range(32):
+            for i in range(entry.dofs):
                 local_u[i] = u[elem_dof_pool[dof_offset + i]]
-            return self.up_bricks[self.up_brick_index[element]].record(
+            return entry.record(
                 point, want_stress, want_state, stress_components, local_u, self.pdmy_definitions
             )
         if element < len(self.up_quad_index) and self.up_quad_index[element] >= 0:

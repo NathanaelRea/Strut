@@ -1208,7 +1208,7 @@ def main():
     brick_up_tags = {
         element["id"]
         for element in elements
-        if element["type"] in {"brickUP", "bbarBrickUP"}
+        if element["type"] in {"brickUP", "bbarBrickUP", "20_8_BrickUP"}
     }
     sections = {sec["id"]: sec for sec in data.get("sections", [])}
     materials = {mat["id"]: mat for mat in data.get("materials", [])}
@@ -2383,7 +2383,7 @@ def main():
                 if mass != 0.0:
                     line += f" -mass {mass}"
                 f.write(line + "\n")
-            elif elem["type"] in {"brickUP", "bbarBrickUP"}:
+            elif elem["type"] in {"brickUP", "bbarBrickUP", "20_8_BrickUP"}:
                 fields = ("fluid_bulk", "fluid_density", "perm_x", "perm_y", "perm_z")
                 values = [elem[key] for key in fields]
                 values.extend(

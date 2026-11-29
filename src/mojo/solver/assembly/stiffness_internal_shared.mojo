@@ -284,6 +284,8 @@ def _elem_dof(elem: ElementInput, idx: Int) -> Int:
         return elem.dof_23
     if idx == 23:
         return elem.dof_24
+    if idx >= 32 and elem.type_tag == ElementTypeTag.SSPBrickUP:
+        return elem.brick_up_midside_dof(idx)
     return elem.extra_dofs[idx - 24]
 
 

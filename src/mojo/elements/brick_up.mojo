@@ -7,11 +7,12 @@ from elements.continuum import (
     ContinuumVector,
     _add_energy,
     _points,
+    brick20_integration_points,
     continuum_soil_tangent,
     isotropic_continuum_tangent,
     prepare_continuum,
 )
-from elements.ssp_brick_up import BrickCoordinates, BrickUPVector
+from elements.ssp_brick_up import BrickUPVector
 from materials.pressure_depend_multi_yield import (
     PressureDependMultiYieldDef,
     PressureDependMultiYieldState,
@@ -23,16 +24,22 @@ from materials.pressure_independ_multi_yield import (
 from solver.run_case.input_types import ElementInput, MaterialInput
 
 
-def brick_up_displacements(u: BrickUPVector) -> List[Float64]:
+def brick_up_displacement_dof(node: Int) -> Int:
+    return 4 * node if node < 8 else 32 + 3 * (node - 8)
+
+
+def brick_up_displacements(u: BrickUPVector, nodes: Int) -> List[Float64]:
     var result: List[Float64] = []
-    for i in range(8):
+    for i in range(nodes):
         for d in range(3):
-            result.append(u[4 * i + d])
+            result.append(u[brick_up_displacement_dof(i) + d])
     return result^
 
 
 struct BrickUPSolid(Copyable, Movable):
     var points: List[ContinuumPoint]
+    var pressure_points: List[ContinuumPoint]
+    var coupling_points: List[ContinuumPoint]
     var solid: ContinuumElement
     var initial: List[Float64]
     var average_gradients: List[ContinuumVector]
@@ -41,16 +48,21 @@ struct BrickUPSolid(Copyable, Movable):
         out self,
         elem: ElementInput,
         material: MaterialInput,
-        coordinates: BrickCoordinates,
+        coords: List[ContinuumVector],
         pimy: List[PressureIndependMultiYieldDef],
         pdmy: List[PressureDependMultiYieldDef],
     ):
-        var coords: List[ContinuumVector] = []
-        for i in range(8):
-            var x = coordinates[i]
-            coords.append(ContinuumVector(x[0], x[1], x[2], 0.0))
         var axes: Array[Int, 3] = [0, 1, 2]
         self.points = _points(elem.type, coords, axes, 3, 1.0)
+        if elem.type == "20_8_BrickUP":
+            var corners: List[ContinuumVector] = []
+            for i in range(8):
+                corners.append(coords[i])
+            self.pressure_points = brick20_integration_points(corners, 8)
+            self.coupling_points = brick20_integration_points(coords, 8)
+        else:
+            self.pressure_points = self.points.copy()
+            self.coupling_points = self.points.copy()
         self.average_gradients = []
         if elem.type == "bbarBrickUP":
             self.average_gradients.resize(8, ContinuumVector(0.0))
@@ -104,28 +116,33 @@ struct BrickUPSolid(Copyable, Movable):
     ):
         if self.solid.soil:
             self.solid.soil.value().stage = stage
-        var solid_force = self.solid.evaluate(brick_up_displacements(u), form_tangent)
-        for i in range(8):
+        var solid_force = self.solid.evaluate(
+            brick_up_displacements(u, self.solid.dofs // 3), form_tangent
+        )
+        for i in range(self.solid.dofs // 3):
             for d in range(3):
-                force[4 * i + d] += solid_force[3 * i + d]
+                force[brick_up_displacement_dof(i) + d] += solid_force[3 * i + d]
         if form_tangent:
             self.embed_stiffness(self.solid.stiffness, matrix)
 
     def embed_stiffness(self, stiffness: List[Float64], mut matrix: List[Float64]):
-        matrix.resize(1024, 0.0)
+        var width = self.solid.dofs + 8
+        matrix.resize(width * width, 0.0)
         for i in range(len(matrix)):
             matrix[i] = 0.0
-        for i in range(8):
-            for j in range(8):
+        for i in range(self.solid.dofs // 3):
+            for j in range(self.solid.dofs // 3):
                 for d in range(3):
                     for k in range(3):
-                        matrix[(4 * i + d) * 32 + 4 * j + k] = stiffness[
-                            (3 * i + d) * 24 + 3 * j + k
+                        var row = brick_up_displacement_dof(i) + d
+                        var col = brick_up_displacement_dof(j) + k
+                        matrix[row * width + col] = stiffness[
+                            (3 * i + d) * self.solid.dofs + 3 * j + k
                         ]
 
     def initial_stiffness_difference(mut self, mut difference: List[Float64]):
         if len(self.initial) == 0:
-            self.initial.resize(576, 0.0)
+            self.initial.resize(self.solid.dofs * self.solid.dofs, 0.0)
             for p in range(len(self.solid.strains)):
                 var tangent = self.solid.tangent.copy()
                 if self.solid.soil and self.solid.soil.value().pdmy:
@@ -135,7 +152,12 @@ struct BrickUPSolid(Copyable, Movable):
                         soil.dependent[p].tangent(material, soil.stage, 3, True), 6
                     )
                 _add_energy(
-                    self.initial, self.solid.strains[p], tangent, 24, 6, self.solid.weights[p]
+                    self.initial,
+                    self.solid.strains[p],
+                    tangent,
+                    self.solid.dofs,
+                    6,
+                    self.solid.weights[p],
                 )
         var delta = self.initial.copy()
         for i in range(len(delta)):

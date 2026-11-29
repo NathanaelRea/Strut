@@ -83,6 +83,7 @@ _SOLID_INTEGRATION_POINTS = {
     "SSPbrickUP": 1,
     "brickUP": 8,
     "bbarBrickUP": 8,
+    "20_8_BrickUP": 27,
 }
 _BLOCK3D_COORDS = (
     (-1, -1, -1),
@@ -1914,6 +1915,7 @@ class TclStrutBuilder:
                 "SSPquadUP",
                 "brickUP",
                 "bbarBrickUP",
+                "20_8_BrickUP",
                 "bbarQuadUP",
             }
             for element in self.elements
@@ -5784,27 +5786,36 @@ class TclStrutBuilder:
                 }
             )
             return ""
-        if element_type in {"brickUP", "bbarBrickUP"}:
-            if len(args) < 16:
+        if element_type in {"brickUP", "bbarBrickUP", "20_8_BrickUP"}:
+            nodes = 20 if element_type == "20_8_BrickUP" else 8
+            material_index = nodes + 2
+            end = material_index + 6
+            if len(args) < end:
                 raise self._error(
-                    f"{element_type} expects id, eight nodes, material, fluid bulk, fluid density, "
-                    "three permeabilities, optional body accelerations and -lumped",
+                    f"{element_type} expects id, {nodes} nodes, material, fluid bulk, fluid density, "
+                    "three permeabilities, and optional body accelerations",
                     "element",
                     args,
                 )
             fields = ("fluid_bulk", "fluid_density", "perm_x", "perm_y", "perm_z")
-            factors = [value for value in args[16:] if value != "-lumped"]
+            options = args[end:]
+            lumped = "-lumped" in options
+            if nodes == 20 and lumped:
+                raise self._error(
+                    "20_8_BrickUP requires consistent mass", "element", args
+                )
+            factors = [value for value in options if value != "-lumped"]
             self.elements.append(
                 {
                     "id": int(args[1]),
                     "type": element_type,
-                    "nodes": list(map(int, args[2:10])),
-                    "material": int(args[10]),
-                    **dict(zip(fields, map(float, args[11:16]))),
+                    "nodes": list(map(int, args[2:material_index])),
+                    "material": int(args[material_index]),
+                    **dict(zip(fields, map(float, args[material_index + 1 : end]))),
                     **dict(
                         zip(("body_x", "body_y", "body_z"), map(float, factors[:3]))
                     ),
-                    "lumped_mass": "-lumped" in args[16:],
+                    "lumped_mass": lumped,
                 }
             )
             return ""
@@ -8694,6 +8705,7 @@ class TclStrutBuilder:
             "SSPquadUP",
             "brickUP",
             "bbarBrickUP",
+            "20_8_BrickUP",
             "bbarQuadUP",
         }:
             raise self._error(
@@ -8721,7 +8733,7 @@ class TclStrutBuilder:
                 "yPerm": "y",
                 "zPerm": "y",
             }[name]
-        if elem_type == "bbarBrickUP":
+        if elem_type in {"bbarBrickUP", "20_8_BrickUP"}:
             axis = {"hPerm": "x", "vPerm": "yz"}[name]
         self.element_parameters[tag] = element, axis
         return str(tag)

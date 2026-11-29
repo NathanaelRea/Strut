@@ -102,6 +102,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** matches the full output inside bbarQuadUP and preserves the normal output for other element types.
 - **Tests:** the PIMY cyclic specimen has a single bbarQuadUP and exercises the full response.
 
+## The 20_8_BrickUP factory prints an unrelated usage string
+
+- **Source:** `element/UP-ucsd/Twenty_Eight_Node_BrickUP.cpp:98–143`.
+- **Effect:** the insufficient-argument message lists quadrilateral arguments such as thickness, formulation, and pressure. The command actually takes 20 node IDs, a material, the fluid bulk modulus and density, three permeabilities, and up to three body accelerations.
+- **Strut:** accepts the implemented positional order and reports that order for incomplete input.
+- **Tests:** `strut_parity_geo_brick20up_pimy_cyclic` uses the pinned command's positional order.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

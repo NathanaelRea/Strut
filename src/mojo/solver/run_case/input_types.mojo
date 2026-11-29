@@ -851,6 +851,11 @@ struct ElementInput(Copyable, Movable):
         self.dof_24 = -1
         self.extra_dofs = Array[Int, 8](fill=-1)
 
+    def brick_up_midside_dof(self, index: Int) -> Int:
+        var midside = index - 32
+        var node = self.solid_extra_nodes.value()[4 + midside // 3]
+        return 4 * node + midside % 3
+
 
 struct ElementLoadInput(ImplicitlyCopyable, Movable):
     var element: Int
@@ -1628,7 +1633,12 @@ def element_type_tag(type_name: String) -> Int:
         return ElementTypeTag.TwoNodeLink
     if type_name == "zeroLengthSection":
         return ElementTypeTag.ZeroLengthSection
-    if type_name == "SSPbrickUP" or type_name == "brickUP" or type_name == "bbarBrickUP":
+    if (
+        type_name == "SSPbrickUP"
+        or type_name == "brickUP"
+        or type_name == "bbarBrickUP"
+        or type_name == "20_8_BrickUP"
+    ):
         return ElementTypeTag.SSPBrickUP
     if (
         type_name == "quadUP"
@@ -4471,6 +4481,7 @@ def parse_case_input_native_from_source(
             or parsed.type == "SSPbrickUP"
             or parsed.type == "brickUP"
             or parsed.type == "bbarBrickUP"
+            or parsed.type == "20_8_BrickUP"
             or parsed.type == "SSPquadUP"
             or parsed.type == "bbarQuadUP"
         ):
@@ -4483,8 +4494,17 @@ def parse_case_input_native_from_source(
                 or parsed.type == "bbarBrickUP"
             ):
                 expected = 8
+            elif parsed.type == "20_8_BrickUP":
+                expected = 20
             if node_count != expected:
                 abort(parsed.type + " has an invalid node count")
+            if expected == 20:
+                var extra_nodes: List[Int] = []
+                for n in range(4, node_count):
+                    extra_nodes.append(
+                        _json_int_value(doc, doc.array_item(nodes, n), "element nodes")
+                    )
+                parsed.solid_extra_nodes = extra_nodes^
         elif solid_nodes > 0:
             if node_count != solid_nodes:
                 abort(parsed.type + " has an invalid node count")
@@ -4642,7 +4662,12 @@ def parse_case_input_native_from_source(
             parsed.up_side_pressure[3] = _json_get_float(doc, elem, "pressure_left", 0.0)
         if parsed.type == "brickUP" or parsed.type == "bbarBrickUP":
             parsed.up_lumped_mass = _json_get_bool(doc, elem, "lumped_mass", False)
-        if parsed.type == "SSPbrickUP" or parsed.type == "brickUP" or parsed.type == "bbarBrickUP":
+        if (
+            parsed.type == "SSPbrickUP"
+            or parsed.type == "brickUP"
+            or parsed.type == "bbarBrickUP"
+            or parsed.type == "20_8_BrickUP"
+        ):
             parsed.up_perm_z = _json_get_float(doc, elem, "perm_z", 0.0)
             parsed.up_void_ratio = _json_get_float(doc, elem, "void_ratio", 0.0)
             parsed.up_stabilization = _json_get_float(doc, elem, "stabilization", 0.0)
@@ -4653,6 +4678,7 @@ def parse_case_input_native_from_source(
             or parsed.type == "SSPbrickUP"
             or parsed.type == "brickUP"
             or parsed.type == "bbarBrickUP"
+            or parsed.type == "20_8_BrickUP"
             or parsed.type == "SSPquadUP"
             or parsed.type == "bbarQuadUP"
         ):
@@ -4669,6 +4695,7 @@ def parse_case_input_native_from_source(
             or parsed.type == "SSPbrickUP"
             or parsed.type == "brickUP"
             or parsed.type == "bbarBrickUP"
+            or parsed.type == "20_8_BrickUP"
             or parsed.type == "SSPquadUP"
             or parsed.type == "bbarQuadUP"
             or solid_nodes > 0
