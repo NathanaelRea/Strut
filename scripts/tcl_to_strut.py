@@ -5430,20 +5430,26 @@ class TclStrutBuilder:
                     index += 1
             self.elements.append(element)
             return ""
-        if element_type == "zeroLengthContactNTS2D":
+        if element_type in {"zeroLengthContactNTS2D", "zeroLengthInterface2D"}:
+            interface = element_type == "zeroLengthInterface2D"
+            nodes_option = 9 if interface else 6
             if (
-                len(args) < 12
+                len(args) < nodes_option + 6
                 or args[2] != "-sNdNum"
                 or args[4] not in {"-pNdNum", "-mNdNum"}
-                or args[6] != "-Nodes"
+                or (interface and args[6] != "-dof")
+                or args[nodes_option] != "-Nodes"
             ):
                 raise self._error(
-                    "zeroLengthContactNTS2D expects tag -sNdNum count -pNdNum count -Nodes tags Kn Kt phi",
+                    f"{element_type} expects tag -sNdNum count -pNdNum count "
+                    + ("-dof secondary primary " if interface else "")
+                    + "-Nodes tags Kn Kt phi",
                     "element",
                     args,
                 )
             secondary, primary = int(args[3]), int(args[5])
-            end = 7 + secondary + primary
+            start = nodes_option + 1
+            end = start + secondary + primary
             if secondary < 0 or primary < 0 or len(args) != end + 3:
                 raise self._error("invalid contact node counts", "element", args)
             self.elements.append(
@@ -5451,7 +5457,12 @@ class TclStrutBuilder:
                     "id": int(args[1]),
                     "type": element_type,
                     "secondary_count": secondary,
-                    "nodes": list(map(int, args[7:end])),
+                    "nodes": list(map(int, args[start:end])),
+                    **(
+                        {"secondary_dof": int(args[7]), "primary_dof": int(args[8])}
+                        if interface
+                        else {}
+                    ),
                     "Kn": float(args[end]),
                     "Kt": float(args[end + 1]),
                     "phi": float(args[end + 2]),
@@ -7003,6 +7014,12 @@ class TclStrutBuilder:
                 rec_type = "element_force"
             elif kind in {"localForce", "localForces"}:
                 rec_type = "element_local_force"
+            elif kind in {"pressure", "gap", "stiff", "stiffness"} and all(
+                element_by_id[tag]["type"]
+                in {"zeroLengthContactNTS2D", "zeroLengthInterface2D"}
+                for tag in elements
+            ):
+                rec_type = "element_local_force"
             elif kind in {
                 "localForceImplex",
                 "localForcesImplex",
@@ -7114,10 +7131,13 @@ class TclStrutBuilder:
                     "material",
                 }:
                     recorder["truss_response"] = kind
-                if (
-                    rec_type == "element_local_force"
-                    and element_by_id[elem_id]["type"] == "zeroLengthContactASDimplex"
-                ):
+                if rec_type == "element_local_force" and element_by_id[elem_id][
+                    "type"
+                ] in {
+                    "zeroLengthContactASDimplex",
+                    "zeroLengthContactNTS2D",
+                    "zeroLengthInterface2D",
+                }:
                     recorder["response"] = kind
                 if elem_dofs:
                     recorder["dofs"] = list(elem_dofs)

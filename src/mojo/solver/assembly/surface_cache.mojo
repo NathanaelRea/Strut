@@ -457,7 +457,10 @@ struct SurfaceAssemblyCache(Movable):
                     )
                 )
                 continue
-            if elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D:
+            if (
+                elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+                or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
+            ):
                 var points = List[SegmentContactPoint](capacity=elem.node_count)
                 for i in range(elem.node_count):
                     ref node = nodes[node_pool[node_offsets[e] + i]]
@@ -472,6 +475,9 @@ struct SurfaceAssemblyCache(Movable):
                         elem.contact_normal_stiffness,
                         elem.contact_tangential_stiffness,
                         tan(elem.contact_friction_ratio * 3.141592653589793 / 180.0),
+                        elem.contact_secondary_dof,
+                        elem.contact_primary_dof,
+                        elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D,
                     )
                 )
                 continue
@@ -648,6 +654,11 @@ struct SurfaceAssemblyCache(Movable):
         return self.segment_contacts[self.segment_contact_index[element]].evaluate(
             u, tangent, matrix
         )
+
+    def segment_contact_response(
+        self, element: Int, kind: String, u: List[Float64]
+    ) -> List[Float64]:
+        return self.segment_contacts[self.segment_contact_index[element]].response(kind, u)
 
     def asd_contact_response(self, element: Int, kind: String) -> List[Float64]:
         return self.asd_contacts[self.asd_contact_index[element]].response(kind)

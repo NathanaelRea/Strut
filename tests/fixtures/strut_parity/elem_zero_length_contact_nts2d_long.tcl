@@ -17,6 +17,8 @@ element zeroLengthContactNTS2D 1 -sNdNum 1 -pNdNum 17 -Nodes 2 {*}$primary 10000
 
 recorder Node -precision 16 -file disp.out -node 2 -dof 1 2 disp
 recorder Element -precision 16 -file contact.out -ele 1 force
+recorder Element -precision 16 -file pressure.out -ele 1 pressure
+recorder Element -precision 16 -file gap.out -ele 1 gap
 
 timeSeries Linear 1
 pattern Plain 1 1 {

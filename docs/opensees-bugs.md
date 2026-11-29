@@ -137,6 +137,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** Reproduces the last-pair rule for the committed shear history.
 - **Tests:** `strut_parity_elem_zero_length_contact_nts2d_short` has one segment, so sliding is committed. `strut_parity_elem_zero_length_contact_nts2d_long` slides against an interior segment, so the final inactive pair prevents that update. Both compare the assembled global force.
 
+## zeroLengthInterface2D commits all shear gaps according to the last pair
+
+- **Source:** `element/zeroLength/ZeroLengthInterface2D.cpp:216–223,580–668`.
+- **Effect:** Every pair replaces the element contact flag. The commit updates every stored shear gap when the final pair is sliding. Each trial pair also clears its candidate node's pressure, so an inactive final segment can erase that node's previous pressure.
+- **Strut:** Uses the last pair to decide whether to store the shear gaps. The pressure recorder follows the per-node clearing rule. The related NTS element clears the full pressure vector.
+- **Tests:** `strut_parity_elem_zero_length_interface_2d_mixed` tests a sliding point against one segment. `strut_parity_elem_zero_length_interface_2d_two_sided` checks force, pressure, gap, and tangent while both groups participate in the search.
+
 ## zeroLengthContactASDimplex reads three orientation components in 2D
 
 - **Source:** `element/zeroLength/ZeroLengthContactASDimplex.cpp:140–149`.

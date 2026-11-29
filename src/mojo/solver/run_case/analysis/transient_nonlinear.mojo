@@ -199,6 +199,7 @@ def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Boo
             elem.type_tag == ElementTypeTag.ZeroLengthContact2D
             or elem.type_tag == ElementTypeTag.ZeroLengthContact3D
             or elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
             or elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex
         ):
             return True
@@ -1215,7 +1216,10 @@ def _assemble_link_filter_pair(
     )
     var matrix: List[Float64] = []
     for e in surface.zero_length_contact_elements:
-        if typed_elements[e].type_tag == ElementTypeTag.ZeroLengthContactNTS2D:
+        if (
+            typed_elements[e].type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+            or typed_elements[e].type_tag == ElementTypeTag.ZeroLengthInterface2D
+        ):
             _ = surface.evaluate_segment_contact(e, u, True, matrix)
         else:
             _ = surface.evaluate_zero_length_contact(e, u, True, matrix)

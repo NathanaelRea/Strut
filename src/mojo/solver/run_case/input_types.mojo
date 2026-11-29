@@ -678,6 +678,8 @@ struct ElementInput(Copyable, Movable):
     var contact_normal_z: Float64
     var contact_implex: Bool
     var contact_secondary_count: Int
+    var contact_secondary_dof: Int
+    var contact_primary_dof: Int
     var contact_direction: Int
     var contact_cohesion: Float64
     var contact_origin_x: Float64
@@ -821,6 +823,8 @@ struct ElementInput(Copyable, Movable):
         self.contact_normal_z = 0.0
         self.contact_implex = False
         self.contact_secondary_count = 0
+        self.contact_secondary_dof = 2
+        self.contact_primary_dof = 2
         self.contact_direction = 0
         self.contact_cohesion = 0.0
         self.contact_origin_x = 0.0
@@ -1669,6 +1673,8 @@ def element_type_tag(type_name: String) -> Int:
         return ElementTypeTag.Continuum
     if type_name == "zeroLengthContactASDimplex":
         return ElementTypeTag.ZeroLengthContactASDimplex
+    if type_name == "zeroLengthInterface2D":
+        return ElementTypeTag.ZeroLengthInterface2D
     if type_name == "zeroLengthContactNTS2D":
         return ElementTypeTag.ZeroLengthContactNTS2D
     if type_name == "zeroLengthContact3D":
@@ -4619,14 +4625,21 @@ def parse_case_input_native_from_source(
                 )
         var node_count = _json_expect_array_len(doc, nodes, "element nodes")
         var solid_nodes = continuum_nodes(parsed.type)
-        if parsed.type == "zeroLengthContactNTS2D":
+        if parsed.type == "zeroLengthContactNTS2D" or parsed.type == "zeroLengthInterface2D":
+            if parsed.type == "zeroLengthInterface2D":
+                parsed.contact_secondary_dof = _json_get_int(doc, elem, "secondary_dof", 0)
+                parsed.contact_primary_dof = _json_get_int(doc, elem, "primary_dof", 0)
+                if (parsed.contact_secondary_dof != 2 and parsed.contact_secondary_dof != 3) or (
+                    parsed.contact_primary_dof != 2 and parsed.contact_primary_dof != 3
+                ):
+                    abort("zeroLengthInterface2D requires two or three DOFs per node group")
             parsed.contact_secondary_count = _json_get_int(doc, elem, "secondary_count", 0)
             if (
                 node_count < 2
                 or parsed.contact_secondary_count < 0
                 or parsed.contact_secondary_count > node_count
             ):
-                abort("zeroLengthContactNTS2D has invalid secondary or primary node counts")
+                abort(parsed.type + " has invalid secondary or primary node counts")
             parsed.contact_normal_stiffness = _required_material_param(doc, elem, "Kn")
             parsed.contact_tangential_stiffness = _required_material_param(doc, elem, "Kt")
             parsed.contact_friction_ratio = _required_material_param(doc, elem, "phi")

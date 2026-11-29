@@ -429,7 +429,10 @@ def _compute_surface_element(
                 for b in range(elem.dof_count):
                     matrix[unsafe_offset=a * elem.dof_count + b] = local_matrix[a][b]
         return
-    if elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D:
+    if (
+        elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+        or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
+    ):
         var local_force = cache.evaluate_segment_contact(e, u, tangent, flat)
         for j in range(elem.dof_count):
             force[unsafe_offset=j] = local_force[j]
@@ -741,7 +744,10 @@ def _assemble_surface_element(
             )
         return
 
-    if elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D:
+    if (
+        elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+        or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
+    ):
         var flat: List[Float64] = []
         var force = shell_cache.evaluate_segment_contact(e, u, True, flat)
         for i in range(elem.dof_count):

@@ -2365,22 +2365,29 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     _set_elem_dof(elem, count, node_dof_index(node, d + 1, ndf))
                     count += 1
             elem.dof_count = count
-        elif elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D:
+        elif (
+            elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
+        ):
             if ndm != 2:
-                abort("zeroLengthContactNTS2D requires a planar model")
+                abort("segment contact requires a planar model")
             if elem.solid_extra_nodes:
                 var nodes = elem.solid_extra_nodes.value().copy()
                 for j in range(len(nodes)):
                     nodes[j] = _remap_compact_index_or_abort(nodes[j], id_to_index, "contact node")
                 elem.solid_extra_nodes = nodes^
-            elem.dof_count = 2 * elem.node_count
-            var dofs = List[Int](capacity=elem.dof_count)
+            var dofs: List[Int] = []
             for j in range(elem.node_count):
                 var node = _elem_node(elem, j)
-                if typed_nodes[node].ndf != 2:
-                    abort("zeroLengthContactNTS2D requires two translational DOFs at every node")
-                dofs.append(node_dof_index(node, 1, ndf))
-                dofs.append(node_dof_index(node, 2, ndf))
+                var count = (
+                    elem.contact_secondary_dof if j
+                    < elem.contact_secondary_count else elem.contact_primary_dof
+                )
+                if typed_nodes[node].ndf != count:
+                    abort("segment contact node DOF count does not match its group")
+                for d in range(count):
+                    dofs.append(node_dof_index(node, d + 1, ndf))
+            elem.dof_count = len(dofs)
             elem.variable_dofs = dofs^
         elif elem.type_tag == ElementTypeTag.ZeroLengthContact3D:
             if (
@@ -2664,6 +2671,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or elem.type_tag == ElementTypeTag.ZeroLengthContact2D
             or elem.type_tag == ElementTypeTag.ZeroLengthContact3D
             or elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
             or elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex
         ):
             quad_elem_indices.append(e)
@@ -3272,6 +3280,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or elem.type_tag == ElementTypeTag.ZeroLengthContact2D
             or elem.type_tag == ElementTypeTag.ZeroLengthContact3D
             or elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
             or elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex
         ):
             continue

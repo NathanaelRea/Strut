@@ -1,11 +1,14 @@
 wipe
-model BasicBuilder -ndm 2 -ndf 2
+model BasicBuilder -ndm 2 -ndf 3
 node 1 0.0 0.0
+fix 1 1 1 1
+model BasicBuilder -ndm 2 -ndf 2
 node 2 0.0 0.0
+node 3 0.0 0.0
 mass 2 0.8 1.2
-fix 1 1 1
+fix 3 1 1
 uniaxialMaterial Elastic 10 180.0
-element zeroLength 10 1 2 -mat 10 10 -dir 1 2 -doRayleigh 1
+element zeroLength 10 3 2 -mat 10 10 -dir 1 2 -doRayleigh 1
 element zeroLengthContactASDimplex 1 1 2 10000.0 4000.0 0.35 -orient 0.0 1.0 0.0 -intType 1
 recorder Node -precision 16 -file disp.out -node 2 -dof 1 2 disp
 recorder Element -precision 16 -file contact.out -ele 1 force

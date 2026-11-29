@@ -1276,9 +1276,10 @@ def main():
                 node_id = entry["node"]
                 dof = entry["dof"]
                 value = entry["value"]
-                if dof < 1 or dof > ndf:
-                    raise ValueError(f"mass dof {dof} out of range 1..{ndf}")
-                vec = mass_map.setdefault(node_id, [0.0] * ndf)
+                node_ndf = node_by_id.get(node_id, {}).get("ndf", ndf)
+                if dof < 1 or dof > node_ndf:
+                    raise ValueError(f"mass dof {dof} out of range 1..{node_ndf}")
+                vec = mass_map.setdefault(node_id, [0.0] * node_ndf)
                 vec[dof - 1] += value
             for node_id, vec in mass_map.items():
                 if node_id not in node_by_id:
@@ -2224,12 +2225,15 @@ def main():
                     cmd += f" -intType {elem['intType']}"
                 f.write(cmd + "\n")
                 continue
-            if elem["type"] == "zeroLengthContactNTS2D":
+            if elem["type"] in {"zeroLengthContactNTS2D", "zeroLengthInterface2D"}:
                 secondary = elem["secondary_count"]
                 primary = len(elem["nodes"]) - secondary
+                dofs = ""
+                if elem["type"] == "zeroLengthInterface2D":
+                    dofs = f" -dof {elem['secondary_dof']} {elem['primary_dof']}"
                 f.write(
-                    f"element zeroLengthContactNTS2D {elem['id']} -sNdNum {secondary} "
-                    f"-pNdNum {primary} -Nodes {_format_list(elem['nodes'])} "
+                    f"element {elem['type']} {elem['id']} -sNdNum {secondary} "
+                    f"-pNdNum {primary}{dofs} -Nodes {_format_list(elem['nodes'])} "
                     f"{elem['Kn']} {elem['Kt']} {elem['phi']}\n"
                 )
                 continue
