@@ -1234,6 +1234,16 @@ def run_case_input(
                     )
                 else:
                     abort("permeability update requires a coupled soil element")
+            for update in stage.ssp_quad_up_updates:
+                var id = update.element
+                if id < 0 or id >= len(elem_id_to_index) or elem_id_to_index[id] < 0:
+                    abort("SSPquadUP update references a missing element")
+                var idx = elem_id_to_index[id]
+                if typed_elements[idx].type != "SSPquadUP":
+                    abort("SSPquadUP parameter update requires an SSPquadUP")
+                shell_cache.up_quads[shell_cache.up_quad_index[idx]].update_ssp_parameter(
+                    update.parameter, update.value
+                )
             var stage_analysis_targets_pool = stage.analysis_integrator_targets_pool.copy()
             var stage_analysis_solver_chain_pool = stage.analysis_solver_chain_pool.copy()
             var stage_analysis = stage.analysis

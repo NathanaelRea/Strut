@@ -1,5 +1,6 @@
 from std.collections import List
 from std.os import abort
+from std.utils import StaticTuple
 
 from elements.quad4 import PlaneMatrix, quad4_elastic_tangent, quad4_plane_tangent
 from elements.quad_up import (
@@ -42,6 +43,9 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
     var pimy: List[PressureIndependMultiYieldState]
     var pdmy: List[PressureDependMultiYieldState]
     var elastic_tangent: PlaneMatrix
+    var ssp_edge_x: StaticTuple[Float64, 4]
+    var ssp_edge_y: StaticTuple[Float64, 4]
+    var ssp_pressure: StaticTuple[Float64, 4]
     var side_force: QuadUPVector
     var external_force: QuadUPVector
     var mass: List[Float64]
@@ -105,6 +109,9 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         else:
             self.elastic_tangent = quad4_elastic_tangent(material.E, material.nu, True)
 
+        self.ssp_edge_x = StaticTuple[Float64, 4](fill=0.0)
+        self.ssp_edge_y = StaticTuple[Float64, 4](fill=0.0)
+        self.ssp_pressure = elem.up_side_pressure
         self.side_force = QuadUPVector(fill=0.0)
         self.external_force = QuadUPVector(fill=0.0)
         self.solid_mass = []
@@ -131,8 +138,6 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                 self.solid_mass[(row + 1) * 12 + row + 1] = mass
                 self.solid_row_mass[row] = mass
                 self.solid_row_mass[row + 1] = mass
-                self.external_force[row] = mass * self.body_x
-                self.external_force[row + 1] = mass * self.body_y
             self.mass = self.solid_mass.copy()
             for i in range(4):
                 var row = 3 * i + 2
@@ -189,14 +194,10 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         if self.stabilized:
             for i in range(4):
                 var j = (i + 1) % 4
-                var pressure = 0.5 * elem.thickness * elem.up_side_pressure[i]
-                var fx = pressure * (y[j] - y[i])
-                var fy = -pressure * (x[j] - x[i])
-                self.side_force[3 * i] += fx
-                self.side_force[3 * j] += fx
-                self.side_force[3 * i + 1] += fy
-                # SSPquadUP assigns this lower-side term to the pressure DOF.
-                self.side_force[2 if i == 0 else 3 * j + 1] += fy
+                self.ssp_edge_x[i] = 0.5 * elem.thickness * (y[j] - y[i])
+                self.ssp_edge_y[i] = -0.5 * elem.thickness * (x[j] - x[i])
+            self._form_ssp_side_force()
+            self._form_ssp_body_force()
         elif elem.quad_pressure != 0.0:
             # OpenSees integrates the constant edge traction using the edge length.
             for i in range(4):
@@ -207,6 +208,44 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                 self.external_force[3 * j] += fx
                 self.external_force[3 * i + 1] += fy
                 self.external_force[3 * j + 1] += fy
+
+    def _form_ssp_side_force(mut self):
+        self.side_force = QuadUPVector(fill=0.0)
+        for i in range(4):
+            var j = (i + 1) % 4
+            var fx = self.ssp_pressure[i] * self.ssp_edge_x[i]
+            var fy = self.ssp_pressure[i] * self.ssp_edge_y[i]
+            self.side_force[3 * i] += fx
+            self.side_force[3 * j] += fx
+            self.side_force[3 * i + 1] += fy
+            # SSPquadUP assigns this lower-side term to the pressure DOF.
+            self.side_force[2 if i == 0 else 3 * j + 1] += fy
+
+    def _form_ssp_body_force(mut self):
+        for i in range(4):
+            self.external_force[3 * i] = self.solid_row_mass[3 * i] * self.body_x
+            self.external_force[3 * i + 1] = self.solid_row_mass[3 * i + 1] * self.body_y
+
+    def update_ssp_parameter(mut self, parameter: String, value: Float64):
+        if parameter == "b1":
+            self.body_x = value
+        elif parameter == "b2":
+            self.body_y = value
+        elif parameter == "pressureLowerSide":
+            self.ssp_pressure[0] = value
+        elif parameter == "pressureRightSide":
+            self.ssp_pressure[1] = value
+        elif parameter == "pressureUpperSide":
+            self.ssp_pressure[2] = value
+        elif parameter == "pressureLeftSide":
+            self.ssp_pressure[3] = value
+        else:
+            abort("unsupported SSPquadUP parameter: " + parameter)
+        if parameter == "b1" or parameter == "b2":
+            self._form_ssp_body_force()
+            self._form_fluid_terms()
+        else:
+            self._form_ssp_side_force()
 
     def _form_fluid_terms(mut self):
         for i in range(4):

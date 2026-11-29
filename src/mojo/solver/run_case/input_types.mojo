@@ -1348,6 +1348,13 @@ struct PermeabilityUpdate(ImplicitlyCopyable, Movable):
 
 
 @fieldwise_init
+struct SSPQuadUPParameterUpdate(ImplicitlyCopyable, Movable):
+    var element: Int
+    var parameter: String
+    var value: Float64
+
+
+@fieldwise_init
 struct PrescribedPressureInput(ImplicitlyCopyable, Movable):
     var node: Int
     var dof: Int
@@ -1378,6 +1385,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
     var removed_nodes: List[Int]
     var removed_elements: List[Int]
     var permeability_updates: List[PermeabilityUpdate]
+    var ssp_quad_up_updates: List[SSPQuadUPParameterUpdate]
     var prescribed_pressures: List[PrescribedPressureInput]
     var analysis: AnalysisInput
     var analysis_integrator_targets_pool: List[Float64]
@@ -1408,6 +1416,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.removed_nodes = []
         self.removed_elements = []
         self.permeability_updates = []
+        self.ssp_quad_up_updates = []
         self.prescribed_pressures = []
         self.analysis = AnalysisInput()
         self.analysis_integrator_targets_pool = []
@@ -1438,6 +1447,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.removed_nodes = copy.removed_nodes.copy()
         self.removed_elements = copy.removed_elements.copy()
         self.permeability_updates = copy.permeability_updates.copy()
+        self.ssp_quad_up_updates = copy.ssp_quad_up_updates.copy()
         self.prescribed_pressures = copy.prescribed_pressures.copy()
         self.analysis = copy.analysis
         self.analysis_integrator_targets_pool = copy.analysis_integrator_targets_pool.copy()
@@ -3548,6 +3558,17 @@ def parse_stage_input_from_native(
                     _json_get_int(doc, update, "element", -1),
                     _json_get_string(doc, update, "axis", ""),
                     _json_get_float(doc, update, "value", -1.0),
+                )
+            )
+    var ssp_quad_up_updates = _json_key(doc, stage_index, "ssp_quad_up_updates")
+    if _json_has_value(doc, ssp_quad_up_updates):
+        for i in range(_json_expect_array_len(doc, ssp_quad_up_updates, "SSPquadUP updates")):
+            var update = doc.array_item(ssp_quad_up_updates, i)
+            stage.ssp_quad_up_updates.append(
+                SSPQuadUPParameterUpdate(
+                    _json_get_int(doc, update, "element", -1),
+                    _json_get_string(doc, update, "parameter", ""),
+                    _json_get_float(doc, update, "value", 0.0),
                 )
             )
     var pressures = _json_key(doc, stage_index, "prescribed_pressures")

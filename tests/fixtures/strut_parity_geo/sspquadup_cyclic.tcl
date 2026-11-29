@@ -33,5 +33,9 @@ analysis Transient
 analyze 20 0.03
 parameter 1 element 1 vPerm
 updateParameter 1 5.0e-4
+parameter 2 element 1 pressureLowerSide
+updateParameter 2 0.0075
+parameter 3 element 1 b2
+updateParameter 3 -9.0
 analyze 20 0.03
 wipe

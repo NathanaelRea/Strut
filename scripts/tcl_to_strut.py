@@ -25,6 +25,15 @@ _STATIC_PATH_INTEGRATORS = {
     "EQPath",
 }
 
+_SSP_QUAD_UP_PARAMETERS = {
+    "pressureLowerSide",
+    "pressureRightSide",
+    "pressureUpperSide",
+    "pressureLeftSide",
+    "b1",
+    "b2",
+}
+
 _BRICK_TYPES = {"stdBrick", "bbarBrick", "SSPbrick", "Brick8N", "Brick27N"}
 _BEARING_TYPES = {
     "elastomericBearingPlasticity",
@@ -579,8 +588,9 @@ class TclStrutBuilder:
         self.removed_nodes: set[int] = set()
         self.removed_elements: set[int] = set()
         self.material_stages: dict[int, int] = {}
-        self.permeability_parameters: dict[int, tuple[int, str]] = {}
+        self.element_parameters: dict[int, tuple[int, str]] = {}
         self.permeability_updates: dict[tuple[int, str], float] = {}
+        self.ssp_quad_up_updates: dict[tuple[int, str], float] = {}
         self.active_pressure_motions: dict[int, dict[str, float]] | None = None
         self.prescribed_pressures: dict[tuple[int, int], dict[str, float]] = {}
         self.pending_recorders: list[int] = []
@@ -1915,7 +1925,7 @@ class TclStrutBuilder:
             or "contact_friction" in stage
         ):
             return False
-        if stage.get("permeability_updates"):
+        if stage.get("permeability_updates") or stage.get("ssp_quad_up_updates"):
             return False
         if "initial_state_reset" in stage:
             return False
@@ -2928,8 +2938,9 @@ class TclStrutBuilder:
         self.removed_nodes.clear()
         self.removed_elements.clear()
         self.material_stages.clear()
-        self.permeability_parameters.clear()
+        self.element_parameters.clear()
         self.permeability_updates.clear()
+        self.ssp_quad_up_updates.clear()
         self.prescribed_pressures.clear()
         self.imposed_motion_patterns.clear()
         self.last_eigenvalues.clear()
@@ -8526,6 +8537,12 @@ class TclStrutBuilder:
                 for (elem, axis), value in self.permeability_updates.items()
             ]
             self.permeability_updates.clear()
+        if self.ssp_quad_up_updates:
+            stage["ssp_quad_up_updates"] = [
+                {"element": elem, "parameter": name, "value": value}
+                for (elem, name), value in self.ssp_quad_up_updates.items()
+            ]
+            self.ssp_quad_up_updates.clear()
         if self.pending_recorders:
             stage["sample_before"] = self.pending_recorders
             self.pending_recorders = []
@@ -8597,14 +8614,18 @@ class TclStrutBuilder:
         return ""
 
     def _cmd_parameter(self, *args: str) -> str:
-        if len(args) != 4 or args[1] != "element" or args[3] not in {"hPerm", "vPerm"}:
+        if (
+            len(args) != 4
+            or args[1] != "element"
+            or args[3] not in {"hPerm", "vPerm"} | _SSP_QUAD_UP_PARAMETERS
+        ):
             raise self._error(
-                "parameter expects tag element elementTag hPerm|vPerm",
+                "parameter expects tag element elementTag followed by a supported element parameter",
                 "parameter",
                 args,
             )
         tag, element = int(args[0]), int(args[2])
-        if tag in self.permeability_parameters:
+        if tag in self.element_parameters:
             raise self._error(f"duplicate parameter {tag}", "parameter", args)
         elem_type = next(
             (elem["type"] for elem in self.elements if elem["id"] == element), None
@@ -8613,22 +8634,38 @@ class TclStrutBuilder:
             raise self._error(
                 f"element {element} has no permeability parameter", "parameter", args
             )
-        self.permeability_parameters[tag] = element, "x" if args[3] == "hPerm" else "y"
+        name = args[3]
+        if name in _SSP_QUAD_UP_PARAMETERS and elem_type != "SSPquadUP":
+            raise self._error(
+                f"element {element} has no {name} parameter", "parameter", args
+            )
+        self.element_parameters[tag] = (
+            element,
+            {"hPerm": "x", "vPerm": "y"}.get(name, name),
+        )
         return str(tag)
 
     def _cmd_update_parameter(self, *args: str) -> str:
-        if len(args) != 2 or int(args[0]) not in self.permeability_parameters:
+        if len(args) != 2 or int(args[0]) not in self.element_parameters:
             raise self._error(
                 "updateParameter expects an existing tag and value",
                 "updateParameter",
                 args,
             )
         value = float(args[1])
-        if not math.isfinite(value) or value < 0.0:
-            raise self._error(
-                "permeability must be nonnegative", "updateParameter", args
-            )
-        self.permeability_updates[self.permeability_parameters[int(args[0])]] = value
+        element, name = self.element_parameters[int(args[0])]
+        if name in _SSP_QUAD_UP_PARAMETERS:
+            if not math.isfinite(value):
+                raise self._error(
+                    "SSPquadUP parameter must be finite", "updateParameter", args
+                )
+            self.ssp_quad_up_updates[element, name] = value
+        else:
+            if not math.isfinite(value) or value < 0.0:
+                raise self._error(
+                    "permeability must be nonnegative", "updateParameter", args
+                )
+            self.permeability_updates[element, name] = value
         return "0"
 
     def _cmd_set_parameter(self, *args: str) -> str:
@@ -8675,7 +8712,7 @@ class TclStrutBuilder:
 
     def _cmd_remove(self, *args: str) -> str:
         if len(args) == 2 and args[0] == "parameter":
-            self.permeability_parameters.pop(int(args[1]), None)
+            self.element_parameters.pop(int(args[1]), None)
             return ""
         if len(args) == 2 and args[0] in {"node", "element", "ele"}:
             tag = int(args[1])

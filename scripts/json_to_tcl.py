@@ -2605,6 +2605,14 @@ def main():
                             f"updateParameter {next_parameter_tag} {update['value']}\n"
                         )
                         next_parameter_tag += 1
+                for update in stage.get("ssp_quad_up_updates", []):
+                    element = update["element"]
+                    name = update["parameter"]
+                    f.write(
+                        f"parameter {next_parameter_tag} element {element} {name}\n"
+                    )
+                    f.write(f"updateParameter {next_parameter_tag} {update['value']}\n")
+                    next_parameter_tag += 1
                 stage_ts_list = _normalize_time_series(stage.get("time_series"))
                 for ts in stage_ts_list:
                     _emit_time_series(f, ts, case_dir, data)
