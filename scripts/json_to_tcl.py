@@ -594,6 +594,50 @@ def _algorithm_cmd(algorithm_name, cfg):
         if max_dim is None:
             return "KrylovNewton"
         return f"KrylovNewton -maxDim {int(max_dim)}"
+    if algorithm_name in {"SecantNewton", "RaphsonNewton", "PeriodicNewton"}:
+        for field in ("increment", "iterate"):
+            if field in algorithm_options and algorithm_options[field] not in {
+                "current",
+                "initial",
+                "noTangent",
+            }:
+                raise ValueError(f"unsupported {algorithm_name} {field} tangent")
+        flags = "".join(
+            f" -{field} {algorithm_options[field]}"
+            for field in ("increment", "iterate")
+            if field in algorithm_options
+        )
+        for field in ("maxDim", "numTerms"):
+            if field in algorithm_options:
+                flags += f" -{field} {int(algorithm_options[field])}"
+        if "cutOut" in algorithm_options:
+            r1, r2 = algorithm_options["cutOut"]
+            flags += f" -cutOut {float(r1)} {float(r2)}"
+        return algorithm_name + flags
+    if algorithm_name == "ExpressNewton":
+        iterations = int(algorithm_options.get("nIter", 2))
+        multiplier = float(algorithm_options.get("kMultiplier", 1.0))
+        tangent = algorithm_options.get("tangent", "current")
+        if tangent not in {"current", "initial"}:
+            raise ValueError(f"unsupported ExpressNewton tangent: {tangent}")
+        factor_once = (
+            " -factorOnce" if algorithm_options.get("factorOnce", False) else ""
+        )
+        return f"ExpressNewton {iterations} {multiplier} -{tangent}Tangent{factor_once}"
+    if algorithm_name in {"NewtonHallM", "NewtonHall"}:
+        if "initialFactor" not in algorithm_options:
+            raise ValueError("NewtonHallM requires algorithm_options.initialFactor")
+        initial = float(algorithm_options["initialFactor"])
+        method = algorithm_options.get("method", "exp")
+        alpha = float(algorithm_options.get("alpha", 0.01))
+        c = float(algorithm_options.get("c", 100.0))
+        if method == "exp":
+            return f"NewtonHallM {initial} -exp {alpha}"
+        if method == "sigmoid":
+            return f"NewtonHallM {initial} -sigmoid {alpha} {c}"
+        if method == "constant":
+            return f"NewtonHallM {initial} -constant {c}"
+        raise ValueError(f"unsupported NewtonHallM method: {method}")
     return algorithm_name
 
 
@@ -605,6 +649,12 @@ _NONLINEAR_ALGORITHMS = (
     "Broyden",
     "BFGS",
     "NewtonLineSearch",
+    "SecantNewton",
+    "RaphsonNewton",
+    "PeriodicNewton",
+    "ExpressNewton",
+    "NewtonHallM",
+    "NewtonHall",
 )
 
 
@@ -617,23 +667,24 @@ def _validate_static_nonlinear_algorithm(algorithm_name, label):
     _validate_nonlinear_algorithm(algorithm_name, label)
 
 
-def _validate_static_nonlinear_test_type(test_type, label):
-    if test_type not in ("NormDispIncr", "NormUnbalance", "EnergyIncr"):
-        raise ValueError(
-            f"{label} test_type must be NormDispIncr, NormUnbalance, or EnergyIncr"
-        )
+_NONLINEAR_TESTS = {
+    "NormDispIncr",
+    "NormUnbalance",
+    "EnergyIncr",
+    "RelativeNormDispIncr",
+    "RelativeNormUnbalance",
+    "RelativeEnergyIncr",
+    "RelativeTotalNormDispIncr",
+    "FixedNumIter",
+    "NormDispAndUnbalance",
+    "NormDispOrUnbalance",
+    "MaxDispIncr",
+}
 
 
-def _validate_transient_nonlinear_test_type(test_type, label):
-    if test_type not in (
-        "NormUnbalance",
-        "NormDispIncr",
-        "EnergyIncr",
-        "RelativeNormDispIncr",
-    ):
-        raise ValueError(
-            f"{label} test_type must be NormUnbalance, NormDispIncr, EnergyIncr, or RelativeNormDispIncr"
-        )
+def _validate_nonlinear_test_type(test_type, label):
+    if test_type not in _NONLINEAR_TESTS:
+        raise ValueError(f"unsupported {label} test_type: {test_type}")
 
 
 def _validate_displacement_control_cutback(integrator, label):
@@ -649,16 +700,32 @@ def _validate_displacement_control_cutback(integrator, label):
     return cutback, max_cutbacks, min_du
 
 
-def _tcl_static_nonlinear_test_type(test_type):
-    return test_type
-
-
-def _test_command_line(test_type, tol, max_iters, print_flag=None, extra_args=None):
-    words = ["test", str(test_type), str(tol), str(int(max_iters))]
-    if print_flag is not None:
-        words.append(str(int(print_flag)))
-    if extra_args:
-        words.extend(str(arg) for arg in extra_args)
+def _test_command_line(
+    test_type,
+    tol,
+    max_iters,
+    print_flag=None,
+    extra_args=None,
+    unbalance_tol=None,
+    max_incr=None,
+):
+    extras = list(extra_args or [])
+    if test_type == "MaxDispIncr":
+        test_type = "NormDispIncr"
+        extras = [0, *extras[1:]]
+    words = ["test", test_type]
+    if test_type != "FixedNumIter":
+        words.append(str(tol))
+    if test_type in {"NormDispAndUnbalance", "NormDispOrUnbalance"}:
+        words.append(str(tol if unbalance_tol is None else unbalance_tol))
+        if max_incr is not None:
+            if not extras:
+                extras = [2]
+            extras.append(max_incr)
+    words.append(str(int(max_iters)))
+    if print_flag is not None or extras:
+        words.append(str(int(print_flag or 0)))
+    words.extend(str(arg) for arg in extras)
     return " ".join(words)
 
 
@@ -670,8 +737,6 @@ def _normalize_nonlinear_solver_chain(
     default_test_type,
     default_tol,
     default_max_iters,
-    validate_test_type,
-    tcl_test_type,
 ):
     base_algorithm = analysis.get("algorithm", default_algorithm)
     base_test_type = analysis.get("test_type", default_test_type)
@@ -683,6 +748,8 @@ def _normalize_nonlinear_solver_chain(
         )
     base_print_flag = analysis.get("test_print_flag")
     base_extra_args = analysis.get("test_extra_args")
+    base_unbalance_tol = analysis.get("test_unbalance_tol")
+    base_max_incr = analysis.get("test_max_incr")
     solver_chain = analysis.get("solver_chain")
     attempts = []
 
@@ -699,7 +766,9 @@ def _normalize_nonlinear_solver_chain(
                 algorithm, f"{analysis_label} solver_chain[{index}]"
             )
             test_type = attempt.get("test_type", base_test_type)
-            validate_test_type(test_type, f"{analysis_label} solver_chain[{index}]")
+            _validate_nonlinear_test_type(
+                test_type, f"{analysis_label} solver_chain[{index}]"
+            )
             tol = attempt.get("tol", base_tol)
             max_iters = attempt.get("max_iters", base_max_iters)
             if "rel_tol" in attempt:
@@ -713,27 +782,33 @@ def _normalize_nonlinear_solver_chain(
                     "algorithm": algorithm,
                     "algorithm_cmd": _algorithm_cmd(algorithm, attempt),
                     "test_type": test_type,
-                    "tcl_test_type": tcl_test_type(test_type),
+                    "tcl_test_type": test_type,
                     "tol": tol,
                     "max_iters": max_iters,
                     "test_print_flag": print_flag,
                     "test_extra_args": extra_args,
+                    "test_unbalance_tol": attempt.get(
+                        "test_unbalance_tol", base_unbalance_tol
+                    ),
+                    "test_max_incr": attempt.get("test_max_incr", base_max_incr),
                 }
             )
         return attempts
 
     _validate_nonlinear_algorithm(base_algorithm, analysis_label)
-    validate_test_type(base_test_type, analysis_label)
+    _validate_nonlinear_test_type(base_test_type, analysis_label)
     attempts.append(
         {
             "algorithm": base_algorithm,
             "algorithm_cmd": _algorithm_cmd(base_algorithm, analysis),
             "test_type": base_test_type,
-            "tcl_test_type": tcl_test_type(base_test_type),
+            "tcl_test_type": base_test_type,
             "tol": base_tol,
             "max_iters": base_max_iters,
             "test_print_flag": base_print_flag,
             "test_extra_args": base_extra_args,
+            "test_unbalance_tol": base_unbalance_tol,
+            "test_max_incr": base_max_incr,
         }
     )
     return attempts
@@ -761,6 +836,8 @@ def _append_solver_chain_retry_lines(
                 attempt["max_iters"],
                 attempt.get("test_print_flag"),
                 attempt.get("test_extra_args"),
+                attempt.get("test_unbalance_tol"),
+                attempt.get("test_max_incr"),
             )
         )
         lines.append(f"{indent}  algorithm {attempt['algorithm_cmd']}")
@@ -776,6 +853,8 @@ def _append_solver_chain_retry_lines(
             primary_attempt["max_iters"],
             primary_attempt.get("test_print_flag"),
             primary_attempt.get("test_extra_args"),
+            primary_attempt.get("test_unbalance_tol"),
+            primary_attempt.get("test_max_incr"),
         )
     )
     lines.append(f"{indent}algorithm {primary_attempt['algorithm_cmd']}")
@@ -2417,8 +2496,6 @@ def main():
                         default_test_type="NormUnbalance",
                         default_tol=1.0e-10,
                         default_max_iters=20,
-                        validate_test_type=_validate_static_nonlinear_test_type,
-                        tcl_test_type=_tcl_static_nonlinear_test_type,
                     )
                     primary_attempt = solver_chain[0]
                     f.write(
@@ -2428,6 +2505,8 @@ def main():
                             primary_attempt["max_iters"],
                             primary_attempt.get("test_print_flag"),
                             primary_attempt.get("test_extra_args"),
+                            primary_attempt.get("test_unbalance_tol"),
+                            primary_attempt.get("test_max_incr"),
                         )
                         + "\n"
                     )
@@ -2568,8 +2647,6 @@ def main():
                         default_test_type="NormUnbalance",
                         default_tol=1.0e-10,
                         default_max_iters=20,
-                        validate_test_type=_validate_transient_nonlinear_test_type,
-                        tcl_test_type=lambda test_type: test_type,
                     )
                     integrator = stage_analysis.get("integrator", {"type": "Newmark"})
                     if integrator.get("type", "Newmark") != "Newmark":
@@ -2586,6 +2663,8 @@ def main():
                             primary_attempt["max_iters"],
                             primary_attempt.get("test_print_flag"),
                             primary_attempt.get("test_extra_args"),
+                            primary_attempt.get("test_unbalance_tol"),
+                            primary_attempt.get("test_max_incr"),
                         )
                         + "\n"
                     )
@@ -2697,8 +2776,6 @@ def main():
                 default_test_type="NormUnbalance",
                 default_tol=1.0e-10,
                 default_max_iters=20,
-                validate_test_type=_validate_static_nonlinear_test_type,
-                tcl_test_type=_tcl_static_nonlinear_test_type,
             )
             primary_attempt = solver_chain[0]
             f.write(
@@ -2708,6 +2785,8 @@ def main():
                     primary_attempt["max_iters"],
                     primary_attempt.get("test_print_flag"),
                     primary_attempt.get("test_extra_args"),
+                    primary_attempt.get("test_unbalance_tol"),
+                    primary_attempt.get("test_max_incr"),
                 )
                 + "\n"
             )
@@ -2827,8 +2906,6 @@ def main():
                 default_test_type="NormUnbalance",
                 default_tol=1.0e-10,
                 default_max_iters=20,
-                validate_test_type=_validate_transient_nonlinear_test_type,
-                tcl_test_type=lambda test_type: test_type,
             )
             integrator = analysis.get("integrator", {"type": "Newmark"})
             if integrator.get("type", "Newmark") != "Newmark":
@@ -2843,6 +2920,8 @@ def main():
                     primary_attempt["max_iters"],
                     primary_attempt.get("test_print_flag"),
                     primary_attempt.get("test_extra_args"),
+                    primary_attempt.get("test_unbalance_tol"),
+                    primary_attempt.get("test_max_incr"),
                 )
                 + "\n"
             )

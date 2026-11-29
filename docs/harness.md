@@ -104,8 +104,8 @@ Minimum required fields (v1.0):
   - `static_nonlinear` integrator options:
     - Load control: `{ type: "LoadControl" }` (default)
     - Displacement control: `{ type: "DisplacementControl", node, dof, du? | targets?, cutback?, max_cutbacks?, min_du? }`
-    - `algorithm`: `"Newton"` (default), `"ModifiedNewton"`, `"ModifiedNewtonInitial"`, `"Broyden"`, `"BFGS"`, `"KrylovNewton"`, or `"NewtonLineSearch"`
-    - `test_type`: `"NormUnbalance"` (default), `"NormDispIncr"`, `"NormUnbalance"`, or `"EnergyIncr"`
+    - `algorithm`: `"Newton"` (default), `"ModifiedNewton"`, `"ModifiedNewtonInitial"`, `"Broyden"`, `"BFGS"`, `"KrylovNewton"`, `"NewtonLineSearch"`, `"SecantNewton"`, `"RaphsonNewton"`, `"PeriodicNewton"`, `"ExpressNewton"`, or `"NewtonHallM"`
+    - `test_type` selects a nonlinear convergence test from the list below.
     - optional fallback controls:
       - `fallback_algorithm: "Newton" | "ModifiedNewton" | "ModifiedNewtonInitial"`
       - `fallback_test_type`, `fallback_tol`, `fallback_rel_tol`, `fallback_max_iters`
@@ -123,13 +123,25 @@ Minimum required fields (v1.0):
     - The single-update methods use `algorithm: "Linear"`. They also accept `system: "Diagonal"`, which discards off-diagonal entries. The optional boolean `update_element_disp` defaults to `false`. Setting it to `true` makes the elements update with the full displacement at commit, matching Tcl's `-updateElemDisp`.
   - `transient_nonlinear` requires `dt > 0` and supports:
     - `algorithm`: accepts the same algorithms as `static_nonlinear`
-    - `test_type: "NormUnbalance"` (default), `"NormDispIncr"`, `"NormUnbalance"`, or `"EnergyIncr"`
+    - `test_type` selects a nonlinear convergence test from the list below.
     - optional fallback controls:
       - `fallback_algorithm: "Newton" | "ModifiedNewton" | "ModifiedNewtonInitial" | "Broyden" | "NewtonLineSearch"`
       - `fallback_test_type`, `fallback_tol`, `fallback_rel_tol`, `fallback_max_iters`
+  - Both nonlinear analyses accept `NormUnbalance` (default), `NormDispIncr`, `EnergyIncr`, `RelativeNormDispIncr`, `RelativeNormUnbalance`, `RelativeEnergyIncr`, `RelativeTotalNormDispIncr`, `FixedNumIter`, `NormDispAndUnbalance`, and `NormDispOrUnbalance`.
+    - Set `test_extra_args` to `[normType]` to choose the norm order (default 2). A nonpositive order selects the infinity norm. The three absolute tests also accept `[normType, maxTol]`.
+    - Set `test_unbalance_tol` for the second tolerance in a combined test. Its optional `test_max_incr` defaults to `max_iters`.
+    - `FixedNumIter` uses `max_iters` as its target. Print flags 5 and 6 allow other tests to accept a step when the iteration or increase limit is reached.
+    - JSON also accepts `MaxDispIncr`, equivalent to `NormDispIncr` with the infinity norm. The corresponding OpenSees Tcl syntax is `test NormDispIncr tol maxIters printFlag 0`.
+  - `NewtonLineSearch` accepts `algorithm_options.type` (`InitialInterpolated`, `Bisection`, `Secant`, or `RegulaFalsi`), `tol` (default 0.8), `maxIter` (10), `minEta` (0.1), `maxEta` (10), and `pFlag` (1). `LinearInterpolated` is a Tcl alias for `RegulaFalsi`.
   - Both nonlinear analyses accept BFGS in `analysis.algorithm` or a `solver_chain` attempt. Set `algorithm_options.max_iters` to the maximum number of secant corrections per tangent cycle (default 10). The convergence test's `max_iters` limits tangent cycles.
-  - BFGS accepts `algorithm_options.tangent` values `"current"` (default) and `"initial"`. Newmark also accepts `"secant"`, which uses the nodal mass and damping contributions to the tangent, plus constraint terms.
-    - OpenSees static `-secant` reads the shared FE tangent scratch matrices (OpenSees `StaticIntegrator.cpp:69` and `FE_Element.cpp:120`). On a single elastic zero-length spring under LoadControl, OpenSees 3.8.0 reports a zero pivot and returns success with BandGeneral, while ProfileSPD returns `-3`.
+  - BFGS accepts `algorithm_options.tangent` values `"current"` (default) and `"initial"`. With Newmark, `"secant"` uses the nodal mass and damping contributions to the tangent plus constraint terms. With DisplacementControl, `"secant"` uses the element tangent scratch matrices populated by the predictor. OpenSees shares these matrices among elements of the same local DOF count up to 64.
+    - On a single elastic zero-length spring under LoadControl, OpenSees 3.8.0 reports a zero pivot and returns success with BandGeneral, while ProfileSPD returns `-3`. Strut supports static `BFGS -secant` with DisplacementControl.
+  - `SecantNewton`, `RaphsonNewton`, and `PeriodicNewton` accept `algorithm_options.increment` for the first tangent of each step and `iterate` for later tangent updates. Both default to `"current"` and also accept `"initial"` and `"noTangent"`. A static `"noTangent"` increment requires DisplacementControl's predictor.
+    - `SecantNewton` and `PeriodicNewton` accept `maxDim` (default 3) to control the interval between tangent updates. `SecantNewton` also accepts `numTerms` (default 2) and `cutOut: [R1, R2]`. The bare Tcl `SecantNewton -initial` flag leaves the tangent settings at their existing values in OpenSees 3.8.0.
+    - With a current correction tangent, `PeriodicNewton` refreshes after the first correction and then after each interval.
+  - `ExpressNewton` takes `algorithm_options.nIter` (default 2), `kMultiplier` (default 1), `tangent` (`"current"` or `"initial"`), and `factorOnce` (default false). It performs a fixed number of corrections, independent of the convergence test. The stiffness multiplier applies to element stiffness, with mass, damping, and constraint terms added at their usual scale.
+  - `NewtonHallM` requires `algorithm_options.initialFactor`. Set `method` to `"exp"` (default), `"sigmoid"`, or `"constant"`. The exponential and sigmoid methods use `alpha` (default 0.01). In sigmoid mode `c` is the midpoint. In constant mode `c` is the current tangent multiplier. Its default is 100. OpenSees accepts `NewtonHall` as an alias.
+  - OpenSees 3.8.0 has no Tcl `AcceleratedNewton` algorithm.
   - `staged` analysis:
     - `analysis.stages`: non-empty list of stage objects
     - stage fields: `analysis` (required), optional `pattern`, `time_series`, `loads`, `element_loads`, `rayleigh`, `load_const`

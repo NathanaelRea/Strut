@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_analysis_convergence_transient",
+  "entry_tcl": "tests/fixtures/strut_parity/analysis_convergence_transient.tcl",
+  "tcl_source_version": "3.8.0",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true
+}

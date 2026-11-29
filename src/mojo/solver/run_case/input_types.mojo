@@ -1,4 +1,12 @@
-from solver.run_case.nonlinear_convergence import RelativeNormDispIncrOptions
+from solver.run_case.nonlinear_acceleration import (
+    AccelerationOptions,
+    HallMethod,
+    is_accelerated_newton,
+    is_weighted_newton,
+    NewtonTangent,
+)
+from solver.run_case.nonlinear_line_search import LineSearchKind, LineSearchOptions
+from solver.run_case.nonlinear_convergence import ConvergenceTestOptions
 from solver.run_case.analysis.hs_constraint import HSConstraint
 from materials.pressure_depend_multi_yield import PressureDependMultiYieldDef
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
@@ -934,7 +942,7 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
     var tol: Float64
     var test_type: String
     var test_type_tag: Int
-    var relative_disp_test: RelativeNormDispIncrOptions
+    var test_options: ConvergenceTestOptions
     var step_retry_enabled: Bool
     var step_retry_restore_primary_after_success: Bool
     var step_retry_continue_after_failure: Bool
@@ -1013,7 +1021,7 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
         self.tol = 1.0e-10
         self.test_type = "NormUnbalance"
         self.test_type_tag = NonlinearTestTypeTag.NormUnbalance
-        self.relative_disp_test = RelativeNormDispIncrOptions(2, 0)
+        self.test_options = ConvergenceTestOptions(2, 0)
         self.step_retry_enabled = False
         self.step_retry_restore_primary_after_success = True
         self.step_retry_continue_after_failure = False
@@ -1060,11 +1068,12 @@ struct SolverAttemptInput(ImplicitlyCopyable, Movable):
     var algorithm: String
     var algorithm_tag: Int
     var broyden_count: Int
-    var line_search_eta: Float64
+    var line_search: LineSearchOptions
+    var acceleration: AccelerationOptions
     var krylov_max_dim: Int
     var test_type: String
     var test_type_tag: Int
-    var relative_disp_test: RelativeNormDispIncrOptions
+    var test_options: ConvergenceTestOptions
     var max_iters: Int
     var tol: Float64
 
@@ -1072,11 +1081,14 @@ struct SolverAttemptInput(ImplicitlyCopyable, Movable):
         self.algorithm = ""
         self.algorithm_tag = AnalysisAlgorithmTag.Unknown
         self.broyden_count = 0
-        self.line_search_eta = 1.0
+        self.line_search = LineSearchOptions(
+            LineSearchKind.InitialInterpolated, 0.8, 10, 0.1, 10.0, 1
+        )
+        self.acceleration = AccelerationOptions()
         self.krylov_max_dim = 0
         self.test_type = "NormUnbalance"
         self.test_type_tag = NonlinearTestTypeTag.NormUnbalance
-        self.relative_disp_test = RelativeNormDispIncrOptions(2, 0)
+        self.test_options = ConvergenceTestOptions(2, 0)
         self.max_iters = 20
         self.tol = 1.0e-10
 
@@ -1875,6 +1887,16 @@ def analysis_algorithm_tag(algorithm_name: String) -> Int:
         return AnalysisAlgorithmTag.NewtonLineSearch
     if algorithm_name == "KrylovNewton":
         return AnalysisAlgorithmTag.KrylovNewton
+    if algorithm_name == "SecantNewton":
+        return AnalysisAlgorithmTag.SecantNewton
+    if algorithm_name == "RaphsonNewton":
+        return AnalysisAlgorithmTag.RaphsonNewton
+    if algorithm_name == "PeriodicNewton":
+        return AnalysisAlgorithmTag.PeriodicNewton
+    if algorithm_name == "ExpressNewton":
+        return AnalysisAlgorithmTag.ExpressNewton
+    if algorithm_name == "NewtonHallM" or algorithm_name == "NewtonHall":
+        return AnalysisAlgorithmTag.NewtonHallM
     return AnalysisAlgorithmTag.Unknown
 
 
@@ -1887,6 +1909,20 @@ def nonlinear_test_type_tag(test_type_name: String) -> Int:
         return NonlinearTestTypeTag.RelativeNormDispIncr
     if test_type_name == "EnergyIncr":
         return NonlinearTestTypeTag.EnergyIncr
+    if test_type_name == "MaxDispIncr":
+        return NonlinearTestTypeTag.MaxDispIncr
+    if test_type_name == "RelativeNormUnbalance":
+        return NonlinearTestTypeTag.RelativeNormUnbalance
+    if test_type_name == "RelativeEnergyIncr":
+        return NonlinearTestTypeTag.RelativeEnergyIncr
+    if test_type_name == "RelativeTotalNormDispIncr":
+        return NonlinearTestTypeTag.RelativeTotalNormDispIncr
+    if test_type_name == "FixedNumIter":
+        return NonlinearTestTypeTag.FixedNumIter
+    if test_type_name == "NormDispAndUnbalance":
+        return NonlinearTestTypeTag.NormDispAndUnbalance
+    if test_type_name == "NormDispOrUnbalance":
+        return NonlinearTestTypeTag.NormDispOrUnbalance
     return NonlinearTestTypeTag.Unknown
 
 
@@ -2242,21 +2278,122 @@ def _algorithm_options_tag(doc: JsonDocument, tag: Int, options_index: Int) rais
     return tag
 
 
-def _relative_disp_test_options(
-    doc: JsonDocument, index: Int, defaults: RelativeNormDispIncrOptions
-) raises -> RelativeNormDispIncrOptions:
+def _acceleration_tangent(value: String) raises -> Int:
+    if value == "current":
+        return NewtonTangent.Current
+    if value == "initial":
+        return NewtonTangent.Initial
+    if value == "noTangent":
+        return NewtonTangent.NoTangent
+    abort("unsupported Newton acceleration tangent: " + value)
+
+
+def _acceleration_options(doc: JsonDocument, tag: Int, index: Int) raises -> AccelerationOptions:
+    var options = AccelerationOptions()
+    if tag == AnalysisAlgorithmTag.ExpressNewton:
+        options.fixed_iterations = max(0, _json_get_int(doc, index, "nIter", 2))
+        options.factor_once = _json_get_bool(doc, index, "factorOnce", False)
+        var multiplier = _json_get_float(doc, index, "kMultiplier", 1.0)
+        var tangent = _acceleration_tangent(_json_get_string(doc, index, "tangent", "current"))
+        if tangent == NewtonTangent.Initial:
+            options.initial_weight = multiplier
+            options.current_weight = 0.0
+        elif tangent == NewtonTangent.Current:
+            options.current_weight = multiplier
+        else:
+            abort("ExpressNewton tangent must be initial or current")
+        return options
+    if tag == AnalysisAlgorithmTag.NewtonHallM:
+        var initial = _json_key(doc, index, "initialFactor")
+        if initial < 0:
+            abort("NewtonHallM requires algorithm_options.initialFactor")
+        options.initial_weight = _json_number_value(doc, initial, "initialFactor")
+        var method = _json_get_string(doc, index, "method", "exp")
+        options.hall_alpha = _json_get_float(doc, index, "alpha", 0.01)
+        if method == "exp":
+            options.hall_method = HallMethod.Exponential
+        elif method == "sigmoid":
+            options.hall_method = HallMethod.Sigmoid
+            options.hall_midpoint = _json_get_float(doc, index, "c", 100.0)
+        elif method == "constant":
+            options.current_weight = _json_get_float(doc, index, "c", 100.0)
+        else:
+            abort("unsupported NewtonHallM method: " + method)
+        return options
+    options.increment = _acceleration_tangent(_json_get_string(doc, index, "increment", "current"))
+    options.iterate = _acceleration_tangent(_json_get_string(doc, index, "iterate", "current"))
+    options.max_dim = _json_get_int(doc, index, "maxDim", 3)
+    options.terms = _json_get_int(doc, index, "numTerms", 2)
+    var cutout = _json_key(doc, index, "cutOut")
+    if cutout >= 0:
+        if _json_expect_array_len(doc, cutout, "cutOut") != 2:
+            abort("SecantNewton cutOut must contain R1 and R2")
+        options.cut_out = True
+        options.r1 = _json_number_value(doc, doc.array_item(cutout, 0), "cutOut R1")
+        options.r2 = _json_number_value(doc, doc.array_item(cutout, 1), "cutOut R2")
+    return options
+
+
+def _line_search_options(doc: JsonDocument, index: Int, options: Int) raises -> LineSearchOptions:
+    var name = _json_get_string(doc, options, "type", "InitialInterpolated")
+    var kind = LineSearchKind.InitialInterpolated
+    if name == "Bisection":
+        kind = LineSearchKind.Bisection
+    elif name == "Secant":
+        kind = LineSearchKind.Secant
+    elif name == "RegulaFalsi" or name == "LinearInterpolated":
+        kind = LineSearchKind.RegulaFalsi
+    elif name != "InitialInterpolated":
+        abort("unsupported NewtonLineSearch type: " + name)
+    var legacy_tol = _json_get_float(
+        doc, index, "line_search_eta", _json_get_float(doc, options, "alpha", 0.8)
+    )
+    if legacy_tol <= 0.0:
+        legacy_tol = 0.8
+    return LineSearchOptions(
+        kind,
+        _json_get_float(doc, options, "tol", legacy_tol),
+        _json_get_int(doc, options, "maxIter", 10),
+        _json_get_float(doc, options, "minEta", 0.1),
+        _json_get_float(doc, options, "maxEta", 10.0),
+        _json_get_int(doc, options, "pFlag", 1),
+    )
+
+
+def _test_options(
+    doc: JsonDocument, index: Int, tag: Int, defaults: ConvergenceTestOptions
+) raises -> ConvergenceTestOptions:
     var print_flag = _json_get_int(doc, index, "test_print_flag", defaults.print_flag)
     var norm_type = defaults.norm_type
+    var max_incr = _json_get_int(doc, index, "test_max_incr", defaults.max_incr)
+    var max_tol = defaults.max_tol
     var extra_args = _json_key(doc, index, "test_extra_args")
     if extra_args >= 0:
+        var length = _json_expect_array_len(doc, extra_args, "test_extra_args")
         norm_type = 2
-        if _json_expect_array_len(doc, extra_args, "test_extra_args") > 0:
+        if length > 0:
             var arg = doc.array_item(extra_args, 0)
             if doc.node_tag(arg) == JsonValueTag.String:
                 norm_type = atol(StringSpan(doc.node_text(arg)))
             else:
                 norm_type = _json_int_value(doc, arg, "test_extra_args[0]")
-    return RelativeNormDispIncrOptions(norm_type, print_flag)
+        if length > 1 and (
+            tag == NonlinearTestTypeTag.NormDispIncr
+            or tag == NonlinearTestTypeTag.NormUnbalance
+            or tag == NonlinearTestTypeTag.EnergyIncr
+        ):
+            var arg = doc.array_item(extra_args, 1)
+            if doc.node_tag(arg) == JsonValueTag.String:
+                max_tol = atof(StringSpan(doc.node_text(arg)))
+            else:
+                max_tol = _json_number_value(doc, arg, "test_extra_args[1]")
+    return ConvergenceTestOptions(
+        norm_type,
+        print_flag,
+        _json_get_float(doc, index, "test_unbalance_tol", defaults.unbalance_tol),
+        max_incr,
+        max_tol,
+    )
 
 
 def _json_get_float_alias2(
@@ -2560,13 +2697,9 @@ def parse_analysis_input_from_native(
         abort("analysis rel_tol is unsupported")
     analysis.test_type = _json_get_string(doc, analysis_index, "test_type", "NormUnbalance")
     analysis.test_type_tag = nonlinear_test_type_tag(analysis.test_type)
-    if (
-        analysis.test_type_tag == NonlinearTestTypeTag.RelativeNormDispIncr
-        or analysis.algorithm == "BFGS"
-    ):
-        analysis.relative_disp_test = _relative_disp_test_options(
-            doc, analysis_index, analysis.relative_disp_test
-        )
+    analysis.test_options = _test_options(
+        doc, analysis_index, analysis.test_type_tag, analysis.test_options
+    )
 
     var step_retry_index = _json_key(doc, analysis_index, "step_retry")
     analysis.step_retry_restore_primary_after_success = _json_get_bool(
@@ -2788,12 +2921,16 @@ def parse_analysis_input_from_native(
                     "bfgs_count",
                     _json_get_int(doc, attempt_algorithm_options_index, "max_iters", -1),
                 )
-            attempt.line_search_eta = _json_get_float(
-                doc,
-                attempt_index,
-                "line_search_eta",
-                _json_get_float(doc, attempt_algorithm_options_index, "alpha", 1.0),
-            )
+            if attempt.algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch:
+                attempt.line_search = _line_search_options(
+                    doc, attempt_index, attempt_algorithm_options_index
+                )
+            if is_accelerated_newton(attempt.algorithm_tag) or is_weighted_newton(
+                attempt.algorithm_tag
+            ):
+                attempt.acceleration = _acceleration_options(
+                    doc, attempt.algorithm_tag, attempt_algorithm_options_index
+                )
             attempt.krylov_max_dim = _json_get_int(
                 doc,
                 attempt_index,
@@ -2804,13 +2941,13 @@ def parse_analysis_input_from_native(
                 doc, attempt_index, "test_type", analysis.test_type
             )
             attempt.test_type_tag = nonlinear_test_type_tag(attempt.test_type)
-            if (
-                attempt.test_type_tag == NonlinearTestTypeTag.RelativeNormDispIncr
-                or attempt.algorithm == "BFGS"
-            ):
-                attempt.relative_disp_test = _relative_disp_test_options(
-                    doc, attempt_index, analysis.relative_disp_test
-                )
+            var test_defaults = (
+                analysis.test_options if attempt.test_type_tag
+                == analysis.test_type_tag else ConvergenceTestOptions()
+            )
+            attempt.test_options = _test_options(
+                doc, attempt_index, attempt.test_type_tag, test_defaults
+            )
             attempt.max_iters = _json_get_int(doc, attempt_index, "max_iters", analysis.max_iters)
             attempt.tol = _json_get_float(doc, attempt_index, "tol", analysis.tol)
             if _json_has_key(doc, attempt_index, "rel_tol"):
@@ -2832,15 +2969,22 @@ def parse_analysis_input_from_native(
             "bfgs_count",
             _json_get_int(doc, primary_algorithm_options_index, "max_iters", -1),
         )
-    primary_attempt.line_search_eta = _json_get_float(
-        doc, primary_algorithm_options_index, "alpha", 1.0
-    )
+    if primary_attempt.algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch:
+        primary_attempt.line_search = _line_search_options(
+            doc, analysis_index, primary_algorithm_options_index
+        )
+    if is_accelerated_newton(primary_attempt.algorithm_tag) or is_weighted_newton(
+        primary_attempt.algorithm_tag
+    ):
+        primary_attempt.acceleration = _acceleration_options(
+            doc, primary_attempt.algorithm_tag, primary_algorithm_options_index
+        )
     primary_attempt.krylov_max_dim = _json_get_int(
         doc, primary_algorithm_options_index, "maxDim", 0
     )
     primary_attempt.test_type = analysis.test_type
     primary_attempt.test_type_tag = analysis.test_type_tag
-    primary_attempt.relative_disp_test = analysis.relative_disp_test
+    primary_attempt.test_options = analysis.test_options
     primary_attempt.max_iters = analysis.max_iters
     primary_attempt.tol = analysis.tol
     solver_chain_pool.append(primary_attempt^)

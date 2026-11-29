@@ -1393,6 +1393,8 @@ class TclStrutBuilder:
         if not args:
             raise self._error("algorithm type is required", "algorithm", args)
         name = args[0]
+        if name == "NewtonHall":
+            return "NewtonHallM"
         if name == "ModifiedNewton" and len(args) > 1 and args[1] == "-initial":
             return "ModifiedNewtonInitial"
         if name == "Newton" and len(args) > 1 and args[1] == "-initial":
@@ -1414,15 +1416,183 @@ class TclStrutBuilder:
         for token in tokens:
             if token in {"-initial", "-secant"}:
                 options["tangent"] = token[1:]
-            else:
+            elif token == "-count":
                 value = next(tokens, None)
-                if token == "-count" and value is not None:
-                    try:
-                        options["max_iters"] = self.interp.tk.getint(value)
-                    except (ValueError, tkinter.TclError):
+                if value is None:
+                    raise self._error(
+                        "BFGS -count expects an integer", "algorithm", args
+                    )
+                try:
+                    options["max_iters"] = self.interp.tk.getint(value)
+                except (ValueError, tkinter.TclError):
+                    raise self._error(
+                        "BFGS -count expects an integer", "algorithm", args
+                    ) from None
+            else:
+                raise self._error(
+                    f"unsupported BFGS option `{token}`", "algorithm", args
+                )
+        return options
+
+    def _newton_hall_options(self, args: tuple[str, ...]) -> dict[str, Any]:
+        if not args:
+            raise self._error(
+                "NewtonHallM requires an initial factor", "algorithm", args
+            )
+        try:
+            options: dict[str, Any] = {
+                "initialFactor": self.interp.tk.getdouble(args[0])
+            }
+        except (ValueError, tkinter.TclError):
+            raise self._error(
+                "invalid NewtonHallM initial factor", "algorithm", args
+            ) from None
+        tokens = iter(args[1:])
+        for flag in tokens:
+            method = flag.lower()
+            if method not in {"-exp", "-sigmoid", "-constant"}:
+                raise self._error(
+                    f"unsupported NewtonHallM option `{flag}`", "algorithm", args
+                )
+            try:
+                first = self.interp.tk.getdouble(next(tokens))
+                if method == "-exp":
+                    options["alpha"] = first
+                elif method == "-sigmoid":
+                    options.update(
+                        method="sigmoid",
+                        alpha=first,
+                        c=self.interp.tk.getdouble(next(tokens)),
+                    )
+                else:
+                    options.update(method="constant", c=first)
+            except (ValueError, tkinter.TclError, StopIteration):
+                raise self._error(
+                    f"invalid NewtonHallM {flag} arguments", "algorithm", args
+                ) from None
+        return options
+
+    def _express_newton_options(self, args: tuple[str, ...]) -> dict[str, Any]:
+        options: dict[str, Any] = {}
+        try:
+            if args:
+                options["nIter"] = self.interp.tk.getint(args[0])
+            if len(args) > 1:
+                options["kMultiplier"] = self.interp.tk.getdouble(args[1])
+        except (ValueError, tkinter.TclError):
+            raise self._error(
+                "ExpressNewton expects an iteration count followed by a stiffness multiplier",
+                "algorithm",
+                args,
+            ) from None
+        for flag in args[2:]:
+            if flag in {"-initialTangent", "-InitialTangent"}:
+                options["tangent"] = "initial"
+            elif flag in {"-currentTangent", "-CurrentTangent"}:
+                options["tangent"] = "current"
+            elif flag in {"-factorOnce", "-FactorOnce"}:
+                options["factorOnce"] = True
+            else:
+                raise self._error(
+                    f"unsupported ExpressNewton option `{flag}`", "algorithm", args
+                )
+        return options
+
+    def _acceleration_options(self, name: str, args: tuple[str, ...]) -> dict[str, Any]:
+        options: dict[str, Any] = {}
+        tokens = iter(args)
+        supported = {"-iterate", "-increment"}
+        if name == "SecantNewton":
+            supported.update({"-maxDim", "-numTerms", "-cutOut", "-cutout"})
+        elif name == "PeriodicNewton":
+            supported.add("-maxDim")
+        for flag in tokens:
+            if name == "SecantNewton" and flag == "-initial":
+                # OpenSees 3.8.0 accepts this bare flag without changing either tangent.
+                continue
+            if flag not in supported:
+                raise self._error(
+                    f"unsupported {name} option `{flag}`", "algorithm", args
+                )
+            value = next(tokens, None)
+            if value is None:
+                raise self._error(f"{name} {flag} requires a value", "algorithm", args)
+            try:
+                if flag in {"-iterate", "-increment"}:
+                    if value not in {"current", "initial", "noTangent"}:
+                        raise ValueError
+                    options[flag[1:]] = value
+                elif flag in {"-maxDim", "-numTerms"}:
+                    options[flag[1:]] = self.interp.tk.getint(value)
+                else:
+                    second = next(tokens, None)
+                    if second is None:
                         raise self._error(
-                            "BFGS -count expects an integer", "algorithm", args
+                            f"{name} {flag} requires R1 and R2", "algorithm", args
                         )
+                    options["cutOut"] = [
+                        self.interp.tk.getdouble(value),
+                        self.interp.tk.getdouble(second),
+                    ]
+            except (ValueError, tkinter.TclError):
+                raise self._error(
+                    f"invalid {name} {flag} value", "algorithm", args
+                ) from None
+        return options
+
+    def _line_search_options(self, args: tuple[str, ...]) -> dict[str, Any]:
+        options: dict[str, Any] = {}
+        # Keep the legacy one-number form used in older Strut inputs.
+        if len(args) == 1 and not args[0].startswith("-"):
+            try:
+                return {"alpha": float(args[0])}
+            except ValueError:
+                pass
+        tokens = iter(args)
+        types = {
+            "InitialInterpolated",
+            "Bisection",
+            "Secant",
+            "RegulaFalsi",
+            "LinearInterpolated",
+        }
+        for flag in tokens:
+            if flag not in {
+                "-type",
+                "-tol",
+                "-maxIter",
+                "-minEta",
+                "-maxEta",
+                "-pFlag",
+            }:
+                raise self._error(
+                    f"unsupported NewtonLineSearch option `{flag}`", "algorithm", args
+                )
+            value = next(tokens, None)
+            if value is None:
+                raise self._error(
+                    f"NewtonLineSearch {flag} requires a value", "algorithm", args
+                )
+            if flag == "-type":
+                if value not in types:
+                    raise self._error(
+                        f"unsupported NewtonLineSearch type `{value}`",
+                        "algorithm",
+                        args,
+                    )
+                options["type"] = value
+                continue
+            try:
+                if flag in {"-maxIter", "-pFlag"}:
+                    options[flag[1:]] = self.interp.tk.getint(value)
+                else:
+                    options[flag[1:]] = self.interp.tk.getdouble(value)
+            except (ValueError, tkinter.TclError):
+                raise self._error(
+                    f"invalid NewtonLineSearch {flag} value `{value}`",
+                    "algorithm",
+                    args,
+                )
         return options
 
     def _parse_inline_series_spec(self, spec: str) -> dict[str, Any]:
@@ -2004,28 +2174,23 @@ class TclStrutBuilder:
     def _parse_test_settings(
         self, command_words: tuple[str, ...]
     ) -> Optional[dict[str, Any]]:
-        if not command_words or command_words[0] != "test" or len(command_words) < 4:
+        if not command_words or command_words[0] != "test" or len(command_words) < 3:
             return None
-        try:
-            settings: dict[str, Any] = {
-                "fallback_test_type": command_words[1],
-                "fallback_tol": self._resolve_numeric_token(command_words[2]),
-                "fallback_max_iters": int(
-                    self._resolve_numeric_token(command_words[3])
-                ),
-            }
-        except (ValueError, tkinter.TclError):
+        args = tuple(self._resolve_variable_token(token) for token in command_words[1:])
+        # Static inspection of retry bodies can precede their variable assignments.
+        if any("$" in arg or arg.startswith("[") for arg in args):
             return None
-        if len(command_words) >= 5:
-            try:
-                settings["fallback_test_print_flag"] = int(
-                    self._resolve_numeric_token(command_words[4])
-                )
-            except (ValueError, tkinter.TclError):
-                return None
-        if len(command_words) > 5:
-            settings["fallback_test_extra_args"] = list(command_words[5:])
-        return settings
+        test = self._convergence_test(args)
+        return {
+            (
+                "fallback_test_type"
+                if key == "type"
+                else f"fallback_{key}"
+                if key in {"tol", "max_iters"}
+                else f"fallback_test_{key}"
+            ): value
+            for key, value in test.items()
+        }
 
     def _parse_algorithm_settings(
         self, command_words: tuple[str, ...]
@@ -2047,12 +2212,23 @@ class TclStrutBuilder:
         if algorithm_args[0] == "BFGS":
             settings["fallback_bfgs_options"] = self._bfgs_options(algorithm_args[1:])
         if algorithm_args[0] == "NewtonLineSearch" and len(algorithm_args) >= 2:
-            try:
-                settings["fallback_line_search_eta"] = self._resolve_numeric_token(
-                    algorithm_args[1]
-                )
-            except (ValueError, tkinter.TclError):
-                pass
+            options = self._line_search_options(algorithm_args[1:])
+            if "alpha" in options:
+                settings["fallback_line_search_eta"] = options["alpha"]
+            else:
+                settings["fallback_line_search_options"] = options
+        if algorithm_args[0] in {"SecantNewton", "RaphsonNewton", "PeriodicNewton"}:
+            settings["fallback_acceleration_options"] = self._acceleration_options(
+                algorithm_args[0], algorithm_args[1:]
+            )
+        if algorithm_args[0] == "ExpressNewton":
+            settings["fallback_acceleration_options"] = self._express_newton_options(
+                algorithm_args[1:]
+            )
+        if settings["fallback_algorithm"] == "NewtonHallM":
+            settings["fallback_acceleration_options"] = self._newton_hall_options(
+                algorithm_args[1:]
+            )
         if algorithm_args[0] == "KrylovNewton":
             for i, token in enumerate(algorithm_args[1:], start=1):
                 if token == "-maxDim" and i + 1 < len(algorithm_args):
@@ -6707,25 +6883,94 @@ class TclStrutBuilder:
         self.system_options = list(args[1:])
         return ""
 
+    def _convergence_test(self, args: tuple[str, ...]) -> dict[str, Any]:
+        if not args:
+            raise self._error("test type is required", "test", args)
+        name, *values = args
+        combined = name in {"NormDispAndUnbalance", "NormDispOrUnbalance"}
+        absolute = name in {"NormDispIncr", "NormUnbalance", "EnergyIncr"}
+        fixed = name == "FixedNumIter"
+        if not (
+            combined
+            or absolute
+            or fixed
+            or name
+            in {
+                "RelativeNormDispIncr",
+                "RelativeNormUnbalance",
+                "RelativeEnergyIncr",
+                "RelativeTotalNormDispIncr",
+            }
+        ):
+            raise self._error(f"unsupported convergence test `{name}`", "test", args)
+        required = 3 if combined else 1 if fixed else 2
+        optional = 3
+        if not required <= len(values) <= required + optional:
+            signature = (
+                "dispTol unbalanceTol maxIters ?printFlag? ?normType? ?maxIncr?"
+                if combined
+                else "maxIters ?printFlag? ?normType? ?maxTol?"
+                if fixed
+                else "tol maxIters ?printFlag? ?normType? ?maxTol?"
+            )
+            raise self._error(f"test {name} expects {signature}", "test", args)
+        try:
+            test: dict[str, Any] = {
+                "type": name,
+                "tol": 0.0 if fixed else self.interp.tk.getdouble(values[0]),
+                "max_iters": self.interp.tk.getint(values[required - 1]),
+            }
+            if combined:
+                test["unbalance_tol"] = self.interp.tk.getdouble(values[1])
+            if len(values) > required:
+                test["print_flag"] = self.interp.tk.getint(values[required])
+            if len(values) > required + 1:
+                self.interp.tk.getint(values[required + 1])
+                test["extra_args"] = [values[required + 1]]
+            if len(values) > required + 2:
+                last = values[required + 2]
+                if combined:
+                    test["max_incr"] = self.interp.tk.getint(last)
+                else:
+                    self.interp.tk.getdouble(last)
+                    # In Tcl, only the absolute tests pass maxTol to the test object.
+                    if absolute:
+                        test["extra_args"].append(last)
+        except (ValueError, tkinter.TclError):
+            raise self._error(f"invalid numeric argument for test {name}", "test", args)
+        if test["max_iters"] <= 0 or (not fixed and test["tol"] == 0.0):
+            raise self._error(
+                f"test {name} requires positive maxIters and nonzero tolerance",
+                "test",
+                args,
+            )
+        return test
+
     def _cmd_test(self, *args: str) -> str:
-        if len(args) < 3:
-            raise self._error("test expects type tol maxIters", "test", args)
-        self.current_test = {
-            "type": args[0],
-            "tol": float(args[1]),
-            "max_iters": int(float(args[2])),
-        }
-        if len(args) >= 4:
-            self.current_test["print_flag"] = int(float(args[3]))
-        if len(args) > 4:
-            self.current_test["extra_args"] = list(args[4:])
+        self.current_test = self._convergence_test(args)
         return ""
+
+    def _apply_convergence_test(self, analysis: dict[str, Any]) -> None:
+        if self.current_test is None:
+            return
+        for key, value in self.current_test.items():
+            field = (
+                "test_type"
+                if key == "type"
+                else key
+                if key in {"tol", "max_iters"}
+                else f"test_{key}"
+            )
+            analysis[field] = value.copy() if isinstance(value, list) else value
 
     def _cmd_algorithm(self, *args: str) -> str:
         if not args:
             raise self._error("algorithm type is required", "algorithm", args)
         self.algorithm_name = self._normalize_algorithm_name(args)
         self.algorithm_options = None
+        if self.algorithm_name == "NewtonHallM":
+            self.algorithm_options = self._newton_hall_options(args[1:])
+            return ""
         if len(args) > 1:
             options: dict[str, Any] = {"raw_args": list(args[1:])}
             if args[0] in {"ModifiedNewton", "Newton"} and "-initial" in args[1:]:
@@ -6737,10 +6982,11 @@ class TclStrutBuilder:
             if args[0] == "BFGS":
                 options.update(self._bfgs_options(args[1:]))
             if args[0] == "NewtonLineSearch":
-                try:
-                    options["alpha"] = float(args[1])
-                except (ValueError, IndexError):
-                    pass
+                options.update(self._line_search_options(args[1:]))
+            if args[0] in {"SecantNewton", "RaphsonNewton", "PeriodicNewton"}:
+                options.update(self._acceleration_options(args[0], args[1:]))
+            if args[0] == "ExpressNewton":
+                options.update(self._express_newton_options(args[1:]))
             if args[0] == "KrylovNewton":
                 for i, token in enumerate(args[1:], start=1):
                     if token == "-maxDim" and i + 1 < len(args):
@@ -6882,7 +7128,7 @@ class TclStrutBuilder:
     def _solver_chain_primary_attempt(self, analysis: dict[str, Any]) -> dict[str, Any]:
         attempt: dict[str, Any] = {
             "algorithm": analysis.get("algorithm", "Newton"),
-            "test_type": analysis.get("test_type", "MaxDispIncr"),
+            "test_type": analysis.get("test_type", "NormUnbalance"),
             "max_iters": analysis.get("max_iters", 20),
             "tol": analysis.get("tol", 1.0e-10),
         }
@@ -6898,23 +7144,40 @@ class TclStrutBuilder:
                 "fallback_algorithm", analysis.get("algorithm", "Newton")
             ),
             "test_type": attempt.get(
-                "fallback_test_type", analysis.get("test_type", "MaxDispIncr")
+                "fallback_test_type", analysis.get("test_type", "NormUnbalance")
             ),
             "max_iters": attempt.get(
                 "fallback_max_iters", analysis.get("max_iters", 20)
             ),
             "tol": attempt.get("fallback_tol", analysis.get("tol", 1.0e-10)),
         }
+        for field in (
+            "test_print_flag",
+            "test_extra_args",
+            "test_unbalance_tol",
+            "test_max_incr",
+        ):
+            value = attempt.get(f"fallback_{field}")
+            if value is not None and (field != "test_print_flag" or value != 0):
+                retry_attempt[field] = value
         if "fallback_broyden_count" in attempt:
             retry_attempt["algorithm_options"] = {
                 "max_iters": attempt["fallback_broyden_count"]
             }
         elif "fallback_bfgs_options" in attempt:
             retry_attempt["algorithm_options"] = dict(attempt["fallback_bfgs_options"])
+        elif "fallback_line_search_options" in attempt:
+            retry_attempt["algorithm_options"] = dict(
+                attempt["fallback_line_search_options"]
+            )
         elif "fallback_line_search_eta" in attempt:
             retry_attempt["algorithm_options"] = {
                 "alpha": attempt["fallback_line_search_eta"]
             }
+        elif "fallback_acceleration_options" in attempt:
+            retry_attempt["algorithm_options"] = dict(
+                attempt["fallback_acceleration_options"]
+            )
         elif "fallback_krylov_max_dim" in attempt:
             retry_attempt["algorithm_options"] = {
                 "maxDim": attempt["fallback_krylov_max_dim"]
@@ -7072,14 +7335,7 @@ class TclStrutBuilder:
                 analysis["algorithm"] = self.algorithm_name
             if self.algorithm_options is not None:
                 analysis["algorithm_options"] = dict(self.algorithm_options)
-            if self.current_test is not None:
-                analysis["test_type"] = self.current_test["type"]
-                analysis["tol"] = self.current_test["tol"]
-                analysis["max_iters"] = self.current_test["max_iters"]
-                if "print_flag" in self.current_test:
-                    analysis["test_print_flag"] = self.current_test["print_flag"]
-                if "extra_args" in self.current_test:
-                    analysis["test_extra_args"] = list(self.current_test["extra_args"])
+            self._apply_convergence_test(analysis)
             if self.system_handler is not None:
                 analysis["system"] = self.system_handler
                 if self.system_options:
@@ -7271,18 +7527,7 @@ class TclStrutBuilder:
                 stage["analysis"]["algorithm"] = self.algorithm_name
             if self.algorithm_options is not None:
                 stage["analysis"]["algorithm_options"] = dict(self.algorithm_options)
-            if self.current_test is not None:
-                stage["analysis"]["test_type"] = self.current_test["type"]
-                stage["analysis"]["tol"] = self.current_test["tol"]
-                stage["analysis"]["max_iters"] = self.current_test["max_iters"]
-                if "print_flag" in self.current_test:
-                    stage["analysis"]["test_print_flag"] = self.current_test[
-                        "print_flag"
-                    ]
-                if "extra_args" in self.current_test:
-                    stage["analysis"]["test_extra_args"] = list(
-                        self.current_test["extra_args"]
-                    )
+            self._apply_convergence_test(stage["analysis"])
             if step_retry is not None and step_retry.attempts:
                 stage["analysis"]["solver_chain"] = [
                     self._solver_chain_primary_attempt(stage["analysis"]),

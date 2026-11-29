@@ -272,6 +272,9 @@ struct SparseAssembler(ElementMatrixSink, Movable):
     var support_columns: List[Int]
     var support_values: List[Float64]
     var support_count: Int
+    var capture_tangent_scratch: Bool
+    var tangent_scratch_owner: List[Int]
+    var tangent_scratch: List[List[Float64]]
 
     def __init__(out self, var scatter: ElementScatterMap, nnz: Int):
         self.scatter = scatter^
@@ -280,6 +283,40 @@ struct SparseAssembler(ElementMatrixSink, Movable):
         self.support_columns = []
         self.support_values = []
         self.support_count = 0
+        self.capture_tangent_scratch = False
+        self.tangent_scratch_owner = []
+        self.tangent_scratch = []
+
+    def prepare_tangent_scratch(mut self, elem_dof_offsets: List[Int], elem_ids: List[Int]):
+        # OpenSees FE_Element shares scratch matrices by local DOF count.
+        # The domain's element iterator visits tags in ascending order.
+        var last_by_size: List[Int] = []
+        last_by_size.resize(65, -1)
+        for e in range(len(elem_ids)):
+            var size = elem_dof_offsets[e + 1] - elem_dof_offsets[e]
+            if size < len(last_by_size):
+                var last = last_by_size[size]
+                if last < 0 or elem_ids[last] < elem_ids[e]:
+                    last_by_size[size] = e
+        for e in range(len(elem_ids)):
+            var size = elem_dof_offsets[e + 1] - elem_dof_offsets[e]
+            self.tangent_scratch_owner.append(last_by_size[size] if size < 65 else e)
+            self.tangent_scratch.append(List[Float64]())
+            if self.tangent_scratch_owner[e] == e:
+                self.tangent_scratch[e].resize(size * size, 0.0)
+
+    def assemble_tangent_scratch(mut self, elem_dof_offsets: List[Int], elem_free_pool: List[Int]):
+        self.capture_tangent_scratch = False
+        self.zero_matrix()
+        var scratch: List[List[Float64]] = []
+        swap(self.tangent_scratch, scratch)
+        for e in range(len(self.tangent_scratch_owner)):
+            var offset = elem_dof_offsets[e]
+            var size = elem_dof_offsets[e + 1] - offset
+            self.add_element_matrix_flat(
+                e, elem_free_pool, offset, size, scratch[self.tangent_scratch_owner[e]]
+            )
+        swap(self.tangent_scratch, scratch)
 
     def prepare_support_columns(
         mut self, elem_dof_pool: List[Int], dofs: List[Int], free_count: Int
@@ -328,6 +365,10 @@ struct SparseAssembler(ElementMatrixSink, Movable):
         k_elem: List[List[Float64]],
     ):
         self._check(elem_index, dof_count)
+        if self.capture_tangent_scratch and self.tangent_scratch_owner[elem_index] == elem_index:
+            for row in range(dof_count):
+                for col in range(dof_count):
+                    self.tangent_scratch[elem_index][row * dof_count + col] = k_elem[row][col]
         var dof0 = self.scatter.elem_dof_start[elem_index]
         if self.support_count > 0:
             for b in range(dof_count):
@@ -401,6 +442,9 @@ struct SparseAssembler(ElementMatrixSink, Movable):
         self._check(elem_index, dof_count)
         if matrix_size < dof_count * dof_count:
             abort("sparse assembler flat element matrix size mismatch")
+        if self.capture_tangent_scratch and self.tangent_scratch_owner[elem_index] == elem_index:
+            for slot in range(dof_count * dof_count):
+                self.tangent_scratch[elem_index][slot] = matrix[unsafe_offset=slot]
         var dof0 = self.scatter.elem_dof_start[elem_index]
         var t_base = self.scatter.dof_term_start[dof0]
         var t_count = self.scatter.dof_term_start[dof0 + dof_count] - t_base

@@ -2,6 +2,7 @@ import importlib.util
 import json
 import shutil
 import subprocess
+import tempfile
 import sys
 from pathlib import Path
 
@@ -88,10 +89,19 @@ def _convert_direct_tcl_manifest(case_name: str) -> dict:
     manifest = REPO_ROOT / "tests" / "validation" / case_name / "direct_tcl_case.json"
     entry = run_case._resolve_entry_tcl_from_manifest(manifest, REPO_ROOT)
     source_files = run_case._resolve_direct_tcl_source_files(entry, manifest)
-    runtime_entry, _ = run_case._prepare_direct_tcl_entry(
-        entry, manifest.parent, source_files
-    )
-    return tcl_to_strut.convert_tcl_to_case(runtime_entry, REPO_ROOT)
+    # A private context directory keeps parallel tests that convert the same
+    # case from overwriting each other's generated Tcl.
+    context_dir = Path(tempfile.mkdtemp(prefix=f"{case_name}_"))
+    try:
+        runtime_entry, _ = run_case.direct_tcl_support.prepare_direct_tcl_entry(
+            entry,
+            source_files or [entry],
+            context_dir / "_direct_tcl_context",
+            excluded_roots=[manifest.parent],
+        )
+        return tcl_to_strut.convert_tcl_to_case(runtime_entry, REPO_ROOT)
+    finally:
+        shutil.rmtree(context_dir, ignore_errors=True)
 
 
 def test_prepare_direct_tcl_entry_upgrades_versioned_sourced_series(tmp_path: Path):
@@ -2707,7 +2717,7 @@ def test_convert_preserves_algorithm_integrator_test_and_system_options(tmp_path
                 "constraints Plain",
                 "numberer Plain",
                 "system SparseGeneral -piv",
-                "test NormDispIncr 1.0e-12 10 3 7 extraA extraB",
+                "test NormDispIncr 1.0e-12 10 3 7 1.0e6",
                 "algorithm Broyden 8",
                 "integrator LoadControl 0.1 5 0.01 0.2 extraLC",
                 "analysis Static",
@@ -2736,7 +2746,7 @@ def test_convert_preserves_algorithm_integrator_test_and_system_options(tmp_path
     assert first["integrator"]["extra_args"] == ["extraLC"]
     assert first["test_type"] == "NormDispIncr"
     assert first["test_print_flag"] == 3
-    assert first["test_extra_args"] == ["7", "extraA", "extraB"]
+    assert first["test_extra_args"] == ["7", "1.0e6"]
     assert first["numberer"] == "Plain"
     assert first["system"] == "SuperLU"
     assert first["system_options"] == ["-piv"]
@@ -3537,4 +3547,217 @@ def test_reject_invalid_transient_integrator(
     script = tmp_path / "integrator.tcl"
     script.write_text(f"integrator {command}\n", encoding="utf-8")
     with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+@pytest.mark.parametrize("mode", ["static", "transient"])
+def test_convert_newton_line_search_options(mode):
+    case = _convert_direct_tcl_manifest(f"strut_parity_analysis_line_search_{mode}")
+    options = [
+        stage["analysis"]["algorithm_options"] for stage in case["analysis"]["stages"]
+    ]
+    assert [item["type"] for item in options] == [
+        "Bisection",
+        "Secant",
+        "RegulaFalsi",
+        "InitialInterpolated",
+    ]
+    for item in options:
+        assert item["tol"] == 0.3
+        assert item["maxIter"] == 4
+        assert item["minEta"] == 0.2
+        assert item["maxEta"] == 6.0
+
+
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        ("-type GoldenSection", "unsupported NewtonLineSearch type"),
+        ("-maxIter 2.5", "invalid NewtonLineSearch -maxIter value"),
+        ("-minEta", "NewtonLineSearch -minEta requires a value"),
+        ("-unknown 1", "unsupported NewtonLineSearch option"),
+    ],
+)
+def test_convert_rejects_bad_newton_line_search_options(tmp_path, options, message):
+    script = tmp_path / "case.tcl"
+    script.write_text(
+        f"wipe\nmodel basic -ndm 1 -ndf 1\nalgorithm NewtonLineSearch {options}\n"
+    )
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+@pytest.mark.parametrize("mode", ["static", "transient"])
+def test_convert_cutoffs_and_norm_types(mode):
+    case = _convert_direct_tcl_manifest(f"strut_parity_analysis_convergence_{mode}")
+    analyses = {
+        stage["analysis"]["test_type"]: stage["analysis"]
+        for stage in case["analysis"]["stages"]
+    }
+    assert analyses["RelativeNormDispIncr"]["test_extra_args"] == ["1"]
+    assert analyses["RelativeNormUnbalance"]["test_extra_args"] == ["3"]
+    assert analyses["RelativeTotalNormDispIncr"]["test_extra_args"] == ["0"]
+    assert analyses["FixedNumIter"]["max_iters"] == 2
+    assert analyses["FixedNumIter"]["test_extra_args"] == ["1"]
+    assert analyses["NormDispAndUnbalance"]["tol"] == 0.008
+    assert analyses["NormDispAndUnbalance"]["test_unbalance_tol"] == 0.03
+    assert analyses["NormDispAndUnbalance"]["test_max_incr"] == 20
+    assert analyses["NormDispOrUnbalance"]["test_extra_args"] == ["0"]
+
+
+@pytest.mark.parametrize(
+    "command, message",
+    [
+        ("test FixedNumIter 2.5", "invalid numeric argument for test FixedNumIter"),
+        ("test NormDispAndUnbalance 0.01 20", "NormDispAndUnbalance expects"),
+        ("test RelativeEnergyIncr 1e-4 10 0 bad", "invalid numeric argument"),
+        ("test MaxDispIncr 1e-4 10", "unsupported convergence test `MaxDispIncr`"),
+    ],
+)
+def test_convert_rejects_bad_test_arguments(tmp_path, command, message):
+    script = tmp_path / "case.tcl"
+    script.write_text(f"wipe\nmodel basic -ndm 1 -ndf 1\n{command}\n")
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+@pytest.mark.parametrize("mode", ["static", "transient"])
+def test_max_disp_incr_matches_open_sees_infinity_norm(tmp_path, mode):
+    case = _convert_direct_tcl_manifest(f"strut_parity_analysis_convergence_{mode}")
+    analysis = case["analysis"]["stages"][-2]["analysis"]
+    assert analysis["test_extra_args"] == ["0"]
+    outputs = []
+    for test_name in ("NormDispIncr", "MaxDispIncr"):
+        analysis["test_type"] = test_name
+        case_path = tmp_path / f"{test_name}.json"
+        case_path.write_text(json.dumps(case))
+        out = tmp_path / test_name
+        subprocess.check_call(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "run_strut_case.py"),
+                "--input",
+                str(case_path),
+                "--output",
+                str(out),
+            ]
+        )
+        outputs.append((out / "disp_node2.out").read_text())
+    assert outputs[0]
+    assert outputs[0] == outputs[1]
+
+
+def test_convert_secant_newton_options():
+    case = _convert_direct_tcl_manifest("strut_parity_analysis_secant_newton_transient")
+    stages = case["analysis"]["stages"]
+    assert stages[0]["analysis"]["algorithm"] == "SecantNewton"
+    assert stages[0]["analysis"]["algorithm_options"]["increment"] == "current"
+    assert stages[1]["analysis"]["algorithm_options"]["maxDim"] == 2
+    assert stages[1]["analysis"]["algorithm_options"]["numTerms"] == 1
+    options = stages[2]["analysis"]["algorithm_options"]
+    assert options["iterate"] == "current"
+    assert options["increment"] == "initial"
+    assert options["cutOut"] == [1.15, 0.15]
+
+
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        ("-iterate secant", "invalid SecantNewton -iterate value"),
+        ("-increment", "SecantNewton -increment requires a value"),
+        ("-maxDim 2.5", "invalid SecantNewton -maxDim value"),
+        ("-cutOut 3.5", "SecantNewton -cutOut requires R1 and R2"),
+        ("-unknown 1", "unsupported SecantNewton option"),
+    ],
+)
+def test_convert_rejects_bad_secant_newton_arguments(tmp_path, options, message):
+    script = tmp_path / "case.tcl"
+    script.write_text(
+        f"wipe\nmodel basic -ndm 1 -ndf 1\nalgorithm SecantNewton {options}\n"
+    )
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+def test_convert_static_bfgs_secant():
+    case = _convert_direct_tcl_manifest("strut_parity_analysis_bfgs_secant_static")
+    analysis = case["analysis"]["stages"][0]["analysis"]
+    assert analysis["integrator"]["type"] == "DisplacementControl"
+    assert analysis["algorithm"] == "BFGS"
+    options = analysis["algorithm_options"]
+    assert options["tangent"] == "secant"
+    assert options["max_iters"] == 4
+
+
+def test_convert_raphson_newton_options(tmp_path):
+    case = _convert_direct_tcl_manifest("strut_parity_analysis_raphson_newton_static")
+    analyses = [stage["analysis"] for stage in case["analysis"]["stages"]]
+    assert analyses[0]["algorithm"] == "RaphsonNewton"
+    assert analyses[0]["algorithm_options"]["increment"] == "initial"
+    assert analyses[1]["algorithm_options"]["iterate"] == "noTangent"
+    script = tmp_path / "case.tcl"
+    script.write_text(
+        "wipe\nmodel basic -ndm 1 -ndf 1\nalgorithm RaphsonNewton -maxDim 3\n"
+    )
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match="unsupported RaphsonNewton option"
+    ):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+def test_convert_periodic_newton_options(tmp_path):
+    case = _convert_direct_tcl_manifest(
+        "strut_parity_analysis_periodic_newton_transient"
+    )
+    analyses = [stage["analysis"] for stage in case["analysis"]["stages"]]
+    assert analyses[0]["algorithm"] == "PeriodicNewton"
+    assert analyses[0]["algorithm_options"]["maxDim"] == 3
+    assert analyses[0]["algorithm_options"]["increment"] == "initial"
+    assert analyses[1]["algorithm_options"]["iterate"] == "initial"
+    script = tmp_path / "case.tcl"
+    script.write_text(
+        "wipe\nmodel basic -ndm 1 -ndf 1\nalgorithm PeriodicNewton -maxDim bad\n"
+    )
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match="invalid PeriodicNewton -maxDim value"
+    ):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+def test_convert_express_newton_options(tmp_path):
+    case = _convert_direct_tcl_manifest(
+        "strut_parity_analysis_express_newton_transient"
+    )
+    analyses = [stage["analysis"] for stage in case["analysis"]["stages"]]
+    assert analyses[0]["algorithm"] == "ExpressNewton"
+    options = analyses[0]["algorithm_options"]
+    assert options["nIter"] == 2
+    assert options["kMultiplier"] == 1.15
+    assert options["tangent"] == "current"
+    assert options["factorOnce"] is True
+    assert analyses[1]["algorithm_options"]["tangent"] == "initial"
+    script = tmp_path / "case.tcl"
+    script.write_text(
+        "wipe\nmodel basic -ndm 1 -ndf 1\nalgorithm ExpressNewton 2 1 -unknown\n"
+    )
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match="unsupported ExpressNewton option"
+    ):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+def test_convert_newton_hall_options(tmp_path):
+    case = _convert_direct_tcl_manifest("strut_parity_analysis_newton_hall_m_static")
+    analyses = [stage["analysis"] for stage in case["analysis"]["stages"]]
+    assert [analysis["algorithm"] for analysis in analyses] == ["NewtonHallM"] * 3
+    assert analyses[0]["algorithm_options"]["initialFactor"] == 0.15
+    assert analyses[0]["algorithm_options"]["alpha"] == 0.25
+    assert analyses[1]["algorithm_options"]["method"] == "sigmoid"
+    assert analyses[1]["algorithm_options"]["c"] == 2.5
+    assert analyses[2]["algorithm_options"]["method"] == "constant"
+    script = tmp_path / "case.tcl"
+    script.write_text("wipe\nmodel basic -ndm 1 -ndf 1\nalgorithm NewtonHallM\n")
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match="NewtonHallM requires an initial factor"
+    ):
         tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)

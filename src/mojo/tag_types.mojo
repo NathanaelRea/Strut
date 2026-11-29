@@ -128,6 +128,11 @@ struct AnalysisAlgorithmTag:
     comptime BFGS = 7
     comptime BFGSInitial = 8
     comptime BFGSSecant = 9
+    comptime SecantNewton = 10
+    comptime RaphsonNewton = 11
+    comptime PeriodicNewton = 12
+    comptime ExpressNewton = 13
+    comptime NewtonHallM = 14
 
 
 struct NonlinearTestTypeTag:
@@ -137,6 +142,12 @@ struct NonlinearTestTypeTag:
     comptime NormUnbalance = 3
     comptime EnergyIncr = 4
     comptime RelativeNormDispIncr = 5
+    comptime RelativeNormUnbalance = 6
+    comptime RelativeEnergyIncr = 7
+    comptime RelativeTotalNormDispIncr = 8
+    comptime FixedNumIter = 9
+    comptime NormDispAndUnbalance = 10
+    comptime NormDispOrUnbalance = 11
 
 
 struct RecorderTypeTag:

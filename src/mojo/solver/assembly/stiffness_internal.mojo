@@ -2251,7 +2251,7 @@ def assemble_global_stiffness_and_internal_native_soa[
     v: List[Float64] = List[Float64](),
     dt: Float64 = 0.0,
     initial_wall_tangent: Bool = False,
-    initial_frame_tangent: Bool = False,
+    initial_element_tangent: Bool = False,
 ) raises:
     _zero_vector(F_int)
     backend.zero_matrix()
@@ -2320,7 +2320,7 @@ def assemble_global_stiffness_and_internal_native_soa[
         events_need_comma,
         frame_assemble_fiber,
         runtime_metrics,
-        initial_frame_tangent,
+        initial_element_tangent,
     )
 
     _assemble_frame3d_native_soa_indices(
@@ -2445,7 +2445,8 @@ def assemble_global_stiffness_and_internal_native_soa[
                 t0,
             )
             var N = state.sig_t * A
-            var k = state.tangent_t * A / L
+            var E = uni_mat_initial_tangent(mat_def) if initial_element_tangent else state.tangent_t
+            var k = E * A / L
             _truss_flat_stiffness[2](k, SIMD[DType.float64, 4](c, s, 0.0, 0.0), k_flat)
             backend.add_element_matrix_flat(e, elem_free_pool, free_offset, 4, k_flat)
             F_int[d0] -= N * c
@@ -2486,7 +2487,8 @@ def assemble_global_stiffness_and_internal_native_soa[
                 t0,
             )
             var N = state.sig_t * A
-            var k = state.tangent_t * A / L
+            var E = uni_mat_initial_tangent(mat_def) if initial_element_tangent else state.tangent_t
+            var k = E * A / L
             _truss_flat_stiffness[3](k, SIMD[DType.float64, 4](l, m, n, 0.0), k_flat)
             backend.add_element_matrix_flat(e, elem_free_pool, free_offset, 6, k_flat)
             F_int[d0] -= N * l
@@ -2545,6 +2547,7 @@ def assemble_global_stiffness_and_internal_native_soa[
             elem_free_pool,
             backend,
             F_int,
+            initial_element_tangent,
         )
         _profile_scope_close(
             do_profile,
@@ -2610,6 +2613,7 @@ def assemble_global_stiffness_and_internal_native_soa[
             elem_load_offsets,
             elem_load_pool,
             load_scale,
+            initial_tangent=initial_element_tangent,
         )
         _profile_scope_close(
             do_profile,
@@ -2696,7 +2700,7 @@ def assemble_global_stiffness_and_internal_native_soa[
                 zls_f_sec6,
                 zls_k_sec36,
             )
-            if initial_frame_tangent and sec.type == "FiberSection3d":
+            if initial_element_tangent and sec.type == "FiberSection3d":
                 ref section = fiber_section3d_defs[fiber_section3d_index_by_id[sec_id]]
                 var ki = _initial_fiber_section_tangent(
                     fiber_section3d_cells,
@@ -2847,7 +2851,7 @@ def assemble_global_stiffness_and_internal_native_soa[
             k11 = resp.k11
             k12 = resp.k12
             k22 = resp.k22
-            if initial_frame_tangent:
+            if initial_element_tangent:
                 var ki = _initial_fiber_section_tangent(
                     fiber_section_cells,
                     uniaxial_defs,
