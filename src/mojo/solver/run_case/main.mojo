@@ -1552,27 +1552,21 @@ def run_case_input(
                     stage_integrator_type = "LoadControl"
                     stage_integrator_tag = IntegratorTypeTag.LoadControl
                 if stage_integrator_tag == IntegratorTypeTag.LoadControl:
-                    if (
-                        not session
-                        and not stage_analysis.has_start_time
-                        and stage_idx > 0
-                        and stages[stage_idx - 1].resume_static_path
-                    ):
-                        stage_analysis.start_time = replay_time
-                    elif (
-                        not session
-                        and not stage_analysis.has_start_time
-                        and (
-                            stage.resume_load_control
-                            or (
-                                stage_idx > 0
-                                and last_load_control_stage == stage_idx - 1
+                    if not session and not stage_analysis.has_start_time:
+                        var follows_path_control = False
+                        var resumes_load = stage.resume_load_control
+                        if stage_idx > 0:
+                            ref previous_stage = stages[stage_idx - 1]
+                            follows_path_control = previous_stage.has_resume_static_path
+                            resumes_load = resumes_load or (
+                                last_load_control_stage == stage_idx - 1
                                 and last_load_control_series == stage_ts_index
-                                and not stages[stage_idx - 1].has_load_const
+                                and not previous_stage.has_load_const
                             )
-                        )
-                    ):
-                        stage_analysis.start_time = load_control_time
+                        if follows_path_control:
+                            stage_analysis.start_time = replay_time
+                        elif resumes_load:
+                            stage_analysis.start_time = load_control_time
                     if not stage.resume_load_control:
                         load_control_iterations = -1
                     var penalty_sp = _build_penalty_sp(
@@ -1713,12 +1707,12 @@ def run_case_input(
                             " pattern loads"
                         )
                     if not session:
-                        if not stage.resume_static_path or not stage.resume_static_path.value():
+                        if not stage.resume_static_path:
                             step_result.reset_static_integrator()
                         elif stage.refresh_static_reference:
                             step_result.path_reference.clear()
                             step_result.displacement_reference.clear()
-                        if stage.resume_static_path and not stage_analysis.has_start_time:
+                        if stage.has_resume_static_path and not stage_analysis.has_start_time:
                             stage_analysis.start_time = replay_time
                     var stage_disp_steps = stage_analysis.steps
                     if session:
@@ -1829,7 +1823,7 @@ def run_case_input(
                     )
                     replay_time = stage_final_pattern_scale
                     if (
-                        replay != "" or session or stage.resume_static_path
+                        replay != "" or session or stage.has_resume_static_path
                     ) and stage_ts_index >= 0:
                         var factor = time_series[stage_ts_index].factor
                         if factor != 0.0:

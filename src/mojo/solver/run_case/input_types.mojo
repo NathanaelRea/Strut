@@ -1323,7 +1323,8 @@ struct StageInput(ImplicitlyCopyable, Movable):
     var constant_element_loads: List[ElementLoadInput]
     var sample_before: List[Int]
     var resume_load_control: Bool
-    var resume_static_path: Optional[Bool]
+    var has_resume_static_path: Bool
+    var resume_static_path: Bool
     var refresh_static_reference: Bool
     var material_stages: List[MaterialStageInput]
     var has_initial_state_reset: Bool
@@ -1352,7 +1353,8 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.constant_element_loads = []
         self.sample_before = []
         self.resume_load_control = False
-        self.resume_static_path = None
+        self.has_resume_static_path = False
+        self.resume_static_path = False
         self.refresh_static_reference = False
         self.material_stages = []
         self.has_initial_state_reset = False
@@ -1381,6 +1383,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.constant_element_loads = copy.constant_element_loads.copy()
         self.sample_before = copy.sample_before.copy()
         self.resume_load_control = copy.resume_load_control
+        self.has_resume_static_path = copy.has_resume_static_path
         self.resume_static_path = copy.resume_static_path
         self.refresh_static_reference = copy.refresh_static_reference
         self.material_stages = copy.material_stages.copy()
@@ -3132,8 +3135,8 @@ def parse_stage_input_from_native(
         stage.analysis_solver_chain_pool,
     )
     stage.resume_load_control = _json_get_bool(doc, stage_index, "resume_load_control", False)
-    if _json_has_key(doc, stage_index, "resume_static_path"):
-        stage.resume_static_path = _json_get_bool(doc, stage_index, "resume_static_path", False)
+    stage.has_resume_static_path = _json_has_key(doc, stage_index, "resume_static_path")
+    stage.resume_static_path = _json_get_bool(doc, stage_index, "resume_static_path", False)
     stage.refresh_static_reference = _json_get_bool(
         doc, stage_index, "refresh_static_reference", False
     )
