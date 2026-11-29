@@ -1686,6 +1686,25 @@ def main():
                 nu = params["nu"]
                 rho = params.get("rho", 0.0)
                 f.write(f"nDMaterial ElasticIsotropic {mat['id']} {E} {nu} {rho}\n")
+            elif mat["type"] == "MultiYieldSurfaceClay":
+                values = [
+                    params.get("nd", 2),
+                    params.get("rho", 0.0),
+                    params["G"],
+                    params["K"],
+                    params.get("cohesion", 0.0),
+                    params["peak_shear_strain"],
+                    params.get("friction_angle", 0.0),
+                    params.get("reference_pressure", 100.0),
+                    params.get("pressure_exponent", 0.0),
+                ]
+                curve = params.get("reduction_curve", [])
+                values.append(
+                    -(len(curve) // 2) if curve else params.get("yield_surfaces", 20)
+                )
+                f.write(
+                    f"nDMaterial MultiYieldSurfaceClay {mat['id']} {_format_list(values + curve)}\n"
+                )
             elif mat["type"] == "DruckerPrager":
                 keys = (
                     "bulk",
@@ -2523,6 +2542,13 @@ def main():
                 )
                 if not isinstance(stage, dict):
                     raise ValueError("analysis.stages entries must be objects")
+                for update in stage.get("clay_parameter_updates", []):
+                    point = update.get("point", 0)
+                    prefix = f"material {point} " if point else ""
+                    f.write(
+                        f"setParameter -value {update['value']} -ele {update['element']} "
+                        f"{prefix}{update['name']}\n"
+                    )
                 stage_analysis = stage.get("analysis", stage)
                 if not isinstance(stage_analysis, dict):
                     raise ValueError("analysis.stages[].analysis must be an object")

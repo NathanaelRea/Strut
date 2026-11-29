@@ -165,7 +165,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
             ref state = self.soil[point]
             if want_stress:
                 var s = state.stress_c.vector()
-                if stress_components == 3:
+                if state.clay or stress_components == 3:
                     return [s[0], s[1], s[3]]
                 if stress_components == 4:
                     return [s[0], s[1], s[2], s[3]]
@@ -268,6 +268,7 @@ struct SurfaceAssemblyCache(Movable):
                         node_pool,
                         node_offsets[e],
                         materials[elem.material],
+                        self.pimy_definitions,
                         self.pdmy_definitions,
                     )
                 )
@@ -387,7 +388,9 @@ struct SurfaceAssemblyCache(Movable):
         var local_u = BrickUPVector(fill=0.0)
         for i in range(32):
             local_u[i] = u[dof_pool[dof_offset + i]]
-        entry.evaluate(self.pdmy_definitions, local_u, tangent, force, matrix)
+        entry.evaluate(
+            self.pimy_definitions, self.pdmy_definitions, local_u, tangent, force, matrix
+        )
 
     def add_up_transient_matrices(
         self,
@@ -571,6 +574,28 @@ struct SurfaceAssemblyCache(Movable):
             point, want_stress, stress_components, local_u, self.pdmy_definitions
         )
 
+    def update_clay_parameter(mut self, element: Int, point: Int, name: String, value: Float64):
+        if self.quad_index[element] >= 0:
+            ref entry = self.quads[self.quad_index[element]]
+            ref definition = self.pimy_definitions[entry.soil_definition]
+            _update_clay_points(entry.soil, definition, point, name, value)
+        elif self.up_quad_index[element] >= 0:
+            ref entry = self.up_quads[self.up_quad_index[element]]
+            ref definition = self.pimy_definitions[entry.pimy_definition]
+            _update_clay_points(entry.pimy, definition, point, name, value)
+        elif self.up_brick_index[element] >= 0:
+            ref entry = self.up_bricks[self.up_brick_index[element]]
+            ref definition = self.pimy_definitions[entry.pimy_definition]
+            _update_clay_points(entry.pimy, definition, point, name, value)
+        elif self.continuum.contains(element):
+            ref soil = self.continuum.entries[self.continuum.index_by_element[element]].element.soil
+            if not soil or not soil.value().pimy:
+                abort("clay parameter update requires MultiYieldSurfaceClay")
+            ref material = soil.value()
+            _update_clay_points(material.independent, material.pimy.value(), point, name, value)
+        else:
+            abort("clay parameter update requires a soil element")
+
     def update_material_stage(mut self, material: Int, stage: Int):
         self.continuum.update_material_stage(material, stage)
         for i in range(len(self.quads)):
@@ -582,6 +607,22 @@ struct SurfaceAssemblyCache(Movable):
         for i in range(len(self.up_bricks)):
             if self.up_bricks[i].material == material:
                 self.up_bricks[i].stage = stage
+
+
+def _update_clay_points(
+    mut states: List[PressureIndependMultiYieldState],
+    mut definition: PressureIndependMultiYieldDef,
+    point: Int,
+    name: String,
+    value: Float64,
+):
+    if not definition.clay or point < 0 or point > len(states):
+        abort("invalid MultiYieldSurfaceClay parameter target")
+    if point == 0:
+        for i in range(len(states)):
+            states[i].update_clay_parameter(definition, name, value)
+    else:
+        states[point - 1].update_clay_parameter(definition, name, value)
 
 
 def _subtract_prescribed_pressure_force(

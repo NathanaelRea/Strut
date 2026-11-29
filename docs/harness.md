@@ -325,6 +325,15 @@ upgrade under `3.7.1` so both existing dialects pick it up automatically.
   parser requires friction angle, reference pressure, and pressure exponent.
   The legacy Tcl parser defaults them to 0, 100, and 0. [Quad parameter routing](https://github.com/OpenSees/OpenSees/blob/v3.8.0/SRC/element/fourNodeQuad/FourNodeQuad.cpp) · [KrylovNewton](https://github.com/OpenSees/OpenSees/blob/v3.8.0/SRC/analysis/algorithm/equiSolnAlgo/KrylovNewton.cpp) · [Tcl material parser](https://github.com/OpenSees/OpenSees/blob/v3.8.0/SRC/material/nD/TclModelBuilderNDMaterialCommand.cpp)
 
+- `MultiYieldSurfaceClay` accepts `nd`, `rho`, `G`, `K`, `cohesion`,
+  `peak_shear_strain`, `friction_angle`, `reference_pressure`, `pressure_exponent`,
+  and `yield_surfaces`. Use `reduction_curve` for a flat list of strain and
+  modulus-ratio pairs. OpenSees creates this material in plastic mode.
+  A staged analysis can supply `clay_parameter_updates` entries with `element`,
+  `name` (`G`, `K`, or `cohesion`), `value`, and optional one-based
+  `point`. Omit `point` to update all integration points of the element.
+  The Tcl equivalent is `setParameter -value value -ele tag ?material point? name`.
+
 ### Multi-domain and live Tcl
 
 Replay keeps a single Tcl interpreter, so script variables and procedures

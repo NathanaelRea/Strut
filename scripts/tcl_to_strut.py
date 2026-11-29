@@ -577,6 +577,7 @@ class TclStrutBuilder:
         self.removed_nodes: set[int] = set()
         self.removed_elements: set[int] = set()
         self.material_stages: dict[int, int] = {}
+        self.clay_parameter_updates: list[dict] = []
         self.permeability_parameters: dict[int, tuple[int, str]] = {}
         self.permeability_updates: dict[tuple[int, str], float] = {}
         self.active_pressure_motions: dict[int, dict[str, float]] | None = None
@@ -1913,7 +1914,7 @@ class TclStrutBuilder:
             or "contact_friction" in stage
         ):
             return False
-        if stage.get("permeability_updates"):
+        if stage.get("permeability_updates") or stage.get("clay_parameter_updates"):
             return False
         if "initial_state_reset" in stage:
             return False
@@ -2926,6 +2927,7 @@ class TclStrutBuilder:
         self.removed_nodes.clear()
         self.removed_elements.clear()
         self.material_stages.clear()
+        self.clay_parameter_updates.clear()
         self.permeability_parameters.clear()
         self.permeability_updates.clear()
         self.prescribed_pressures.clear()
@@ -3175,10 +3177,10 @@ class TclStrutBuilder:
                 {"id": tag, "type": "ElasticIsotropic", "params": params}
             )
             return ""
-        if material_type == "PressureIndependMultiYield":
+        if material_type in {"PressureIndependMultiYield", "MultiYieldSurfaceClay"}:
             if len(args) < 8:
                 raise self._error(
-                    "PressureIndependMultiYield requires tag, nd, rho, G, K, cohesion and peak strain",
+                    f"{material_type} requires tag, nd, rho, G, K, cohesion and peak strain",
                     "nDMaterial",
                     args,
                 )
@@ -8478,6 +8480,9 @@ class TclStrutBuilder:
                 {"node": node, "dof": dof, **response}
                 for (node, dof), response in self.prescribed_pressures.items()
             ]
+        if self.clay_parameter_updates:
+            stage["clay_parameter_updates"] = self.clay_parameter_updates
+            self.clay_parameter_updates = []
         if self.permeability_updates:
             stage["permeability_updates"] = [
                 {"element": elem, "axis": axis, "value": value}
@@ -8589,7 +8594,62 @@ class TclStrutBuilder:
         self.permeability_updates[self.permeability_parameters[int(args[0])]] = value
         return "0"
 
+    def _set_clay_parameter(self, args: tuple[str, ...]) -> str:
+        value = float(args[1])
+        arguments = args[3:]
+        point = 0
+        if len(arguments) >= 4 and arguments[-3] == "material":
+            point = int(arguments[-2])
+            if point <= 0:
+                return ""
+            arguments = (*arguments[:-3], arguments[-1])
+        if args[2] == "-eleRange" and len(arguments) == 3:
+            first, last = sorted(map(int, arguments[:2]))
+            targets = {
+                elem["id"] for elem in self.elements if first <= elem["id"] <= last
+            }
+        elif args[2] in {"-ele", "-eles", "-element"}:
+            targets = set(map(int, arguments[:-1]))
+        else:
+            raise self._error(
+                "setParameter requires -ele or -eleRange", "setParameter", args
+            )
+        for elem in self.elements:
+            if elem["id"] not in targets:
+                continue
+            material = self.materials_by_id.get(elem.get("material"))
+            if material is None or material["type"] != "MultiYieldSurfaceClay":
+                continue
+            points = {
+                "quad": 4,
+                "fourNodeQuad": 4,
+                "quadUP": 4,
+                "9_4_QuadUP": 9,
+                "stdBrick": 8,
+                "SSPbrickUP": 1,
+                "SSPquad": 1,
+            }.get(elem["type"], 0)
+            if not points or point < 0 or point > points:
+                continue
+            if point and elem["type"] in {"SSPbrickUP", "SSPquad"}:
+                continue
+            self.clay_parameter_updates.append(
+                {
+                    "element": elem["id"],
+                    "point": point,
+                    "name": arguments[-1],
+                    "value": value,
+                }
+            )
+        return ""
+
     def _cmd_set_parameter(self, *args: str) -> str:
+        if (
+            len(args) >= 5
+            and args[0] == "-value"
+            and args[-1] in {"G", "K", "cohesion"}
+        ):
+            return self._set_clay_parameter(args)
         if (
             len(args) < 5
             or args[0] != "-value"
@@ -8752,6 +8812,8 @@ class TclStrutBuilder:
         material = self.materials_by_id.get(tag)
         if material is None:
             # OpenSees registers a domain parameter even when no element matches the tag.
+            return ""
+        if material["type"] == "MultiYieldSurfaceClay":
             return ""
         if material["type"] not in {
             "PressureIndependMultiYield",

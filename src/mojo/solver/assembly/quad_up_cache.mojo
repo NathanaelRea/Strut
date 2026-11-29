@@ -281,6 +281,8 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
             ref state = self.pimy[point]
             if want_stress:
                 var stress = state.stress_c.vector()
+                if state.clay:
+                    return [stress[0], stress[1], stress[3]]
                 return [
                     stress[0],
                     stress[1],

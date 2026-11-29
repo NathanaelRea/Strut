@@ -1523,6 +1523,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "ElasticCrossAnisotropic"
             or mat_type == "DruckerPrager"
             or mat_type == "PressureIndependMultiYield"
+            or mat_type == "MultiYieldSurfaceClay"
             or mat_type == "PressureDependMultiYield"
             or mat_type == "PressureDependMultiYield02"
             or mat_type == "InitialStateAnalysisWrapper"
@@ -2219,7 +2220,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 abort("SSPbrickUP material not found")
             ref mat = typed_materials_by_id[elem.material]
             if mat.type != "ElasticIsotropic" and not (
-                mat.pdmy_index >= 0 and mat.soil_dimensions == 3
+                (mat.pdmy_index >= 0 or mat.type == "MultiYieldSurfaceClay")
+                and mat.soil_dimensions == 3
             ):
                 abort("SSPbrickUP requires a supported three-dimensional soil material")
             if elem.up_bulk <= 0.0 or elem.up_void_ratio < 0.0 or elem.up_stabilization < 0.0:

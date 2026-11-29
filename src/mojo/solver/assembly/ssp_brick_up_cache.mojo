@@ -12,6 +12,10 @@ from materials.pressure_depend_multi_yield import (
     PressureDependMultiYieldDef,
     PressureDependMultiYieldState,
 )
+from materials.pressure_independ_multi_yield import (
+    PressureIndependMultiYieldDef,
+    PressureIndependMultiYieldState,
+)
 from solver.run_case.input_types import ElementInput, MaterialInput, NodeInput
 
 
@@ -38,6 +42,8 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
     var element: Int
     var material: Int
     var stage: Int
+    var pimy_definition: Int
+    var pimy: List[PressureIndependMultiYieldState]
     var pdmy_definition: Int
     var pdmy: List[PressureDependMultiYieldState]
     var geometry: SSPBrickUPGeometry
@@ -58,15 +64,23 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         node_pool: List[Int],
         node_offset: Int,
         material: MaterialInput,
+        pimy_definitions: List[PressureIndependMultiYieldDef],
         definitions: List[PressureDependMultiYieldDef],
     ):
         self.element = element
         self.material = elem.material
         self.stage = 0
+        self.pimy_definition = material.pimy_index
+        self.pimy = []
         self.pdmy_definition = material.pdmy_index
         self.pdmy = []
         self.elastic_tangent = SoilTangent(fill=0.0)
-        if self.pdmy_definition >= 0:
+        if self.pimy_definition >= 0:
+            self.pimy.append(
+                PressureIndependMultiYieldState(pimy_definitions[self.pimy_definition])
+            )
+            self.elastic_tangent = self.pimy[0].initial_tangent()
+        elif self.pdmy_definition >= 0:
             self.pdmy.append(PressureDependMultiYieldState(definitions[self.pdmy_definition]))
             self.elastic_tangent = self.pdmy[0].tangent(
                 definitions[self.pdmy_definition], 0, 3, True
@@ -156,6 +170,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
 
     def evaluate(
         mut self,
+        pimy_definitions: List[PressureIndependMultiYieldDef],
         definitions: List[PressureDependMultiYieldDef],
         u: BrickUPVector,
         form_tangent: Bool,
@@ -165,7 +180,13 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         var strain = self.geometry.strain(u)
         var tangent = self.elastic_tangent
         var stress: SoilVector
-        if self.pdmy_definition >= 0:
+        if self.pimy_definition >= 0:
+            ref definition = pimy_definitions[self.pimy_definition]
+            self.pimy[0].set_trial_strain(definition, self.stage, strain)
+            stress = self.pimy[0].stress_t.vector()
+            if form_tangent:
+                tangent = self.pimy[0].tangent(definition, self.stage)
+        elif self.pdmy_definition >= 0:
             ref definition = definitions[self.pdmy_definition]
             self.pdmy[0].set_trial_strain(definition, self.stage, strain)
             stress = self.pdmy[0].stress_t.vector()
@@ -186,7 +207,10 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
     ) -> List[Float64]:
         var result: List[Float64] = []
         var response: SoilVector
-        if self.pdmy_definition >= 0:
+        if self.pimy_definition >= 0:
+            ref state = self.pimy[0]
+            response = state.stress_c.vector() if want_stress else state.strain_c
+        elif self.pdmy_definition >= 0:
             ref state = self.pdmy[0]
             response = state.stress_c.vector() if want_stress else state.strain_c.vector()
             if not want_stress:
@@ -197,6 +221,8 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
             response = _solid_stress(self.elastic_tangent, strain) if want_stress else strain
         for i in range(6):
             result.append(response[i])
+        if self.pimy_definition >= 0 and want_stress and components != 6:
+            result.append(self.pimy[0].committed_stress_ratio(self.stage))
         if self.pdmy_definition >= 0 and want_stress and components != 6:
             result.append(
                 self.pdmy[0].committed_stress_ratio(definitions[self.pdmy_definition], self.stage)
@@ -204,5 +230,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         return result^
 
     def commit(mut self):
+        if self.pimy_definition >= 0:
+            self.pimy[0].commit(self.stage)
         if self.pdmy_definition >= 0:
             self.pdmy[0].commit(self.stage)

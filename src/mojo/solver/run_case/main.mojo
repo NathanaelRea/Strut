@@ -1218,6 +1218,13 @@ def run_case_input(
                     == "InitialStateAnalysisWrapper" else update.material
                 )
                 shell_cache.update_material_stage(stage_material, update.stage)
+            for update in stage.clay_parameter_updates:
+                var id = update.element
+                if id < 0 or id >= len(elem_id_to_index) or elem_id_to_index[id] < 0:
+                    abort("clay parameter update references a missing element")
+                shell_cache.update_clay_parameter(
+                    elem_id_to_index[id], update.point, update.name, update.value
+                )
             for update in stage.permeability_updates:
                 var id = update.element
                 if id < 0 or id >= len(elem_id_to_index) or elem_id_to_index[id] < 0:

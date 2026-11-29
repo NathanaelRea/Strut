@@ -1332,6 +1332,14 @@ struct DampingInput(ImplicitlyCopyable, Movable):
 
 
 @fieldwise_init
+struct ClayParameterUpdate(ImplicitlyCopyable, Movable):
+    var element: Int
+    var point: Int
+    var name: String
+    var value: Float64
+
+
+@fieldwise_init
 struct MaterialStageInput(ImplicitlyCopyable, Movable):
     var material: Int
     var stage: Int
@@ -1369,6 +1377,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
     var resume_static_path: Bool
     var refresh_static_reference: Bool
     var material_stages: List[MaterialStageInput]
+    var clay_parameter_updates: List[ClayParameterUpdate]
     var has_initial_state_reset: Bool
     var contact_friction: Optional[Bool]
     var capture_initial_state: Bool
@@ -1399,6 +1408,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.resume_static_path = False
         self.refresh_static_reference = False
         self.material_stages = []
+        self.clay_parameter_updates = []
         self.has_initial_state_reset = False
         self.contact_friction = None
         self.capture_initial_state = False
@@ -1429,6 +1439,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.resume_static_path = copy.resume_static_path
         self.refresh_static_reference = copy.refresh_static_reference
         self.material_stages = copy.material_stages.copy()
+        self.clay_parameter_updates = copy.clay_parameter_updates.copy()
         self.has_initial_state_reset = copy.has_initial_state_reset
         self.contact_friction = copy.contact_friction
         self.capture_initial_state = copy.capture_initial_state
@@ -3536,6 +3547,18 @@ def parse_stage_input_from_native(
                     _json_get_int(doc, update, "stage", 0),
                 )
             )
+    var clay_updates = _json_key(doc, stage_index, "clay_parameter_updates")
+    if _json_has_value(doc, clay_updates):
+        for i in range(_json_expect_array_len(doc, clay_updates, "clay parameter updates")):
+            var update = doc.array_item(clay_updates, i)
+            stage.clay_parameter_updates.append(
+                ClayParameterUpdate(
+                    _json_get_int(doc, update, "element", -1),
+                    _json_get_int(doc, update, "point", 0),
+                    _json_get_string(doc, update, "name", ""),
+                    _json_get_float(doc, update, "value", 0.0),
+                )
+            )
     var permeability = _json_key(doc, stage_index, "permeability_updates")
     if _json_has_value(doc, permeability):
         for i in range(_json_expect_array_len(doc, permeability, "permeability updates")):
@@ -4007,11 +4030,18 @@ def parse_case_input_native_from_source(
                 continue
             if (
                 parsed.type == "PressureIndependMultiYield"
+                or parsed.type == "MultiYieldSurfaceClay"
                 or parsed.type == "PressureDependMultiYield"
                 or parsed.type == "PressureDependMultiYield02"
             ):
                 var variant_02 = parsed.type == "PressureDependMultiYield02"
                 parsed.soil_dimensions = _json_get_int(doc, params, "nd", 2)
+                if (
+                    parsed.type == "MultiYieldSurfaceClay"
+                    and parsed.soil_dimensions != 2
+                    and parsed.soil_dimensions != 3
+                ):
+                    abort("MultiYieldSurfaceClay requires nd=2 or nd=3")
                 var curve_data = _json_key(doc, params, "reduction_curve")
                 var curve: List[Float64] = []
                 if _json_has_value(doc, curve_data):
@@ -4022,7 +4052,9 @@ def parse_case_input_native_from_source(
                             )
                         )
                 parsed.rho = _json_get_float(doc, params, "rho", 0.0)
-                if parsed.rho < 0.0:
+                if parsed.type == "MultiYieldSurfaceClay":
+                    parsed.rho = max(0.0, parsed.rho)
+                elif parsed.rho < 0.0:
                     abort("soil material requires nonnegative density")
                 var shear = _json_get_float(doc, params, "G", 0.0)
                 var bulk = _json_get_float(doc, params, "K", 0.0)
@@ -4031,7 +4063,10 @@ def parse_case_input_native_from_source(
                 var ref_pressure = _json_get_float(doc, params, "reference_pressure", 100.0)
                 var exponent = _json_get_float(doc, params, "pressure_exponent", 0.0)
                 var surfaces = _json_get_int(doc, params, "yield_surfaces", 20)
-                if parsed.type == "PressureIndependMultiYield":
+                if (
+                    parsed.type == "PressureIndependMultiYield"
+                    or parsed.type == "MultiYieldSurfaceClay"
+                ):
                     parsed.pimy_index = len(case_input.pimy_definitions)
                     case_input.pimy_definitions.append(
                         PressureIndependMultiYieldDef(
@@ -4045,6 +4080,7 @@ def parse_case_input_native_from_source(
                             exponent,
                             surfaces,
                             curve,
+                            parsed.type == "MultiYieldSurfaceClay",
                         )
                     )
                 else:

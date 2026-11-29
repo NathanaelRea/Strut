@@ -65,6 +65,7 @@ def _is_supported_material_type(type_name: String) -> Bool:
         or type_name == "ElasticCrossAnisotropic"
         or type_name == "DruckerPrager"
         or type_name == "PressureIndependMultiYield"
+        or type_name == "MultiYieldSurfaceClay"
         or type_name == "PressureDependMultiYield"
         or type_name == "PressureDependMultiYield02"
         or type_name == "InitialStateAnalysisWrapper"

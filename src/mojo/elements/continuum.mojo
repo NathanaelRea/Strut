@@ -414,7 +414,7 @@ struct ContinuumSoil(Copyable, Movable):
                 for j in range(3, 6):
                     value[j] *= 2.0
         if dimensions == 2:
-            if not stress or components == 3:
+            if not stress or components == 3 or (self.pimy and self.pimy.value().clay):
                 return [value[0], value[1], value[3]]
             if components == 4:
                 return [value[0], value[1], value[2], value[3]]
