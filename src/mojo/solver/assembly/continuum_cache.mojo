@@ -71,15 +71,30 @@ def _compute_continuum(
 
 struct ContinuumAssemblyCache(Movable):
     var nonlinear: List[Int]
+    var accumulated_joint_deformation: List[Float64]
     var index_by_element: List[Int]
     var entries: List[ContinuumAssemblyEntry]
     var work: ParallelElementWork
 
     def __init__(out self):
         self.nonlinear = []
+        self.accumulated_joint_deformation = []
         self.index_by_element = []
         self.entries = []
         self.work = ParallelElementWork()
+
+    def record_response(
+        mut self, element: Int, response: String, component: Int, material_response: String
+    ) -> List[Float64]:
+        var index = self.index_by_element[element]
+        if index < 0:
+            abort("continuum response requires a continuum element")
+        ref entry = self.entries[index]
+        if entry.element.beam_column_joint:
+            return entry.element.beam_column_joint.value().record(
+                response, component, material_response, self.accumulated_joint_deformation
+            )
+        abort("continuum response is unsupported for this element")
 
     def prepare(
         mut self,

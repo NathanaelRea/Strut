@@ -231,3 +231,19 @@ reversals. Strut likewise evaluates these fibers without committing or reverting
 their material state. The cyclic `elem_elastic_force_beam_column_sections_2d`
 and `elem_elastic_force_beam_column_sections_3d` parity cases exercise this
 through the first integration point’s recorded forces.
+
+### Three-dimensional beam-column joint recorder side effects
+
+`SRC/element/joint/BeamColumnJoint3d.cpp:1289–1291` allocates 12 entries for the
+`externalDisplacement` response. The corresponding `getResponse` loop stores
+24 external DOFs in that allocation. The pinned reference writes 12 columns
+before aborting during cleanup. Strut returns the same 12 reported values
+without the out-of-bounds write. The strict 3D recorder fixture omits this route.
+
+The `deformation` case of `BeamColumnJoint3d::getResponse` assembles into a
+function-static vector without clearing it. `SRC/matrix/Vector.cpp` implements
+`Assemble` with addition. Each call therefore adds the current projected
+external and internal displacements to everything previously recorded, even
+across joints in the same model. Strut carries the accumulator across calls
+in the assembly cache. `elem_beam_column_joint_recorders_3d` covers the
+accumulating response through multiple cyclic reversals.

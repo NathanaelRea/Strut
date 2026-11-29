@@ -1036,6 +1036,16 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
                     f"recorder Element {precision_flag}-file {filename} {sampling}"
                     f"-ele {elem_id} {command}\n"
                 )
+        elif rec_type == "continuum_response":
+            output = rec.get("output", "continuum_response")
+            response = rec["response"]
+            if "material_response" in rec:
+                response += " " + rec["material_response"]
+            for elem_id in rec["elements"]:
+                f.write(
+                    f"recorder Element {precision_flag}-file {output}_ele{elem_id}.out "
+                    f"{sampling}-ele {elem_id} {response}\n"
+                )
         elif rec_type == "sfi_wall_response":
             output = rec.get("output", rec_type)
             response = rec["response"]

@@ -276,6 +276,28 @@ _SYSTEM_NAME_ALIASES = {
     "Umfpack": "UmfPack",
 }
 
+_BEAM_COLUMN_JOINT_SPRINGS = (
+    "node1barslipl",
+    "node1barslipr",
+    "node1interfaceshear",
+    "node2barslipb",
+    "node2barslipt",
+    "node2interfaceshear",
+    "node3barslipl",
+    "node3barslipr",
+    "node3interfaceshear",
+    "node4barslipb",
+    "node4barslipt",
+    "node4interfaceshear",
+    "shearpanel",
+)
+
+_BEAM_COLUMN_JOINT_RESPONSES = {
+    "externaldisplacement": "externalDisplacement",
+    "internaldisplacement": "internalDisplacement",
+    "deformation": "deformation",
+}
+
 _BEAM_INTEGRATION_MIN_POINTS = {
     "Lobatto": 2,
     "Legendre": 1,
@@ -7034,6 +7056,39 @@ class TclStrutBuilder:
                     "Element recorder response is required", "recorder", args
                 )
             kind = remainder[0]
+            if elements and all(
+                element_by_id[e]["type"] == "beamColumnJoint" for e in elements
+            ):
+                joint_response = _BEAM_COLUMN_JOINT_RESPONSES.get(kind.lower())
+                component = None
+                if kind.lower() in _BEAM_COLUMN_JOINT_SPRINGS:
+                    joint_response = kind
+                    component = _BEAM_COLUMN_JOINT_SPRINGS.index(kind.lower()) + 1
+                    if len(remainder) != 2:
+                        raise self._error(
+                            "beamColumnJoint spring recorder requires a material response",
+                            "recorder",
+                            args,
+                        )
+                if joint_response:
+                    for element in elements:
+                        recorder = {
+                            "type": "continuum_response",
+                            "elements": [element],
+                            "response": joint_response,
+                            "output": output,
+                            "raw_path": raw_file,
+                            "include_time": include_time,
+                            **sampling,
+                        }
+                        if component is not None:
+                            recorder["component"] = component
+                            recorder["material_response"] = remainder[1]
+                        if "precision" in options:
+                            recorder["precision"] = options["precision"]
+                        self._append_recorder(recorder)
+                    return ""
+
             if elements and all(
                 element_by_id[elem]["type"] == "shell" for elem in elements
             ):

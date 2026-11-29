@@ -4744,6 +4744,13 @@ def _solid_response_for_recorder(
     state_offsets: List[Int],
     state_ids: List[Int],
 ) -> List[Float64]:
+    if recorder.type_tag == RecorderTypeTag.ContinuumResponse:
+        return surface.continuum.record_response(
+            index,
+            recorder.continuum_response,
+            recorder.integration_point,
+            recorder.continuum_material_response,
+        )
     if recorder.type_tag == RecorderTypeTag.SfiWallResponse:
         if elem.type_tag != ElementTypeTag.SFIMVLEM:
             abort("wall response recorder requires SFI_MVLEM")

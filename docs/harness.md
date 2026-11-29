@@ -614,3 +614,9 @@ displacement is checked in its original units and sign.
 - OpenSees reference outputs are cached by JSON content hash in `tests/validation/<case>/reference/.ref_hash`. Set `STRUT_REFRESH_REFERENCE=1` to regenerate.
 - Benchmarks use `scripts/run_benchmarks.py`. The latest run is written to `benchmark/results/` (`benchmark/results-profile/` when `--profile`), and summary snapshots are archived in `benchmark/archive/` (both ignored by git). Runs with `--profile` default to `--no-archive`.
 - `scripts/run_benchmarks.py` is compute-only and does not run parity comparisons; run `uv run run_tests.py` first when you need correctness gates.
+
+The `elem_beam_column_joint_recorders_2d` and
+`elem_beam_column_joint_recorders_3d` cases compare spring and joint recorder
+histories over cyclic loading. The `elem_beam_column_joint_fallback_3d` case
+exercises the local line search and substep cutback when the spring response
+changes rapidly.
