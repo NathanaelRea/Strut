@@ -101,6 +101,7 @@ Open:
 | 2026-11-27 | Parallel scatter of element matrices for frame models. | Not built: ordered scatter is 3% of the synthetic 3D frame run at 1 and 8 threads. | rejected for frames; open for the mega-tall, see below |
 | 2026-11-27 | Skip the global stiffness rotation in residual-only 3D sweeps. | Dropped: the rotation is 0.4% after the rewrite. | rejected |
 | 2026-11-27 | Parallel copies of 2D fiber histories. | 1.7% slower on Ex5 and 0.9% slower on Ex6 at 1t. | rejected |
+| 2026-11-28 | Unroll quad4 strain interpolation, extract the plane tangent by fixed indices, and assemble accepted transient trial states without a tangent when committed-stiffness damping and reaction recorders do not need it. | `total_stress_single` 1t, first locked pair 6.205 s → 3.894 s at loads 15.29 and 6.55. All 4,492 recorder files matched byte for byte. | kept |
 
 Known limit: the 3D fiber sweep stops scaling at 4 threads. On the 768-element synthetic frame, tangent compute takes 1024 / 576 / 400 / 386 ms at 1 / 2 / 4 / 8 threads. The fiber state it touches is 183 MB against 96 MB of L3; with a quarter of the concrete fibers the same sweep scales 4.8x on 8 threads. Workers are busy (83% of region wall time) and dispatch is microseconds, so this is memory traffic, not scheduling.
 
