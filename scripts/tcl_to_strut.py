@@ -35,6 +35,7 @@ _SSP_QUAD_UP_PARAMETERS = {
 }
 
 _BBAR_QUAD_UP_PARAMETERS = {"rho", "pressure"}
+_ASD_BOUNDARY_ELEMENTS = {"ASDAbsorbingBoundary2D", "ASDAbsorbingBoundary3D"}
 _ASD_BOUNDARY_PARAMETERS = {"stage", "G", "v", "rho"}
 _LYSMER_PARAMETERS = {"stage", "rho", "Vp", "Vs"}
 
@@ -5355,24 +5356,35 @@ class TclStrutBuilder:
         if not args:
             raise self._error("element type is required", "element", args)
         element_type = self._normalize_alias("element", args[0])
-        if element_type == "ASDAbsorbingBoundary2D":
-            if len(args) < 11 or not set(args[10]) & set("BLR"):
+        if element_type in _ASD_BOUNDARY_ELEMENTS:
+            is_3d = element_type == "ASDAbsorbingBoundary3D"
+            fields = ("G", "v", "rho") if is_3d else ("G", "v", "rho", "thickness")
+            first_field = 10 if is_3d else 6
+            boundary_index = first_field + len(fields)
+            boundary_flags = set("BLRFK" if is_3d else "BLR")
+            if (
+                len(args) <= boundary_index
+                or not set(args[boundary_index]) & boundary_flags
+            ):
                 raise self._error(
-                    "ASDAbsorbingBoundary2D expects id, four nodes, G, v, rho, thickness and boundary",
+                    f"{element_type} expects id, nodes, {', '.join(fields)}, and boundary",
                     "element",
                     args,
                 )
+            boundary = args[boundary_index]
             entry = {
                 "id": int(args[1]),
                 "type": element_type,
-                "nodes": list(map(int, args[2:6])),
-                **dict(zip(("G", "v", "rho", "thickness"), map(float, args[6:10]))),
-                "boundary": args[10],
+                "nodes": list(map(int, args[2:first_field])),
+                **dict(zip(fields, map(float, args[first_field:boundary_index]))),
+                "boundary": boundary,
             }
-            if "B" in args[10]:
-                for flag, tag in zip(args[11:15:2], args[12:15:2]):
+            if "B" in boundary:
+                options = args[boundary_index + 1 :]
+                flags = {"-fx", "-fy", "-fz"} if is_3d else {"-fx", "-fy"}
+                for flag, tag in list(zip(options[::2], options[1::2]))[: len(flags)]:
                     if (
-                        flag not in {"-fx", "-fy"}
+                        flag not in flags
                         or flag[1:] in entry
                         or int(tag) not in self.time_series_by_tag
                     ):
@@ -6787,6 +6799,31 @@ class TclStrutBuilder:
                     "Element recorder response is required", "recorder", args
                 )
             kind = remainder[0]
+            if elements and all(
+                element_by_id[elem]["type"] in _ASD_BOUNDARY_ELEMENTS
+                for elem in elements
+            ):
+                response = kind
+                if (
+                    len(remainder) == 3
+                    and kind in {"material", "integrPoint"}
+                    and remainder[1] == "1"
+                ):
+                    response = remainder[2]
+                if response in _ASD_BOUNDARY_PARAMETERS | {"E"}:
+                    for elem_id in elements:
+                        self._append_recorder(
+                            {
+                                "type": "asd_response",
+                                "elements": [elem_id],
+                                "response": response,
+                                "output": output,
+                                "raw_path": raw_file,
+                                "include_time": include_time,
+                                **sampling,
+                            }
+                        )
+                    return
             if elements and all(
                 element_by_id[elem]["type"] == "shell" for elem in elements
             ):
@@ -8777,7 +8814,7 @@ class TclStrutBuilder:
         elem_type = next(
             (elem["type"] for elem in self.elements if elem["id"] == element), None
         )
-        if elem_type == "ASDAbsorbingBoundary2D":
+        if elem_type in _ASD_BOUNDARY_ELEMENTS:
             if args[3] not in _ASD_BOUNDARY_PARAMETERS:
                 raise self._error(
                     f"element {element} has no {args[3]} parameter", "parameter", args
@@ -8840,7 +8877,7 @@ class TclStrutBuilder:
         value = float(args[1])
         element, name = self.element_parameters[int(args[0])]
         if any(
-            elem["id"] == element and elem["type"] == "ASDAbsorbingBoundary2D"
+            elem["id"] == element and elem["type"] in _ASD_BOUNDARY_ELEMENTS
             for elem in self.elements
         ):
             if not math.isfinite(value):
@@ -8900,11 +8937,11 @@ class TclStrutBuilder:
                 "setParameter requires -ele or -eleRange", "setParameter", args
             )
         if args[-1] in _ASD_BOUNDARY_PARAMETERS and any(
-            elem["id"] in ids and elem["type"] == "ASDAbsorbingBoundary2D"
+            elem["id"] in ids and elem["type"] in _ASD_BOUNDARY_ELEMENTS
             for elem in self.elements
         ):
             for elem in self.elements:
-                if elem["id"] in ids and elem["type"] == "ASDAbsorbingBoundary2D":
+                if elem["id"] in ids and elem["type"] in _ASD_BOUNDARY_ELEMENTS:
                     self.asd_boundary_updates.append(
                         {"element": elem["id"], "parameter": args[-1], "value": value}
                     )

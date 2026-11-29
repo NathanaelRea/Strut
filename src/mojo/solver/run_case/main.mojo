@@ -1262,11 +1262,11 @@ def run_case_input(
                 if id < 0 or id >= len(elem_id_to_index) or elem_id_to_index[id] < 0:
                     abort("ASD boundary update references a missing element")
                 var idx = elem_id_to_index[id]
-                if typed_elements[idx].type_tag != ElementTypeTag.ASDAbsorbingBoundary2D:
+                if typed_elements[idx].type_tag != ElementTypeTag.ASDAbsorbingBoundary:
                     abort("ASD boundary update requires an ASD absorbing boundary element")
                 ref entry = shell_cache.asd_boundaries[shell_cache.asd_boundary_index[idx]]
                 var local = BoundaryVector(fill=0.0)
-                for i in range(8 if len(u) > 0 else 0):
+                for i in range(entry.dofs if len(u) > 0 else 0):
                     local[i] = u[elem_dof_pool[elem_dof_offsets[idx] + entry.input_dof(i)]]
                 entry.update_parameter(update.parameter, update.value, local)
             for update in stage.lysmer_updates:
@@ -2515,6 +2515,7 @@ def run_case_input(
                 or rec.type_tag == RecorderTypeTag.QuadStrain
                 or rec.type_tag == RecorderTypeTag.QuadState
                 or rec.type_tag == RecorderTypeTag.SfiWallResponse
+                or rec.type_tag == RecorderTypeTag.ASDResponse
             ):
                 for eidx in range(rec.element_count):
                     var elem_id = recorder_elements_pool[rec.element_offset + eidx]

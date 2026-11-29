@@ -1051,6 +1051,13 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
                     f"recorder Element {precision_flag}-file {filename} {sampling}"
                     f"-ele {elem_id} {command}\n"
                 )
+        elif rec_type == "asd_response":
+            output = rec.get("output", rec_type)
+            for elem_id in rec["elements"]:
+                f.write(
+                    f"recorder Element {precision_flag}-file {output}_ele{elem_id}.out "
+                    f"{sampling}-ele {elem_id} {rec['response']}\n"
+                )
         elif rec_type == "sfi_wall_response":
             output = rec.get("output", rec_type)
             response = rec["response"]
@@ -2394,15 +2401,16 @@ def main():
                     f"element {elem['type']} {elem['id']} {_format_list(elem['nodes'])} "
                     f"{elem['material']} {_format_list(values)}{lumped}\n"
                 )
-            elif elem["type"] == "ASDAbsorbingBoundary2D":
-                values = [
-                    elem[key] for key in ("G", "v", "rho", "thickness", "boundary")
-                ]
+            elif elem["type"] in {"ASDAbsorbingBoundary2D", "ASDAbsorbingBoundary3D"}:
+                values = [elem[key] for key in ("G", "v", "rho")]
+                if elem["type"] == "ASDAbsorbingBoundary2D":
+                    values.append(elem["thickness"])
+                values.append(elem["boundary"])
                 flags = "".join(
-                    f" -{key} {elem[key]}" for key in ("fx", "fy") if key in elem
+                    f" -{key} {elem[key]}" for key in ("fx", "fy", "fz") if key in elem
                 )
                 f.write(
-                    f"element ASDAbsorbingBoundary2D {elem['id']} {_format_list(elem['nodes'])} "
+                    f"element {elem['type']} {elem['id']} {_format_list(elem['nodes'])} "
                     f"{_format_list(values)}{flags}\n"
                 )
             elif elem["type"] == "LysmerTriangle":

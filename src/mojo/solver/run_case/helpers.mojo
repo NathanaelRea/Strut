@@ -3479,15 +3479,15 @@ def _element_force_global_for_recorder(
     mut frame3d: Frame3dAssemblyScratch,
     velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
-    if elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary2D:
+    if elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary:
         ref entry = surface.asd_boundaries[surface.asd_boundary_index[elem_index]]
         var displacement = BoundaryVector(fill=0.0)
-        for i in range(8):
+        for i in range(entry.dofs):
             displacement[i] = u[_elem_dof(elem, entry.input_dof(i))]
         var force = entry.resisting_force(displacement)
         var response: List[Float64] = []
-        response.resize(8, 0.0)
-        for i in range(8):
+        response.resize(entry.dofs, 0.0)
+        for i in range(entry.dofs):
             response[entry.input_dof(i)] = force[i]
         return response^
     if elem.type_tag == ElementTypeTag.LysmerTriangle:
@@ -4480,6 +4480,14 @@ def _solid_response_for_recorder(
     state_offsets: List[Int],
     state_ids: List[Int],
 ) -> List[Float64]:
+    if recorder.type_tag == RecorderTypeTag.ASDResponse:
+        if elem.type_tag != ElementTypeTag.ASDAbsorbingBoundary:
+            abort("ASD recorder requires an ASD absorbing boundary")
+        return [
+            surface.asd_boundaries[surface.asd_boundary_index[index]].response(
+                recorder.asd_response
+            )
+        ]
     if recorder.type_tag == RecorderTypeTag.SfiWallResponse:
         if elem.type_tag != ElementTypeTag.SFIMVLEM:
             abort("wall response recorder requires SFI_MVLEM")

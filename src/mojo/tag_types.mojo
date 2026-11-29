@@ -22,7 +22,7 @@ struct ElementTypeTag:
     comptime Continuum = 15
     comptime Bearing = 31
     comptime LysmerTriangle = 32
-    comptime ASDAbsorbingBoundary2D = 33
+    comptime ASDAbsorbingBoundary = 33
 
 
 struct ElementLoadTypeTag:
@@ -183,6 +183,7 @@ struct RecorderTypeTag:
     comptime ContactScalarForce = 22
     comptime ContactPrimaryForce = 23
     comptime SfiWallResponse = 24
+    comptime ASDResponse = 25
 
 
 struct TimeSeriesTypeTag:

@@ -3,10 +3,11 @@ from std.math import abs, log10, pow, round, sqrt
 from std.os import abort
 from std.utils import StaticTuple
 
+from elements.asd_boundary_3d import ASDGeometry3D, BoundaryOrder
 from elements.continuum import ContinuumVector
 
 
-comptime BoundaryVector = StaticTuple[Float64, 8]
+comptime BoundaryVector = StaticTuple[Float64, 24]
 
 
 @fieldwise_init
@@ -20,6 +21,7 @@ struct ASDAbsorbingParameters(ImplicitlyCopyable, Movable):
     var right: Bool
     var series_x: Int
     var series_y: Int
+    var series_z: Int
 
 
 def _add_pair(mut matrix: List[Float64], one: Int, two: Int, value: Float64):
@@ -29,16 +31,21 @@ def _add_pair(mut matrix: List[Float64], one: Int, two: Int, value: Float64):
     matrix[8 * two + one] -= value
 
 
-def _multiply(matrix: List[Float64], vector: BoundaryVector, mut result: BoundaryVector):
-    for i in range(8):
-        for j in range(8):
-            result[i] += matrix[8 * i + j] * vector[j]
+def _multiply(
+    width: Int, matrix: List[Float64], vector: BoundaryVector, mut result: BoundaryVector
+):
+    for i in range(width):
+        for j in range(width):
+            result[i] += matrix[width * i + j] * vector[j]
 
 
-struct ASDAbsorbingBoundary2D(Copyable, Movable):
+struct ASDAbsorbingBoundary(Copyable, Movable):
     var element: Int
     var properties: ASDAbsorbingParameters
-    var order: StaticTuple[Int, 4]
+    var order: BoundaryOrder
+    var dimension: Int
+    var dofs: Int
+    var geometry_3d: Optional[ASDGeometry3D]
     var lx: Float64
     var ly: Float64
     var absorbing: Bool
@@ -53,12 +60,37 @@ struct ASDAbsorbingBoundary2D(Copyable, Movable):
     def __init__(
         out self,
         element: Int,
-        points: StaticTuple[ContinuumVector, 4],
+        var points: List[ContinuumVector],
         properties: ASDAbsorbingParameters,
+        boundary: String,
+        dimension: Int,
     ):
         self.element = element
         self.properties = properties
-        self.order = StaticTuple[Int, 4](fill=0)
+        self.order = BoundaryOrder(fill=0)
+        self.dimension = dimension
+        self.dofs = len(points) * dimension
+        self.geometry_3d = None
+        self.lx = 0.0
+        self.ly = 0.0
+        self.absorbing = False
+        self.origin = BoundaryVector(fill=0.0)
+        self.reaction = BoundaryVector(fill=0.0)
+        self.base_action = BoundaryVector(fill=0.0)
+        self.stiffness = []
+        self.damping = []
+        self.mass = []
+        self.free_field_stiffness = []
+        if dimension == 3:
+            var geometry = ASDGeometry3D(points^, boundary)
+            self.order = geometry.order
+            self.geometry_3d = geometry^
+        else:
+            self._sort_2d(points)
+        self._form_matrices()
+
+    def _sort_2d(mut self, points: List[ContinuumVector]):
+        var properties = self.properties
         var xmin = points[0][0]
         var xmax = xmin
         var ymin = points[0][1]
@@ -84,25 +116,18 @@ struct ASDAbsorbingBoundary2D(Copyable, Movable):
             self.order[j] = i
         self.lx = abs(points[self.order[2]][0] - points[self.order[0]][0])
         self.ly = abs(points[self.order[1]][1] - points[self.order[0]][1])
-        self.absorbing = False
-        self.origin = BoundaryVector(fill=0.0)
-        self.reaction = BoundaryVector(fill=0.0)
-        self.base_action = BoundaryVector(fill=0.0)
-        self.stiffness = []
-        self.damping = []
-        self.mass = []
-        self.free_field_stiffness = []
-        self._form_matrices()
 
     def input_dof(self, index: Int) -> Int:
-        return 2 * self.order[index // 2] + index % 2
+        return self.dimension * self.order[index // self.dimension] + index % self.dimension
 
     def input_matrix(self, matrix: List[Float64]) -> List[Float64]:
         var result: List[Float64] = []
-        result.resize(64, 0.0)
-        for i in range(8):
-            for j in range(8):
-                result[8 * self.input_dof(i) + self.input_dof(j)] = matrix[8 * i + j]
+        result.resize(self.dofs * self.dofs, 0.0)
+        for i in range(self.dofs):
+            for j in range(self.dofs):
+                result[self.dofs * self.input_dof(i) + self.input_dof(j)] = matrix[
+                    self.dofs * i + j
+                ]
         return result^
 
     def _form_matrices(mut self):
@@ -110,10 +135,23 @@ struct ASDAbsorbingBoundary2D(Copyable, Movable):
         self.damping = []
         self.mass = []
         self.free_field_stiffness = []
-        self.stiffness.resize(64, 0.0)
-        self.damping.resize(64, 0.0)
-        self.mass.resize(64, 0.0)
-        self.free_field_stiffness.resize(64, 0.0)
+        var count = self.dofs * self.dofs
+        self.stiffness.resize(count, 0.0)
+        self.damping.resize(count, 0.0)
+        self.mass.resize(count, 0.0)
+        self.free_field_stiffness.resize(count, 0.0)
+        if self.geometry_3d:
+            self.geometry_3d.value().form_matrices(
+                self.absorbing,
+                self.properties.shear,
+                self.properties.poisson,
+                self.properties.density,
+                self.stiffness,
+                self.damping,
+                self.mass,
+                self.free_field_stiffness,
+            )
+            return
         var t = self.properties.thickness
         var mu = self.properties.shear
         var v = self.properties.poisson
@@ -176,12 +214,12 @@ struct ASDAbsorbingBoundary2D(Copyable, Movable):
     def update_parameter(mut self, name: String, value: Float64, u: BoundaryVector):
         if name == "stage":
             if self.absorbing or Int(value) != 1:
-                abort("ASDAbsorbingBoundary2D only accepts a transition from stage 0 to stage 1")
+                abort("ASD absorbing boundaries only accept a transition from stage 0 to stage 1")
             self.reaction = BoundaryVector(fill=0.0)
             var relative = BoundaryVector(fill=0.0)
-            for i in range(8):
+            for i in range(self.dofs):
                 relative[i] = self.origin[i] - u[i]
-            _multiply(self.stiffness, relative, self.reaction)
+            _multiply(self.dofs, self.stiffness, relative, self.reaction)
             self.origin = u
             self.absorbing = True
         elif name == "G":
@@ -191,11 +229,27 @@ struct ASDAbsorbingBoundary2D(Copyable, Movable):
         elif name == "rho":
             self.properties.density = value
         else:
-            abort("unsupported ASDAbsorbingBoundary2D parameter " + name)
+            abort("unsupported ASD absorbing boundary parameter " + name)
         self._form_matrices()
 
-    def set_base_velocity(mut self, vx: Float64, vy: Float64):
+    def set_base_velocity(mut self, vx: Float64, vy: Float64, vz: Float64):
         if not self.absorbing or not self.properties.bottom:
+            return
+        if self.geometry_3d:
+            ref geometry = self.geometry_3d.value()
+            var mu = self.properties.shear
+            var v = self.properties.poisson
+            var rho = self.properties.density
+            var lam = 2.0 * mu * v / (1.0 - 2.0 * v)
+            var shear = -rho * geometry.sizes[0] * geometry.sizes[1] * sqrt(mu / rho) / 2.0
+            var normal = (
+                -rho * geometry.sizes[0] * geometry.sizes[1] * sqrt((lam + 2.0 * mu) / rho) / 2.0
+            )
+            for pair in geometry.pairs:
+                var i = 3 * pair.interior
+                self.base_action[i] = pair.weight * shear * vx
+                self.base_action[i + 1] = pair.weight * shear * vy
+                self.base_action[i + 2] = pair.weight * normal * vz
             return
         for i in range(2):
             var d = 2 + 4 * i
@@ -205,10 +259,10 @@ struct ASDAbsorbingBoundary2D(Copyable, Movable):
     def resisting_force(self, u: BoundaryVector) -> BoundaryVector:
         var relative = BoundaryVector(fill=0.0)
         var force = BoundaryVector(fill=0.0)
-        for i in range(8):
+        for i in range(self.dofs):
             relative[i] = u[i] - self.origin[i]
             force[i] = self.base_action[i] - self.reaction[i]
-        _multiply(self.stiffness, relative, force)
+        _multiply(self.dofs, self.stiffness, relative, force)
         return force
 
     def response(self, name: String) -> Float64:

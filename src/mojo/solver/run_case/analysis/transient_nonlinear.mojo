@@ -1646,7 +1646,7 @@ def run_transient_nonlinear(
                 continue
             var offset = elem_dof_offsets[entry.element]
             mats.assembler.add_element_matrix_flat(
-                entry.element, elem_free_pool, offset, 8, entry.input_matrix(entry.mass)
+                entry.element, elem_free_pool, offset, entry.dofs, entry.input_matrix(entry.mass)
             )
         for i in range(len(mats.mass)):
             mats.mass[i] += mats.assembler.values[i]
@@ -1774,14 +1774,24 @@ def run_transient_nonlinear(
 
     if len(shell_cache.asd_boundaries) > 0:
         mats.c_asd.resize(mats.nnz(), 0.0)
-        var beta_ff = rayleigh_beta_k
-        if beta_ff == 0.0:
-            beta_ff = rayleigh_beta_k_init if rayleigh_beta_k_init != 0.0 else rayleigh_beta_k_comm
+        mats.support_c_asd.resize(len(mats.assembler.support_values), 0.0)
+        swap(mats.assembler.values, mats.c_asd)
+        swap(mats.assembler.support_values, mats.support_c_asd)
         for entry in shell_cache.asd_boundaries:
+            var alpha_ff = rayleigh_alpha_m
+            var beta_ff = rayleigh_beta_k
+            if beta_ff == 0.0:
+                beta_ff = (
+                    rayleigh_beta_k_init if rayleigh_beta_k_init != 0.0 else rayleigh_beta_k_comm
+                )
+            for override in rayleigh.element_beta_k_init:
+                if override.tag == typed_elements[entry.element].id:
+                    alpha_ff = 0.0
+                    beta_ff = override.coefficient
             var damping = entry.damping.copy()
-            for i in range(64):
+            for i in range(entry.dofs * entry.dofs):
                 damping[i] += (
-                    rayleigh_alpha_m * entry.mass[i]
+                    alpha_ff * entry.mass[i]
                     + beta_ff * entry.free_field_stiffness[i]
                     - beta_sum * entry.stiffness[i]
                 )
@@ -1789,11 +1799,11 @@ def run_transient_nonlinear(
                 entry.element,
                 elem_free_pool,
                 elem_dof_offsets[entry.element],
-                8,
+                entry.dofs,
                 entry.input_matrix(damping),
             )
         swap(mats.assembler.values, mats.c_asd)
-        mats.support_c_asd = mats.assembler.support_values.copy()
+        swap(mats.assembler.support_values, mats.support_c_asd)
 
     var need_comm_tangent = rayleigh_beta_k_comm != 0.0
     var need_link_rayleigh_filter = beta_sum != 0.0 and _has_nonparticipating_link_for_rayleigh(
@@ -2310,6 +2320,7 @@ def run_transient_nonlinear(
             or rec.type_tag == RecorderTypeTag.QuadStrain
             or rec.type_tag == RecorderTypeTag.QuadState
             or rec.type_tag == RecorderTypeTag.SfiWallResponse
+            or rec.type_tag == RecorderTypeTag.ASDResponse
             or rec.type_tag == RecorderTypeTag.ElementLocalForce
             or rec.type_tag == RecorderTypeTag.ElementBasicForce
             or rec.type_tag == RecorderTypeTag.ElementDeformation
@@ -2532,27 +2543,7 @@ def run_transient_nonlinear(
 
         var committed_time = t
         t += dt if standard_newmark else integration.time_fraction * dt
-        for i in range(len(shell_cache.asd_boundaries)):
-            ref entry = shell_cache.asd_boundaries[i]
-            if not entry.absorbing or not entry.properties.bottom:
-                continue
-            var vx = 0.0
-            var vy = 0.0
-            if entry.properties.series_x >= 0:
-                var index = find_time_series_input(time_series, entry.properties.series_x)
-                if index < 0:
-                    abort("ASD boundary -fx series is missing")
-                vx = eval_time_series_input(
-                    time_series[index], t, time_series_values, time_series_times
-                )
-            if entry.properties.series_y >= 0:
-                var index = find_time_series_input(time_series, entry.properties.series_y)
-                if index < 0:
-                    abort("ASD boundary -fy series is missing")
-                vy = eval_time_series_input(
-                    time_series[index], t, time_series_values, time_series_times
-                )
-            entry.set_base_velocity(vx, vy)
+        shell_cache.update_asd_base_motion(t, time_series, time_series_values, time_series_times)
 
         if len(mats.supports.dofs) > 0:
             mats.supports.update(t, time_series, time_series_values, time_series_times)
@@ -4012,6 +4003,9 @@ def run_transient_nonlinear(
             _update_nonlinear_shell_mass(mats, shell_cache, u)
         if not standard_newmark:
             t += (1.0 - integration.time_fraction) * dt
+            shell_cache.update_asd_base_motion(
+                t, time_series, time_series_values, time_series_times
+            )
         _uniaxial_commit_active_states(uniaxial_states, elem_uniaxial_state_ids)
         shell_cache.commit()
         force_beam_column3d_scratch.commit_corotational()
@@ -4185,6 +4179,7 @@ def run_transient_nonlinear(
                 or rec.type_tag == RecorderTypeTag.QuadStrain
                 or rec.type_tag == RecorderTypeTag.QuadState
                 or rec.type_tag == RecorderTypeTag.SfiWallResponse
+                or rec.type_tag == RecorderTypeTag.ASDResponse
             ):
                 var elem_index_offset = recorder_element_index_offsets[r]
                 var elem_file_index_offset = recorder_element_file_index_offsets[r]

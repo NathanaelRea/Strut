@@ -130,12 +130,26 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** accepts the spelling in direct Tcl and reproduces the no-op.
 - **Tests:** `strut_parity_geo_lysmertriangle_drucker_prager_cyclic` supplies the command alongside explicit nodal loading.
 
-## ASDAbsorbingBoundary2D selects one stiffness Rayleigh coefficient for the free field
+## ASD absorbing boundaries select one stiffness Rayleigh coefficient for the free field
 
-- **Source:** `element/absorbentBoundaries/ASDAbsorbingBoundary2D.cpp:1402–1434`.
+- **Source:** `element/absorbentBoundaries/ASDAbsorbingBoundary2D.cpp:1402–1434` and `element/absorbentBoundaries/ASDAbsorbingBoundary3D.cpp:2315–2347`.
 - **Effect:** a vertical boundary uses the first nonzero coefficient in the order current, initial, and committed stiffness for its free-field column. It ignores the remaining stiffness coefficients and excludes the force-transfer and penalty stiffness from Rayleigh damping.
 - **Strut:** assembles the same free-field damping and omits generic Rayleigh contributions from the boundary stiffness.
 - **Tests:** `strut_parity_geo_asd_boundary_2d_free_field_cyclic` sets all three stiffness Rayleigh coefficients on a model with a side boundary.
+
+## ASDAbsorbingBoundary3D accumulates its equivalent-brick centroid across elements
+
+- **Source:** `element/absorbentBoundaries/ASDAbsorbingBoundary3D.cpp:429–455`.
+- **Effect:** the distortion helper accumulates coordinates into a reused static vector without clearing it and divides by three rather than eight. This adds a common translation to the equivalent brick. Its size and ordering depend only on coordinate differences, aside from roundoff.
+- **Strut:** forms the equivalent brick in centered coordinates and uses the same volume and Cartesian projection. It avoids history-dependent rounding of the common translation.
+- **Tests:** `strut_parity_geo_asd_boundary_3d_drucker_prager_cyclic` constructs a bottom, a side, and a bottom edge successively.
+
+## ASDAbsorbingBoundary3D retains the first force-transfer buffer width
+
+- **Source:** `element/absorbentBoundaries/ASDAbsorbingBoundary3D.cpp:2273`.
+- **Effect:** the residual builds the free-field strain operator in a static matrix sized using the first element's total nodal DOFs. It does not resize it for subsequent elements with different total widths.
+- **Strut:** scatters only the three participating translations per node into each element's own operator and keeps the width independent of other elements.
+- **Tests:** `strut_parity_geo_asd_boundary_3d_drucker_prager_cyclic` uses three translation DOFs per node and exercises the free-field residual.
 
 ## Commands the pinned binary rejects or crashes on
 

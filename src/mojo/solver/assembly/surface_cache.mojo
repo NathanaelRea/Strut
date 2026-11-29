@@ -1,4 +1,3 @@
-from std.utils import StaticTuple
 from elements.beam_contact2d import BeamContact2D, ContactDofs, ContactVector, Point2d
 from tag_types import ElementTypeTag
 from solver.assembly.continuum_cache import ContinuumAssemblyCache
@@ -25,16 +24,32 @@ from materials.pressure_independ_multi_yield import (
     PressureIndependMultiYieldState,
 )
 from elements.continuum import ContinuumVector
-from elements.asd_absorbing_boundary import ASDAbsorbingBoundary2D, BoundaryVector
+from elements.asd_absorbing_boundary import ASDAbsorbingBoundary, BoundaryVector
 from elements.lysmer_triangle import LysmerTriangle, LysmerTriangleVector
 from elements.quad_up import QuadUPVector
 from elements.ssp_brick_up import BrickUPVector, SpatialVector
 from solver.assembly.ssp_brick_up_cache import SSPBrickUPAssemblyEntry
 from solver.assembly.quad_up_cache import QuadUPAssemblyEntry
 from solver.assembly.shell_cache import ShellAssemblyCache
+from solver.time_series import TimeSeriesInput, eval_time_series_input, find_time_series_input
 from solver.sparse_pattern import SparseAssembler, zero_values
 from solver.run_case.input_types import ElementInput, ElementLoadInput, MaterialInput, NodeInput
 from solver.assembly.stiffness_internal_shared import _elem_dof
+
+
+def _asd_base_velocity(
+    tag: Int,
+    t: Float64,
+    series: List[TimeSeriesInput],
+    values: List[Float64],
+    times: List[Float64],
+) raises -> Float64:
+    if tag < 0:
+        return 0.0
+    var index = find_time_series_input(series, tag)
+    if index < 0:
+        abort("ASD boundary velocity time series is missing")
+    return eval_time_series_input(series[index], t, values, times)
 
 
 struct QuadAssemblyEntry(Copyable, Movable):
@@ -221,7 +236,7 @@ struct SurfaceAssemblyCache(Movable):
     var contact_index: List[Int]
     var contact_friction: Bool
     var quad_index: List[Int]
-    var asd_boundaries: List[ASDAbsorbingBoundary2D]
+    var asd_boundaries: List[ASDAbsorbingBoundary]
     var asd_boundary_index: List[Int]
     var lysmer_triangles: List[LysmerTriangle]
     var lysmer_triangle_index: List[Int]
@@ -272,14 +287,20 @@ struct SurfaceAssemblyCache(Movable):
         self.lysmer_triangle_index.resize(len(elements), -1)
         for e in indices:
             ref elem = elements[e]
-            if elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary2D:
-                var points = StaticTuple[ContinuumVector, 4](fill=ContinuumVector(0.0))
-                for j in range(4):
+            if elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary:
+                var points: List[ContinuumVector] = []
+                for j in range(elem.node_count):
                     ref node = nodes[node_pool[node_offsets[e] + j]]
-                    points[j] = ContinuumVector(node.x, node.y, 0.0, 0.0)
+                    points.append(ContinuumVector(node.x, node.y, node.z, 0.0))
                 self.asd_boundary_index[e] = len(self.asd_boundaries)
                 self.asd_boundaries.append(
-                    ASDAbsorbingBoundary2D(e, points, elem.asd_boundary.value())
+                    ASDAbsorbingBoundary(
+                        e,
+                        points^,
+                        elem.asd_boundary.value(),
+                        elem.asd_boundary_flags,
+                        elem.dof_count // elem.node_count,
+                    )
                 )
                 continue
             if elem.type_tag == ElementTypeTag.LysmerTriangle:
@@ -432,6 +453,22 @@ struct SurfaceAssemblyCache(Movable):
                         factors[2] += load.wz
             entry.apply_body_factors(factors)
 
+    def update_asd_base_motion(
+        mut self,
+        time: Float64,
+        series: List[TimeSeriesInput],
+        values: List[Float64],
+        times: List[Float64],
+    ) raises:
+        for i in range(len(self.asd_boundaries)):
+            ref entry = self.asd_boundaries[i]
+            if entry.absorbing and entry.properties.bottom:
+                entry.set_base_velocity(
+                    _asd_base_velocity(entry.properties.series_x, time, series, values, times),
+                    _asd_base_velocity(entry.properties.series_y, time, series, values, times),
+                    _asd_base_velocity(entry.properties.series_z, time, series, values, times),
+                )
+
     def evaluate_asd_boundary(
         self,
         element: Int,
@@ -443,11 +480,11 @@ struct SurfaceAssemblyCache(Movable):
     ) -> BoundaryVector:
         ref entry = self.asd_boundaries[self.asd_boundary_index[element]]
         var local_u = BoundaryVector(fill=0.0)
-        for i in range(8):
+        for i in range(entry.dofs):
             local_u[i] = u[dof_pool[dof_offset + entry.input_dof(i)]]
         var local = entry.resisting_force(local_u)
         var force = BoundaryVector(fill=0.0)
-        for i in range(8):
+        for i in range(entry.dofs):
             force[entry.input_dof(i)] = local[i]
         if tangent:
             matrix = entry.input_matrix(entry.stiffness)

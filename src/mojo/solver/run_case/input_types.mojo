@@ -654,6 +654,7 @@ struct ElementInput(Copyable, Movable):
     var quad_body_x: Float64
     var quad_body_y: Float64
     var up_side_pressure: StaticTuple[Float64, 4]
+    var asd_boundary_flags: String
     var asd_boundary: Optional[ASDAbsorbingParameters]
     var lysmer_triangle: Optional[LysmerTriangleParameters]
     var up_bulk: Float64
@@ -787,6 +788,7 @@ struct ElementInput(Copyable, Movable):
         self.quad_body_x = 0.0
         self.quad_body_y = 0.0
         self.up_side_pressure = StaticTuple[Float64, 4](fill=0.0)
+        self.asd_boundary_flags = ""
         self.asd_boundary = None
         self.lysmer_triangle = None
         self.up_bulk = 0.0
@@ -1487,6 +1489,7 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
     var material_stress: Bool
     var integration_point: Int
     var stress_components: Int
+    var asd_response: String
     var wall_response: String
     var type_tag: Int
     var output: String
@@ -1513,6 +1516,7 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
         self.material_stress = False
         self.integration_point = 0
         self.stress_components = 0
+        self.asd_response = ""
         self.wall_response = ""
         self.type_tag = RecorderTypeTag.Unknown
         self.output = ""
@@ -1659,8 +1663,8 @@ def element_type_tag(type_name: String) -> Int:
         or type_name == "bbarQuadUP"
     ):
         return ElementTypeTag.QuadUP
-    if type_name == "ASDAbsorbingBoundary2D":
-        return ElementTypeTag.ASDAbsorbingBoundary2D
+    if type_name == "ASDAbsorbingBoundary2D" or type_name == "ASDAbsorbingBoundary3D":
+        return ElementTypeTag.ASDAbsorbingBoundary
     if type_name == "LysmerTriangle":
         return ElementTypeTag.LysmerTriangle
     if continuum_nodes(type_name) > 0:
@@ -2129,6 +2133,8 @@ def recorder_type_tag(type_name: String) -> Int:
         return RecorderTypeTag.QuadState
     if type_name == "sfi_wall_response":
         return RecorderTypeTag.SfiWallResponse
+    if type_name == "asd_response":
+        return RecorderTypeTag.ASDResponse
     if type_name == "node_displacement":
         return RecorderTypeTag.NodeDisplacement
     if type_name == "element_force":
@@ -4522,6 +4528,7 @@ def parse_case_input_native_from_source(
             or parsed.type == "20_8_BrickUP"
             or parsed.type == "SSPquadUP"
             or parsed.type == "bbarQuadUP"
+            or parsed.type == "ASDAbsorbingBoundary3D"
         ):
             var expected = 4
             if parsed.type == "9_4_QuadUP":
@@ -4530,6 +4537,7 @@ def parse_case_input_native_from_source(
                 parsed.type == "SSPbrickUP"
                 or parsed.type == "brickUP"
                 or parsed.type == "bbarBrickUP"
+                or parsed.type == "ASDAbsorbingBoundary3D"
             ):
                 expected = 8
             elif parsed.type == "20_8_BrickUP":
@@ -4691,24 +4699,30 @@ def parse_case_input_native_from_source(
             parsed.cbdi = CbdiSettings(cbdi_iters, cbdi_tol)
         parsed.rho = _json_get_float(doc, elem, "rho", 0.0)
         parsed.use_cmass = _json_get_bool(doc, elem, "cMass", False)
-        if parsed.type == "ASDAbsorbingBoundary2D":
+        if parsed.type == "ASDAbsorbingBoundary2D" or parsed.type == "ASDAbsorbingBoundary3D":
             var boundary = _json_get_string(doc, elem, "boundary", "")
             var bottom = "B" in boundary
             var left = "L" in boundary
             var right = "R" in boundary
-            if not (bottom or left or right):
-                abort("ASDAbsorbingBoundary2D boundary requires B, L, or R")
+            var is_3d = parsed.type == "ASDAbsorbingBoundary3D"
+            if not (bottom or left or right or (is_3d and ("F" in boundary or "K" in boundary))):
+                abort("ASD absorbing boundary flags are missing")
+            var thickness = 1.0
+            if not is_3d:
+                thickness = _required_material_param(doc, elem, "thickness")
+            parsed.asd_boundary_flags = boundary
             parsed.rho = 0.0
             parsed.asd_boundary = ASDAbsorbingParameters(
                 _required_material_param(doc, elem, "G"),
                 _required_material_param(doc, elem, "v"),
                 _required_material_param(doc, elem, "rho"),
-                _required_material_param(doc, elem, "thickness"),
+                thickness,
                 bottom,
                 left,
                 right,
                 _json_get_int(doc, elem, "fx", -1),
                 _json_get_int(doc, elem, "fy", -1),
+                _json_get_int(doc, elem, "fz", -1),
             )
         if parsed.type == "LysmerTriangle":
             parsed.rho = 0.0
@@ -5209,6 +5223,7 @@ def parse_case_input_native_from_source(
             or parsed.type_tag == RecorderTypeTag.QuadStrain
             or parsed.type_tag == RecorderTypeTag.QuadState
             or parsed.type_tag == RecorderTypeTag.SfiWallResponse
+            or parsed.type_tag == RecorderTypeTag.ASDResponse
             or parsed.type_tag == RecorderTypeTag.ContactSecondaryForce
             or parsed.type_tag == RecorderTypeTag.ContactFrictionForce
             or parsed.type_tag == RecorderTypeTag.ContactScalarForce
@@ -5246,6 +5261,17 @@ def parse_case_input_native_from_source(
                 if parsed.integration_point < -1 or parsed.integration_point >= 27:
                     abort("solid material recorder integration point must be in 0..27")
                 parsed.stress_components = _json_get_int(doc, rec, "stress_components", 0)
+            elif parsed.type_tag == RecorderTypeTag.ASDResponse:
+                parsed.output = _json_get_string(doc, rec, "output", "asd_response")
+                parsed.asd_response = _json_get_string(doc, rec, "response", "")
+                if (
+                    parsed.asd_response != "stage"
+                    and parsed.asd_response != "G"
+                    and parsed.asd_response != "v"
+                    and parsed.asd_response != "rho"
+                    and parsed.asd_response != "E"
+                ):
+                    abort("unsupported ASD absorbing boundary recorder response")
             elif parsed.type_tag == RecorderTypeTag.SfiWallResponse:
                 parsed.output = _json_get_string(doc, rec, "output", "sfi_wall_response")
                 parsed.wall_response = _json_get_string(doc, rec, "response", "")

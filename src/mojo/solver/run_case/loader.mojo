@@ -2224,16 +2224,17 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 for d in range(6):
                     _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
                     _set_elem_dof(elem, d + 6, node_dof_index(elem.node_index_2, d + 1, ndf))
-        elif elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary2D:
-            if ndm != 2 or ndf < 2 or elem.node_count != 4:
-                abort("ASDAbsorbingBoundary2D requires four 2D nodes with at least two DOFs")
-            elem.dof_count = 8
-            for j in range(4):
+        elif elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary:
+            var dimension = 2 if elem.type == "ASDAbsorbingBoundary2D" else 3
+            if ndm != dimension or ndf < dimension or elem.node_count != 1 << dimension:
+                abort(elem.type + " has an incompatible model dimension or node count")
+            elem.dof_count = dimension * elem.node_count
+            for j in range(elem.node_count):
                 var node = _elem_node(elem, j)
-                if typed_nodes[node].ndf < 2:
-                    abort("ASDAbsorbingBoundary2D requires at least two DOFs at every node")
-                for d in range(2):
-                    _set_elem_dof(elem, 2 * j + d, node_dof_index(node, d + 1, ndf))
+                if typed_nodes[node].ndf < dimension:
+                    abort(elem.type + " requires translation DOFs at every node")
+                for d in range(dimension):
+                    _set_elem_dof(elem, dimension * j + d, node_dof_index(node, d + 1, ndf))
         elif elem.type_tag == ElementTypeTag.LysmerTriangle:
             if ndm != 3 or ndf != 3 or elem.node_count != 3:
                 abort("LysmerTriangle requires three 3D nodes with three DOFs each")
@@ -2608,7 +2609,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or elem.type_tag == ElementTypeTag.QuadUP
             or elem.type_tag == ElementTypeTag.SSPBrickUP
             or elem.type_tag == ElementTypeTag.BeamContact2D
-            or elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary2D
+            or elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary
             or elem.type_tag == ElementTypeTag.LysmerTriangle
         ):
             quad_elem_indices.append(e)
@@ -3202,7 +3203,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             elem.type_tag == ElementTypeTag.QuadUP
             or elem.type_tag == ElementTypeTag.SSPBrickUP
             or elem.type_tag == ElementTypeTag.BeamContact2D
-            or elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary2D
+            or elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary
             or elem.type_tag == ElementTypeTag.LysmerTriangle
         ):
             continue
