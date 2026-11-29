@@ -270,3 +270,16 @@ exact comparisons against zero. Near an elastic branch, it also restores all
 recoverable energy when subtraction produces a negative roundoff remainder.
 Strut retains these comparisons. The hysteretic energy case crosses zero
 between committed steps and yields both springs on the first step.
+
+### zeroLengthND soil material copy and stage selection
+
+The 2D constructor in `SRC/element/zeroLength/ZeroLengthND.cpp:142,175`
+requests a copy using `PlaneStrain2D`. PressureIndependMultiYield only
+accepts `PlaneStrain` or `ThreeDimensional` in
+`SRC/material/nD/soil/PressureIndependMultiYield.cpp:597`. The pinned
+reference rejects the 2D combination during construction. Strut's
+continuum point can use plane strain, but the strict soil recorder
+case uses the 3D combination. The pinned reference also reports that
+`updateMaterialStage` has no effect for a soil material installed only
+through this element. The strict `elem_zero_length_nd_material_pimy`
+case compares the default stage.

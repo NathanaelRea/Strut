@@ -1,8 +1,7 @@
 from elements.joint2d_damage import Joint2DDamage, Joint2DDamageDef
-from elements.joint_material_response import joint_uniaxial_response
+from elements.joint_material_response import joint_uniaxial_response, joint_uniaxial_commit_energy
 from materials import uni_mat_initial_tangent
 from std.math import hypot
-from tag_types import UniMaterialTypeTag
 from elements.utils import _ensure_zero_vector
 from materials import UniMaterialDef, UniMaterialState, uniaxial_commit, uniaxial_set_trial_strain
 
@@ -42,11 +41,7 @@ struct Joint2D(Copyable, Movable):
         for i in range(len(self.springs)):
             ref spring = self.springs[i]
             ref state = spring.state
-            if (
-                spring.definition.mat_type == UniMaterialTypeTag.Steel01
-                or spring.definition.mat_type == UniMaterialTypeTag.Steel02
-            ):
-                spring.energy += 0.5 * (state.sig_t + state.sig_c) * (state.eps_t - state.eps_c)
+            spring.energy += joint_uniaxial_commit_energy(spring.definition, state)
             uniaxial_commit(state)
             spring.damage.commit(
                 state.eps_t, state.sig_t, uni_mat_initial_tangent(spring.definition)
@@ -115,7 +110,7 @@ struct Joint2D(Copyable, Movable):
             if response == "spring":
                 if i == component:
                     return joint_uniaxial_response(
-                        spring.definition, spring.state, material_response
+                        spring.definition, spring.state, material_response, spring.energy
                     )
             elif response == "moment":
                 values[i] = spring.state.sig_t

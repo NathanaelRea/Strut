@@ -1043,6 +1043,8 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
                 if response == "spring":
                     response += " " + str(rec["component"])
                 response += " " + rec["material_response"]
+                if rec["response"] == "material" and "stress_components" in rec:
+                    response += " " + str(rec["stress_components"])
             for elem_id in rec["elements"]:
                 f.write(
                     f"recorder Element {precision_flag}-file {output}_ele{elem_id}.out "

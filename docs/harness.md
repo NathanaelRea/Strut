@@ -273,7 +273,14 @@ nD material. The element takes plane-strain material in 2D with three DOFs
 per node and three-dimensional material in 3D with six DOFs per node.
 Set `uniaxial_material` for Tcl's optional uniaxial tag. Set `orient.x`
 and `orient.y` for Tcl's six-value `-orient` option. The global force
-recorder reports both nodes' force vectors in DOF order.
+recorder reports both nodes' force vectors in DOF order. Tcl
+`recorder Element ... material stress|strain|tangent` records the nD
+material directly. If the nD material declines a response, OpenSees
+and Strut query the optional uniaxial spring. This includes
+`material stressStrain` and `material energy` for the elastic-perfectly
+plastic spring. Use `type: "continuum_response"`, `response: "material"`,
+and `material_response` for JSON recorders. Soil stress output can set
+`stress_components` for the optional Tcl stress width.
 
 ### beamColumnJoint
 
@@ -284,6 +291,11 @@ Supply the 13 uniaxial material tags in Tcl command order. The node pairs
 to the 2D kinematic interpolation and scales the corresponding bar-slip
 spring rows in 3D. The element condenses four internal displacement DOFs.
 Use nodal reaction recorders for the joint's global forces in the Tcl harness.
+Joint outputs include `externalDisplacement`, `internalDisplacement`,
+`deformation`, and the named spring responses. JSON uses
+`type: "continuum_response"` with `response` set to the Tcl response.
+For a named spring also supply its one-based `component` and
+`material_response`.
 
 ### Joint2D
 
@@ -295,13 +307,21 @@ tag. An end tag of `0` constrains its rotation. An optional four-entry
 `center_fix` array sets the fixities of the generated center's translations
 and two rotations in that order.
 
-The implementation supports the constant-geometry form
-(`large_displacement: 0`) and uniaxial spring history. Record the first
-three DOFs of the generated center using a node recorder. The parity
-cases use the Transformation constraint handler and record the center
-rotation and the released arm rotation. OpenSees' large displacement
-modes, damage models, fourth center DOF recorder, and joint-specific
-recorders remain unsupported.
+Static analyses with Transformation support `large_displacement` modes
+`0`, `1`, and `2`. Modes `1` and `2` update the arm geometry from
+the previous step. Mode `2` also projects trial arm lengths. Record all
+four generated center DOFs with `internalNode`. Other joint outputs
+include `jointSize`, `moment`, `deformation`, `deformationANDforce`,
+`stiffness`, `plasticRotation`, `damage`, `energy`, and individual
+spring responses. Use `type: "continuum_response"` and a one-based
+`component` with `material_response` for a spring recorder.
+
+For full Tcl damage syntax, place five damage tags after `-damage`.
+The converted element's `joint_damage` contains five entries in spring
+order. Each entry is null or contains `model`, `parameters`, and (for
+NormalizedPeak) `measure`. Supported models are NormalizedPeak,
+ParkAng, HystereticEnergy, and Mehanny. The short syntax reproduces
+OpenSees' zero damage history.
 
 ## Harness Workflow
 

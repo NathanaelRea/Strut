@@ -1,3 +1,4 @@
+from elements.joint_material_response import joint_uniaxial_response, joint_uniaxial_commit_energy
 from elements.joint2d import Joint2D
 from elements.beam_column_joint import BeamColumnJoint
 from materials import UniMaterialDef, UniMaterialState, uniaxial_commit, uniaxial_set_trial_strain
@@ -450,6 +451,7 @@ struct ContinuumPointSpring(Copyable, Movable):
     var definition: UniMaterialDef
     var state: UniMaterialState
     var initial_stiffness: List[Float64]
+    var energy: Float64
 
 
 @fieldwise_init
@@ -488,7 +490,7 @@ struct ContinuumElement(Copyable, Movable):
 
     def set_parallel_spring(mut self, definition: UniMaterialDef):
         self.parallel_spring = ContinuumPointSpring(
-            definition.copy(), UniMaterialState(definition), self.stiffness.copy()
+            definition.copy(), UniMaterialState(definition), self.stiffness.copy(), 0.0
         )
 
     def commit(mut self):
@@ -497,7 +499,9 @@ struct ContinuumElement(Copyable, Movable):
         if self.beam_column_joint:
             self.beam_column_joint.value().commit()
         if self.parallel_spring:
-            uniaxial_commit(self.parallel_spring.value().state)
+            ref spring = self.parallel_spring.value()
+            spring.energy += joint_uniaxial_commit_energy(spring.definition, spring.state)
+            uniaxial_commit(spring.state)
         if self.soil:
             self.soil.value().commit()
         for p in range(len(self.trial)):
@@ -634,6 +638,41 @@ struct ContinuumElement(Copyable, Movable):
             for j in range(self.dofs):
                 result[i] += self.stiffness[i * self.dofs + j] * u[j]
         return result^
+
+    def record_point_material(
+        mut self, response: String, component: Int, u: List[Float64]
+    ) -> List[Float64]:
+        if response == "stress" or response == "stresses":
+            var count = self.components
+            if self.soil:
+                count = component if component >= 3 and component <= 7 else 0
+            return self.response(u, 0, True, components=count)
+        if response == "strain" or response == "strains":
+            return self.response(u, 0, False)
+        if response == "tangent":
+            var constitutive = self.tangent.copy()
+            if self.drucker_prager:
+                constitutive = self.trial[0].tangent.copy()
+            elif self.soil:
+                ref soil = self.soil.value()
+                var dimensions = 2 if self.components == 3 else 3
+                constitutive = continuum_soil_tangent(
+                    soil.independent[0]
+                    .tangent(soil.pimy.value(), soil.stage) if soil.pimy else soil.dependent[0]
+                    .tangent(soil.pdmy.value(), soil.stage, dimensions),
+                    self.components,
+                )
+            var values: List[Float64] = []
+            for i in range(self.components):
+                for j in range(self.components):
+                    values.append(constitutive[i * 6 + j])
+            return values^
+        if response == "TempAndElong" and not self.soil:
+            return [0.0]
+        if self.parallel_spring:
+            ref spring = self.parallel_spring.value()
+            return joint_uniaxial_response(spring.definition, spring.state, response, spring.energy)
+        abort("unsupported zeroLengthND material recorder response " + response)
 
     def response(
         self, u: List[Float64], point: Int, stress: Bool, state: Bool = False, components: Int = 0

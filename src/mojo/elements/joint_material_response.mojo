@@ -29,6 +29,10 @@ def joint_uniaxial_commit_energy(definition: UniMaterialDef, state: UniMaterialS
     if (
         definition.mat_type == UniMaterialTypeTag.Steel01
         or definition.mat_type == UniMaterialTypeTag.Steel02
+        or definition.mat_type == UniMaterialTypeTag.ElasticPP
+        or definition.mat_type == UniMaterialTypeTag.Concrete01
+        or definition.mat_type == UniMaterialTypeTag.Concrete02
+        or definition.mat_type == UniMaterialTypeTag.ReinforcingSteel
     ):
         return 0.5 * (state.sig_t + state.sig_c) * (state.eps_t - state.eps_c)
     return 0.0

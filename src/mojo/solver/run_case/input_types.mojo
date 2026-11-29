@@ -5248,6 +5248,7 @@ def parse_case_input_native_from_source(
                     doc, rec, "material_response", ""
                 )
                 parsed.integration_point = _json_get_int(doc, rec, "component", 1) - 1
+                parsed.stress_components = _json_get_int(doc, rec, "stress_components", 0)
             elif parsed.type_tag == RecorderTypeTag.SfiWallResponse:
                 parsed.output = _json_get_string(doc, rec, "output", "sfi_wall_response")
                 parsed.wall_response = _json_get_string(doc, rec, "response", "")

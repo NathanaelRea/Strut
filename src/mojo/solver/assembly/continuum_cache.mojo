@@ -106,6 +106,10 @@ struct ContinuumAssemblyCache(Movable):
             return entry.element.joint2d.value().record(
                 response, component, material_response, entry.gather(u)
             )
+        if response == "material":
+            return entry.element.record_point_material(
+                material_response, component, entry.gather(u)
+            )
         abort("continuum response is unsupported for this element")
 
     def prepare(

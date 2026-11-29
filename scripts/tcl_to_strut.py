@@ -7157,6 +7157,37 @@ class TclStrutBuilder:
                     "Element recorder response is required", "recorder", args
                 )
             kind = remainder[0]
+            if (
+                kind == "material"
+                and elements
+                and all(element_by_id[e]["type"] == "zeroLengthND" for e in elements)
+            ):
+                if len(remainder) not in {2, 3}:
+                    raise self._error(
+                        "zeroLengthND material recorder requires a response",
+                        "recorder",
+                        args,
+                    )
+                material_response = remainder[1]
+                if material_response == "Tangent":
+                    material_response = "tangent"
+                for element in elements:
+                    recorder = {
+                        "type": "continuum_response",
+                        "elements": [element],
+                        "response": "material",
+                        "output": output,
+                        "raw_path": raw_file,
+                        "include_time": include_time,
+                        **sampling,
+                        "material_response": material_response,
+                    }
+                    if len(remainder) == 3:
+                        recorder["stress_components"] = int(remainder[2])
+                    if "precision" in options:
+                        recorder["precision"] = options["precision"]
+                    self._append_recorder(recorder)
+                return ""
             if elements and all(
                 element_by_id[e]["type"] == "Joint2D" for e in elements
             ):

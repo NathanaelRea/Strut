@@ -4748,7 +4748,8 @@ def _solid_response_for_recorder(
         return surface.continuum.record_response(
             index,
             recorder.continuum_response,
-            recorder.integration_point,
+            recorder.stress_components if recorder.continuum_response
+            == "material" else recorder.integration_point,
             recorder.continuum_material_response,
             u,
         )
