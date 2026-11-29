@@ -348,6 +348,7 @@ def _static_load_control_residual(
     mpc_dof_pool: List[Int],
     mpc_coeff_pool: List[Float64],
     mut residual: List[Float64],
+    domain_time: Float64,
 ) raises -> List[Float64]:
     var F_int = assemble_internal_forces_typed_soa(
         typed_nodes,
@@ -405,6 +406,7 @@ def _static_load_control_residual(
         shell_cache,
         force_beam_column2d_scratch,
         force_beam_column3d_scratch,
+        domain_time=domain_time,
     )
     var reduced: List[Float64] = []
     if has_transformation_mpc:
@@ -483,6 +485,7 @@ def _static_displacement_control_residual(
     attempt_target: Float64,
     control_idx: Int,
     mut residual_aug: List[Float64],
+    domain_time: Float64,
 ) raises:
     var active_element_load_state = build_active_element_load_state(
         const_element_loads,
@@ -549,6 +552,7 @@ def _static_displacement_control_residual(
         shell_cache,
         force_beam_column2d_scratch,
         force_beam_column3d_scratch,
+        domain_time=domain_time,
     )
     if has_transformation_mpc:
         F_int = _collapse_vector_by_mpc(F_int, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool)
@@ -1187,6 +1191,7 @@ def run_static_nonlinear_load_control(
             runtime_metrics,
             initial_wall_tangent=True,
             initial_frame_tangent=True,
+            domain_time=analysis.start_time,
         )
         if not use_banded_loadcontrol:
             copy_values(K_init_values, sparse_assembler.values)
@@ -1574,6 +1579,7 @@ def run_static_nonlinear_load_control(
                         frame_assemble_uniaxial,
                         frame_assemble_fiber,
                         runtime_metrics,
+                        domain_time=load_control_time,
                     )
                 elif use_native_internal_force_only:
                     F_int = assemble_internal_forces_typed_soa(
@@ -1632,6 +1638,7 @@ def run_static_nonlinear_load_control(
                         shell_cache,
                         force_beam_column2d_scratch,
                         force_beam_column3d_scratch,
+                        domain_time=load_control_time,
                     )
                 else:
                     assemble_global_stiffness_and_internal_native_soa(
@@ -1704,6 +1711,7 @@ def run_static_nonlinear_load_control(
                         frame_assemble_uniaxial,
                         frame_assemble_fiber,
                         runtime_metrics,
+                        domain_time=load_control_time,
                     )
                     if has_transformation_mpc:
                         _collapse_vector_by_mpc_reusing(
@@ -2050,6 +2058,7 @@ def run_static_nonlinear_load_control(
                             mpc_dof_pool,
                             mpc_coeff_pool,
                             F_f,
+                            domain_time=load_control_time,
                         )
                         if use_penalty:
                             penalty.subtract_force(u, F_f, free)
@@ -2139,6 +2148,7 @@ def run_static_nonlinear_load_control(
                                 mpc_dof_pool,
                                 mpc_coeff_pool,
                                 F_f,
+                                domain_time=load_control_time,
                             )
                             if use_penalty:
                                 penalty.subtract_force(u, F_f, free)
@@ -2298,6 +2308,7 @@ def run_static_nonlinear_load_control(
                     shell_cache,
                     force_beam_column2d_scratch,
                     force_beam_column3d_scratch,
+                    domain_time=load_control_time,
                 )
             if evaluation > 0:
                 break
@@ -3407,6 +3418,7 @@ def run_static_nonlinear_displacement_control(
             runtime_metrics,
             initial_wall_tangent=True,
             initial_frame_tangent=True,
+            domain_time=analysis.start_time,
         )
         copy_values(K_init_values, sparse_assembler.values)
         for slot in range(len(penalty.stiffness)):
@@ -3791,6 +3803,7 @@ def run_static_nonlinear_displacement_control(
                                 frame_assemble_uniaxial,
                                 frame_assemble_fiber,
                                 runtime_metrics,
+                                domain_time=load_factor,
                             )
                         elif use_native_internal_force_only:
                             F_int = assemble_internal_forces_typed_soa(
@@ -3849,6 +3862,7 @@ def run_static_nonlinear_displacement_control(
                                 shell_cache,
                                 force_beam_column2d_scratch,
                                 force_beam_column3d_scratch,
+                                domain_time=load_factor,
                             )
                         else:
                             assemble_global_stiffness_and_internal_native_soa(
@@ -3921,6 +3935,7 @@ def run_static_nonlinear_displacement_control(
                                 frame_assemble_uniaxial,
                                 frame_assemble_fiber,
                                 runtime_metrics,
+                                domain_time=load_factor,
                             )
                             if has_transformation_mpc:
                                 _collapse_vector_by_mpc_reusing(
@@ -4401,6 +4416,7 @@ def run_static_nonlinear_displacement_control(
                                 attempt_target,
                                 control_idx,
                                 updated_rhs_aug,
+                                domain_time=load_factor,
                             )
                             if force_beam_column2d_scratch.compatibility_failed:
                                 break
@@ -4521,6 +4537,7 @@ def run_static_nonlinear_displacement_control(
                                         attempt_target,
                                         control_idx,
                                         updated_rhs_aug,
+                                        domain_time=load_factor,
                                     )
                                     if use_penalty:
                                         penalty.update_targets(
@@ -4725,6 +4742,7 @@ def run_static_nonlinear_displacement_control(
                 shell_cache,
                 force_beam_column2d_scratch,
                 force_beam_column3d_scratch,
+                domain_time=load_factor,
             )
             if reuse_loaded_beam_state:
                 force_beam_column2d_scratch.reuse_trial_state = False
@@ -4889,6 +4907,7 @@ def run_static_nonlinear_displacement_control(
                     shell_cache,
                     force_beam_column2d_scratch,
                     force_beam_column3d_scratch,
+                    domain_time=load_factor,
                 )
 
         var sfi_reactions_updated = False

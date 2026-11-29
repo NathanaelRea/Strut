@@ -1435,12 +1435,12 @@ def run_transient_nonlinear(
             has_viscous_damper = True
             break
 
-    var has_sliding_bearings = False
+    var has_bearings_using_trial_velocity = False
     for element in typed_elements:
-        if element.friction.kind != 0:
-            has_sliding_bearings = True
+        if element.friction.kind != 0 or len(element.rubber_bearing) != 0:
+            has_bearings_using_trial_velocity = True
             break
-    var needs_trial_velocity = has_viscous_damper or has_sliding_bearings
+    var needs_trial_velocity = has_viscous_damper or has_bearings_using_trial_velocity
     var incremental_newmark = not standard_newmark or (
         needs_trial_velocity or has_soil_materials or (ndm == 3 and ndf == 6)
     )

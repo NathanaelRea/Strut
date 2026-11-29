@@ -52,6 +52,8 @@ Minimum required fields (v1.0):
     - `singleFPBearing` requires `Reff` and accepts `inclVertDisp` and `kFactUplift` (default `1e-6`). The 2D Tcl form uses the default shear distance because the OpenSees 3.8.0 factory ignores `-shearDist`.
     - `RJWatsonEqsBearing` uses materials in the order `P, Vy, Mz` (2D) or `P, Vy, Vz, T, My, Mz` (3D). It requires a `friction_model` ID and accepts `maxIter`, `tol`, and `kFactUplift`. The `Vy` and `Vz` springs act in parallel with the sliding interface.
     - `TripleFrictionPendulum` uses two 3D/6-DOF nodes with axial response along global Z. It takes three `friction_models` IDs and four `materials` IDs in the order `P, Mz, Mx, My`. The `effective_lengths` and `displacement_limits` arrays contain three values each. The remaining fields are `weight`, `uy`, `kvt`, `minFv`, and `tol` in Tcl positional order.
+    - `ElastomericX` connects two 3D/6-DOF nodes. It takes `qd`, `alpha`, `Gr`, `Kbulk`, `D1`, `D2`, `ts`, `tr`, and `n`. Optional fields are `orient: {x, y}`, `kc` (10), `PhiM` (0.5), `ac` (1), `shearDist: [ratio]` (0.5), `mass` (0), `cd` (0), and `tc` (0). Tcl takes six orientation components before the other optional values.
+    - The `ElastomericX` Boolean fields `cavitation`, `buckling`, `shear_stiffness_variation`, and `vertical_stiffness_variation` default to false. Their positional Tcl tags enable the feature when equal to 1. Shear damping uses the trial velocity and the elapsed domain time since the last commit.
     - Tcl bearing recorders accept `force`, `localForce`, `basicForce`, and `basicDisplacement`.
   - `MVLEM`: `{ id, type, nodes, density, c, shear_material, fibers }`.
     Each fiber contains `width`, `thickness`, `rho`, `concrete`, and `steel`.

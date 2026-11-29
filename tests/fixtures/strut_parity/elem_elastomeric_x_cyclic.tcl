@@ -5,7 +5,7 @@ node 1 0 0 0
 node 2 0 0 0.3 -mass 25 25 2 0 0 0
 node 3 0 0 0.3
 fix 1 1 1 1 1 1 1
-fix 2 0 0 0 1 1 1
+fix 2 0 0 0 1 1 0
 fix 3 1 1 1 1 1 1
 uniaxialMaterial Elastic 1 200
 element ElastomericX 1 1 2 70 0.125 600 1600000 0.075 0.56 0.0027 0.008 15 0 0 1 -0.9 -0.4 0 10 0.5 1 0.4 0.2 0.3 0.015 1 1 1 1
@@ -37,9 +37,13 @@ foreach {du steps} {0.011 12 -0.011 24 0.011 26 -0.011 14} {
 }
 loadConst -time 0
 timeSeries Path 3 -dt 1 -values {0 0.0037 -0.0009 0.0032 -0.0007}
-pattern Plain 3 3 {sp 2 3 1}
+pattern Plain 3 3 {
+    sp 2 1 0
+    sp 2 2 0
+    sp 2 3 1
+}
 wipeAnalysis
-constraints Transformation
+constraints Penalty 1e8 1e8
 numberer Plain
 system BandGeneral
 test NormDispIncr 1e-12 100 0
