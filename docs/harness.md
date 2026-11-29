@@ -579,3 +579,12 @@ the OpenSees axial and curvature interpolation and a 3D twist gradient.
 Their section shear deformations are zero. Section recorders return
 `P, Mz, Vy` in 2D and `P, Mz, My, Vy, Vz, T` in 3D, or the matching
 generalized deformations.
+
+### WFSection2d
+
+`WFSection2d` takes `params.material`, overall depth `d`, web thickness
+`tw`, flange width `bf`, flange thickness `tf`, web-depth subdivisions
+`nfdw`, and flange-thickness subdivisions `nftf`. Flange-width subdivisions
+`nfbf` and web-thickness subdivisions `nftw` default to one. Tcl accepts
+`WFSection2d` and `WSection2d`. The `-nd alpha` option maps to
+`params.alpha` and uses the coupled nD beam-column path.

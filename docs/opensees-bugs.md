@@ -100,3 +100,11 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
   the builder's argument semantics. The torsion behavior is covered by
   `strut_parity_geo_nd_fiber_3d_force` and
   `strut_parity_geo_nd_fiber_3d_disp`.
+
+- **WFSection2d web-thickness subdivision overcounts area.** In
+  `SRC/material/section/integration/WideFlangeSectionIntegration.cpp`,
+  `getNumFibers` multiplies the web count by `Nftw`. The location and
+  weight methods still use only `Nfdw` to compute the depth spacing and
+  individual web area, so extra fibers extend beyond the web and repeat
+  the web area. Strut matches those locations and weights before computing
+  the centroid. Affected parity case is `strut_parity_geo_wf_section_2d`.

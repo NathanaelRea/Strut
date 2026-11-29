@@ -4494,6 +4494,44 @@ class TclStrutBuilder:
             # Trusses read the axial material directly; aggregators still need
             # the section itself, so fall through to the generic handler.
             self.axial_section_materials[int(args[1])] = (1.0, int(args[2]))
+        if section_type in {"WFSection2d", "WSection2d"}:
+            positional = []
+            flags: dict[str, Any] = {}
+            index = 1
+            while index < len(args):
+                token = args[index]
+                if token in {"-nd", "-GJ"}:
+                    if index + 1 == len(args):
+                        raise self._error(
+                            f"{section_type} {token} expects a value", "section", args
+                        )
+                    flags["alpha" if token == "-nd" else "GJ"] = float(args[index + 1])
+                    index += 2
+                elif token == "-warping":
+                    flags["warping"] = True
+                    index += 1
+                else:
+                    positional.append(token)
+                    index += 1
+            if len(positional) not in {8, 10}:
+                raise self._error(
+                    f"{section_type} expects tag matTag d tw bf tf nfdw nftf ?nfbf nftw?",
+                    "section",
+                    args,
+                )
+            section_tag, material = map(int, positional[:2])
+            dimensions = dict(zip(("d", "tw", "bf", "tf"), map(float, positional[2:6])))
+            counts = dict(
+                zip(("nfdw", "nftf", "nfbf", "nftw"), map(int, positional[6:]))
+            )
+            self._upsert_section(
+                {
+                    "id": section_tag,
+                    "type": "WFSection2d",
+                    "params": {"material": material, **dimensions, **counts, **flags},
+                }
+            )
+            return ""
         if section_type in {"Fiber", "FiberThermal", "NDFiber"}:
             model = self._require_model("section", args)
             if section_type == "FiberThermal" and int(model["ndm"]) != 2:

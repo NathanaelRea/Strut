@@ -24,6 +24,7 @@ from std.memory import ArcPointer
 from std.os import abort
 from elements.hinge_radau2d import HingeRadau2d
 from elements.force_beam_column_cbdi import CbdiSettings
+from sections.section_integration_2d import wide_flange_fibers
 from sections.thermal_profile2d import ThermalProfile2d
 
 from materials.fsam import FSAMInput
@@ -3900,6 +3901,34 @@ def parse_case_input_native_from_source(
                 parsed.shear_z_material = _json_get_int(doc, params, "shear_z_material", -1)
             if _json_has_key(doc, params, "base_section"):
                 parsed.base_section = _json_get_int(doc, params, "base_section", -1)
+            if parsed.type == "WFSection2d":
+                if case_input.model.ndm != 2:
+                    abort("WFSection2d requires a 2D model")
+                parsed.type = "FiberSection2d"
+                parsed.nd_fiber = _json_has_key(doc, params, "alpha")
+                parsed.nd_fiber_alpha = _json_get_float(doc, params, "alpha", 1.0)
+                var integrated = wide_flange_fibers(
+                    _json_get_int(doc, params, "material", -1),
+                    _json_get_float(doc, params, "d", 0.0),
+                    _json_get_float(doc, params, "tw", 0.0),
+                    _json_get_float(doc, params, "bf", 0.0),
+                    _json_get_float(doc, params, "tf", 0.0),
+                    _json_get_int(doc, params, "nfdw", 0),
+                    _json_get_int(doc, params, "nftf", 0),
+                    _json_get_int(doc, params, "nfbf", 1),
+                    _json_get_int(doc, params, "nftw", 1),
+                )
+                parsed.fiber_offset = len(case_input.fibers)
+                parsed.fiber_count = len(integrated)
+                for fiber in integrated:
+                    var item = FiberInput()
+                    item.y = fiber.y
+                    item.z = fiber.z
+                    item.area = fiber.area
+                    item.material = fiber.material
+                    case_input.fibers.append(item)
+                case_input.sections.append(parsed)
+                continue
             if parsed.type == "NDFiberSection2d" or parsed.type == "NDFiberSection3d":
                 parsed.nd_fiber = True
                 # The Tcl builder passes the centroid flag in the alpha slot.

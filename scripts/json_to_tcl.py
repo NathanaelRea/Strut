@@ -1885,6 +1885,16 @@ def main():
                         f"{sec_type} requires at least one uniaxial response"
                     )
                 f.write(f"section Aggregator {sec['id']} {' '.join(tokens)}\n")
+            elif sec["type"] == "WFSection2d":
+                keys = ("material", "d", "tw", "bf", "tf", "nfdw", "nftf")
+                values = " ".join(str(params[key]) for key in keys)
+                counts = f" {params.get('nfbf', 1)} {params.get('nftw', 1)}"
+                flags = f" -nd {params['alpha']}" if "alpha" in params else ""
+                if "GJ" in params:
+                    flags += f" -GJ {params['GJ']}"
+                if params.get("warping"):
+                    flags += " -warping"
+                f.write(f"section WFSection2d {sec['id']} {values}{counts}{flags}\n")
             elif sec["type"] in (
                 "FiberSection2d",
                 "FiberSection3d",
@@ -2101,6 +2111,7 @@ def main():
             elif sec["type"] not in (
                 "FiberSection2d",
                 "NDFiberSection2d",
+                "WFSection2d",
                 "ElasticSection2d",
                 "AggregatorSection2d",
             ):
@@ -2196,6 +2207,7 @@ def main():
                 elif sec["type"] not in (
                     "FiberSection2d",
                     "NDFiberSection2d",
+                    "WFSection2d",
                     "ElasticSection2d",
                     "AggregatorSection2d",
                 ):
@@ -2293,6 +2305,7 @@ def main():
                 if ndm == 2 and ndf == 3:
                     allowed_sec_types = (
                         "FiberSection2d",
+                        "WFSection2d",
                         "ElasticSection2d",
                         "AggregatorSection2d",
                     )
