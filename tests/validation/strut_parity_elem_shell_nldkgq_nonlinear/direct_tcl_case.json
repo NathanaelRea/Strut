@@ -5,5 +5,5 @@
   "enabled": false,
   "parity_mode": "step",
   "parity_history": true,
-  "disabled_reason": "Strict parity: node 2 differs at step 73 (dof 2 OpenSees 3.759133e-05, Strut 3.759260e-05, rel 3.4e-5), in the transient stage after cyclic static loading. Not yet diagnosed; the static-only ShellNLDKGQ cases pass."
+  "disabled_reason": "OpenSees ShellNLDKGQ::getInitialStiff fills its global-to-local matrix with basis vectors as columns (ShellNLDKGQ.cpp:942–962), while its residual and current tangent use rows (1602–1622). This applies betaKinit in the inverse frame after cyclic loading. At step 73 node 2 uy is 3.759133e-05 in OpenSees and 3.759260e-05 in Strut. Correcting the OpenSees matrix rotation brings the three matrices within 7.3e-12 of Strut; the corrected transient differs by at most 1.1e-11 in node 2 displacement and 6.3e-08 in node 1 reaction. Mass-only and undamped probes agree with unmodified OpenSees."
 }

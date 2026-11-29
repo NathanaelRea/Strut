@@ -6,8 +6,7 @@
     "set algoCmd {algorithm Broyden 8}",
     "set testCmd {test NormDispIncr 1.0e-10 80 0}"
   ],
-  "enabled": false,
+  "enabled": true,
   "parity_mode": "step",
-  "parity_history": true,
-  "disabled_reason": "Strict parity: node 1 dof 1 differs at step 101 (OpenSees -6.721916, Strut -6.721896, rel 2.97e-6). Earlier steps match. Broyden update path diverges slightly from OpenSees; not yet diagnosed."
+  "parity_history": true
 }

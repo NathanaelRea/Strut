@@ -1343,6 +1343,15 @@ class TclStrutBuilder:
             return "ModifiedNewtonInitial"
         return name
 
+    def _broyden_count(self, args: tuple[str, ...]) -> int | None:
+        for i, token in enumerate(args[:-1]):
+            if token == "-count":
+                try:
+                    return int(self._resolve_numeric_token(args[i + 1]))
+                except (ValueError, tkinter.TclError):
+                    return None
+        return None
+
     def _parse_inline_series_spec(self, spec: str) -> dict[str, Any]:
         parts = [str(part) for part in self.interp.tk.splitlist(spec)]
         if not parts:
@@ -1952,13 +1961,10 @@ class TclStrutBuilder:
         settings: dict[str, Any] = {
             "fallback_algorithm": self._normalize_algorithm_name(algorithm_args)
         }
-        if algorithm_args[0] == "Broyden" and len(algorithm_args) >= 2:
-            try:
-                settings["fallback_broyden_count"] = int(
-                    self._resolve_numeric_token(algorithm_args[1])
-                )
-            except (ValueError, tkinter.TclError):
-                pass
+        if algorithm_args[0] == "Broyden":
+            count = self._broyden_count(algorithm_args[1:])
+            if count is not None:
+                settings["fallback_broyden_count"] = count
         if algorithm_args[0] == "NewtonLineSearch" and len(algorithm_args) >= 2:
             try:
                 settings["fallback_line_search_eta"] = self._resolve_numeric_token(
@@ -6255,10 +6261,9 @@ class TclStrutBuilder:
             if args[0] in {"ModifiedNewton", "Newton"} and "-initial" in args[1:]:
                 options["initial"] = True
             if args[0] == "Broyden":
-                try:
-                    options["max_iters"] = int(float(args[1]))
-                except (ValueError, IndexError):
-                    pass
+                count = self._broyden_count(args[1:])
+                if count is not None:
+                    options["max_iters"] = count
             if args[0] == "NewtonLineSearch":
                 try:
                     options["alpha"] = float(args[1])

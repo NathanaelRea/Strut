@@ -980,7 +980,6 @@ def test_convert_ex4_static_push_uses_solver_chain_and_continuation_policy():
     }
     assert pushover["solver_chain"][2] == {
         "algorithm": "Broyden",
-        "algorithm_options": {"max_iters": 8},
         "test_type": "EnergyIncr",
         "tol": pytest.approx(1.0e-8),
         "max_iters": 6,
@@ -1039,7 +1038,6 @@ def test_convert_ex4_static_cycle_uses_solver_chain_per_step():
     }
     assert first_cycle["solver_chain"][2] == {
         "algorithm": "Broyden",
-        "algorithm_options": {"max_iters": 8},
         "test_type": "EnergyIncr",
         "tol": pytest.approx(1.0e-8),
         "max_iters": 6,
@@ -2712,7 +2710,7 @@ def test_convert_preserves_algorithm_integrator_test_and_system_options(tmp_path
 
     first = stages[0]["analysis"]
     assert first["algorithm"] == "Broyden"
-    assert first["algorithm_options"]["max_iters"] == 8
+    assert "max_iters" not in first["algorithm_options"]
     assert first["algorithm_options"]["raw_args"] == ["8"]
     assert first["integrator"]["type"] == "LoadControl"
     assert first["integrator"]["step"] == pytest.approx(0.1)

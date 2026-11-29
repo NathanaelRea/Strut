@@ -1,3 +1,8 @@
+from elements.shell_asd_transform import asd_corotational_response
+from elements.shell4 import SHELL4_DOFS, SHELL4_MATRIX_SIZE, SHELL4_SCRATCH_SIZE
+from solver.assembly.stiffness_internal_surface import _ShellComputeData
+from solver.parallel import unsafe_untrack
+from std.collections import Array
 from solver.run_case.session import SessionProgress, transient_pattern_scale
 from solver.run_case.nonlinear_convergence import RelativeNormDispIncrOptions
 from elements.shell_mass import ShellMass
@@ -239,21 +244,21 @@ def _broyden_update_direction(
         var p = -dot_float64_contiguous(history_s[i], history_z[i], len(du))
         if abs(p) < eps:
             break
-        var sdotz = dot_float64_contiguous(history_s[i], current_z, len(du))
+        var scale = (1.0 / p) * dot_float64_contiguous(history_s[i], current_z, len(du))
         for j in range(len(du)):
-            current_z[j] += ((history_s[i][j] + history_z[i][j]) * sdotz) / p
+            current_z[j] += (history_s[i][j] + history_z[i][j]) * scale
     for i in range(count):
         var p = -dot_float64_contiguous(history_s[i], history_z[i], len(du))
         if abs(p) < eps:
-            break
-        var sdotdu = dot_float64_contiguous(history_s[i], du, len(du))
+            return
+        var scale = (1.0 / p) * dot_float64_contiguous(history_s[i], du, len(du))
         for j in range(len(du)):
-            du[j] += ((history_s[i][j] + history_z[i][j]) * sdotdu) / p
+            du[j] += (history_s[i][j] + history_z[i][j]) * scale
     var current_p = -dot_float64_contiguous(history_s[count], current_z, len(du))
     if abs(current_p) >= eps:
-        var current_sdotdu = dot_float64_contiguous(history_s[count], du, len(du))
+        var scale = (1.0 / current_p) * dot_float64_contiguous(history_s[count], du, len(du))
         for j in range(len(du)):
-            du[j] += ((history_s[count][j] + current_z[j]) * current_sdotdu) / current_p
+            du[j] += (history_s[count][j] + current_z[j]) * scale
 
 
 def _transient_residual(
@@ -557,9 +562,149 @@ def _transient_residual(
     ref force = (Pointer(to=mpc_force_work) if has_transformation_mpc else Pointer(to=raw_force))[]
     if len(mats.updating_shell_masses) > 0:
         _update_nonlinear_shell_mass(mats, shell_cache, u)
+    if len(mats.asd_initial_tangents) > 0:
+        _update_asd_initial_stiffness(
+            mats,
+            shell_cache,
+            shell_elem_indices,
+            elem_dof_offsets,
+            elem_dof_pool,
+            elem_free_pool,
+            u,
+        )
     _assemble_transient_residual(
         mats, P_ext_f, force, free, F_zero_length_damp_f, v_trial, a_trial, u_f, R_f
     )
+
+
+def _replace_nldkgq_initial_stiffness(
+    mut mats: TransientSparseMatrices,
+    mut shell_cache: SurfaceAssemblyCache,
+    section_defs: List[LayeredShellSectionDef],
+    definitions: List[UniMaterialDef],
+    mut states: List[UniMaterialState],
+    shell_indices: List[Int],
+    elem_dof_offsets: List[Int],
+    elem_dof_pool: List[Int],
+    elem_free_pool: List[Int],
+    u: List[Float64],
+):
+    ref cache = shell_cache.shell
+    var kernel = _ShellComputeData(
+        unsafe_untrack(section_defs.unsafe_ptr()),
+        unsafe_untrack(definitions.unsafe_ptr()),
+        unsafe_untrack(states.unsafe_ptr()),
+        unsafe_untrack(cache.concrete_states.unsafe_ptr()),
+        unsafe_untrack(cache.layered_geometry.unsafe_ptr()),
+        unsafe_untrack(cache.elastic_matrices.unsafe_ptr()),
+        unsafe_untrack(cache.nonlinear.unsafe_ptr()),
+        unsafe_untrack(cache.corotational.unsafe_ptr()),
+    )
+    swap(mats.assembler.values, mats.k_init)
+    swap(mats.assembler.support_values, mats.support_k_init)
+    var displacement = Array[Float64, SHELL4_DOFS](fill=0.0)
+    var current = Array[Float64, SHELL4_MATRIX_SIZE](fill=0.0)
+    var force = Array[Float64, SHELL4_DOFS](fill=0.0)
+    var scratch = Array[Float64, SHELL4_SCRATCH_SIZE](fill=0.0)
+    for e in shell_indices:
+        ref entry = cache.entries[cache.entry_by_element[e]]
+        if entry.nonlinear_index < 0:
+            continue
+        var offset = elem_dof_offsets[e]
+        for i in range(SHELL4_DOFS):
+            displacement[i] = u[elem_dof_pool[offset + i]]
+        _ = kernel.evaluate_special[True](
+            entry,
+            Pointer(to=displacement[0]),
+            Pointer(to=current[0]),
+            Pointer(to=force[0]),
+            Pointer(to=scratch[0]),
+        )
+        # ShellNLDKGQ caches its first initial stiffness and omits the
+        # initial-stress part of the tangent while forming it.
+        ref initial = cache.nonlinear[entry.nonlinear_index].initial_stiffness
+        if len(initial) == 0:
+            initial.resize(SHELL4_MATRIX_SIZE, 0.0)
+            _ = kernel.evaluate_special[True, True](
+                entry,
+                Pointer(to=displacement[0]),
+                initial.unsafe_ptr(),
+                Pointer(to=force[0]),
+                Pointer(to=scratch[0]),
+            )
+        for i in range(SHELL4_MATRIX_SIZE):
+            current[i] = initial[i] - current[i]
+        mats.assembler.add_element_matrix_borrowed(
+            e, elem_free_pool, offset, SHELL4_DOFS, Pointer(to=current[0]), SHELL4_MATRIX_SIZE
+        )
+    swap(mats.assembler.values, mats.k_init)
+    swap(mats.assembler.support_values, mats.support_k_init)
+
+
+def _update_asd_initial_stiffness[
+    capture: Bool = False
+](
+    mut mats: TransientSparseMatrices,
+    mut shell_cache: SurfaceAssemblyCache,
+    shell_indices: List[Int],
+    elem_dof_offsets: List[Int],
+    elem_dof_pool: List[Int],
+    elem_free_pool: List[Int],
+    u: List[Float64],
+):
+    ref cache = shell_cache.shell
+    var displacement = Array[Float64, SHELL4_DOFS](fill=0.0)
+    var local = Array[Float64, SHELL4_DOFS](fill=0.0)
+    var force = Array[Float64, SHELL4_DOFS](fill=0.0)
+    var current = Array[Float64, SHELL4_MATRIX_SIZE](fill=0.0)
+    swap(mats.assembler.values, mats.k_init)
+    swap(mats.assembler.support_values, mats.support_k_init)
+    for e in shell_indices:
+        ref entry = cache.entries[cache.entry_by_element[e]]
+        var index = entry.corotational_index
+        if index < 0:
+            continue
+        var offset = elem_dof_offsets[e]
+        for i in range(SHELL4_DOFS):
+            displacement[i] = u[elem_dof_pool[offset + i]]
+        var frame = cache.corotational[index].local_displacement(
+            Pointer(to=displacement[0]), Pointer(to=local[0])
+        )
+        asd_corotational_response[True](
+            frame,
+            Pointer(to=local[0]),
+            cache.elastic_matrices.unsafe_ptr().unsafe_offset(entry.offset),
+            Pointer(to=current[0]),
+            Pointer(to=force[0]),
+        )
+        ref previous = mats.asd_initial_tangents[index]
+        comptime if capture:
+            previous = current.copy()
+        else:
+            for i in range(SHELL4_MATRIX_SIZE):
+                var delta = current[i] - previous[i]
+                previous[i] = current[i]
+                current[i] = delta
+            mats.assembler.add_element_matrix_borrowed(
+                e, elem_free_pool, offset, SHELL4_DOFS, Pointer(to=current[0]), SHELL4_MATRIX_SIZE
+            )
+            if mats.use_k_init_damp:
+                swap(mats.assembler.values, mats.k_init_damp)
+                # The support contribution is independent of the link filter.
+                var support_count = mats.assembler.support_count
+                mats.assembler.support_count = 0
+                mats.assembler.add_element_matrix_borrowed(
+                    e,
+                    elem_free_pool,
+                    offset,
+                    SHELL4_DOFS,
+                    Pointer(to=current[0]),
+                    SHELL4_MATRIX_SIZE,
+                )
+                mats.assembler.support_count = support_count
+                swap(mats.assembler.values, mats.k_init_damp)
+    swap(mats.assembler.values, mats.k_init)
+    swap(mats.assembler.support_values, mats.support_k_init)
 
 
 def _update_nonlinear_shell_mass(
@@ -1763,13 +1908,6 @@ def run_transient_nonlinear(
             elem_free_pool,
             F_link_scratch,
         )
-        if need_initial_damp_tangent:
-            link_filtered_values(
-                mats.k_init_damp,
-                mats.k_init,
-                mats.k_link_all,
-                mats.k_link_rayleigh,
-            )
         if need_comm_damp_tangent:
             link_filtered_values(
                 mats.k_comm_damp,
@@ -1778,14 +1916,41 @@ def run_transient_nonlinear(
                 mats.k_link_rayleigh,
             )
     else:
-        if need_initial_damp_tangent:
-            copy_values(mats.k_init_damp, mats.k_init)
         if need_comm_damp_tangent:
             copy_values(mats.k_comm_damp, mats.assembler.values)
     if need_comm_tangent:
         mats.support_k_comm = mats.assembler.support_values.copy()
     if rayleigh_beta_k_init != 0.0:
         mats.support_k_init = mats.assembler.support_values.copy()
+        if len(shell_cache.shell.nonlinear) > 0:
+            _replace_nldkgq_initial_stiffness(
+                mats,
+                shell_cache,
+                layered_shell_section_defs,
+                uniaxial_defs,
+                uniaxial_states,
+                shell_elem_indices,
+                elem_dof_offsets,
+                elem_dof_pool,
+                elem_free_pool,
+                u,
+            )
+        if len(shell_cache.shell.corotational) > 0:
+            mats.asd_initial_tangents.resize(
+                len(shell_cache.shell.corotational),
+                Array[Float64, SHELL4_MATRIX_SIZE](fill=0.0),
+            )
+            _update_asd_initial_stiffness[True](
+                mats,
+                shell_cache,
+                shell_elem_indices,
+                elem_dof_offsets,
+                elem_dof_pool,
+                elem_free_pool,
+                u,
+            )
+    if need_initial_damp_tangent:
+        link_filtered_values(mats.k_init_damp, mats.k_init, mats.k_link_all, mats.k_link_rayleigh)
     if do_profile:
         var t_revert_start = Int(perf_counter_ns())
         var revert_start_us = (t_revert_start - t0) // 1000
@@ -2051,7 +2216,7 @@ def run_transient_nonlinear(
     var krylov_rhs_work: List[Float64] = []
     var krylov_qr_columns: List[List[Float64]] = []
     var krylov_qr_rhs: List[Float64] = []
-    var krylov_base_direction: List[Float64] = []
+    var linear_correction: List[Float64] = []
     var step_limit = steps
     var step = 0
     while step < step_limit:
@@ -2323,7 +2488,12 @@ def run_transient_nonlinear(
                     v_trial[i] = (1.0 - gamma / beta) * v_n[i] + dt * (
                         1.0 - 0.5 * gamma / beta
                     ) * a_n[i]
-            for iteration in range(attempt_max_iters):
+            var broyden = attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden
+            var broyden_count = _default_broyden_count(attempt_broyden_count)
+            var max_updates = (
+                attempt_max_iters * (1 + broyden_count) if broyden else attempt_max_iters
+            )
+            for iteration in range(max_updates + Int(broyden and attempt_test_mode == 2)):
                 var iter_closed = False
                 var use_imposed_predictor = (
                     iteration == 0 and use_penalty and len(mats.supports.dofs) > 0
@@ -2463,7 +2633,6 @@ def run_transient_nonlinear(
                         frame_assemble_stiffness,
                         asm_end_us,
                     )
-                var broyden_refresh_interval = _default_broyden_count(attempt_broyden_count)
                 var krylov_max_dim = attempt_krylov_max_dim
                 if krylov_max_dim > free_count:
                     krylov_max_dim = free_count
@@ -2471,9 +2640,7 @@ def run_transient_nonlinear(
                 if attempt_algorithm_mode == NonlinearAlgorithmMode.Newton:
                     if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                         need_tangent_matrix = (
-                            not tangent_initialized
-                            or broyden_refresh_interval <= 1
-                            or len(broyden_history_s) >= broyden_refresh_interval
+                            not tangent_initialized or len(broyden_history_z) == broyden_count
                         )
                     elif attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
                         need_tangent_matrix = (
@@ -2617,6 +2784,16 @@ def run_transient_nonlinear(
 
                 if len(mats.updating_shell_masses) > 0:
                     _update_nonlinear_shell_mass(mats, shell_cache, u)
+                if len(mats.asd_initial_tangents) > 0:
+                    _update_asd_initial_stiffness(
+                        mats,
+                        shell_cache,
+                        shell_elem_indices,
+                        elem_dof_offsets,
+                        elem_dof_pool,
+                        elem_free_pool,
+                        u,
+                    )
                 _assemble_transient_residual(
                     mats,
                     P_ext_f,
@@ -2631,9 +2808,9 @@ def run_transient_nonlinear(
                 if use_imposed_predictor:
                     swap(v_trial, predictor_v)
                     swap(a_trial, predictor_a)
-                if attempt_test_mode == 2:
+                if attempt_test_mode == 2 and (not broyden or len(broyden_history_z) > 0):
                     var residual_norm = sqrt(sum_sq_float64_contiguous(R_f, free_count))
-                    if residual_norm <= attempt_tol:
+                    if residual_norm <= attempt_tol or iteration == max_updates:
                         if do_profile and not iter_closed:
                             var t_iter_end = Int(perf_counter_ns())
                             var iter_end_us = (t_iter_end - t0) // 1000
@@ -2644,11 +2821,14 @@ def run_transient_nonlinear(
                                 frame_nonlinear_iter,
                                 iter_end_us,
                             )
-                        converged = True
+                        converged = residual_norm <= attempt_tol
                         break
 
                 var effective_matrix_changed = (
-                    need_tangent_matrix or not k_eff_initialized or has_zero_length_dampers
+                    need_tangent_matrix
+                    or not k_eff_initialized
+                    or has_zero_length_dampers
+                    or len(mats.asd_initial_tangents) > 0
                 )
 
                 var direct_newton_solve = (
@@ -2754,7 +2934,7 @@ def run_transient_nonlinear(
                 var max_diff = 0.0
                 var max_u = 0.0
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
-                    _copy_nonlinear_vector(krylov_base_direction, du_f, free_count)
+                    _copy_nonlinear_vector(linear_correction, du_f, free_count)
                     if has_coupled_elements:
                         krylov_apply_qr_acceleration(
                             du_f,
@@ -2793,6 +2973,9 @@ def run_transient_nonlinear(
                         for i in range(free_count):
                             lu_rhs[i] = delta_residual[i]
                         solve(backend, lu_rhs, current_z)
+                        # Newmark::update leaves X at the auxiliary SOE
+                        # solve for the residual difference.
+                        _copy_nonlinear_vector(linear_correction, current_z, free_count)
                         _broyden_update_direction(
                             du_f,
                             broyden_history_s,
@@ -2813,10 +2996,10 @@ def run_transient_nonlinear(
                         max_u = abs_val
                 # OpenSees keeps the linear correction in the SOE during the
                 # Krylov update. CTestNormDispIncr reads that correction.
-                ref test_update = (
-                    krylov_base_direction if attempt_algorithm_tag
-                    == AnalysisAlgorithmTag.KrylovNewton else du_f
-                )
+                ref test_update = linear_correction if (
+                    attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
+                    or (broyden and not need_tangent_matrix)
+                ) else du_f
                 var disp_incr_norm = sqrt(sum_sq_float64_contiguous(test_update, free_count))
                 var energy_incr = 0.0
 
@@ -3122,18 +3305,15 @@ def run_transient_nonlinear(
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                     broyden_history_s.append(_copy_vector(du_f, free_count))
                 elif attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
-                    krylov_history.push(krylov_base_direction, du_f, free_count)
+                    krylov_history.push(linear_correction, du_f, free_count)
                 reaction_internal_current = assembled_at_trial
 
-                if attempt_test_mode == 1 or relative_disp_mode:
+                var test_after_update = not broyden or not need_tangent_matrix
+                if test_after_update and (attempt_test_mode == 1 or relative_disp_mode):
                     var passes_disp_test = disp_incr_norm <= attempt_tol
                     if relative_disp_mode:
-                        ref correction = (
-                            krylov_base_direction if attempt_algorithm_tag
-                            == AnalysisAlgorithmTag.KrylovNewton else du_f
-                        )
                         passes_disp_test = relative_disp_test.accepts(
-                            relative_disp_test.norm(correction, free_count),
+                            relative_disp_test.norm(test_update, free_count),
                             first_disp_norm,
                             iteration + 1,
                             attempt_max_iters,
@@ -3152,7 +3332,7 @@ def run_transient_nonlinear(
                             )
                         converged = True
                         break
-                elif attempt_test_mode == 3:
+                elif test_after_update and attempt_test_mode == 3:
                     if energy_incr <= attempt_tol:
                         if do_profile and not iter_closed:
                             var t_iter_end = Int(perf_counter_ns())
@@ -3166,7 +3346,7 @@ def run_transient_nonlinear(
                             )
                         converged = True
                         break
-                elif attempt_test_mode == 0:
+                elif test_after_update and attempt_test_mode == 0:
                     if max_diff <= attempt_tol:
                         if do_profile and not iter_closed:
                             var t_iter_end = Int(perf_counter_ns())

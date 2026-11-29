@@ -19,7 +19,8 @@ and the effective Newmark matrix is
     K_eff = k_tangent (+ k_zero_length_damp) (+ a1 * C) + a0 * mass.
 """
 
-from std.collections import List
+from std.collections import Array, List
+from elements.shell4 import SHELL4_MATRIX_SIZE
 
 from solver.run_case.analysis.penalty import PenaltyConstraints
 from solver.run_case.analysis.support_motion import SupportKinematics
@@ -43,6 +44,7 @@ struct TransientSparseMatrices(Movable):
     var k_damp: List[Float64]
     var k_current_damp: List[Float64]
     var k_init: List[Float64]
+    var asd_initial_tangents: List[Array[Float64, SHELL4_MATRIX_SIZE]]
     var k_init_damp: List[Float64]
     var k_comm: List[Float64]
     var k_comm_damp: List[Float64]
@@ -88,6 +90,7 @@ struct TransientSparseMatrices(Movable):
         self.k_damp = []
         self.k_current_damp = []
         self.k_init = []
+        self.asd_initial_tangents = []
         self.k_init_damp = []
         self.k_comm = []
         self.k_comm_damp = []

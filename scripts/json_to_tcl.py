@@ -577,8 +577,8 @@ def _algorithm_cmd(algorithm_name, cfg):
     if algorithm_name == "ModifiedNewtonInitial":
         return "ModifiedNewton -initial"
     if algorithm_name == "Broyden":
-        count = int(cfg.get("broyden_count", algorithm_options.get("max_iters", 8)))
-        return f"Broyden {count}"
+        count = int(cfg.get("broyden_count", algorithm_options.get("max_iters", 10)))
+        return f"Broyden -count {count}"
     if algorithm_name == "NewtonLineSearch":
         eta = float(cfg.get("line_search_eta", algorithm_options.get("alpha", 0.8)))
         return f"NewtonLineSearch {eta}"

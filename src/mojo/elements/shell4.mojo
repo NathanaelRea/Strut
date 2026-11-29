@@ -397,6 +397,7 @@ def compact_shell_matrix(matrix: MutPointer[Float64, _], dof_count: Int):
 def shell4_layered_stiffness_and_residual[
     tangent: Bool,
     incremental: Bool = False,
+    include_geometric_tangent: Bool = incremental,
 ](
     sec_def: LayeredShellSectionDef,
     uniaxial_defs: Pointer[UniMaterialDef, _],
@@ -459,7 +460,7 @@ def shell4_layered_stiffness_and_residual[
         comptime if tangent:
             _add_gauss_tangent(point, d, matrix, ktt, dvol)
 
-            comptime if incremental:
+            comptime if include_geometric_tangent:
                 var dx = geometric.unsafe_offset(gp * 48)
                 var dy = dx.unsafe_offset(24)
                 for i in range(24):
