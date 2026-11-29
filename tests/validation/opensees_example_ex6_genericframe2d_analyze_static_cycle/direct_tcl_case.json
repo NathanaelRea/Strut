@@ -8,5 +8,5 @@
     "Ex6.genericFrame2D.analyze.Static.Cycle.tcl"
   ],
   "replay_tcl": "live",
-  "disabled_reason": "OpenSees emits 780 displacement rows and Strut emits 770. At analyze call 55 OpenSees returns 0 and Strut returns -3. Strut also skips exact-zero DisplacementControl increments that OpenSees commits."
+  "disabled_reason": "Both engines record 780 displacement rows. At analyze call 32 with Newton and EnergyIncr, OpenSees converges in three iterations and Strut returns -3. The script's SSEle1sec1.out fiber recorder is also unsupported."
 }

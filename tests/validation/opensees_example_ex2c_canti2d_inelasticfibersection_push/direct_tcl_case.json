@@ -3,5 +3,5 @@
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_2c_nonlinear_cantilever_column_inelastic_uniaxial_materials_in_fiber_section/Ex2c.Canti2D.InelasticFiberSection.Push.tcl",
   "tcl_source_version": "3.7.1",
   "enabled": false,
-  "disabled_reason": "Full-precision section_force element 1 section 5 mismatch, component 2. OpenSees -5.682891e-04, Strut -1.698757e-10, absolute error 5.683e-04, relative error 1.000e+00."
+  "disabled_reason": "Both engines record 20 rows. The final section 5 moment is -5.682891e-4 in OpenSees and -2.612824e-5 in Strut. Tightening the OpenSees tests by 1e-4 changes the final moment to -1.170949e-3 and the axial displacement history by up to 5.044e-9. Changing its linear solver to FullGeneral changes the axial displacement history by only 1.735e-16."
 }

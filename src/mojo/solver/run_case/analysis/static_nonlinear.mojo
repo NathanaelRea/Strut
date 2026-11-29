@@ -243,7 +243,7 @@ def _solve_displacement_control_augmented_from_factorized_backend(
     else:
         control_rhs = rhs_solve[control_free]
         denom = load_solve[control_free]
-    if abs(denom) <= 1.0e-14:
+    if denom == 0.0:
         return False
     var delta_lambda = (control_rhs - disp_constraint_rhs) / denom
     if len(solution_aug) != free_count + 1:
@@ -3031,10 +3031,10 @@ def run_static_nonlinear_displacement_control(
         abort("DisplacementControl cutback must be in (0, 1)")
     if max_cutbacks < 0:
         abort("DisplacementControl max_cutbacks must be >= 0")
-    if min_du <= 0.0:
-        abort("DisplacementControl min_du must be > 0")
-    if analysis.has_integrator_max_du and analysis.integrator_max_du <= 0.0:
-        abort("DisplacementControl max_du must be > 0")
+    if min_du < 0.0:
+        abort("DisplacementControl min_du must be >= 0")
+    if analysis.has_integrator_max_du and analysis.integrator_max_du < 0.0:
+        abort("DisplacementControl max_du must be >= 0")
 
     var has_explicit_targets = not hs_active and analysis.integrator_targets_count > 0
     var target_disps: List[Float64] = []
@@ -3092,8 +3092,16 @@ def run_static_nonlinear_displacement_control(
     sol_aug.resize(aug_size, 0.0)
     var aug_load_column_free: List[Float64] = []
     aug_load_column_free.resize(free_count, 0.0)
-    for i in range(free_count):
-        aug_load_column_free[i] = -load_scale_derivative * F_pattern_free[i]
+    var establish_reference = (
+        not hs_active
+        and len(pattern_element_loads) == 0
+        and len(session.displacement_reference) != free_count
+    )
+    if not hs_active and len(session.displacement_reference) == free_count:
+        _copy_nonlinear_vector(aug_load_column_free, session.displacement_reference)
+    else:
+        for i in range(free_count):
+            aug_load_column_free[i] = -load_scale_derivative * F_pattern_free[i]
     var hs_reference: List[Float64] = []
     var hs_prior: List[Float64] = []
     var has_session_hs_reference = len(session.hs_reference) == free_count
@@ -3325,6 +3333,7 @@ def run_static_nonlinear_displacement_control(
         var step_converged_iters = 0
         var step_accepted_attempt = 0
         var displacement_updates = 0
+        var failure_status = -3
         # Even a zero increment takes a predictor and equilibrium corrections.
         var zero_increment = not hs_active and not has_explicit_targets and current_du_step == 0.0
         while True:
@@ -3361,6 +3370,7 @@ def run_static_nonlinear_displacement_control(
                 if not continuation_active:
                     current_retry_attempt_count = bulk_retry_attempt_count
                 for attempt in range(current_retry_attempt_count):
+                    failure_status = -3
                     if attempt > 0 or cutback_idx > 0:
                         _copy_nonlinear_vector(u, u_base)
                         _copy_nonlinear_vector(force_basic_q, force_basic_q_base)
@@ -3903,6 +3913,21 @@ def run_static_nonlinear_displacement_control(
                                 # DisplacementControl::newStep advances in
                                 # the reference-load direction. The first
                                 # corrector resolves the residual.
+                                if establish_reference:
+                                    # domainChanged() forms the reference from
+                                    # the unbalance at the committed time plus one.
+                                    var unit_load_scale = load_scale_derivative * (
+                                        load_factor + 1.0
+                                    )
+                                    for i in range(free_count):
+                                        aug_load_column_free[i] = F_int[free[i]] - (
+                                            F_const_free[i] + unit_load_scale * F_pattern_free[i]
+                                        )
+                                    if session.enabled:
+                                        _copy_nonlinear_vector(
+                                            session.displacement_reference, aug_load_column_free
+                                        )
+                                    establish_reference = False
                                 for i in range(free_count):
                                     R_f[i] = 0.0
                             solved = _solve_displacement_control_augmented_from_factorized_backend(
@@ -3927,6 +3952,8 @@ def run_static_nonlinear_displacement_control(
                                 solve_nl_end_us,
                             )
                         if not solved:
+                            if is_predictor:
+                                failure_status = -2
                             break
                         if iteration_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
                             _copy_nonlinear_vector(krylov_base_sol_aug, sol_aug, free_count + 1)
@@ -4286,10 +4313,12 @@ def run_static_nonlinear_displacement_control(
                     elif adaptive_du:
                         du_last_iters = displacement_updates
                     load_factor = lambda_base
-                    session.fail(step, lambda_base)
+                    session.fail(step, lambda_base, status=failure_status)
                     break
                 if hs_active:
                     abort("static_nonlinear did not converge (HSConstraint)")
+                if failure_status == -2:
+                    abort("static_nonlinear did not converge (DisplacementControl predictor)")
                 abort("static_nonlinear did not converge (DisplacementControl)")
 
             var committed_load_scale = load_scale_derivative * load_factor

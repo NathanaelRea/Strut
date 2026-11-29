@@ -120,7 +120,7 @@ algorithm Newton
 integrator DisplacementControl 2 1 0.1
 analysis Static
 analyze 1
-integrator DisplacementControl 2 1 0
+integrator DisplacementControl 2 1 0 1 0 0
 analyze 2
 integrator DisplacementControl 2 1 -0.05
 analyze 1
@@ -131,6 +131,37 @@ analyze 1
     rows = (out / "__strut_domains/1/disp.out").read_text().split()
     assert list(map(float, rows)) == pytest.approx([0.1, 0.1, 0.1, 0.05])
     assert (out / "__strut_query_analyze.out").read_text().split() == ["0", "0", "0"]
+
+
+def test_session_reports_displacement_control_predictor_failure(tmp_path):
+    script = tmp_path / "model.tcl"
+    script.write_text(
+        """model basic -ndm 2 -ndf 3
+node 1 0 0
+node 2 0 0
+fix 1 1 1 1
+fix 2 0 0 1
+uniaxialMaterial Elastic 1 10
+element zeroLength 1 1 2 -mat 1 1 -dir 1 2
+pattern Plain 1 Linear {load 2 0 1 0}
+recorder Node -file disp.out -node 2 -dof 2 disp
+constraints Plain
+numberer Plain
+system BandGeneral
+test NormDispIncr 1e-12 3
+algorithm Newton
+integrator DisplacementControl 2 1 0.1
+analysis Static
+analyze 1
+integrator DisplacementControl 2 2 0.1
+analyze 1
+""",
+        encoding="utf-8",
+    )
+    out = _run_live(tmp_path, script)
+    assert (out / "__strut_query_analyze.out").read_text().split() == ["-2", "0"]
+    rows = (out / "__strut_domains/1/disp.out").read_text().split()
+    assert list(map(float, rows)) == pytest.approx([0.1])
 
 
 def test_session_reverts_failed_transient_step_before_retry(tmp_path):

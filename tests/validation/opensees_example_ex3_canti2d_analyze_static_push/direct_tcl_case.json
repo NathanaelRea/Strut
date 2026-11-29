@@ -9,5 +9,5 @@
     "Ex3.Canti2D.analyze.Static.Push.tcl"
   ],
   "replay_tcl": "live",
-  "disabled_reason": "Live replay restores 62 rows on both sides. At analyze call 8, OpenSees returns 0 and Strut returns -3. OpenSees also records a nonzero base reaction moment under gravity (2.2 at row 1 versus 0)."
+  "disabled_reason": "Both engines record 62 commits and match all 30 analyze statuses. FCol.out addresses nonexistent element 2, so OpenSees emits time-only rows and Strut emits no file."
 }

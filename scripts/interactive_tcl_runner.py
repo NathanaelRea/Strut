@@ -701,7 +701,7 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
         if session_result is not None:
             status = session_result["status"]
             committed_steps = session_result["steps"]
-            if status == -3:
+            if status != 0:
                 self._restore_analysis(previous, previous_stages, previous_last_steps)
                 if committed_steps:
                     self._failed_load_control = failed_retry
@@ -779,6 +779,11 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
                 (str(committed_steps), *args[1:]), previous["current_time"]
             )
         self._failed_load_control = failed_load_control
+        if (
+            hs_result is None
+            and "DisplacementControl predictor" in result.stdout + result.stderr
+        ):
+            return "-2"
         return "-3"
 
     def _commit_session_time(

@@ -4,5 +4,5 @@
   "tcl_source_version": "3.7.1",
   "enabled": false,
   "replay_tcl": "live",
-  "disabled_reason": "OpenSees stopped after 10 gravity rows. The first lateral analyze call returned -2 and all four retries failed. Strut returned 0 and committed 50 lateral steps (60 total rows)."
+  "disabled_reason": "Both engines record ten gravity commits and return 0, -2, -2, -2, -2, -2 from the six analyze calls. The oversized lateral load is discarded. FCol.out addresses nonexistent element 2, so OpenSees emits time-only rows and Strut emits no file."
 }

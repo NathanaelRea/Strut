@@ -8,5 +8,5 @@
     "Ex8.genericFrame3D.analyze.Static.Cycle.tcl"
   ],
   "replay_tcl": "live",
-  "disabled_reason": "OpenSees commits the ten exact-zero DisplacementControl increments at duplicate cycle waypoints (7,800 rows versus 7,790). Strut omits these stages because its solver rejects du=0. Published fiber stress/strain recorders are also unsupported."
+  "disabled_reason": "Both engines record 7,800 displacement rows and match 7,791 analyze statuses. The published SSconcEle1sec1.out and SSreinfEle1sec1.out fiber stress/strain recorders are unsupported."
 }

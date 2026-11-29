@@ -171,6 +171,27 @@ def test_json_to_tcl_emits_static_nonlinear_displacement_control_fallback_loop()
     assert "\nset strut_dc_ok [analyze 2]\n" not in text
 
 
+def test_json_to_tcl_preserves_zero_displacement_control_steps():
+    case = _base_uniform_case()
+    case["analysis"] = {
+        "type": "static_nonlinear",
+        "steps": 3,
+        "integrator": {
+            "type": "DisplacementControl",
+            "node": 2,
+            "dof": 1,
+            "du": 0.0,
+            "min_du": 0.0,
+            "max_du": 0.0,
+        },
+    }
+    text = _run_json_to_tcl(case)
+    assert "set strut_dc_targets {0.0 0.0 0.0}\n" in text
+    assert "set strut_dc_try_du 0.0\n" in text
+    assert "abs($strut_dc_remaining)" not in text
+    assert "    break\n  }\n}\n" in text
+
+
 def test_json_to_tcl_emits_ordered_solver_chain_retry_algorithms():
     case = _base_uniform_case()
     case["analysis"]["solver_chain"] = [
