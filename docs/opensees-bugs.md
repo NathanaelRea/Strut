@@ -53,6 +53,20 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** reproduced.
 - **Tests:** the nonlinear cyclic case has positive solid density.
 
+## SSPquadUP's stabilization mapping has four unused columns
+
+- **Source:** `element/UWelements/SSPquadUP.cpp:1133,1207` and `matrix/Matrix.cpp:944–947`.
+- **Effect:** the 2-by-12 mapping is passed to a triple product that writes an 8-by-8 matrix. The release build uses the first eight columns. Builds with `_G3DEBUG` reject the dimension mismatch and leave the stabilization matrix zero.
+- **Strut:** computes the release build's eight-column product.
+- **Tests:** `strut_parity_geo_sspquadup_cyclic` exercises solid stabilization on a distorted quadrilateral with independent top-node displacements.
+
+## SSPquadUP channel serialization loses stabilization and side pressures
+
+- **Source:** `element/UWelements/SSPquadUP.cpp:238,244–247,794–809,862–877`.
+- **Effect:** `sendSelf()` omits the pressure stabilization coefficient. `recvSelf()` reads pressures into `P` while assembly reads the separate side-pressure fields. A newly created receiver retains zero for both inputs.
+- **Strut:** retains these inputs from its case file. There is no OpenSees channel serialization path.
+- **Tests:** the serial cyclic fixture exercises both inputs without channel serialization.
+
 ## SSPquadUP uses the current stiffness for all Rayleigh stiffness terms
 
 - **Source:** `element/UWelements/SSPquadUP.cpp:423–444`.
