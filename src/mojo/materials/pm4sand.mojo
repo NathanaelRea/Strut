@@ -1,4 +1,5 @@
 from std.collections import Array
+from materials.pm4silt import PM4SiltProperties
 from std.math import abs, asin, exp, floor, log, pow, sin, sqrt
 
 # PM4Sand uses xx, yy, xy in a compression-positive convention.
@@ -166,6 +167,7 @@ def pm4sand_flow(
     fabric: PM4SandTensor,
     shear: Float64,
     relative_density: Float64,
+    silt: Optional[PM4SiltProperties] = None,
 ) -> PM4SandFlow:
     var p = max(0.5 * pm4sand_trace(stress), history.pressure_min)
     var ksi = pm4sand_state_parameter(
@@ -180,6 +182,12 @@ def pm4sand_flow(
     var nd = props.dilation_exponent
     var mb = props.critical_ratio * exp(-nb * ksi if ksi <= 0.0 else -nb / 4.0 * ksi)
     var md = props.critical_ratio * exp(nd * ksi if ksi <= 0.0 else nd * 4.0 * ksi)
+    if silt:
+        ref variant = silt.value()
+        ksi = variant.state_parameter(relative_density, p, props.atmospheric_pressure)
+        var ratios = variant.surface_ratios(ksi, p, props.critical_ratio, nb, nd)
+        mb = ratios[0]
+        md = ratios[1]
     var n = pm4sand_yield_normal(stress, alpha)
     var b = (PM4SAND_ROOT_HALF * (mb - props.yield_ratio)) * n - alpha
     var ad = (PM4SAND_ROOT_HALF * (md - props.yield_ratio)) * n - alpha
@@ -189,7 +197,9 @@ def pm4sand_flow(
     var zpeak = history.fabric_peak
     var zcum = history.fabric_accumulated
     var peak_1 = zpeak / (zcum + zmax / 5.0)
-    var peak_2 = min(zpeak / (zcum + zmax / 100.0), 1.0 - 1e-10)
+    var peak_2 = zpeak / (zcum + zmax / 100.0)
+    if not silt:
+        peak_2 = min(peak_2, 1.0 - 1e-10)
     var pressure_gap = max(history.fabric_pressure - p, 0.0)
     var pressure_fraction = pressure_gap / (pressure_gap + history.pressure_min)
     var cg1 = props.hardening / 200.0
@@ -225,7 +235,7 @@ def pm4sand_flow(
         var cpzp = 1.0
         if history.fabric_pressure != 0.0:
             cpzp = 1.0 / (1.0 + pow(2.5 * p / history.fabric_pressure, 5.0))
-        var cpmin = 1.0 / (1.0 + pow(history.dilation_pressure_min / p, 2.0))
+        var cpmin = 1.0 if silt else 1.0 / (1.0 + pow(history.dilation_pressure_min / p, 2.0))
         var czin2 = (1.0 + czin * (zcum - zpeak) / 3.0 / zmax) / (
             1.0 + 3.0 * czin * (zcum - zpeak) / 3.0 / zmax
         )
@@ -254,6 +264,22 @@ def pm4sand_flow(
                 * (2.0 * history.pressure_min - p)
                 / history.pressure_min,
             )
+    elif silt:
+        kp = max(0.0, kp)
+        var scaled_state = ksi / silt.value().compression_index
+        var hp = props.contraction * exp(-0.7 + 0.2 * pow(max(3.0 - scaled_state, 0.0), 2.0))
+        var c = 1.0 - peak_2
+        var cdz = (1.0 - c * sqrt(2.0) * zpeak / zmax) * (zmax / (zmax + c * zcum))
+        var cwet = min(
+            1.0,
+            1.0 / (1.0 + pow(0.02 / bounding_normal, 4.0))
+            + 1.0 / (1.0 + pow(scaled_state / 0.1, 2.0)),
+        )
+        var adc = props.dilation_scale * (1.0 + max(zn, 0.0)) / (hp * cdz * cwet)
+        var cin = max(zn, 0.0) * sqrt(2.0) / zmax
+        d = min(adc * pow(reversal_normal + cin, 2.0), props.dilation_scale)
+        d = d * dilation_normal / (dilation_normal + 0.10)
+        d *= min(1.0, max(0.0, (p - 2.0 * history.pressure_min) / (6.0 * history.pressure_min)))
     else:
         kp = max(0.0, kp)
         var hp = props.contraction * exp(-0.7 + 7.0 * pow(max(0.5 - ksi, 0.0), 2.0))
@@ -320,6 +346,7 @@ struct PM4SandDefinition(ImplicitlyCopyable, Movable):
     var scheme: Int
     var tangent_type: Int
     var tolerance: Float64
+    var silt: Optional[PM4SiltProperties]
 
 
 struct PM4SandState(ImplicitlyCopyable, Movable):
@@ -406,38 +433,46 @@ struct PM4SandState(ImplicitlyCopyable, Movable):
         var original = self.committed.stress
         var raw_pressure = 0.5 * pm4sand_trace(original)
         var atmospheric = self.definition.flow.atmospheric_pressure
-        self.history.pressure_min = max(raw_pressure / 200.0, atmospheric / 200.0)
-        self.history.dilation_pressure_min = 10.0 * self.history.pressure_min
-        var pressure = max(raw_pressure, self.history.pressure_min)
-        var ksi = pm4sand_state_parameter(
-            self.definition.initial_relative_density,
-            pressure,
-            self.history.pressure_min,
-            atmospheric,
-            self.definition.flow.bolton_q,
-            self.definition.flow.bolton_r,
-        )
-        if self.definition.flow.fabric_limit < 0.0:
-            self.definition.flow.fabric_limit = min(0.7 * exp(-6.1 * ksi), 20.0)
-        var nb = self.definition.flow.bounding_exponent
-        var nd = self.definition.flow.dilation_exponent
-        var mc = self.definition.flow.critical_ratio
-        self.bounding_ratio = mc * exp(-nb * ksi if ksi < 0.0 else -nb / 4.0 * ksi)
-        self.dilation_ratio = mc * exp(nd * ksi if ksi < 0.0 else nd * 4.0 * ksi)
-        if self.definition.flow.dilation_scale < 0.0:
-            if ksi >= 0.0:
-                self.definition.flow.dilation_scale = 1.24
-            elif self.bounding_ratio > 2.0:
-                self.definition.flow.dilation_scale = 1.5
-            else:
-                self.definition.flow.dilation_scale = (
-                    2.5
-                    * (asin(self.bounding_ratio / 2.0) - asin(mc / 2.0))
-                    / (self.bounding_ratio - self.dilation_ratio)
-                )
+        var pressure: Float64
+        var projection_min: Float64
+        if self.definition.silt:
+            projection_min = atmospheric / 200.0
+            pressure = max(raw_pressure, projection_min)
+            self._initialize_silt(original[1], pressure)
+        else:
+            self.history.pressure_min = max(raw_pressure / 200.0, atmospheric / 200.0)
+            self.history.dilation_pressure_min = 10.0 * self.history.pressure_min
+            pressure = max(raw_pressure, self.history.pressure_min)
+            var ksi = pm4sand_state_parameter(
+                self.definition.initial_relative_density,
+                pressure,
+                self.history.pressure_min,
+                atmospheric,
+                self.definition.flow.bolton_q,
+                self.definition.flow.bolton_r,
+            )
+            if self.definition.flow.fabric_limit < 0.0:
+                self.definition.flow.fabric_limit = min(0.7 * exp(-6.1 * ksi), 20.0)
+            var nb = self.definition.flow.bounding_exponent
+            var nd = self.definition.flow.dilation_exponent
+            var mc = self.definition.flow.critical_ratio
+            self.bounding_ratio = mc * exp(-nb * ksi if ksi < 0.0 else -nb / 4.0 * ksi)
+            self.dilation_ratio = mc * exp(nd * ksi if ksi < 0.0 else nd * 4.0 * ksi)
+            if self.definition.flow.dilation_scale < 0.0:
+                if ksi >= 0.0:
+                    self.definition.flow.dilation_scale = 1.24
+                elif self.bounding_ratio > 2.0:
+                    self.definition.flow.dilation_scale = 1.5
+                else:
+                    self.definition.flow.dilation_scale = (
+                        2.5
+                        * (asin(self.bounding_ratio / 2.0) - asin(mc / 2.0))
+                        / (self.bounding_ratio - self.dilation_ratio)
+                    )
+            projection_min = self.history.pressure_min
         var initial = pm4sand_initialize_stress(
             original,
-            self.history.pressure_min,
+            projection_min,
             max(self.bounding_ratio, self.dilation_ratio),
             self.definition.flow.yield_ratio,
         )
@@ -447,8 +482,8 @@ struct PM4SandState(ImplicitlyCopyable, Movable):
         self.committed.fabric = _ZERO
         self.history.fabric_accumulated = 0.0
         self.history.fabric_peak = self.definition.flow.fabric_limit / 100000.0
-        self.history.fabric_pressure = pressure / 100.0
-        self.history.apparent_reversal = _ZERO
+        self.history.fabric_pressure = max(pressure, self.history.pressure_min) / 100.0
+        self.history.apparent_reversal = initial.backstress if self.definition.silt else _ZERO
         self.history.previous_reversal = _ZERO
         self.history.true_reversal = initial.backstress
         self.history.fabric_at_reversal = _ZERO
@@ -461,6 +496,41 @@ struct PM4SandState(ImplicitlyCopyable, Movable):
         self._refresh_secondary_tangent()
         self.committed_history = self.history
 
+    def _initialize_silt(mut self, vertical_stress: Float64, pressure: Float64):
+        ref silt = self.definition.silt.value()
+        ref flow = self.definition.flow
+        var atmosphere = flow.atmospheric_pressure
+        var mc = flow.critical_ratio
+        if silt.strength_factor <= 0.0:
+            silt.strength_factor = 1.0
+        if silt.strength <= 0.0:
+            silt.strength = silt.strength_ratio * vertical_stress
+        else:
+            silt.strength_ratio = silt.strength / vertical_stress
+        silt.critical_pressure = 2.0 * silt.strength / mc
+        var maximum_ratio = 2.0 * sin(60.0 / 180.0 * 3.14159265359)
+        silt.bounding_constant = 1.0 / (pow(maximum_ratio / mc, 1.0 / flow.bounding_exponent) - 1.0)
+        var minimum = min(pressure, silt.critical_pressure / 8.0)
+        if silt.maximum_ru >= 0.0:
+            silt.maximum_ru = min(0.99, silt.maximum_ru)
+            minimum = (1.0 - silt.maximum_ru) * pressure / 2.0
+        self.history.pressure_min = max(minimum, atmosphere / 200.0)
+        if flow.fabric_limit < 0.0:
+            flow.fabric_limit = min(20.0, max(10.0, 40.0 * silt.strength_ratio))
+        if flow.fabric_dilation < 0.0:
+            flow.fabric_dilation = min(1.3, 0.5 + 1.2 * max(silt.strength_ratio - 0.25, 0.0))
+        silt.critical_void_ratio = self.initial_void_ratio + silt.compression_index * log(
+            101.3 * 2.0 * silt.strength / mc / atmosphere
+        )
+        var ksi = silt.state_parameter(
+            self.initial_void_ratio, max(pressure, self.history.pressure_min), atmosphere
+        )
+        var ratios = silt.surface_ratios(
+            ksi, pressure, mc, flow.bounding_exponent, flow.dilation_exponent
+        )
+        self.bounding_ratio = ratios[0]
+        self.dilation_ratio = ratios[1]
+
     def _update_moduli(mut self, stress: PM4SandTensor, elastic_stage: Bool):
         var atmospheric = self.definition.flow.atmospheric_pressure
         var pressure = max(0.5 * pm4sand_trace(stress), self.history.pressure_min)
@@ -472,13 +542,34 @@ struct PM4SandState(ImplicitlyCopyable, Movable):
                 1.0, pow(self.history.stress_ratio / self.bounding_ratio, 4.0)
             )
             var z = self.history.fabric_accumulated / self.definition.flow.fabric_limit
+            var pressure_factor = sqrt(pressure / atmospheric)
+            if self.definition.silt:
+                pressure_factor = pow(
+                    pressure / atmospheric, self.definition.silt.value().pressure_exponent
+                )
             shear *= (
-                sqrt(pressure / atmospheric)
+                pressure_factor
                 * ratio_factor
                 * (1.0 + z)
                 / (1.0 + z * self.definition.modulus_degradation)
             )
-            if self.post_shake:
+            if self.post_shake and self.definition.silt:
+                ref silt = self.definition.silt.value()
+                var zcum = self.history.fabric_accumulated
+                var shear_min = (
+                    8.0
+                    * pressure
+                    / silt.compression_index
+                    / (
+                        1.0
+                        + (silt.reconsolidation - 1.0)
+                        * (zcum / (zcum + self.definition.flow.fabric_limit))
+                    )
+                )
+                shear *= 1.0 - (1.0 - shear_min / shear) * pow(
+                    max(1.0 - self.history.stress_ratio / self.dilation_ratio, 0.0), 0.25
+                )
+            elif self.post_shake:
                 var zcum = self.history.fabric_accumulated
                 var p_sed = (
                     self.definition.sediment_pressure
@@ -491,7 +582,9 @@ struct PM4SandState(ImplicitlyCopyable, Movable):
                     + (1.0 - minimum) * (0.5 * pm4sand_trace(stress) / 20.0 / (p_sed + 1e-10)),
                     1.0,
                 )
-        if self.definition.poisson == 0.5:
+        if self.definition.poisson == 0.5 or (
+            self.definition.silt and self.definition.poisson > 0.5
+        ):
             self.definition.poisson = 0.4999
         var nu = self.definition.poisson
         self.bulk = (2.0 / 3.0) * (1.0 + nu) / (1.0 - 2.0 * nu) * shear
@@ -510,6 +603,8 @@ struct PM4SandState(ImplicitlyCopyable, Movable):
         var void_ratio = self.initial_void_ratio - (1.0 + self.initial_void_ratio) * pm4sand_trace(
             strain
         )
+        if self.definition.silt:
+            return void_ratio
         return (emax - void_ratio) / (emax - self.definition.minimum_void_ratio)
 
     def _flow(mut self, point: PM4SandPoint, density: Float64, shear: Float64) -> PM4SandFlow:
@@ -521,6 +616,7 @@ struct PM4SandState(ImplicitlyCopyable, Movable):
             point.fabric,
             shear,
             density,
+            self.definition.silt,
         )
         self.bounding_ratio = flow.bounding_ratio
         self.dilation_ratio = flow.dilation_ratio
@@ -536,11 +632,16 @@ struct PM4SandState(ImplicitlyCopyable, Movable):
         stale_fabric: PM4SandTensor,
         fabric_alpha: PM4SandTensor,
         fabric_base: PM4SandTensor,
+        bound_modulus: Bool = False,
     ) -> PM4SandIncrement:
         var flow = self._flow(point, density, self.shear)
         var ratio = pm4sand_deviator(point.stress) / pressure
         var nr = _dot(flow.normal, ratio)
         var denominator = flow.plastic_modulus + 2.0 * self.shear - self.bulk * flow.dilatancy * nr
+        if bound_modulus and denominator < 0.0:
+            var kp = -0.5 * (2.0 * self.shear - self.bulk * flow.dilatancy * nr)
+            denominator = kp + 2.0 * self.shear - self.bulk * flow.dilatancy * nr
+            flow.hardening = 1.5 * kp / (pressure * _dot(flow.bounding_distance, flow.normal))
         if abs(denominator) < 1e-10:
             return PM4SandIncrement(
                 PM4SandPoint(_ZERO, _ZERO, _ZERO, neutral_strain), self.multiplier
@@ -776,6 +877,7 @@ struct PM4SandState(ImplicitlyCopyable, Movable):
                 fabric1,
                 original.alpha,
                 original.fabric,
+                Bool(self.definition.silt),
             )
             self.multiplier = stage1.multiplier
             var k1 = stage1.point
@@ -889,7 +991,8 @@ struct PM4SandState(ImplicitlyCopyable, Movable):
         self.reversal_min = self.committed_reversal_min
         self.reversal_max = self.committed_reversal_max
         if elastic_stage:
-            self._update_moduli(self.committed.stress, True)
+            if not self.definition.silt:
+                self._update_moduli(self.committed.stress, True)
             self._refresh_tangent()
             self._refresh_secondary_tangent()
             self.trial.stress += pm4sand_elastic_stress_increment(strain, self.bulk, self.shear)
@@ -999,7 +1102,13 @@ struct PM4SandState(ImplicitlyCopyable, Movable):
         self._refresh_tangent()
         self._refresh_secondary_tangent()
         var current_ratio = self.history.stress_ratio
-        if current_ratio > self.bounding_ratio and not elastic_stage:
+        if (
+            current_ratio > self.bounding_ratio
+            and not elastic_stage
+            and (
+                not self.definition.silt or abs(self.trial.stress[1] - self.trial.stress[0]) < 1e-5
+            )
+        ):
             var p = 0.5 * pm4sand_trace(self.trial.stress)
             var r = pm4sand_deviator(self.trial.stress) * (self.bounding_ratio / current_ratio / p)
             self.trial.stress = p * PM4SAND_IDENTITY + r * p
@@ -1066,6 +1175,7 @@ def pm4sand_definition(values: Array[Float64, 28]) -> PM4SandDefinition:
         Int(UInt8(Int(values[24]))),
         Int(UInt8(Int(values[25]))),
         values[26],
+        None,
     )
 
 
@@ -1084,3 +1194,60 @@ def pm4sand_parameter(mut state: PM4SandState, name: String, value: Float64, ela
     elif name == "PostShake":
         state.post_shake = True
         state._update_moduli(state.trial.stress, elastic_stage)
+    elif name == "Su_factor" and state.definition.silt:
+        state.definition.silt.value().strength_factor = value
+
+
+def pm4silt_definition(values: Array[Float64, 29]) -> PM4SandDefinition:
+    var atmosphere = values[6]
+    var nu = values[7]
+    if nu < 0.0:
+        nu = 0.3
+    elif nu >= 0.5:
+        nu = 0.49
+    var phi = 32.0 if values[12] < 0.0 else values[12]
+    var flow = PM4SandFlowProperties(
+        atmosphere,
+        0.0,
+        0.0,
+        2.0 * sin(phi / 180.0 * 3.14159265359),
+        0.5 if values[14] < 0.0 else values[14],
+        0.3 if values[15] < 0.0 else values[15],
+        0.01 if values[23] < 0.0 else values[23],
+        values[18],
+        0.5 if values[9] < 0.0 else values[9],
+        4.0 if values[22] < 0.0 else values[22],
+        0.8 if values[16] < 0.0 else values[16],
+        3.0,
+        values[20],
+        values[3],
+    )
+    var silt = PM4SiltProperties(
+        values[0],
+        values[1],
+        values[5],
+        0.75 if values[8] < 0.0 else values[8],
+        0.06 if values[11] < 0.0 else values[11],
+        0.8 if values[13] < 0.0 else values[13],
+        values[17],
+        2.0 if values[24] < 0.0 else values[24],
+        0.0,
+        0.0,
+        0.0,
+    )
+    return PM4SandDefinition(
+        flow,
+        values[2],
+        nu,
+        0.9 if values[10] < 0.0 else values[10],
+        0.0,
+        0.0,
+        100.0 if values[19] < 0.0 else values[19],
+        3.0 if values[21] < 0.0 else values[21],
+        0.0,
+        0.0,
+        Int(UInt8(Int(values[25]))),
+        Int(UInt8(Int(values[26]))),
+        values[27],
+        silt,
+    )

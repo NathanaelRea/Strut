@@ -751,16 +751,20 @@ struct SurfaceAssemblyCache(Movable):
                 return True
         return self.continuum.has_pm4sand_material(material)
 
-    def update_pm4sand_stage(mut self, material: Int, input_stage: Int):
+    def update_pm4sand_stage(mut self, material: Int, input_stage: Int, silt: Bool):
         if not self._has_pm4sand_material(material):
             return
         var stage = Int(UInt8(input_stage))
-        self.continuum.update_pm4sand_stage(stage)
+        self.continuum.update_pm4sand_stage(stage, silt)
         for i in range(len(self.quads)):
-            if len(self.quads[i].pm4sand) != 0:
+            if len(self.quads[i].pm4sand) != 0 and (
+                Bool(self.quads[i].pm4sand[0].definition.silt) == silt
+            ):
                 self.quads[i].stage = stage
         for i in range(len(self.up_quads)):
-            if len(self.up_quads[i].pm4sand) != 0:
+            if len(self.up_quads[i].pm4sand) != 0 and (
+                Bool(self.up_quads[i].pm4sand[0].definition.silt) == silt
+            ):
                 self.up_quads[i].stage = stage
 
     def apply_pm4sand_parameter(

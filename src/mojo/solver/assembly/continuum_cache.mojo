@@ -229,10 +229,14 @@ struct ContinuumAssemblyCache(Movable):
                 return True
         return False
 
-    def update_pm4sand_stage(mut self, stage: Int):
+    def update_pm4sand_stage(mut self, stage: Int, silt: Bool):
         for i in self.nonlinear:
             ref soil = self.entries[i].element.soil
-            if soil and soil.value().pm4sand_definition:
+            if (
+                soil
+                and soil.value().pm4sand_definition
+                and (Bool(soil.value().pm4sand_definition.value().silt) == silt)
+            ):
                 soil.value().stage = stage
 
     def apply_pm4sand_parameter(

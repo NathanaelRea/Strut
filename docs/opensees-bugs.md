@@ -131,3 +131,17 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect:** The final serialized shear stress uses index `79 + numOfSurfaces * 8`, equal to the buffer length.
 - **Strut:** stores the stress snapshot in each integration point's typed state.
 - **Tests:** the serial 03 parity cases do not exercise OpenSees channel serialization.
+
+## PM4Silt shares its stage and retains scalars across trial evaluations
+
+- **Source:** `material/nD/UWmaterials/PM4Silt.cpp:57`, `:767–818`, `:1071–1129`, and `:1464–1710`.
+- **Effect:** Stage updates affect all PM4Silt instances after a matching tag accepts the change. A rejected trial can change the measured reversal pressure and the bounding ratio used to calculate the next trial's moduli. Replaying committed strains alone can produce a different effective-stress path.
+- **Strut:** Shares the stage across PM4Silt points within a domain. It restores committed reversal and fabric tensors and retains the pressure scalars and current bounding ratio across trial evaluations.
+- **Tests:** The cyclic PM4Silt cases use these state transitions. Replaying all recorded OpenSees trial strains for the confined quad reproduced its committed stresses within 1.1e-11.
+
+## PM4Silt returns total strain from its elastic-strain accessor
+
+- **Source:** `material/nD/UWmaterials/PM4Silt.cpp:1062–1066`.
+- **Effect:** The accessor reads the total strain vector after plastic strain has accumulated.
+- **Strut:** The `strain` recorder returns total strain. The elastic-strain accessor has no dedicated recorder.
+- **Tests:** The cyclic PM4Silt cases record the ordinary `strain` response.

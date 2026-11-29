@@ -3105,10 +3105,11 @@ class TclStrutBuilder:
                 }
             )
             return ""
-        if material_type == "PM4Sand":
-            if not 6 <= len(args) <= 30:
+        if material_type in {"PM4Sand", "PM4Silt"}:
+            required = 6 if material_type == "PM4Sand" else 7
+            if not required <= len(args) <= required + 24:
                 raise self._error(
-                    "PM4Sand expects tag Dr G0 hpo rho and up to 24 optional values",
+                    f"{material_type} expects {required - 1} required arguments and up to 24 optional values",
                     "nDMaterial",
                     args,
                 )
@@ -8744,6 +8745,7 @@ class TclStrutBuilder:
         material_type = self.materials_by_id.get(material, {}).get("type")
         if material_type not in {
             "PM4Sand",
+            "PM4Silt",
             "ManzariDafalias",
             "PressureDependMultiYield03",
         }:
@@ -8753,7 +8755,10 @@ class TclStrutBuilder:
             name in pdmy03_parameters
         ):
             return "0"
-        if material_type == "PM4Sand" and name in {"Jacobian", "stressCorrection"}:
+        if material_type in {"PM4Sand", "PM4Silt"} and name in {
+            "Jacobian",
+            "stressCorrection",
+        }:
             return "0"
         if material_type == "ManzariDafalias" and name in {"FirstCall", "PostShake"}:
             return "0"
@@ -8787,7 +8792,7 @@ class TclStrutBuilder:
                                 "value": int(float(args[1])),
                             }
                         )
-                        if material_type == "PM4Sand":
+                        if material_type in {"PM4Sand", "PM4Silt"}:
                             break
                 else:
                     self.nd_material_parameters.append(
@@ -8930,6 +8935,7 @@ class TclStrutBuilder:
             "PressureDependMultiYield03",
             "InitialStateAnalysisWrapper",
             "PM4Sand",
+            "PM4Silt",
             "ManzariDafalias",
         }:
             raise self._error(
@@ -8937,7 +8943,7 @@ class TclStrutBuilder:
                 "updateMaterialStage",
                 args,
             )
-        if material["type"] in {"PM4Sand", "ManzariDafalias"}:
+        if material["type"] in {"PM4Sand", "PM4Silt", "ManzariDafalias"}:
             if any(
                 e.get("material") == tag and e["id"] not in self.removed_elements
                 for e in self.elements

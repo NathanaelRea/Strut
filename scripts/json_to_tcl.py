@@ -1726,7 +1726,7 @@ def main():
                 f.write(
                     f"nDMaterial {mat['type']} {mat['id']} {_format_list(values)}\n"
                 )
-            elif mat["type"] in {"PM4Sand", "ManzariDafalias"}:
+            elif mat["type"] in {"PM4Sand", "PM4Silt", "ManzariDafalias"}:
                 f.write(
                     f"nDMaterial {mat['type']} {mat['id']} {_format_list(params['values'])}\n"
                 )

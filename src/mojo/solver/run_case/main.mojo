@@ -1218,7 +1218,9 @@ def run_case_input(
                     == "InitialStateAnalysisWrapper" else update.material
                 )
                 if material.pm4sand:
-                    shell_cache.update_pm4sand_stage(update.material, update.stage)
+                    shell_cache.update_pm4sand_stage(
+                        update.material, update.stage, material.type == "PM4Silt"
+                    )
                 elif material.manzari:
                     shell_cache.update_manzari_stage(update.material, update.stage)
                 else:
@@ -1233,7 +1235,9 @@ def run_case_input(
                             update.material, Int(update.value), element, update.point
                         )
                     else:
-                        shell_cache.update_pm4sand_stage(update.material, Int(update.value))
+                        shell_cache.update_pm4sand_stage(
+                            update.material, Int(update.value), material.type == "PM4Silt"
+                        )
                     continue
                 if element < 0:
                     abort("nD material update references a missing element")

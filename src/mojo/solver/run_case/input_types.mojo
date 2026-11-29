@@ -12,7 +12,7 @@ from solver.run_case.analysis.eq_path import EQPath
 from solver.run_case.analysis.hs_constraint import HSConstraint
 from solver.run_case.analysis.min_unbal_disp_norm import MinUnbalDispNorm
 from materials.manzari_dafalias import ManzariParameters, manzari_parameters
-from materials.pm4sand import PM4SandDefinition, pm4sand_definition
+from materials.pm4sand import PM4SandDefinition, pm4sand_definition, pm4silt_definition
 from materials.pressure_depend_multi_yield import PressureDependMultiYieldDef
 from materials.pressure_depend_multi_yield_03 import PressureDependMultiYield03Parameters
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
@@ -4036,6 +4036,47 @@ def parse_case_input_native_from_source(
                 parsed.manzari = manzari_parameters(values)
                 parsed.soil_dimensions = 2
                 parsed.rho = values[17]
+                case_input.materials.append(parsed^)
+                continue
+            if parsed.type == "PM4Silt":
+                var raw = _json_require_key(doc, params, "values")
+                var count = _json_expect_array_len(doc, raw, "PM4Silt values")
+                if count < 5 or count > 29:
+                    abort("PM4Silt requires Su Su_rate G0 hpo rho and at most 24 optional values")
+                var defaults: List[Float64] = [
+                    1.0,
+                    101.3,
+                    0.3,
+                    0.75,
+                    0.5,
+                    0.9,
+                    0.06,
+                    32.0,
+                    0.8,
+                    0.5,
+                    0.3,
+                    0.8,
+                    -1.0,
+                    -1.0,
+                    100.0,
+                    -1.0,
+                    3.0,
+                    4.0,
+                    0.01,
+                    2.0,
+                    5.0,
+                    0.0,
+                    1e-7,
+                    1e-10,
+                ]
+                var values = Array[Float64, 29](fill=0.0)
+                for j in range(24):
+                    values[j + 5] = defaults[j]
+                for j in range(count):
+                    values[j] = _json_number_value(doc, doc.array_item(raw, j), "PM4Silt value")
+                parsed.pm4sand = pm4silt_definition(values)
+                parsed.rho = values[4]
+                parsed.soil_dimensions = 2
                 case_input.materials.append(parsed^)
                 continue
             if parsed.type == "PM4Sand":

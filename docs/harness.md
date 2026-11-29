@@ -283,6 +283,21 @@ element-targeted `shearModulus`, `bulkModulus`, `frictionAngle`, and
 `cohesion` updates. These updates change material properties shared by the
 tag. The strength updates also rebuild the selected points' yield surfaces.
 
+### PM4Silt plane-strain material
+
+Use `"type": "PM4Silt"` with the numerical constructor arguments in
+`params.values`. The required values are `Su Su_rate G0 hpo rho`.
+Append any prefix of the optional OpenSees arguments
+`Fsu P_atm nu nG h0 e_init lambda phi_cv nb_wet nb_dry nd Ado ru_max z_max Cz Ce Cgd Ckaf m CG_consol IntScheme TanType TolF TolR`.
+Use the plane-strain quadrilaterals listed for PM4Sand.
+
+The `nd_material_parameters` format is the same as PM4Sand. The stage
+is shared among PM4Silt points in the domain. Apply `FirstCall` after
+elastic confinement to initialize the pressure-dependent strength
+surface from the committed effective stress. Element-targeted
+parameters include `IntegrationScheme`, `refShearModulus`, `ShearModulus`,
+`poissonRatio`, `voidRatio`, `PostShake`, and `Su_factor`.
+
 ## Harness Workflow
 
 1. JSON-authored cases use `scripts/json_to_tcl.py` to convert JSON models to deterministic Tcl when OpenSees reference generation is needed.
