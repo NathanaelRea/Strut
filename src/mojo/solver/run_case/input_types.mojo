@@ -2021,7 +2021,7 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
             if i > 0 and strain <= points[i - 1].strain:
                 raise Error(kind + " requires strictly increasing strain points")
             points.append(StressStrainPoint(strain, stress))
-        var definition = UniMaterialDef()
+        var definition: UniMaterialDef
         if kind == "ElasticMultiLinear":
             var segment = 0
             var response = elastic_multilinear_response(points, segment, 0.0, 0.0)
