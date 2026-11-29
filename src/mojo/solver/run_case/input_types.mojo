@@ -25,6 +25,7 @@ from std.os import abort
 from elements.hinge_radau2d import HingeRadau2d
 from elements.force_beam_column_cbdi import CbdiSettings
 from sections.elliptical import EllipticalDefinition
+from sections.iso2spring import Iso2springDefinition
 from sections.section_integration_2d import (
     IntegratedFiber,
     reinforced_concrete_fibers,
@@ -157,6 +158,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
     var nd_fiber: Bool
     var nd_fiber_alpha: Float64
     var elliptical: Optional[EllipticalDefinition]
+    var iso2spring: Optional[Iso2springDefinition]
     var shell_layer_offset: Int
     var shell_layer_count: Int
     var hinge_radau: HingeRadau2d
@@ -198,6 +200,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.nd_fiber = False
         self.nd_fiber_alpha = 1.0
         self.elliptical = None
+        self.iso2spring = None
         self.shell_layer_offset = 0
         self.shell_layer_count = 0
         self.hinge_radau = HingeRadau2d()
@@ -239,6 +242,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.nd_fiber = False
         self.nd_fiber_alpha = 1.0
         self.elliptical = None
+        self.iso2spring = None
         self.shell_layer_offset = 0
         self.shell_layer_count = 0
         self.hinge_radau = HingeRadau2d()
@@ -3941,6 +3945,17 @@ def parse_case_input_native_from_source(
                 parsed.shear_z_material = _json_get_int(doc, params, "shear_z_material", -1)
             if _json_has_key(doc, params, "base_section"):
                 parsed.base_section = _json_get_int(doc, params, "base_section", -1)
+            if parsed.type == "Iso2spring":
+                parsed.iso2spring = Iso2springDefinition(
+                    _json_get_float(doc, params, "tol", 1.0e-12),
+                    _json_get_float(doc, params, "k1", 0.0),
+                    _json_get_float(doc, params, "Fy", 0.0),
+                    _json_get_float(doc, params, "k2", 0.0),
+                    _json_get_float(doc, params, "kv", 0.0),
+                    _json_get_float(doc, params, "hb", 0.0),
+                    _json_get_float(doc, params, "Pe", 0.0),
+                    _json_get_float(doc, params, "Po", 0.0),
+                )
             if parsed.type == "Elliptical2":
                 parsed.elliptical = EllipticalDefinition(
                     _json_get_float(doc, params, "E1", 0.0),

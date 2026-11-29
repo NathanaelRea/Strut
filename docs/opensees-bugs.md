@@ -116,3 +116,12 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
   and synthesizes y. Strut's Tcl converter follows the pinned legacy
   builder and keeps both vectors. Affected case is
   `strut_parity_geo_elliptical_section`.
+
+- **Iso2spring reports three resultants and two deformations.** In
+  `SRC/material/section/Isolator2spring.cpp`, `getOrder` returns three
+  and `getSectionDeformation` returns two. The third resultant is a
+  moment computed from axial force and shear displacement, while its
+  tangent row and column are zero. `revertToLastCommit` leaves the
+  equilibrium guess in place. Strut follows the same recorder widths,
+  tangent and retained equilibrium guess. Affected parity case is
+  `strut_parity_geo_iso2spring_section`.

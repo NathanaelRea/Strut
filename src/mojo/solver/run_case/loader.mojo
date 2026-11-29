@@ -2230,6 +2230,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     and sec.type != "ElasticSection2d"
                     and sec.type != "AggregatorSection2d"
                     and not sec.elliptical
+                    and not sec.iso2spring
                 ):
                     abort(
                         "zeroLengthSection (2D) requires FiberSection2d, ElasticSection2d, or"
@@ -2251,6 +2252,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     and sec.type != "ElasticSection3d"
                     and sec.type != "AggregatorSection3d"
                     and not sec.elliptical
+                    and not sec.iso2spring
                 ):
                     abort(
                         "zeroLengthSection (3D) requires FiberSection3d, ElasticSection3d, or"
@@ -2985,7 +2987,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             var sec_id = elem.section
             elem_uniaxial_offsets[e] = len(elem_uniaxial_state_ids)
             var sec = typed_sections_by_id[sec_id]
-            if sec.elliptical:
+            if sec.elliptical or sec.iso2spring:
                 elem_uniaxial_counts[e] = 0
                 used_nonelastic_uniaxial = True
             elif sec.type == "FiberSection2d":

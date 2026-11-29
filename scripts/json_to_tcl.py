@@ -1885,6 +1885,12 @@ def main():
                         f"{sec_type} requires at least one uniaxial response"
                     )
                 f.write(f"section Aggregator {sec['id']} {' '.join(tokens)}\n")
+            elif sec["type"] == "Iso2spring":
+                keys = ("tol", "k1", "Fy", "k2", "kv", "hb", "Pe")
+                values = " ".join(str(params[key]) for key in keys)
+                f.write(
+                    f"section Iso2spring {sec['id']} {values} {params.get('Po', 0)}\n"
+                )
             elif sec["type"] == "Elliptical2":
                 keys = ("E1", "E2", "sigY1", "sigY2", "Hiso", "Hkin1", "Hkin2")
                 values = " ".join(str(params[key]) for key in keys)
@@ -2330,6 +2336,7 @@ def main():
                         "WFSection2d",
                         "RCSection2d",
                         "Elliptical2",
+                        "Iso2spring",
                         "ElasticSection2d",
                         "AggregatorSection2d",
                     )
@@ -2337,6 +2344,7 @@ def main():
                     allowed_sec_types = (
                         "FiberSection3d",
                         "Elliptical2",
+                        "Iso2spring",
                         "ElasticSection3d",
                         "AggregatorSection3d",
                     )

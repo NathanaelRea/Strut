@@ -607,3 +607,13 @@ default to `Mz` and `Vy`. Each code may be `P`, `Vy`, `Vz`, `T`,
 Use the section with `zeroLengthSection` in 2D or 3D. The element applies
 its orientation to the section deformation and reports section forces
 and deformations in the specified code order.
+
+### Iso2spring
+
+`Iso2spring` accepts `params.tol`, initial shear stiffness `k1`, yield
+force `Fy`, post-yield shear stiffness `k2`, vertical stiffness `kv`,
+bearing height `hb`, Euler load `Pe`, and optional degradation reference
+load `Po` (default zero). Use it in a `zeroLengthSection` with the local
+x axis along shear and local y along compression. As in OpenSees, the
+section returns two deformations and three resultants, including the
+induced moment.

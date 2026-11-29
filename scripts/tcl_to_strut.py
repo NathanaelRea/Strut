@@ -4494,6 +4494,17 @@ class TclStrutBuilder:
             # Trusses read the axial material directly; aggregators still need
             # the section itself, so fall through to the generic handler.
             self.axial_section_materials[int(args[1])] = (1.0, int(args[2]))
+        if section_type == "Iso2spring":
+            if len(args) not in {9, 10}:
+                raise self._error(
+                    "Iso2spring expects tag tol k1 Fy k2 kv hb Pe ?Po?", "section", args
+                )
+            keys = ("tol", "k1", "Fy", "k2", "kv", "hb", "Pe", "Po")
+            params = dict(zip(keys, map(float, args[2:])))
+            self._upsert_section(
+                {"id": int(args[1]), "type": "Iso2spring", "params": params}
+            )
+            return ""
         if section_type in {"Elliptical", "Elliptical2"}:
             if len(args) not in {9, 11}:
                 raise self._error(
