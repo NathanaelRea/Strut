@@ -1,3 +1,4 @@
+from elements.beam_column_joint import BeamColumnJoint
 from materials import UniMaterialDef, UniMaterialState, uniaxial_commit, uniaxial_set_trial_strain
 from std.collections import Array, List
 from dense_linalg import lu_factorize_into, lu_solve_into
@@ -120,6 +121,8 @@ comptime GAUSS_3 = 0.7745966692414834
 def continuum_nodes(kind: String) -> Int:
     if kind == "zeroLengthND":
         return 2
+    if kind == "beamColumnJoint":
+        return 4
     if (
         kind == "quad8n"
         or kind == "stdBrick"
@@ -466,9 +469,15 @@ struct ContinuumElement(Copyable, Movable):
     var soil: Optional[ContinuumSoil]
     var stabilization: List[Float64]
     var parallel_spring: Optional[ContinuumPointSpring]
+    var beam_column_joint: Optional[BeamColumnJoint]
 
     def is_nonlinear(self) -> Bool:
-        return Bool(self.drucker_prager) or Bool(self.soil) or Bool(self.parallel_spring)
+        return (
+            Bool(self.drucker_prager)
+            or Bool(self.soil)
+            or Bool(self.parallel_spring)
+            or Bool(self.beam_column_joint)
+        )
 
     def set_drucker_prager(mut self, definition: DruckerPragerDefinition):
         self.drucker_prager = definition
@@ -480,6 +489,8 @@ struct ContinuumElement(Copyable, Movable):
         )
 
     def commit(mut self):
+        if self.beam_column_joint:
+            self.beam_column_joint.value().commit()
         if self.parallel_spring:
             uniaxial_commit(self.parallel_spring.value().state)
         if self.soil:
@@ -488,6 +499,10 @@ struct ContinuumElement(Copyable, Movable):
             self.committed[p] = self.trial[p].history
 
     def evaluate(mut self, u: List[Float64], tangent: Bool) -> List[Float64]:
+        if self.beam_column_joint:
+            var force = self.beam_column_joint.value().evaluate(u, tangent, self.stiffness)
+            self.trial_force = force.copy()
+            return force^
         if not self.parallel_spring:
             return self.evaluate_continuum(u, tangent)
         ref spring = self.parallel_spring.value()
@@ -1003,6 +1018,7 @@ def prepare_continuum(
         soil^,
         stabilization^,
         None,
+        None,
     )
 
 
@@ -1040,4 +1056,27 @@ def prepare_constitutive_point(
         soil^,
         [],
         None,
+        None,
+    )
+
+
+def prepare_joint_element(dofs: Int, var joint: BeamColumnJoint) -> ContinuumElement:
+    return ContinuumElement(
+        dofs,
+        0,
+        _zeros(dofs * dofs),
+        [],
+        _zeros(dofs),
+        _zeros(dofs),
+        [],
+        ContinuumTangent(fill=0.0),
+        [],
+        None,
+        [],
+        [],
+        _zeros(dofs),
+        None,
+        [],
+        None,
+        joint^,
     )

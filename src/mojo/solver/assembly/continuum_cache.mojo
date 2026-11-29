@@ -1,3 +1,4 @@
+from elements.beam_column_joint import BeamColumnJoint
 from elements.zero_length_nd import prepare_zero_length_nd
 from materials import UniMaterialDef
 from std.collections import List
@@ -8,6 +9,7 @@ from elements.continuum import (
     ContinuumVector,
     isotropic_continuum_tangent,
     prepare_continuum,
+    prepare_joint_element,
 )
 from materials.elastic_cross_anisotropic import cross_anisotropic_tangent
 from materials.pressure_depend_multi_yield import (
@@ -98,7 +100,6 @@ struct ContinuumAssemblyCache(Movable):
         var max_dofs = 0
         for i in indices:
             ref elem = elements[i]
-            ref mat = materials[elem.material]
             var coords: List[ContinuumVector] = []
             for a in range(node_offsets[i], node_offsets[i + 1]):
                 ref node = nodes[node_pool[a]]
@@ -106,6 +107,30 @@ struct ContinuumAssemblyCache(Movable):
             var dofs: List[Int] = []
             for a in range(dof_offsets[i], dof_offsets[i + 1]):
                 dofs.append(dof_pool[a])
+            if elem.type == "beamColumnJoint":
+                var joint_nodes: List[NodeInput] = []
+                for a in range(node_offsets[i], node_offsets[i + 1]):
+                    joint_nodes.append(nodes[node_pool[a]])
+                var definitions: List[UniMaterialDef] = []
+                for j in range(len(elem.joint_materials)):
+                    definitions.append(
+                        uniaxial_defs[uniaxial_def_by_id[elem.joint_materials[j]]].copy()
+                    )
+                var joint = BeamColumnJoint(
+                    joint_nodes,
+                    elem.dof_count // 4,
+                    elem.joint_height_factor,
+                    elem.joint_width_factor,
+                    definitions^,
+                )
+                self.index_by_element[i] = len(self.entries)
+                self.nonlinear.append(len(self.entries))
+                max_dofs = max(max_dofs, elem.dof_count)
+                self.entries.append(
+                    ContinuumAssemblyEntry(i, dofs^, prepare_joint_element(elem.dof_count, joint^))
+                )
+                continue
+            ref mat = materials[elem.material]
             var components = (
                 3 if elem.dof_count == 2 * elem.node_count or elem.type == "quad3d" else 6
             )
@@ -278,7 +303,7 @@ struct ContinuumAssemblyCache(Movable):
                     for b in range(dofs):
                         K[entry.dofs[a]][entry.dofs[b]] += entry.element.stiffness[a * dofs + b]
 
-    def add_zero_length_nd_stiffness(
+    def add_nonrayleigh_stiffness(
         self,
         elements: List[ElementInput],
         free_offsets: List[Int],
@@ -287,7 +312,10 @@ struct ContinuumAssemblyCache(Movable):
     ):
         for i in range(len(self.entries)):
             ref entry = self.entries[i]
-            if elements[entry.index].type == "zeroLengthND":
+            if (
+                elements[entry.index].type == "zeroLengthND"
+                or elements[entry.index].type == "beamColumnJoint"
+            ):
                 sink.add_element_matrix_flat(
                     entry.index,
                     free_pool,

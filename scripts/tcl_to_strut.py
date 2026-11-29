@@ -5337,6 +5337,25 @@ class TclStrutBuilder:
         if not args:
             raise self._error("element type is required", "element", args)
         element_type = self._normalize_alias("element", args[0])
+        if element_type == "beamColumnJoint":
+            if len(args) not in {19, 21}:
+                raise self._error(
+                    "beamColumnJoint expects an ID, four nodes, 13 uniaxial tags, and optional height and width factors",
+                    "element",
+                    args,
+                )
+            element = {
+                "id": int(args[1]),
+                "type": element_type,
+                "nodes": [int(arg) for arg in args[2:6]],
+                "joint_materials": [int(arg) for arg in args[6:19]],
+            }
+            if len(args) == 21:
+                element["height_factor"], element["width_factor"] = map(
+                    float, args[19:]
+                )
+            self.elements.append(element)
+            return ""
         if element_type == "zeroLengthND":
             if len(args) not in {5, 6, 12, 13}:
                 raise self._error(

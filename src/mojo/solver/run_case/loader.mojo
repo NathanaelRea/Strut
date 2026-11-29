@@ -1735,6 +1735,12 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 panel.concrete = _remap_compact_index_or_abort(
                     panel.concrete, material_index_by_raw_id, "SFI_MVLEM panel material"
                 )
+        for j in range(len(elem.joint_materials)):
+            elem.joint_materials[j] = _remap_compact_index_or_abort(
+                elem.joint_materials[j],
+                material_index_by_raw_id,
+                "beamColumnJoint material",
+            )
         for m in range(elem.material_count):
             _set_elem_material(
                 elem,
@@ -2268,6 +2274,15 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     _set_elem_dof(
                         elem, quad_up_displacement_dof(j) + d, node_dof_index(node, d + 1, ndf)
                     )
+        elif elem.type == "beamColumnJoint":
+            if not ((ndm == 2 and ndf == 3) or (ndm == 3 and ndf == 6)):
+                abort("beamColumnJoint requires 2D/3DOF or 3D/6DOF nodes")
+            for j in range(len(elem.joint_materials)):
+                var tag = elem.joint_materials[j]
+                if tag < 0 or tag >= len(uniaxial_def_by_id) or uniaxial_def_by_id[tag] < 0:
+                    abort("beamColumnJoint requires 13 uniaxial materials")
+            elem.dof_count = 4 * ndf
+            continuum_indices.append(i)
         elif elem.type == "zeroLengthND":
             if not ((ndm == 2 and ndf == 3) or (ndm == 3 and ndf == 6)):
                 abort("zeroLengthND requires 2D/3DOF or 3D/6DOF nodes")

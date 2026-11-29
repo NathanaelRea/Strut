@@ -645,6 +645,9 @@ struct ElementInput(Copyable, Movable):
     var dir_4: Int
     var dir_5: Int
     var dir_6: Int
+    var joint_materials: List[Int]
+    var joint_height_factor: Float64
+    var joint_width_factor: Float64
     var area: Float64
     var thickness: Float64
     var formulation: String
@@ -774,6 +777,9 @@ struct ElementInput(Copyable, Movable):
         self.dir_4 = 0
         self.dir_5 = 0
         self.dir_6 = 0
+        self.joint_materials = []
+        self.joint_height_factor = 1.0
+        self.joint_width_factor = 1.0
         self.area = 0.0
         self.thickness = 0.0
         self.formulation = "PlaneStress"
@@ -4487,6 +4493,16 @@ def parse_case_input_native_from_source(
         if parsed.type == "zeroLengthND":
             parsed.material_1 = _json_get_int(doc, elem, "uniaxial_material", -1)
             parsed.material_count = 1 if parsed.material_1 >= 0 else 0
+        if parsed.type == "beamColumnJoint":
+            var joint_mats = _json_key(doc, elem, "joint_materials")
+            if _json_expect_array_len(doc, joint_mats, "beamColumnJoint materials") != 13:
+                abort("beamColumnJoint requires 13 uniaxial materials")
+            for i in range(13):
+                parsed.joint_materials.append(
+                    _json_int_value(doc, doc.array_item(joint_mats, i), "beamColumnJoint material")
+                )
+            parsed.joint_height_factor = _json_get_float(doc, elem, "height_factor", 1.0)
+            parsed.joint_width_factor = _json_get_float(doc, elem, "width_factor", 1.0)
         var mat_ids = _json_key(doc, elem, "materials")
         if _json_has_value(doc, mat_ids):
             var material_count = _json_expect_array_len(doc, mat_ids, "element materials")

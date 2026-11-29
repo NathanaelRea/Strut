@@ -119,7 +119,7 @@ from tag_types import (
 def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Bool:
     for e in range(len(elements)):
         var elem = elements[e].copy()
-        if elem.type == "zeroLengthND":
+        if elem.type == "zeroLengthND" or elem.type == "beamColumnJoint":
             return True
         if (
             elem.type_tag == ElementTypeTag.ZeroLength
@@ -717,7 +717,7 @@ def run_transient_linear(
             mats.assembler,
             F_link_scratch,
         )
-        shell_cache.continuum.add_zero_length_nd_stiffness(
+        shell_cache.continuum.add_nonrayleigh_stiffness(
             typed_elements,
             elem_dof_offsets,
             elem_free_pool,

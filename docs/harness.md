@@ -263,6 +263,16 @@ Set `uniaxial_material` for Tcl's optional uniaxial tag. Set `orient.x`
 and `orient.y` for Tcl's six-value `-orient` option. The global force
 recorder reports both nodes' force vectors in DOF order.
 
+### beamColumnJoint
+
+Use `{type: "beamColumnJoint", id, nodes: [n1, n2, n3, n4], joint_materials}`.
+Supply the 13 uniaxial material tags in Tcl command order. The node pairs
+`n1–n3` and `n2–n4` define the panel height and width. The optional
+`height_factor` and `width_factor` default to `1`. OpenSees applies them
+to the 2D kinematic interpolation and scales the corresponding bar-slip
+spring rows in 3D. The element condenses four internal displacement DOFs.
+Use nodal reaction recorders for the joint's global forces in the Tcl harness.
+
 ## Harness Workflow
 
 1. JSON-authored cases use `scripts/json_to_tcl.py` to convert JSON models to deterministic Tcl when OpenSees reference generation is needed.

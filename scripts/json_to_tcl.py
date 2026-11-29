@@ -2258,6 +2258,13 @@ def main():
                 f.write(
                     "element CoupledZeroLength " + " ".join(map(str, values)) + "\n"
                 )
+            elif elem["type"] == "beamColumnJoint":
+                values = [elem["id"], *elem["nodes"], *elem["joint_materials"]]
+                if "height_factor" in elem or "width_factor" in elem:
+                    values.extend(
+                        (elem.get("height_factor", 1), elem.get("width_factor", 1))
+                    )
+                f.write("element beamColumnJoint " + " ".join(map(str, values)) + "\n")
             elif elem["type"] == "zeroLengthND":
                 n1, n2 = elem["nodes"]
                 values = [elem["id"], n1, n2, elem["material"]]
