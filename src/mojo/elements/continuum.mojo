@@ -4,6 +4,10 @@ from elements.beam_column_joint import BeamColumnJoint
 from materials import UniMaterialDef, UniMaterialState, uniaxial_commit, uniaxial_set_trial_strain
 from elements.continuum_tetrahedron import tetrahedron_quadrature
 from elements.continuum_tri6 import tri6_shape, apply_tri6_pressure
+from materials.manzari_dafalias import ManzariParameters, ManzariState
+from elements.manzari_response import manzari_record, manzari_trial
+from materials.pm4sand import PM4SandDefinition, PM4SandState, PM4SandTensor
+from elements.pm4sand_plane import pm4sand_plane_tangent
 from std.collections import Array, List
 from dense_linalg import lu_factorize_into, lu_solve_into
 from std.math import sqrt
@@ -479,16 +483,32 @@ struct ContinuumSoil(Copyable, Movable):
     var pdmy: Optional[PressureDependMultiYieldDef]
     var independent: List[PressureIndependMultiYieldState]
     var dependent: List[PressureDependMultiYieldState]
+    var pm4sand_definition: Optional[PM4SandDefinition]
+    var pm4sand: List[PM4SandState]
+    var manzari_definition: Optional[ManzariParameters]
+    var manzari: List[ManzariState]
 
     def commit(mut self):
         self.porous.commit()
         self.soil_points.commit()
+        for i in range(len(self.manzari)):
+            self.manzari[i].commit(self.stage == 0)
+        for i in range(len(self.pm4sand)):
+            self.pm4sand[i].commit(self.stage == 0)
         for i in range(len(self.independent)):
             self.independent[i].commit(self.stage)
         for i in range(len(self.dependent)):
             self.dependent[i].commit(self.stage)
 
     def record(self, point: Int, stress: Bool, dimensions: Int, components: Int) -> List[Float64]:
+        if self.manzari_definition:
+            return manzari_record(self.manzari[point], stress, dimensions == 2)
+        if self.pm4sand_definition:
+            ref state = self.pm4sand[point]
+            var response = -(
+                state.committed.stress + state.offset
+            ) if stress else -state.committed_strain
+            return [response[0], response[1], response[2]]
         var value: SoilVector
         var ratio = 0.0
         if self.pimy:
@@ -521,6 +541,16 @@ struct ContinuumSoil(Copyable, Movable):
         if stress and components != 6 and self.porous.tag < 0:
             result.append(ratio)
         return result^
+
+
+def pm4sand_continuum_tangent(state: PM4SandState) -> SoilTangent:
+    var plane = pm4sand_plane_tangent(state)
+    var tangent = SoilTangent(fill=0.0)
+    for i in range(2):
+        for j in range(2):
+            tangent[6 * i + j] = plane[3 * i + j]
+    tangent[21] = plane[8]
+    return tangent
 
 
 def continuum_soil_tangent(tangent: SoilTangent, components: Int) -> ContinuumTangent:
@@ -829,12 +859,28 @@ struct ContinuumElement(Copyable, Movable):
                 var component = 3 if plane and j == 2 else j
                 for a in range(self.dofs):
                     strain[component] += B[j * self.dofs + a] * u[a]
-            var stress: SoilVector
+            var stress = SoilVector(fill=0.0)
             var tangent = SoilTangent(fill=0.0)
             if soil.soil_points.active():
                 soil.soil_points.step(p, strain)
                 stress = soil.soil_points.stress(p)
                 tangent = soil.soil_points.tangent(p)
+            elif soil.manzari_definition:
+                ref state = soil.manzari[p]
+                stress = manzari_trial(state, strain, soil.stage)
+                if form_tangent:
+                    tangent = state.tangent()
+            elif soil.pm4sand_definition:
+                ref state = soil.pm4sand[p]
+                state.set_trial(
+                    PM4SandTensor(strain[0], strain[1], strain[3], 0.0), soil.stage == 0
+                )
+                var t = state.stress()
+                stress[0] = t[0]
+                stress[1] = t[1]
+                stress[3] = t[2]
+                if form_tangent:
+                    tangent = pm4sand_continuum_tangent(state)
             elif soil.pimy:
                 ref definition = soil.pimy.value()
                 ref state = soil.independent[p]
@@ -972,7 +1018,11 @@ struct ContinuumElement(Copyable, Movable):
                 point, stress, 2 if self.components == 3 else 3, state
             )
         if state:
-            abort("material state recorder requires DruckerPrager or BoundingCamClay")
+            if self.soil and self.soil.value().manzari_definition:
+                return manzari_record(
+                    self.soil.value().manzari[point], stress, self.components == 3, True
+                )
+            abort("material state recorder requires a supported material")
         if self.soil:
             return self.soil.value().record(
                 point, stress, 2 if self.components == 3 else 3, components
@@ -1344,12 +1394,18 @@ def prepare_continuum(
             material.porous.add_points(len(strains))
         if material.soil_points.active():
             material.soil_points.add_points(len(strains))
-        elif material.pimy:
-            for _ in range(len(strains)):
-                material.independent.append(PressureIndependMultiYieldState(material.pimy.value()))
         else:
             for _ in range(len(strains)):
-                material.dependent.append(PressureDependMultiYieldState(material.pdmy.value()))
+                if material.manzari_definition:
+                    material.manzari.append(ManzariState(material.manzari_definition.value()))
+                elif material.pm4sand_definition:
+                    material.pm4sand.append(PM4SandState(material.pm4sand_definition.value()))
+                elif material.pimy:
+                    material.independent.append(
+                        PressureIndependMultiYieldState(material.pimy.value())
+                    )
+                else:
+                    material.dependent.append(PressureDependMultiYieldState(material.pdmy.value()))
     var density_shapes: List[List[Float64]] = []
     if soil and soil.value().soil_points.pressure_elastic_definition:
         for i in range(len(points)):

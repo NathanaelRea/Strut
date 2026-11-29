@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_sanisand_ms_single_quad",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/sanisand_ms_single_quad.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "SAniSandMS in a single quad, confined in the elastic stage and subjected to prescribed shear and compression cycles with a live shear-modulus update."
+}

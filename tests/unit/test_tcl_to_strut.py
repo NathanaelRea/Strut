@@ -4296,3 +4296,46 @@ def test_reject_invalid_eq_path_arguments(args, expected, tmp_path):
     script.write_text(f"integrator EQPath {args}\n", encoding="utf-8")
     with pytest.raises(tcl_to_strut.TclToStrutError, match=expected):
         tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+@pytest.mark.parametrize(
+    "fixture",
+    [
+        "pm4sand_single_quadup",
+        "pm4silt_single_quad9up",
+        "manzari_single_sspbrickup",
+    ],
+)
+def test_up_soil_elements_survive_tcl_json_round_trip(tmp_path, fixture):
+    source = REPO_ROOT / "tests/fixtures/strut_parity_geo" / f"{fixture}.tcl"
+    case = tcl_to_strut.convert_tcl_to_case(source, REPO_ROOT)
+    stages = case["analysis"]["stages"]
+    # Use the load-controlled stages to check element and material definitions.
+    case["analysis"]["stages"] = [
+        stage
+        for stage in stages
+        if stage["analysis"]["integrator"]["type"] == "LoadControl"
+    ]
+    json_path = tmp_path / "case.json"
+    json_path.write_text(json.dumps(case), encoding="utf-8")
+    tcl_path = tmp_path / "round_trip.tcl"
+    subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts/json_to_tcl.py"),
+            str(json_path),
+            str(tcl_path),
+        ],
+        check=True,
+    )
+
+    regenerated = tcl_to_strut.convert_tcl_to_case(tcl_path, REPO_ROOT)
+    assert regenerated["elements"] == case["elements"]
+    assert regenerated["materials"] == case["materials"]
+    assert regenerated["nodes"] == case["nodes"]
+    assert [
+        stage.get("nd_material_parameters", [])
+        for stage in regenerated["analysis"]["stages"]
+    ] == [
+        stage.get("nd_material_parameters", []) for stage in case["analysis"]["stages"]
+    ]

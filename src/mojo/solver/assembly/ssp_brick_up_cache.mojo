@@ -9,6 +9,8 @@ from elements.ssp_brick_up import (
 )
 from materials.fluid_solid_porous import FluidSolidPorousPoints
 from materials.soil_material_points import SoilMaterialPoints
+from materials.manzari_dafalias import ManzariState
+from elements.manzari_response import manzari_record, manzari_trial
 from materials.multi_yield import SoilTangent, SoilVector
 from materials.pressure_depend_multi_yield import (
     PressureDependMultiYieldDef,
@@ -50,6 +52,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
     var pimy: List[PressureIndependMultiYieldState]
     var pdmy_definition: Int
     var pdmy: List[PressureDependMultiYieldState]
+    var manzari: Optional[ManzariState]
     var geometry: SSPBrickUPGeometry
     var elastic_tangent: SoilTangent
     var density: Float64
@@ -81,7 +84,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
             material.porous_atmospheric,
             1,
         )
-        self.stage = 0
+        self.stage = 1 if material.manzari else 0
         self.soil_points = SoilMaterialPoints(
             material.bounding_cam_clay,
             material.j2_cyclic_bounding_surface,
@@ -94,8 +97,12 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         self.pimy = []
         self.pdmy_definition = material.pdmy_index
         self.pdmy = []
+        self.manzari = None
         self.elastic_tangent = SoilTangent(fill=0.0)
-        if self.pimy_definition >= 0:
+        if material.manzari:
+            self.manzari = ManzariState(material.manzari.value())
+            self.elastic_tangent = self.manzari.value().tangent(initial=True)
+        elif self.pimy_definition >= 0:
             self.pimy.append(
                 PressureIndependMultiYieldState(pimy_definitions[self.pimy_definition])
             )
@@ -207,7 +214,12 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         var strain = self.geometry.strain(u)
         var tangent = self.elastic_tangent
         var stress: SoilVector
-        if self.pimy_definition >= 0:
+        if self.manzari:
+            ref state = self.manzari.value()
+            stress = manzari_trial(state, strain, self.stage)
+            if form_tangent:
+                tangent = state.tangent()
+        elif self.pimy_definition >= 0:
             ref definition = pimy_definitions[self.pimy_definition]
             self.pimy[0].set_trial_strain(definition, self.stage, strain)
             stress = self.pimy[0].stress_t.vector()
@@ -243,6 +255,8 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
     ) -> List[Float64]:
         if self.soil_points.active():
             return self.soil_points.record(0, want_stress, 3)
+        if self.manzari:
+            return manzari_record(self.manzari.value(), want_stress, False)
         var result: List[Float64] = []
         var response: SoilVector
         if self.pimy_definition >= 0:
@@ -282,5 +296,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         self.soil_points.commit()
         if self.pimy_definition >= 0:
             self.pimy[0].commit(self.stage)
-        if self.pdmy_definition >= 0:
+        if self.manzari:
+            self.manzari.value().commit(self.stage == 0)
+        elif self.pdmy_definition >= 0:
             self.pdmy[0].commit(self.stage)

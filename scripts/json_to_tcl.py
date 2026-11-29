@@ -984,7 +984,7 @@ def _static_nonlinear_displacement_control_post_lines(
 
 
 def _emit_recorders(
-    f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags, wall3d_tags
+    f, recorders, node_by_id, ndf, direct_material_recorders, mitc4_tags, wall3d_tags
 ):
     for rec in recorders:
         rec_type = rec["type"]
@@ -1047,7 +1047,7 @@ def _emit_recorders(
             for elem_id in rec["elements"]:
                 filename = f"{output}_ele{elem_id}.out"
                 material_prefix = (
-                    "" if elem_id in ssp_quad_tags else f"material {point} "
+                    "" if elem_id in direct_material_recorders else f"material {point} "
                 )
                 command = f"{material_prefix}{response}{suffix}"
                 if elem_id in mitc4_tags and point == 0:
@@ -1224,7 +1224,7 @@ def main():
         element["id"] for element in elements if element["type"] == "MVLEM_3D"
     }
     mitc4_tags = {element["id"] for element in elements if element["type"] == "shell"}
-    ssp_quad_tags = {
+    direct_material_recorders = {
         element["id"]
         for element in elements
         if element["type"] in {"SSPquad", "SSPbrickUP"}
@@ -1311,9 +1311,10 @@ def main():
                 node_id = entry["node"]
                 dof = entry["dof"]
                 value = entry["value"]
-                if dof < 1 or dof > ndf:
-                    raise ValueError(f"mass dof {dof} out of range 1..{ndf}")
-                vec = mass_map.setdefault(node_id, [0.0] * ndf)
+                node_ndf = node_by_id.get(node_id, {}).get("ndf", ndf)
+                if not 1 <= dof <= node_ndf:
+                    raise ValueError(f"mass dof {dof} out of range 1..{node_ndf}")
+                vec = mass_map.setdefault(node_id, [0.0] * node_ndf)
                 vec[dof - 1] += value
             for node_id, vec in mass_map.items():
                 if node_id not in node_by_id:
@@ -2080,6 +2081,62 @@ def main():
                     ("pv", 1.0),
                 )
                 values.extend(params.get(name, default) for name, default in optional)
+                f.write(
+                    f"nDMaterial {mat['type']} {mat['id']} {_format_list(values)}\n"
+                )
+            elif mat["type"] == "PressureDependMultiYield03":
+                keys = (
+                    "nd",
+                    "rho",
+                    "G",
+                    "K",
+                    "friction_angle",
+                    "peak_shear_strain",
+                    "reference_pressure",
+                    "pressure_exponent",
+                    "phase_angle",
+                    "stress_path",
+                    "contraction",
+                    "contraction2",
+                    "contraction3",
+                    "contraction4",
+                    "contraction5",
+                    "dilate1",
+                    "dilate2",
+                    "dilate3",
+                )
+                values = [params[key] for key in keys]
+                values[0] = int(values[0])
+                curve = params.get("reduction_curve", [])
+                values.append(
+                    -len(curve) // 2 if curve else int(params.get("yield_surfaces", 20))
+                )
+                values.extend(curve)
+                values.extend(
+                    params.get(key, default)
+                    for key, default in (
+                        ("liquefy1", 1.0),
+                        ("liquefy2", 0.0),
+                        ("atmospheric_pressure", 101.0),
+                        ("cohesion", 1.73),
+                    )
+                )
+                f.write(
+                    f"nDMaterial {mat['type']} {mat['id']} {_format_list(values)}\n"
+                )
+            elif mat["type"] in {
+                "PM4Sand",
+                "PM4Silt",
+                "ManzariDafalias",
+                "SAniSandMS",
+                "stressDensity",
+                "StressDensity",
+            }:
+                values = list(params["values"])
+                if mat["type"] in {"ManzariDafalias", "SAniSandMS"}:
+                    optional = 19 if mat["type"] == "SAniSandMS" else 18
+                    for index in range(optional, min(optional + 3, len(values))):
+                        values[index] = int(values[index])
                 f.write(
                     f"nDMaterial {mat['type']} {mat['id']} {_format_list(values)}\n"
                 )
@@ -3101,10 +3158,13 @@ def main():
                     load_map = {}
                     for load in loads:
                         node_id = load["node"]
-                        vec = load_map.setdefault(node_id, [0.0] * ndf)
+                        node_ndf = node_by_id.get(node_id, {}).get("ndf", ndf)
+                        vec = load_map.setdefault(node_id, [0.0] * node_ndf)
                         dof = load["dof"]
-                        if dof < 1 or dof > ndf:
-                            raise ValueError(f"load dof {dof} out of range 1..{ndf}")
+                        if not 1 <= dof <= node_ndf:
+                            raise ValueError(
+                                f"load dof {dof} out of range 1..{node_ndf}"
+                            )
                         vec[dof - 1] += load["value"]
                     for node_id, vec in load_map.items():
                         f.write(f"  load {node_id} {' '.join(str(v) for v in vec)}\n")
@@ -3168,6 +3228,23 @@ def main():
             previous_stage_constants = ([], [])
             previous_plain_pattern = None
             for stage_idx, stage in enumerate(stages):
+                for update in stage.get("material_stages", []):
+                    f.write(
+                        f"updateMaterialStage -material {update['material']} -stage {update['stage']}\n"
+                    )
+                for update in stage.get("nd_material_parameters", []):
+                    if update["name"] == "updateMaterialStage":
+                        f.write(
+                            f"updateMaterialStage -material {update['material']} -stage {int(update['value'])}\n"
+                        )
+                        continue
+                    point = (
+                        f"material {update['point']} " if update.get("point", 0) else ""
+                    )
+                    f.write(
+                        f"setParameter -value {update['value']} -ele {update['element']} "
+                        f"{point}{update['name']} {update['material']}\n"
+                    )
                 _emit_recorders(
                     f,
                     [
@@ -3177,7 +3254,7 @@ def main():
                     ],
                     node_by_id,
                     ndf,
-                    ssp_quad_tags,
+                    direct_material_recorders,
                     mitc4_tags,
                     wall3d_tags,
                 )
@@ -3267,6 +3344,13 @@ def main():
                     and pattern_snapshot != previous_plain_pattern
                 ):
                     stage_pattern_type = stage_pattern.get("type", "Plain")
+                    if previous_plain_pattern is not None:
+                        previous_pattern = previous_plain_pattern[0]
+                        if previous_pattern.get("sp_constraints"):
+                            # Each stage supplies its complete active prescribed displacement set.
+                            f.write(
+                                f"remove loadPattern {previous_pattern.get('tag', 1)}\n"
+                            )
                     previous_plain_pattern = (
                         pattern_snapshot if stage_pattern_type == "Plain" else None
                     )
@@ -3289,11 +3373,12 @@ def main():
                             load_map = {}
                             for load in stage_loads:
                                 node_id = load["node"]
-                                vec = load_map.setdefault(node_id, [0.0] * ndf)
+                                node_ndf = node_by_id.get(node_id, {}).get("ndf", ndf)
+                                vec = load_map.setdefault(node_id, [0.0] * node_ndf)
                                 dof = load["dof"]
-                                if dof < 1 or dof > ndf:
+                                if not 1 <= dof <= node_ndf:
                                     raise ValueError(
-                                        f"load dof {dof} out of range 1..{ndf}"
+                                        f"load dof {dof} out of range 1..{node_ndf}"
                                     )
                                 vec[dof - 1] += load["value"]
                             for node_id, vec in load_map.items():
@@ -3338,13 +3423,15 @@ def main():
                         f.write(f"pattern Plain {active_constant_tag} Constant {{\n")
                         constant_nodes = {}
                         for load in stage_constants[0]:
+                            node_id = load["node"]
+                            node_ndf = node_by_id.get(node_id, {}).get("ndf", ndf)
                             dof = int(load["dof"])
-                            if not 1 <= dof <= ndf:
+                            if not 1 <= dof <= node_ndf:
                                 raise ValueError(
-                                    f"load dof {dof} out of range 1..{ndf}"
+                                    f"load dof {dof} out of range 1..{node_ndf}"
                                 )
                             values = constant_nodes.setdefault(
-                                load["node"], [0.0] * ndf
+                                node_id, [0.0] * node_ndf
                             )
                             values[dof - 1] += load["value"]
                         for node_id, values in constant_nodes.items():
@@ -3908,7 +3995,13 @@ def main():
 
         # Recorders
         _emit_recorders(
-            f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags, wall3d_tags
+            f,
+            recorders,
+            node_by_id,
+            ndf,
+            direct_material_recorders,
+            mitc4_tags,
+            wall3d_tags,
         )
 
         if analysis_type == "transient_linear" or (

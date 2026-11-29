@@ -14,7 +14,17 @@ from solver.run_case.analysis.arc_length import ArcLength
 from solver.run_case.analysis.eq_path import EQPath
 from solver.run_case.analysis.hs_constraint import HSConstraint
 from solver.run_case.analysis.min_unbal_disp_norm import MinUnbalDispNorm
+from materials.sand_tensors import ManzariParameters, manzari_parameters
+from materials.sanisand_ms import sanisand_parameters
+from materials.pm4sand import (
+    PM4SandDefinition,
+    pm4sand_definition,
+    pm4silt_definition,
+    stress_density_definition,
+)
+from materials.stress_density import stress_density_parameters
 from materials.pressure_depend_multi_yield import PressureDependMultiYieldDef
+from materials.pressure_depend_multi_yield_03 import PressureDependMultiYield03Parameters
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
 from materials.pressure_independ_multi_yield import PressureIndependMultiYieldDef
 from elements.continuum import continuum_nodes
@@ -440,6 +450,8 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var j2_cyclic_bounding_surface: Optional[J2CyclicBoundingSurfaceDef]
     var drucker_prager: Optional[DruckerPragerDefinition]
     var orthotropic: OrthotropicProperties
+    var pm4sand: Optional[PM4SandDefinition]
+    var manzari: Optional[ManzariParameters]
     var cross_anisotropic: Array[Float64, 5]
     var viscous_coefficient: Float64
     var elastic_negative_modulus: Optional[Float64]
@@ -535,6 +547,8 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.j2_cyclic_bounding_surface = None
         self.drucker_prager = None
         self.orthotropic = OrthotropicProperties(fill=0.0)
+        self.pm4sand = None
+        self.manzari = None
         self.cross_anisotropic = Array[Float64, 5](fill=0.0)
         self.viscous_coefficient = 0.0
         self.elastic_negative_modulus = None
@@ -628,6 +642,8 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.j2_cyclic_bounding_surface = copy.j2_cyclic_bounding_surface
         self.drucker_prager = copy.drucker_prager
         self.orthotropic = copy.orthotropic.copy()
+        self.pm4sand = copy.pm4sand
+        self.manzari = copy.manzari
         self.cross_anisotropic = copy.cross_anisotropic.copy()
         self.viscous_coefficient = copy.viscous_coefficient
         self.elastic_negative_modulus = copy.elastic_negative_modulus
@@ -1479,6 +1495,15 @@ struct MaterialStageInput(ImplicitlyCopyable, Movable):
 
 
 @fieldwise_init
+struct NDMaterialParameterUpdate(ImplicitlyCopyable, Movable):
+    var element: Int
+    var material: Int
+    var point: Int
+    var name: String
+    var value: Float64
+
+
+@fieldwise_init
 struct PermeabilityUpdate(ImplicitlyCopyable, Movable):
     var element: Int
     var axis: String
@@ -1521,6 +1546,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
     var removed_nodes: List[Int]
     var removed_elements: List[Int]
     var permeability_updates: List[PermeabilityUpdate]
+    var nd_material_parameters: List[NDMaterialParameterUpdate]
     var prescribed_pressures: List[PrescribedPressureInput]
     var analysis: AnalysisInput
     var analysis_integrator_targets_pool: List[Float64]
@@ -1556,6 +1582,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.removed_nodes = []
         self.removed_elements = []
         self.permeability_updates = []
+        self.nd_material_parameters = []
         self.prescribed_pressures = []
         self.analysis = AnalysisInput()
         self.analysis_integrator_targets_pool = []
@@ -1591,6 +1618,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.removed_nodes = copy.removed_nodes.copy()
         self.removed_elements = copy.removed_elements.copy()
         self.permeability_updates = copy.permeability_updates.copy()
+        self.nd_material_parameters = copy.nd_material_parameters.copy()
         self.prescribed_pressures = copy.prescribed_pressures.copy()
         self.analysis = copy.analysis
         self.analysis_integrator_targets_pool = copy.analysis_integrator_targets_pool.copy()
@@ -4066,6 +4094,19 @@ def parse_stage_input_from_native(
                     _json_get_float(doc, update, "value", 0.0),
                 )
             )
+    var nd_updates = _json_key(doc, stage_index, "nd_material_parameters")
+    if _json_has_value(doc, nd_updates):
+        for i in range(_json_expect_array_len(doc, nd_updates, "nD material parameters")):
+            var update = doc.array_item(nd_updates, i)
+            stage.nd_material_parameters.append(
+                NDMaterialParameterUpdate(
+                    _json_get_int(doc, update, "element", -1),
+                    _json_get_int(doc, update, "material", -1),
+                    _json_get_int(doc, update, "point", 0) - 1,
+                    _json_get_string(doc, update, "name", ""),
+                    _json_get_float(doc, update, "value", 0.0),
+                )
+            )
     var permeability = _json_key(doc, stage_index, "permeability_updates")
     if _json_has_value(doc, permeability):
         for i in range(_json_expect_array_len(doc, permeability, "permeability updates")):
@@ -4637,6 +4678,156 @@ def parse_case_input_native_from_source(
             var parsed = MaterialInput()
             parsed.id = _json_get_int(doc, mat, "id", -1)
             parsed.type = _json_get_string(doc, mat, "type", "")
+            if parsed.type == "SAniSandMS":
+                var raw = _json_require_key(doc, params, "values")
+                var count = _json_expect_array_len(doc, raw, "SAniSandMS values")
+                if count < 19 or count > 24:
+                    abort("SAniSandMS requires 19 parameters and at most 5 optional values")
+                var values = Array[Float64, 24](fill=0.0)
+                values[19] = 3.0
+                values[20] = 2.0
+                values[21] = 1.0
+                values[22] = 1e-7
+                values[23] = 1e-7
+                for j in range(min(count, 22)):
+                    values[j] = _json_number_value(doc, doc.array_item(raw, j), "SAniSandMS value")
+                if count == 24:
+                    values[22] = _json_number_value(doc, doc.array_item(raw, 22), "SAniSandMS TolF")
+                parsed.manzari = sanisand_parameters(values)
+                parsed.soil_dimensions = 2
+                parsed.rho = values[18]
+                case_input.materials.append(parsed^)
+                continue
+            if parsed.type == "ManzariDafalias":
+                var raw = _json_require_key(doc, params, "values")
+                var count = _json_expect_array_len(doc, raw, "ManzariDafalias values")
+                if count < 18 or count > 23:
+                    abort("ManzariDafalias requires 18 parameters and at most 5 optional values")
+                var values = Array[Float64, 23](fill=0.0)
+                values[18] = 1.0
+                values[20] = 1.0
+                values[21] = 1e-7
+                values[22] = 1e-7
+                for j in range(count):
+                    values[j] = _json_number_value(
+                        doc, doc.array_item(raw, j), "ManzariDafalias value"
+                    )
+                parsed.manzari = manzari_parameters(values)
+                parsed.soil_dimensions = 2
+                parsed.rho = values[17]
+                case_input.materials.append(parsed^)
+                continue
+            if parsed.type == "stressDensity" or parsed.type == "StressDensity":
+                parsed.type = "stressDensity"
+                var raw = _json_require_key(doc, params, "values")
+                var count = _json_expect_array_len(doc, raw, "stressDensity values")
+                if count != 17 and count != 26:
+                    abort("stressDensity requires 17 or 26 parameters")
+                var defaults: List[Float64] = [
+                    0.877,
+                    0.877,
+                    0.873,
+                    0.870,
+                    0.860,
+                    0.850,
+                    0.833,
+                    0.895,
+                    1.0,
+                ]
+                var values = Array[Float64, 26](fill=0.0)
+                for j in range(9):
+                    values[j + 17] = defaults[j]
+                for j in range(count):
+                    values[j] = _json_number_value(
+                        doc, doc.array_item(raw, j), "stressDensity value"
+                    )
+                parsed.pm4sand = stress_density_definition(stress_density_parameters(values))
+                parsed.rho = values[0]
+                parsed.soil_dimensions = 2
+                case_input.materials.append(parsed^)
+                continue
+            if parsed.type == "PM4Silt":
+                var raw = _json_require_key(doc, params, "values")
+                var count = _json_expect_array_len(doc, raw, "PM4Silt values")
+                if count < 5 or count > 29:
+                    abort("PM4Silt requires Su Su_rate G0 hpo rho and at most 24 optional values")
+                var defaults: List[Float64] = [
+                    1.0,
+                    101.3,
+                    0.3,
+                    0.75,
+                    0.5,
+                    0.9,
+                    0.06,
+                    32.0,
+                    0.8,
+                    0.5,
+                    0.3,
+                    0.8,
+                    -1.0,
+                    -1.0,
+                    100.0,
+                    -1.0,
+                    3.0,
+                    4.0,
+                    0.01,
+                    2.0,
+                    5.0,
+                    0.0,
+                    1e-7,
+                    1e-10,
+                ]
+                var values = Array[Float64, 29](fill=0.0)
+                for j in range(24):
+                    values[j + 5] = defaults[j]
+                for j in range(count):
+                    values[j] = _json_number_value(doc, doc.array_item(raw, j), "PM4Silt value")
+                parsed.pm4sand = pm4silt_definition(values)
+                parsed.rho = values[4]
+                parsed.soil_dimensions = 2
+                case_input.materials.append(parsed^)
+                continue
+            if parsed.type == "PM4Sand":
+                var raw = _json_require_key(doc, params, "values")
+                var count = _json_expect_array_len(doc, raw, "PM4Sand values")
+                if count < 4 or count > 28:
+                    abort("PM4Sand requires Dr G0 hpo rho and at most 24 optional values")
+                var defaults: List[Float64] = [
+                    101.3,
+                    -1.0,
+                    0.8,
+                    0.5,
+                    0.5,
+                    0.1,
+                    -1.0,
+                    -1.0,
+                    250.0,
+                    -1.0,
+                    33.0,
+                    0.3,
+                    2.0,
+                    -1.0,
+                    -1.0,
+                    10.0,
+                    1.5,
+                    0.01,
+                    -1.0,
+                    -1.0,
+                    5.0,
+                    0.0,
+                    1e-8,
+                    1e-8,
+                ]
+                var values = Array[Float64, 28](fill=0.0)
+                for j in range(24):
+                    values[j + 4] = defaults[j]
+                for j in range(count):
+                    values[j] = _json_number_value(doc, doc.array_item(raw, j), "PM4Sand value")
+                parsed.pm4sand = pm4sand_definition(values)
+                parsed.rho = values[3]
+                parsed.soil_dimensions = 2
+                case_input.materials.append(parsed^)
+                continue
             if parsed.type == "Viscous":
                 parsed.viscous_coefficient = _json_number_value(
                     doc, _json_require_key(doc, params, "C"), "Viscous C"
@@ -4669,8 +4860,10 @@ def parse_case_input_native_from_source(
                 or parsed.type == "MultiYieldSurfaceClay"
                 or parsed.type == "PressureDependMultiYield"
                 or parsed.type == "PressureDependMultiYield02"
+                or parsed.type == "PressureDependMultiYield03"
             ):
-                var variant_02 = parsed.type == "PressureDependMultiYield02"
+                var variant_03 = parsed.type == "PressureDependMultiYield03"
+                var variant_02 = parsed.type == "PressureDependMultiYield02" or variant_03
                 parsed.soil_dimensions = _json_get_int(doc, params, "nd", 2)
                 if (
                     parsed.type == "MultiYieldSurfaceClay"
@@ -4721,6 +4914,13 @@ def parse_case_input_native_from_source(
                     )
                 else:
                     parsed.pdmy_index = len(case_input.pdmy_definitions)
+                    var stress_path: Optional[PressureDependMultiYield03Parameters] = None
+                    if variant_03:
+                        stress_path = PressureDependMultiYield03Parameters(
+                            Int(_required_material_param(doc, params, "stress_path")),
+                            _required_material_param(doc, params, "contraction4"),
+                            _required_material_param(doc, params, "contraction5"),
+                        )
                     case_input.pdmy_definitions.append(
                         PressureDependMultiYieldDef(
                             shear,
@@ -4743,7 +4943,12 @@ def parse_case_input_native_from_source(
                             _json_get_float(doc, params, "vol_limit2", 0.02),
                             _json_get_float(doc, params, "vol_limit3", 0.7),
                             _json_get_float(doc, params, "atmospheric_pressure", 101.0),
-                            _json_get_float(doc, params, "cohesion", 0.1 if variant_02 else 0.3),
+                            _json_get_float(
+                                doc,
+                                params,
+                                "cohesion",
+                                1.73 if variant_03 else (0.1 if variant_02 else 0.3),
+                            ),
                             _json_get_float(doc, params, "hv", 0.0),
                             _json_get_float(doc, params, "pv", 1.0),
                             PressureDependMultiYield02Parameters(
@@ -4754,6 +4959,7 @@ def parse_case_input_native_from_source(
                                 _json_get_float(doc, params, "liquefy1", 1.0),
                                 _json_get_float(doc, params, "liquefy2", 0.0),
                             ),
+                            stress_path,
                         )
                     )
                 case_input.materials.append(parsed^)

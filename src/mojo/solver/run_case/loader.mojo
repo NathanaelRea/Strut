@@ -1145,6 +1145,11 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         _ensure_id_slot(material_index_by_raw_id, raw_id)
         material_index_by_raw_id[raw_id] = i
     for i in range(len(input.stages)):
+        ref nd_updates = input.stages[i].nd_material_parameters
+        for j in range(len(nd_updates)):
+            nd_updates[j].material = _remap_compact_index_or_abort(
+                nd_updates[j].material, material_index_by_raw_id, "staged nD material"
+            )
         ref updates = input.stages[i].material_stages
         for j in range(len(updates)):
             updates[j].material = _remap_compact_index_or_abort(
@@ -1654,6 +1659,11 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "ASDConcrete3D"
             or mat_type == "PlasticDamageConcretePlaneStress"
             or mat_type == "DruckerPrager"
+            or mat_type == "PM4Sand"
+            or mat_type == "PM4Silt"
+            or mat_type == "stressDensity"
+            or mat_type == "ManzariDafalias"
+            or mat_type == "SAniSandMS"
             or mat_type == "PressureIndependMultiYield"
             or mat_type == "MultiYieldSurfaceClay"
             or mat_type == "BoundingCamClay"
@@ -1664,6 +1674,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "FluidSolidPorous"
             or mat_type == "PressureDependMultiYield"
             or mat_type == "PressureDependMultiYield02"
+            or mat_type == "PressureDependMultiYield03"
             or mat_type == "InitialStateAnalysisWrapper"
             or mat_type == "ContactMaterial2D"
             or mat_type == "PlaneStressUserMaterial"
@@ -2591,6 +2602,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 and not mat.cyc_liq_cp
                 and not mat.cyc_liq_cpsp
                 and not mat.pressure_dependent_elastic
+                and not mat.manzari
                 and not (
                     (
                         mat.pdmy_index >= 0
@@ -2629,6 +2641,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 and not mat.j2_cyclic_bounding_surface
                 and not mat.cyc_liq_cp
                 and not mat.cyc_liq_cpsp
+                and not mat.pm4sand
+                and not mat.manzari
                 and mat.pimy_index < 0
                 and mat.pdmy_index < 0
             ):
@@ -2639,6 +2653,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 and not mat.j2_cyclic_bounding_surface
                 and not mat.cyc_liq_cp
                 and not mat.cyc_liq_cpsp
+                and not mat.manzari
                 and mat.soil_dimensions != 2
             ):
                 abort("u-p quadrilateral requires plane strain soil material")
@@ -2756,6 +2771,14 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     elem.type == "SSPquad" and elem.formulation == "PlaneStrain"
                 ):
                     abort("soil material requires PlaneStrain SSPquad or stdBrick")
+            elif material.manzari:
+                if elem.type != "stdBrick" and (
+                    elem.type != "SSPquad" or elem.formulation != "PlaneStrain"
+                ):
+                    abort("ManzariDafalias requires stdBrick or PlaneStrain SSPquad")
+            elif material.pm4sand:
+                if elem.type != "SSPquad" or elem.formulation != "PlaneStrain":
+                    abort("PM4Sand requires PlaneStrain SSPquad")
             elif material.pimy_index >= 0 or material.pdmy_index >= 0:
                 if material.type == "InitialStateAnalysisWrapper" or not (
                     (
@@ -2845,7 +2868,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             ):
                 if is_triangle or elem.formulation != "PlaneStrain":
                     abort("soil material requires PlaneStrain quad")
-            elif mat.pimy_index >= 0 or mat.pdmy_index >= 0:
+            elif mat.pimy_index >= 0 or mat.pdmy_index >= 0 or mat.pm4sand or mat.manzari:
                 if is_triangle or elem.formulation != "PlaneStrain" or mat.soil_dimensions != 2:
                     abort("fourNodeQuad soil material requires 2D PlaneStrain")
             elif mat.type != "ElasticIsotropic":

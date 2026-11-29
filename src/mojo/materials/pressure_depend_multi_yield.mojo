@@ -1,7 +1,8 @@
 from std.collections import List
-from std.math import cos, exp, log, sin, sqrt
+from std.math import asin, cos, exp, log, sin, sqrt
 from std.os import abort
 from simd_math import pow_nonneg
+from materials.pressure_depend_multi_yield_03 import PressureDependMultiYield03Parameters
 from materials.pressure_depend_multi_yield_02 import (
     PressureDependMultiYield02History,
     PressureDependMultiYield02Parameters,
@@ -58,6 +59,12 @@ struct PressureDependMultiYieldDef(Copyable, Movable):
     var pv: Float64
     var surfaces: List[_Surface]
     var variant_02: PressureDependMultiYield02Parameters
+    var variant_03: Optional[PressureDependMultiYield03Parameters]
+    var friction_angle: Float64
+    var peak_shear_strain: Float64
+    var phase_angle: Float64
+    var cohesion: Float64
+    var reduction_curve: List[Float64]
 
     def __init__(
         out self,
@@ -85,6 +92,7 @@ struct PressureDependMultiYieldDef(Copyable, Movable):
         hv: Float64,
         pv: Float64,
         variant_02: PressureDependMultiYield02Parameters = PressureDependMultiYield02Parameters(),
+        variant_03: Optional[PressureDependMultiYield03Parameters] = None,
     ):
         if shear <= 0.0 or bulk <= 0.0 or peak_shear_strain <= 0.0 or reference_pressure <= 0.0:
             abort(
@@ -99,6 +107,12 @@ struct PressureDependMultiYieldDef(Copyable, Movable):
         self.bulk = bulk
         self.reference_pressure = reference_pressure
         self.variant_02 = variant_02
+        self.variant_03 = variant_03
+        self.friction_angle = friction_angle
+        self.peak_shear_strain = peak_shear_strain
+        self.phase_angle = phase_angle
+        self.cohesion = 0.3 if variant_02.enabled and cohesion < 0.0 else max(0.0, cohesion)
+        self.reduction_curve = reduction_curve.copy() if variant_03 else []
         self.pressure_exponent = 0.5 if variant_02.enabled and pressure_exponent < 0.0 else max(
             0.0, pressure_exponent
         )
@@ -115,11 +129,27 @@ struct PressureDependMultiYieldDef(Copyable, Movable):
         self.atmospheric_pressure = atmospheric_pressure
         self.hv = hv
         self.pv = pv
-        var n = min(100 if variant_02.enabled else 40, count) if count > 0 else 10
+        var n = count if variant_03 else min(100 if variant_02.enabled else 40, count)
+        n = n if n > 0 else 10
+        self.phase_strain = 0.0
+        self.phase_ratio = 0.0
+        self.residual_pressure = 0.0
+        self.surfaces = []
+        self._set_surfaces(n, reduction_curve)
+
+    def _set_surfaces(mut self, n: Int, reduction_curve: List[Float64]):
+        var friction_angle = self.friction_angle
+        var phase_angle = self.phase_angle
+        var shear = self.shear
+        var reference_pressure = self.reference_pressure
+        var peak_shear_strain = self.peak_shear_strain
+        var atmospheric_pressure = self.atmospheric_pressure
         var phi = sin(friction_angle * _PI / 180.0)
         var strength = 6.0 * phi / (3.0 - phi)
         var has_curve = len(reduction_curve) != 0
-        var valid_cohesion = 0.3 if variant_02.enabled and cohesion < 0.0 else max(0.0, cohesion)
+        var valid_cohesion = self.cohesion
+        if self.variant_03 and not has_curve:
+            strength = self.variant_03.value().surface_ratio(phi)
         if has_curve:
             if n < 2 or len(reduction_curve) != 2 * n:
                 abort("PressureDependMultiYield invalid reduction curve length")
@@ -128,8 +158,17 @@ struct PressureDependMultiYieldDef(Copyable, Movable):
             phi = 3.0 * strength / (6.0 + strength)
             if phi < 0.0 or phi > 1.0:
                 abort("PressureDependMultiYield reduction curve has invalid friction angle")
+            if self.variant_03:
+                friction_angle = asin(phi) * 180.0 / _PI
+                phase_angle = min(phase_angle, friction_angle)
+                self.friction_angle = friction_angle
+                self.phase_angle = phase_angle
         var phase_sine = min(phi, sin(min(phase_angle, friction_angle) * _PI / 180.0))
+        if self.variant_03 and not has_curve:
+            phase_sine = sin(phase_angle * _PI / 180.0)
         self.phase_ratio = 6.0 * phase_sine / (3.0 - phase_sine)
+        if self.variant_03 and not has_curve:
+            self.phase_ratio = self.variant_03.value().surface_ratio(phase_sine)
         self.phase_strain = 0.0
         self.residual_pressure = max(2.0 * valid_cohesion / strength, 0.0001 * atmospheric_pressure)
         self.surfaces = [_Surface(0.0, 0.0)]
@@ -173,6 +212,19 @@ struct PressureDependMultiYieldDef(Copyable, Movable):
                 if has_curve and modulus <= 0.0:
                     abort("PressureDependMultiYield invalid reduction curve plastic modulus")
             self.surfaces.append(_Surface(ratio1, max(0.0, modulus)))
+
+    def update_03_parameter(mut self, parameter: String, value: Float64):
+        if parameter == "shearModulus":
+            self.shear = value
+        elif parameter == "bulkModulus":
+            self.bulk = value
+        elif parameter == "frictionAngle" or parameter == "cohesion":
+            if parameter == "frictionAngle":
+                self.friction_angle = value
+            else:
+                self.cohesion = value
+            var curve = self.reduction_curve.copy()
+            self._set_surfaces(len(self.surfaces) - 1, curve)
 
     def modulus_factor(self, pressure: Float64) -> Float64:
         var ratio = (self.residual_pressure - pressure) / (
@@ -339,6 +391,7 @@ struct PressureDependMultiYieldState(Copyable, Movable):
     var _active_t: Int
     var _plastic_initialized: Bool
     var _initial_pressure: Float64
+    var _reference_stress_03: SoilTensor
     var _max_compression: Float64
     var _factor: Float64
 
@@ -360,6 +413,7 @@ struct PressureDependMultiYieldState(Copyable, Movable):
         self._active_t = 0
         self._plastic_initialized = False
         self._initial_pressure = -material.reference_pressure
+        self._reference_stress_03 = SoilTensor()
         self._max_compression = 0.0
         self._factor = 1.0
 
@@ -369,6 +423,7 @@ struct PressureDependMultiYieldState(Copyable, Movable):
             self._initial_pressure = self.stress_c.mean
         if self.stress_c.mean > 0.0:
             self.stress_c = SoilTensor(self.stress_c.deviator, 0.0)
+        self._reference_stress_03 = self.stress_c
         var magnitude = _equivalent(self.stress_c.deviator)
         if magnitude == 0.0:
             return
@@ -383,6 +438,7 @@ struct PressureDependMultiYieldState(Copyable, Movable):
                 material, self.stress_c, self._surfaces_c[failure], True
             )
             magnitude = _equivalent(self.stress_c.deviator)
+            self._reference_stress_03 = self.stress_c
         for i in range(1, min(self._active_c, failure - 1) + 1):
             var size = self._surfaces_c[i].size
             self._surfaces_c[i].center = _divide(
@@ -390,6 +446,23 @@ struct PressureDependMultiYieldState(Copyable, Movable):
             )
         self._active_t = self._active_c
         self._surfaces_t[self._active_t] = self._surfaces_c[self._active_c]
+
+    def rebuild_03_surfaces(mut self, material: PressureDependMultiYieldDef):
+        self._surfaces_c = material.surfaces.copy()
+        if self._active_c == 0:
+            return
+        var magnitude = _equivalent(self.stress_c.deviator)
+        var height = self.stress_c.mean - material.residual_pressure
+        var failure = len(self._surfaces_c) - 1
+        for i in range(1, min(self._active_c, failure - 1) + 1):
+            var size = self._surfaces_c[i].size
+            self._surfaces_c[i].center = _divide(
+                _scaled(self.stress_c.deviator, 1.0 + size * height / magnitude),
+                height,
+            )
+            if i < self._active_c:
+                self._surfaces_t[i] = self._surfaces_c[i]
+        self._active_t = self._active_c
 
     def _scale_deviator(
         self,
@@ -417,7 +490,7 @@ struct PressureDependMultiYieldState(Copyable, Movable):
         return result
 
     def _elastic_factor(mut self, material: PressureDependMultiYieldDef, stage: Int) -> Float64:
-        if stage == 2:
+        if stage == 2 or (material.variant_03 and stage >= 2):
             if self._initial_pressure == -material.reference_pressure:
                 self._initial_pressure = self.stress_c.mean
             var ratio = (material.residual_pressure - self._initial_pressure) / (
@@ -507,8 +580,11 @@ struct PressureDependMultiYieldState(Copyable, Movable):
         self.strain_t = SoilTensor(_add_scaled(self.strain_c.vector(), increment.vector(), 1.0))
         if stage != 1:
             var factor = self._elastic_factor(material, stage)
+            var bulk = material.bulk
+            if material.variant_03 and stage == 3 and increment.mean <= 0.0:
+                bulk = 0.0
             self.stress_t = self.stress_c.elastic_stress_increment(
-                increment, material.shear, material.bulk, factor
+                increment, material.shear, bulk, factor
             )
             return
         if not self._plastic_initialized:
@@ -520,7 +596,11 @@ struct PressureDependMultiYieldState(Copyable, Movable):
         self._history02_t = self._history02_c
         self._rate02 = increment
         var committed_stress = self.stress_c
-        if material.variant_02.enabled and _dot(increment.vector(), increment.vector()) == 0.0:
+        if (
+            material.variant_02.enabled
+            and not material.variant_03
+            and _dot(increment.vector(), increment.vector()) == 0.0
+        ):
             # Reprojecting a zero strain increment can round the reconstructed
             # stress below the active surface and spuriously trigger reversal.
             self.stress_t = committed_stress
@@ -580,6 +660,13 @@ struct PressureDependMultiYieldState(Copyable, Movable):
         increment: SoilTensor,
     ) -> Float64:
         if material.variant_02.enabled:
+            var multiplier = 1.0
+            if material.variant_03:
+                multiplier = material.variant_03.value().contraction_factor(
+                    self._reference_stress_03,
+                    self.stress_c,
+                    material.residual_pressure,
+                )
             var potential = self._history02_t.plastic_potential(
                 material.variant_02,
                 material.contraction,
@@ -597,6 +684,7 @@ struct PressureDependMultiYieldState(Copyable, Movable):
                 self._rate02,
                 increment,
                 self._history02_c.pivot_rate,
+                multiplier,
             )
             return 0.0 if self._critical_state(material, contact, strain) else potential
         var ratio = material.stress_ratio(contact) / material.phase_ratio
@@ -756,7 +844,7 @@ struct PressureDependMultiYieldState(Copyable, Movable):
         dimensions: Int,
         initial: Bool = False,
     ) -> SoilTangent:
-        if stage == 1 and not initial and not self._plastic_initialized:
+        if stage == 1 and (not initial or material.variant_03) and not self._plastic_initialized:
             self._initialize_plasticity(material)
         var factor = self._elastic_factor(material, stage)
         if material.variant_02.enabled and stage == 1 and not initial:
@@ -764,6 +852,8 @@ struct PressureDependMultiYieldState(Copyable, Movable):
             factor = material.modulus_factor(pressure)
         var shear = material.shear * factor
         var bulk = material.bulk * factor
+        if material.variant_03 and stage == 3 and self.strain_t.mean <= self.strain_c.mean:
+            bulk = 0.0
         var normal = SoilTensor()
         var volume_term = 0.0
         var shear_term = 0.0

@@ -1,5 +1,9 @@
 from solver.assembly.coupled_section_cache import CoupledSectionCache
 from solver.assembly.frame_mass import FrameMass
+from materials.manzari_dafalias import ManzariState
+from elements.manzari_response import manzari_parameter, manzari_record, manzari_trial
+from materials.pm4sand import PM4SandState, PM4SandTensor, pm4sand_parameter
+from elements.pm4sand_plane import pm4sand_plane_tangent
 from elements.beam_contact2d import BeamContact2D, ContactDofs, ContactVector, Point2d
 from tag_types import ElementTypeTag
 from solver.assembly.continuum_cache import ContinuumAssemblyCache
@@ -39,6 +43,8 @@ from solver.assembly.stiffness_internal_shared import _elem_dof
 
 struct QuadAssemblyEntry(Copyable, Movable):
     var points: List[QuadPoint]
+    var pm4sand: List[PM4SandState]
+    var manzari: List[ManzariState]
     var elastic_tangent: PlaneMatrix
     var soil: List[PressureIndependMultiYieldState]
     var pressure_dependent_soil: List[PressureDependMultiYieldState]
@@ -89,7 +95,9 @@ struct QuadAssemblyEntry(Copyable, Movable):
         )
         self.soil_definition = material.pimy_index
         self.pressure_dependent_definition = material.pdmy_index
-        self.stage = 0
+        self.stage = 1 if material.manzari else 0
+        self.pm4sand = []
+        self.manzari = []
         self.soil_points = SoilMaterialPoints(
             material.bounding_cam_clay,
             material.j2_cyclic_bounding_surface,
@@ -108,7 +116,13 @@ struct QuadAssemblyEntry(Copyable, Movable):
         if wraps_initial_state:
             self.initial_state_points.resize(4, InitialStateAnalysisPoint())
         self.elastic_tangent = PlaneMatrix(fill=0.0)
-        if self.soil_definition >= 0:
+        if material.manzari:
+            for _ in range(4):
+                self.manzari.append(ManzariState(material.manzari.value()))
+        elif material.pm4sand:
+            for _ in range(4):
+                self.pm4sand.append(PM4SandState(material.pm4sand.value()))
+        elif self.soil_definition >= 0:
             ref definition = soil_definitions[self.soil_definition]
             for _ in range(4):
                 self.soil.append(PressureIndependMultiYieldState(definition))
@@ -155,7 +169,23 @@ struct QuadAssemblyEntry(Copyable, Movable):
             if len(self.initial_state_points) != 0:
                 strain = self.initial_state_points[i].material_strain(strain)
             var stress = strain
-            if self.soil_definition >= 0:
+            if len(self.pm4sand) != 0:
+                ref state = self.pm4sand[i]
+                state.set_trial(
+                    PM4SandTensor(strain[0], strain[1], strain[3], 0.0), self.stage == 0
+                )
+                var t = state.stress()
+                stress[0] = t[0]
+                stress[1] = t[1]
+                stress[3] = t[2]
+                if form_tangent:
+                    tangent = pm4sand_plane_tangent(state)
+            elif len(self.manzari) != 0:
+                ref state = self.manzari[i]
+                stress = manzari_trial(state, strain, self.stage)
+                if form_tangent:
+                    tangent = quad4_plane_tangent(state.tangent())
+            elif self.soil_definition >= 0:
                 ref definition = soil_definitions[self.soil_definition]
                 ref state = self.soil[i]
                 state.set_trial_strain(definition, self.stage, strain)
@@ -200,6 +230,14 @@ struct QuadAssemblyEntry(Copyable, Movable):
     ) -> List[Float64]:
         if self.soil_points.active():
             return self.soil_points.record(point, want_stress, 2)
+        if len(self.pm4sand) != 0:
+            ref state = self.pm4sand[point]
+            var value = -(
+                state.committed.stress + state.offset
+            ) if want_stress else -state.committed_strain
+            return [value[0], value[1], value[2]]
+        if len(self.manzari) != 0:
+            return manzari_record(self.manzari[point], want_stress, True)
         if self.soil_definition >= 0:
             ref state = self.soil[point]
             if want_stress:
@@ -239,9 +277,18 @@ struct QuadAssemblyEntry(Copyable, Movable):
             D[8] * strain[3],
         ]
 
+    def apply_pm4sand_parameter(mut self, name: String, value: Float64, point: Int):
+        for i in range(len(self.pm4sand)):
+            if point < 0 or point == i:
+                pm4sand_parameter(self.pm4sand[i], name, value, self.stage == 0)
+
     def commit(mut self):
         self.porous.commit()
         self.soil_points.commit()
+        for i in range(len(self.manzari)):
+            self.manzari[i].commit(self.stage == 0)
+        for i in range(len(self.pm4sand)):
+            self.pm4sand[i].commit(self.stage == 0)
         for i in range(len(self.soil)):
             self.soil[i].commit(self.stage)
         for i in range(len(self.pressure_dependent_soil)):
@@ -260,6 +307,7 @@ struct SurfaceAssemblyCache(Movable):
     var quads: List[QuadAssemblyEntry]
     var contacts: List[BeamContact2D]
     var contact_index: List[Int]
+    var sand_points_present: Bool
     var contact_friction: Bool
     var quad_index: List[Int]
     var up_quads: List[QuadUPAssemblyEntry]
@@ -286,6 +334,7 @@ struct SurfaceAssemblyCache(Movable):
         self.quads = []
         self.contacts = []
         self.contact_index = []
+        self.sand_points_present = False
         self.contact_friction = True
         self.quad_index = []
         self.up_quads = []
@@ -419,12 +468,27 @@ struct SurfaceAssemblyCache(Movable):
             var work = elem.dof_count * elem.dof_count // 4
             if self.quad_index[e] >= 0:
                 ref quad = self.quads[self.quad_index[e]]
-                work += 256 * (len(quad.soil) + len(quad.pressure_dependent_soil))
+                self.sand_points_present = (
+                    self.sand_points_present or len(quad.pm4sand) > 0 or len(quad.manzari) > 0
+                )
+                work += 256 * (
+                    len(quad.soil)
+                    + len(quad.pressure_dependent_soil)
+                    + len(quad.pm4sand)
+                    + len(quad.manzari)
+                )
             elif self.up_quad_index[e] >= 0:
                 ref quad = self.up_quads[self.up_quad_index[e]]
-                work += 256 * (len(quad.pimy) + len(quad.pdmy))
+                self.sand_points_present = (
+                    self.sand_points_present or len(quad.pm4sand) > 0 or len(quad.manzari) > 0
+                )
+                work += 256 * (
+                    len(quad.pimy) + len(quad.pdmy) + len(quad.pm4sand) + len(quad.manzari)
+                )
             elif self.up_brick_index[e] >= 0:
-                work += 256 * len(self.up_bricks[self.up_brick_index[e]].pdmy)
+                ref brick = self.up_bricks[self.up_brick_index[e]]
+                self.sand_points_present = self.sand_points_present or Bool(brick.manzari)
+                work += 256 * (len(brick.pdmy) + Int(Bool(brick.manzari)))
             self.quad_work.plan.append(work)
 
     def evaluate_contact(
@@ -582,7 +646,10 @@ struct SurfaceAssemblyCache(Movable):
 
     def has_soil_materials(self) -> Bool:
         return (
-            self.has_soil_points or len(self.pimy_definitions) > 0 or len(self.pdmy_definitions) > 0
+            self.sand_points_present
+            or self.has_soil_points
+            or len(self.pimy_definitions) > 0
+            or len(self.pdmy_definitions) > 0
         )
 
     def revert_trial(mut self):
@@ -650,9 +717,10 @@ struct SurfaceAssemblyCache(Movable):
             var local_u = BrickUPVector(fill=0.0)
             for i in range(32):
                 local_u[i] = u[elem_dof_pool[dof_offset + i]]
-            return self.up_bricks[self.up_brick_index[element]].record(
-                want_stress, stress_components, local_u, self.pdmy_definitions
-            )
+            ref brick = self.up_bricks[self.up_brick_index[element]]
+            if want_state and brick.manzari:
+                return manzari_record(brick.manzari.value(), want_stress, False, True)
+            return brick.record(want_stress, stress_components, local_u, self.pdmy_definitions)
         if element < len(self.up_quad_index) and self.up_quad_index[element] >= 0:
             ref entry = self.up_quads[self.up_quad_index[element]]
             if want_state:
@@ -662,6 +730,8 @@ struct SurfaceAssemblyCache(Movable):
             var local_u = QuadUPVector(fill=0.0)
             for i in range(entry.dofs):
                 local_u[i] = u[elem_dof_pool[dof_offset + i]]
+            if want_state and point >= 0 and point < len(entry.manzari):
+                return manzari_record(entry.manzari[point], want_stress, True, True)
             return entry.record(
                 point, want_stress, stress_components, local_u, self.pdmy_definitions
             )
@@ -681,9 +751,184 @@ struct SurfaceAssemblyCache(Movable):
         var local_u = QuadVector(fill=0.0)
         for i in range(8):
             local_u[i] = u[elem_dof_pool[dof_offset + i]]
-        return self.quads[self.quad_index[element]].record(
-            point, want_stress, stress_components, local_u, self.pdmy_definitions
-        )
+        ref quad = self.quads[self.quad_index[element]]
+        if want_state:
+            if point < len(quad.manzari):
+                return manzari_record(quad.manzari[point], want_stress, True, True)
+            abort("material state recorder requires a supported material")
+        return quad.record(point, want_stress, stress_components, local_u, self.pdmy_definitions)
+
+    def apply_pdmy03_parameter(
+        mut self,
+        element: Int,
+        material: Int,
+        definition_index: Int,
+        point: Int,
+        name: String,
+        value: Float64,
+    ):
+        var definition = self.pdmy_definitions[definition_index].copy()
+        definition.update_03_parameter(name, value)
+        self.pdmy_definitions[definition_index] = definition.copy()
+        self.continuum.replace_pdmy03_definition(material, definition)
+        if name != "frictionAngle" and name != "cohesion":
+            return
+        if element < len(self.quad_index):
+            var quad = self.quad_index[element]
+            if quad >= 0 and self.quads[quad].material == material:
+                ref points = self.quads[quad].pressure_dependent_soil
+                for i in range(len(points)):
+                    if point < 0 or point == i:
+                        points[i].rebuild_03_surfaces(definition)
+                return
+            var up = self.up_quad_index[element]
+            if up >= 0 and self.up_quads[up].material == material:
+                ref points = self.up_quads[up].pdmy
+                for i in range(len(points)):
+                    if point < 0 or point == i:
+                        points[i].rebuild_03_surfaces(definition)
+                return
+            var brick = self.up_brick_index[element]
+            if brick >= 0 and self.up_bricks[brick].material == material and point <= 0:
+                self.up_bricks[brick].pdmy[0].rebuild_03_surfaces(definition)
+                return
+        self.continuum.rebuild_pdmy03_points(element, material, point)
+
+    def _matching_manzari(self, element: Int, material: Int) -> Bool:
+        if element < len(self.quad_index):
+            var quad = self.quad_index[element]
+            if quad >= 0:
+                return self.quads[quad].material == material and len(self.quads[quad].manzari) > 0
+            var up = self.up_quad_index[element]
+            if up >= 0:
+                return self.up_quads[up].material == material and len(self.up_quads[up].manzari) > 0
+            var brick = self.up_brick_index[element]
+            if brick >= 0:
+                return self.up_bricks[brick].material == material and self.up_bricks[brick].manzari
+        return self.continuum.matching_manzari(element, material)
+
+    def update_manzari_stage(
+        mut self,
+        material: Int,
+        input_stage: Int,
+        element: Int = -1,
+        point: Int = -1,
+        memory: Bool = False,
+    ):
+        var selected = element
+        if selected < 0:
+            var n = max(len(self.quad_index), len(self.continuum.index_by_element))
+            for i in range(n):
+                if self._matching_manzari(i, material):
+                    selected = i
+                    break
+        if selected < 0 or not self._matching_manzari(selected, material):
+            return
+        var stage = Int(UInt8(input_stage))
+        for i in range(len(self.quads)):
+            if len(self.quads[i].manzari) > 0 and (
+                Bool(self.quads[i].manzari[0].params.memory) == memory
+            ):
+                self.quads[i].stage = stage
+        for i in range(len(self.up_quads)):
+            if len(self.up_quads[i].manzari) > 0 and (
+                Bool(self.up_quads[i].manzari[0].params.memory) == memory
+            ):
+                self.up_quads[i].stage = stage
+        for i in range(len(self.up_bricks)):
+            if self.up_bricks[i].manzari and (
+                Bool(self.up_bricks[i].manzari.value().params.memory) == memory
+            ):
+                self.up_bricks[i].stage = stage
+        self.continuum.broadcast_manzari_stage(stage, memory)
+        if stage == 1 and not memory:
+            self.apply_manzari_parameter(selected, material, point, "stage", 1.0)
+
+    def apply_manzari_parameter(
+        mut self, element: Int, material: Int, point: Int, name: String, value: Float64
+    ):
+        if not self._matching_manzari(element, material):
+            return
+        if element < len(self.quad_index):
+            var quad = self.quad_index[element]
+            if quad >= 0:
+                for i in range(len(self.quads[quad].manzari)):
+                    if point < 0 or point == i:
+                        _apply_manzari_point_parameter(self.quads[quad].manzari[i], name, value)
+                return
+            var up = self.up_quad_index[element]
+            if up >= 0:
+                for i in range(len(self.up_quads[up].manzari)):
+                    if point < 0 or point == i:
+                        _apply_manzari_point_parameter(self.up_quads[up].manzari[i], name, value)
+                return
+            var brick = self.up_brick_index[element]
+            if brick >= 0 and point <= 0:
+                _apply_manzari_point_parameter(self.up_bricks[brick].manzari.value(), name, value)
+                return
+        self.continuum.apply_manzari_parameter(element, material, point, name, value)
+
+    def _has_pm4sand_material(self, material: Int) -> Bool:
+        for quad in self.quads:
+            if quad.material == material and len(quad.pm4sand) > 0:
+                return True
+        for quad in self.up_quads:
+            if quad.material == material and len(quad.pm4sand) > 0:
+                return True
+        return self.continuum.has_pm4sand_material(material)
+
+    def update_stress_density_stage(mut self, stage: Int):
+        var n = max(len(self.quad_index), len(self.continuum.index_by_element))
+        for element in range(n):
+            var material = self.continuum.stress_density_material(element)
+            if element < len(self.quad_index):
+                var quad = self.quad_index[element]
+                var up = self.up_quad_index[element]
+                if (
+                    quad >= 0
+                    and len(self.quads[quad].pm4sand) > 0
+                    and (self.quads[quad].pm4sand[0].density_model)
+                ):
+                    material = self.quads[quad].material
+                elif (
+                    up >= 0
+                    and len(self.up_quads[up].pm4sand) > 0
+                    and (self.up_quads[up].pm4sand[0].density_model)
+                ):
+                    material = self.up_quads[up].material
+            if material >= 0:
+                self.apply_pm4sand_parameter(
+                    element, material, -1, "updateMaterialStage", Float64(stage)
+                )
+                return
+
+    def update_pm4sand_stage(mut self, material: Int, input_stage: Int, silt: Bool):
+        if not self._has_pm4sand_material(material):
+            return
+        var stage = Int(UInt8(input_stage))
+        self.continuum.update_pm4sand_stage(stage, silt)
+        for i in range(len(self.quads)):
+            if len(self.quads[i].pm4sand) != 0 and (
+                Bool(self.quads[i].pm4sand[0].definition.silt) == silt
+            ):
+                self.quads[i].stage = stage
+        for i in range(len(self.up_quads)):
+            if len(self.up_quads[i].pm4sand) != 0 and (
+                Bool(self.up_quads[i].pm4sand[0].definition.silt) == silt
+            ):
+                self.up_quads[i].stage = stage
+
+    def apply_pm4sand_parameter(
+        mut self, element: Int, material: Int, point: Int, name: String, value: Float64
+    ):
+        var quad = self.quad_index[element] if element < len(self.quad_index) else -1
+        var up = self.up_quad_index[element] if element < len(self.up_quad_index) else -1
+        if quad >= 0 and self.quads[quad].material == material:
+            self.quads[quad].apply_pm4sand_parameter(name, value, point)
+        elif up >= 0 and self.up_quads[up].material == material:
+            self.up_quads[up].apply_pm4sand_parameter(name, value, point)
+        else:
+            self.continuum.apply_pm4sand_parameter(element, material, point, name, value)
 
     def reset_j2_time(mut self, time: Float64):
         self.j2_time = time
@@ -886,6 +1131,13 @@ def _update_clay_points(
             states[i].update_clay_parameter(definition, name, value)
     else:
         states[point - 1].update_clay_parameter(definition, name, value)
+
+
+def _apply_manzari_point_parameter(mut state: ManzariState, name: String, value: Float64):
+    if name == "stage":
+        state.elastic_to_plastic()
+    else:
+        manzari_parameter(state, name, value)
 
 
 def _subtract_prescribed_pressure_force(

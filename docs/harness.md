@@ -346,6 +346,122 @@ NormalizedPeak) `measure`. Supported models are NormalizedPeak,
 ParkAng, HystereticEnergy, and Mehanny. The short syntax reproduces
 OpenSees' zero damage history.
 
+### PM4Sand plane-strain material
+
+Use `{"id": 1, "type": "PM4Sand", "params": {"values": [0.55, 500, 0.5, 1.8]}}`.
+The four required values are `Dr G0 hpo rho`. Append any prefix of the
+OpenSees optional arguments in constructor order:
+`P_atm h0 emax emin nb nd Ado z_max cz ce phi_cv nu Cgd C_DR Ckaf Q R m Fsed_min p_sdeo IntScheme TanType TolF TolR`.
+Use `quad` in plane strain, `SSPquad` in plane strain, `quadUP`, or
+`9_4_QuadUP`.
+
+In a staged analysis, `nd_material_parameters` applies PM4Sand updates
+in order at the start of the stage. Use `{"material": 1, "name":
+"updateMaterialStage", "value": 1}` to select the class-wide stage.
+Stage 0 is elastic. Nonzero stages select elastoplastic response.
+The `material_stages` field also supports a class-wide stage selection
+before those ordered updates. For example, `{"element": 1, "material": 1,
+"name": "FirstCall", "value": 0}` initializes the integration points from
+their committed effective stress. An optional one-based `point` selects a
+material point on `quad`, `quadUP`, or `9_4_QuadUP`. Omitting it updates
+all points in the selected element.
+
+### ManzariDafalias soil material
+
+Use `"type": "ManzariDafalias"` and place its numerical constructor
+arguments in `params.values`. The required values, in order, are
+`G0 nu e_init Mc c lambda_c e0 ksi P_atm m h0 Ch nb A0 nd z_max cz rho`.
+Optional values are `IntScheme TanType JacoType TolF TolR`, with defaults
+`1 0 1 1e-7 1e-7`. The element selects the plane-strain or 3D form.
+Use the plane-strain quadrilaterals listed for PM4Sand or a 3D
+`stdBrick` or `SSPbrickUP`.
+
+Staged analyses use the same ordered `nd_material_parameters` format.
+`updateMaterialStage` applies a class-wide stage and runs the
+elastic-to-plastic initialization on the first element that accepts the
+material tag. `materialState` can run initialization at an element or
+point selected by `setParameter` where the element accepts that command.
+Other element updates include `IntegrationScheme`, `Jacobian`,
+`refShearModulus`, `ShearModulus`, `poissonRatio`, `voidRatio`, and
+`stressCorrection`.
+
+### PressureDependMultiYield03 soil material
+
+Use `"type": "PressureDependMultiYield03"` with the following named
+fields in `params`, listed in Tcl argument order.
+
+| Tcl arguments | JSON fields |
+| --- | --- |
+| `nd rho refShearModul refBulkModul` | `nd rho G K` |
+| `frictionAng peakShearStra refPress pressDependCoe phaseTransformAngle` | `friction_angle peak_shear_strain reference_pressure pressure_exponent phase_angle` |
+| `mType ca cb cc cd ce` | `stress_path contraction contraction2 contraction3 contraction4 contraction5` |
+| `da db dc` | `dilate1 dilate2 dilate3` |
+
+Stress paths 0, 1, and 2 select triaxial compression, triaxial extension,
+and simple shear surface calibration. The optional `yield_surfaces`
+defaults to 20. To supply the modulus reduction curve, provide
+`reduction_curve` as alternating strain and G/Gmax values and set
+`yield_surfaces` to the point count. Other optional fields are
+`liquefy1`, `liquefy2`, `atmospheric_pressure`, and `cohesion`. Their
+defaults are 1.0, 0.0, 101.0, and 1.73.
+
+Use `material_stages` for stage changes and `nd_material_parameters` for
+element-targeted `shearModulus`, `bulkModulus`, `frictionAngle`, and
+`cohesion` updates. These updates change material properties shared by the
+tag. The strength updates also rebuild the selected points' yield surfaces.
+
+### PM4Silt plane-strain material
+
+Use `"type": "PM4Silt"` with the numerical constructor arguments in
+`params.values`. The required values are `Su Su_rate G0 hpo rho`.
+Append any prefix of the optional OpenSees arguments
+`Fsu P_atm nu nG h0 e_init lambda phi_cv nb_wet nb_dry nd Ado ru_max z_max Cz Ce Cgd Ckaf m CG_consol IntScheme TanType TolF TolR`.
+Use the plane-strain quadrilaterals listed for PM4Sand.
+
+The `nd_material_parameters` format is the same as PM4Sand. The stage
+is shared among PM4Silt points in the domain. Apply `FirstCall` after
+elastic confinement to initialize the pressure-dependent strength
+surface from the committed effective stress. Element-targeted
+parameters include `IntegrationScheme`, `refShearModulus`, `ShearModulus`,
+`poissonRatio`, `voidRatio`, `PostShake`, and `Su_factor`.
+
+### SAniSandMS soil material
+
+Use `"type": "SAniSandMS"` with the OpenSees constructor arguments in
+`params.values`. Its 19 required values are
+`G0 nu e_init Mc c lambda_c e0 ksi P_atm m h0 Ch nb A0 nd zeta mu0 beta rho`.
+Optional arguments are `IntScheme TanType JacoType TolF TolR`.
+The pinned Tcl factory defaults to `3 2 1 1e-7 1e-7` and drops some
+optional tolerance values. The element selects the plane-strain or 3D
+form. The element choices are the same as for ManzariDafalias.
+
+Use `nd_material_parameters` for class-wide `updateMaterialStage` and
+`materialState` and for element-targeted `IntegrationScheme`, `Jacobian`,
+`refShearModulus`, `ShearModulus`, `poissonRatio`, and `voidRatio`.
+Stage 0 is elastic. The default plastic integration uses an adaptive
+six-stage Runge–Kutta scheme and tracks the center and radius of the
+memory surface. OpenSees does not implement the implicit or subdivided
+schemes for this material.
+
+### stressDensity plane-strain material
+
+Use `"type": "stressDensity"` with the numerical arguments in
+`params.values`. The pinned Tcl factory accepts the `stressDensity` and
+`StressDensity` spellings. Its 17 mandatory arguments are
+`rho eNot A n nu a1 b1 a2 b2 a3 b3 fd muNot muCyc sc M patm`.
+Append all nine optional arguments `ssl1 ssl2 ssl3 ssl4 ssl5 ssl6 ssl7 hsl pmin`
+to replace the default steady-state line. The pinned factory creates
+plane-strain points for `quad`, `SSPquad`, `quadUP`, and `9_4_QuadUP`.
+The [legacy OpenSees material reference](https://opensees.berkeley.edu/wiki/index.php/Stress_Density_Material)
+describes this constructor.
+
+Stage 1 enables SDM-UC integration. Other stages use the elastic
+tangent. Use `updateMaterialStage` to change the first element that
+accepts the parameter, or `setParameter` with `materialState` for
+supported element and point selections. `poissonRatio` can also change
+at a selected element or material point. In JSON, put these stage
+and parameter commands in `nd_material_parameters`.
+
 ## Harness Workflow
 
 1. JSON-authored cases use `scripts/json_to_tcl.py` to convert JSON models to deterministic Tcl when OpenSees reference generation is needed.

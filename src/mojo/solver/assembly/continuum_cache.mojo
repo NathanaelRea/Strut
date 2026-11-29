@@ -4,7 +4,11 @@ from elements.beam_column_joint import BeamColumnJoint
 from elements.zero_length_nd import prepare_zero_length_nd
 from materials import UniMaterialDef
 from std.collections import Array, List
+from materials.manzari_dafalias import ManzariState
+from elements.manzari_response import manzari_parameter
+from materials.pm4sand import PM4SandState, pm4sand_parameter
 from elements.continuum import (
+    pm4sand_continuum_tangent,
     ContinuumElement,
     ContinuumSoil,
     ContinuumTangent,
@@ -299,6 +303,44 @@ struct ContinuumAssemblyCache(Movable):
                     None,
                     [],
                     [],
+                    None,
+                    [],
+                    None,
+                    [],
+                )
+            elif mat.manzari:
+                var initial = ManzariState(mat.manzari.value())
+                tangent = continuum_soil_tangent(initial.tangent(initial=True), components)
+                soil = ContinuumSoil(
+                    elem.material,
+                    1,
+                    SoilMaterialPoints(),
+                    FluidSolidPorousPoints(),
+                    None,
+                    None,
+                    [],
+                    [],
+                    None,
+                    [],
+                    mat.manzari,
+                    [],
+                )
+            elif mat.pm4sand:
+                var initial = PM4SandState(mat.pm4sand.value())
+                tangent = continuum_soil_tangent(pm4sand_continuum_tangent(initial), components)
+                soil = ContinuumSoil(
+                    elem.material,
+                    0,
+                    SoilMaterialPoints(),
+                    FluidSolidPorousPoints(),
+                    None,
+                    None,
+                    [],
+                    [],
+                    mat.pm4sand,
+                    [],
+                    None,
+                    [],
                 )
             elif mat.pimy_index >= 0:
                 ref definition = pimy[mat.pimy_index]
@@ -312,6 +354,10 @@ struct ContinuumAssemblyCache(Movable):
                     definition.copy(),
                     None,
                     [],
+                    [],
+                    None,
+                    [],
+                    None,
                     [],
                 )
             elif mat.pdmy_index >= 0:
@@ -328,6 +374,10 @@ struct ContinuumAssemblyCache(Movable):
                     None,
                     definition.copy(),
                     [],
+                    [],
+                    None,
+                    [],
+                    None,
                     [],
                 )
             if mat.type == "FluidSolidPorous" and soil:
@@ -405,6 +455,91 @@ struct ContinuumAssemblyCache(Movable):
     def revert_trial(mut self):
         for i in self.nonlinear:
             self.entries[i].element.revert_trial()
+
+    def replace_pdmy03_definition(mut self, material: Int, definition: PressureDependMultiYieldDef):
+        for i in self.nonlinear:
+            ref soil = self.entries[i].element.soil
+            if soil and soil.value().material == material and soil.value().pdmy:
+                soil.value().pdmy = definition.copy()
+
+    def rebuild_pdmy03_points(mut self, element: Int, material: Int, point: Int):
+        if self.contains(element):
+            ref candidate = self.entries[self.index_by_element[element]].element.soil
+            if candidate and candidate.value().material == material and candidate.value().pdmy:
+                ref soil = candidate.value()
+                ref definition = soil.pdmy.value()
+                for i in range(len(soil.dependent)):
+                    if point < 0 or point == i:
+                        soil.dependent[i].rebuild_03_surfaces(definition)
+
+    def matching_manzari(self, element: Int, material: Int) -> Bool:
+        if self.contains(element):
+            ref soil = self.entries[self.index_by_element[element]].element.soil
+            return soil and soil.value().manzari_definition and soil.value().material == material
+        return False
+
+    def broadcast_manzari_stage(mut self, stage: Int, memory: Bool):
+        for i in self.nonlinear:
+            ref soil = self.entries[i].element.soil
+            if (
+                soil
+                and soil.value().manzari_definition
+                and (Bool(soil.value().manzari_definition.value().memory) == memory)
+            ):
+                soil.value().stage = stage
+
+    def apply_manzari_parameter(
+        mut self, element: Int, material: Int, point: Int, name: String, value: Float64
+    ):
+        if not self.matching_manzari(element, material):
+            return
+        ref soil = self.entries[self.index_by_element[element]].element.soil.value()
+        for i in range(len(soil.manzari)):
+            if point < 0 or point == i:
+                if name == "stage":
+                    soil.manzari[i].elastic_to_plastic()
+                else:
+                    manzari_parameter(soil.manzari[i], name, value)
+
+    def has_pm4sand_material(self, material: Int) -> Bool:
+        for i in self.nonlinear:
+            ref soil = self.entries[i].element.soil
+            if soil and soil.value().pm4sand_definition and soil.value().material == material:
+                return True
+        return False
+
+    def stress_density_material(self, element: Int) -> Int:
+        if self.contains(element):
+            ref soil = self.entries[self.index_by_element[element]].element.soil
+            if (
+                soil
+                and soil.value().pm4sand_definition
+                and (soil.value().pm4sand_definition.value().density_model)
+            ):
+                return soil.value().material
+        return -1
+
+    def update_pm4sand_stage(mut self, stage: Int, silt: Bool):
+        for i in self.nonlinear:
+            ref soil = self.entries[i].element.soil
+            if (
+                soil
+                and soil.value().pm4sand_definition
+                and (Bool(soil.value().pm4sand_definition.value().silt) == silt)
+            ):
+                soil.value().stage = stage
+
+    def apply_pm4sand_parameter(
+        mut self, element: Int, material: Int, point: Int, name: String, value: Float64
+    ):
+        if self.contains(element):
+            ref maybe_soil = self.entries[self.index_by_element[element]].element.soil
+            if maybe_soil:
+                ref soil = maybe_soil.value()
+                if soil.material == material:
+                    for i in range(len(soil.pm4sand)):
+                        if point < 0 or point == i:
+                            pm4sand_parameter(soil.pm4sand[i], name, value, soil.stage == 0)
 
     def update_material_stage(mut self, material: Int, stage: Int):
         for i in self.nonlinear:

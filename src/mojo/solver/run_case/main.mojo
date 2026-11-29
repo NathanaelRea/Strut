@@ -1228,7 +1228,18 @@ def run_case_input(
                     material.base_material if material.type
                     == "InitialStateAnalysisWrapper" else update.material
                 )
-                shell_cache.update_material_stage(stage_material, update.stage)
+                if material.type == "stressDensity":
+                    shell_cache.update_stress_density_stage(update.stage)
+                elif material.pm4sand:
+                    shell_cache.update_pm4sand_stage(
+                        update.material, update.stage, material.type == "PM4Silt"
+                    )
+                elif material.manzari:
+                    shell_cache.update_manzari_stage(
+                        update.material, update.stage, memory=material.type == "SAniSandMS"
+                    )
+                else:
+                    shell_cache.update_material_stage(stage_material, update.stage)
             if stage.cyc_liq_cp_stage:
                 shell_cache.update_cyclic_soil_stage(stage.cyc_liq_cp_stage.value(), False)
             if stage.cyc_liq_cpsp_stage:
@@ -1248,6 +1259,50 @@ def run_case_input(
                 shell_cache.update_soil_parameter(
                     elem_id_to_index[id], update.point, update.name, update.value
                 )
+            for update in stage.nd_material_parameters:
+                ref material = typed_materials_by_id[update.material]
+                var id = update.element
+                var element = elem_id_to_index[id] if 0 <= id and id < len(elem_id_to_index) else -1
+                if update.name == "updateMaterialStage" or update.name == "materialState":
+                    if material.type == "stressDensity":
+                        if element < 0:
+                            shell_cache.update_stress_density_stage(Int(update.value))
+                        else:
+                            shell_cache.apply_pm4sand_parameter(
+                                element, update.material, update.point, update.name, update.value
+                            )
+                    elif material.manzari:
+                        shell_cache.update_manzari_stage(
+                            update.material,
+                            Int(update.value),
+                            element,
+                            update.point,
+                            material.type == "SAniSandMS",
+                        )
+                    else:
+                        shell_cache.update_pm4sand_stage(
+                            update.material, Int(update.value), material.type == "PM4Silt"
+                        )
+                    continue
+                if element < 0:
+                    abort("nD material update references a missing element")
+                if material.manzari:
+                    shell_cache.apply_manzari_parameter(
+                        element, update.material, update.point, update.name, update.value
+                    )
+                elif material.type == "PressureDependMultiYield03":
+                    shell_cache.apply_pdmy03_parameter(
+                        element,
+                        update.material,
+                        material.pdmy_index,
+                        update.point,
+                        update.name,
+                        update.value,
+                    )
+                else:
+                    shell_cache.apply_pm4sand_parameter(
+                        element, update.material, update.point, update.name, update.value
+                    )
             for update in stage.permeability_updates:
                 var id = update.element
                 if id < 0 or id >= len(elem_id_to_index) or elem_id_to_index[id] < 0:
