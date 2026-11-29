@@ -20,6 +20,7 @@ from materials.uniaxial.reinforcing_steel import ReinforcingSteelHistory
 from materials.uniaxial.pinching4 import Pinching4History
 from materials.uniaxial.multilinear import MultilinearHistory, StressStrainPoint
 from materials.uniaxial.concrete04 import Concrete04History
+from materials.uniaxial.concrete07 import Concrete07History, Concrete07Parameters
 from materials.uniaxial.concrete06 import Concrete06History, concrete06_initial_tangent
 from materials.uniaxial.steel4 import Steel4History
 from materials.uniaxial.bouc_wen import BoucWenHistory, bouc_wen_initial_tangent
@@ -235,6 +236,11 @@ struct UniMaterialDefinition[Components: MaterialExtension](
         self.parameters = None
         self.components = Self.Components()
 
+    def concrete07_params(self) -> Concrete07Parameters:
+        return Concrete07Parameters(
+            self.p0, self.p1, self.p2, self.p3, self.p4, self.p5, self.p6, self.p7
+        )
+
     def elastic_pp_gap_params(self) -> ElasticPPGapParameters:
         return ElasticPPGapParameters(self.p0, self.p1, self.p2, self.p3, self.p4 != 0.0)
 
@@ -402,6 +408,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
     var steel4: List[Steel4History]
     var ramberg_osgood: List[RambergOsgoodHistory]
     var steel02_fatigue: List[Steel02FatigueHistory]
+    var concrete07: List[Concrete07History]
     var steel_brb: List[SteelBRBHistory]
     var steel_mp: List[SteelMPHistory]
     var bouc_wen: List[BoucWenHistory]
@@ -486,6 +493,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.steel4 = []
         self.ramberg_osgood = []
         self.steel02_fatigue = []
+        self.concrete07 = []
         self.steel_brb = []
         self.steel_mp = []
         self.bouc_wen = []
@@ -585,6 +593,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.steel4 = []
         self.ramberg_osgood = []
         self.steel02_fatigue = []
+        self.concrete07 = []
         self.steel_brb = []
         self.steel_mp = []
         self.bouc_wen = []
@@ -618,6 +627,9 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
                     fatigue_params[4],
                 )
             )
+        if mat_def.mat_type == UniMaterialTypeTag.Concrete07:
+            var history = Concrete07History(mat_def.p2)
+            self.concrete07 = [history, history]
         if mat_def.mat_type == UniMaterialTypeTag.SteelBRB:
             var history = SteelBRBHistory(0.0, 0.0)
             self.steel_brb = [history, history]
@@ -903,6 +915,11 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         else:
             for i in range(len(self.steel02_fatigue)):
                 self.steel02_fatigue[i] = existing.steel02_fatigue[i]
+        if len(self.concrete07) != len(existing.concrete07):
+            self.concrete07 = existing.concrete07.copy()
+        else:
+            for i in range(len(self.concrete07)):
+                self.concrete07[i] = existing.concrete07[i]
         if len(self.steel_brb) != len(existing.steel_brb):
             self.steel_brb = existing.steel_brb.copy()
         else:
@@ -985,6 +1002,8 @@ def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
         return mat_def.p0
     if mat_def.mat_type == UniMaterialTypeTag.RambergOsgoodSteel:
         return mat_def.p1
+    if mat_def.mat_type == UniMaterialTypeTag.Concrete07:
+        return mat_def.p2
     if mat_def.mat_type == UniMaterialTypeTag.ConfinedConcrete01:
         return mat_def.p0
     if mat_def.mat_type == UniMaterialTypeTag.SteelBRB:

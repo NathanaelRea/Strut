@@ -1250,6 +1250,8 @@ class TclStrutBuilder:
             return params["values"][1]
         if mat_type == "RambergOsgoodSteel":
             return params["E0"]
+        if mat_type == "Concrete07":
+            return params["Ec"]
         if mat_type == "ConfinedConcrete01":
             strength, elastic_modulus = params["args"][1:3]
             factor = min(1.17, max(1.0, 1.17 - 0.17 * (abs(strength) - 20) / 80))
@@ -4315,6 +4317,15 @@ class TclStrutBuilder:
                     args,
                 )
             params = dict(zip(("Fy", "E0", "a", "n"), map(float, args[2:6])))
+        elif mat_type == "Concrete07":
+            if len(args) < 10:
+                raise self._error(
+                    "Concrete07 expects fpc epsc0 Ec fpt epst0 xcrp xcrn r",
+                    "uniaxialMaterial",
+                    args,
+                )
+            keys = ("fpc", "epsc0", "Ec", "fpt", "epst0", "xcrp", "xcrn", "r")
+            params = dict(zip(keys, map(float, args[2:10]), strict=True))
         elif mat_type == "ConfinedConcrete01":
             if len(args) < 13:
                 raise self._error(

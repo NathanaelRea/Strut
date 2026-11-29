@@ -2349,6 +2349,21 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
             _required_material_param(doc, params, "a"),
             _required_material_param(doc, params, "n"),
         )
+    if kind == "Concrete07":
+        return UniMaterialDef(
+            UniMaterialTypeTag.Concrete07,
+            _required_material_param(doc, params, "fpc"),
+            _required_material_param(doc, params, "epsc0"),
+            _required_material_param(doc, params, "Ec"),
+            _required_material_param(doc, params, "fpt"),
+            _required_material_param(doc, params, "epst0"),
+            _required_material_param(doc, params, "xcrp"),
+            _required_material_param(doc, params, "xcrn"),
+            _required_material_param(doc, params, "r"),
+            0.0,
+            0.0,
+            0.0,
+        )
     if kind == "ConfinedConcrete01":
         return read_confined_concrete(doc, params)
     if kind == "Steel02Fatigue":
@@ -4228,6 +4243,7 @@ def parse_case_input_native_from_source(
                 or parsed.type == "ModIMKPinching"
                 or parsed.type == "Bilin02"
                 or parsed.type == "RambergOsgoodSteel"
+                or parsed.type == "Concrete07"
                 or parsed.type == "ConfinedConcrete01"
                 or parsed.type == "Steel02Fatigue"
                 or parsed.type == "SteelBRB"

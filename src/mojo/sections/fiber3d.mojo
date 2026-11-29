@@ -3078,7 +3078,9 @@ def fiber_section3d_set_trial_instance(
             var area = sec_def.other_area[i]
             var mat_def = sec_def.other_mat_defs[i]
             ref state = sec_def.runtime_other_states[other_base + i]
-            uniaxial_set_trial_strain(mat_def, state, eps0 + z_rel * kappa_y - y_rel * kappa_z)
+            uniaxial_set_trial_strain[combined_response=True](
+                mat_def, state, eps0 + z_rel * kappa_y - y_rel * kappa_z
+            )
             var fs = state.sig_t * area
             var ks = state.tangent_t * area
             axial_force += fs

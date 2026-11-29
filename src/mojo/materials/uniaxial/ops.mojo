@@ -237,6 +237,17 @@ def _set_trial_component(
     if mat_def.mat_type == UniMaterialTypeTag.Concrete01:
         uniaxial_set_trial_strain_concrete01(mat_def, state, eps)
         return
+    if mat_def.mat_type == UniMaterialTypeTag.Concrete07:
+        var committed = state.concrete07[0]
+        ref history = state.concrete07[1]
+        history.reset_from_commit(committed)
+        history.evaluate(
+            mat_def.concrete07_params(), eps, state.eps_c, state.sig_c, state.tangent_c
+        )
+        state.eps_t = history.strain
+        state.sig_t = history.stress
+        state.tangent_t = history.tangent
+        return
     if mat_def.mat_type == UniMaterialTypeTag.ConfinedConcrete01:
         confined_concrete01_set_trial(mat_def, state, eps)
         return
@@ -721,7 +732,17 @@ def _set_trial_material(
     state.tangent_t = response[2]
 
 
-def uniaxial_set_trial_strain(mat_def: UniMaterialDef, mut state: UniMaterialState, eps: Float64):
+def uniaxial_set_trial_strain[
+    combined_response: Bool = False
+](mat_def: UniMaterialDef, mut state: UniMaterialState, eps: Float64):
+    comptime if combined_response:
+        if (
+            mat_def.mat_type == UniMaterialTypeTag.Concrete07
+            and not state.min_max
+            and not state.fatigue.params.enabled
+        ):
+            var zero = state.concrete07[0].crack_closure_zero
+            state.concrete07[1].crack_closure_zero = zero
     uniaxial_set_trial_strain_rate(mat_def, state, eps, 0.0, 0.0)
 
 
@@ -773,6 +794,8 @@ def _commit_point[keep_fatigue_stress: Bool = False](mut state: UniMaterialPoint
         state.steel4[0].commit()
     if state.material_type == UniMaterialTypeTag.RambergOsgoodSteel:
         state.ramberg_osgood[0] = state.ramberg_osgood[1]
+    if state.material_type == UniMaterialTypeTag.Concrete07:
+        state.concrete07[0] = state.concrete07[1]
     if state.material_type == UniMaterialTypeTag.SteelBRB:
         state.steel_brb[0] = state.steel_brb[1]
     if state.material_type == UniMaterialTypeTag.SteelMP:
@@ -832,6 +855,8 @@ def _revert_point(mut state: UniMaterialPointState):
         return
     if state.material_type == UniMaterialTypeTag.RambergOsgoodSteel:
         state.ramberg_osgood[1] = state.ramberg_osgood[0]
+    if state.material_type == UniMaterialTypeTag.Concrete07:
+        state.concrete07[1] = state.concrete07[0]
     if state.material_type == UniMaterialTypeTag.SteelMP:
         state.steel_mp[1] = state.steel_mp[0]
     if len(state.steel02_fatigue) != 0:

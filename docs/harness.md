@@ -43,6 +43,7 @@ Minimum required fields (v1.0):
   - `ConfinedConcrete01` takes `params.args` as an ordered list of section, options, and numeric values following the material tag. For example, `["S1", 35, 30000, "-epscu", 0.02, "-varub", 300, 10, 90, 420, 200000, 0.01, 12, 20]`. The section geometry controls the number of lengths. Optional transverse reinforcement, wrapping, and envelope settings follow the OpenSees order.
   - `Concrete04` takes `fpc`, `epsc0`, `epscu` and `Ec`, with optional `ft` and `etu` as a pair. The optional terminal tensile stress ratio `beta` defaults to `0.1`.
   - `Concrete06` takes `fc`, `eo`, `r`, `k`, `alphaC`, `fcr`, `ecr`, `b` and `alphaT`.
+  - `Concrete07` takes `fpc`, `epsc0`, `Ec`, `fpt`, `epst0`, `xcrp`, `xcrn`, and `r`. The compression peak stress and strain are treated as negative magnitudes.
   - `Steel4` uses 25 normalized `params.values` entries. They contain yield stress and elastic modulus, four kinematic numbers for each direction, five positive and four negative isotropic numbers, two ultimate-strength numbers for each direction, memory size, and initial stress.
   - `RambergOsgoodSteel` takes `Fy`, `E0`, `a`, and `n`. The pinned OpenSees 3.8.0 factory rejects the command. Strut tests the cyclic response against hand-derived values.
   - `SteelMP` takes `Fy`, `E0`, and `b`. The optional parameters `R0`, `cR1`, `cR2`, `a1`, and `a2` default to 20, 18.5, 0.15, 0, and 0. Tcl supplies these five as a group.

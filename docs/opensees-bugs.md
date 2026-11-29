@@ -102,3 +102,24 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect:** The interpolation search uses a strict strain comparison. A trial at the final envelope sample, or in the interval between the last sample and the cutoff strain, can retain the stress and tangent restored at the start of the trial.
 - **Strut:** reproduces the strict interpolation comparison and the cutoff.
 - **Tests:** `strut_parity_material_confined_concrete01` exercises the generated envelope and cyclic unloading.
+
+## Concrete07 can keep trial history from a prior trial
+
+- **Source:** `material/uniaxial/Concrete07.cpp:113–137`, `:141–166`, and `:443–446`.
+- **Effect:** The strain-only setter leaves the crack-closure trial history intact between trials. The combined setter restores the committed zero-crossing strain. The negligible-increment branch restores stress but leaves the preceding trial tangent.
+- **Strut:** uses the combined setter behavior in fiber sections and the strain-only behavior in trusses. Both preserve the tangent on negligible increments.
+- **Tests:** `strut_parity_material_concrete07` covers cyclic loading and crack closure.
+
+## Concrete07 can report zero strain on a cracked unloading branch
+
+- **Source:** `material/uniaxial/Concrete07.cpp:785–791` and `:914–920`.
+- **Effect:** The branch overwrites the trial strain with zero, clears stress, and retains the preceding trial tangent. The overwritten strain is committed.
+- **Strut:** reproduces the trial strain overwrite and tangent retention.
+- **Tests:** `strut_parity_material_concrete07` covers cyclic unloading after cracking.
+
+## Concrete07 reads an unset tensile stress after spalling
+
+- **Source:** `material/uniaxial/Concrete07.cpp:391–427`.
+- **Effect:** The spalled branch marks the material cracked without assigning the local tensile stress used immediately afterward to compute tensile secant stiffness.
+- **Strut:** supplies the trial history's tensile maximum stress as the deterministic value on this branch.
+- **Tests:** `strut_parity_material_concrete07` verifies cracking and reversal over the fixture's strain range.
