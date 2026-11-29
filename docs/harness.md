@@ -298,6 +298,24 @@ surface from the committed effective stress. Element-targeted
 parameters include `IntegrationScheme`, `refShearModulus`, `ShearModulus`,
 `poissonRatio`, `voidRatio`, `PostShake`, and `Su_factor`.
 
+### SAniSandMS soil material
+
+Use `"type": "SAniSandMS"` with the OpenSees constructor arguments in
+`params.values`. Its 19 required values are
+`G0 nu e_init Mc c lambda_c e0 ksi P_atm m h0 Ch nb A0 nd zeta mu0 beta rho`.
+Optional arguments are `IntScheme TanType JacoType TolF TolR`.
+The pinned Tcl factory defaults to `3 2 1 1e-7 1e-7` and drops some
+optional tolerance values. The element selects the plane-strain or 3D
+form. The element choices are the same as for ManzariDafalias.
+
+Use `nd_material_parameters` for class-wide `updateMaterialStage` and
+`materialState` and for element-targeted `IntegrationScheme`, `Jacobian`,
+`refShearModulus`, `ShearModulus`, `poissonRatio`, and `voidRatio`.
+Stage 0 is elastic. The default plastic integration uses an adaptive
+six-stage Runge–Kutta scheme and tracks the center and radius of the
+memory surface. OpenSees does not implement the implicit or subdivided
+schemes for this material.
+
 ## Harness Workflow
 
 1. JSON-authored cases use `scripts/json_to_tcl.py` to convert JSON models to deterministic Tcl when OpenSees reference generation is needed.

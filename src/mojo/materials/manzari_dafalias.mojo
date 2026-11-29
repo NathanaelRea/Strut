@@ -3,123 +3,37 @@ from std.math import abs, exp, pow, sqrt
 from std.os import abort
 
 from materials.multi_yield import SoilTangent
+from materials.sanisand_ms import (
+    SAniSandState,
+    sanisand_moduli,
+    sanisand_yield,
+    sanisand_normal,
+    sanisand_integrate,
+    sanisand_intersection,
+)
 
-comptime ManzariVector = SIMD[DType.float64, 8]
-comptime _ZERO = ManzariVector(0.0)
-comptime _IDENTITY = ManzariVector(1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-comptime _CONTRAVARIANT = ManzariVector(1.0, 1.0, 1.0, 0.5, 0.5, 0.5, 0.0, 0.0)
-comptime _COVARIANT = ManzariVector(1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 0.0, 0.0)
-comptime _ROOT_TWO_THIRDS = 0.816496580927726
-comptime _THIRD = 1.0 / 3.0
-comptime _TWO_THIRDS = 2.0 / 3.0
-comptime _SMALL = 1.0e-10
-
-
-def _trace(a: ManzariVector) -> Float64:
-    return a[0] + a[1] + a[2]
-
-
-def _dev(a: ManzariVector) -> ManzariVector:
-    return a - (_THIRD * _trace(a)) * _IDENTITY
-
-
-def _dot(a: ManzariVector, b: ManzariVector) -> Float64:
-    var sum = 0.0
-    for i in range(6):
-        var product = a[i] * b[i]
-        sum += product if i < 3 else product + product
-    return sum
-
-
-def _mixed(a: ManzariVector, b: ManzariVector) -> Float64:
-    var sum = 0.0
-    for i in range(6):
-        sum += a[i] * b[i]
-    return sum
-
-
-def _norm(a: ManzariVector) -> Float64:
-    return sqrt(_dot(a, a))
-
-
-def _symmetric_product(a: ManzariVector, b: ManzariVector) -> ManzariVector:
-    return ManzariVector(
-        a[0] * b[0] + a[3] * b[3] + a[5] * b[5],
-        a[3] * b[3] + a[1] * b[1] + a[4] * b[4],
-        a[5] * b[5] + a[4] * b[4] + a[2] * b[2],
-        0.5 * (a[0] * b[3] + a[3] * b[0] + a[3] * b[1] + a[1] * b[3] + a[5] * b[4] + a[4] * b[5]),
-        0.5 * (a[3] * b[5] + a[5] * b[3] + a[1] * b[4] + a[4] * b[1] + a[4] * b[2] + a[2] * b[4]),
-        0.5 * (a[0] * b[5] + a[5] * b[0] + a[3] * b[4] + a[4] * b[3] + a[5] * b[2] + a[2] * b[5]),
-        0.0,
-        0.0,
-    )
-
-
-@fieldwise_init
-struct ManzariParameters(ImplicitlyCopyable, Movable):
-    var shear_coefficient: Float64
-    var poisson: Float64
-    var initial_void_ratio: Float64
-    var critical_ratio: Float64
-    var compression_extension_ratio: Float64
-    var critical_line_slope: Float64
-    var critical_void_ratio: Float64
-    var critical_line_exponent: Float64
-    var atmospheric_pressure: Float64
-    var yield_ratio: Float64
-    var hardening: Float64
-    var hardening_void_ratio: Float64
-    var bounding_exponent: Float64
-    var dilatancy: Float64
-    var dilation_exponent: Float64
-    var fabric_limit: Float64
-    var fabric_rate: Float64
-    var scheme: Int
-    var tangent_type: Int
-    var jacobian: Int
-    var yield_tolerance: Float64
-    var residual_tolerance: Float64
-
-    def pressure_min(self) -> Float64:
-        return 1e-4 * self.atmospheric_pressure
-
-    def residual_pressure(self) -> Float64:
-        return 1e-2 * self.atmospheric_pressure
-
-
-def manzari_parameters(data: Array[Float64, 23]) -> ManzariParameters:
-    return ManzariParameters(
-        data[0],
-        data[1],
-        data[2],
-        data[3],
-        data[4],
-        data[5],
-        data[6],
-        data[7],
-        data[8],
-        data[9],
-        data[10],
-        data[11],
-        data[12],
-        data[13],
-        data[14],
-        data[15],
-        data[16],
-        Int(UInt8(Int(data[18]))),
-        Int(UInt8(Int(data[19]))),
-        Int(UInt8(Int(data[20]))),
-        data[21],
-        data[22],
-    )
-
-
-@fieldwise_init
-struct ManzariPoint(ImplicitlyCopyable, Movable):
-    var sigma: ManzariVector
-    var alpha: ManzariVector
-    var fabric: ManzariVector
-    var elastic_strain: ManzariVector
+from materials.sand_tensors import (
+    ManzariParameters,
+    ManzariPoint,
+    ManzariVector,
+    manzari_parameters,
+    _ZERO,
+    _IDENTITY,
+    _CONTRAVARIANT,
+    _COVARIANT,
+    _ROOT_TWO_THIRDS,
+    _THIRD,
+    _TWO_THIRDS,
+    _SMALL,
+    _trace,
+    _dev,
+    _dot,
+    _mixed,
+    _norm,
+    _symmetric_product,
+    _Moduli,
+    _matmul,
+)
 
 
 @fieldwise_init
@@ -214,42 +128,6 @@ def _flow(
     )
 
 
-@fieldwise_init
-struct _Moduli(ImplicitlyCopyable, Movable):
-    var bulk: Float64
-    var shear: Float64
-
-    def tangent(self) -> SoilTangent:
-        var result = SoilTangent(fill=0.0)
-        var a = self.bulk + (4.0 * _THIRD) * self.shear
-        var b = self.bulk - (2.0 * _THIRD) * self.shear
-        for i in range(3):
-            for j in range(3):
-                result[6 * i + j] = a if i == j else b
-            result[7 * (i + 3)] = self.shear
-        return result
-
-    def stress(self, strain: ManzariVector) -> ManzariVector:
-        var out = _ZERO
-        var a = self.bulk + (4.0 * _THIRD) * self.shear
-        var b = self.bulk - (2.0 * _THIRD) * self.shear
-        for i in range(3):
-            for j in range(3):
-                out[i] += strain[j] * (a if i == j else b)
-            out[i + 3] = self.shear * strain[i + 3]
-        return out
-
-    def compliance(self, stress: ManzariVector) -> ManzariVector:
-        var result = _ZERO
-        var a = 1.0 / (9.0 * self.bulk) + 1.0 / (3.0 * self.shear)
-        var b = 1.0 / (9.0 * self.bulk) - 1.0 / (6.0 * self.shear)
-        for i in range(3):
-            for j in range(3):
-                result[i] += stress[j] * (a if i == j else b)
-            result[i + 3] = stress[i + 3] / self.shear
-        return result
-
-
 def _moduli(stress: ManzariVector, params: ManzariParameters, elastic: Bool) -> _Moduli:
     var pressure = max(_THIRD * _trace(stress), params.pressure_min())
     var e = params.initial_void_ratio
@@ -261,15 +139,6 @@ def _moduli(stress: ManzariVector, params: ManzariParameters, elastic: Bool) -> 
     return _Moduli(
         _TWO_THIRDS * (1.0 + params.poisson) / (1.0 - 2.0 * params.poisson) * shear, shear
     )
-
-
-def _matmul(a: SoilTangent, b: SoilTangent) -> SoilTangent:
-    var result = SoilTangent(fill=0.0)
-    for j in range(6):
-        for k in range(6):
-            for i in range(6):
-                result[6 * i + j] += a[6 * i + k] * b[6 * k + j]
-    return result
 
 
 def _elastic_plastic_tangent(
@@ -324,10 +193,14 @@ struct ManzariState(ImplicitlyCopyable, Movable):
     var gamma: Float64
     var void_ratio: Float64
     var correct_stress: Bool
+    var memory_radius: Tuple[Float64, Float64]
+    var committed_memory_radius: Tuple[Float64, Float64]
 
     def __init__(out self, params: ManzariParameters):
         self.params = params
         self.committed = ManzariPoint(_ZERO, _ZERO, _ZERO, _ZERO)
+        if params.memory:
+            self.committed.sigma = params.pressure_min() * _IDENTITY
         self.trial = self.committed
         self.strain = _ZERO
         self.committed_strain = _ZERO
@@ -340,6 +213,8 @@ struct ManzariState(ImplicitlyCopyable, Movable):
         self.gamma = 0.0
         self.void_ratio = params.initial_void_ratio
         self.correct_stress = True
+        self.memory_radius = (params.yield_ratio, 0.0)
+        self.committed_memory_radius = self.memory_radius
 
     def _void_ratio(self, strain: ManzariVector) -> Float64:
         return self.params.initial_void_ratio - (1.0 + self.params.initial_void_ratio) * _trace(
@@ -350,6 +225,8 @@ struct ManzariState(ImplicitlyCopyable, Movable):
         return _THIRD * _trace(stress) + self.params.residual_pressure()
 
     def elastic_to_plastic(mut self):
+        if self.params.memory:
+            return
         var minimum = self.params.pressure_min()
         if _trace(self.trial.sigma) < 3.0 * minimum or _trace(self.committed.sigma) < 3.0 * minimum:
             self.trial.sigma = minimum * _IDENTITY
@@ -373,7 +250,13 @@ struct ManzariState(ImplicitlyCopyable, Movable):
         self.committed_strain = self.strain
         self.committed_reversal = self.reversal
         self.void_ratio = self._void_ratio(self.strain)
-        self.moduli = _moduli(self.committed.sigma, self.params, elastic)
+        if self.params.memory:
+            self.committed_memory_radius = self.memory_radius
+            self.moduli = sanisand_moduli(
+                self.params, self.committed.sigma, self.void_ratio, elastic
+            )
+        else:
+            self.moduli = _moduli(self.committed.sigma, self.params, elastic)
 
     def _increment(
         self,
@@ -948,6 +831,9 @@ struct ManzariState(ImplicitlyCopyable, Movable):
             < 0.0 else self.committed_reversal
         )
         self.void_ratio = self._void_ratio(self.strain)
+        if self.params.memory:
+            self._set_sanisand_trial(change, elastic)
+            return
         self.trial.elastic_strain = base.elastic_strain + change
         if elastic:
             self.moduli = _moduli(base.sigma, self.params, True)
@@ -963,6 +849,83 @@ struct ManzariState(ImplicitlyCopyable, Movable):
             self.trial = self._backward_euler(base, self.committed_strain, self.strain, 0)
             return
         self._set_explicit_trial(base, self.committed_strain, self.strain)
+
+    def _set_sanisand_trial(mut self, change: ManzariVector, elastic: Bool):
+        ref params = self.params
+        var base = self.committed
+        var minimum = params.pressure_min()
+        if elastic:
+            self.moduli = sanisand_moduli(params, base.sigma, self.void_ratio, True)
+            self.ce = self.moduli.tangent()
+            self.cep = self.ce
+            self.consistent = self.ce
+            self.trial.elastic_strain = base.elastic_strain + change
+            self.trial.sigma = base.sigma + self.moduli.stress(change)
+            var pressure = _THIRD * _trace(self.trial.sigma)
+            if pressure > minimum:
+                self.trial.alpha = _dev(self.trial.sigma) / pressure
+                self.trial.fabric = self.trial.alpha
+            return
+
+        var scheme = params.scheme
+        if scheme == 2:
+            return
+        if scheme == 0 or scheme == 4 or (6 <= scheme and scheme <= 9):
+            abort("SAniSandMS does not implement the selected explicit subdivision scheme")
+
+        self.trial.elastic_strain = base.elastic_strain + change
+        self.ce = self.moduli.tangent()
+        var ds = self.moduli.stress(change)
+        self.trial.sigma = base.sigma + ds
+        var tolerance = params.yield_tolerance
+        if _norm(change) < _SMALL:
+            return
+        if _THIRD * _trace(self.trial.sigma) >= minimum and (
+            sanisand_yield(params, self.trial.sigma, base.alpha) <= tolerance
+        ):
+            self.trial.alpha = base.alpha
+            self.trial.fabric = base.fabric
+            self.memory_radius = self.committed_memory_radius
+            self.gamma = 0.0
+            self.cep = self.ce
+            self.consistent = self.ce
+            return
+
+        var committed_yield = sanisand_yield(params, base.sigma, base.alpha)
+        if _THIRD * _trace(base.sigma) < 0.0 or scheme == 1 or abs(committed_yield) == tolerance:
+            return
+        var fraction = 0.0
+        if committed_yield < -tolerance:
+            fraction = sanisand_intersection(params, base, self.committed_strain, change, False)
+        elif abs(committed_yield) < tolerance:
+            var length = _norm(ds)
+            if _dot(sanisand_normal(params, base.sigma, base.alpha), ds) / (
+                1.0 if length == 0.0 else length
+            ) <= -sqrt(tolerance):
+                fraction = sanisand_intersection(params, base, self.committed_strain, change, True)
+        var elastic_strain = fraction * change
+        var point = SAniSandState(
+            base.sigma + self.moduli.stress(elastic_strain),
+            base.alpha,
+            base.fabric,
+            base.elastic_strain + elastic_strain,
+            self.committed_memory_radius[0],
+            self.committed_memory_radius[1],
+        )
+        var result = sanisand_integrate(
+            params, point, self.reversal, self.committed_strain + elastic_strain, self.strain
+        )
+        self.ce = result.initial.tangent()
+        self.moduli = result.moduli
+        self.consistent = result.tangent
+        self.gamma = result.multiplier
+        self.trial = ManzariPoint(
+            result.point.stress,
+            result.point.alpha,
+            result.point.center,
+            result.point.elastic_strain,
+        )
+        self.memory_radius = (result.point.expansion, result.point.contraction)
 
     def _backward_euler(
         mut self,

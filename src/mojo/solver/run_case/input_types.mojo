@@ -11,7 +11,8 @@ from solver.run_case.analysis.arc_length import ArcLength
 from solver.run_case.analysis.eq_path import EQPath
 from solver.run_case.analysis.hs_constraint import HSConstraint
 from solver.run_case.analysis.min_unbal_disp_norm import MinUnbalDispNorm
-from materials.manzari_dafalias import ManzariParameters, manzari_parameters
+from materials.sand_tensors import ManzariParameters, manzari_parameters
+from materials.sanisand_ms import sanisand_parameters
 from materials.pm4sand import PM4SandDefinition, pm4sand_definition, pm4silt_definition
 from materials.pressure_depend_multi_yield import PressureDependMultiYieldDef
 from materials.pressure_depend_multi_yield_03 import PressureDependMultiYield03Parameters
@@ -4019,6 +4020,26 @@ def parse_case_input_native_from_source(
             var parsed = MaterialInput()
             parsed.id = _json_get_int(doc, mat, "id", -1)
             parsed.type = _json_get_string(doc, mat, "type", "")
+            if parsed.type == "SAniSandMS":
+                var raw = _json_require_key(doc, params, "values")
+                var count = _json_expect_array_len(doc, raw, "SAniSandMS values")
+                if count < 19 or count > 24:
+                    abort("SAniSandMS requires 19 parameters and at most 5 optional values")
+                var values = Array[Float64, 24](fill=0.0)
+                values[19] = 3.0
+                values[20] = 2.0
+                values[21] = 1.0
+                values[22] = 1e-7
+                values[23] = 1e-7
+                for j in range(min(count, 22)):
+                    values[j] = _json_number_value(doc, doc.array_item(raw, j), "SAniSandMS value")
+                if count == 24:
+                    values[22] = _json_number_value(doc, doc.array_item(raw, 22), "SAniSandMS TolF")
+                parsed.manzari = sanisand_parameters(values)
+                parsed.soil_dimensions = 2
+                parsed.rho = values[18]
+                case_input.materials.append(parsed^)
+                continue
             if parsed.type == "ManzariDafalias":
                 var raw = _json_require_key(doc, params, "values")
                 var count = _json_expect_array_len(doc, raw, "ManzariDafalias values")

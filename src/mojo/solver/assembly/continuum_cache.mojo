@@ -203,10 +203,14 @@ struct ContinuumAssemblyCache(Movable):
             return soil and soil.value().manzari_definition and soil.value().material == material
         return False
 
-    def broadcast_manzari_stage(mut self, stage: Int):
+    def broadcast_manzari_stage(mut self, stage: Int, memory: Bool):
         for i in self.nonlinear:
             ref soil = self.entries[i].element.soil
-            if soil and soil.value().manzari_definition:
+            if (
+                soil
+                and soil.value().manzari_definition
+                and (Bool(soil.value().manzari_definition.value().memory) == memory)
+            ):
                 soil.value().stage = stage
 
     def apply_manzari_parameter(

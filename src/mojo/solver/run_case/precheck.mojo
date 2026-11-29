@@ -71,6 +71,7 @@ def _is_supported_material_type(type_name: String) -> Bool:
         or type_name == "PM4Sand"
         or type_name == "PM4Silt"
         or type_name == "ManzariDafalias"
+        or type_name == "SAniSandMS"
         or type_name == "InitialStateAnalysisWrapper"
         or type_name == "ContactMaterial2D"
         or type_name == "Viscous"

@@ -1726,9 +1726,14 @@ def main():
                 f.write(
                     f"nDMaterial {mat['type']} {mat['id']} {_format_list(values)}\n"
                 )
-            elif mat["type"] in {"PM4Sand", "PM4Silt", "ManzariDafalias"}:
+            elif mat["type"] in {"PM4Sand", "PM4Silt", "ManzariDafalias", "SAniSandMS"}:
+                values = list(params["values"])
+                if mat["type"] in {"ManzariDafalias", "SAniSandMS"}:
+                    optional = 19 if mat["type"] == "SAniSandMS" else 18
+                    for index in range(optional, min(optional + 3, len(values))):
+                        values[index] = int(values[index])
                 f.write(
-                    f"nDMaterial {mat['type']} {mat['id']} {_format_list(params['values'])}\n"
+                    f"nDMaterial {mat['type']} {mat['id']} {_format_list(values)}\n"
                 )
             elif mat["type"] == "DruckerPrager":
                 keys = (

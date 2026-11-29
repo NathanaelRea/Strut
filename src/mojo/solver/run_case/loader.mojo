@@ -1530,6 +1530,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "PM4Sand"
             or mat_type == "PM4Silt"
             or mat_type == "ManzariDafalias"
+            or mat_type == "SAniSandMS"
             or mat_type == "PressureIndependMultiYield"
             or mat_type == "PressureDependMultiYield"
             or mat_type == "PressureDependMultiYield02"

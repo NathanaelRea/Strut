@@ -693,7 +693,12 @@ struct SurfaceAssemblyCache(Movable):
         return self.continuum.matching_manzari(element, material)
 
     def update_manzari_stage(
-        mut self, material: Int, input_stage: Int, element: Int = -1, point: Int = -1
+        mut self,
+        material: Int,
+        input_stage: Int,
+        element: Int = -1,
+        point: Int = -1,
+        memory: Bool = False,
     ):
         var selected = element
         if selected < 0:
@@ -706,16 +711,22 @@ struct SurfaceAssemblyCache(Movable):
             return
         var stage = Int(UInt8(input_stage))
         for i in range(len(self.quads)):
-            if len(self.quads[i].manzari) > 0:
+            if len(self.quads[i].manzari) > 0 and (
+                Bool(self.quads[i].manzari[0].params.memory) == memory
+            ):
                 self.quads[i].stage = stage
         for i in range(len(self.up_quads)):
-            if len(self.up_quads[i].manzari) > 0:
+            if len(self.up_quads[i].manzari) > 0 and (
+                Bool(self.up_quads[i].manzari[0].params.memory) == memory
+            ):
                 self.up_quads[i].stage = stage
         for i in range(len(self.up_bricks)):
-            if self.up_bricks[i].manzari:
+            if self.up_bricks[i].manzari and (
+                Bool(self.up_bricks[i].manzari.value().params.memory) == memory
+            ):
                 self.up_bricks[i].stage = stage
-        self.continuum.broadcast_manzari_stage(stage)
-        if stage == 1:
+        self.continuum.broadcast_manzari_stage(stage, memory)
+        if stage == 1 and not memory:
             self.apply_manzari_parameter(selected, material, point, "stage", 1.0)
 
     def apply_manzari_parameter(

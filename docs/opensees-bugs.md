@@ -145,3 +145,31 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect:** The accessor reads the total strain vector after plastic strain has accumulated.
 - **Strut:** The `strain` recorder returns total strain. The elastic-strain accessor has no dedicated recorder.
 - **Tests:** The cyclic PM4Silt cases record the ordinary `strain` response.
+
+## SAniSandMS has placeholder integration schemes
+
+- **Source:** `material/nD/UANDESmaterials/SAniSandMS.cpp:1112–1159`, `:1216–1259`, and `:1459–1470`.
+- **Effect:** Requested Backward Euler emits a diagnostic and skips integration. Modified Euler leaves the elastically predicted stress and does not update plastic variables. Forward Euler uses Runge–Kutta, and the advertised subdivision methods terminate the reference process.
+- **Strut:** Preserves the defined placeholder and fallback responses. It reports an error if a subdivision scheme is used in the plastic stage.
+- **Tests:** The enabled SAniSandMS cyclic cases exercise the default Runge–Kutta scheme.
+
+## SAniSandMS reads fewer tolerance arguments than its factory advertises
+
+- **Source:** `material/nD/UANDESmaterials/SAniSandMS.cpp:99–155`.
+- **Effect:** With four optional values the specified yield tolerance is skipped. With five optional values it reads the yield tolerance and leaves the residual tolerance unchanged.
+- **Strut:** Matches those argument counts in Tcl and JSON.
+- **Tests:** The cyclic cases use the default tolerances.
+
+## SAniSandMS composes the consistent tangent at the old substep position
+
+- **Source:** `material/nD/UANDESmaterials/SAniSandMS.cpp:1580–1581`, `:1913–1929`, and `:2417–2424`.
+- **Effect:** A successful single substep produces a zero consistent tangent because both the previous tangent and the old position are zero. The stress-direction term in the stage tangent also converts the flow direction twice, affecting its shear terms.
+- **Strut:** Matches the substep composition order and the two shear conversions.
+- **Tests:** The default-tangent cyclic SAniSandMS cases exercise consistent tangent assembly. Some reference configurations reach the nonlinear iteration limit, so the enabled cases use paths that complete with strict parity.
+
+## SAniSandMS state output is sensitive to roundoff on the yield axis
+
+- **Source:** `material/nD/UANDESmaterials/SAniSandMS.cpp:1057–1072` and `:2432–2451`.
+- **Effect:** The `state` response normalizes the stress difference by a floor of 1e-10 before projecting the reversal direction. Early in the prescribed elastic confinement path, this can magnify tiny differences around the axis into differences of order 1e-4 in state column 24.
+- **Strut:** Preserves the same normalization and output layout, including the committed memory radii and reversal projection.
+- **Tests:** The enabled `strut_parity_geo_sanisand_ms_single_quad` and `strut_parity_geo_sanisand_ms_single_brick` cases compare displacement, stress, and strain through plastic cycles. The state recorder was used in the reference to check that the memory surface expands during those cycles.

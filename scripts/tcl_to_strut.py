@@ -3090,10 +3090,11 @@ class TclStrutBuilder:
             raise self._error("nDMaterial expects type and tag", "nDMaterial", args)
         material_type = args[0]
         tag = int(args[1])
-        if material_type == "ManzariDafalias":
-            if not 20 <= len(args) <= 25:
+        if material_type in {"ManzariDafalias", "SAniSandMS"}:
+            required = 20 if material_type == "ManzariDafalias" else 21
+            if not required <= len(args) <= required + 5:
                 raise self._error(
-                    "ManzariDafalias expects tag, 18 parameters and up to 5 optional values",
+                    f"{material_type} expects tag, {required - 2} parameters and up to 5 optional values",
                     "nDMaterial",
                     args,
                 )
@@ -8747,6 +8748,7 @@ class TclStrutBuilder:
             "PM4Sand",
             "PM4Silt",
             "ManzariDafalias",
+            "SAniSandMS",
             "PressureDependMultiYield03",
         }:
             raise self._error("unsupported nD material parameter", "setParameter", args)
@@ -8760,7 +8762,10 @@ class TclStrutBuilder:
             "stressCorrection",
         }:
             return "0"
-        if material_type == "ManzariDafalias" and name in {"FirstCall", "PostShake"}:
+        if material_type in {"ManzariDafalias", "SAniSandMS"} and name in {
+            "FirstCall",
+            "PostShake",
+        }:
             return "0"
         selection = args[3:-2]
         point = 0
@@ -8937,13 +8942,14 @@ class TclStrutBuilder:
             "PM4Sand",
             "PM4Silt",
             "ManzariDafalias",
+            "SAniSandMS",
         }:
             raise self._error(
                 "unsupported material for updateMaterialStage",
                 "updateMaterialStage",
                 args,
             )
-        if material["type"] in {"PM4Sand", "PM4Silt", "ManzariDafalias"}:
+        if material["type"] in {"PM4Sand", "PM4Silt", "ManzariDafalias", "SAniSandMS"}:
             if any(
                 e.get("material") == tag and e["id"] not in self.removed_elements
                 for e in self.elements

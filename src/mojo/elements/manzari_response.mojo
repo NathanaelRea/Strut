@@ -1,5 +1,7 @@
 from materials.manzari_dafalias import ManzariState, ManzariVector
 from materials.multi_yield import SoilVector
+from materials.sand_tensors import _dot
+from materials.sanisand_ms import sanisand_normal
 
 
 def manzari_trial(mut state: ManzariState, strain: SoilVector, stage: Int) -> SoilVector:
@@ -19,12 +21,17 @@ def manzari_record(
         var tensors: List[ManzariVector] = [
             state.trial.elastic_strain,
             state.trial.alpha,
-            state.trial.fabric,
-            state.committed_reversal,
+            ManzariVector(0.0) if state.params.memory else state.trial.fabric,
+            ManzariVector(0.0) if state.params.memory else state.committed_reversal,
         ]
         for tensor in tensors:
             for i in range(6):
                 response.append(tensor[i])
+        if state.params.memory:
+            response[21] = state.committed_memory_radius[0]
+            response[22] = state.committed_memory_radius[1]
+            var normal = sanisand_normal(state.params, state.committed.sigma, state.trial.alpha)
+            response[23] = _dot(state.trial.alpha - state.committed_reversal, normal)
         response.append(state.void_ratio)
         response.append(state.gamma)
         return response^

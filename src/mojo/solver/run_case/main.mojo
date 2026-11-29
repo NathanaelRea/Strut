@@ -1222,7 +1222,9 @@ def run_case_input(
                         update.material, update.stage, material.type == "PM4Silt"
                     )
                 elif material.manzari:
-                    shell_cache.update_manzari_stage(update.material, update.stage)
+                    shell_cache.update_manzari_stage(
+                        update.material, update.stage, memory=material.type == "SAniSandMS"
+                    )
                 else:
                     shell_cache.update_material_stage(stage_material, update.stage)
             for update in stage.nd_material_parameters:
@@ -1232,7 +1234,11 @@ def run_case_input(
                 if update.name == "updateMaterialStage" or update.name == "materialState":
                     if material.manzari:
                         shell_cache.update_manzari_stage(
-                            update.material, Int(update.value), element, update.point
+                            update.material,
+                            Int(update.value),
+                            element,
+                            update.point,
+                            material.type == "SAniSandMS",
                         )
                     else:
                         shell_cache.update_pm4sand_stage(
