@@ -35,6 +35,7 @@ struct BrickUPSolid(Copyable, Movable):
     var points: List[ContinuumPoint]
     var solid: ContinuumElement
     var initial: List[Float64]
+    var average_gradients: List[ContinuumVector]
 
     def __init__(
         out self,
@@ -49,7 +50,17 @@ struct BrickUPSolid(Copyable, Movable):
             var x = coordinates[i]
             coords.append(ContinuumVector(x[0], x[1], x[2], 0.0))
         var axes: Array[Int, 3] = [0, 1, 2]
-        self.points = _points("brickUP", coords, axes, 3, 1.0)
+        self.points = _points(elem.type, coords, axes, 3, 1.0)
+        self.average_gradients = []
+        if elem.type == "bbarBrickUP":
+            self.average_gradients.resize(8, ContinuumVector(0.0))
+            var volume = 0.0
+            for point in self.points:
+                volume += point.weight
+                for i in range(8):
+                    self.average_gradients[i] += point.weight * point.shape[i]
+            for i in range(8):
+                self.average_gradients[i] /= volume
         var tangent = isotropic_continuum_tangent(material.E, material.nu, 6, False)
         var soil: Optional[ContinuumSoil] = None
         if material.pimy_index >= 0:
@@ -66,11 +77,22 @@ struct BrickUPSolid(Copyable, Movable):
         elif material.drucker_prager:
             tangent = material.drucker_prager.value().elastic_tangent()
         self.solid = prepare_continuum(
-            "brickUP", coords, 1.0, 0.0, ContinuumVector(0.0), 0.0, tangent, soil^
+            elem.type, coords, 1.0, 0.0, ContinuumVector(0.0), 0.0, tangent, soil^
         )
         if material.drucker_prager:
             self.solid.set_drucker_prager(material.drucker_prager.value())
         self.initial = []
+
+    def coupling_gradient(self, point: ContinuumPoint, node: Int, direction: Int) -> Float64:
+        if len(self.average_gradients) > 0:
+            return self.average_gradients[node][direction + 1]
+        return point.shape[node][direction + 1]
+
+    def fluid_gradient(self, point: ContinuumPoint, node: Int, direction: Int) -> Float64:
+        var gradient = point.shape[node][direction + 1]
+        if len(self.average_gradients) > 0:
+            return (2.0 * gradient + self.average_gradients[node][direction + 1]) / 3.0
+        return gradient
 
     def add_response(
         mut self,

@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_bbarbrickup_drucker_prager_cyclic",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/bbarbrickup_drucker_prager_cyclic.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Distorted bbarBrickUP with nonlinear cyclic DruckerPrager, consistent mass, and a staged vPerm update."
+}

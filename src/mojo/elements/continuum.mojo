@@ -143,6 +143,7 @@ def continuum_dimension(kind: String) -> Int:
         or kind == "Brick27N"
         or kind == "quad3d"
         or kind == "brickUP"
+        or kind == "bbarBrickUP"
     ):
         return 3
     return 2
@@ -301,7 +302,7 @@ def _points(
                     var point = _point(
                         coords, axes, dim, gauss[i], gauss[j], gauss[k], quadrature_weight
                     )
-                    if kind == "brickUP":
+                    if kind == "brickUP" or kind == "bbarBrickUP":
                         point.weight = quadrature_weight * point.determinant
                     points.append(point^)
     return points^
@@ -791,7 +792,7 @@ def prepare_continuum(
 
     var count = len(coords)
     var dofs = ndf * count
-    var mixed = kind == "bbarBrick" or kind == "bbarQuad"
+    var mixed = kind == "bbarBrick" or kind == "bbarQuad" or kind == "bbarBrickUP"
     var components = 6 if dim == 3 or mixed else 3
     var enhanced = kind == "enhancedQuad"
     var ssp_quad = kind == "SSPquad"

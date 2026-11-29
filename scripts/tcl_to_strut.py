@@ -82,6 +82,7 @@ _SOLID_INTEGRATION_POINTS = {
     "9_4_QuadUP": 9,
     "SSPbrickUP": 1,
     "brickUP": 8,
+    "bbarBrickUP": 8,
 }
 _BLOCK3D_COORDS = (
     (-1, -1, -1),
@@ -1912,6 +1913,7 @@ class TclStrutBuilder:
                 "SSPbrickUP",
                 "SSPquadUP",
                 "brickUP",
+                "bbarBrickUP",
                 "bbarQuadUP",
             }
             for element in self.elements
@@ -5782,10 +5784,10 @@ class TclStrutBuilder:
                 }
             )
             return ""
-        if element_type == "brickUP":
+        if element_type in {"brickUP", "bbarBrickUP"}:
             if len(args) < 16:
                 raise self._error(
-                    "brickUP expects id, eight nodes, material, fluid bulk, fluid density, "
+                    f"{element_type} expects id, eight nodes, material, fluid bulk, fluid density, "
                     "three permeabilities, optional body accelerations and -lumped",
                     "element",
                     args,
@@ -8691,6 +8693,7 @@ class TclStrutBuilder:
             "9_4_QuadUP",
             "SSPquadUP",
             "brickUP",
+            "bbarBrickUP",
             "bbarQuadUP",
         }:
             raise self._error(
@@ -8718,6 +8721,8 @@ class TclStrutBuilder:
                 "yPerm": "y",
                 "zPerm": "y",
             }[name]
+        if elem_type == "bbarBrickUP":
+            axis = {"hPerm": "x", "vPerm": "yz"}[name]
         self.element_parameters[tag] = element, axis
         return str(tag)
 

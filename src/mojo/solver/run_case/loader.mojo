@@ -792,8 +792,13 @@ def _validate_element_load_for_element(
     load: ElementLoadInput, elem: ElementInput, ndm: Int, ndf: Int
 ):
     if load.type_tag == ElementLoadTypeTag.SelfWeight:
-        if elem.type != "SSPquadUP" and elem.type != "bbarQuadUP" and elem.type != "brickUP":
-            abort("selfWeight requires an SSPquadUP, bbarQuadUP, or brickUP element")
+        if (
+            elem.type != "SSPquadUP"
+            and elem.type != "bbarQuadUP"
+            and elem.type != "brickUP"
+            and elem.type != "bbarBrickUP"
+        ):
+            abort("selfWeight requires a supported u-p element")
         return
     if load.type_tag == ElementLoadTypeTag.BeamThermal:
         if (
@@ -2225,7 +2230,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             var supported_material = mat.type == "ElasticIsotropic" or (
                 mat.pdmy_index >= 0 and mat.soil_dimensions == 3
             )
-            if elem.type == "brickUP":
+            if elem.type == "brickUP" or elem.type == "bbarBrickUP":
                 supported_material = (
                     supported_material
                     or Bool(mat.drucker_prager)

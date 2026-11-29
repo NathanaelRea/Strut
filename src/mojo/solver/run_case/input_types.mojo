@@ -1628,7 +1628,7 @@ def element_type_tag(type_name: String) -> Int:
         return ElementTypeTag.TwoNodeLink
     if type_name == "zeroLengthSection":
         return ElementTypeTag.ZeroLengthSection
-    if type_name == "SSPbrickUP" or type_name == "brickUP":
+    if type_name == "SSPbrickUP" or type_name == "brickUP" or type_name == "bbarBrickUP":
         return ElementTypeTag.SSPBrickUP
     if (
         type_name == "quadUP"
@@ -4470,13 +4470,18 @@ def parse_case_input_native_from_source(
             or parsed.type == "quadUP"
             or parsed.type == "SSPbrickUP"
             or parsed.type == "brickUP"
+            or parsed.type == "bbarBrickUP"
             or parsed.type == "SSPquadUP"
             or parsed.type == "bbarQuadUP"
         ):
             var expected = 4
             if parsed.type == "9_4_QuadUP":
                 expected = 9
-            elif parsed.type == "SSPbrickUP" or parsed.type == "brickUP":
+            elif (
+                parsed.type == "SSPbrickUP"
+                or parsed.type == "brickUP"
+                or parsed.type == "bbarBrickUP"
+            ):
                 expected = 8
             if node_count != expected:
                 abort(parsed.type + " has an invalid node count")
@@ -4635,9 +4640,9 @@ def parse_case_input_native_from_source(
             parsed.up_side_pressure[1] = _json_get_float(doc, elem, "pressure_right", 0.0)
             parsed.up_side_pressure[2] = _json_get_float(doc, elem, "pressure_upper", 0.0)
             parsed.up_side_pressure[3] = _json_get_float(doc, elem, "pressure_left", 0.0)
-        if parsed.type == "brickUP":
+        if parsed.type == "brickUP" or parsed.type == "bbarBrickUP":
             parsed.up_lumped_mass = _json_get_bool(doc, elem, "lumped_mass", False)
-        if parsed.type == "SSPbrickUP" or parsed.type == "brickUP":
+        if parsed.type == "SSPbrickUP" or parsed.type == "brickUP" or parsed.type == "bbarBrickUP":
             parsed.up_perm_z = _json_get_float(doc, elem, "perm_z", 0.0)
             parsed.up_void_ratio = _json_get_float(doc, elem, "void_ratio", 0.0)
             parsed.up_stabilization = _json_get_float(doc, elem, "stabilization", 0.0)
@@ -4647,6 +4652,7 @@ def parse_case_input_native_from_source(
             or parsed.type == "9_4_QuadUP"
             or parsed.type == "SSPbrickUP"
             or parsed.type == "brickUP"
+            or parsed.type == "bbarBrickUP"
             or parsed.type == "SSPquadUP"
             or parsed.type == "bbarQuadUP"
         ):
@@ -4662,6 +4668,7 @@ def parse_case_input_native_from_source(
             or parsed.type == "9_4_QuadUP"
             or parsed.type == "SSPbrickUP"
             or parsed.type == "brickUP"
+            or parsed.type == "bbarBrickUP"
             or parsed.type == "SSPquadUP"
             or parsed.type == "bbarQuadUP"
             or solid_nodes > 0

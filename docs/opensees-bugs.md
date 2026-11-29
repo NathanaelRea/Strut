@@ -81,9 +81,9 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** reproduced. Stage JSON stores the affected axis, so a converted `zPerm` update appears as `axis: "y"`.
 - **Tests:** `strut_parity_geo_brickup_drucker_prager_cyclic` and `strut_parity_geo_brickup_lumped_cyclic` update `zPerm` with unequal initial permeabilities and lateral pore flow.
 
-## brickUP does not serialize the lumped-mass setting
+## brickUP and bbarBrickUP do not serialize the lumped-mass setting
 
-- **Source:** `element/UP-ucsd/BrickUP.cpp:140–150,1267–1282,1355–1369`.
+- **Source:** `element/UP-ucsd/BrickUP.cpp:140–150,1267–1282,1355–1369` and `element/UP-ucsd/BBarBrickUP.cpp:151–160,1283–1299,1375–1388`.
 - **Effect:** `sendSelf()` omits `massType`, and the receiver's default constructor leaves the field uninitialized.
 - **Strut:** retains `lumped_mass` from the case input. There is no OpenSees channel serialization path.
 - **Tests:** the cyclic fixtures cover both mass formulations in the serial executable.

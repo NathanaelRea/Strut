@@ -97,7 +97,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         self.damping = []
         self.damping.resize(1024, 0.0)
         self.mass = []
-        if elem.type == "brickUP":
+        if elem.type == "brickUP" or elem.type == "bbarBrickUP":
             self.standard = BrickUPSolid(elem, material, coordinates, pimy, definitions)
             self._form_standard_matrices(elem.up_bulk, elem.up_lumped_mass, material.rho)
             self._form_fluid_terms()
@@ -156,7 +156,9 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
                         var row = 4 * i + d
                         var col = 4 * j + d
                         self.solid_mass[row * 32 + col] += weight * solid_density
-                        var coupling = -point.weight * point.shape[i][d + 1] * j_shape
+                        var coupling = (
+                            -point.weight * standard.coupling_gradient(point, i, d) * j_shape
+                        )
                         self.damping[row * 32 + 4 * j + 3] += coupling
                         self.damping[(4 * j + 3) * 32 + row] += coupling
                     self.mass[(4 * i + 3) * 32 + 4 * j + 3] -= weight / bulk
@@ -189,7 +191,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
                     self.external_force[row] -= (
                         point.weight
                         * self.density
-                        * point.shape[i][axis + 1]
+                        * standard.fluid_gradient(point, i, axis)
                         * self.permeability[axis]
                         * self.body[axis]
                         * self.body_factors[axis]
@@ -200,9 +202,9 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
                     for axis in range(3):
                         coefficient -= (
                             point.weight
-                            * point.shape[i][axis + 1]
+                            * standard.fluid_gradient(point, i, axis)
                             * self.permeability[axis]
-                            * point.shape[j][axis + 1]
+                            * standard.fluid_gradient(point, j, axis)
                         )
                 self.damping[32 * row + 4 * j + 3] = coefficient
 
