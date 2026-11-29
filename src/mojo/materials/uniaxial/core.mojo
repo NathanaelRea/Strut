@@ -13,6 +13,8 @@ from materials.uniaxial.fatigue import FatigueHistory, FatigueParameters
 from materials.uniaxial.concrete_cm import ConcreteCMHistory, ConcreteCMParameters
 from materials.uniaxial.steel_mpf import SteelMPFHistory, SteelMPFParameters
 from materials.uniaxial.wall_history import WallMaterialHistory
+from materials.uniaxial.elastic_pp_gap import ElasticPPGapHistory, ElasticPPGapParameters
+from materials.uniaxial.multilinear import MultilinearHistory, StressStrainPoint
 from materials.uniaxial.min_max import MinMaxHistory, StrainLimits
 from materials.uniaxial.ops import initialize_composite_response
 from materials.uniaxial.ratchet import RatchetHistory, RatchetParameters
@@ -112,6 +114,7 @@ struct UniMaterialDefinition[Components: MaterialExtension](
     var hysteretic: HystereticParameters
     var fatigue: FatigueParameters
     var strain_limits: Optional[StrainLimits]
+    var points: Optional[ArcPointer[List[StressStrainPoint]]]
     var components: Self.Components
 
     @always_inline
@@ -151,6 +154,7 @@ struct UniMaterialDefinition[Components: MaterialExtension](
         self.hysteretic = HystereticParameters()
         self.fatigue = FatigueParameters()
         self.strain_limits = None
+        self.points = None
         self.components = Self.Components()
 
     def __init__(out self, mat_type: Int, p0: Float64, p1: Float64, p2: Float64, p3: Float64):
@@ -172,6 +176,7 @@ struct UniMaterialDefinition[Components: MaterialExtension](
         self.hysteretic = HystereticParameters()
         self.fatigue = FatigueParameters()
         self.strain_limits = None
+        self.points = None
         self.components = Self.Components()
 
     def __init__(
@@ -208,7 +213,11 @@ struct UniMaterialDefinition[Components: MaterialExtension](
         self.hysteretic = HystereticParameters()
         self.fatigue = FatigueParameters()
         self.strain_limits = None
+        self.points = None
         self.components = Self.Components()
+
+    def elastic_pp_gap_params(self) -> ElasticPPGapParameters:
+        return ElasticPPGapParameters(self.p0, self.p1, self.p2, self.p3, self.p4 != 0.0)
 
     def ratchet_params(self) -> RatchetParameters:
         return RatchetParameters(self.p0, self.p1, self.p2, Int(self.p3))
@@ -364,6 +373,8 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
     var descendants: Int
     var series_input: SeriesComponentHistory
     var initial_stress_strain: Float64
+    var multilinear: MultilinearHistory
+    var gap_history: List[ElasticPPGapHistory]
 
     def __init__(out self):
         self.eps_c = 0.0
@@ -430,6 +441,8 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.descendants = 0
         self.series_input = SeriesComponentHistory(0.0, 0.0, 0.0)
         self.initial_stress_strain = 0.0
+        self.multilinear = MultilinearHistory()
+        self.gap_history = []
 
     def __init__(out self, mat_def: UniMaterialDefinition):
         self.eps_c = 0.0
@@ -506,7 +519,13 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.descendants = 0
         self.series_input = SeriesComponentHistory(0.0, 0.0, 0.0)
         self.initial_stress_strain = 0.0
+        self.multilinear = MultilinearHistory()
+        self.gap_history = []
         self.fatigue.params = mat_def.fatigue
+        if mat_def.mat_type == UniMaterialTypeTag.MultiLinear:
+            self.multilinear = MultilinearHistory(mat_def.points.value()[])
+        elif mat_def.mat_type == UniMaterialTypeTag.ElasticMultiLinear:
+            self.multilinear.trial_segment = Int(mat_def.p2)
 
         var tangent = (
             0.0 if mat_def.mat_type
@@ -523,9 +542,18 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
             mat_def.mat_type == UniMaterialTypeTag.ElasticBilin
             or mat_def.mat_type == UniMaterialTypeTag.Hardening
             or mat_def.mat_type == UniMaterialTypeTag.InitStrain
+            or mat_def.mat_type == UniMaterialTypeTag.ElasticMultiLinear
         )
         if mat_def.mat_type == UniMaterialTypeTag.ElasticBilin and mat_def.p2 == 0.0:
             self.tangent_t = mat_def.p1
+        if mat_def.mat_type == UniMaterialTypeTag.ElasticPPGap:
+            var history = ElasticPPGapHistory(mat_def.elastic_pp_gap_params())
+            var response = history.evaluate(0.0)
+            self.gap_history.append(history)
+            self.sig_c = response[0]
+            self.sig_t = response[0]
+            self.tangent_c = response[1]
+            self.tangent_t = response[1]
         if mat_def.mat_type == UniMaterialTypeTag.Ratchet:
             self.ratchet = RatchetHistory(mat_def.ratchet_params())
             self.tangent_t = mat_def.p0
@@ -711,6 +739,11 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.descendants = existing.descendants
         self.series_input = existing.series_input
         self.initial_stress_strain = existing.initial_stress_strain
+        self.multilinear = existing.multilinear
+        if len(self.gap_history) != len(existing.gap_history):
+            self.gap_history = existing.gap_history.copy()
+        elif len(self.gap_history) > 0:
+            self.gap_history[0] = existing.gap_history[0]
         self.wall_history = existing.wall_history
         self.min_max = existing.min_max
         self.coupled_force = existing.coupled_force
@@ -749,6 +782,8 @@ def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
         or mat_def.mat_type == UniMaterialTypeTag.TensionOnly
         or mat_def.mat_type == UniMaterialTypeTag.InitStrain
         or mat_def.mat_type == UniMaterialTypeTag.InitStress
+        or mat_def.mat_type == UniMaterialTypeTag.ElasticMultiLinear
+        or mat_def.mat_type == UniMaterialTypeTag.MultiLinear
     ):
         return mat_def.p0
     if (
@@ -789,6 +824,8 @@ def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
         or mat_def.mat_type == UniMaterialTypeTag.SteelMPF
     ):
         return mat_def.p2
+    if mat_def.mat_type == UniMaterialTypeTag.ElasticPPGap:
+        return mat_def.elastic_pp_gap_params().initial_tangent()
     if mat_def.mat_type == UniMaterialTypeTag.Ratchet:
         return mat_def.ratchet_params().initial_tangent()
     if mat_def.mat_type == UniMaterialTypeTag.Viscous:

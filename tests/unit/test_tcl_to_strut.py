@@ -703,6 +703,77 @@ def test_convert_elastic_optional_parameters(tmp_path: Path, arguments, expected
         builder._cmd_uniaxial_material("Elastic", "2", "1000", "0", "640", "extra")
 
 
+@pytest.mark.parametrize(
+    "material_type, arguments, expected",
+    [
+        (
+            "ElasticMultiLinear",
+            "1.3 -strain -0.04 0.02 -stress -9 7",
+            {"eta": 1.3, "strains": [-0.04, 0.02], "stresses": [-9.0, 7.0]},
+        ),
+        (
+            "MultiLinear",
+            "0.02 8 0.04 9",
+            {"strains": [0.02, 0.04], "stresses": [8.0, 9.0]},
+        ),
+        (
+            "ElasticPPGap",
+            "900 15 0.003",
+            {"E": 900.0, "Fy": 15.0, "gap": 0.003},
+        ),
+        (
+            "ElasticPPGap",
+            "900 -15 -0.003 0.1 Damage",
+            {"E": 900.0, "Fy": -15.0, "gap": -0.003, "eta": 0.1, "damage": True},
+        ),
+        (
+            "ElasticBilinear",
+            "900 50 -0.012 800 40 0.015",
+            {
+                "E1P": 900.0,
+                "E2P": 50.0,
+                "eps2P": -0.012,
+                "E1N": 800.0,
+                "E2N": 40.0,
+                "eps2N": 0.015,
+            },
+        ),
+    ],
+)
+def test_convert_piecewise_uniaxial_material(
+    tmp_path: Path, material_type, arguments, expected
+):
+    builder = tcl_to_strut.TclStrutBuilder(tmp_path / "piecewise.tcl", REPO_ROOT)
+    builder._cmd_uniaxial_material(material_type, "1", *arguments.split())
+    definition = builder.materials_by_id[1]
+    assert definition["params"] == expected
+    assert definition["type"] == (
+        "ElasticBilin" if material_type == "ElasticBilinear" else material_type
+    )
+
+
+@pytest.mark.parametrize(
+    "material_type, arguments, message",
+    [
+        ("ElasticMultiLinear", "-strain 0.02 0.01 -stress 1 2", "strictly increasing"),
+        (
+            "ElasticMultiLinear",
+            "-strain 0.01 0.02 -stress 1",
+            "equal strain and stress",
+        ),
+        ("MultiLinear", "0.01 5 0.02", "expects tag strain1 stress1"),
+        ("ElasticPPGap", "900 15 0.003 0.1 unknown", "expects damage or noDamage"),
+        ("ElasticBilin", "900 50 0.012 800", "expects tag E1P E2P"),
+    ],
+)
+def test_convert_piecewise_uniaxial_material_rejects_invalid_arguments(
+    tmp_path: Path, material_type, arguments, message
+):
+    builder = tcl_to_strut.TclStrutBuilder(tmp_path / "piecewise.tcl", REPO_ROOT)
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        builder._cmd_uniaxial_material(material_type, "1", *arguments.split())
+
+
 @pytest.mark.parametrize("material_type", ["InitStress", "InitStressMaterial"])
 def test_convert_init_stress_material(tmp_path: Path, material_type):
     builder = tcl_to_strut.TclStrutBuilder(tmp_path / "init-stress.tcl", REPO_ROOT)

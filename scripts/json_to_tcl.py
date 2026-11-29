@@ -1187,6 +1187,24 @@ def main():
                 f.write(
                     f"uniaxialMaterial ElasticPP {mat['id']} {E} {positive} {negative} {offset}\n"
                 )
+            elif mat["type"] == "ElasticMultiLinear":
+                damping = f" {params['eta']}" if "eta" in params else ""
+                strains = " ".join(map(str, params["strains"]))
+                stresses = " ".join(map(str, params["stresses"]))
+                f.write(
+                    f"uniaxialMaterial ElasticMultiLinear {mat['id']}{damping} "
+                    f"-strain {strains} -stress {stresses}\n"
+                )
+            elif mat["type"] == "MultiLinear":
+                pairs = zip(params["strains"], params["stresses"], strict=True)
+                points = " ".join(f"{strain} {stress}" for strain, stress in pairs)
+                f.write(f"uniaxialMaterial MultiLinear {mat['id']} {points}\n")
+            elif mat["type"] == "ElasticPPGap":
+                damage = " damage" if params.get("damage") else ""
+                f.write(
+                    f"uniaxialMaterial ElasticPPGap {mat['id']} {params['E']} "
+                    f"{params['Fy']} {params['gap']} {params.get('eta', 0.0)}{damage}\n"
+                )
             elif mat["type"] == "ElasticBilin":
                 positive = [params[key] for key in ("E1P", "E2P", "eps2P")]
                 keys = ("E1N", "E2N", "eps2N")

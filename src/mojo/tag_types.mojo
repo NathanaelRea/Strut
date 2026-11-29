@@ -188,6 +188,9 @@ struct UniMaterialTypeTag:
     comptime TensionOnly = 25
     comptime InitStrain = 26
     comptime InitStress = 27
+    comptime ElasticMultiLinear = 28
+    comptime MultiLinear = 29
+    comptime ElasticPPGap = 30
 
 
 struct NonlinearAlgorithmMode:

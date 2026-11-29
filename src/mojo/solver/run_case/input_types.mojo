@@ -7,6 +7,7 @@ from elements.continuum import continuum_nodes
 from materials.drucker_prager import DruckerPragerDefinition
 from std.collections import Array, List
 from std.pathlib import Path
+from std.memory import ArcPointer
 from std.os import abort
 from elements.hinge_radau2d import HingeRadau2d
 from elements.force_beam_column_cbdi import CbdiSettings
@@ -17,6 +18,7 @@ from elements.catenary_cable import CatenaryCable
 from elements.mvlem import MVLEMFiber, MVLEMGeometry
 from json_native import JsonDocument, JsonValueTag
 from materials.uniaxial.core import UniMaterialDef
+from materials.uniaxial.multilinear import StressStrainPoint, elastic_multilinear_response
 from strut_io import CaseSourceInfo, read_text_native
 from solver.time_series import TimeSeriesInput, find_time_series_input
 from tag_types import (
@@ -2006,6 +2008,59 @@ def _required_material_param(doc: JsonDocument, params: Int, key: StringSpan) ra
 
 
 def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises -> UniMaterialDef:
+    if kind == "ElasticMultiLinear" or kind == "MultiLinear":
+        var strains = _json_key(doc, params, "strains")
+        var stresses = _json_key(doc, params, "stresses")
+        var count = _json_expect_array_len(doc, strains, kind + " strains")
+        if count < 2 or _json_expect_array_len(doc, stresses, kind + " stresses") != count:
+            raise Error(kind + " requires equal strain and stress arrays with at least two points")
+        var points = List[StressStrainPoint](capacity=count)
+        for i in range(count):
+            var strain = _json_number_value(doc, doc.array_item(strains, i), kind + " strain")
+            var stress = _json_number_value(doc, doc.array_item(stresses, i), kind + " stress")
+            if i > 0 and strain <= points[i - 1].strain:
+                raise Error(kind + " requires strictly increasing strain points")
+            points.append(StressStrainPoint(strain, stress))
+        var definition = UniMaterialDef()
+        if kind == "ElasticMultiLinear":
+            var segment = 0
+            var response = elastic_multilinear_response(points, segment, 0.0, 0.0)
+            definition = UniMaterialDef(
+                UniMaterialTypeTag.ElasticMultiLinear,
+                response[1],
+                _json_get_float(doc, params, "eta", 0.0),
+                Float64(segment),
+                0.0,
+            )
+        else:
+            if points[0].strain <= 0.0:
+                raise Error("MultiLinear requires a positive first strain point")
+            definition = UniMaterialDef(
+                UniMaterialTypeTag.MultiLinear,
+                points[0].stress / points[0].strain,
+                0.0,
+                0.0,
+                0.0,
+            )
+        definition.points = ArcPointer(points^)
+        return definition^
+    if kind == "ElasticPPGap":
+        var modulus = _required_material_param(doc, params, "E")
+        var yield_stress = _required_material_param(doc, params, "Fy")
+        var gap = _required_material_param(doc, params, "gap")
+        var hardening = _json_get_float(doc, params, "eta", 0.0)
+        if modulus == 0.0:
+            if yield_stress == 0.0:
+                raise Error("ElasticPPGap requires nonzero E or Fy")
+            modulus = abs(yield_stress) / 0.002
+        if hardening >= 1.0:
+            hardening = 0.0
+        var definition = UniMaterialDef(
+            UniMaterialTypeTag.ElasticPPGap, modulus, yield_stress, gap, hardening
+        )
+        if _json_get_bool(doc, params, "damage", False):
+            definition.p4 = 1.0
+        return definition^
     if kind == "Hardening":
         var modulus = _required_material_param(doc, params, "E")
         var yield_stress = _required_material_param(doc, params, "sigmaY")
@@ -3446,8 +3501,13 @@ def parse_case_input_native_from_source(
                 or parsed.type == "ElasticBilin"
                 or parsed.type == "Ratchet"
                 or parsed.type == "Hardening"
+                or parsed.type == "ElasticMultiLinear"
+                or parsed.type == "MultiLinear"
+                or parsed.type == "ElasticPPGap"
             ):
                 parsed.direct_uniaxial_def = read_small_material_def(doc, params, parsed.type)
+                if parsed.type == "ElasticMultiLinear":
+                    parsed.viscous_coefficient = parsed.direct_uniaxial_def.p1
             if parsed.type == "FSAM":
                 parsed.fsam = FSAMInput(
                     _required_material_param(doc, params, "rho"),

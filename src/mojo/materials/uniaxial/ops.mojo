@@ -17,6 +17,7 @@ from materials.uniaxial.core import (
     UniMaterialState,
 )
 from materials.uniaxial.ent import ent_set_trial
+from materials.uniaxial.multilinear import elastic_multilinear_response
 from materials.uniaxial.elastic_pp import elastic_pp_set_trial
 from materials.uniaxial.elastic_bilin import elastic_bilin_set_trial
 from materials.uniaxial.hardening import hardening_set_trial
@@ -322,6 +323,20 @@ def _set_trial_component(
     if mat_def.mat_type == UniMaterialTypeTag.Hardening:
         hardening_set_trial(mat_def, state, eps)
         return
+    if mat_def.mat_type == UniMaterialTypeTag.MultiLinear:
+        if abs(state.eps_t - eps) < 2.220446049250313e-16:
+            return
+        var response = state.multilinear.evaluate(eps)
+        state.eps_t = eps
+        state.sig_t = response[0]
+        state.tangent_t = response[1]
+        return
+    if mat_def.mat_type == UniMaterialTypeTag.ElasticPPGap:
+        var response = state.gap_history[0].evaluate(eps)
+        state.eps_t = eps
+        state.sig_t = response[0]
+        state.tangent_t = response[1]
+        return
     abort("unsupported uniaxial material")
 
 
@@ -374,6 +389,16 @@ def _set_trial_with_rate(
         uniaxial_set_trial_strain_elastic(mat_def, state, eps, strain_rate)
     elif mat_def.mat_type == UniMaterialTypeTag.ViscousDamper:
         uniaxial_set_trial_strain_viscous_damper(mat_def, state, eps, strain_rate, dt)
+    elif mat_def.mat_type == UniMaterialTypeTag.ElasticMultiLinear:
+        var response = elastic_multilinear_response(
+            mat_def.points.value()[],
+            state.multilinear.trial_segment,
+            eps,
+            mat_def.p1 * strain_rate,
+        )
+        state.eps_t = eps
+        state.sig_t = response[0]
+        state.tangent_t = response[1]
     else:
         _set_trial_component(mat_def, state, eps)
 
@@ -598,6 +623,10 @@ def _commit_point[keep_fatigue_stress: Bool = False](mut state: UniMaterialPoint
             return
     if state.ratchet:
         state.ratchet.value().commit(state.eps_t, state.eps_c)
+    if state.material_type == UniMaterialTypeTag.MultiLinear:
+        state.multilinear.commit(state.eps_t, state.sig_t)
+    if state.material_type == UniMaterialTypeTag.ElasticPPGap:
+        state.gap_history[0].commit(state.eps_t, state.sig_t)
     state.wall_history.commit()
     if len(state.imk_peak_history) != 0:
         state.imk_peak_history[0] = state.imk_peak_history[1]

@@ -1133,6 +1133,19 @@ class TclStrutBuilder:
             return float(params["E"])
         if mat_type == "ElasticBilin":
             return float(params["E1P"])
+        if mat_type == "ElasticPPGap":
+            fy, gap = params["Fy"], params["gap"]
+            if (fy >= 0.0 and gap > 0.0) or (fy < 0.0 and gap < 0.0):
+                return 0.0
+            return params["E"] or abs(fy) / 0.002
+        if mat_type == "ElasticMultiLinear":
+            strains, stresses = params["strains"], params["stresses"]
+            i = 0
+            while i < len(strains) - 2 and strains[i + 1] <= 0:
+                i += 1
+            return (stresses[i + 1] - stresses[i]) / (strains[i + 1] - strains[i])
+        if mat_type == "MultiLinear":
+            return params["stresses"][0] / params["strains"][0]
         if mat_type == "Ratchet":
             return (
                 0.0
@@ -3249,7 +3262,70 @@ class TclStrutBuilder:
                     args,
                 )
             params = dict(zip(("E", "epsyP", "epsyN", "eps0"), map(float, args[2:])))
-        elif mat_type == "ElasticBilin":
+        elif mat_type == "ElasticMultiLinear":
+            values = args[2:]
+            if "-strain" not in values or "-stress" not in values:
+                raise self._error(
+                    "ElasticMultiLinear expects tag ?eta? -strain strains -stress stresses",
+                    "uniaxialMaterial",
+                    args,
+                )
+            strain_index = values.index("-strain")
+            stress_index = values.index("-stress")
+            npoints = stress_index - strain_index - 1
+            if (
+                strain_index > 1
+                or npoints < 2
+                or len(values) != stress_index + npoints + 1
+            ):
+                raise self._error(
+                    "ElasticMultiLinear requires equal strain and stress lists with at least two points",
+                    "uniaxialMaterial",
+                    args,
+                )
+            strains = list(map(float, values[strain_index + 1 : stress_index]))
+            stresses = list(map(float, values[stress_index + 1 :]))
+            if any(a >= b for a, b in zip(strains, strains[1:])):
+                raise self._error(
+                    "ElasticMultiLinear requires strictly increasing strain points",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = {"strains": strains, "stresses": stresses}
+            if strain_index == 1:
+                params["eta"] = float(values[0])
+        elif mat_type == "MultiLinear":
+            if len(args) < 6 or len(args) % 2 != 0:
+                raise self._error(
+                    "MultiLinear expects tag strain1 stress1 strain2 stress2 ...",
+                    "uniaxialMaterial",
+                    args,
+                )
+            strains = list(map(float, args[2::2]))
+            if strains[0] <= 0 or any(a >= b for a, b in zip(strains, strains[1:])):
+                raise self._error(
+                    "MultiLinear requires positive, strictly increasing strain points",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = {"strains": strains, "stresses": list(map(float, args[3::2]))}
+        elif mat_type == "ElasticPPGap":
+            if not 5 <= len(args) <= 7:
+                raise self._error(
+                    "ElasticPPGap expects tag E Fy gap ?eta? ?damage?",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(zip(("E", "Fy", "gap", "eta"), map(float, args[2:6])))
+            if len(args) == 7:
+                if args[6] not in {"damage", "Damage", "noDamage", "NoDamage"}:
+                    raise self._error(
+                        "ElasticPPGap expects damage or noDamage",
+                        "uniaxialMaterial",
+                        args,
+                    )
+                params["damage"] = args[6] in {"damage", "Damage"}
+        elif mat_type in {"ElasticBilin", "ElasticBilinear"}:
             if len(args) not in {5, 8}:
                 raise self._error(
                     "ElasticBilin expects tag E1P E2P eps2P ?E1N E2N eps2N?",
@@ -3261,6 +3337,7 @@ class TclStrutBuilder:
                     ("E1P", "E2P", "eps2P", "E1N", "E2N", "eps2N"), map(float, args[2:])
                 )
             )
+            mat_type = "ElasticBilin"
         elif mat_type == "Ratchet":
             if len(args) != 6:
                 raise self._error(

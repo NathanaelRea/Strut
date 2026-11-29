@@ -1497,6 +1497,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "ElasticBilin"
             or mat_type == "Ratchet"
             or mat_type == "Hardening"
+            or mat_type == "ElasticMultiLinear"
+            or mat_type == "MultiLinear"
+            or mat_type == "ElasticPPGap"
         ):
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
             uniaxial_defs.append(mat.direct_uniaxial_def)

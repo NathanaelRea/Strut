@@ -65,6 +65,7 @@ def append_component(
     leaf.hysteretic = child.hysteretic
     leaf.fatigue = child.fatigue
     leaf.strain_limits = child.strain_limits
+    leaf.points = child.points
     var descendants = len(child.components.value()[]) if child.components else 0
     components.append(ParallelComponent(leaf, factor, descendants))
     if child.components:
