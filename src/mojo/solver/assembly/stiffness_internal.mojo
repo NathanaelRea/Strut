@@ -2561,6 +2561,7 @@ def assemble_global_stiffness_and_internal_native_soa[
             backend,
             F_int,
             initial_element_tangent,
+            v,
         )
         _profile_scope_close(
             do_profile,
@@ -3833,6 +3834,7 @@ def assemble_link_stiffness_native[
             elem_free_pool,
             sink,
             F_scratch,
+            use_trial_material_state=True,
         )
     for idx in range(len(two_node_link_elem_indices)):
         var e = two_node_link_elem_indices[idx]

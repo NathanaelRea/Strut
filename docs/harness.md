@@ -29,7 +29,7 @@ Minimum required fields (v1.0):
   - `constraints` DOF indices must be in `1..ndf`.
 - `materials`: list of `{ id, type, params }` (`Elastic`, `ElasticIsotropic`, `Steel01`, `Steel02`, `Concrete01`, `Concrete02`, `ENT`, `Parallel`)
   - `Elastic` takes `params.E` and optional `params.eta` and `params.Eneg`. The compression modulus defaults to `E`, and the viscous coefficient defaults to zero.
-  - `PySimple2` takes `params.soilType` (1 for clay or 2 for sand), `params.pult`, `params.y50`, `params.Cd`, and optional `params.c` (default 0). The Tcl command takes the same arguments in that order. The spring response is supported at zero strain rate. The rate-dependent dashpot is pending.
+  - `PySimple2` takes `params.soilType` (1 for clay or 2 for sand), `params.pult`, `params.y50`, `params.Cd`, and optional `params.c` (default 0). The Tcl command takes the same arguments in that order. In nonlinear transient analysis with a zero-length element, the dashpot acts on the far-field share of the relative velocity. The combined material force is capped at the spring capacity.
   - `HystereticSmooth` takes `ka`, `kb`, `fbar`, and `beta`. `HystereticAsym` takes `ka`, `kb`, `fbar`, `beta1`, `beta2`, and `gamma`.
   - `TensionOnly` takes the child material tag in `params.material`. The pinned OpenSees 3.8.0 Tcl executable rejects this command, so its unit and Mojo material-path tests use hand-derived responses.
   - `Series` takes a list of material tags in `params.materials`. The optional `params.maxIterations` and `params.tolerance` fields default to `1` and `1e-10`.

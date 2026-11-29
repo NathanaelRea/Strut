@@ -357,6 +357,8 @@ def py_simple1_set_trial(
     mut s: PyTzQzState,
     newy: Float64,
     simple2: Bool = False,
+    strain_rate: Float64 = 0.0,
+    committed_strain: Float64 = 0.0,
 ):
     var p = _PyParams(p0, p1, p2, p3, p4, simple2)
     var ty = eps_t
@@ -426,7 +428,19 @@ def py_simple1_set_trial(
     s.t_p_raw = tp
     eps_t = ty
     tangent_t = ttangent
-    if _abs(tp) >= (1.0 - _PY_TOLERANCE) * p.pult:
-        sig_t = (1.0 - _PY_TOLERANCE) * p.pult * tp / _abs(tp)
-    else:
-        sig_t = tp
+    var force = tp
+    var limit = (1.0 - _PY_TOLERANCE) * p.pult
+    if simple2:
+        var ratio = py_dashpot_ratio(s, ty, committed_strain)
+        force += p.dashpot * strain_rate * ratio
+        s.t_damp_tangent = 0.0 if _abs(force) >= limit else max(
+            s.t_far_tang * 1.0e-12, p.dashpot * ratio
+        )
+    sig_t = limit * force / _abs(force) if _abs(force) >= limit else force
+
+
+def py_dashpot_ratio(s: PyTzQzState, strain: Float64, committed_strain: Float64) -> Float64:
+    if strain != committed_strain:
+        return min(1.0, max(0.0, (s.t_far_y - s.c_far_y) / (strain - committed_strain)))
+    var far_flexibility = 1.0 / s.t_far_tang
+    return far_flexibility / (far_flexibility + 1.0 / s.t_nf_tang + 1.0 / s.t_gap_tang)

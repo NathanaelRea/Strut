@@ -63,6 +63,7 @@ struct TransientSparseMatrices(Movable):
     var support_mass_rayleigh: List[Float64]
     var regional_damping: List[Float64]
     var modal_damping: List[Float64]
+    var c_trial_material: List[Float64]
     var k_zero_length_damp: List[Float64]
     var k_link_all: List[Float64]
     var k_link_rayleigh: List[Float64]
@@ -110,6 +111,7 @@ struct TransientSparseMatrices(Movable):
         self.support_mass_rayleigh = []
         self.regional_damping = []
         self.modal_damping = []
+        self.c_trial_material = []
         self.k_zero_length_damp = []
         self.k_link_all = []
         self.k_link_rayleigh = []
@@ -248,6 +250,8 @@ struct TransientSparseMatrices(Movable):
             value += stiffness_scale * self.k_zero_length_damp[s]
         if self.has_effective_damping:
             value += damping_scale * self.damping_value(s)
+        if len(self.c_trial_material) > 0:
+            value += damping_scale * self.c_trial_material[s]
         value += mass_scale * self.mass[s]
         if len(self.penalty.stiffness) > 0:
             value += self.penalty.stiffness[s]

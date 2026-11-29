@@ -160,7 +160,10 @@ def uniaxial_set_trial_strain_concrete02(
 
 
 def uniaxial_set_trial_strain_py_simple1(
-    mat_def: UniMaterialDefinition, mut state: UniMaterialPointState, eps: Float64
+    mat_def: UniMaterialDefinition,
+    mut state: UniMaterialPointState,
+    eps: Float64,
+    strain_rate: Float64 = 0.0,
 ):
     py_simple1_set_trial(
         mat_def.p0,
@@ -174,6 +177,8 @@ def uniaxial_set_trial_strain_py_simple1(
         state.py_tz_qz,
         eps,
         mat_def.mat_type == UniMaterialTypeTag.PySimple2,
+        strain_rate,
+        state.eps_c,
     )
 
 
@@ -444,6 +449,8 @@ def _set_trial_with_rate(
         uniaxial_set_trial_strain_elastic(mat_def, state, eps, strain_rate)
     elif mat_def.mat_type == UniMaterialTypeTag.ViscousDamper:
         uniaxial_set_trial_strain_viscous_damper(mat_def, state, eps, strain_rate, dt)
+    elif mat_def.mat_type == UniMaterialTypeTag.PySimple2:
+        uniaxial_set_trial_strain_py_simple1(mat_def, state, eps, strain_rate)
     elif mat_def.mat_type == UniMaterialTypeTag.ElasticMultiLinear:
         var response = elastic_multilinear_response(
             mat_def.points.value()[],

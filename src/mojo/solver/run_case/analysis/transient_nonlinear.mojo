@@ -79,6 +79,7 @@ from solver.assembly import (
     assemble_link_stiffness_native,
     assemble_internal_forces_typed_soa,
     assemble_zero_length_damping_secstif_sparse,
+    assemble_zero_length_trial_material_damping,
     assemble_zero_length_damping_sparse,
 )
 from solver.sparse_pattern import (
@@ -1429,18 +1430,22 @@ def run_transient_nonlinear(
         abort("Penalty coefficients must be positive")
     var has_coupled_elements = shell_cache.has_coupled_elements()
     var has_soil_materials = shell_cache.has_soil_materials()
+    var has_trial_material_damping = False
     var has_viscous_damper = False
     for i in range(len(uniaxial_defs)):
         if uniaxial_defs[i].mat_type == UniMaterialTypeTag.ViscousDamper:
             has_viscous_damper = True
-            break
+        elif uniaxial_defs[i].mat_type == UniMaterialTypeTag.PySimple2:
+            has_trial_material_damping = True
 
     var has_bearings_using_trial_velocity = False
     for element in typed_elements:
         if element.friction.kind != 0 or len(element.rubber_bearing) != 0:
             has_bearings_using_trial_velocity = True
             break
-    var needs_trial_velocity = has_viscous_damper or has_bearings_using_trial_velocity
+    var needs_trial_velocity = (
+        has_viscous_damper or has_bearings_using_trial_velocity or has_trial_material_damping
+    )
     var incremental_newmark = not standard_newmark or (
         needs_trial_velocity or has_soil_materials or (ndm == 3 and ndf == 6)
     )
@@ -1796,6 +1801,8 @@ def run_transient_nonlinear(
     mats.use_k_comm_damp = need_comm_damp_tangent
     mats.has_c_zero_length = has_linear_material_damping
     mats.has_effective_damping = has_effective_damping
+    if has_trial_material_damping:
+        zero_values(mats.c_trial_material, mats.nnz())
     zero_values(mats.k_tangent, mats.nnz())
     if need_link_rayleigh_filter:
         zero_values(mats.k_link_all, mats.nnz())
@@ -2872,6 +2879,26 @@ def run_transient_nonlinear(
                             constraints_end_us,
                         )
                 reaction_internal_current = True
+                if has_trial_material_damping and need_tangent_matrix:
+                    var support_tangent = mats.assembler.support_values.copy()
+                    swap(mats.assembler.values, mats.c_trial_material)
+                    assemble_zero_length_trial_material_damping(
+                        typed_nodes,
+                        typed_elements,
+                        zero_length_elem_indices,
+                        ndf,
+                        ndm,
+                        uniaxial_states,
+                        elem_uniaxial_offsets,
+                        elem_uniaxial_counts,
+                        elem_uniaxial_state_ids,
+                        elem_dof_offsets,
+                        elem_free_pool,
+                        k_flat_scratch,
+                        mats.assembler,
+                    )
+                    swap(mats.assembler.values, mats.c_trial_material)
+                    mats.assembler.support_values = support_tangent^
                 if need_link_rayleigh_filter:
                     _assemble_link_filter_pair(
                         mats,
