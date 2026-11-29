@@ -323,6 +323,20 @@ def _concrete02_eval_simd_step[
 
 
 @always_inline
+def _steel02_reversal_shift[
+    width: Int
+](base: SIMD[DType.float64, width], hardening: SIMD[DType.float64, width]) -> SIMD[
+    DType.float64, width
+]:
+    # A finite base raised to 0.8 is finite here. A disabled isotropic
+    # hardening term adds signed zero to one, regardless of the base.
+    var one = SIMD[DType.float64, width](1.0)
+    if all(hardening.eq(0.0) & _simd_abs_float64[width](base).le(Float64.MAX_FINITE)):
+        return one
+    return one + hardening * simd_pow_nonneg[width](base, SIMD[DType.float64, width](0.8))
+
+
+@always_inline
 def _steel02_eval_simd_step[
     width: Int
 ](
@@ -420,9 +434,7 @@ def _steel02_eval_simd_step[
     if not all(~pos_reversal_mask):
         var epsmin_after_pos = eps_c.lt(epsmin_t).select(eps_c, epsmin_t)
         var d1_pos = (epsmax_t - epsmin_after_pos) * pos_inv_denom
-        var shft_pos = SIMD[DType.float64, width](1.0) + a3 * (
-            simd_pow_nonneg[width](d1_pos, SIMD[DType.float64, width](0.8))
-        )
+        var shft_pos = _steel02_reversal_shift[width](d1_pos, a3)
         var epss0_pos = (fy * shft_pos - esh * epsy * shft_pos - sig_c + e0 * eps_c) / (e0 - esh)
         var sigs0_pos = fy * shft_pos + esh * (epss0_pos - epsy * shft_pos)
         kon_t = pos_reversal_mask.select(SIMD[DType.int32, width](1), kon_t)
@@ -437,9 +449,7 @@ def _steel02_eval_simd_step[
     if not all(~neg_reversal_mask):
         var epsmax_after_neg = eps_c.gt(epsmax_t).select(eps_c, epsmax_t)
         var d1_neg = (epsmax_after_neg - epsmin_t) * neg_inv_denom
-        var shft_neg = SIMD[DType.float64, width](1.0) + a1 * (
-            simd_pow_nonneg[width](d1_neg, SIMD[DType.float64, width](0.8))
-        )
+        var shft_neg = _steel02_reversal_shift[width](d1_neg, a1)
         var epss0_neg = (-fy * shft_neg + esh * epsy * shft_neg - sig_c + e0 * eps_c) / (e0 - esh)
         var sigs0_neg = -fy * shft_neg + esh * (epss0_neg + epsy * shft_neg)
         kon_t = neg_reversal_mask.select(SIMD[DType.int32, width](2), kon_t)
@@ -456,7 +466,10 @@ def _steel02_eval_simd_step[
     var dum1 = SIMD[DType.float64, width](1.0) + (
         simd_pow_nonneg[width](_simd_abs_float64[width](epsrat), r)
     )
-    var dum2 = simd_pow_nonneg[width](dum1, SIMD[DType.float64, width](1.0) / r)
+    var dum2 = SIMD[DType.float64, width](1.0)
+    var inverse_r = dum2 / r
+    if not all(dum1.eq(1.0) & _simd_abs_float64[width](inverse_r).le(Float64.MAX_FINITE)):
+        dum2 = simd_pow_nonneg[width](dum1, inverse_r)
 
     var sig_active = b * epsrat + (SIMD[DType.float64, width](1.0) - b) * epsrat / dum2
     sig_active = sig_active * (sigs0_t - sigr_t) + sigr_t
