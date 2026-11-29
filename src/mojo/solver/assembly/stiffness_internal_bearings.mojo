@@ -318,7 +318,7 @@ def _bearing_update(
 
 def _pendulum_relative_values(elem: ElementInput, values: List[Float64]) -> BearingVector:
     # The element is aligned with global Z, X, Y, regardless of nodal offsets.
-    comptime global_axes = [2, 0, 1, 5, 3, 4]
+    var global_axes = [2, 0, 1, 5, 3, 4]
     var relative = BearingVector(fill=0)
     if len(values) != 0:
         for i in range(6):
@@ -387,7 +387,7 @@ def _triple_pendulum_update(
 
 
 def _triple_pendulum_force(basic: BearingVector, record_local: Bool) -> BearingVector:
-    comptime global_axes = [2, 0, 1, 5, 3, 4]
+    var global_axes = [2, 0, 1, 5, 3, 4]
     var force = BearingVector(fill=0)
     for axis in range(6):
         var index = axis if record_local else global_axes[axis]
@@ -406,7 +406,7 @@ def _triple_pendulum_tangent(
     initial_tangent: Bool,
 ) -> BearingFlatMatrix:
     ref history = states[state_ids[offset]].bearing_history[0].triple[0]
-    comptime axes = [2, 5, 3, 4]
+    var axes = [2, 5, 3, 4]
     var matrix = BearingFlatMatrix(fill=0)
     for i in range(4):
         var id = state_ids[offset + i]

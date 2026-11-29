@@ -71,7 +71,7 @@ comptime PendulumSurfaces = Array[Float64, 3]
 
 
 @fieldwise_init
-struct TriplePendulumParameters(ImplicitlyCopyable):
+struct TriplePendulumParameters(Copyable, Movable):
     var lengths: PendulumSurfaces
     var limits: PendulumSurfaces
     var weight: Float64
