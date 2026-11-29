@@ -2,9 +2,11 @@
   "name": "opensees_example_ex8_genericframe3d_analyze_static_cycle",
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_8_generic_3d_frame_nstory_nbayx_nbayz_reinforced_concrete_section_steel_w_section/Ex8.genericFrame3D.analyze.Static.Cycle.tcl",
   "tcl_source_version": "3.7.1",
-  "enabled": true,
+  "enabled": false,
   "source_files": [
     "Ex8.genericFrame3D.build.RCsec.tcl",
     "Ex8.genericFrame3D.analyze.Static.Cycle.tcl"
-  ]
+  ],
+  "replay_tcl": "live",
+  "disabled_reason": "Both engines record 7,800 rows and match all 7,791 analyze statuses. The published SSconcEle1sec1.out and SSreinfEle1sec1.out fiber stress-strain recorders are unsupported. Among the comparable histories, DFree.out component 3 differs by 1.317e-9 at row 30."
 }

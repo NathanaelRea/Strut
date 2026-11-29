@@ -577,8 +577,15 @@ def _algorithm_cmd(algorithm_name, cfg):
     if algorithm_name == "ModifiedNewtonInitial":
         return "ModifiedNewton -initial"
     if algorithm_name == "Broyden":
-        count = int(cfg.get("broyden_count", algorithm_options.get("max_iters", 8)))
-        return f"Broyden {count}"
+        count = int(cfg.get("broyden_count", algorithm_options.get("max_iters", 10)))
+        return f"Broyden -count {count}"
+    if algorithm_name == "BFGS":
+        tangent = algorithm_options.get("tangent", "current")
+        if tangent not in {"current", "initial", "secant"}:
+            raise ValueError(f"unsupported BFGS tangent: {tangent}")
+        flag = "" if tangent == "current" else f" -{tangent}"
+        count = int(cfg.get("bfgs_count", algorithm_options.get("max_iters", 10)))
+        return f"BFGS{flag} -count {count}"
     if algorithm_name == "NewtonLineSearch":
         eta = float(cfg.get("line_search_eta", algorithm_options.get("alpha", 0.8)))
         return f"NewtonLineSearch {eta}"
@@ -596,6 +603,7 @@ _NONLINEAR_ALGORITHMS = (
     "ModifiedNewtonInitial",
     "KrylovNewton",
     "Broyden",
+    "BFGS",
     "NewtonLineSearch",
 )
 
@@ -636,8 +644,8 @@ def _validate_displacement_control_cutback(integrator, label):
         raise ValueError(f"{label} cutback must be in (0, 1)")
     if max_cutbacks < 0:
         raise ValueError(f"{label} max_cutbacks must be >= 0")
-    if min_du <= 0.0:
-        raise ValueError(f"{label} min_du must be > 0")
+    if min_du < 0.0:
+        raise ValueError(f"{label} min_du must be >= 0")
     return cutback, max_cutbacks, min_du
 
 
@@ -785,6 +793,7 @@ def _static_nonlinear_displacement_control_post_lines(
     *,
     relative=False,
     displacement_limit=None,
+    zero_increment=False,
 ):
     offset = f"[nodeDisp {int(node)} {int(dof)}]" if relative else "0.0"
     lines = [
@@ -797,10 +806,16 @@ def _static_nonlinear_displacement_control_post_lines(
         "  while {1} {",
         f"    set strut_dc_curr [nodeDisp {int(node)} {int(dof)}]",
         "    set strut_dc_remaining [expr {$strut_dc_start + $strut_dc_targ - $strut_dc_curr}]",
-        "    if {[expr abs($strut_dc_remaining)] <= $strut_dc_min_du} {",
-        "      break",
-        "    }",
-        "    set strut_dc_try_du $strut_dc_remaining",
+        *(
+            ["    set strut_dc_try_du 0.0"]
+            if zero_increment
+            else [
+                "    if {[expr abs($strut_dc_remaining)] <= $strut_dc_min_du} {",
+                "      break",
+                "    }",
+                "    set strut_dc_try_du $strut_dc_remaining",
+            ]
+        ),
         "    set strut_dc_ok 1",
         "    for {set strut_dc_cut 0} {$strut_dc_cut <= $strut_dc_max_cutbacks} {incr strut_dc_cut} {",
         f"      {integrator_line}",
@@ -833,6 +848,7 @@ def _static_nonlinear_displacement_control_post_lines(
             "    if {$strut_dc_ok != 0} {",
             '      error "analysis failed"',
             "    }",
+            *(["    break"] if zero_increment else []),
             "  }",
             "}",
         ]
@@ -840,7 +856,7 @@ def _static_nonlinear_displacement_control_post_lines(
     return lines
 
 
-def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags):
+def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
     for rec in recorders:
         rec_type = rec["type"]
         # Direct Tcl imports emit canonical recorder files with values only.
@@ -892,9 +908,29 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags):
                 material_prefix = (
                     "" if elem_id in ssp_quad_tags else f"material {point} "
                 )
+                command = f"{material_prefix}{response}{suffix}"
+                if elem_id in mitc4_tags and point == 0:
+                    command = "stresses" if response == "stress" else "strains"
+                elif elem_id in mitc4_tags:
+                    response_name = "forces" if response == "stress" else "deformations"
+                    command = f"section {point} {response_name}"
                 f.write(
                     f"recorder Element {precision_flag}-file {filename} {sampling}"
-                    f"-ele {elem_id} {material_prefix}{response}{suffix}\n"
+                    f"-ele {elem_id} {command}\n"
+                )
+        elif rec_type == "sfi_wall_response":
+            output = rec.get("output", rec_type)
+            response = rec["response"]
+            if response not in {"sheardef", "curvature"}:
+                response = {
+                    "strain_stress_steelx": "strain_stress_steelX",
+                    "strain_stress_steely": "strain_stress_steelY",
+                }.get(response, response)
+                response = f"RCPanel {rec.get('panel', 1)} {response}"
+            for elem_id in rec["elements"]:
+                f.write(
+                    f"recorder Element {precision_flag}-file {output}_ele{elem_id}.out "
+                    f"{sampling}-ele {elem_id} {response}\n"
                 )
         elif rec_type == "element_local_force":
             output = rec.get("output", "element_local_force")
@@ -1025,6 +1061,7 @@ def main():
 
     nodes = _require_field(data, "nodes")
     elements = _require_field(data, "elements")
+    mitc4_tags = {element["id"] for element in elements if element["type"] == "shell"}
     ssp_quad_tags = {
         element["id"] for element in elements if element["type"] == "SSPquad"
     }
@@ -1199,6 +1236,13 @@ def main():
                 values.extend(params.get(name, 0.0) for name in optional)
                 f.write(
                     f"uniaxialMaterial {mat['type']} {mat['id']} {_format_list(values)}\n"
+                )
+            elif mat["type"] == "Hardening":
+                values = [params[key] for key in ("E", "sigmaY", "Hiso", "Hkin")]
+                if "eta" in params:
+                    values.append(params["eta"])
+                f.write(
+                    f"uniaxialMaterial Hardening {mat['id']} {_format_list(values)}\n"
                 )
             elif mat["type"] == "Steel02":
                 fy = params["Fy"]
@@ -2190,6 +2234,7 @@ def main():
                     node_by_id,
                     ndf,
                     ssp_quad_tags,
+                    mitc4_tags,
                 )
                 if not isinstance(stage, dict):
                     raise ValueError("analysis.stages entries must be objects")
@@ -2469,9 +2514,9 @@ def main():
                             )
                         else:
                             du = integrator.get("du")
-                            if du is None or float(du) == 0.0:
+                            if du is None:
                                 raise ValueError(
-                                    "DisplacementControl requires non-zero du when targets are omitted"
+                                    "DisplacementControl requires du when targets are omitted"
                                 )
                             step_targets = [
                                 float(du) * float(i + 1) for i in range(stage_steps)
@@ -2490,6 +2535,7 @@ def main():
                                     displacement_limit=integrator.get(
                                         "displacement_limit"
                                     ),
+                                    zero_increment=float(du) == 0.0,
                                 )
                             )
                     else:
@@ -2734,9 +2780,9 @@ def main():
                     )
                 else:
                     du = integrator.get("du")
-                    if du is None or float(du) == 0.0:
+                    if du is None:
                         raise ValueError(
-                            "DisplacementControl requires non-zero du when targets are omitted"
+                            "DisplacementControl requires du when targets are omitted"
                         )
                     step_targets = [float(du) * float(i + 1) for i in range(steps)]
                     static_nl_post_lines = (
@@ -2750,6 +2796,7 @@ def main():
                             min_du,
                             solver_chain,
                             relative=True,
+                            zero_increment=float(du) == 0.0,
                         )
                     )
             else:
@@ -2831,7 +2878,7 @@ def main():
             raise ValueError(f"unsupported analysis type: {analysis_type}")
 
         # Recorders
-        _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags)
+        _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags)
 
         if analysis_type == "transient_linear" or (
             analysis_type == "transient_nonlinear" and transient_nonlinear_emits_analyze

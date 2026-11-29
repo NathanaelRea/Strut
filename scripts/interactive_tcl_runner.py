@@ -236,7 +236,7 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
         self._session_series: dict[int, dict[str, Any]] = {}
         self._session_series_source: list[dict[str, Any]] | None = None
         self._session_static_integrator: dict[str, Any] | None = None
-        self._session_hs_load: tuple[Any, Any] | None = None
+        self._session_static_load: tuple[Any, Any, Any] | None = None
         self._session_can_repeat = False
         self._session_transient_dt: str | None = None
         self._session_next_nodes: set[int] = set()
@@ -245,6 +245,9 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
         self._session_ndf = 0
         self._domain_number = 0
         self.output_recorders: dict[str, dict[str, Any]] = {}
+        self._explicit_rows: dict[str, list[tuple[int, list[float]]]] = {}
+        self._modal_recorders: dict[int, dict[str, Any]] = {}
+        self._mode_shapes: dict[tuple[int, int], list[float]] = {}
         self._step_dir: tempfile.TemporaryDirectory | None = None
         self._step_result: Path | None = None
         self._step_replay: tuple[dict[str, Any], int] | None = None
@@ -449,6 +452,10 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
 
     def _cmd_recorder(self, *args: str) -> str:
         if self._replay_mode:
+            if args[0] == "Node":
+                options, response = self._parse_recorder_flags(args[1:])
+                if response and response[0].startswith("eigen"):
+                    return self._add_modal_recorder(options, response)
             start = len(self.recorders)
             result = super()._cmd_recorder(*args)
             options, _ = (
@@ -498,15 +505,150 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
         self._invalidate_solution()
         return res
 
+    def _add_modal_recorder(self, options, response) -> str:
+        _, *mode = " ".join(response).split()
+        if len(mode) > 1 or not options.get("file") or "delta_t" in options:
+            raise ValueError(
+                "eigen Node recorders require -file and do not support -dT"
+            )
+        tag = self.next_recorder_tag
+        self.next_recorder_tag += 1
+        self.active_recorders[tag] = []
+        self._modal_recorders[tag] = {
+            "file": options["file"],
+            "nodes": options.get("node", sorted(self.nodes)),
+            "dofs": options.get("dof", []),
+            "mode": int(mode[0]) if mode else 0,
+            "include_time": options["time"],
+            "rows": [],
+        }
+        if self.last_eigenvalues and not self._mode_shapes:
+            self._load_mode_shapes()
+        return str(tag)
+
+    def _sample_mode_shapes(self, count: int) -> None:
+        for tag, recorder in self._modal_recorders.items():
+            if tag not in self.active_recorders:
+                continue
+            modes = range(1, len(self.last_eigenvalues) + 1)
+            if recorder["mode"] > 0:
+                modes = [recorder["mode"]]
+            for _ in range(count):
+                for mode in modes:
+                    recorder["rows"].append(
+                        [
+                            self._mode_shapes[mode, node][dof - 1]
+                            for node in recorder["nodes"]
+                            if node in self.nodes
+                            for dof in recorder["dofs"]
+                        ]
+                    )
+
+    def _cmd_eigen(self, *args: str) -> str:
+        values = super()._cmd_eigen(*args)
+        self._mode_shapes.clear()
+        if self._modal_recorders:
+            self._load_mode_shapes()
+        return values
+
+    def _load_mode_shapes(self) -> None:
+        stage = {
+            "analysis": {
+                "type": "modal_eigen",
+                "steps": 1,
+                "num_modes": len(self.last_eigenvalues),
+                "standard_eigen": self.last_standard_eigen,
+            }
+        }
+        modes = list(range(1, len(self.last_eigenvalues) + 1))
+        recorder = {
+            "type": "modal_eigen",
+            "output": "__tcl_shapes",
+            "nodes": sorted(self.nodes),
+            "dofs": list(range(1, self.model["ndf"] + 1)),
+            "modes": modes,
+            "start_stage": len(self.analysis_stages),
+        }
+        self.analysis_stages.append(stage)
+        try:
+            out, result = self._solve_replay([recorder])
+            if result.returncode:
+                self._raise_solver_error(result)
+            self._mode_shapes = {
+                (mode, node): _load_last_row(
+                    out / f"__tcl_shapes_mode{mode}_node{node}.out"
+                )
+                for mode in modes
+                for node in recorder["nodes"]
+            }
+        finally:
+            self.analysis_stages.pop()
+
+    def _cmd_node_eigenvector(self, *args: str) -> str:
+        if self._mode_shapes:
+            values = self._mode_shapes[int(args[1]), int(args[0])]
+            if len(args) == 3:
+                values = [values[int(args[2]) - 1]]
+            return " ".join(f"{value:.17g}" for value in values)
+        return super()._cmd_node_eigenvector(*args)
+
+    def _cmd_initialize(self, *args: str) -> str:
+        result = super()._cmd_initialize(*args)
+        if self._replay_mode == "live" and self.analysis_type == "Static":
+            self._cmd_record()
+        return result
+
+    def _cmd_record(self, *args: str) -> str:
+        if not self._replay_mode or self.analysis_type == "Transient":
+            return super()._cmd_record(*args)
+        if args:
+            raise ValueError("record takes no arguments")
+        self._sample_mode_shapes(1)
+        for group in self.active_recorders.values():
+            for recorder in group:
+                self._record_static_row(recorder)
+        return ""
+
+    def _record_static_row(self, recorder: dict[str, Any]) -> None:
+        from run_case import _normalized_recorder_outputs
+
+        kind = recorder["type"]
+        if recorder.get("delta_t"):
+            raise ValueError("explicit static record does not support -dT")
+        if kind == "node_displacement":
+            (node,) = recorder["nodes"]
+            values = self._cmd_node_response("displacement", (str(node),)).split()
+            row = [float(values[dof - 1]) for dof in recorder["dofs"]]
+        elif kind == "element_force":
+            (element,) = recorder["elements"]
+            row = self._query_element(element, ("forces",))
+        else:
+            raise ValueError(f"explicit static record does not support {kind}")
+        (name,) = _normalized_recorder_outputs(recorder)
+        start = recorder.get("start_stage", 0)
+        count = sum(map(_stage_step_count, self.analysis_stages[start:]))
+        self._explicit_rows.setdefault(name, []).append((count, row))
+
     def _cmd_analyze(self, *args: str) -> str:
         if self._replay_mode:
             steps = int(args[0]) if args else -1
             if steps == 0:
                 return "0"
+            before = (
+                sum(map(_stage_step_count, self.analysis_stages))
+                if self._modal_recorders
+                else 0
+            )
             if self._replay_mode == "live":
-                return self._run_live_analyze(args, steps)
-            self._step_result = None
-            return self._append_replay_steps(args)
+                result = self._run_live_analyze(args, steps)
+            else:
+                self._step_result = None
+                result = self._append_replay_steps(args)
+            if self._modal_recorders:
+                self._sample_mode_shapes(
+                    sum(map(_stage_step_count, self.analysis_stages)) - before
+                )
+            return result
         res = super()._cmd_analyze(*args)
         self._invalidate_solution()
         return res
@@ -545,19 +687,21 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
             self.last_stage["analysis"]["steps"] if self.last_stage else 0
         )
         failed_retry = self._failed_load_control
-        self._append_replay_steps(args)
+        append_status = self._append_replay_steps(args)
         merged = len(self.analysis_stages) == previous_stages
         if self.last_stage is None or (
             merged and self.last_stage["analysis"]["steps"] == previous_last_steps
         ):
-            return "0"
+            if append_status != "0":
+                self._restore_analysis(previous, previous_stages, previous_last_steps)
+            return append_status
         session_result = self._analyze_in_session(
             args, merged, previous["current_time"], previous["load_control_has_run"]
         )
         if session_result is not None:
             status = session_result["status"]
             committed_steps = session_result["steps"]
-            if status == -3:
+            if status != 0:
                 self._restore_analysis(previous, previous_stages, previous_last_steps)
                 if committed_steps:
                     self._failed_load_control = failed_retry
@@ -635,6 +779,11 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
                 (str(committed_steps), *args[1:]), previous["current_time"]
             )
         self._failed_load_control = failed_load_control
+        if (
+            hs_result is None
+            and "DisplacementControl predictor" in result.stdout + result.stderr
+        ):
+            return "-2"
         return "-3"
 
     def _commit_session_time(
@@ -857,13 +1006,16 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
                 {"time_series": new_series}, self.entry_path, self.repo_root
             )
         payload = {"op": "analyze", "stage": stage}
+        static_load = None
         if static_control:
             payload["resume_integrator"] = resume_integrator
-        hs_load = None
-        if integrator == "HSConstraint":
-            hs_load = (stage.get("pattern"), stage.get("loads"))
-            if resume_integrator and hs_load != self._session_hs_load:
-                payload["refresh_hs_reference"] = True
+            static_load = (
+                stage.get("pattern"),
+                stage.get("loads"),
+                stage.get("element_loads"),
+            )
+            if resume_integrator and static_load != self._session_static_load:
+                payload["refresh_static_reference"] = True
         if active_recorders != self._session_recorders:
             payload.update(self._session_recorder_payload(active_recorders))
         response = self._session_analyze_request(payload)
@@ -871,7 +1023,7 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
             self._session_static_integrator = (
                 self.integrator if static_control else None
             )
-            self._session_hs_load = hs_load
+            self._session_static_load = static_load
             self._session_recorders = active_recorders
             self._session_series = dict(self.time_series_by_tag)
             self._session_series_source = self.time_series
@@ -1778,7 +1930,7 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
             self._session_series.clear()
             self._session_series_source = None
             self._session_static_integrator = None
-            self._session_hs_load = None
+            self._session_static_load = None
             self._session_can_repeat = False
             self._session_next_nodes.clear()
             self._session_observed_nodes.clear()
@@ -1791,6 +1943,9 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
             self._reported_transient_time = None
             self._reaction_values.clear()
             self.last_eigenvalues.clear()
+            self._explicit_rows.clear()
+            self._modal_recorders.clear()
+            self._mode_shapes.clear()
         else:
             self._flush_envelope_recorders()
         # Reset full model/analysis state so multi-run loops start fresh.
@@ -1812,9 +1967,7 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
                 self._session = None
             except _SessionUnavailable as exc:
                 self._disable_session(str(exc), broken=True)
-        if not self.analysis_stages or not self.recorders:
-            return
-        if out is None:
+        if out is None and self.analysis_stages and self.recorders:
             out, result = self._solve_replay(self.recorders)
             if result.returncode:
                 self._raise_solver_error(result)
@@ -1827,28 +1980,51 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
             columns = []
             for recorder in recorders:
                 for name in _normalized_recorder_outputs(recorder):
-                    path = out / name
-                    rows = _load_all_rows(path) if path.exists() else []
+                    path = out / name if out is not None else None
+                    rows = (
+                        _load_all_rows(path)
+                        if path is not None and path.exists()
+                        else []
+                    )
                     if self.model["ndm"] == 1 and recorder["type"] == "element_force":
                         rows = [row[::2] for row in rows]
+                    for offset, (count, row) in enumerate(
+                        self._explicit_rows.get(name, [])
+                    ):
+                        if count > len(rows) - offset:
+                            raise ValueError(
+                                f"explicit sample lies outside the history for {name}"
+                            )
+                        rows.insert(count + offset, row)
                     columns.append(rows)
-            destination = self._resolve_io_path(raw_path, "recorder", ())
-            relative = destination.relative_to(self._work_dir)
-            snapshot = Path("__strut_domains") / str(self._domain_number) / relative
-            snapshot_path = self._work_dir / snapshot
-            snapshot_path.parent.mkdir(parents=True, exist_ok=True)
-            lines = []
-            for row in zip(*columns, strict=True):
-                lines.append(
-                    " ".join(f"{value:.17g}" for values in row for value in values)
-                )
-            snapshot_path.write_text(
-                "".join(line + "\n" for line in lines), encoding="utf-8"
+            rows = (
+                [value for values in row for value in values]
+                for row in zip(*columns, strict=True)
             )
-            self.output_recorders[str(snapshot)] = {
-                "category": recorders[0]["type"],
-                "include_time": recorders[0]["include_time"],
-            }
+            self._write_replay_recorder(
+                raw_path, rows, recorders[0]["type"], recorders[0]["include_time"]
+            )
+        for recorder in self._modal_recorders.values():
+            self._write_replay_recorder(
+                recorder["file"],
+                recorder["rows"],
+                "modal_eigen",
+                recorder["include_time"],
+            )
+
+    def _write_replay_recorder(self, raw_path, rows, category, include_time):
+        destination = self._resolve_io_path(raw_path, "recorder", ())
+        relative = destination.relative_to(self._work_dir)
+        snapshot = Path("__strut_domains") / str(self._domain_number) / relative
+        snapshot_path = self._work_dir / snapshot
+        snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+        with snapshot_path.open("w", encoding="utf-8") as stream:
+            for row in rows:
+                stream.write(" ".join(f"{value:.17g}" for value in row) + "\n")
+        self.output_recorders[str(snapshot)] = {
+            "category": category,
+            "include_time": include_time,
+        }
 
     def run_script(self) -> None:
         try:

@@ -6,7 +6,7 @@ from std.time import perf_counter_ns
 from elements.beam_loads import beam2d_basic_fixed_end_and_reactions, beam2d_section_load_response
 from elements.beam_integration import BeamIntegrationCache, beam_integration_cache_ensure
 from elements.hinge_radau2d import HingeRadau2d
-from elements.force_beam_column_cbdi import cbdi_elastic_basic_state
+from elements.force_beam_column_cbdi import cbdi_elastic_basic_state, cbdi_elastic_2d_update
 from elements.utils import (
     _beam2d_transform_force_local_to_global_in_place,
     _beam2d_transform_stiffness_local_to_global_in_place,
@@ -40,6 +40,8 @@ from sections import (
 
 
 struct ForceBeamColumn2dScratch(Copyable, Movable):
+    var reuse_trial_state: Bool
+    var compatibility_failed: Bool
     var integration_cache: BeamIntegrationCache
     var section_load_axial: List[Float64]
     var section_load_moment: List[Float64]
@@ -73,6 +75,8 @@ struct ForceBeamColumn2dScratch(Copyable, Movable):
     var section_batch_profile: FiberSection2dBatchProfile
 
     def __init__(out self):
+        self.reuse_trial_state = False
+        self.compatibility_failed = False
         self.integration_cache = BeamIntegrationCache()
         self.section_load_axial = []
         self.section_load_moment = []
@@ -969,61 +973,19 @@ def _force_beam_column2d_try_increment(
         scratch.section_fs_subdivide01[ip] = resp_trial.f01
         scratch.section_fs_subdivide11[ip] = resp_trial.f11
 
-    # Start each local solve from the current tangent predictor, matching
-    # OpenSees' SeTrial = Se + kv * dvTrial initialization.
-    var predictor_f00 = 0.0
-    var predictor_f01 = 0.0
-    var predictor_f02 = 0.0
-    var predictor_f10 = 0.0
-    var predictor_f11 = 0.0
-    var predictor_f12 = 0.0
-    var predictor_f20 = 0.0
-    var predictor_f21 = 0.0
-    var predictor_f22 = 0.0
-    var t_flex_start = 0
-    if runtime_metrics.enabled:
-        t_flex_start = Int(perf_counter_ns())
-    for ip in range(num_int_pts):
-        var xi = xis[ip]
-        var weight = weights[ip]
-        var wL = weight * L
-        var b_mi = xi - 1.0
-        var b_mj = xi
-        var sec_f00 = scratch.section_fs00[ip]
-        var sec_f01 = scratch.section_fs01[ip]
-        var sec_f10 = sec_f01
-        var sec_f11 = scratch.section_fs11[ip]
-        predictor_f00 += wL * sec_f00
-        predictor_f01 += wL * sec_f01 * b_mi
-        predictor_f02 += wL * sec_f01 * b_mj
-        predictor_f10 += wL * b_mi * sec_f10
-        predictor_f11 += wL * b_mi * sec_f11 * b_mi
-        predictor_f12 += wL * b_mi * sec_f11 * b_mj
-        predictor_f20 += wL * b_mj * sec_f10
-        predictor_f21 += wL * b_mj * sec_f11 * b_mi
-        predictor_f22 += wL * b_mj * sec_f11 * b_mj
-    if runtime_metrics.enabled:
-        runtime_metrics.local_flexibility_accumulation_ns += Int(perf_counter_ns()) - t_flex_start
-    var t_solve3_start = 0
-    if runtime_metrics.enabled:
-        t_solve3_start = Int(perf_counter_ns())
-    var predictor_k = _invert_3x3_values(
-        predictor_f00,
-        predictor_f01,
-        predictor_f02,
-        predictor_f10,
-        predictor_f11,
-        predictor_f12,
-        predictor_f20,
-        predictor_f21,
-        predictor_f22,
-    )
-    if runtime_metrics.enabled:
-        runtime_metrics.local_3x3_solve_ns += Int(perf_counter_ns()) - t_solve3_start
-    if predictor_k[0]:
-        q0 += predictor_k[1] * dv_trial0 + predictor_k[2] * dv_trial1 + predictor_k[3] * dv_trial2
-        q1 += predictor_k[4] * dv_trial0 + predictor_k[5] * dv_trial1 + predictor_k[6] * dv_trial2
-        q2 += predictor_k[7] * dv_trial0 + predictor_k[8] * dv_trial1 + predictor_k[9] * dv_trial2
+    # Use the basic tangent from the last accepted element update for
+    # SeTrial = Se + kv * dvTrial, including between local subdivisions.
+    var tangent_offset = kappa_offset + num_int_pts + 3
+    var kv00 = force_basic_q_state[tangent_offset]
+    var kv01 = force_basic_q_state[tangent_offset + 1]
+    var kv02 = force_basic_q_state[tangent_offset + 2]
+    var kv10 = force_basic_q_state[tangent_offset + 3]
+    var kv11 = force_basic_q_state[tangent_offset + 4]
+    var kv12 = force_basic_q_state[tangent_offset + 5]
+    var kv22 = force_basic_q_state[tangent_offset + 6]
+    q0 += kv00 * dv_trial0 + kv01 * dv_trial1 + kv02 * dv_trial2
+    q1 += kv10 * dv_trial0 + kv11 * dv_trial1 + kv12 * dv_trial2
+    q2 += kv02 * dv_trial0 + kv12 * dv_trial1 + kv22 * dv_trial2
 
     var num_elem_iters = max_elem_iters
     if use_initial_section_flexibility == 1:
@@ -1118,7 +1080,7 @@ def _force_beam_column2d_try_increment(
                 Int(perf_counter_ns()) - t_corrector_eval_start
             )
             runtime_metrics.section_evaluations += len(scratch.section_batch_points)
-        t_flex_start = 0
+        var t_flex_start = 0
         if runtime_metrics.enabled:
             t_flex_start = Int(perf_counter_ns())
         for ip in range(num_int_pts):
@@ -1168,7 +1130,7 @@ def _force_beam_column2d_try_increment(
             runtime_metrics.local_flexibility_accumulation_ns += (
                 Int(perf_counter_ns()) - t_flex_start
             )
-        t_solve3_start = 0
+        var t_solve3_start = 0
         if runtime_metrics.enabled:
             t_solve3_start = Int(perf_counter_ns())
         var k_inv = _invert_3x3_values(f00, f01, f02, f10, f11, f12, f20, f21, f22)
@@ -1206,6 +1168,13 @@ def _force_beam_column2d_try_increment(
             force_basic_q_state[force_basic_q_offset] = q0
             force_basic_q_state[force_basic_q_offset + 1] = q1
             force_basic_q_state[force_basic_q_offset + 2] = q2
+            force_basic_q_state[tangent_offset] = k00
+            force_basic_q_state[tangent_offset + 1] = k01
+            force_basic_q_state[tangent_offset + 2] = k02
+            force_basic_q_state[tangent_offset + 3] = k10
+            force_basic_q_state[tangent_offset + 4] = k11
+            force_basic_q_state[tangent_offset + 5] = k12
+            force_basic_q_state[tangent_offset + 6] = k22
             for ip in range(num_int_pts):
                 force_basic_q_state[eps0_offset + ip] = scratch.section_vs_subdivide_eps0[ip]
                 force_basic_q_state[kappa_offset + ip] = scratch.section_vs_subdivide_kappa[ip]
@@ -1610,9 +1579,12 @@ def force_beam_column2d_global_tangent_and_internal(
         and elem_load_offsets[elem_index] < elem_load_offsets[elem_index + 1]
     )
     var converged = (
-        not has_element_loads
-        and not hinges.is_defined()
-        and force_basic_q_state[initialized_offset] == 1.0
+        not hinges.is_defined()
+        and force_basic_q_state[initialized_offset] != 0.0
+        and (
+            scratch.reuse_trial_state
+            or (not has_element_loads and force_basic_q_state[initialized_offset] == 1.0)
+        )
         and sqrt(remaining_0 * remaining_0 + remaining_1 * remaining_1 + remaining_2 * remaining_2)
         <= 2.220446049250313e-16
     )
@@ -1630,6 +1602,15 @@ def force_beam_column2d_global_tangent_and_internal(
             force_basic_q_state[tangent_offset + 5],
             force_basic_q_state[tangent_offset + 6],
         )
+
+    if (
+        has_element_loads
+        and scratch.reuse_trial_state
+        and force_basic_q_state[initialized_offset] == 0.0
+    ):
+        for ip in range(num_int_pts):
+            scratch.section_load_axial[ip] = 0.0
+            scratch.section_load_moment[ip] = 0.0
 
     var tolerance = 1.0e-12
     var max_subdivisions = 4
@@ -1825,6 +1806,7 @@ def force_beam_column2d_global_tangent_and_internal(
                 runtime_metrics.subdivision_fallback_iterations += 1
 
     if not converged:
+        scratch.compatibility_failed = True
         var t_revert_start = 0
         if runtime_metrics.enabled:
             t_revert_start = Int(perf_counter_ns())
@@ -2037,7 +2019,9 @@ def _force_beam_column2d_basic_to_global(
     _beam2d_transform_force_local_to_global_in_place(f_global_out, c, s)
 
 
-def elastic_beam_column2d_global_tangent_and_internal(
+def elastic_beam_column2d_global_tangent_and_internal[
+    origin: Origin[mut=True]
+](
     elem_index: Int,
     x1: Float64,
     y1: Float64,
@@ -2056,6 +2040,8 @@ def elastic_beam_column2d_global_tangent_and_internal(
     mut scratch: ForceBeamColumn2dScratch,
     mut k_global: List[List[Float64]],
     mut f_global: List[Float64],
+    cbdi_state: Span[Float64, origin] = Span[Float64, MutAnyOrigin](),
+    update_cbdi: Bool = True,
 ) -> Tuple[Float64, Float64, Float64]:
     var dx = x2 - x1
     var dy = y2 - y1
@@ -2081,23 +2067,42 @@ def elastic_beam_column2d_global_tangent_and_internal(
     var ei = sec.E * sec.I
     if sec.cbdi.enabled():
         beam_integration_cache_ensure(scratch.integration_cache, integration, num_int_pts)
-        var loads: List[List[Float64]] = []
-        _ensure_zero_matrix(loads, 2, num_int_pts)
         # OpenSees CBDI2d includes fixed-end reactions in the transform,
         # while its section equilibrium omits the applied element load.
         var q: List[Float64] = []
         var k: List[List[Float64]] = []
-        cbdi_elastic_basic_state(
-            length,
-            ea,
-            [ei],
-            scratch.integration_cache,
-            loads,
-            [axial, v1, v2],
-            sec.cbdi,
-            q,
-            k,
-        )
+        if len(cbdi_state) != 0:
+            var has_element_loads = (
+                elem_index + 1 < len(elem_load_offsets)
+                and elem_load_offsets[elem_index + 1] > elem_load_offsets[elem_index]
+            )
+            cbdi_elastic_2d_update(
+                length,
+                ea,
+                ei,
+                scratch.integration_cache,
+                [axial, v1, v2],
+                sec.cbdi,
+                cbdi_state,
+                update_cbdi,
+                has_element_loads,
+                q,
+                k,
+            )
+        else:
+            var loads: List[List[Float64]] = []
+            _ensure_zero_matrix(loads, 2, num_int_pts)
+            cbdi_elastic_basic_state(
+                length,
+                ea,
+                [ei],
+                scratch.integration_cache,
+                loads,
+                [axial, v1, v2],
+                sec.cbdi,
+                q,
+                k,
+            )
         _force_beam_column2d_basic_to_global(
             -1,
             length,

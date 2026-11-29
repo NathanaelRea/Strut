@@ -638,7 +638,7 @@ def test_convert_multiple_support_pattern_downgrades_to_none_with_parity_disable
     assert all(recorder.get("parity") is False for recorder in case["recorders"])
 
 
-def test_convert_hardening_uniaxial_material_maps_to_steel01(tmp_path: Path):
+def test_convert_hardening_uniaxial_material_preserves_parameters(tmp_path: Path):
     script = tmp_path / "hardening_material.tcl"
     script.write_text(
         "\n".join(
@@ -647,7 +647,7 @@ def test_convert_hardening_uniaxial_material_maps_to_steel01(tmp_path: Path):
                 "node 1 0 0",
                 "node 2 1 0",
                 "fix 1 1 1",
-                "uniaxialMaterial Hardening 1 29000.0 60.0 0.0 1000.0",
+                "uniaxialMaterial Hardening 1 29000.0 60.0 2000.0 1000.0 0.25",
                 "element truss 1 1 2 1.0 1",
                 "timeSeries Linear 1",
                 "pattern Plain 1 1 {",
@@ -664,15 +664,20 @@ def test_convert_hardening_uniaxial_material_maps_to_steel01(tmp_path: Path):
 
     case = tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
 
-    assert case["materials"][0]["type"] == "Steel01"
-    assert case["materials"][0]["params"]["Fy"] == pytest.approx(60.0)
-    assert case["materials"][0]["params"]["E0"] == pytest.approx(29000.0)
-    assert case["materials"][0]["params"]["b"] == pytest.approx(
-        1000.0 / (29000.0 + 1000.0)
-    )
+    assert case["materials"][0] == {
+        "id": 1,
+        "type": "Hardening",
+        "params": {
+            "E": 29000.0,
+            "sigmaY": 60.0,
+            "Hiso": 2000.0,
+            "Hkin": 1000.0,
+            "eta": 0.25,
+        },
+    }
 
 
-def test_convert_load_ignores_oversized_numeric_tail_beyond_model_ndf(tmp_path: Path):
+def test_convert_drops_load_with_oversized_vector(tmp_path: Path):
     script = tmp_path / "oversized_load.tcl"
     script.write_text(
         "\n".join(
@@ -699,7 +704,7 @@ def test_convert_load_ignores_oversized_numeric_tail_beyond_model_ndf(tmp_path: 
 
     case = tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
 
-    assert case.get("loads", []) == [{"node": 2, "dof": 1, "value": 5.0}]
+    assert case.get("loads", []) == []
 
 
 def test_convert_displacement_control_with_empty_plain_pattern_is_noop(tmp_path: Path):
@@ -747,7 +752,7 @@ def test_convert_displacement_control_with_empty_plain_pattern_is_noop(tmp_path:
     ]
 
 
-def test_convert_displacement_control_zero_increment_is_noop(tmp_path: Path):
+def test_convert_displacement_control_preserves_zero_increment(tmp_path: Path):
     script = tmp_path / "disp_control_zero_step.tcl"
     script.write_text(
         "\n".join(
@@ -779,10 +784,11 @@ def test_convert_displacement_control_zero_increment_is_noop(tmp_path: Path):
 
     case = tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
 
-    assert len(case["analysis"]["stages"]) == 1
-    stage = case["analysis"]["stages"][0]["analysis"]
-    assert stage["steps"] == 1
-    assert stage["integrator"]["du"] == pytest.approx(0.1)
+    zero_stage, push_stage = (stage["analysis"] for stage in case["analysis"]["stages"])
+    assert zero_stage["steps"] == 2
+    assert zero_stage["integrator"]["du"] == 0.0
+    assert push_stage["steps"] == 1
+    assert push_stage["integrator"]["du"] == pytest.approx(0.1)
 
 
 def test_convert_ex2a_eq_resolves_ground_motion_from_example_root_when_available(
@@ -832,7 +838,7 @@ def test_convert_typed_case_returns_dataclass_model(tmp_path: Path):
     )
 
 
-def test_convert_ex5_disables_transient_force_beam_local_force_parity(tmp_path: Path):
+def test_convert_ex5_keeps_transient_force_beam_recorders_in_parity(tmp_path: Path):
     # Originally read Ex5.Frame2D.complete.Dynamic.EQ.Uniform.tcl from the wiki's
     # Ex5Fram2DEQ.zip, which no longer exists. The manifest sources the same
     # build + EQ-uniform analysis scripts. The Tcl's ReadSMDFile proc opens
@@ -880,32 +886,11 @@ def test_convert_ex5_disables_transient_force_beam_local_force_parity(tmp_path: 
         key = (recorder["type"], recorder.get("output"))
         recorders[key] = recorder
 
-    assert recorders[("node_reaction", "RBase")]["parity"] is False
-    assert recorders[("element_local_force", "Fel1")]["parity"] is False
-    assert recorders[("section_force", "ForceEle1sec1")]["parity"] is False
-    assert recorders[("section_force", "ForceEle1sec5")]["parity"] is False
-    assert (
-        recorders[("section_deformation", "DefoEle1sec1")].get("parity", True) is True
-    )
-    assert (
-        recorders[("section_deformation", "DefoEle1sec5")].get("parity", True) is True
-    )
-    assert case["parity_tolerance"] == {
-        "rtol": pytest.approx(0.5),
-        "atol": pytest.approx(5.0e-3),
-    }
-    assert case["parity_tolerance_by_category"]["force"] == {
-        "rtol": pytest.approx(0.75),
-        "atol": pytest.approx(1.0e-2),
-    }
-    assert case["parity_tolerance_by_recorder"]["element_local_force"] == {
-        "rtol": pytest.approx(1.0),
-        "atol": pytest.approx(3.0e-2),
-    }
-    assert case["parity_tolerance_by_recorder"]["section_force"] == {
-        "rtol": pytest.approx(0.75),
-        "atol": pytest.approx(3.0e-2),
-    }
+    assert all(recorder.get("parity", True) for recorder in recorders.values())
+    assert "parity_tolerance" not in case
+    assert "parity_tolerance_by_category" not in case
+    assert "parity_tolerance_by_recorder" not in case
+    assert "parity_mode" not in case
 
 
 def test_convert_ex9_2d_aggregator_moment_curvature_wrapper(tmp_path: Path):
@@ -1001,7 +986,6 @@ def test_convert_ex4_static_push_uses_solver_chain_and_continuation_policy():
     }
     assert pushover["solver_chain"][2] == {
         "algorithm": "Broyden",
-        "algorithm_options": {"max_iters": 8},
         "test_type": "EnergyIncr",
         "tol": pytest.approx(1.0e-8),
         "max_iters": 6,
@@ -1022,24 +1006,15 @@ def test_convert_ex4_static_push_uses_solver_chain_and_continuation_policy():
     }
 
 
-def test_convert_ex5_static_push_uses_very_loose_parity_tolerances():
+def test_convert_ex5_static_push_uses_default_parity():
     case = _convert_direct_tcl_manifest(
         "opensees_example_ex5_frame2d_analyze_static_push"
     )
 
-    assert case["parity_mode"] == "max_abs"
-    assert case["parity_tolerance"] == {
-        "rtol": pytest.approx(2.0),
-        "atol": pytest.approx(1.0e-1),
-    }
-    assert case["parity_tolerance_by_category"]["deformation"] == {
-        "rtol": pytest.approx(100.0),
-        "atol": pytest.approx(1.0e-1),
-    }
-    assert case["parity_tolerance_by_recorder"]["drift"] == {
-        "rtol": pytest.approx(100.0),
-        "atol": pytest.approx(1.0e-1),
-    }
+    assert "parity_mode" not in case
+    assert "parity_tolerance" not in case
+    assert "parity_tolerance_by_category" not in case
+    assert "parity_tolerance_by_recorder" not in case
 
 
 def test_convert_ex4_static_cycle_uses_solver_chain_per_step():
@@ -1069,7 +1044,6 @@ def test_convert_ex4_static_cycle_uses_solver_chain_per_step():
     }
     assert first_cycle["solver_chain"][2] == {
         "algorithm": "Broyden",
-        "algorithm_options": {"max_iters": 8},
         "test_type": "EnergyIncr",
         "tol": pytest.approx(1.0e-8),
         "max_iters": 6,
@@ -1571,7 +1545,16 @@ def test_convert_3d_multiple_support_checks_cached_constraints(
             tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
 
 
-def test_convert_3d_transient_recovers_with_single_step_solver_chain(tmp_path: Path):
+@pytest.mark.parametrize(
+    ("command", "algorithm", "options"),
+    [
+        ("Newton -initial", "ModifiedNewtonInitial", None),
+        ("BFGS -count 4 -initial", "BFGS", {"max_iters": 4, "tangent": "initial"}),
+    ],
+)
+def test_convert_3d_transient_recovers_with_single_step_solver_chain(
+    tmp_path: Path, command, algorithm, options
+):
     script = tmp_path / "case.tcl"
     script.write_text(
         """
@@ -1590,21 +1573,22 @@ def test_convert_3d_transient_recovers_with_single_step_solver_chain(tmp_path: P
                 set ok [analyze 1 $dt]
                 if {$ok != 0} {
                     test NormDispIncr 1e-8 1000
-                    algorithm Newton -initial
+                    algorithm RETRY_ALGORITHM
                     set ok [analyze 1 $dt]
                 }
             }
         }
-        """,
+        """.replace("RETRY_ALGORITHM", command),
         encoding="utf-8",
     )
     case = tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
     analysis = case["analysis"]["stages"][0]["analysis"]
     assert [attempt["algorithm"] for attempt in analysis["solver_chain"]] == [
         "ModifiedNewton",
-        "ModifiedNewtonInitial",
+        algorithm,
     ]
     assert analysis["solver_chain"][1]["max_iters"] == 1000
+    assert analysis["solver_chain"][1].get("algorithm_options") == options
 
 
 @pytest.mark.parametrize("element_type", ["elasticBeamColumn", "dispBeamColumn"])
@@ -2161,7 +2145,7 @@ def test_convert_imports_zero_length_section(tmp_path: Path):
     ]
 
 
-def test_convert_imports_block2d_quad_and_fallback_eigen(tmp_path: Path):
+def test_convert_imports_block2d_quad_and_solves_eigen(tmp_path: Path):
     script = tmp_path / "case.tcl"
     script.write_text(
         "\n".join(
@@ -2227,6 +2211,9 @@ def test_convert_imports_block2d_quad_and_fallback_eigen(tmp_path: Path):
         }
     ]
     assert len(case["analysis"]["stages"]) == 2
+    assert case["analysis"]["stages"][1]["rayleigh"]["betaKComm"] == pytest.approx(
+        0.0677788242279052, rel=1e-12
+    )
 
 
 def test_convert_imports_block2d_curved_quad_geometry(tmp_path: Path):
@@ -2739,7 +2726,7 @@ def test_convert_preserves_algorithm_integrator_test_and_system_options(tmp_path
 
     first = stages[0]["analysis"]
     assert first["algorithm"] == "Broyden"
-    assert first["algorithm_options"]["max_iters"] == 8
+    assert "max_iters" not in first["algorithm_options"]
     assert first["algorithm_options"]["raw_args"] == ["8"]
     assert first["integrator"]["type"] == "LoadControl"
     assert first["integrator"]["step"] == pytest.approx(0.1)
@@ -3228,6 +3215,51 @@ def test_convert_eigen_only_script_synthesizes_modal_eigen_stage(tmp_path: Path)
     assert case["analysis"]["type"] == "staged"
     assert case["analysis"]["stages"][0]["analysis"]["type"] == "modal_eigen"
     assert case["analysis"]["stages"][0]["analysis"]["num_modes"] == 1
+
+
+def test_eigen_reads_the_committed_tangent_of_a_loaded_3d_fiber_beam(tmp_path: Path):
+    script = tmp_path / "loaded_beam.tcl"
+    script.write_text(
+        """model basic -ndm 3 -ndf 6
+node 1 0 0 0
+node 2 100 0 0
+fix 1 1 1 1 1 1 1
+mass 2 1 1 1 0 0 0
+uniaxialMaterial Concrete02 1 -4 -0.002 -0.8 -0.006 0.1 0.4 100
+uniaxialMaterial Steel02 2 60 29000 0.02 18 0.925 0.15
+section Fiber 1 -GJ 1e6 {
+    patch rect 1 8 8 -8 -8 8 8
+    fiber -6 -6 1 2
+    fiber -6 6 1 2
+    fiber 6 -6 1 2
+    fiber 6 6 1 2
+}
+geomTransf Linear 1 0 0 1
+element nonlinearBeamColumn 1 1 2 5 1 1
+pattern Plain 1 Linear {
+    eleLoad -ele 1 -type -beamUniform -0.05 0 -1
+}
+constraints Transformation
+numberer RCM
+system BandGeneral
+test EnergyIncr 1e-8 10
+algorithm Newton
+integrator LoadControl 0.1
+analysis Static
+analyze 10
+loadConst -time 0
+set values [eigen -fullGenLapack 3]
+""",
+        encoding="utf-8",
+    )
+
+    builder = tcl_to_strut.TclStrutBuilder(script, REPO_ROOT)
+    builder.convert()
+
+    # OpenSees 3.8.0, immediately after the tenth gravity commit.
+    assert builder.last_eigenvalues == pytest.approx(
+        [74.85831273464797, 74.87218591474392, 11170.254291135496], rel=1e-9
+    )
 
 
 def test_convert_ex9_moment_curvature_proc_detects_step_retry_policy():

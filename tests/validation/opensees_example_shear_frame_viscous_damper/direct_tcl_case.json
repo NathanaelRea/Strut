@@ -1,5 +1,5 @@
 {
-  "enabled": true,
+  "enabled": false,
   "status": "enabled",
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesPractical/dynamic_analyses_of_1_story_moment_frame_with_viscous_dampers/ShearFrameVD.tcl",
   "tcl_source_version": "3.7.1",
@@ -11,5 +11,6 @@
   },
   "benchmark_size": "medium",
   "source_url": "https://opensees.berkeley.edu/wiki/index.php/Dynamic_Analyses_of_1-Story_Moment_Frame_with_Viscous_Dampers",
-  "reference": "Sarven Akcelyan and Dimitrios G. Lignos, McGill University"
+  "reference": "Sarven Akcelyan and Dimitrios G. Lignos, McGill University",
+  "disabled_reason": "OpenSees default and explicit genBandArpack first give alphaM=0.35903906786393491. Strut's Tcl solver flags use its independent eigensolver, which gives 0.35903924533050702. Changing only the OpenSees eigen solver to FullGenLapack changes its own displacement history by up to 7.849e-7. With identical alphaM, the peak displacement difference is 2.193e-11 and the peak acceleration difference is 2.468e-4."
 }

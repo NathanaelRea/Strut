@@ -1,3 +1,4 @@
+from solver.assembly.frame3d_scratch import Frame3dAssemblyScratch
 from json_native import JsonDocument, parse_json_native
 from sections import FiberSection2dDef, FiberSection3dDef
 from materials import UniMaterialState
@@ -123,12 +124,14 @@ struct SessionProgress(Movable):
     var replied: Bool
     var has_driver_time: Bool
     var failed: Bool
+    var failure_status: Int
     var steps: Int
     var time: Float64
     var increment: Float64
     var iterations: Int
     var displacement_increment: Float64
     var displacement_iterations: Int
+    var displacement_reference: List[Float64]
     var hs_increment: Float64
     var hs_reference: List[Float64]
 
@@ -154,12 +157,14 @@ struct SessionProgress(Movable):
         self.replied = False
         self.has_driver_time = False
         self.failed = False
+        self.failure_status = 0
         self.steps = 0
         self.time = 0.0
         self.increment = 0.0
         self.iterations = 0
         self.displacement_increment = 0.0
         self.displacement_iterations = 0
+        self.displacement_reference = []
         self.hs_increment = 0.0
         self.hs_reference = []
         self.model = SessionBorrow[RunCaseState].unsafe_dangling()
@@ -173,6 +178,7 @@ struct SessionProgress(Movable):
     def reset_static_integrator(mut self):
         self.displacement_increment = 0.0
         self.displacement_iterations = 0
+        self.displacement_reference.clear()
         self.hs_increment = 0.0
         self.hs_reference.clear()
 
@@ -226,8 +232,16 @@ struct SessionProgress(Movable):
                     node = ids[tag]
                 self.observed_nodes.append(node)
 
-    def fail(mut self, steps: Int, time: Float64, increment: Float64 = 0.0, iterations: Int = 0):
+    def fail(
+        mut self,
+        steps: Int,
+        time: Float64,
+        increment: Float64 = 0.0,
+        iterations: Int = 0,
+        status: Int = -3,
+    ):
         self.failed = True
+        self.failure_status = status
         self.has_driver_time = True
         self.steps = steps - self.command_start_step
         self.time = time
@@ -244,7 +258,7 @@ struct SessionProgress(Movable):
         var ndf = self.model[].ndf
         if self.binary_reply:
             self.reply_words.resize(2 + len(self.observed_nodes) * 3 * ndf, 0.0)
-            self.reply_words[0] = -3.0 if self.failed else 0.0
+            self.reply_words[0] = Float64(self.failure_status) if self.failed else 0.0
             self.reply_words[1] = time
             for i in range(len(self.observed_nodes)):
                 var node = self.observed_nodes[i]
@@ -286,6 +300,7 @@ struct SessionProgress(Movable):
         mut fiber_section_defs: List[FiberSection2dDef],
         mut fiber_section3d_defs: List[FiberSection3dDef],
         mut shell_cache: SurfaceAssemblyCache,
+        mut frame3d: Frame3dAssemblyScratch,
         can_continue: Bool = True,
     ) raises -> Int:
         self.reply_result(time, u, v, a)
@@ -325,6 +340,7 @@ struct SessionProgress(Movable):
                 fiber_section_defs,
                 fiber_section3d_defs,
                 shell_cache,
+                frame3d,
             ):
                 continue
             self.pending = command^
@@ -344,6 +360,7 @@ struct SessionProgress(Movable):
         mut fiber_section_defs: List[FiberSection2dDef],
         mut fiber_section3d_defs: List[FiberSection3dDef],
         mut shell_cache: SurfaceAssemblyCache,
+        mut frame3d: Frame3dAssemblyScratch,
     ) raises -> Bool:
         var root = command.root_index
         ref model = self.model[]
@@ -411,7 +428,9 @@ struct SessionProgress(Movable):
                     model.force_basic_offsets,
                     model.force_basic_counts,
                     force_basic_q,
-                    shell_cache.continuum,
+                    shell_cache,
+                    model.layered_shell_section_defs,
+                    frame3d,
                 )
             elif kind == "element_local_force":
                 values = _element_local_force_for_recorder(
@@ -439,6 +458,7 @@ struct SessionProgress(Movable):
                     model.force_basic_offsets,
                     model.force_basic_counts,
                     force_basic_q,
+                    frame3d,
                 )
             elif kind == "element_basic_force":
                 values = _element_basic_force_for_recorder(
@@ -462,6 +482,11 @@ struct SessionProgress(Movable):
                     model.ndf,
                     u,
                     model.typed_nodes,
+                    model.uniaxial_defs,
+                    model.uniaxial_state_defs,
+                    uniaxial_states,
+                    model.elem_uniaxial_offsets,
+                    model.elem_uniaxial_state_ids,
                 )
             elif kind == "section_force" or want_defo:
                 values = _section_response_for_recorder(
@@ -596,7 +621,9 @@ struct SessionProgress(Movable):
     def result(self, steps: Int, time: Float64, extra: String) -> String:
         if self.failed:
             return (
-                '{"status":-3,"steps":'
+                '{"status":'
+                + String(self.failure_status)
+                + ',"steps":'
                 + String(self.steps)
                 + ',"time":'
                 + String(self.time)

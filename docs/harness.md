@@ -91,7 +91,7 @@ Minimum required fields (v1.0):
   - `static_nonlinear` integrator options:
     - Load control: `{ type: "LoadControl" }` (default)
     - Displacement control: `{ type: "DisplacementControl", node, dof, du? | targets?, cutback?, max_cutbacks?, min_du? }`
-    - `algorithm`: `"Newton"` (default), `"ModifiedNewton"`, or `"ModifiedNewtonInitial"`
+    - `algorithm`: `"Newton"` (default), `"ModifiedNewton"`, `"ModifiedNewtonInitial"`, `"Broyden"`, `"BFGS"`, `"KrylovNewton"`, or `"NewtonLineSearch"`
     - `test_type`: `"NormUnbalance"` (default), `"NormDispIncr"`, `"NormUnbalance"`, or `"EnergyIncr"`
     - optional fallback controls:
       - `fallback_algorithm: "Newton" | "ModifiedNewton" | "ModifiedNewtonInitial"`
@@ -99,11 +99,14 @@ Minimum required fields (v1.0):
   - `transient_linear` requires `dt > 0` and supports `integrator: { type: "Newmark", gamma?, beta? }`
   - `transient_nonlinear` requires `dt > 0` and supports:
     - `integrator: { type: "Newmark", gamma?, beta? }`
-    - `algorithm: "Newton"` (default), `"ModifiedNewton"`, `"ModifiedNewtonInitial"`, `"Broyden"`, or `"NewtonLineSearch"` (`Broyden`/`NewtonLineSearch` currently map to Newton tangent refresh behavior in Mojo runtime)
+    - `algorithm`: accepts the same algorithms as `static_nonlinear`
     - `test_type: "NormUnbalance"` (default), `"NormDispIncr"`, `"NormUnbalance"`, or `"EnergyIncr"`
     - optional fallback controls:
       - `fallback_algorithm: "Newton" | "ModifiedNewton" | "ModifiedNewtonInitial" | "Broyden" | "NewtonLineSearch"`
       - `fallback_test_type`, `fallback_tol`, `fallback_rel_tol`, `fallback_max_iters`
+  - Both nonlinear analyses accept BFGS in `analysis.algorithm` or a `solver_chain` attempt. Set `algorithm_options.max_iters` to the maximum number of secant corrections per tangent cycle (default 10). The convergence test's `max_iters` limits tangent cycles.
+  - BFGS accepts `algorithm_options.tangent` values `"current"` (default) and `"initial"`. Newmark also accepts `"secant"`, which uses the nodal mass and damping contributions to the tangent, plus constraint terms.
+    - OpenSees static `-secant` reads the shared FE tangent scratch matrices (OpenSees `StaticIntegrator.cpp:69` and `FE_Element.cpp:120`). On a single elastic zero-length spring under LoadControl, OpenSees 3.8.0 reports a zero pivot and returns success with BandGeneral, while ProfileSPD returns `-3`.
   - `staged` analysis:
     - `analysis.stages`: non-empty list of stage objects
     - stage fields: `analysis` (required), optional `pattern`, `time_series`, `loads`, `element_loads`, `rayleigh`, `load_const`
@@ -266,6 +269,22 @@ successive domains that write the same filename. As with ordinary direct Tcl
 recorders, parity compares response columns after dropping the optional time
 column. Explicit `getTime` queries are compared separately.
 
+Live replay compares the return status of each `analyze` call and records the
+steps that committed. Static `initialize` and explicit `record` also sample the
+supported displacement and element-force recorders at the committed state.
+Tcl `recorder Node ... "eigen 1"` samples the cached mode shape at `record` or
+an analysis commit. `eigen 0` samples all modes. For each row, parity compares
+the unit-normalized shape and aligns its sign across the whole selected set of
+nodes and DOFs. Eigenvalues are checked in the Tcl query output.
+
+The live Ex9 section cases record the control-node curvature and the restrained
+node's moment reaction through the published cutback loops. The latter checks
+the physical quantity written to the original `Mphi.out` pseudo-time column.
+The standalone Ex7 and Ex8 frame builds use the source's suggested
+Transformation handler on both engines. This enforces fixed supports and
+diaphragm constraints without the reference wrapper's finite penalty
+displacement.
+
 In live mode, Strut starts a Mojo solver process when an analysis or eigenvalue
 query first needs it.
 Each `analyze` advances the committed domain.
@@ -387,19 +406,34 @@ Modal eigen outputs are written as:
 
 Default recorder tolerances in `scripts/compare_case.py`:
 
-- `node_displacement`: `atol=1e-9`, `rtol=1e-6`
-- `node_reaction`: `atol=1e-9`, `rtol=1e-6`
-- `drift`: `atol=1e-9`, `rtol=1e-6`
-- `element_force`: `atol=1e-8`, `rtol=1e-5`
-- `envelope_element_force`: `atol=1e-8`, `rtol=1e-5`
-- `section_force`: `atol=1e-8`, `rtol=1e-5`
-- `section_deformation`: `atol=1e-9`, `rtol=1e-6`
-- `modal_eigen`: `atol=1e-8`, `rtol=1e-5`
+- Nodal displacement, nodal reaction, drift, and section deformation use `atol=1e-9` and `rtol=1e-6`.
+- Element and section forces, envelope recorders, modal outputs, and other recorders use `atol=1e-8` and `rtol=1e-5`.
 
-Per-case overrides:
+The component-wise test is `abs(strut - reference) <= atol + rtol * abs(reference)`.
+For a typed recorder history, the comparator also accepts a near-zero pair
+when both magnitudes and their difference fit within `1e-8 * peak_ref` for the
+same column over the whole reference history. When the model and recorder
+identify quantities of the same kind in one output, those columns share a
+peak. For example, translations can share with translations, and beam end
+moments with other beam end moments. Rotation, translation, force, and moment
+scales stay separate. The same rule applies to a final-step check.
+The floor is 100 times smaller than a one-part-per-million error measured
+against that response's peak. A zero history retains the regular absolute
+tolerance. Modal outputs and Tcl queries use their unscaled tests.
 
-- Global override: `parity_tolerance: { atol, rtol }`
-- Recorder-specific override: `parity_tolerance_by_recorder: { "<recorder_type>": { atol, rtol } }`
+The shared Tcl recorder wrapper sets a minimum of 17 significant digits after
+Tcl expands recorder arguments on either engine. Strut's solver files use
+round-trip double formatting. For converted Tcl cases, Strut is compared
+directly against the original OpenSees run after the harness separately checks
+the generated Tcl.
+
+The fixture manifest can override `atol` or `rtol` for the case with
+`parity_tolerance`, for a category with `parity_tolerance_by_category`, or for
+a recorder type with `parity_tolerance_by_recorder`, in that order of
+precedence. Put a `parity_tolerance_reason` string next to any override that
+relaxes a default. Include the measured error, the affected response, and
+the cause. The Tcl converter uses the defaults and the manifest controls any
+exceptions.
 
 Set `"comparison": "envelope"` in a direct-Tcl manifest when the reference
 response is sensitive to equation numbering. For each recorded component, the
@@ -407,6 +441,12 @@ comparator checks the minimum, maximum, and peak absolute value across the
 entire history using the default recorder tolerances. Both engines must
 provide the same number of samples. Modal and native envelope recorders
 retain their usual comparisons.
+
+Every selected case must compare at least one nonempty output. Each included
+recorder must exist on both sides and have matching row and column counts and
+finite values, including when comparing the final step or a history summary.
+An all-zero reference still checks the absolute tolerance. A static
+displacement is checked in its original units and sign.
 
 ## Notes
 

@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_sspbrickup_column",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/sspbrickup_column.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "3-element 3D SSPbrickUP consolidation column with gravity consolidation, surcharge consolidation after updateParameter permeability change, and short horizontal shaking (disp, pore pressure, stress)."
+}

@@ -78,10 +78,6 @@
     "tol": 1.0e-8,
     "max_iters": 30
   },
-  "parity_tolerance": {
-    "atol": 1.0e-8,
-    "rtol": 1.0e-5
-  },
   "recorders": [
     {
       "type": "node_displacement",

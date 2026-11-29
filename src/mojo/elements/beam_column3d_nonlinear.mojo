@@ -694,6 +694,10 @@ def beam_column3d_fiber_section_response(
     z2: Float64,
     u_elem_global: List[Float64],
     geom_transf: String,
+    has_vecxz: Bool,
+    vecxz_x: Float64,
+    vecxz_y: Float64,
+    vecxz_z: Float64,
     mut sec_def: FiberSection3dDef,
     fibers: List[FiberCell],
     uniaxial_defs: List[UniMaterialDef],
@@ -724,7 +728,9 @@ def beam_column3d_fiber_section_response(
     var inv_L2 = inv_L * inv_L
     var R = Beam3dMat3(fill=0.0)
     var u_local = Beam3dVec12(fill=0.0)
-    _element_rotation_into_static(x1, y1, z1, x2, y2, z2, u_elem_global, geom_transf, R)
+    _element_rotation_into_static(
+        x1, y1, z1, x2, y2, z2, u_elem_global, geom_transf, has_vecxz, vecxz_x, vecxz_y, vecxz_z, R
+    )
     _beam3d_transform_u_global_to_local_static(R, u_elem_global, u_local)
     var xis: List[Float64] = []
     var weights: List[Float64] = []

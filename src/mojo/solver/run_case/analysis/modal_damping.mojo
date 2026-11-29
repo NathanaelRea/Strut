@@ -18,6 +18,7 @@ def build_modal_damping(
     stiffness: List[Float64],
     mass: List[Float64],
     ratios: List[Float64],
+    num_modes: Int,
 ) -> List[Float64]:
     var n = pattern.n
     var k: List[List[Float64]] = []
@@ -60,12 +61,16 @@ def build_modal_damping(
 
     var damping: List[Float64] = []
     damping.resize(pattern.nnz(), 0.0)
-    for mode in range(min(n, len(ratios))):
+    var broadcast = len(ratios) == 1
+    var available_modes = n if num_modes < 0 else min(n, num_modes)
+    var mode_count = available_modes if broadcast else min(available_modes, len(ratios))
+    for mode in range(mode_count):
         var column = order[n - mode - 1]
         var reciprocal = eigenvalues[column]
         if reciprocal <= scale * 1.0e-12:
             break
-        if ratios[mode] == 0.0:
+        var ratio = ratios[0] if broadcast else ratios[mode]
+        if ratio == 0.0:
             continue
         var omega = 1.0 / sqrt(reciprocal)
         var vector: List[Float64] = []
@@ -82,7 +87,7 @@ def build_modal_damping(
                 mass_mode[i] += m[i][j] * vector[j]
             mass_mode[i] *= omega
         for i in range(n):
-            var coefficient = 2.0 * ratios[mode] * omega * mass_mode[i]
+            var coefficient = 2.0 * ratio * omega * mass_mode[i]
             for slot in range(pattern.row_start[i], pattern.row_start[i + 1]):
                 damping[slot] += coefficient * mass_mode[pattern.col_index[slot]]
     return damping^

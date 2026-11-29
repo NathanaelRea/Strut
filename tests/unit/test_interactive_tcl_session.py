@@ -27,6 +27,36 @@ def _run_live(tmp_path, script):
     return out
 
 
+def test_static_initialize_and_record_sample_the_committed_state(tmp_path):
+    script = tmp_path / "record.tcl"
+    script.write_text(
+        """model basic -ndm 1 -ndf 1
+node 1 0
+node 2 0
+fix 1 1
+uniaxialMaterial Elastic 1 10
+element zeroLength 1 1 2 -mat 1 -dir 1
+pattern Plain 1 Linear {load 2 1}
+recorder Node -file disp.out -node 2 -dof 1 disp
+constraints Plain
+numberer Plain
+system BandGeneral
+algorithm Newton
+integrator LoadControl 1
+analysis Static
+initialize
+analyze 1
+record
+analyze 1
+record
+""",
+        encoding="utf-8",
+    )
+    out = _run_live(tmp_path, script)
+    rows = (out / "__strut_domains/1/disp.out").read_text().split()
+    assert list(map(float, rows)) == pytest.approx([0, 0.1, 0.1, 0.2, 0.2])
+
+
 def test_session_keeps_successful_prefix_and_retries_failed_load_step(tmp_path):
     script = tmp_path / "model.tcl"
     script.write_text(
@@ -69,6 +99,69 @@ if {abs([nodeReaction 1 1] + 1) > 1e-12} {error "wrong reaction after retry"}
     rows = (out / "__strut_domains/1/disp.out").read_text().split()
     assert list(map(float, rows)) == pytest.approx([0.005, 0.01, 0.1])
     assert (out / "__strut_query_analyze.out").read_text().split() == ["0", "-3", "0"]
+
+
+def test_session_commits_zero_displacement_control_increments(tmp_path):
+    script = tmp_path / "model.tcl"
+    script.write_text(
+        """model basic -ndm 1 -ndf 1
+node 1 0
+node 2 0
+fix 1 1
+uniaxialMaterial Elastic 1 10
+element zeroLength 1 1 2 -mat 1 -dir 1
+pattern Plain 1 Linear {load 2 1}
+recorder Node -file disp.out -node 2 -dof 1 disp
+constraints Plain
+numberer Plain
+system BandGeneral
+test NormDispIncr 1e-12 3
+algorithm Newton
+integrator DisplacementControl 2 1 0.1
+analysis Static
+analyze 1
+integrator DisplacementControl 2 1 0 1 0 0
+analyze 2
+integrator DisplacementControl 2 1 -0.05
+analyze 1
+""",
+        encoding="utf-8",
+    )
+    out = _run_live(tmp_path, script)
+    rows = (out / "__strut_domains/1/disp.out").read_text().split()
+    assert list(map(float, rows)) == pytest.approx([0.1, 0.1, 0.1, 0.05])
+    assert (out / "__strut_query_analyze.out").read_text().split() == ["0", "0", "0"]
+
+
+def test_session_reports_displacement_control_predictor_failure(tmp_path):
+    script = tmp_path / "model.tcl"
+    script.write_text(
+        """model basic -ndm 2 -ndf 3
+node 1 0 0
+node 2 0 0
+fix 1 1 1 1
+fix 2 0 0 1
+uniaxialMaterial Elastic 1 10
+element zeroLength 1 1 2 -mat 1 1 -dir 1 2
+pattern Plain 1 Linear {load 2 0 1 0}
+recorder Node -file disp.out -node 2 -dof 2 disp
+constraints Plain
+numberer Plain
+system BandGeneral
+test NormDispIncr 1e-12 3
+algorithm Newton
+integrator DisplacementControl 2 1 0.1
+analysis Static
+analyze 1
+integrator DisplacementControl 2 2 0.1
+analyze 1
+""",
+        encoding="utf-8",
+    )
+    out = _run_live(tmp_path, script)
+    assert (out / "__strut_query_analyze.out").read_text().split() == ["-2", "0"]
+    rows = (out / "__strut_domains/1/disp.out").read_text().split()
+    assert list(map(float, rows)) == pytest.approx([0.1])
 
 
 def test_session_reverts_failed_transient_step_before_retry(tmp_path):

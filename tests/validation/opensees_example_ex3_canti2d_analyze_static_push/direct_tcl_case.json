@@ -7,5 +7,6 @@
   "source_files": [
     "Ex3.Canti2D.build.InelasticFiberSection.tcl",
     "Ex3.Canti2D.analyze.Static.Push.tcl"
-  ]
+  ],
+  "replay_tcl": "live"
 }

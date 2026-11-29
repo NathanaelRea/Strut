@@ -56,7 +56,9 @@ struct Frame3dAssemblyScratch(Movable):
 
     def ensure_workers(mut self, count: Int, batch_capacity: Int):
         while len(self.workers) < count:
-            self.workers.append(ForceBeamColumn3dScratch())
+            var worker = ForceBeamColumn3dScratch()
+            worker.reuse_trial_state = self.main.reuse_trial_state
+            self.workers.append(worker^)
             var u: List[Float64] = []
             u.resize(FRAME3D_DOFS, 0.0)
             self.worker_u.append(u^)
@@ -72,6 +74,11 @@ struct Frame3dAssemblyScratch(Movable):
         if len(self.forces) < batch_capacity * FRAME3D_DOFS:
             self.matrices.resize(batch_capacity * FRAME3D_MATRIX_SIZE, 0.0)
             self.forces.resize(batch_capacity * FRAME3D_DOFS, 0.0)
+
+    def set_reuse_trial_state(mut self, reuse: Bool):
+        self.main.reuse_trial_state = reuse
+        for worker in range(len(self.workers)):
+            self.workers[worker].reuse_trial_state = reuse
 
     def commit_corotational(mut self):
         for i in range(len(self.main.corotational_states)):

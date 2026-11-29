@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_drucker_prager_kinematic_state",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/drucker_prager_kinematic_state.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Single 3D stdBrick DruckerPrager reproducer with state recorder exposing kinematic-hardening eta sign bug."
+}

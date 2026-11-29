@@ -1,0 +1,272 @@
+import sys
+import tkinter
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+
+import compare_case
+import run_case
+import tcl_to_strut
+
+
+@pytest.fixture
+def outputs(tmp_path):
+    reference = tmp_path / "reference"
+    actual = tmp_path / "strut"
+    reference.mkdir()
+    actual.mkdir()
+
+    def compare(ref, got, *, recorder=None, **case):
+        recorder = recorder or {"type": "node_displacement", "nodes": [1]}
+        filename = recorder.get("file", "node_disp_node1.out")
+        for directory, content in ((reference, ref), (actual, got)):
+            if content is not None:
+                (directory / filename).write_text(content)
+        case.setdefault("recorders", [recorder])
+        return compare_case._compare_output_dirs(case, reference, actual)
+
+    return compare
+
+
+@pytest.mark.parametrize("side", [0, 1])
+@pytest.mark.parametrize("content", [None, "", "  \n"])
+def test_missing_or_empty_output(outputs, side, content):
+    data = ["1\n", "1\n"]
+    data[side] = content
+    failures = outputs(*data)
+    assert any(("missing" if content is None else "empty") in f for f in failures)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {},
+        {"parity_history": True},
+        {"parity_mode": "max_abs"},
+        {"comparison": "envelope"},
+    ],
+)
+@pytest.mark.parametrize(
+    ("ref", "got", "error"),
+    [
+        ("1 2\n1 2\n", "1 2\n", "step count mismatch"),
+        ("1 2\n1 2\n", "1\n1 2\n", "column count mismatch"),
+        ("1 2\n1 2\n", "1\n1\n", "column count mismatch"),
+    ],
+)
+def test_shape_mismatch(outputs, case, ref, got, error):
+    assert any(error in failure for failure in outputs(ref, got, **case))
+
+
+@pytest.mark.parametrize("bad", ["nan", "inf", "-inf"])
+@pytest.mark.parametrize("side", [0, 1])
+@pytest.mark.parametrize(
+    "case", [{}, {"parity_mode": "max_abs"}, {"comparison": "envelope"}]
+)
+def test_nonfinite_value_in_earlier_step(outputs, bad, side, case):
+    data = ["1\n2\n", "1\n2\n"]
+    data[side] = f"{bad}\n2\n"
+    assert any("non-finite" in failure for failure in outputs(*data, **case))
+
+
+@pytest.mark.parametrize(
+    "recorders",
+    [[], [{"type": "node_displacement", "nodes": [1], "parity": False}]],
+)
+def test_no_enabled_output(outputs, recorders):
+    assert any(
+        "no nonempty output" in f for f in outputs(None, None, recorders=recorders)
+    )
+
+
+def test_unsupported_recorder_fails_even_with_a_valid_output(outputs):
+    recorders = [{"type": "node_displacement", "nodes": [1]}, {"type": "unknown"}]
+    with pytest.raises(ValueError, match="unsupported recorder type: unknown"):
+        outputs("1\n", "1\n", recorders=recorders)
+
+
+@pytest.mark.parametrize(
+    ("reference", "actual", "error"),
+    [
+        ("", "", "empty"),
+        ("0\n", "", "response columns"),
+        ("0 3\n1 4\n", "3\n", "step count mismatch"),
+        ("0 3\n", "0 3\n", "column count mismatch"),
+        ("nan 3\n", "3\n", "non-finite"),
+    ],
+)
+def test_replay_time_column_cannot_hide_bad_output(outputs, reference, actual, error):
+    recorder = {
+        "type": "raw_table",
+        "file": "raw.out",
+        "replay": True,
+        "include_time": True,
+    }
+    assert any(error in f for f in outputs(reference, actual, recorder=recorder))
+
+
+def test_replay_time_column_is_removed_only_from_reference(outputs):
+    recorder = {
+        "type": "raw_table",
+        "file": "raw.out",
+        "replay": True,
+        "include_time": True,
+    }
+    assert outputs("0 3\n1 4\n", "3\n4\n", recorder=recorder) == []
+
+
+@pytest.mark.parametrize(
+    ("row", "error"),
+    [
+        ("0", "no response columns"),
+        ("inf 1", "non-finite recorder time"),
+        ("0,,1", "empty recorder column"),
+    ],
+)
+def test_reference_normalization_validates_time_and_columns(tmp_path, row, error):
+    recorder = {
+        "type": "node_displacement",
+        "nodes": [1],
+        "output": "disp",
+        "raw_path": "raw.out",
+        "include_time": True,
+    }
+    (tmp_path / "raw.out").write_text(row + "\n")
+    with pytest.raises(SystemExit, match=error):
+        run_case._normalize_reference_outputs({"recorders": [recorder]}, tmp_path)
+
+
+@pytest.mark.parametrize("got", ["2\n4\n", "-1\n-2\n"])
+def test_static_displacement_compares_magnitude_and_sign(outputs, got):
+    assert outputs("1\n2\n", got)
+
+
+def test_zero_reference_uses_absolute_tolerance(outputs):
+    assert outputs("0\n", "1e-9\n") == []
+    assert outputs("0\n", "1.1e-9\n")
+
+
+def test_coverage_distinguishes_zero_final_step_from_zero_history(tmp_path):
+    reference, strut = tmp_path / "reference", tmp_path / "strut"
+    for directory in (reference, strut):
+        directory.mkdir()
+        (directory / "node_disp_node1.out").write_text("1 2\n0 0\n")
+    data = {"recorders": [{"type": "node_displacement", "nodes": [1]}]}
+    coverage = []
+    assert (
+        compare_case._compare_output_dirs(data, reference, strut, coverage=coverage)
+        == []
+    )
+    (info,) = coverage
+    assert (info.rows, info.values, info.mode) == (2, 2, "final")
+    assert info.atol_only
+    assert not info.near_zero_history
+
+
+def test_relaxed_tolerance_requires_a_reason(outputs):
+    with pytest.raises(ValueError, match="requires parity_tolerance_reason"):
+        outputs("0\n", "1.1e-9\n", parity_tolerance={"atol": 1e-8})
+    assert (
+        outputs(
+            "0\n",
+            "1.1e-9\n",
+            parity_tolerance={"atol": 1e-8},
+            parity_tolerance_reason="The fixture checks a response with known rounding error.",
+        )
+        == []
+    )
+
+
+def test_partial_global_override_keeps_the_recorder_relative_default(outputs):
+    assert outputs("1\n", "1.000002\n", parity_tolerance={"atol": 1e-10})
+
+
+def test_replay_native_envelope_removes_interleaved_time_columns(outputs):
+    recorder = {
+        "type": "raw_table",
+        "file": "raw.out",
+        "category": "envelope_element_force",
+        "replay": True,
+        "include_time": True,
+    }
+    assert outputs("0 3 1 4\n", "3 4\n", recorder=recorder) == []
+    assert any(
+        "expected time/response pairs" in failure
+        for failure in outputs("0 3 1\n", "3 4\n", recorder=recorder)
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bogusCommand 1 2",
+        "recorder Unsupported -file bogus.out",
+        "recorder Element -file bogus.out -ele 99 unknownResponse",
+    ],
+)
+def test_strut_conversion_rejects_unsupported_commands(tmp_path, command):
+    script = tmp_path / "model.tcl"
+    script.write_text(f"wipe\nmodel basic -ndm 2 -ndf 2\n{command}\n")
+    with pytest.raises(tcl_to_strut.TclToStrutError, match="unsupported"):
+        tcl_to_strut.convert_tcl_to_solver_input(script, tmp_path)
+
+
+def test_replay_requires_registered_reference_recorder_files(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    interp = tkinter.Tcl()
+    interp.eval("proc recorder {args} {return 1}; proc wipe {} {}; proc exit {} {}")
+    interp.eval(
+        (Path(compare_case.__file__).with_name("direct_tcl_replay.tcl")).read_text()
+    )
+    interp.call("recorder", "Node", "-file", "missing.out", "disp")
+    with pytest.raises(tkinter.TclError, match="missing OpenSees recorder output"):
+        interp.call("::strut_replay::snapshot")
+
+
+def test_recorder_precision_survives_substitution_and_duplicate_options():
+    interp = tkinter.Tcl()
+    interp.eval("namespace eval ::strut {proc _native_recorder {args} {return $args}}")
+    interp.eval(Path(run_case.__file__).with_name("parity_recorders.tcl").read_text())
+    interp.eval("set file {node data.out}")
+    assert interp.tk.splitlist(interp.eval("recorder Node -file $file disp")) == (
+        "Node",
+        "-precision",
+        "17",
+        "-file",
+        "node data.out",
+        "disp",
+    )
+    assert interp.tk.splitlist(
+        interp.eval("recorder Element -precision 19 -precision 6 -file force.out force")
+    ) == (
+        "Element",
+        "-precision",
+        "19",
+        "-precision",
+        "17",
+        "-file",
+        "force.out",
+        "force",
+    )
+
+
+@pytest.mark.parametrize("history", [False, True])
+def test_zero_floor_uses_full_reference_history_and_same_component(outputs, history):
+    assert outputs("1 0\n0 0\n", "1 0\n8e-9 0\n", parity_history=history) == []
+    assert outputs("1 0\n0 0\n", "1 0\n0 8e-9\n", parity_history=history)
+    assert outputs("0 0\n0 0\n", "1 0\n8e-9 0\n", parity_history=history)
+
+
+def test_zero_floor_leaves_resolved_sign_and_single_ppm_errors_visible(outputs):
+    assert outputs("1\n0.001\n", "1\n-0.001\n", parity_history=True)
+    assert outputs("1\n0\n", "1\n1e-6\n", parity_history=True)
+    assert outputs("1000000\n0.02\n", "1000000\n-0.02\n", parity_history=True)
+
+
+def test_zero_floor_groups_translations_but_excludes_rotations(outputs):
+    recorder = {"type": "node_displacement", "nodes": [1], "dofs": [1, 2, 3]}
+    common = {"model": {"ndm": 2, "ndf": 3}, "recorder": recorder}
+    assert outputs("1 0 0\n", "1 8e-9 0\n", **common) == []
+    assert outputs("1 0 0\n", "1 0 8e-9\n", **common)

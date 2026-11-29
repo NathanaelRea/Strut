@@ -336,7 +336,9 @@ def run_modal_eigen(
     var eigvecs: List[List[Float64]] = []
     var factor: List[List[Float64]] = []
     var order: List[Int]
-    var reciprocal_eigenvalues = not standard and (ndm == 3 or finite_modes)
+    var reciprocal_eigenvalues = not standard and (
+        ndm == 3 or finite_modes or len(shell_cache.quads) > 0
+    )
     if standard:
         var scale = 0.0
         for i in range(free_count):

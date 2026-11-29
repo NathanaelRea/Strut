@@ -273,6 +273,11 @@ def _assemble_frame2d_native_soa_indices[
         workers = sweep.work.plan.worker_count(0, count)
         if workers > 1:
             sweep.ensure_workers(workers)
+            for worker in range(len(sweep.workers)):
+                sweep.workers[
+                    worker
+                ].kernel.reuse_trial_state = force_beam_column2d_scratch.reuse_trial_state
+                sweep.workers[worker].kernel.compatibility_failed = False
     var tangent = backend.accepts_element_matrices()
     var ctx = _Frame2dComputeContext(
         unsafe_untrack(Pointer(to=frame2d_elem_indices)),
@@ -466,6 +471,8 @@ def _assemble_frame2d_native_soa_indices[
                 or sec.hinge_radau.is_defined()
                 or elem_geom_tags[e] == GeomTransfTag.Corotational
             ):
+                var q_offset = force_basic_offsets[e]
+                var state_offset = max(0, q_offset)
                 var q = elastic_beam_column2d_global_tangent_and_internal(
                     e,
                     x1,
@@ -485,8 +492,8 @@ def _assemble_frame2d_native_soa_indices[
                     force_beam_column2d_scratch,
                     k_global,
                     f_global,
+                    Span(force_basic_q)[state_offset : state_offset + force_basic_counts[e]],
                 )
-                var q_offset = force_basic_offsets[e]
                 if elem_type == ElementTypeTag.ForceBeamColumn2d and q_offset >= 0:
                     force_basic_q[q_offset] = q[0]
                     force_basic_q[q_offset + 1] = q[1]
@@ -606,6 +613,12 @@ def _assemble_frame2d_native_soa_indices[
                 elem_type,
                 Int(perf_counter_ns()) - t_elem_start,
             )
+
+    if workers > 1:
+        for worker in range(len(sweep.workers)):
+            if sweep.workers[worker].kernel.compatibility_failed:
+                force_beam_column2d_scratch.compatibility_failed = True
+                break
 
 
 def _assemble_frame2d_soa_indices(
@@ -746,6 +759,8 @@ def _assemble_frame2d_soa_indices(
                 or sec.hinge_radau.is_defined()
                 or elem_geom_tags[e] == GeomTransfTag.Corotational
             ):
+                var q_offset = force_basic_offsets[e]
+                var state_offset = max(0, q_offset)
                 var q = elastic_beam_column2d_global_tangent_and_internal(
                     e,
                     x1,
@@ -765,8 +780,8 @@ def _assemble_frame2d_soa_indices(
                     force_beam_column2d_scratch,
                     k_global,
                     f_global,
+                    Span(force_basic_q)[state_offset : state_offset + force_basic_counts[e]],
                 )
-                var q_offset = force_basic_offsets[e]
                 if elem_type == ElementTypeTag.ForceBeamColumn2d and q_offset >= 0:
                     force_basic_q[q_offset] = q[0]
                     force_basic_q[q_offset + 1] = q[1]
@@ -1076,6 +1091,8 @@ def _assemble_frame2d_element(
             or sec.hinge_radau.is_defined()
             or elem.geom_tag == GeomTransfTag.Corotational
         ):
+            var q_offset = force_basic_offsets[e]
+            var state_offset = max(0, q_offset)
             var q = elastic_beam_column2d_global_tangent_and_internal(
                 e,
                 node1.x,
@@ -1095,8 +1112,8 @@ def _assemble_frame2d_element(
                 force_beam_column2d_scratch,
                 k_global,
                 f_global,
+                Span(force_basic_q)[state_offset : state_offset + force_basic_counts[e]],
             )
-            var q_offset = force_basic_offsets[e]
             if elem_type == ElementTypeTag.ForceBeamColumn2d and q_offset >= 0:
                 force_basic_q[q_offset] = q[0]
                 force_basic_q[q_offset + 1] = q[1]

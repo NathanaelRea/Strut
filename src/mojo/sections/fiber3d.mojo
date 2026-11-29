@@ -43,6 +43,7 @@ from solver.simd_contiguous import (
 )
 from strut_io import py_len
 from tag_types import UniMaterialTypeTag
+from materials.uniaxial.hardening import HardeningTrial
 
 
 struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
@@ -108,11 +109,12 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
     var concrete01_group_padded_counts: List[Int]
     var concrete01_group_mat_defs: List[UniMaterialDef]
 
-    # Grouped & SIMD-padded Steel01 family geometry
+    # Steel01 and Hardening share the same SIMD history layout.
     var steel01_count: Int
     var steel01_padded_count: Int
     var steel01_instance_stride: Int
     var steel01_single_definition: Bool
+    var steel01_has_hardening: Bool
     var steel01_single_mat_def: UniMaterialDef
     var steel01_y_rel: List[Float64]
     var steel01_z_rel: List[Float64]
@@ -269,6 +271,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.steel01_padded_count = 0
         self.steel01_instance_stride = 0
         self.steel01_single_definition = False
+        self.steel01_has_hardening = False
         self.steel01_single_mat_def = UniMaterialDef()
         self.steel01_y_rel = []
         self.steel01_z_rel = []
@@ -414,6 +417,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.steel01_padded_count = copy.steel01_padded_count
         self.steel01_instance_stride = copy.steel01_instance_stride
         self.steel01_single_definition = copy.steel01_single_definition
+        self.steel01_has_hardening = copy.steel01_has_hardening
         self.steel01_single_mat_def = copy.steel01_single_mat_def
         self.steel01_y_rel = copy.steel01_y_rel.copy()
         self.steel01_z_rel = copy.steel01_z_rel.copy()
@@ -705,7 +709,11 @@ def _build_fiber_section3d_def(
                 c1_z.append(z_rel)
                 c1_area.append(cell.area)
                 c1_defs.append(mat_def)
-            elif mat_def.mat_type == UniMaterialTypeTag.Steel01:
+            elif (
+                mat_def.mat_type == UniMaterialTypeTag.Steel01
+                or mat_def.mat_type == UniMaterialTypeTag.Hardening
+            ):
+                sec_def.steel01_has_hardening |= mat_def.mat_type == UniMaterialTypeTag.Hardening
                 s1_def_indices.append(def_index)
                 s1_y.append(y_rel)
                 s1_z.append(z_rel)
@@ -1097,7 +1105,7 @@ def fiber_section3d_runtime_alloc_instances(
         var new_s1 = old_s1 + instance_count * sec_def.steel01_instance_stride
         if sec_def.steel01_single_definition:
             var mat_def = sec_def.steel01_single_mat_def.params()
-            var e0 = mat_def.p1
+            var e0 = mat_def.p0 if mat_def.mat_type == UniMaterialTypeTag.Hardening else mat_def.p1
             sec_def.runtime_s1_eps_c.resize(new_s1, 0.0)
             sec_def.runtime_s1_sig_c.resize(new_s1, 0.0)
             sec_def.runtime_s1_tangent_c.resize(new_s1, e0)
@@ -1126,7 +1134,9 @@ def fiber_section3d_runtime_alloc_instances(
                 var g_off = sec_def.steel01_group_offsets[g]
                 var g_pad = sec_def.steel01_group_padded_counts[g]
                 var mat_def = sec_def.steel01_group_mat_defs[g].params()
-                var e0 = mat_def.p1
+                var e0 = (
+                    mat_def.p0 if mat_def.mat_type == UniMaterialTypeTag.Hardening else mat_def.p1
+                )
                 for inst in range(instance_count):
                     var base = old_s1 + inst * stride + g_off
                     for k in range(g_pad):
@@ -1318,6 +1328,7 @@ def _fiber_section3d_runtime_apply_concrete02_group_simd[
     count: Int,
     mat_def: UniMaterialParams,
     committed_in_trial_bank: Bool,
+    has_trial: Bool,
     eps0: Float64,
     kappa_y: Float64,
     kappa_z: Float64,
@@ -1375,6 +1386,9 @@ def _fiber_section3d_runtime_apply_concrete02_group_simd[
         swap(ecmin_c_ptr, ecmin_t_ptr)
         swap(dept_c_ptr, dept_t_ptr)
 
+    var previous_stress_ptr = sig_t_ptr if has_trial else sig_c_ptr
+    var previous_tangent_ptr = tan_t_ptr if has_trial else tan_c_ptr
+
     var acc_n = SIMD[DType.float64, width](0.0)
     var acc_my = SIMD[DType.float64, width](0.0)
     var acc_mz_neg = SIMD[DType.float64, width](0.0)
@@ -1398,7 +1412,8 @@ def _fiber_section3d_runtime_apply_concrete02_group_simd[
             strain,
             eps_c_ptr.unsafe_load[width=width, alignment=1](slot),
             sig_c_ptr.unsafe_load[width=width, alignment=1](slot),
-            tan_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            previous_stress_ptr.unsafe_load[width=width, alignment=1](slot),
+            previous_tangent_ptr.unsafe_load[width=width, alignment=1](slot),
             ecmin_c_ptr.unsafe_load[width=width, alignment=1](slot),
             dept_c_ptr.unsafe_load[width=width, alignment=1](slot),
             fc,
@@ -1597,9 +1612,10 @@ def _fiber_section3d_runtime_apply_steel01_group_simd[
     if count <= 0:
         return
 
-    var fy_s = mat_def.p0
-    var e0_s = mat_def.p1
-    var b_s = mat_def.p2
+    var hardening = mat_def.mat_type == UniMaterialTypeTag.Hardening
+    var fy_s = mat_def.p1 if hardening else mat_def.p0
+    var e0_s = mat_def.p0 if hardening else mat_def.p1
+    var b_s = 0.0 if hardening else mat_def.p2
     if b_s >= 1.0:
         abort("Steel01 b must be < 1")
     var h_s = (b_s * e0_s) / (1.0 - b_s)
@@ -1647,16 +1663,41 @@ def _fiber_section3d_runtime_apply_steel01_group_simd[
         var area_vec = area_ptr.unsafe_load[width=width, alignment=1](fi)
         var strain = eps0_vec + z_vec * ky_vec - y_vec * kz_vec
 
-        var step = _steel01_eval_simd_step[width](
-            strain,
-            eps_p_c_ptr.unsafe_load[width=width, alignment=1](slot),
-            alpha_c_ptr.unsafe_load[width=width, alignment=1](slot),
-            fy,
-            e0,
-            h,
-            inv_e0_plus_h,
-            e_ep,
-        )
+        var committed_plastic_strain = eps_p_c_ptr.unsafe_load[width=width, alignment=1](slot)
+        var committed_alpha = alpha_c_ptr.unsafe_load[width=width, alignment=1](slot)
+        var step: Tuple[
+            SIMD[DType.float64, width],
+            SIMD[DType.float64, width],
+            SIMD[DType.float64, width],
+            SIMD[DType.float64, width],
+        ]
+        if hardening:
+            var trial = HardeningTrial[width](
+                eps_t_ptr.unsafe_load[width=width, alignment=1](slot),
+                sig_t_ptr.unsafe_load[width=width, alignment=1](slot),
+                tan_t_ptr.unsafe_load[width=width, alignment=1](slot),
+                eps_p_t_ptr.unsafe_load[width=width, alignment=1](slot),
+                alpha_t_ptr.unsafe_load[width=width, alignment=1](slot),
+            ).evaluate(
+                strain,
+                committed_plastic_strain,
+                committed_alpha,
+                e0_s,
+                fy_s,
+                mat_def.p2,
+                mat_def.p3,
+            )
+            strain = trial.strain
+            step = (
+                trial.stress,
+                trial.tangent,
+                trial.plastic_strain,
+                trial.accumulated_plastic_strain,
+            )
+        else:
+            step = _steel01_eval_simd_step[width](
+                strain, committed_plastic_strain, committed_alpha, fy, e0, h, inv_e0_plus_h, e_ep
+            )
         eps_t_ptr.unsafe_store[width=width, alignment=1](slot, strain)
         sig_t_ptr.unsafe_store[width=width, alignment=1](slot, step[0])
         tan_t_ptr.unsafe_store[width=width, alignment=1](slot, step[1])
@@ -1984,6 +2025,26 @@ def _fiber_section3d_revert_steel01_range_simd[
         slot_start,
         count,
     )
+
+
+def _fiber_section3d_revert_steel01_instances(
+    mut sec_def: FiberSection3dDef, first: Int, count: Int
+):
+    var stride = sec_def.steel01_instance_stride
+    if not sec_def.steel01_has_hardening:
+        _fiber_section3d_revert_steel01_range_simd[FLOAT64_SIMD_WIDTH](
+            sec_def, first * stride, count * stride
+        )
+        return
+    # HardeningMaterial::revertToLastCommit leaves its trial state untouched.
+    for g in range(len(sec_def.steel01_group_mat_defs)):
+        if sec_def.steel01_group_mat_defs[g].mat_type == UniMaterialTypeTag.Steel01:
+            var offset = sec_def.steel01_group_offsets[g]
+            var size = sec_def.steel01_group_padded_counts[g]
+            for inst in range(first, first + count):
+                _fiber_section3d_revert_steel01_range_simd[FLOAT64_SIMD_WIDTH](
+                    sec_def, inst * stride + offset, size
+                )
 
 
 def _append_rect_patch_cells(
@@ -2863,7 +2924,7 @@ def fiber_section3d_set_trial_instance(
 
     if sec_def.concrete02_padded_count > 0:
         var committed_in_trial_bank = sec_def.runtime_c2_committed_in_trial_bank[inst]
-        # Every group overwrites its full trial range from the committed bank.
+        var has_trial = sec_def.runtime_c2_has_trial[inst]
         sec_def.runtime_c2_has_trial[inst] = True
         var slot_start = inst * sec_def.concrete02_instance_stride
         if sec_def.concrete02_single_definition:
@@ -2875,6 +2936,7 @@ def fiber_section3d_set_trial_instance(
                 sec_def.concrete02_padded_count,
                 mat_def,
                 committed_in_trial_bank,
+                has_trial,
                 eps0,
                 kappa_y,
                 kappa_z,
@@ -2899,6 +2961,7 @@ def fiber_section3d_set_trial_instance(
                     sec_def.concrete02_group_padded_counts[g],
                     mat_def,
                     committed_in_trial_bank,
+                    has_trial,
                     eps0,
                     kappa_y,
                     kappa_z,
@@ -3134,11 +3197,7 @@ def fiber_section3d_revert_trial_from_offset(
             sec_def.concrete01_padded_count,
         )
     if sec_def.steel01_padded_count > 0:
-        _fiber_section3d_revert_steel01_range_simd[FLOAT64_SIMD_WIDTH](
-            sec_def,
-            inst * sec_def.steel01_instance_stride,
-            sec_def.steel01_padded_count,
-        )
+        _fiber_section3d_revert_steel01_instances(sec_def, inst, 1)
     if sec_def.other_count > 0:
         var other_base = inst * sec_def.other_count
         for i in range(sec_def.other_count):
@@ -3257,9 +3316,7 @@ def _fiber_section3d_store_runtime[commit: Bool](mut defs: List[FiberSection3dDe
                     data, start * s1_stride, count * s1_stride
                 )
             else:
-                _fiber_section3d_revert_steel01_range_simd[FLOAT64_SIMD_WIDTH](
-                    data, start * s1_stride, count * s1_stride
-                )
+                _fiber_section3d_revert_steel01_instances(data, start, count)
             for i in range(start * data.other_count, (start + count) * data.other_count):
                 comptime if commit:
                     uniaxial_commit(data.runtime_other_states[i])

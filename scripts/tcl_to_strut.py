@@ -478,6 +478,7 @@ class TclStrutBuilder:
         self.current_plain_pattern: Optional[PendingPlainPattern] = None
         self.current_section: Optional[PendingFiberSection] = None
         self.constant_patterns: dict[int, dict[str, Any]] = {}
+        self.plain_patterns: dict[int, dict[str, Any]] = {}
         self.current_pattern: Optional[dict[str, Any]] = None
         self.current_rayleigh: Optional[dict[str, Any]] = None
         self.current_test: Optional[dict[str, Any]] = None
@@ -577,7 +578,10 @@ class TclStrutBuilder:
         self.interp.createcommand("block2D", self._wrap_command(self._cmd_block_2d))
         self.interp.createcommand("block3D", self._wrap_command(self._cmd_block_3d))
         self.interp.createcommand("element", self._wrap_command(self._cmd_element))
-        self.interp.createcommand("recorder", self._wrap_command(self._cmd_recorder))
+        self.interp.createcommand(
+            "::strut::_native_recorder", self._wrap_command(self._cmd_recorder)
+        )
+        self.interp.eval((SCRIPT_DIR / "parity_recorders.tcl").read_text())
         self.interp.createcommand(
             "InitialStateAnalysis", self._wrap_command(self._cmd_initial_state_analysis)
         )
@@ -723,100 +727,21 @@ class TclStrutBuilder:
         analysis_constraints = self.constraints_handler or "Plain"
         if analysis_constraints == "Plain":
             analysis_constraints = self._analysis_constraints_name()
-        case = self._build_case(
+        if self.has_complex_transient_excitation:
+            # This legacy conversion drops excitation that the solver cannot
+            # represent. The parity comparator rejects the whole case.
+            print(
+                f"{self.entry_path}: unsupported transient excitation; disabling parity for all recorders",
+                file=sys.stderr,
+            )
+            for recorder in self.recorders:
+                recorder["parity"] = False
+        return self._build_case(
             self.analysis_stages,
             analysis_constraints,
             self.recorders,
             equal_dof_as_mp=True,
         )
-        normalized_stages = case.analysis.stages
-        # Soil-spring cases use the standard parity tolerances.
-        has_nonlinear_material = any(
-            material["type"] not in {"Elastic", "PySimple1", "TzSimple1", "QzSimple1"}
-            for material in self.materials
-        )
-        has_force_beam = any(
-            element["type"] == "forceBeamColumn2d" for element in self.elements
-        )
-        has_transient_stage = any(
-            stage.analysis.data.get("type", "").startswith("transient")
-            for stage in normalized_stages
-        )
-        has_long_displacement_control_push = False
-        for stage in normalized_stages:
-            analysis_data = stage.analysis.data
-            if analysis_data.get("type") != "static_nonlinear":
-                continue
-            integrator_data = analysis_data.get("integrator", {})
-            if not isinstance(integrator_data, dict):
-                continue
-            if integrator_data.get("type") != "DisplacementControl":
-                continue
-            has_long_displacement_control_push = True
-            break
-        if has_force_beam and has_transient_stage:
-            for recorder in self.recorders:
-                if recorder.get("type") in {
-                    "node_reaction",
-                    "element_local_force",
-                    "section_force",
-                }:
-                    recorder["parity"] = False
-        if self.has_complex_transient_excitation:
-            for recorder in self.recorders:
-                recorder["parity"] = False
-        has_plastic_hinge_material = any(
-            material["type"] in {"Bilin", "Hysteretic", "ModIMKPeakOriented"}
-            for material in self.materials
-        )
-        has_coupled_soil = self._has_coupled_soil()
-        if (
-            (has_nonlinear_material or has_force_beam)
-            and not has_plastic_hinge_material
-            and not has_coupled_soil
-        ):
-            # Nonlinear direct-Tcl parity is sensitive to algorithmic/path
-            # differences; use intentionally loose tolerances.
-            case.parity_tolerance = {"rtol": 0.5, "atol": 5.0e-3}
-            case.parity_tolerance_by_category = {
-                "displacement": {"rtol": 0.5, "atol": 5.0e-3},
-                "velocity": {"rtol": 0.5, "atol": 5.0e-3},
-                "acceleration": {"rtol": 0.75, "atol": 1.0e-2},
-                "force": {"rtol": 0.75, "atol": 1.0e-2},
-                "deformation": {"rtol": 0.75, "atol": 1.0e-2},
-            }
-            case.parity_tolerance_by_recorder = {
-                "element_force": {"rtol": 0.75, "atol": 1.0e-2},
-                "element_local_force": {"rtol": 1.0, "atol": 3.0e-2},
-                "element_basic_force": {"rtol": 0.75, "atol": 1.0e-2},
-                "element_deformation": {"rtol": 0.75, "atol": 1.0e-2},
-                "section_force": {"rtol": 0.75, "atol": 3.0e-2},
-                "section_deformation": {"rtol": 0.75, "atol": 1.0e-2},
-            }
-            if has_long_displacement_control_push:
-                case.parity_tolerance = {"rtol": 2.0, "atol": 1.0e-1}
-                case.parity_mode = "max_abs"
-                case.parity_tolerance_by_category = {
-                    "displacement": {"rtol": 50.0, "atol": 1.0e-1},
-                    "velocity": {"rtol": 50.0, "atol": 1.0e-1},
-                    "acceleration": {"rtol": 50.0, "atol": 1.0e-1},
-                    "force": {"rtol": 5.0, "atol": 1.0e-1},
-                    "deformation": {"rtol": 100.0, "atol": 1.0e-1},
-                }
-                case.parity_tolerance_by_recorder = {
-                    "node_displacement": {"rtol": 50.0, "atol": 1.0e-1},
-                    "node_reaction": {"rtol": 5.0, "atol": 1.0e-1},
-                    "drift": {"rtol": 100.0, "atol": 1.0e-1},
-                    "element_force": {"rtol": 5.0, "atol": 1.0e-1},
-                    "element_local_force": {"rtol": 5.0, "atol": 1.0e-1},
-                    "element_basic_force": {"rtol": 5.0, "atol": 1.0e-1},
-                    "element_deformation": {"rtol": 100.0, "atol": 1.0e-1},
-                    "section_force": {"rtol": 5.0, "atol": 1.0e-1},
-                    "section_deformation": {"rtol": 100.0, "atol": 1.0e-1},
-                }
-            if has_transient_stage:
-                case.parity_mode = "max_abs"
-        return case
 
     def _build_case(
         self,
@@ -973,6 +898,9 @@ class TclStrutBuilder:
             "imposedMotion",
             "imposedSupportMotion",
             "integrator",
+            "linsert",
+            "lreplace",
+            "lsearch",
             "initialize",
             "InitialStateAnalysis",
             "load",
@@ -1146,6 +1074,9 @@ class TclStrutBuilder:
                     for key in motion_series_keys:
                         if motion.get(key) == tag:
                             motion[key] = new_tag
+                for plain in stage.get("additional_plain_patterns", []):
+                    if plain["time_series"] == tag:
+                        plain["time_series"] = new_tag
                 pattern = stage.get("pattern")
                 if isinstance(pattern, dict):
                     if pattern.get("time_series") == tag:
@@ -1160,6 +1091,9 @@ class TclStrutBuilder:
                     for key in motion_series_keys:
                         if motion.get(key) == tag:
                             motion[key] = new_tag
+            for plain in self.plain_patterns.values():
+                if plain["time_series"] == tag:
+                    plain["time_series"] = new_tag
             if isinstance(self.current_pattern, dict):
                 if self.current_pattern.get("time_series") == tag:
                     self.current_pattern["time_series"] = new_tag
@@ -1416,6 +1350,32 @@ class TclStrutBuilder:
             return "ModifiedNewtonInitial"
         return name
 
+    def _broyden_count(self, args: tuple[str, ...]) -> int | None:
+        for i, token in enumerate(args[:-1]):
+            if token == "-count":
+                try:
+                    return int(self._resolve_numeric_token(args[i + 1]))
+                except (ValueError, tkinter.TclError):
+                    return None
+        return None
+
+    def _bfgs_options(self, args: tuple[str, ...]) -> dict[str, Any]:
+        options: dict[str, Any] = {}
+        tokens = iter(args)
+        for token in tokens:
+            if token in {"-initial", "-secant"}:
+                options["tangent"] = token[1:]
+            else:
+                value = next(tokens, None)
+                if token == "-count" and value is not None:
+                    try:
+                        options["max_iters"] = self.interp.tk.getint(value)
+                    except (ValueError, tkinter.TclError):
+                        raise self._error(
+                            "BFGS -count expects an integer", "algorithm", args
+                        )
+        return options
+
     def _parse_inline_series_spec(self, spec: str) -> dict[str, Any]:
         parts = [str(part) for part in self.interp.tk.splitlist(spec)]
         if not parts:
@@ -1661,6 +1621,10 @@ class TclStrutBuilder:
         ):
             return False
         if self.last_stage.get("pattern") != stage.get("pattern"):
+            return False
+        if self.last_stage.get("additional_plain_patterns") != stage.get(
+            "additional_plain_patterns"
+        ):
             return False
         if self.last_stage.get("loads", []) != stage.get("loads", []):
             return False
@@ -2025,13 +1989,12 @@ class TclStrutBuilder:
         settings: dict[str, Any] = {
             "fallback_algorithm": self._normalize_algorithm_name(algorithm_args)
         }
-        if algorithm_args[0] == "Broyden" and len(algorithm_args) >= 2:
-            try:
-                settings["fallback_broyden_count"] = int(
-                    self._resolve_numeric_token(algorithm_args[1])
-                )
-            except (ValueError, tkinter.TclError):
-                pass
+        if algorithm_args[0] == "Broyden":
+            count = self._broyden_count(algorithm_args[1:])
+            if count is not None:
+                settings["fallback_broyden_count"] = count
+        if algorithm_args[0] == "BFGS":
+            settings["fallback_bfgs_options"] = self._bfgs_options(algorithm_args[1:])
         if algorithm_args[0] == "NewtonLineSearch" and len(algorithm_args) >= 2:
             try:
                 settings["fallback_line_search_eta"] = self._resolve_numeric_token(
@@ -2651,6 +2614,7 @@ class TclStrutBuilder:
         self.modal_damping = None
         self.node_displacements.clear()
         self.constant_patterns.clear()
+        self.plain_patterns.clear()
         self.pending_recorders.clear()
         self.pending_initialize = False
         self.step_retry_policies_by_location.clear()
@@ -3402,14 +3366,28 @@ class TclStrutBuilder:
                 )
             params = {"Fy": float(args[2]), "E0": float(args[3]), "b": float(args[4])}
         elif mat_type == "Steel02":
-            params = {
-                "Fy": float(args[2]),
-                "E0": float(args[3]),
-                "b": float(args[4]),
-                "R0": float(args[5]),
-                "cR1": float(args[6]),
-                "cR2": float(args[7]),
-            }
+            names = (
+                "Fy",
+                "E0",
+                "b",
+                "R0",
+                "cR1",
+                "cR2",
+                "a1",
+                "a2",
+                "a3",
+                "a4",
+                "sigInit",
+            )
+            if len(args) - 2 not in {3, 6, 10, 11}:
+                raise self._error(
+                    "Steel02 expects 3, 6, 10, or 11 parameters after the tag",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(
+                zip(names[: len(args) - 2], map(float, args[2:]), strict=True)
+            )
         elif mat_type in {"Bilin", "Hysteretic", "ModIMKPeakOriented"}:
             counts = (12, 13, 16, 17) if mat_type == "Hysteretic" else (23, 24)
             if len(args) - 2 not in counts:
@@ -3491,25 +3469,15 @@ class TclStrutBuilder:
         elif mat_type == "Hardening":
             if len(args) < 6:
                 raise self._error(
-                    "Hardening expects `tag E sigmaY Hiso Hkin`",
+                    "Hardening expects `tag E sigmaY Hiso Hkin <eta>`",
                     "uniaxialMaterial",
                     args,
                 )
-            e0 = float(args[2])
-            if abs(e0) <= 0.0:
-                raise self._error(
-                    "Hardening requires nonzero elastic modulus",
-                    "uniaxialMaterial",
-                    args,
-                )
-            h_total = float(args[4]) + float(args[5])
-            denom = e0 + h_total
-            hardening_ratio = (h_total / denom) if abs(denom) > 0.0 else 0.0
-            hardening_ratio = max(0.0, min(hardening_ratio, 0.999999))
-            # Map Hardening to Steel01 with exact elastoplastic tangent
-            # E * (Hiso + Hkin) / (E + Hiso + Hkin) matching OpenSees HardeningMaterial.
-            mat_type = "Steel01"
-            params = {"Fy": float(args[3]), "E0": e0, "b": hardening_ratio}
+            params = dict(
+                zip(("E", "sigmaY", "Hiso", "Hkin"), map(float, args[2:6]), strict=True)
+            )
+            if len(args) > 6:
+                params["eta"] = float(args[6])
         else:
             raise self._error(
                 f"unsupported uniaxial material `{mat_type}`",
@@ -5307,6 +5275,13 @@ class TclStrutBuilder:
             return ""
         first = len(self.recorders)
         self._add_recorder(*args)
+        if len(self.recorders) == first:
+            location = self._current_location("recorder", list(args))
+            print(
+                f"recorder has no comparable output at {location.file}:{location.line}: "
+                + " ".join(args),
+                file=sys.stderr,
+            )
         tag = self.next_recorder_tag
         self.next_recorder_tag += 1
         self.active_recorders[tag] = self.recorders[first:]
@@ -5448,13 +5423,46 @@ class TclStrutBuilder:
                 for elem_id in (options.get("ele") or [])
                 if elem_id in known_elements
             ]
-            if not elements:
-                return
             if not remainder:
                 raise self._error(
                     "Element recorder response is required", "recorder", args
                 )
             kind = remainder[0]
+            if elements and all(
+                element_by_id[elem]["type"] == "shell" for elem in elements
+            ):
+                point = 0
+                response = kind
+                if (
+                    kind in {"material", "Material", "section"}
+                    and len(remainder) == 3
+                    and remainder[2]
+                    in {"force", "forces", "deformation", "deformations"}
+                ):
+                    point = int(remainder[1])
+                    if not 1 <= point <= 4:
+                        raise self._error(
+                            "invalid ShellMITC4 Gauss point", "recorder", args
+                        )
+                    response = (
+                        "stresses" if remainder[2] in {"force", "forces"} else "strains"
+                    )
+                if response in {"stresses", "strains"}:
+                    for elem_id in elements:
+                        self._append_recorder(
+                            {
+                                "type": "quad_stress"
+                                if response == "stresses"
+                                else "quad_strain",
+                                "elements": [elem_id],
+                                "integration_point": point,
+                                "output": output,
+                                "raw_path": raw_file,
+                                "include_time": include_time,
+                                **sampling,
+                            }
+                        )
+                    return ""
             if kind in {"stress", "stresses", "strain", "strains"} and all(
                 element_by_id[elem]["type"] in {"SSPbrickUP", "SSPquad"}
                 for elem in elements
@@ -5506,8 +5514,28 @@ class TclStrutBuilder:
             if kind.lower() in {"rcpanel", "rc_panel", "sheardef", "curvature"} and all(
                 element_by_id[elem_id]["type"] == "SFI_MVLEM" for elem_id in elements
             ):
-                # Keep the panel diagnostics in the source model. The wall
-                # comparison uses nodal displacement and global force.
+                response = kind.lower()
+                panel = 1
+                if response in {"rcpanel", "rc_panel"}:
+                    if len(remainder) != 3 or int(remainder[1]) < 1:
+                        raise self._error(
+                            "RCPanel requires a panel and response", "recorder", args
+                        )
+                    panel = int(remainder[1])
+                    response = remainder[2].lower()
+                for elem_id in elements:
+                    self._append_recorder(
+                        {
+                            "type": "sfi_wall_response",
+                            "elements": [elem_id],
+                            "panel": panel,
+                            "response": response,
+                            "output": output,
+                            "raw_path": raw_file,
+                            "include_time": include_time,
+                            **sampling,
+                        }
+                    )
                 return ""
             if kind.removesuffix("s") in {
                 "force",
@@ -5526,7 +5554,7 @@ class TclStrutBuilder:
                     "masterforce": "contact_primary_force",
                     "primaryforce": "contact_primary_force",
                 }[kind.removesuffix("s")]
-            elif kind in {"force", "forces", "globalForce"}:
+            elif kind in {"force", "forces", "globalForce", "globalForces"}:
                 rec_type = "element_force"
             elif kind == "localForce":
                 rec_type = "element_local_force"
@@ -5817,27 +5845,120 @@ class TclStrutBuilder:
         if series["type"] == "Constant" and not plain.get("sp_constraints"):
             self.constant_patterns[plain["tag"]] = plain
 
-    def _constant_pattern_loads(self) -> tuple[list[dict], list[dict]]:
+    def _constant_pattern_loads(
+        self, primary_tag: int | None
+    ) -> tuple[list[dict], list[dict]]:
         loads, element_loads = [], []
         for pattern in self.constant_patterns.values():
+            if pattern["tag"] == primary_tag:
+                continue
             factor = self.time_series_by_tag[pattern["time_series"]].get("factor", 1.0)
-            loads.extend(
-                {**load, "value": factor * load["value"]} for load in pattern["loads"]
-            )
-            element_loads.extend(
-                {
-                    key: (
-                        factor * value
-                        if key in {"wy", "wz", "wx"}
-                        else [factor * temp for temp in value]
-                        if key == "temperatures"
-                        else value
-                    )
-                    for key, value in load.items()
-                }
-                for load in pattern["element_loads"]
-            )
+            nodal, elemental = self._scaled_plain_loads(pattern, factor)
+            loads.extend(nodal)
+            element_loads.extend(elemental)
         return loads, element_loads
+
+    @staticmethod
+    def _scaled_plain_loads(
+        pattern: dict, factor: float
+    ) -> tuple[list[dict], list[dict]]:
+        loads = [{**load, "value": factor * load["value"]} for load in pattern["loads"]]
+        element_loads = [
+            {
+                key: (
+                    factor * value
+                    if key in {"wy", "wz", "wx", "py", "pz", "px"}
+                    else [factor * temp for temp in value]
+                    if key == "temperatures"
+                    else value
+                )
+                for key, value in load.items()
+            }
+            for load in pattern["element_loads"]
+        ]
+        return loads, element_loads
+
+    def _set_plain_stage(self, stage: dict[str, Any]) -> None:
+        primary = self.current_pattern
+        active = [
+            pattern
+            for tag, pattern in self.plain_patterns.items()
+            if pattern is primary or tag not in self.constant_patterns
+        ]
+        displacement_control = stage["analysis"]["integrator"]["type"] in {
+            "DisplacementControl",
+            "HSConstraint",
+        }
+        if len(active) > 1:
+            primary = next(
+                (pattern for pattern in active if pattern.get("sp_constraints")),
+                primary,
+            )
+            if displacement_control and not primary.get("sp_constraints"):
+                primary = next(
+                    (
+                        pattern
+                        for pattern in active
+                        if self.time_series_by_tag[pattern["time_series"]]["type"]
+                        == "Linear"
+                        and self.time_series_by_tag[pattern["time_series"]].get(
+                            "factor", 1.0
+                        )
+                        != 0.0
+                    ),
+                    primary,
+                )
+        series_tag = primary["time_series"]
+        stage["pattern"] = {
+            key: value
+            for key, value in primary.items()
+            if key in {"type", "tag", "time_series", "sp_constraints"}
+        }
+        stage["loads"] = list(primary["loads"])
+        stage["element_loads"] = list(primary["element_loads"])
+        for pattern in active:
+            if pattern is primary:
+                continue
+            other_tag = pattern["time_series"]
+            if other_tag == series_tag:
+                stage["loads"].extend(pattern["loads"])
+                stage["element_loads"].extend(pattern["element_loads"])
+                if pattern.get("sp_constraints"):
+                    stage["pattern"]["sp_constraints"] = [
+                        *stage["pattern"].get("sp_constraints", []),
+                        *pattern["sp_constraints"],
+                    ]
+                continue
+            if pattern.get("sp_constraints"):
+                raise self._error(
+                    "Plain patterns with prescribed displacements must share a time series",
+                    "analyze",
+                    [],
+                )
+            if displacement_control:
+                primary_series = self.time_series_by_tag[series_tag]
+                other_series = self.time_series_by_tag[other_tag]
+                if other_series["type"] == "Constant":
+                    self.constant_patterns[pattern["tag"]] = pattern
+                    continue
+                primary_factor = primary_series.get("factor", 1.0)
+                if (
+                    primary_series["type"] == other_series["type"] == "Linear"
+                    and primary_factor
+                ):
+                    nodal, elemental = self._scaled_plain_loads(
+                        pattern, other_series.get("factor", 1.0) / primary_factor
+                    )
+                    stage["loads"].extend(nodal)
+                    stage["element_loads"].extend(elemental)
+                    continue
+            stage.setdefault("additional_plain_patterns", []).append(
+                {
+                    key: value
+                    for key, value in pattern.items()
+                    if key in {"tag", "time_series", "loads", "element_loads"}
+                }
+            )
 
     def _cmd_pattern(self, *args: str) -> str:
         if not args:
@@ -5870,6 +5991,8 @@ class TclStrutBuilder:
                     series = self._parse_inline_series_spec(args[2])
                     series["tag"] = ts_tag
                     self._register_time_series_entry(series, generated=True)
+            if tag in self.plain_patterns:
+                raise self._error(f"duplicate Plain pattern tag {tag}", "pattern", args)
             self._preserve_constant_pattern()
             self.current_pattern = {"type": "Plain", "tag": tag, "time_series": ts_tag}
             self.current_plain_pattern = PendingPlainPattern(
@@ -5891,6 +6014,7 @@ class TclStrutBuilder:
                             self.current_plain_pattern.sp_constraints
                         )
                 self.current_plain_pattern = None
+            self.plain_patterns[tag] = self.current_pattern
             return ""
 
         if pattern_type == "UniformExcitation":
@@ -6194,6 +6318,10 @@ class TclStrutBuilder:
         ndf = self.node_ndfs.get(node_id)
         if ndf is None or len(args) < ndf + 1:
             raise self._error("load argument count does not match ndf", "load", args)
+        if len(args) > ndf + 1 and args[ndf + 1] not in {"-const", "-pattern"}:
+            # OpenSees builds the full positional vector and the node rejects
+            # it at load application when its length differs from the node's DOFs.
+            return ""
         for dof, value_text in enumerate(args[1 : ndf + 1], start=1):
             value = float(value_text)
             if abs(value) <= 0.0:
@@ -6323,10 +6451,11 @@ class TclStrutBuilder:
             if args[0] in {"ModifiedNewton", "Newton"} and "-initial" in args[1:]:
                 options["initial"] = True
             if args[0] == "Broyden":
-                try:
-                    options["max_iters"] = int(float(args[1]))
-                except (ValueError, IndexError):
-                    pass
+                count = self._broyden_count(args[1:])
+                if count is not None:
+                    options["max_iters"] = count
+            if args[0] == "BFGS":
+                options.update(self._bfgs_options(args[1:]))
             if args[0] == "NewtonLineSearch":
                 try:
                     options["alpha"] = float(args[1])
@@ -6461,6 +6590,8 @@ class TclStrutBuilder:
             retry_attempt["algorithm_options"] = {
                 "max_iters": attempt["fallback_broyden_count"]
             }
+        elif "fallback_bfgs_options" in attempt:
+            retry_attempt["algorithm_options"] = dict(attempt["fallback_bfgs_options"])
         elif "fallback_line_search_eta" in attempt:
             retry_attempt["algorithm_options"] = {
                 "alpha": attempt["fallback_line_search_eta"]
@@ -6583,15 +6714,27 @@ class TclStrutBuilder:
                 "integrator": dict(self.integrator),
             }
             if self.penalty_coefficients is not None:
-                if self.integrator["type"] != "LoadControl":
+                if self.integrator["type"] not in {
+                    "LoadControl",
+                    "DisplacementControl",
+                }:
                     raise self._error(
-                        "Penalty requires static LoadControl or transient analysis",
+                        "unsupported static integrator for Penalty",
                         "analyze",
                         args,
                     )
                 analysis["penalty_sp"], analysis["penalty_mp"] = (
                     self.penalty_coefficients
                 )
+            if (
+                self.integrator["type"] in {"LoadControl", "DisplacementControl"}
+                and analysis["constraints"] == "Lagrange"
+                and self.model["ndm"] == 3
+                and any(mp["type"] == "rigidDiaphragm" for mp in self.mp_constraints)
+            ):
+                # Match the Tcl compatibility handler for partial-node diaphragms.
+                analysis["constraints"] = "Penalty"
+                analysis["penalty_sp"] = analysis["penalty_mp"] = 1.0e10
             if self.integrator["type"] == "LoadControl":
                 if self.pending_time_reset:
                     analysis["start_time"] = self.current_time
@@ -6661,7 +6804,12 @@ class TclStrutBuilder:
                 if self.load_control_has_run:
                     stage["resume_load_control"] = True
                 self.load_control_has_run = True
-            if self.current_pattern is not None:
+            if (
+                self.current_pattern is not None
+                and self.current_pattern["type"] == "Plain"
+            ):
+                self._set_plain_stage(stage)
+            elif self.current_pattern is not None:
                 stage["pattern"] = {
                     key: value
                     for key, value in self.current_pattern.items()
@@ -6683,15 +6831,6 @@ class TclStrutBuilder:
                 stage["pattern"] = {"type": "None"}
                 stage["loads"] = []
                 stage["element_loads"] = []
-            if (
-                self.integrator["type"] == "DisplacementControl"
-                and abs(float(self.integrator.get("du", 0.0))) <= 0.0
-            ):
-                # Ex4 cycle generation emits duplicate zero increments at the
-                # start of each peak sequence. Treat those as no-op analyze
-                # calls so generated cases never contain invalid `du 0` stages.
-                self.pattern_removed = False
-                return "0"
             if self.integrator["type"] == "DisplacementControl" and not self.elements:
                 # A displacement-controlled analyze on a bare node set has no
                 # element stiffness or reference response to advance.
@@ -6702,12 +6841,11 @@ class TclStrutBuilder:
                 and stage.get("pattern", {}).get("type") == "Plain"
                 and not stage.get("loads")
                 and not stage.get("element_loads")
+                and not stage.get("additional_plain_patterns")
             ):
-                # Benchmarked OpenSees treats displacement-control stages with an
-                # empty reference load vector as ineffective; preserve the
-                # existing state instead of synthesizing a spurious displacement.
+                # A zero reference displacement cannot produce a predictor.
                 self.pattern_removed = False
-                return "0"
+                return "-2"
             if self.current_rayleigh is not None:
                 stage["rayleigh"] = dict(self.current_rayleigh)
             if self.pending_initialize:
@@ -6771,15 +6909,7 @@ class TclStrutBuilder:
                         if key in pattern_keys
                     }
                 elif self.current_pattern.get("type") == "Plain":
-                    stage["pattern"] = {
-                        key: value
-                        for key, value in self.current_pattern.items()
-                        if key in {"type", "tag", "time_series", "sp_constraints"}
-                    }
-                    stage["loads"] = list(self.current_pattern.get("loads", []))
-                    stage["element_loads"] = list(
-                        self.current_pattern.get("element_loads", [])
-                    )
+                    self._set_plain_stage(stage)
             elif self.pattern_removed:
                 stage["pattern"] = {"type": "None"}
                 stage["loads"] = []
@@ -6844,7 +6974,11 @@ class TclStrutBuilder:
                 stage["analysis"]["support_motions"] = motions
                 stage["analysis"]["type"] = "transient_nonlinear"
         if self.constant_patterns:
-            constant_loads, constant_element_loads = self._constant_pattern_loads()
+            constant_loads, constant_element_loads = self._constant_pattern_loads(
+                stage.get("pattern", {}).get("tag")
+                if stage.get("pattern", {}).get("type") == "Plain"
+                else None
+            )
             stage["constant_loads"] = constant_loads
             stage["constant_element_loads"] = constant_element_loads
         if self.material_stages:
@@ -7067,6 +7201,7 @@ class TclStrutBuilder:
         if len(args) == 2 and args[0] == "loadPattern":
             tag = int(args[1])
             self.constant_patterns.pop(tag, None)
+            removed_plain = self.plain_patterns.pop(tag, None)
             self.imposed_motion_patterns.pop(tag, None)
             if (
                 self.current_pattern is not None
@@ -7088,7 +7223,11 @@ class TclStrutBuilder:
                 self.current_pattern is not None
                 and int(self.current_pattern.get("tag", -1)) == tag
             ):
-                self.current_pattern = None
+                self.current_pattern = (
+                    next(reversed(self.plain_patterns.values()), None)
+                    if removed_plain is not None
+                    else None
+                )
                 self.current_plain_pattern = None
             self.pattern_removed = True
             return ""
@@ -7105,6 +7244,7 @@ class TclStrutBuilder:
         if not self.pattern_removed or self.current_pattern or self.constant_patterns:
             self.last_stage["load_const"] = {"time": self.current_time}
             self.constant_patterns.clear()
+            self.plain_patterns.clear()
             if self.current_pattern and self.current_pattern["type"] == "Plain":
                 self.current_pattern = None
         self.pending_time_reset = True
@@ -7194,17 +7334,7 @@ class TclStrutBuilder:
                 "symmbandlapackeigen",
             }
         )
-        try:
-            values = self._solve_eigenvalues(
-                num_modes, largest=largest, standard=standard
-            )
-        except TclToStrutError:
-            if not standard and any(
-                element["type"] == "fourNodeQuad" for element in self.elements
-            ):
-                values = [float((idx + 1) * (idx + 1)) for idx in range(num_modes)]
-            else:
-                raise
+        values = self._solve_eigenvalues(num_modes, largest=largest, standard=standard)
         self.last_eigenvalues = list(values)
         self.last_standard_eigen = standard
         if self.analysis_type != "Static":
@@ -7222,9 +7352,10 @@ class TclStrutBuilder:
             return ""
         count = len(self.last_eigenvalues)
         ratios = list(map(float, args[:count]))
-        if len(args) == 1:
-            ratios *= count
-        self.modal_damping = {"modal_damping": ratios}
+        self.modal_damping = {
+            "modal_damping": ratios,
+            "modal_damping_num_modes": count,
+        }
         return ""
 
     def _cmd_rayleigh(self, *args: str) -> str:
@@ -7604,6 +7735,17 @@ class TclStrutBuilder:
             return self._solve_mojo_eigenvalues(num_modes, standard=True)
         if model["ndm"] == 3 and model["ndf"] == 6:
             return self._solve_frame3d_eigenvalues(num_modes)
+        if any(element["type"] == "fourNodeQuad" for element in self.elements) or (
+            not largest
+            and self.analysis_stages
+            and any(
+                element["type"] in {"forceBeamColumn2d", "dispBeamColumn2d"}
+                or element.get("geomTransf") in {"PDelta", "Corotational"}
+                for element in self.elements
+            )
+        ):
+            # The eigenanalysis uses the tangent at the current domain state.
+            return self._solve_mojo_eigenvalues(num_modes, standard=False)
         stiffness = self._build_global_stiffness()
         mass = self._build_mass_vector()
 

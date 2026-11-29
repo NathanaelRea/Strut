@@ -171,7 +171,37 @@ def test_json_to_tcl_emits_static_nonlinear_displacement_control_fallback_loop()
     assert "\nset strut_dc_ok [analyze 2]\n" not in text
 
 
-def test_json_to_tcl_emits_ordered_solver_chain_retry_algorithms():
+def test_json_to_tcl_preserves_zero_displacement_control_steps():
+    case = _base_uniform_case()
+    case["analysis"] = {
+        "type": "static_nonlinear",
+        "steps": 3,
+        "integrator": {
+            "type": "DisplacementControl",
+            "node": 2,
+            "dof": 1,
+            "du": 0.0,
+            "min_du": 0.0,
+            "max_du": 0.0,
+        },
+    }
+    text = _run_json_to_tcl(case)
+    assert "set strut_dc_targets {0.0 0.0 0.0}\n" in text
+    assert "set strut_dc_try_du 0.0\n" in text
+    assert "abs($strut_dc_remaining)" not in text
+    assert "    break\n  }\n}\n" in text
+
+
+@pytest.mark.parametrize(
+    ("algorithm", "options", "command"),
+    [
+        ("Broyden", {"max_iters": 6}, "Broyden -count 6"),
+        ("BFGS", {"tangent": "initial", "max_iters": 6}, "BFGS -initial -count 6"),
+    ],
+)
+def test_json_to_tcl_emits_ordered_solver_chain_retry_algorithms(
+    algorithm, options, command
+):
     case = _base_uniform_case()
     case["analysis"]["solver_chain"] = [
         {
@@ -181,8 +211,8 @@ def test_json_to_tcl_emits_ordered_solver_chain_retry_algorithms():
             "max_iters": 15,
         },
         {
-            "algorithm": "Broyden",
-            "algorithm_options": {"max_iters": 6},
+            "algorithm": algorithm,
+            "algorithm_options": options,
             "test_type": "EnergyIncr",
             "tol": 1.0e-9,
             "max_iters": 15,
@@ -199,9 +229,9 @@ def test_json_to_tcl_emits_ordered_solver_chain_retry_algorithms():
     text = _run_json_to_tcl(case)
 
     assert "test EnergyIncr 1e-09 15\n" in text
-    assert "algorithm Broyden 6\n" in text
+    assert f"algorithm {command}\n" in text
     assert "algorithm NewtonLineSearch 0.7\n" in text
-    assert text.index("algorithm Broyden 6\n") < text.index(
+    assert text.index(f"algorithm {command}\n") < text.index(
         "algorithm NewtonLineSearch 0.7\n"
     )
 

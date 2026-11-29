@@ -37,6 +37,7 @@ def _load_module():
 run_material_compare = _load_module()
 
 HINGE_PATHS = {
+    "Concrete02": [-4, -0.002, -0.8, -0.006, 0.1, 0.35, 200],
     "ElasticPP": [1000, 0.0105, -0.025, 0.002],
     "ElasticBilin": [1000, 25, 0.023, 300, 40, -0.025],
     "MinMax": [1000, -0.065, 0.060],
@@ -163,6 +164,8 @@ def test_hinge_stress_and_tangent_match_opensees(
             ],
         )
     )
+    if material == "Concrete02":
+        strains = ["-0.001", "0.0", "-0.0006", "0.0"]
     script = tmp_path / "material.tcl"
     if material == "MinMax":
         stiffness, minimum, maximum = parameters

@@ -191,7 +191,8 @@ def _concrete02_eval_simd_step[
     strain: SIMD[DType.float64, width],
     eps_c: SIMD[DType.float64, width],
     sig_c: SIMD[DType.float64, width],
-    tangent_c: SIMD[DType.float64, width],
+    previous_stress: SIMD[DType.float64, width],
+    previous_tangent: SIMD[DType.float64, width],
     ecmin_c: SIMD[DType.float64, width],
     dept_c: SIMD[DType.float64, width],
     fc: SIMD[DType.float64, width],
@@ -213,8 +214,8 @@ def _concrete02_eval_simd_step[
 ]:
     var deps = strain - eps_c
     var tol = SIMD[DType.float64, width](2.220446049250313e-16)
-    var sig_t = sig_c
-    var tangent_t = tangent_c
+    var sig_t = previous_stress
+    var tangent_t = previous_tangent
     var ecmin_t = ecmin_c
     var dept_t = dept_c
 

@@ -18,6 +18,38 @@ struct ActiveElementLoadState(Movable):
         self.elem_load_pool = []
 
 
+@fieldwise_init
+struct PlainPatternLoads(Movable):
+    var series: Int
+    var nodal: List[Float64]
+    var elemental: List[ElementLoadInput]
+
+
+def add_plain_pattern_nodal_loads(
+    patterns: List[PlainPatternLoads],
+    time: Float64,
+    series: List[TimeSeriesInput],
+    values: List[Float64],
+    times: List[Float64],
+    mut active: List[Float64],
+) raises:
+    for index in range(len(patterns)):
+        ref pattern = patterns[index]
+        if len(pattern.nodal) == 0:
+            continue
+        var factor = eval_time_series_input(series[pattern.series], time, values, times)
+        for i in range(len(active)):
+            active[i] += factor * pattern.nodal[i]
+
+
+def has_plain_pattern_element_loads(patterns: List[PlainPatternLoads]) -> Bool:
+    for index in range(len(patterns)):
+        ref pattern = patterns[index]
+        if len(pattern.elemental) != 0:
+            return True
+    return False
+
+
 @always_inline
 def _scaled_element_load(load: ElementLoadInput, scale: Float64) -> ElementLoadInput:
     var scaled = ElementLoadInput(
@@ -103,6 +135,21 @@ def append_scaled_element_loads(
         dst.append(_scaled_element_load(src[i], scale))
 
 
+def append_plain_pattern_element_loads(
+    patterns: List[PlainPatternLoads],
+    time: Float64,
+    series: List[TimeSeriesInput],
+    values: List[Float64],
+    times: List[Float64],
+    mut active: List[ElementLoadInput],
+) raises:
+    for index in range(len(patterns)):
+        ref pattern = patterns[index]
+        if len(pattern.elemental) != 0:
+            var factor = eval_time_series_input(series[pattern.series], time, values, times)
+            append_scaled_element_loads(active, pattern.elemental, factor)
+
+
 def build_active_element_load_state(
     const_element_loads: List[ElementLoadInput],
     pattern_element_loads: List[ElementLoadInput],
@@ -111,13 +158,15 @@ def build_active_element_load_state(
     elem_id_to_index: List[Int],
     ndm: Int,
     ndf: Int,
-) -> ActiveElementLoadState:
+    patterns: List[PlainPatternLoads] = [],
+    time: Float64 = 0.0,
+    series: List[TimeSeriesInput] = [],
+    values: List[Float64] = [],
+    times: List[Float64] = [],
+) raises -> ActiveElementLoadState:
     var active_element_loads = const_element_loads.copy()
-    if pattern_scale != 0.0:
-        for i in range(len(pattern_element_loads)):
-            active_element_loads.append(
-                _scaled_element_load(pattern_element_loads[i], pattern_scale)
-            )
+    append_scaled_element_loads(active_element_loads, pattern_element_loads, pattern_scale)
+    append_plain_pattern_element_loads(patterns, time, series, values, times, active_element_loads)
     var active_elem_load_offsets: List[Int] = []
     var active_elem_load_pool: List[Int] = []
     _build_element_load_index(

@@ -1,3 +1,4 @@
+from solver.run_case.analysis.penalty import PenaltyMPRows
 from sections.beam_aggregator import (
     axial_bending_components,
     elastic_aggregator_3d,
@@ -6,6 +7,7 @@ from sections.beam_aggregator import (
 from std.collections import Array, List
 from elements.continuum import continuum_dimension
 from elements.force_beam_column2d import force_beam_column2d_fiber_state_count
+from elements.force_beam_column_cbdi import CBDI_2D_STATE_SIZE
 from elements.force_beam_column3d import force_beam_column3d_fiber_state_count
 from sections.plate_fiber import elastic_plate_fiber_base
 from elements.shell_mass import ShellMass, shell_quad_mass, shell_triangle_mass
@@ -175,7 +177,7 @@ struct RunCaseState(Movable):
     var use_banded_nonlinear: Bool
     var has_transformation_mpc: Bool
     var penalty_sp_dofs: List[Int]
-    var penalty_mp_dofs: List[Int]
+    var penalty_mp_rows: PenaltyMPRows
     var supports_linear_transient_fast_path: Bool
 
     var free: List[Int]
@@ -291,7 +293,7 @@ struct RunCaseState(Movable):
         self.use_banded_nonlinear = False
         self.has_transformation_mpc = False
         self.penalty_sp_dofs = []
-        self.penalty_mp_dofs = []
+        self.penalty_mp_rows = PenaltyMPRows()
         self.supports_linear_transient_fast_path = False
         self.free = []
         self.free_index = []
@@ -1455,6 +1457,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "ElasticPP"
             or mat_type == "ElasticBilin"
             or mat_type == "Ratchet"
+            or mat_type == "Hardening"
         ):
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
             uniaxial_defs.append(mat.direct_uniaxial_def)
@@ -2146,6 +2149,16 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 ref definition = material.drucker_prager.value()
                 if elem.type != "stdBrick" or definition.bulk <= 0.0 or definition.shear <= 0.0:
                     abort("DruckerPrager requires stdBrick and positive elastic moduli")
+            elif material.pimy_index >= 0 or material.pdmy_index >= 0:
+                if material.type == "InitialStateAnalysisWrapper" or not (
+                    (
+                        elem.type == "SSPquad"
+                        and elem.formulation == "PlaneStrain"
+                        and material.soil_dimensions == 2
+                    )
+                    or (elem.type == "stdBrick" and material.soil_dimensions == 3)
+                ):
+                    abort("continuum soil material requires PlaneStrain SSPquad or 3D stdBrick")
             elif material.type != "ElasticIsotropic" and (
                 material.type != "ElasticCrossAnisotropic" or ndm != 3 or elem.type == "quad3d"
             ):
@@ -2622,7 +2635,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             if sec.type == "FiberSection2d" or sec.hinge_radau.is_defined():
                 force_basic_counts[e] = force_beam_column2d_fiber_state_count(elem.num_int_pts)
             elif sec.type == "ElasticSection2d":
-                force_basic_counts[e] = 3
+                force_basic_counts[e] = CBDI_2D_STATE_SIZE if elem.cbdi.enabled() else 3
             else:
                 abort(beam_col_type + " requires FiberSection2d or ElasticSection2d")
             for _ in range(force_basic_counts[e]):
@@ -2841,6 +2854,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         elem_uniaxial_state_ids.append(state_id)
 
     var shell_cache = SurfaceAssemblyCache()
+    for e in range(len(typed_elements)):
+        if typed_elements[e].type_tag == ElementTypeTag.SFIMVLEM:
+            shell_cache.sfi_wall_indices.append(e)
     swap(shell_cache.pimy_definitions, input.pimy_definitions)
     swap(shell_cache.pdmy_definitions, input.pdmy_definitions)
     shell_cache.prepare_quads(
@@ -2860,6 +2876,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         elem_node_pool,
         elem_dof_offsets,
         elem_dof_pool,
+        shell_cache.pimy_definitions,
+        shell_cache.pdmy_definitions,
     )
     shell_cache.shell.prepare(
         shell_elem_indices,
@@ -3010,7 +3028,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             var cy = az * bx - ax * bz
             var cz = ax * by - ay * bx
             var weights = shell_triangle_mass(0.5 * sqrt(cx * cx + cy * cy + cz * cz), rho_area)
-            shell_cache.shell.masses.append(ShellMass(e, dofs^, weights^, 3))
+            shell_cache.shell.masses.append(ShellMass(e, dofs^, weights^, 3, rho_area))
             continue
         var n4 = typed_nodes[elem.node_index_4]
         dofs[3] = node_dof_index(elem.node_index_4, 1, ndf)
@@ -3029,7 +3047,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     M_total[dofs[i] + d] += lumped
                     M_rayleigh_total[dofs[i] + d] += lumped
         else:
-            shell_cache.shell.masses.append(ShellMass(e, dofs^, weights^, 4))
+            shell_cache.shell.masses.append(ShellMass(e, dofs^, weights^, 4, rho_area))
 
     var root_uses_penalty = analysis_input.constraints_tag == ConstraintHandlerTag.Penalty
     var uses_penalty = root_uses_penalty
@@ -3270,8 +3288,6 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             abort("[load-fail] " + mpc_type + " retained_node cannot also be constrained")
         var retained_idx = id_to_index[retained_node]
         var constrained_idx = id_to_index[constrained_node]
-        if uses_penalty and mpc_type != "equalDOF":
-            abort("Penalty currently requires equalDOF for multi-point constraints")
         if mpc_type == "equalDOF":
             if mpc.dof_count == 0:
                 abort("[load-fail] equalDOF requires non-empty dofs")
@@ -3283,8 +3299,11 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 if uses_penalty:
                     require_dof_in_range(dof, typed_nodes[retained_idx].ndf, "equalDOF")
                     require_dof_in_range(dof, typed_nodes[constrained_idx].ndf, "equalDOF")
-                    state.penalty_mp_dofs.append(retained_dof)
-                    state.penalty_mp_dofs.append(constrained_dof)
+                    state.penalty_mp_rows.dofs.append(retained_dof)
+                    state.penalty_mp_rows.coefficients.append(-1.0)
+                    state.penalty_mp_rows.dofs.append(constrained_dof)
+                    state.penalty_mp_rows.coefficients.append(1.0)
+                    state.penalty_mp_rows.offsets.append(len(state.penalty_mp_rows.dofs))
                 if root_uses_penalty:
                     continue
                 if mpc_slave_dof[constrained_dof]:
@@ -3315,6 +3334,12 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 var constrained_dof_no = _mp_constraint_rigid_constrained_dof(mpc, row)
                 require_dof_in_range(constrained_dof_no, ndf, "rigidDiaphragm")
                 var constrained_dof = node_dof_index(constrained_idx, constrained_dof_no, ndf)
+                if uses_penalty:
+                    require_dof_in_range(
+                        constrained_dof_no, typed_nodes[constrained_idx].ndf, "rigidDiaphragm"
+                    )
+                    state.penalty_mp_rows.dofs.append(constrained_dof)
+                    state.penalty_mp_rows.coefficients.append(-1.0)
                 if mpc_slave_dof[constrained_dof]:
                     abort("[load-fail] rigidDiaphragm constrained dof already controlled")
                 mpc_row_count[constrained_dof] = mpc.rigid_retained_dof_count
@@ -3327,6 +3352,12 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     require_dof_in_range(retained_dof_no, ndf, "rigidDiaphragm")
                     var retained_dof = node_dof_index(retained_idx, retained_dof_no, ndf)
                     var coeff = _mp_constraint_rigid_matrix_entry(mpc, row, col)
+                    if uses_penalty and coeff != 0.0:
+                        require_dof_in_range(
+                            retained_dof_no, typed_nodes[retained_idx].ndf, "rigidDiaphragm"
+                        )
+                        state.penalty_mp_rows.dofs.append(retained_dof)
+                        state.penalty_mp_rows.coefficients.append(coeff)
                     if col == 0:
                         mpc_row_dof_1[constrained_dof] = retained_dof
                         mpc_row_coeff_1[constrained_dof] = coeff
@@ -3337,8 +3368,11 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     else:
                         mpc_row_dof_3[constrained_dof] = retained_dof
                         mpc_row_coeff_3[constrained_dof] = coeff
-                mpc_slave_dof[constrained_dof] = True
-                constrained[constrained_dof] = True
+                if uses_penalty:
+                    state.penalty_mp_rows.offsets.append(len(state.penalty_mp_rows.dofs))
+                if not root_uses_penalty:
+                    mpc_slave_dof[constrained_dof] = True
+                    constrained[constrained_dof] = True
 
     # TransformationDOF_Group::doneID indexes a retained group's ID by
     # nodal DOF. For a transformed group that ID lists local free slots
@@ -3410,7 +3444,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             mpc_dof_pool[base + 2] = mpc_row_dof_3[i]
             mpc_coeff_pool[base + 2] = mpc_row_coeff_3[i]
 
-    F_total = _collapse_vector_by_mpc(F_total, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool)
+    if not root_uses_penalty:
+        F_total = _collapse_vector_by_mpc(F_total, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool)
 
     var active_index_by_dof: List[Int] = []
     active_index_by_dof.resize(total_dofs, -1)

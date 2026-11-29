@@ -23,6 +23,7 @@ from solver.run_case.input_types import (
     FiberLayerInput,
     FiberPatchInput,
     MaterialInput,
+    read_small_material_def,
     SectionInput,
 )
 from strut_io import load_json_native
@@ -109,6 +110,9 @@ def _parse_material_input(doc: JsonDocument, material_index: Int) raises -> Mate
     var params_index = _json_key(doc, material_index, "params")
     parsed.id = _json_get_int(doc, material_index, "id", -1)
     parsed.type = _json_get_string(doc, material_index, "type", "")
+    if parsed.type == "Hardening":
+        parsed.direct_uniaxial_def = read_small_material_def(doc, params_index, parsed.type)
+        return parsed^
     parsed.E = _json_get_float(doc, params_index, "E", 0.0)
     parsed.Fy = _json_get_float(doc, params_index, "Fy", 0.0)
     parsed.E0 = _json_get_float(doc, params_index, "E0", 0.0)
@@ -160,6 +164,8 @@ def make_uniaxial_def(material: MaterialInput) -> UniMaterialDef:
         if E <= 0.0:
             abort("Elastic material E must be > 0")
         return UniMaterialDef(UniMaterialTypeTag.Elastic, E, 0.0, 0.0, 0.0)
+    if mat_type == "Hardening":
+        return material.direct_uniaxial_def
     if mat_type == "Steel01":
         var Fy = material.Fy
         var E0 = material.E0

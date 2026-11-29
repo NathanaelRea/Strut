@@ -6,5 +6,6 @@
   "source_files": [
     "Ex9d.build.RCSection.RectConfinedSymm3D.tcl",
     "Ex9.analyze.MomentCurvature3D.tcl"
-  ]
+  ],
+  "replay_tcl": "live"
 }

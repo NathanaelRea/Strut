@@ -19,7 +19,8 @@ and the effective Newmark matrix is
     K_eff = k_tangent (+ k_zero_length_damp) (+ a1 * C) + a0 * mass.
 """
 
-from std.collections import List
+from std.collections import Array, List
+from elements.shell4 import SHELL4_MATRIX_SIZE
 
 from solver.run_case.analysis.penalty import PenaltyConstraints
 from solver.run_case.analysis.support_motion import SupportKinematics
@@ -30,6 +31,7 @@ from solver.run_case.linear_solver_backend import (
     load_pattern_values,
 )
 from solver.sparse_pattern import SparseAssembler, SparsePattern
+from elements.shell_mass import ShellMass
 
 
 struct TransientSparseMatrices(Movable):
@@ -42,11 +44,13 @@ struct TransientSparseMatrices(Movable):
     var k_damp: List[Float64]
     var k_current_damp: List[Float64]
     var k_init: List[Float64]
+    var asd_initial_tangents: List[Array[Float64, SHELL4_MATRIX_SIZE]]
     var k_init_damp: List[Float64]
     var k_comm: List[Float64]
     var k_comm_damp: List[Float64]
     var mass: List[Float64]
     var mass_rayleigh: List[Float64]
+    var updating_shell_masses: List[ShellMass]
     var c_zero_length: List[Float64]
     var c_coupled: List[Float64]
     var penalty: PenaltyConstraints
@@ -86,11 +90,13 @@ struct TransientSparseMatrices(Movable):
         self.k_damp = []
         self.k_current_damp = []
         self.k_init = []
+        self.asd_initial_tangents = []
         self.k_init_damp = []
         self.k_comm = []
         self.k_comm_damp = []
         self.mass = []
         self.mass_rayleigh = []
+        self.updating_shell_masses = []
         self.c_zero_length = []
         self.c_coupled = []
         self.penalty = PenaltyConstraints()
@@ -229,12 +235,14 @@ struct TransientSparseMatrices(Movable):
             abort("transient sparse matrices not initialized")
         for s in range(nnz):
             var value = self.k_tangent[s]
-            if len(self.penalty.stiffness) > 0:
-                value += self.penalty.stiffness[s]
             if include_zero_length_damp:
                 value += self.k_zero_length_damp[s]
             if self.has_effective_damping:
                 value += a1 * self.damping_value(s)
             value += a0 * self.mass[s]
+            # Newmark forms each physical element tangent before the handler's
+            # penalty elements are assembled into the system.
+            if len(self.penalty.stiffness) > 0:
+                value += self.penalty.stiffness[s]
             self.k_effective[s] = value
         load_pattern_values(backend, self.pattern, self.k_effective)

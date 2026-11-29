@@ -24,6 +24,6 @@
   When the locked `OpenSeesMP` is selected, the locked install's `mpiexec` is used.
 - **Other commands:**
   - `setup_opensees.py path [--binary OpenSeesMP|--prefix]` prints the installed path.
-  - `verify` re-runs the smoke tests.
+  - `verify` re-runs the OpenSees smoke test. `verify --mp` (or `install --with-mp`) also runs `OpenSeesMP` on two MPI ranks. Only the opt-in OpenSeesMP benchmarks need MPI, so the default install skips that check.
   - `lock` re-resolves the spec in the script and rewrites the lockfile. To upgrade OpenSees, edit `CONDA_SPECS` and then run `lock`.
 - **Cleanup:** delete stale prefixes under `~/.cache/strut/opensees/` once no branch uses their lock.

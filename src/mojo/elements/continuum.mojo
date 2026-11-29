@@ -8,6 +8,15 @@ from materials.drucker_prager import (
     DruckerPragerVector,
     drucker_prager_trial,
 )
+from materials.pressure_depend_multi_yield import (
+    PressureDependMultiYieldDef,
+    PressureDependMultiYieldState,
+)
+from materials.pressure_independ_multi_yield import (
+    PressureIndependMultiYieldDef,
+    PressureIndependMultiYieldState,
+)
+from materials.multi_yield import SoilTangent, SoilVector
 from std.os import abort
 
 comptime ContinuumVector = SIMD[DType.float64, 4]
@@ -374,6 +383,62 @@ def _condensation(K: List[Float64], retained: Int, internal: Int) -> List[Float6
 
 
 @fieldwise_init
+struct ContinuumSoil(Copyable, Movable):
+    var material: Int
+    var stage: Int
+    var pimy: Optional[PressureIndependMultiYieldDef]
+    var pdmy: Optional[PressureDependMultiYieldDef]
+    var independent: List[PressureIndependMultiYieldState]
+    var dependent: List[PressureDependMultiYieldState]
+
+    def commit(mut self):
+        for i in range(len(self.independent)):
+            self.independent[i].commit(self.stage)
+        for i in range(len(self.dependent)):
+            self.dependent[i].commit(self.stage)
+
+    def record(self, point: Int, stress: Bool, dimensions: Int, components: Int) -> List[Float64]:
+        var value: SoilVector
+        var ratio = 0.0
+        if self.pimy:
+            ref state = self.independent[point]
+            value = state.stress_c.vector() if stress else state.strain_c
+            if stress:
+                ratio = state.committed_stress_ratio(self.stage)
+        else:
+            ref state = self.dependent[point]
+            value = state.stress_c.vector() if stress else state.strain_c.vector()
+            if stress:
+                ratio = state.committed_stress_ratio(self.pdmy.value(), self.stage)
+            else:
+                for j in range(3, 6):
+                    value[j] *= 2.0
+        if dimensions == 2:
+            if not stress or components == 3:
+                return [value[0], value[1], value[3]]
+            if components == 4:
+                return [value[0], value[1], value[2], value[3]]
+            return [value[0], value[1], value[2], value[3], ratio]
+        var result: List[Float64] = []
+        for j in range(6):
+            result.append(value[j])
+        if stress and components != 6:
+            result.append(ratio)
+        return result^
+
+
+def continuum_soil_tangent(tangent: SoilTangent, components: Int) -> ContinuumTangent:
+    var result = ContinuumTangent(fill=0.0)
+    var plane = components == 3
+    for i in range(components):
+        var row = 3 if plane and i == 2 else i
+        for j in range(components):
+            var col = 3 if plane and j == 2 else j
+            result[6 * i + j] = tangent[6 * row + col]
+    return result^
+
+
+@fieldwise_init
 struct ContinuumElement(Copyable, Movable):
     var dofs: Int
     var components: Int
@@ -388,16 +453,25 @@ struct ContinuumElement(Copyable, Movable):
     var committed: List[DruckerPragerHistory]
     var trial: List[DruckerPragerTrial]
     var trial_force: List[Float64]
+    var soil: Optional[ContinuumSoil]
+    var stabilization: List[Float64]
+
+    def is_nonlinear(self) -> Bool:
+        return Bool(self.drucker_prager) or Bool(self.soil)
 
     def set_drucker_prager(mut self, definition: DruckerPragerDefinition):
         self.drucker_prager = definition
         self.committed.resize(len(self.strains), DruckerPragerHistory())
 
     def commit(mut self):
+        if self.soil:
+            self.soil.value().commit()
         for p in range(len(self.trial)):
             self.committed[p] = self.trial[p].history
 
     def evaluate(mut self, u: List[Float64], tangent: Bool) -> List[Float64]:
+        if self.soil:
+            return self.evaluate_soil(u, tangent)
         if not self.drucker_prager:
             return self.resisting_force(u)
         var force = self.body_force.copy()
@@ -425,6 +499,62 @@ struct ContinuumElement(Copyable, Movable):
         self.trial_force = force.copy()
         return force^
 
+    def evaluate_soil(mut self, u: List[Float64], form_tangent: Bool) -> List[Float64]:
+        ref soil = self.soil.value()
+        var plane = self.components == 3
+        var dimensions = 2 if plane else 3
+        var force = self.body_force.copy()
+        for a in range(self.dofs):
+            force[a] = -force[a]
+            if len(self.stabilization) > 0:
+                for b in range(self.dofs):
+                    force[a] += self.stabilization[a * self.dofs + b] * u[b]
+        if form_tangent:
+            if len(self.stabilization) > 0:
+                self.stiffness = self.stabilization.copy()
+            else:
+                for j in range(len(self.stiffness)):
+                    self.stiffness[j] = 0.0
+        for p in range(len(self.strains)):
+            ref B = self.strains[p]
+            var strain = SoilVector(fill=0.0)
+            for j in range(self.components):
+                var component = 3 if plane and j == 2 else j
+                for a in range(self.dofs):
+                    strain[component] += B[j * self.dofs + a] * u[a]
+            var stress: SoilVector
+            var tangent = SoilTangent(fill=0.0)
+            if soil.pimy:
+                ref definition = soil.pimy.value()
+                ref state = soil.independent[p]
+                state.set_trial_strain(definition, soil.stage, strain)
+                stress = state.stress_t.vector()
+                if form_tangent:
+                    tangent = state.tangent(definition, soil.stage)
+            else:
+                ref definition = soil.pdmy.value()
+                ref state = soil.dependent[p]
+                state.set_trial_strain(definition, soil.stage, strain)
+                stress = state.stress_t.vector()
+                if form_tangent:
+                    tangent = state.tangent(definition, soil.stage, dimensions)
+            var weight = self.weights[p]
+            for j in range(self.components):
+                var component = 3 if plane and j == 2 else j
+                for a in range(self.dofs):
+                    force[a] += weight * B[j * self.dofs + a] * stress[component]
+            if form_tangent:
+                _add_energy(
+                    self.stiffness,
+                    B,
+                    continuum_soil_tangent(tangent, self.components),
+                    self.dofs,
+                    self.components,
+                    weight,
+                )
+        self.trial_force = force.copy()
+        return force^
+
     def resisting_force(self, u: List[Float64]) -> List[Float64]:
         var result = self.body_force.copy()
         for i in range(self.dofs):
@@ -434,7 +564,7 @@ struct ContinuumElement(Copyable, Movable):
         return result^
 
     def response(
-        self, u: List[Float64], point: Int, stress: Bool, state: Bool = False
+        self, u: List[Float64], point: Int, stress: Bool, state: Bool = False, components: Int = 0
     ) -> List[Float64]:
         if point < 0 or point >= len(self.strains):
             abort("continuum material recorder integration point out of range")
@@ -450,6 +580,10 @@ struct ContinuumElement(Copyable, Movable):
             return result^
         if state:
             abort("material state recorder requires DruckerPrager")
+        if self.soil:
+            return self.soil.value().record(
+                point, stress, 2 if self.components == 3 else 3, components
+            )
         var strain = _zeros(self.components)
         for i in range(self.components):
             for j in range(self.dofs):
@@ -640,6 +774,7 @@ def prepare_continuum(
     body: ContinuumVector,
     pressure: Float64,
     tangent: ContinuumTangent,
+    var soil: Optional[ContinuumSoil] = None,
 ) -> ContinuumElement:
     var ndf = continuum_dimension(kind)
     var axes: Array[Int, 3] = [0, 1, 2]
@@ -785,10 +920,24 @@ def prepare_continuum(
                         )
             strains[point] = B^
 
+    var stabilization: List[Float64] = []
     if ssp_quad:
-        _add_quad_stabilization(K, coords, center, tangent, thickness)
+        if soil:
+            stabilization = _zeros(width * width)
+            _add_quad_stabilization(stabilization, coords, center, tangent, thickness)
+            for j in range(len(K)):
+                K[j] += stabilization[j]
+        else:
+            _add_quad_stabilization(K, coords, center, tangent, thickness)
     elif ssp_brick:
         _add_brick_stabilization(K, coords, points, center, average, tangent)
+    if soil:
+        ref material = soil.value()
+        for _ in range(len(strains)):
+            if material.pimy:
+                material.independent.append(PressureIndependMultiYieldState(material.pimy.value()))
+            else:
+                material.dependent.append(PressureDependMultiYieldState(material.pdmy.value()))
     return ContinuumElement(
         dofs,
         components,
@@ -803,4 +952,6 @@ def prepare_continuum(
         [],
         [],
         [],
+        soil^,
+        stabilization^,
     )

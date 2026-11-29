@@ -1580,22 +1580,6 @@ def test_compare_transient_rows_max_abs_uses_peaks_not_first_mismatch():
     assert failures == []
 
 
-def test_compare_case_max_abs_uses_shared_prefix_when_reference_is_truncated():
-    failures = []
-
-    compare_case._compare_transient_rows(
-        ref_vals=[[0.0, 1.0], [1.0, 3.0]],
-        strut_vals=[[0.0, 1.0], [1.0, 3.0], [2.0, 30.0]],
-        label="case: node 1",
-        failures=failures,
-        rtol=0.05,
-        atol=0.0,
-        parity_mode="max_abs",
-    )
-
-    assert failures == []
-
-
 def test_compare_case_envelope_uses_complete_component_histories(tmp_path):
     reference, actual = (tmp_path / name for name in ("reference", "actual"))
     reference.mkdir()
@@ -1620,7 +1604,8 @@ def test_compare_case_envelope_uses_complete_component_histories(tmp_path):
 
     result.write_text("2 -4\n")
     assert compare_case._compare_output_dirs(data, reference, actual) == [
-        "node 1 step count mismatch: 2 != 1"
+        "node 1 step count mismatch: 2 != 1",
+        "case compared no nonempty output",
     ]
 
 

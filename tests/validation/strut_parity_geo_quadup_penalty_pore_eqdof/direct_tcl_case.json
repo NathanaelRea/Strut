@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_geo_quadup_penalty_pore_eqdof",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/quadup_penalty_pore_eqdof.tcl",
+  "enabled": false,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "disabled_reason": "Pinned OpenSees 3.8.0 and Strut fail at time 500 on this machine. OpenSees RCM and Plain return -3 and write no recorder rows. The penalty tangent dominates the pore block at this time step. OpenSees also fails with 1e10, but both solvers pass strict parity at 1e8. OpenSees with Transformation completes all five steps.",
+  "notes": "Four-element quadUP column with equalDOF tying pore-pressure DOF 3 and penalty coefficients of 1e14."
+}

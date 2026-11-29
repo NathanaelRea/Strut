@@ -2,9 +2,10 @@
   "name": "opensees_example_ex5_frame2d_analyze_dynamic_eq_bidirect",
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_5_2d_frame_3_story_3_bay_reinforced_concrete_section_steel_w_section/Ex5.Frame2D.analyze.Dynamic.EQ.bidirect.tcl",
   "tcl_source_version": "3.7.1",
-  "enabled": true,
+  "enabled": false,
   "source_files": [
     "Ex5.Frame2D.build.InelasticFiberRCSection.tcl",
     "Ex5.Frame2D.analyze.Dynamic.EQ.bidirect.tcl"
-  ]
+  ],
+  "disabled_reason": "The Tcl converter collapses the two simultaneous 2D UniformExcitation patterns. The approximation excluded every recorder from parity, so this case was never actually compared."
 }

@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_elem_shell_nldkgq_nonlinear",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_shell_nldkgq_nonlinear.tcl",
+  "tcl_source_version": "3.7.1",
+  "enabled": false,
+  "parity_mode": "step",
+  "parity_history": true,
+  "disabled_reason": "OpenSees ShellNLDKGQ::getInitialStiff fills its global-to-local matrix with basis vectors as columns (ShellNLDKGQ.cpp:942–962), while its residual and current tangent use rows (1602–1622). This applies betaKinit in the inverse frame after cyclic loading. At step 73 node 2 uy is 3.759133e-05 in OpenSees and 3.759260e-05 in Strut. Correcting the OpenSees matrix rotation brings the three matrices within 7.3e-12 of Strut; the corrected transient differs by at most 1.1e-11 in node 2 displacement and 6.3e-08 in node 1 reaction. AlphaM-only passes strict parity. Without damping, displacements pass and the first reaction mismatch is 7.5e-09 at step 107."
+}

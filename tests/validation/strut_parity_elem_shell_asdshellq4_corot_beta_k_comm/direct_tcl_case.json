@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_elem_shell_asdshellq4_corot_beta_k_comm",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_shell_asdshellq4_corot.tcl",
+  "enabled": false,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_prelude": [
+    "set rayleighCoefficients {0.0 0.0 0.0 0.001}"
+  ],
+  "disabled_reason": "OpenSees ASDShellQ4::commitState omits Element::commitState, so betaKcomm uses the stiffness from the rayleigh command for every step. At step 58 node 3 ux is 3.527189e-05 in OpenSees and 3.634049e-05 in Strut. Resetting and reapplying Rayleigh after each OpenSees commit brings all 96 steps into strict parity."
+}

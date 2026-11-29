@@ -56,8 +56,7 @@ def _concrete02_set_trial(
     state.eps_t = strain
     var deps = strain - state.eps_c
     if _abs(deps) < 2.220446049250313e-16:
-        state.sig_t = state.sig_c
-        state.tangent_t = state.tangent_c
+        # OpenSees preserves the preceding trial stress and tangent here.
         state.eps_p_t = state.eps_p_c
         state.alpha_t = state.alpha_c
         return

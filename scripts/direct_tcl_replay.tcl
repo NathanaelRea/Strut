@@ -35,12 +35,22 @@ namespace eval ::strut_replay {
                     close $input
                     close $stream
                 }
+            } else {
+                error "missing OpenSees recorder output in domain $domain: $name"
             }
         }
         set recorderFiles {}
     }
     proc afterWipe {command code result op} {
         if {$code == 0} {snapshot}
+    }
+    proc finish {} {
+        remove recorders
+        snapshot
+        close [open __strut_replay_complete.out w]
+    }
+    proc beforeExit {command op} {
+        if {[llength $command] == 1 || [lindex $command 1] eq "0"} {finish}
     }
     proc query {name command code result op} {
         if {$code != 0} {return}
@@ -51,3 +61,4 @@ namespace eval ::strut_replay {
 }
 trace add execution recorder leave ::strut_replay::noteRecorder
 trace add execution wipe leave ::strut_replay::afterWipe
+trace add execution exit enter ::strut_replay::beforeExit

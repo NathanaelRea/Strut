@@ -941,7 +941,7 @@ def _copy_band_general_values_to_dense_flat(
                 backend.dense_matrix_flat[_dense_flat_index(n, row, col)] = band_values[slot]
 
 
-def _factorize_band_general_loaded(mut backend: LinearSolverBackend):
+def _try_factorize_band_general_loaded(mut backend: LinearSolverBackend) -> Bool:
     var n = backend.free_count
     var half_bw = backend.band_general_half_bandwidth
     var width = 2 * half_bw + 1
@@ -960,13 +960,12 @@ def _factorize_band_general_loaded(mut backend: LinearSolverBackend):
                 pivot_abs = candidate_abs
                 pivot_row = k + offset
         if pivot_abs <= pivot_tol:
-            abort("BandGeneral matrix is singular or near-singular")
+            return False
         if pivot_row != k:
-            _factorize_band_general_pivoted(backend, original_values)
-            return
+            return _try_factorize_band_general_pivoted(backend, original_values)
         var diag = values[unsafe_offset=diag_slot]
         if abs(diag) <= pivot_tol:
-            abort("BandGeneral matrix is singular or near-singular")
+            return False
         for offset in range(1, count + 1):
             var ik_slot = diag_slot + offset * column_stride
             var factor = values[unsafe_offset=ik_slot] / diag
@@ -987,6 +986,7 @@ def _factorize_band_general_loaded(mut backend: LinearSolverBackend):
             ]
     backend.band_general_dense_fallback = False
     backend.band_general_pivoted = False
+    return True
 
 
 @always_inline
@@ -1039,9 +1039,9 @@ def _vector_dot(
     return sum
 
 
-def _factorize_band_general_pivoted(
+def _try_factorize_band_general_pivoted(
     mut backend: LinearSolverBackend, original_values: List[Float64]
-):
+) -> Bool:
     """Banded LU with partial pivoting (LAPACK dgbtrf scheme).
 
     Pivots and arithmetic match a dense LU with partial pivoting of the same
@@ -1078,7 +1078,7 @@ def _factorize_band_general_pivoted(
                 pivot_abs = candidate
                 pivot_row = row
         if pivot_abs <= eps:
-            abort("BandGeneral matrix is singular or near-singular")
+            return False
         var j_max = k + kl + ku
         if j_max > n - 1:
             j_max = n - 1
@@ -1092,7 +1092,7 @@ def _factorize_band_general_pivoted(
                 backend.band_lu_values[slot_p] = tmp
         var diag = backend.band_lu_values[k * width + kl]
         if abs(diag) <= eps:
-            abort("BandGeneral matrix is singular or near-singular")
+            return False
         for i in range(k + 1, i1 + 1):
             var ik_slot = i * width + (k - i + kl)
             var factor = backend.band_lu_values[ik_slot] / diag
@@ -1109,6 +1109,7 @@ def _factorize_band_general_pivoted(
             )
     backend.band_general_dense_fallback = False
     backend.band_general_pivoted = True
+    return True
 
 
 def _solve_band_general_pivoted(
@@ -1158,7 +1159,8 @@ def _factorize_band_general(mut backend: LinearSolverBackend, A: List[List[Float
     backend.band_general_half_bandwidth = _detect_general_band_half_width(A)
     _ensure_banded_general_storage(backend, backend.free_count, backend.band_general_half_bandwidth)
     _update_banded_general_values_from_dense(backend, A)
-    _factorize_band_general_loaded(backend)
+    if not _try_factorize_band_general_loaded(backend):
+        abort("BandGeneral matrix is singular or near-singular")
 
 
 def _factorize_band_spd_loaded(mut backend: LinearSolverBackend):
@@ -2980,15 +2982,19 @@ def _try_factorize_sparse_ldlt(mut backend: LinearSolverBackend) -> Bool:
     return backend.sparse_ldlt_active
 
 
-def factorize_loaded(mut backend: LinearSolverBackend, mut metrics: RuntimeProfileMetrics):
+def try_factorize_loaded(
+    mut backend: LinearSolverBackend, mut metrics: RuntimeProfileMetrics
+) -> Bool:
     if not backend.initialized:
         abort("linear solver backend not initialized")
 
+    backend.factorized = False
     if backend.gpu_required:
         if not _try_factorize_sparse_ldlt(backend) or not backend.sparse_ldlt.uses_gpu():
             abort("GPU backend could not factor this matrix with symmetric sparse LDLT")
     elif backend.system_tag == AnalysisSystemTag.BandGeneral:
-        _factorize_band_general_loaded(backend)
+        if not _try_factorize_band_general_loaded(backend):
+            return False
     elif backend.system_tag == AnalysisSystemTag.BandSPD:
         _factorize_band_spd_loaded(backend)
     elif backend.system_tag == AnalysisSystemTag.ProfileSPD:
@@ -3004,7 +3010,7 @@ def factorize_loaded(mut backend: LinearSolverBackend, mut metrics: RuntimeProfi
             _factorize_sparse_symmetric_loaded(backend)
     elif backend.system_tag == AnalysisSystemTag.FullGeneral:
         if not _try_factorize_dense_unsymmetric_loaded(backend):
-            abort("FullGeneral matrix is singular or near-singular")
+            return False
     else:
         abort("unsupported analysis system tag")
 
@@ -3014,6 +3020,14 @@ def factorize_loaded(mut backend: LinearSolverBackend, mut metrics: RuntimeProfi
     if metrics.enabled:
         metrics.tangent_factorizations += 1
     _update_active_structure_metrics(backend, metrics)
+    return True
+
+
+def factorize_loaded(mut backend: LinearSolverBackend, mut metrics: RuntimeProfileMetrics):
+    if not try_factorize_loaded(backend, metrics):
+        if backend.system_tag == AnalysisSystemTag.BandGeneral:
+            abort("BandGeneral matrix is singular or near-singular")
+        abort("FullGeneral matrix is singular or near-singular")
 
 
 def factorize_from_full_matrix(

@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_beam_contact2d_slide",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/beam_contact2d_slide.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "BeamContact2D + ContactMaterial2D pressed normally into a quad block then slid cyclically through stick, forward slip, unload, reverse slip, and re-slip (disp + all 4 contact force recorders)."
+}

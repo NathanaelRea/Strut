@@ -1218,8 +1218,6 @@ def _fiber_section2d_runtime_apply_concrete02(
     sec_def.runtime_c2_eps_t[slot] = strain
     var deps = strain - sec_def.runtime_c2_eps_c[slot]
     if _abs(deps) < 2.220446049250313e-16:
-        sec_def.runtime_c2_sig_t[slot] = sec_def.runtime_c2_sig_c[slot]
-        sec_def.runtime_c2_tangent_t[slot] = sec_def.runtime_c2_tangent_c[slot]
         return
     if strain < sec_def.runtime_c2_ecmin_t[slot]:
         var env = _concrete02_compr_envlp(fc, epsc0, fcu, epscu, strain)
@@ -1483,7 +1481,10 @@ def _fiber_section2d_runtime_apply_concrete02_range_simd_mixed[
 
         var eps_c = load_float64_contiguous_simd[width](sec_def.runtime_c2_eps_c, slot)
         var sig_c = load_float64_contiguous_simd[width](sec_def.runtime_c2_sig_c, slot)
-        var tangent_c = load_float64_contiguous_simd[width](sec_def.runtime_c2_tangent_c, slot)
+        var previous_stress = load_float64_contiguous_simd[width](sec_def.runtime_c2_sig_t, slot)
+        var previous_tangent = load_float64_contiguous_simd[width](
+            sec_def.runtime_c2_tangent_t, slot
+        )
         var ecmin_c = load_float64_contiguous_simd[width](sec_def.runtime_c2_ecmin_c, slot)
         var dept_c = load_float64_contiguous_simd[width](sec_def.runtime_c2_dept_c, slot)
 
@@ -1503,7 +1504,8 @@ def _fiber_section2d_runtime_apply_concrete02_range_simd_mixed[
             strain,
             eps_c,
             sig_c,
-            tangent_c,
+            previous_stress,
+            previous_tangent,
             ecmin_c,
             dept_c,
             fc,
@@ -1573,7 +1575,10 @@ def _fiber_section2d_runtime_apply_concrete02_range_simd_homogeneous[
 
         var eps_c = load_float64_contiguous_simd[width](sec_def.runtime_c2_eps_c, slot)
         var sig_c = load_float64_contiguous_simd[width](sec_def.runtime_c2_sig_c, slot)
-        var tangent_c = load_float64_contiguous_simd[width](sec_def.runtime_c2_tangent_c, slot)
+        var previous_stress = load_float64_contiguous_simd[width](sec_def.runtime_c2_sig_t, slot)
+        var previous_tangent = load_float64_contiguous_simd[width](
+            sec_def.runtime_c2_tangent_t, slot
+        )
         var ecmin_c = load_float64_contiguous_simd[width](sec_def.runtime_c2_ecmin_c, slot)
         var dept_c = load_float64_contiguous_simd[width](sec_def.runtime_c2_dept_c, slot)
 
@@ -1581,7 +1586,8 @@ def _fiber_section2d_runtime_apply_concrete02_range_simd_homogeneous[
             strain,
             eps_c,
             sig_c,
-            tangent_c,
+            previous_stress,
+            previous_tangent,
             ecmin_c,
             dept_c,
             fc,
@@ -2729,8 +2735,6 @@ def _build_fiber_section2d_def(
         if def_index < 0 or def_index >= len(uniaxial_defs):
             abort("FiberSection2d fiber material definition out of range")
         var mat_def = uniaxial_defs[def_index]
-        if mat_def.fatigue.enabled:
-            abort("FiberSection2d does not support Fatigue material state")
         var y_rel = cell.y - y_bar
         var initial_ks = uni_mat_initial_tangent(mat_def) * cell.area
         initial_k11 += initial_ks
@@ -2749,7 +2753,7 @@ def _build_fiber_section2d_def(
             sec_def.nonlinear_mat_defs.append(mat_def)
             sec_def.steel02_family_position_by_nonlinear_index.append(-1)
             sec_def.concrete02_family_position_by_nonlinear_index.append(-1)
-            if mat_def.strain_limits:
+            if mat_def.strain_limits or mat_def.fatigue.enabled:
                 sec_def.other_nonlinear_indices.append(nonlinear_index)
             elif mat_def.mat_type == UniMaterialTypeTag.Steel01:
                 sec_def.steel01_nonlinear_indices.append(nonlinear_index)
@@ -3690,6 +3694,46 @@ def fiber_section2d_init_states(
     return used_nonelastic
 
 
+def fiber_section2d_trial_resultants(
+    sec_def: FiberSection2dDef, section_state_offset: Int, eps0: Float64, kappa: Float64
+) -> List[Float64]:
+    var local_offset = _fiber_section2d_runtime_local_offset(
+        sec_def, section_state_offset, sec_def.fiber_count
+    )
+    var elastic = _fiber_section2d_elastic_response_simd[FLOAT64_SIMD_WIDTH](
+        sec_def.elastic_y_rel,
+        sec_def.elastic_area,
+        sec_def.elastic_modulus,
+        sec_def.elastic_count,
+        eps0,
+        kappa,
+    )
+    var axial = elastic[0]
+    var moment = elastic[1]
+    var other_slot = (local_offset // sec_def.fiber_count) * len(sec_def.other_nonlinear_indices)
+    for i in range(sec_def.nonlinear_count):
+        ref mat = sec_def.nonlinear_mat_defs[i]
+        var stress: Float64
+        if sec_def.steel02_family_position_by_nonlinear_index[i] >= 0:
+            var slot = _fiber_section2d_runtime_steel02_slot(sec_def, local_offset, i)
+            stress = sec_def.runtime_s2_sig_t[slot]
+        elif sec_def.concrete02_family_position_by_nonlinear_index[i] >= 0:
+            var slot = _fiber_section2d_runtime_concrete02_slot(sec_def, local_offset, i)
+            stress = sec_def.runtime_c2_sig_t[slot]
+        elif not mat.strain_limits and (
+            mat.mat_type == UniMaterialTypeTag.Steel01
+            or mat.mat_type == UniMaterialTypeTag.Concrete01
+        ):
+            stress = sec_def.runtime_sig_t[local_offset + sec_def.elastic_count + i]
+        else:
+            stress = sec_def.runtime_other_states[other_slot].sig_t
+            other_slot += 1
+        var force = stress * sec_def.nonlinear_area[i]
+        axial += force
+        moment -= force * sec_def.nonlinear_y_rel[i]
+    return [axial, moment]
+
+
 def fiber_section2d_set_trial_from_offset(
     mut sec_def: FiberSection2dDef,
     mut uniaxial_states: List[UniMaterialState],
@@ -3801,7 +3845,8 @@ def fiber_section2d_commit_from_offset(
     var other_count = len(sec_def.other_nonlinear_indices)
     var other_base = (local_offset // sec_def.fiber_count) * other_count
     for j in range(other_count):
-        uniaxial_commit(sec_def.runtime_other_states[other_base + j])
+        # FiberSection2d retains the last trial resultant through a fatigue failure commit.
+        uniaxial_commit[keep_fatigue_stress=True](sec_def.runtime_other_states[other_base + j])
 
 
 def fiber_section2d_revert_trial_from_offset(
@@ -3927,7 +3972,7 @@ def fiber_section2d_commit_runtime_all(mut defs: List[FiberSection2dDef]):
                 sec_def.concrete02_padded_count,
             )
         for j in range(len(sec_def.runtime_other_states)):
-            uniaxial_commit(sec_def.runtime_other_states[j])
+            uniaxial_commit[keep_fatigue_stress=True](sec_def.runtime_other_states[j])
 
 
 def fiber_section2d_revert_trial_runtime_all(mut defs: List[FiberSection2dDef]):

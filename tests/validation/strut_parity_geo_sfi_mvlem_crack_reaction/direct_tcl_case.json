@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_sfi_mvlem_crack_reaction",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/sfi_mvlem_crack_reaction.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Minimal single-panel SFI_MVLEM/FSAM reproducer with reaction recorder exposing post-commit crack-initiation reaction/force bug."
+}

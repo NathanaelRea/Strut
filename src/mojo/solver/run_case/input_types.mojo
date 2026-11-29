@@ -877,14 +877,17 @@ struct SupportMotionInput(ImplicitlyCopyable, Movable):
 
 struct AnalysisConstraintsInput(ImplicitlyCopyable, Movable):
     var modal_damping: List[Float64]
+    var modal_damping_num_modes: Int
     var support_motions: List[SupportMotionInput]
 
     def __init__(out self):
         self.modal_damping = []
+        self.modal_damping_num_modes = -1
         self.support_motions = []
 
     def __init__(out self, *, copy: Self):
         self.modal_damping = copy.modal_damping.copy()
+        self.modal_damping_num_modes = copy.modal_damping_num_modes
         self.support_motions = copy.support_motions.copy()
 
 
@@ -1281,6 +1284,13 @@ struct PrescribedPressureInput(ImplicitlyCopyable, Movable):
     var acceleration: Float64
 
 
+@fieldwise_init
+struct PlainPatternInput(Copyable, Movable):
+    var time_series: Int
+    var loads: List[NodalLoadInput]
+    var element_loads: List[ElementLoadInput]
+
+
 struct StageInput(ImplicitlyCopyable, Movable):
     var constant_loads: List[NodalLoadInput]
     var constant_element_loads: List[ElementLoadInput]
@@ -1298,6 +1308,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
     var analysis_integrator_targets_pool: List[Float64]
     var analysis_solver_chain_pool: List[SolverAttemptInput]
     var pattern: PatternInput
+    var additional_plain_patterns: List[PlainPatternInput]
     var rayleigh: RayleighInput
     var loads: List[NodalLoadInput]
     var element_loads: List[ElementLoadInput]
@@ -1324,6 +1335,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.analysis_integrator_targets_pool = []
         self.analysis_solver_chain_pool = []
         self.pattern = PatternInput()
+        self.additional_plain_patterns = []
         self.rayleigh = RayleighInput()
         self.loads = []
         self.element_loads = []
@@ -1350,6 +1362,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.analysis_integrator_targets_pool = copy.analysis_integrator_targets_pool.copy()
         self.analysis_solver_chain_pool = copy.analysis_solver_chain_pool.copy()
         self.pattern = copy.pattern
+        self.additional_plain_patterns = copy.additional_plain_patterns.copy()
         self.rayleigh = copy.rayleigh
         self.loads = copy.loads.copy()
         self.element_loads = copy.element_loads.copy()
@@ -1364,6 +1377,7 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
     var material_stress: Bool
     var integration_point: Int
     var stress_components: Int
+    var wall_response: String
     var type_tag: Int
     var output: String
     var start_stage: Int
@@ -1389,6 +1403,7 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
         self.material_stress = False
         self.integration_point = 0
         self.stress_components = 0
+        self.wall_response = ""
         self.type_tag = RecorderTypeTag.Unknown
         self.output = ""
         self.start_stage = 0
@@ -1825,6 +1840,8 @@ def analysis_algorithm_tag(algorithm_name: String) -> Int:
         return AnalysisAlgorithmTag.ModifiedNewtonInitial
     if algorithm_name == "Broyden":
         return AnalysisAlgorithmTag.Broyden
+    if algorithm_name == "BFGS":
+        return AnalysisAlgorithmTag.BFGS
     if algorithm_name == "NewtonLineSearch":
         return AnalysisAlgorithmTag.NewtonLineSearch
     if algorithm_name == "KrylovNewton":
@@ -1885,6 +1902,8 @@ def recorder_type_tag(type_name: String) -> Int:
         return RecorderTypeTag.QuadStrain
     if type_name == "quad_state":
         return RecorderTypeTag.QuadState
+    if type_name == "sfi_wall_response":
+        return RecorderTypeTag.SfiWallResponse
     if type_name == "node_displacement":
         return RecorderTypeTag.NodeDisplacement
     if type_name == "element_force":
@@ -1975,6 +1994,18 @@ def _required_material_param(doc: JsonDocument, params: Int, key: StringSpan) ra
 
 
 def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises -> UniMaterialDef:
+    if kind == "Hardening":
+        var modulus = _required_material_param(doc, params, "E")
+        var yield_stress = _required_material_param(doc, params, "sigmaY")
+        var isotropic = _required_material_param(doc, params, "Hiso")
+        var kinematic = _required_material_param(doc, params, "Hkin")
+        if modulus <= 0.0 or modulus + isotropic + kinematic == 0.0:
+            raise Error("Hardening requires E > 0 and a nonzero return mapping denominator")
+        var definition = UniMaterialDef(
+            UniMaterialTypeTag.Hardening, modulus, yield_stress, isotropic, kinematic
+        )
+        definition.p4 = _json_get_float(doc, params, "eta", 0.0)
+        return definition^
     if kind == "ElasticPP":
         var E = _required_material_param(doc, params, "E")
         var positive = abs(_required_material_param(doc, params, "epsyP"))
@@ -2120,6 +2151,19 @@ def _json_get_array_item(
     if doc.node_tag(array_index) != JsonValueTag.Array:
         abort(field + " must be an array")
     return doc.array_item(array_index, item_index)
+
+
+def _algorithm_options_tag(doc: JsonDocument, tag: Int, options_index: Int) raises -> Int:
+    if tag != AnalysisAlgorithmTag.BFGS:
+        return tag
+    var tangent = _json_get_string(doc, options_index, "tangent", "current")
+    if tangent == "initial":
+        return AnalysisAlgorithmTag.BFGSInitial
+    if tangent == "secant":
+        return AnalysisAlgorithmTag.BFGSSecant
+    if tangent != "current":
+        abort("unsupported BFGS tangent: " + tangent)
+    return tag
 
 
 def _relative_disp_test_options(
@@ -2398,6 +2442,9 @@ def parse_analysis_input_from_native(
     analysis.constraints_tag = constraint_handler_tag(analysis.constraints)
     analysis.penalty_sp = _json_get_float(doc, analysis_index, "penalty_sp", 0.0)
     analysis.penalty_mp = _json_get_float(doc, analysis_index, "penalty_mp", 0.0)
+    analysis.supplemental.modal_damping_num_modes = _json_get_int(
+        doc, analysis_index, "modal_damping_num_modes", -1
+    )
     var modal_damping = _json_key(doc, analysis_index, "modal_damping")
     for i in range(_json_expect_array_len(doc, modal_damping, "modal_damping")):
         analysis.supplemental.modal_damping.append(
@@ -2426,14 +2473,21 @@ def parse_analysis_input_from_native(
     analysis.start_time = _json_get_float(doc, analysis_index, "start_time", 0.0)
     analysis.has_start_time = _json_has_key(doc, analysis_index, "start_time")
     analysis.algorithm = _json_get_string(doc, analysis_index, "algorithm", "Newton")
-    analysis.algorithm_tag = analysis_algorithm_tag(analysis.algorithm)
+    analysis.algorithm_tag = _algorithm_options_tag(
+        doc,
+        analysis_algorithm_tag(analysis.algorithm),
+        _json_key(doc, analysis_index, "algorithm_options"),
+    )
     analysis.max_iters = _json_get_int(doc, analysis_index, "max_iters", 20)
     analysis.tol = _json_get_float(doc, analysis_index, "tol", 1.0e-10)
     if _json_has_key(doc, analysis_index, "rel_tol"):
         abort("analysis rel_tol is unsupported")
     analysis.test_type = _json_get_string(doc, analysis_index, "test_type", "NormUnbalance")
     analysis.test_type_tag = nonlinear_test_type_tag(analysis.test_type)
-    if analysis.test_type_tag == NonlinearTestTypeTag.RelativeNormDispIncr:
+    if (
+        analysis.test_type_tag == NonlinearTestTypeTag.RelativeNormDispIncr
+        or analysis.algorithm == "BFGS"
+    ):
         analysis.relative_disp_test = _relative_disp_test_options(
             doc, analysis_index, analysis.relative_disp_test
         )
@@ -2596,13 +2650,22 @@ def parse_analysis_input_from_native(
             attempt.algorithm = _json_get_string(
                 doc, attempt_index, "algorithm", analysis.algorithm
             )
-            attempt.algorithm_tag = analysis_algorithm_tag(attempt.algorithm)
+            attempt.algorithm_tag = _algorithm_options_tag(
+                doc, analysis_algorithm_tag(attempt.algorithm), attempt_algorithm_options_index
+            )
             attempt.broyden_count = _json_get_int(
                 doc,
                 attempt_index,
                 "broyden_count",
                 _json_get_int(doc, attempt_algorithm_options_index, "max_iters", 0),
             )
+            if attempt.algorithm == "BFGS":
+                attempt.broyden_count = _json_get_int(
+                    doc,
+                    attempt_index,
+                    "bfgs_count",
+                    _json_get_int(doc, attempt_algorithm_options_index, "max_iters", -1),
+                )
             attempt.line_search_eta = _json_get_float(
                 doc,
                 attempt_index,
@@ -2619,7 +2682,10 @@ def parse_analysis_input_from_native(
                 doc, attempt_index, "test_type", analysis.test_type
             )
             attempt.test_type_tag = nonlinear_test_type_tag(attempt.test_type)
-            if attempt.test_type_tag == NonlinearTestTypeTag.RelativeNormDispIncr:
+            if (
+                attempt.test_type_tag == NonlinearTestTypeTag.RelativeNormDispIncr
+                or attempt.algorithm == "BFGS"
+            ):
                 attempt.relative_disp_test = _relative_disp_test_options(
                     doc, attempt_index, analysis.relative_disp_test
                 )
@@ -2637,6 +2703,13 @@ def parse_analysis_input_from_native(
     primary_attempt.broyden_count = _json_get_int(
         doc, primary_algorithm_options_index, "max_iters", 0
     )
+    if analysis.algorithm == "BFGS":
+        primary_attempt.broyden_count = _json_get_int(
+            doc,
+            analysis_index,
+            "bfgs_count",
+            _json_get_int(doc, primary_algorithm_options_index, "max_iters", -1),
+        )
     primary_attempt.line_search_eta = _json_get_float(
         doc, primary_algorithm_options_index, "alpha", 1.0
     )
@@ -2923,6 +2996,21 @@ def parse_stage_input_from_native(
                 )
             )
     stage.pattern = parse_pattern_input_from_native(doc, _json_key(doc, stage_index, "pattern"))
+    var additional = _json_key(doc, stage_index, "additional_plain_patterns")
+    for i in range(_json_expect_array_len(doc, additional, "additional Plain patterns")):
+        var index = doc.array_item(additional, i)
+        var series = _json_get_int(doc, index, "time_series", -1)
+        var nodal: List[NodalLoadInput] = []
+        var loads = _json_key(doc, index, "loads")
+        for j in range(_json_expect_array_len(doc, loads, "Plain pattern loads")):
+            nodal.append(parse_nodal_load_input_from_native(doc, doc.array_item(loads, j)))
+        var elemental: List[ElementLoadInput] = []
+        var element_loads = _json_key(doc, index, "element_loads")
+        for j in range(_json_expect_array_len(doc, element_loads, "Plain pattern element loads")):
+            elemental.append(
+                parse_element_load_input_from_native(doc, doc.array_item(element_loads, j))
+            )
+        stage.additional_plain_patterns.append(PlainPatternInput(series, nodal^, elemental^))
     stage.rayleigh = parse_rayleigh_input_from_native(doc, _json_key(doc, stage_index, "rayleigh"))
 
     var load_const_index = _json_key(doc, stage_index, "load_const")
@@ -3345,6 +3433,7 @@ def parse_case_input_native_from_source(
                 parsed.type == "ElasticPP"
                 or parsed.type == "ElasticBilin"
                 or parsed.type == "Ratchet"
+                or parsed.type == "Hardening"
             ):
                 parsed.direct_uniaxial_def = read_small_material_def(doc, params, parsed.type)
             if parsed.type == "FSAM":
@@ -4136,6 +4225,7 @@ def parse_case_input_native_from_source(
             or parsed.type_tag == RecorderTypeTag.QuadStress
             or parsed.type_tag == RecorderTypeTag.QuadStrain
             or parsed.type_tag == RecorderTypeTag.QuadState
+            or parsed.type_tag == RecorderTypeTag.SfiWallResponse
             or parsed.type_tag == RecorderTypeTag.ContactSecondaryForce
             or parsed.type_tag == RecorderTypeTag.ContactFrictionForce
             or parsed.type_tag == RecorderTypeTag.ContactScalarForce
@@ -4170,9 +4260,13 @@ def parse_case_input_native_from_source(
                     output = "quad_state"
                 parsed.output = _json_get_string(doc, rec, "output", output)
                 parsed.integration_point = _json_get_int(doc, rec, "integration_point", 1) - 1
-                if parsed.integration_point < 0 or parsed.integration_point >= 27:
-                    abort("solid material recorder integration point must be in 1..27")
+                if parsed.integration_point < -1 or parsed.integration_point >= 27:
+                    abort("solid material recorder integration point must be in 0..27")
                 parsed.stress_components = _json_get_int(doc, rec, "stress_components", 0)
+            elif parsed.type_tag == RecorderTypeTag.SfiWallResponse:
+                parsed.output = _json_get_string(doc, rec, "output", "sfi_wall_response")
+                parsed.wall_response = _json_get_string(doc, rec, "response", "")
+                parsed.integration_point = _json_get_int(doc, rec, "panel", 1) - 1
             elif parsed.type_tag == RecorderTypeTag.ElementLocalForce:
                 parsed.output = _json_get_string(doc, rec, "output", "element_local_force")
             elif parsed.type_tag == RecorderTypeTag.ElementBasicForce:

@@ -2,9 +2,10 @@
   "name": "opensees_example_ex8_genericframe3d_analyze_static_push",
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_8_generic_3d_frame_nstory_nbayx_nbayz_reinforced_concrete_section_steel_w_section/Ex8.genericFrame3D.analyze.Static.Push.tcl",
   "tcl_source_version": "3.7.1",
-  "enabled": true,
+  "enabled": false,
   "source_files": [
     "Ex8.genericFrame3D.build.RCsec.tcl",
     "Ex8.genericFrame3D.analyze.Static.Push.tcl"
-  ]
+  ],
+  "disabled_reason": "Both engines commit 3,370 steps in batch and match both live analyze statuses. Final node 30303 DOF 3 is -1.112716e-8 in OpenSees versus 3.386122e-6 in Strut's batch run. The OpenSees element 20100 section 1 torque changes from -2.004891e-3 to -4.846750e-3 when its numberer changes from RCM to Plain."
 }

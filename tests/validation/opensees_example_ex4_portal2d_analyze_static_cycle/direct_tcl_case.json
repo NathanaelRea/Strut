@@ -6,5 +6,6 @@
   "source_files": [
     "Ex4.Portal2D.build.InelasticFiberSection.tcl",
     "Ex4.Portal2D.analyze.Static.Cycle.tcl"
-  ]
+  ],
+  "replay_tcl": "live"
 }

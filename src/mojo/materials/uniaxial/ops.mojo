@@ -15,6 +15,7 @@ from materials.uniaxial.core import (
 from materials.uniaxial.ent import ent_set_trial
 from materials.uniaxial.elastic_pp import elastic_pp_set_trial
 from materials.uniaxial.elastic_bilin import elastic_bilin_set_trial
+from materials.uniaxial.hardening import hardening_set_trial
 from materials.uniaxial.py_simple1 import py_simple1_set_trial
 from materials.uniaxial.qz_simple1 import qz_simple1_set_trial
 from materials.uniaxial.hysteretic import hysteretic_asym_set_trial, hysteretic_smooth_set_trial
@@ -133,7 +134,7 @@ def uniaxial_set_trial_strain_concrete01(
 def uniaxial_set_trial_strain_steel02(
     mat_def: UniMaterialDefinition, mut state: UniMaterialPointState, eps: Float64
 ):
-    if eps == state.eps_t:
+    if eps == state.eps_t and mat_def.p10 == 0.0:
         return
     _steel02_set_trial(mat_def, state, eps)
 
@@ -311,6 +312,9 @@ def _set_trial_component(
     if mat_def.mat_type == UniMaterialTypeTag.Viscous:
         state.eps_t = eps
         return
+    if mat_def.mat_type == UniMaterialTypeTag.Hardening:
+        hardening_set_trial(mat_def, state, eps)
+        return
     abort("unsupported uniaxial material")
 
 
@@ -389,13 +393,14 @@ def uniaxial_set_trial_strain_rate(
     uniaxial_set_trial_strain(mat_def, state, eps)
 
 
-def _commit_point(mut state: UniMaterialPointState):
+def _commit_point[keep_fatigue_stress: Bool = False](mut state: UniMaterialPointState):
     if state.fatigue.params.enabled:
         if state.fatigue.failed:
             return
         state.fatigue.commit(state.sig_t)
         if state.fatigue.failed:
-            state.sig_t *= 1.0e-8
+            comptime if not keep_fatigue_stress:
+                state.sig_t *= 1.0e-8
             state.tangent_t = 1.0e-8 * state.fatigue.initial_tangent
             return
     if state.ratchet:
@@ -518,13 +523,15 @@ def _commit_fsam(mut state: UniMaterialState):
     state.fsam[0].committed = state.fsam[0].trial
 
 
-def _commit_material_point(mut state: UniMaterialPointState) -> Bool:
+def _commit_material_point[
+    keep_fatigue_stress: Bool = False
+](mut state: UniMaterialPointState) -> Bool:
     if state.min_max:
         ref limits = state.min_max.value()
         limits.committed_failed = limits.trial_failed
         if limits.committed_failed:
             return False
-    _commit_point(state)
+    _commit_point[keep_fatigue_stress](state)
     return True
 
 
@@ -542,14 +549,14 @@ def _revert_material_point(mut state: UniMaterialPointState) -> Bool:
     return True
 
 
-def uniaxial_commit(mut state: UniMaterialState):
+def uniaxial_commit[keep_fatigue_stress: Bool = False](mut state: UniMaterialState):
     if len(state.fsam) != 0:
         _commit_fsam(state)
         return
     if state.coupled_force and state.eps_t != 0.0 and state.sig_t != 0.0:
         ref force = state.coupled_force.value()
         force.committed = force.trial
-    if _commit_material_point(state) and state.components:
+    if _commit_material_point[keep_fatigue_stress](state) and state.components:
         ref children = state.components.value()
         for i in range(len(children)):
             _ = _commit_material_point(children[i])

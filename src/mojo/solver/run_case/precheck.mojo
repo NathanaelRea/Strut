@@ -100,6 +100,7 @@ def _is_supported_uniaxial_material(type_name: String) -> Bool:
         or type_name == "ElasticBilin"
         or type_name == "MinMax"
         or type_name == "Ratchet"
+        or type_name == "Hardening"
         or type_name == "Steel01"
         or type_name == "Steel01Thermal"
         or type_name == "Concrete01"

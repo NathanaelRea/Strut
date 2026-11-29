@@ -7,16 +7,40 @@ from solver.time_series import TimeSeriesInput, eval_time_series_input, find_tim
 from std.os import abort
 
 
-def append_penalty_pairs(mut offsets: List[Int], mut pool: List[Int], mp_dofs: List[Int]):
-    for i in range(0, len(mp_dofs), 2):
-        pool.append(mp_dofs[i])
-        pool.append(mp_dofs[i + 1])
-        offsets.append(len(pool))
+struct PenaltyMPRows(Movable):
+    var offsets: List[Int]
+    var dofs: List[Int]
+    var coefficients: List[Float64]
+
+    def __init__(out self):
+        self.offsets = [0]
+        self.dofs = []
+        self.coefficients = []
+
+    def append_pattern(self, mut offsets: List[Int], mut pool: List[Int]):
+        var first = len(pool)
+        for dof in self.dofs:
+            pool.append(dof)
+        for row in range(1, len(self.offsets)):
+            offsets.append(first + self.offsets[row])
+
+    def reordering_edges(self) -> List[Int]:
+        var edges: List[Int] = []
+        for row in range(len(self.offsets) - 1):
+            var first = self.offsets[row]
+            var last = self.offsets[row + 1]
+            for i in range(first, last):
+                for j in range(i + 1, last):
+                    edges.append(self.dofs[i])
+                    edges.append(self.dofs[j])
+        return edges^
 
 
 struct PenaltyConstraints(Movable):
     var sp_equations: List[Int]
     var mp_equations: List[Int]
+    var mp_offsets: List[Int]
+    var mp_coefficients: List[Float64]
     var stiffness: List[Float64]
     var sp_values: List[Float64]
     var sp_target: List[Float64]
@@ -29,6 +53,8 @@ struct PenaltyConstraints(Movable):
     def __init__(out self):
         self.sp_equations = []
         self.mp_equations = []
+        self.mp_offsets = []
+        self.mp_coefficients = []
         self.stiffness = []
         self.sp_values = []
         self.sp_target = []
@@ -43,7 +69,7 @@ struct PenaltyConstraints(Movable):
         pattern: SparsePattern,
         free_index: List[Int],
         sp_dofs: List[Int],
-        mp_dofs: List[Int],
+        mp_rows: PenaltyMPRows,
         alpha_sp: Float64,
         alpha_mp: Float64,
         sp_values: List[Float64] = [],
@@ -51,6 +77,7 @@ struct PenaltyConstraints(Movable):
         self.alpha_sp = alpha_sp
         self.alpha_mp = alpha_mp
         self.sp_values.resize(len(sp_dofs), 0.0)
+        self.sp_target.resize(len(sp_dofs), 0.0)
         var offset = len(sp_dofs) - len(sp_values)
         for i in range(len(sp_values)):
             self.sp_values[offset + i] = sp_values[i]
@@ -59,15 +86,19 @@ struct PenaltyConstraints(Movable):
             var eq = free_index[dof]
             self.sp_equations.append(eq)
             self.stiffness[pattern.diag_slot[eq]] += alpha_sp
-        for i in range(0, len(mp_dofs), 2):
-            var retained = free_index[mp_dofs[i]]
-            var constrained = free_index[mp_dofs[i + 1]]
-            self.mp_equations.append(retained)
-            self.mp_equations.append(constrained)
-            self.stiffness[pattern.diag_slot[retained]] += alpha_mp
-            self.stiffness[pattern.diag_slot[constrained]] += alpha_mp
-            self.stiffness[pattern.require_slot(retained, constrained)] -= alpha_mp
-            self.stiffness[pattern.require_slot(constrained, retained)] -= alpha_mp
+        self.mp_offsets = mp_rows.offsets.copy()
+        self.mp_coefficients = mp_rows.coefficients.copy()
+        for dof in mp_rows.dofs:
+            self.mp_equations.append(free_index[dof])
+        # Add the outer product of each constraint row to form alpha C^T C.
+        for row in range(len(self.mp_offsets) - 1):
+            var first = self.mp_offsets[row]
+            var last = self.mp_offsets[row + 1]
+            for i in range(first, last):
+                for j in range(first, last):
+                    self.stiffness[
+                        pattern.require_slot(self.mp_equations[i], self.mp_equations[j])
+                    ] += (alpha_mp * self.mp_coefficients[i] * self.mp_coefficients[j])
 
     def add_motions(
         mut self,
@@ -126,11 +157,14 @@ struct PenaltyConstraints(Movable):
             var eq = self.motion_equations[i]
             var dof = free[eq] if len(free) > 0 else eq
             residual[eq] += self.alpha_sp * (self.sp_target[len(self.sp_equations) + i] - u[dof])
-        for i in range(0, len(self.mp_equations), 2):
-            var retained = self.mp_equations[i]
-            var constrained = self.mp_equations[i + 1]
-            var constrained_dof = free[constrained] if len(free) > 0 else constrained
-            var retained_dof = free[retained] if len(free) > 0 else retained
-            var force = self.alpha_mp * (u[constrained_dof] - u[retained_dof])
-            residual[constrained] -= force
-            residual[retained] += force
+        for row in range(len(self.mp_offsets) - 1):
+            var first = self.mp_offsets[row]
+            var last = self.mp_offsets[row + 1]
+            var gap = 0.0
+            for i in range(first, last):
+                var eq = self.mp_equations[i]
+                var dof = free[eq] if len(free) > 0 else eq
+                gap += self.mp_coefficients[i] * u[dof]
+            var force = self.alpha_mp * gap
+            for i in range(first, last):
+                residual[self.mp_equations[i]] -= self.mp_coefficients[i] * force

@@ -109,6 +109,9 @@ struct AnalysisAlgorithmTag:
     comptime Broyden = 4
     comptime NewtonLineSearch = 5
     comptime KrylovNewton = 6
+    comptime BFGS = 7
+    comptime BFGSInitial = 8
+    comptime BFGSSecant = 9
 
 
 struct NonlinearTestTypeTag:
@@ -145,6 +148,7 @@ struct RecorderTypeTag:
     comptime ContactFrictionForce = 21
     comptime ContactScalarForce = 22
     comptime ContactPrimaryForce = 23
+    comptime SfiWallResponse = 24
 
 
 struct TimeSeriesTypeTag:
@@ -166,6 +170,7 @@ struct UniMaterialTypeTag:
     comptime PySimple1 = 20
     comptime TzSimple1 = 21
     comptime QzSimple1 = 22
+    comptime Hardening = 23
     comptime ViscousDamper = 7
     comptime HystereticSmooth = 8
     comptime HystereticAsym = 9

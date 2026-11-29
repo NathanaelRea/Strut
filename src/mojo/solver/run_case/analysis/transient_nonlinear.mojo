@@ -1,6 +1,16 @@
+from elements.shell_asd_transform import asd_corotational_response
+from elements.shell4 import SHELL4_DOFS, SHELL4_MATRIX_SIZE, SHELL4_SCRATCH_SIZE
+from solver.assembly.stiffness_internal_surface import _ShellComputeData
+from solver.parallel import unsafe_untrack
+from std.collections import Array
 from solver.run_case.session import SessionProgress, transient_pattern_scale
 from solver.run_case.nonlinear_convergence import RelativeNormDispIncrOptions
-from solver.assembly.shell_mass import add_shell_mass_sparse, shell_excitation_mass
+from elements.shell_mass import ShellMass
+from solver.assembly.shell_mass import (
+    add_shell_excitation_mass,
+    add_shell_mass_sparse,
+    shell_excitation_mass,
+)
 from solver.run_case.analysis.transient_state import TransientState
 from std.algorithm import vectorize
 from std.collections import Dict, List
@@ -39,9 +49,10 @@ from solver.assembly.surface_cache import SurfaceAssemblyCache
 from solver.run_case.linear_solver_backend import (
     LinearSolverBackend,
     clear,
-    factorize_loaded,
+    try_factorize_loaded,
     initialize_symbolic_from_pattern,
     initialize_structure,
+    load_pattern_values,
     solve,
 )
 from solver.assembly import (
@@ -62,7 +73,7 @@ from solver.sparse_pattern import (
     zero_values,
 )
 from solver.run_case.analysis.modal_damping import build_modal_damping
-from solver.run_case.analysis.penalty import append_penalty_pairs
+from solver.run_case.analysis.penalty import PenaltyMPRows
 from solver.run_case.analysis.support_motion import SupportKinematics
 from solver.run_case.analysis.transient_sparse import TransientSparseMatrices
 from solver.run_case.analysis.regional_rayleigh import assemble_regional_rayleigh
@@ -104,8 +115,12 @@ from solver.run_case.load_state import (
     add_uniform_excitation_load,
     set_uniform_excitation_initial_velocity,
     build_active_element_load_state,
+    PlainPatternLoads,
+    add_plain_pattern_nodal_loads,
+    has_plain_pattern_element_loads,
 )
 from solver.run_case.nonlinear_krylov_qr import krylov_apply_qr_acceleration
+from solver.run_case.nonlinear_bfgs import BFGSHistory, bfgs_update_count, is_bfgs
 from solver.run_case.nonlinear_krylov import (
     default_krylov_max_dim,
     krylov_apply_acceleration,
@@ -131,6 +146,8 @@ from solver.run_case.helpers import (
     _flush_envelope_outputs,
     _format_values_line,
     _has_recorder_type,
+    _solid_response_for_recorder,
+    _refresh_sfi_reactions,
     _output_buffer_index,
     _section_response_for_recorder,
     _select_element_recorder_dofs,
@@ -234,21 +251,21 @@ def _broyden_update_direction(
         var p = -dot_float64_contiguous(history_s[i], history_z[i], len(du))
         if abs(p) < eps:
             break
-        var sdotz = dot_float64_contiguous(history_s[i], current_z, len(du))
+        var scale = (1.0 / p) * dot_float64_contiguous(history_s[i], current_z, len(du))
         for j in range(len(du)):
-            current_z[j] += ((history_s[i][j] + history_z[i][j]) * sdotz) / p
+            current_z[j] += (history_s[i][j] + history_z[i][j]) * scale
     for i in range(count):
         var p = -dot_float64_contiguous(history_s[i], history_z[i], len(du))
         if abs(p) < eps:
-            break
-        var sdotdu = dot_float64_contiguous(history_s[i], du, len(du))
+            return
+        var scale = (1.0 / p) * dot_float64_contiguous(history_s[i], du, len(du))
         for j in range(len(du)):
-            du[j] += ((history_s[i][j] + history_z[i][j]) * sdotdu) / p
+            du[j] += (history_s[i][j] + history_z[i][j]) * scale
     var current_p = -dot_float64_contiguous(history_s[count], current_z, len(du))
     if abs(current_p) >= eps:
-        var current_sdotdu = dot_float64_contiguous(history_s[count], du, len(du))
+        var scale = (1.0 / current_p) * dot_float64_contiguous(history_s[count], du, len(du))
         for j in range(len(du)):
-            du[j] += ((history_s[count][j] + current_z[j]) * current_sdotdu) / current_p
+            du[j] += (history_s[count][j] + current_z[j]) * scale
 
 
 def _transient_residual(
@@ -550,9 +567,183 @@ def _transient_residual(
             raw_force, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool, mpc_force_work
         )
     ref force = (Pointer(to=mpc_force_work) if has_transformation_mpc else Pointer(to=raw_force))[]
+    if len(mats.updating_shell_masses) > 0:
+        _update_nonlinear_shell_mass(mats, shell_cache, u)
+    if len(mats.asd_initial_tangents) > 0:
+        _update_asd_initial_stiffness(
+            mats,
+            shell_cache,
+            shell_elem_indices,
+            elem_dof_offsets,
+            elem_dof_pool,
+            elem_free_pool,
+            u,
+        )
     _assemble_transient_residual(
         mats, P_ext_f, force, free, F_zero_length_damp_f, v_trial, a_trial, u_f, R_f
     )
+
+
+def _replace_nldkgq_initial_stiffness(
+    mut mats: TransientSparseMatrices,
+    mut shell_cache: SurfaceAssemblyCache,
+    section_defs: List[LayeredShellSectionDef],
+    definitions: List[UniMaterialDef],
+    mut states: List[UniMaterialState],
+    shell_indices: List[Int],
+    elem_dof_offsets: List[Int],
+    elem_dof_pool: List[Int],
+    elem_free_pool: List[Int],
+    u: List[Float64],
+):
+    ref cache = shell_cache.shell
+    var kernel = _ShellComputeData(
+        unsafe_untrack(section_defs.unsafe_ptr()),
+        unsafe_untrack(definitions.unsafe_ptr()),
+        unsafe_untrack(states.unsafe_ptr()),
+        unsafe_untrack(cache.concrete_states.unsafe_ptr()),
+        unsafe_untrack(cache.layered_geometry.unsafe_ptr()),
+        unsafe_untrack(cache.elastic_matrices.unsafe_ptr()),
+        unsafe_untrack(cache.nonlinear.unsafe_ptr()),
+        unsafe_untrack(cache.corotational.unsafe_ptr()),
+    )
+    swap(mats.assembler.values, mats.k_init)
+    swap(mats.assembler.support_values, mats.support_k_init)
+    var displacement = Array[Float64, SHELL4_DOFS](fill=0.0)
+    var current = Array[Float64, SHELL4_MATRIX_SIZE](fill=0.0)
+    var force = Array[Float64, SHELL4_DOFS](fill=0.0)
+    var scratch = Array[Float64, SHELL4_SCRATCH_SIZE](fill=0.0)
+    for e in shell_indices:
+        ref entry = cache.entries[cache.entry_by_element[e]]
+        if entry.nonlinear_index < 0:
+            continue
+        var offset = elem_dof_offsets[e]
+        for i in range(SHELL4_DOFS):
+            displacement[i] = u[elem_dof_pool[offset + i]]
+        _ = kernel.evaluate_special[True](
+            entry,
+            Pointer(to=displacement[0]),
+            Pointer(to=current[0]),
+            Pointer(to=force[0]),
+            Pointer(to=scratch[0]),
+        )
+        # ShellNLDKGQ caches its first initial stiffness and omits the
+        # initial-stress part of the tangent while forming it.
+        ref initial = cache.nonlinear[entry.nonlinear_index].initial_stiffness
+        if len(initial) == 0:
+            initial.resize(SHELL4_MATRIX_SIZE, 0.0)
+            _ = kernel.evaluate_special[True, True](
+                entry,
+                Pointer(to=displacement[0]),
+                initial.unsafe_ptr(),
+                Pointer(to=force[0]),
+                Pointer(to=scratch[0]),
+            )
+        for i in range(SHELL4_MATRIX_SIZE):
+            current[i] = initial[i] - current[i]
+        mats.assembler.add_element_matrix_borrowed(
+            e, elem_free_pool, offset, SHELL4_DOFS, Pointer(to=current[0]), SHELL4_MATRIX_SIZE
+        )
+    swap(mats.assembler.values, mats.k_init)
+    swap(mats.assembler.support_values, mats.support_k_init)
+
+
+def _update_asd_initial_stiffness[
+    capture: Bool = False
+](
+    mut mats: TransientSparseMatrices,
+    mut shell_cache: SurfaceAssemblyCache,
+    shell_indices: List[Int],
+    elem_dof_offsets: List[Int],
+    elem_dof_pool: List[Int],
+    elem_free_pool: List[Int],
+    u: List[Float64],
+):
+    ref cache = shell_cache.shell
+    var displacement = Array[Float64, SHELL4_DOFS](fill=0.0)
+    var local = Array[Float64, SHELL4_DOFS](fill=0.0)
+    var force = Array[Float64, SHELL4_DOFS](fill=0.0)
+    var current = Array[Float64, SHELL4_MATRIX_SIZE](fill=0.0)
+    swap(mats.assembler.values, mats.k_init)
+    swap(mats.assembler.support_values, mats.support_k_init)
+    for e in shell_indices:
+        ref entry = cache.entries[cache.entry_by_element[e]]
+        var index = entry.corotational_index
+        if index < 0:
+            continue
+        var offset = elem_dof_offsets[e]
+        for i in range(SHELL4_DOFS):
+            displacement[i] = u[elem_dof_pool[offset + i]]
+        var frame = cache.corotational[index].local_displacement(
+            Pointer(to=displacement[0]), Pointer(to=local[0])
+        )
+        asd_corotational_response[True](
+            frame,
+            Pointer(to=local[0]),
+            cache.elastic_matrices.unsafe_ptr().unsafe_offset(entry.offset),
+            Pointer(to=current[0]),
+            Pointer(to=force[0]),
+        )
+        ref previous = mats.asd_initial_tangents[index]
+        comptime if capture:
+            previous = current.copy()
+        else:
+            for i in range(SHELL4_MATRIX_SIZE):
+                var delta = current[i] - previous[i]
+                previous[i] = current[i]
+                current[i] = delta
+            mats.assembler.add_element_matrix_borrowed(
+                e, elem_free_pool, offset, SHELL4_DOFS, Pointer(to=current[0]), SHELL4_MATRIX_SIZE
+            )
+            if mats.use_k_init_damp:
+                swap(mats.assembler.values, mats.k_init_damp)
+                # The support contribution is independent of the link filter.
+                var support_count = mats.assembler.support_count
+                mats.assembler.support_count = 0
+                mats.assembler.add_element_matrix_borrowed(
+                    e,
+                    elem_free_pool,
+                    offset,
+                    SHELL4_DOFS,
+                    Pointer(to=current[0]),
+                    SHELL4_MATRIX_SIZE,
+                )
+                mats.assembler.support_count = support_count
+                swap(mats.assembler.values, mats.k_init_damp)
+    swap(mats.assembler.values, mats.k_init)
+    swap(mats.assembler.support_values, mats.support_k_init)
+
+
+def _update_nonlinear_shell_mass(
+    mut mats: TransientSparseMatrices, shell_cache: SurfaceAssemblyCache, u: List[Float64]
+):
+    var deltas: List[ShellMass] = []
+    for i in range(len(mats.updating_shell_masses)):
+        ref mass = mats.updating_shell_masses[i]
+        ref entry = shell_cache.shell.entries[shell_cache.shell.entry_by_element[mass.element]]
+        ref state = shell_cache.shell.nonlinear[entry.nonlinear_index]
+        var weights = state.mass_weights(u, mass.dofs, mass.rho_area)
+        var delta = mass.copy()
+        var changed = False
+        for j in range(16):
+            delta.weights[j] = weights[j] - mass.weights[j]
+            changed = changed or delta.weights[j] != 0.0
+        if changed:
+            deltas.append(delta^)
+            mass.weights = weights^
+    if len(deltas) == 0:
+        return
+    var tangent_support = mats.assembler.support_values.copy()
+    zero_values(mats.assembler.support_values, len(tangent_support))
+    add_shell_mass_sparse(deltas, mats.assembler, mats.mass)
+    for i in range(len(mats.support_mass)):
+        mats.support_mass[i] += mats.assembler.support_values[i]
+    if len(mats.mass_rayleigh) > 0:
+        zero_values(mats.assembler.support_values, len(tangent_support))
+        add_shell_mass_sparse(deltas, mats.assembler, mats.mass_rayleigh)
+        for i in range(len(mats.support_mass_rayleigh)):
+            mats.support_mass_rayleigh[i] += mats.assembler.support_values[i]
+    mats.assembler.support_values = tangent_support^
 
 
 def _assemble_transient_residual(
@@ -779,10 +970,14 @@ def _transient_nonlinear_algorithm_mode(
         return NonlinearAlgorithmMode.Newton
     if algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton:
         return NonlinearAlgorithmMode.ModifiedNewton
-    if algorithm_tag == AnalysisAlgorithmTag.ModifiedNewtonInitial:
+    if (
+        algorithm_tag == AnalysisAlgorithmTag.ModifiedNewtonInitial
+        or algorithm_tag == AnalysisAlgorithmTag.BFGSInitial
+    ):
         return NonlinearAlgorithmMode.ModifiedNewtonInitial
     if (
         algorithm_tag == AnalysisAlgorithmTag.Broyden
+        or is_bfgs(algorithm_tag)
         or algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
         or algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
     ):
@@ -934,7 +1129,9 @@ def _collect_transient_solver_chain(
         )
     if analysis.has_solver_chain_override or len(retry_algorithm_modes) != 1:
         return
-    if retry_algorithm_modes[0] == NonlinearAlgorithmMode.Newton:
+    if retry_algorithm_modes[0] == NonlinearAlgorithmMode.Newton or is_bfgs(
+        retry_algorithm_tags[0]
+    ):
         return
     _append_transient_solver_attempt(
         "Newton",
@@ -1037,7 +1234,7 @@ def run_transient_nonlinear(
     mut transient_state: TransientState,
     prescribed_pressures: List[PrescribedPressureInput],
     penalty_sp_dofs: List[Int],
-    penalty_mp_dofs: List[Int],
+    penalty_mp_rows: PenaltyMPRows,
     penalty_sp_values: List[Float64],
     steps: Int,
     ts_index: Int,
@@ -1150,6 +1347,7 @@ def run_transient_nonlinear(
     mut force_beam_column3d_scratch: Frame3dAssemblyScratch,
     mut runtime_metrics: RuntimeProfileMetrics,
     mut session: SessionProgress,
+    additional_plain_loads: List[PlainPatternLoads] = [],
 ) raises:
     _write_run_progress_throttled(
         progress_path,
@@ -1225,7 +1423,13 @@ def run_transient_nonlinear(
         abort("Penalty coefficients must be positive")
     var has_coupled_elements = shell_cache.has_coupled_elements()
     var has_soil_materials = shell_cache.has_soil_materials()
-    var incremental_newmark = has_soil_materials or (ndm == 3 and ndf == 6)
+    var has_viscous_damper = False
+    for i in range(len(uniaxial_defs)):
+        if uniaxial_defs[i].mat_type == UniMaterialTypeTag.ViscousDamper:
+            has_viscous_damper = True
+            break
+
+    var incremental_newmark = has_viscous_damper or has_soil_materials or (ndm == 3 and ndf == 6)
     var use_opensees_numbering = (
         has_coupled_elements or has_soil_materials
     ) and analysis.numberer_tag == NumbererTag.RCM
@@ -1287,8 +1491,9 @@ def run_transient_nonlinear(
             active[index] = False
         var node_order: List[Int] = []
         if use_opensees_numbering:
-            var no_extra_edges: List[Int] = []
-            ref extra_edges = penalty_mp_dofs if use_penalty else no_extra_edges
+            var extra_edges: List[Int] = []
+            if use_penalty:
+                extra_edges = penalty_mp_rows.reordering_edges()
             node_order = opensees_rcm_node_order(typed_elements, node_count, extra_edges, ndf)
         else:
             for i in range(node_count):
@@ -1317,12 +1522,12 @@ def run_transient_nonlinear(
         M_rayleigh_for_pattern = M_rayleigh_total.copy()
     var penalty_offsets: List[Int] = []
     var penalty_pool: List[Int] = []
-    if use_penalty and len(penalty_mp_dofs) > 0:
+    if use_penalty and len(penalty_mp_rows.dofs) > 0:
         # The penalty terms need pattern entries even when the two nodes
         # never appear in the same element.
         penalty_offsets = elem_dof_offsets.copy()
         penalty_pool = elem_dof_pool.copy()
-        append_penalty_pairs(penalty_offsets, penalty_pool, penalty_mp_dofs)
+        penalty_mp_rows.append_pattern(penalty_offsets, penalty_pool)
     var has_modal_damping = len(analysis.supplemental.modal_damping) > 0
     if has_modal_damping:
         if len(penalty_offsets) == 0:
@@ -1353,7 +1558,7 @@ def run_transient_nonlinear(
             mats.pattern,
             free_index,
             penalty_sp_dofs,
-            penalty_mp_dofs,
+            penalty_mp_rows,
             analysis.penalty_sp,
             analysis.penalty_mp,
             penalty_sp_values,
@@ -1376,6 +1581,26 @@ def run_transient_nonlinear(
         mpc_dof_pool,
         mpc_coeff_pool,
     )
+    # Newmark zeros the physical element tangent for CURRENT_SECANT, while
+    # still assembling the nodal mass, nodal Rayleigh damping and constraints.
+    var secant_mass: List[Float64] = []
+    for tag in retry_algorithm_tags:
+        if tag == AnalysisAlgorithmTag.BFGSSecant:
+            var nodal_mass: List[Float64] = []
+            nodal_mass.resize(total_dofs, 0.0)
+            for mass in nodal_masses:
+                var index = node_dof_index(id_to_index[mass.node], mass.dof, ndf)
+                nodal_mass[index] += mass.value
+            secant_mass = build_reduced_mass_values(
+                mats.pattern,
+                nodal_mass,
+                free_index,
+                has_transformation_mpc,
+                mpc_row_offsets,
+                mpc_dof_pool,
+                mpc_coeff_pool,
+            )
+            break
     if rayleigh_alpha_m != 0.0:
         mats.mass_rayleigh = build_reduced_mass_values(
             mats.pattern,
@@ -1434,6 +1659,20 @@ def run_transient_nonlinear(
             excitation_mass = shell_excitation_mass(shell_cache.shell.masses, excitation_mass)
         else:
             excitation_mass = shell_excitation_mass(shell_cache.shell.masses, M_total)
+    var fixed_excitation_mass: List[Float64] = []
+    if len(shell_cache.shell.nonlinear) > 0:
+        for mass in shell_cache.shell.masses:
+            if (
+                shell_cache.shell.entries[
+                    shell_cache.shell.entry_by_element[mass.element]
+                ].nonlinear_index
+                >= 0
+            ):
+                mats.updating_shell_masses.append(mass.copy())
+        if len(excitation_mass) > 0 and len(mats.updating_shell_masses) > 0:
+            fixed_excitation_mass = excitation_mass.copy()
+            add_shell_excitation_mass(mats.updating_shell_masses, fixed_excitation_mass, -1.0)
+        _update_nonlinear_shell_mass(mats, shell_cache, u)
     if not sparse_values_any_nonzero(mats.mass):
         abort("transient_nonlinear requires masses on free dofs")
     if rayleigh.has_regional_damping():
@@ -1543,6 +1782,9 @@ def run_transient_nonlinear(
             )
         else:
             initial_pattern_scale = 1.0
+    var has_element_loads = len(pattern_element_loads) > 0 or has_plain_pattern_element_loads(
+        additional_plain_loads
+    )
     var active_element_load_state = build_active_element_load_state(
         const_element_loads,
         pattern_element_loads,
@@ -1551,11 +1793,14 @@ def run_transient_nonlinear(
         elem_id_to_index,
         ndm,
         ndf,
+        additional_plain_loads,
+        0.0,
+        time_series,
+        time_series_values,
+        time_series_times,
     )
     var refresh_step_element_load_cache = (
-        pattern_type_tag == PatternTypeTag.Plain
-        and ts_index >= 0
-        and len(pattern_element_loads) > 0
+        pattern_type_tag == PatternTypeTag.Plain and ts_index >= 0 and has_element_loads
     )
     if do_profile:
         var t_reset_start = Int(perf_counter_ns())
@@ -1657,7 +1902,11 @@ def run_transient_nonlinear(
         for s in range(len(mats.penalty.stiffness)):
             modal_stiffness[s] += mats.penalty.stiffness[s]
         mats.modal_damping = build_modal_damping(
-            mats.pattern, modal_stiffness, mats.mass, analysis.supplemental.modal_damping
+            mats.pattern,
+            modal_stiffness,
+            mats.mass,
+            analysis.supplemental.modal_damping,
+            analysis.supplemental.modal_damping_num_modes,
         )
     if has_zero_length_damp_mats:
         swap(mats.assembler.values, mats.c_zero_length)
@@ -1703,13 +1952,6 @@ def run_transient_nonlinear(
             elem_free_pool,
             F_link_scratch,
         )
-        if need_initial_damp_tangent:
-            link_filtered_values(
-                mats.k_init_damp,
-                mats.k_init,
-                mats.k_link_all,
-                mats.k_link_rayleigh,
-            )
         if need_comm_damp_tangent:
             link_filtered_values(
                 mats.k_comm_damp,
@@ -1718,14 +1960,41 @@ def run_transient_nonlinear(
                 mats.k_link_rayleigh,
             )
     else:
-        if need_initial_damp_tangent:
-            copy_values(mats.k_init_damp, mats.k_init)
         if need_comm_damp_tangent:
             copy_values(mats.k_comm_damp, mats.assembler.values)
     if need_comm_tangent:
         mats.support_k_comm = mats.assembler.support_values.copy()
     if rayleigh_beta_k_init != 0.0:
         mats.support_k_init = mats.assembler.support_values.copy()
+        if len(shell_cache.shell.nonlinear) > 0:
+            _replace_nldkgq_initial_stiffness(
+                mats,
+                shell_cache,
+                layered_shell_section_defs,
+                uniaxial_defs,
+                uniaxial_states,
+                shell_elem_indices,
+                elem_dof_offsets,
+                elem_dof_pool,
+                elem_free_pool,
+                u,
+            )
+        if len(shell_cache.shell.corotational) > 0:
+            mats.asd_initial_tangents.resize(
+                len(shell_cache.shell.corotational),
+                Array[Float64, SHELL4_MATRIX_SIZE](fill=0.0),
+            )
+            _update_asd_initial_stiffness[True](
+                mats,
+                shell_cache,
+                shell_elem_indices,
+                elem_dof_offsets,
+                elem_dof_pool,
+                elem_free_pool,
+                u,
+            )
+    if need_initial_damp_tangent:
+        link_filtered_values(mats.k_init_damp, mats.k_init, mats.k_link_all, mats.k_link_rayleigh)
     if do_profile:
         var t_revert_start = Int(perf_counter_ns())
         var revert_start_us = (t_revert_start - t0) // 1000
@@ -1791,12 +2060,6 @@ def run_transient_nonlinear(
     du_f.resize(free_count, 0.0)
     var lu_rhs: List[Float64] = []
     lu_rhs.resize(free_count, 0.0)
-
-    var has_viscous_damper = False
-    for i in range(len(uniaxial_defs)):
-        if uniaxial_defs[i].mat_type == UniMaterialTypeTag.ViscousDamper:
-            has_viscous_damper = True
-            break
 
     var record_reactions = _has_recorder_type(recorders, RecorderTypeTag.NodeReaction)
     var record_any_element_force = _has_recorder_type(
@@ -1893,6 +2156,7 @@ def run_transient_nonlinear(
             or rec.type_tag == RecorderTypeTag.QuadStress
             or rec.type_tag == RecorderTypeTag.QuadStrain
             or rec.type_tag == RecorderTypeTag.QuadState
+            or rec.type_tag == RecorderTypeTag.SfiWallResponse
             or rec.type_tag == RecorderTypeTag.ElementLocalForce
             or rec.type_tag == RecorderTypeTag.ElementBasicForce
             or rec.type_tag == RecorderTypeTag.ElementDeformation
@@ -1990,6 +2254,7 @@ def run_transient_nonlinear(
     var predictor_a = List[Float64]()
     var t = analysis.start_time
     var krylov_history = _KrylovHistory()
+    var bfgs_history = BFGSHistory()
     var krylov_normal_matrix_flat: List[Float64] = []
     var krylov_normal_rhs: List[Float64] = []
     var krylov_coeffs: List[Float64] = []
@@ -1997,7 +2262,7 @@ def run_transient_nonlinear(
     var krylov_rhs_work: List[Float64] = []
     var krylov_qr_columns: List[List[Float64]] = []
     var krylov_qr_rhs: List[Float64] = []
-    var krylov_base_direction: List[Float64] = []
+    var linear_correction: List[Float64] = []
     var step_limit = steps
     var step = 0
     while step < step_limit:
@@ -2106,10 +2371,7 @@ def run_transient_nonlinear(
             _copy_uniaxial_states(uniaxial_states_base, uniaxial_states)
 
         var committed_time = t
-        if incremental_newmark:
-            t += dt
-        else:
-            t = analysis.start_time + Float64(step + 1) * dt
+        t += dt
         if len(mats.supports.dofs) > 0:
             mats.supports.update(t, time_series, time_series_values, time_series_times)
             if not use_penalty:
@@ -2124,6 +2386,9 @@ def run_transient_nonlinear(
                 t, factor, time_series, time_series_values, time_series_times
             )
         if pattern_type_tag == PatternTypeTag.UniformExcitation:
+            if len(fixed_excitation_mass) > 0:
+                copy_values(excitation_mass, fixed_excitation_mass)
+                add_shell_excitation_mass(mats.updating_shell_masses, excitation_mass, 1.0)
             if has_coupled_elements:
                 _update_active_nodal_load[True](F_const, F_pattern, 1.0, F_ext_step)
             else:
@@ -2191,7 +2456,16 @@ def run_transient_nonlinear(
                         ts_end_us,
                     )
                 _update_active_nodal_load[True](F_const, F_pattern, factor, F_ext_step)
-                if len(pattern_element_loads) > 0:
+                if len(additional_plain_loads) > 0:
+                    add_plain_pattern_nodal_loads(
+                        additional_plain_loads,
+                        t,
+                        time_series,
+                        time_series_values,
+                        time_series_times,
+                        F_ext_step,
+                    )
+                if has_element_loads:
                     active_element_load_state = build_active_element_load_state(
                         const_element_loads,
                         pattern_element_loads,
@@ -2200,6 +2474,11 @@ def run_transient_nonlinear(
                         elem_id_to_index,
                         ndm,
                         ndf,
+                        additional_plain_loads,
+                        t,
+                        time_series,
+                        time_series_values,
+                        time_series_times,
                     )
             else:
                 _update_active_nodal_load[True](F_const, F_pattern, 1.0, F_ext_step)
@@ -2269,7 +2548,18 @@ def run_transient_nonlinear(
                     v_trial[i] = (1.0 - gamma / beta) * v_n[i] + dt * (
                         1.0 - 0.5 * gamma / beta
                     ) * a_n[i]
-            for iteration in range(attempt_max_iters):
+            var broyden = attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden
+            var bfgs = is_bfgs(attempt_algorithm_tag)
+            var bfgs_count = bfgs_update_count(attempt_broyden_count) if bfgs else 0
+            if bfgs:
+                bfgs_history.reset_attempt()
+            var broyden_count = _default_broyden_count(attempt_broyden_count)
+            var max_updates = (
+                attempt_max_iters
+                * (1 + bfgs_count) if bfgs else attempt_max_iters
+                * (1 + broyden_count) if broyden else attempt_max_iters
+            )
+            for iteration in range(max_updates + Int(broyden and attempt_test_mode == 2)):
                 var iter_closed = False
                 var use_imposed_predictor = (
                     iteration == 0 and use_penalty and len(mats.supports.dofs) > 0
@@ -2409,17 +2699,16 @@ def run_transient_nonlinear(
                         frame_assemble_stiffness,
                         asm_end_us,
                     )
-                var broyden_refresh_interval = _default_broyden_count(attempt_broyden_count)
                 var krylov_max_dim = attempt_krylov_max_dim
                 if krylov_max_dim > free_count:
                     krylov_max_dim = free_count
                 var need_tangent_matrix: Bool
-                if attempt_algorithm_mode == NonlinearAlgorithmMode.Newton:
+                if bfgs:
+                    need_tangent_matrix = bfgs_history.refresh
+                elif attempt_algorithm_mode == NonlinearAlgorithmMode.Newton:
                     if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                         need_tangent_matrix = (
-                            not tangent_initialized
-                            or broyden_refresh_interval <= 1
-                            or len(broyden_history_s) >= broyden_refresh_interval
+                            not tangent_initialized or len(broyden_history_z) == broyden_count
                         )
                     elif attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
                         need_tangent_matrix = (
@@ -2516,7 +2805,10 @@ def run_transient_nonlinear(
                             abort("transient_nonlinear initial tangent storage was not allocated")
                         copy_values(mats.k_tangent, mats.k_init)
                         if need_current_damp_tangent:
-                            copy_values(mats.k_damp, mats.k_init_damp)
+                            if bfgs:
+                                copy_values(mats.k_damp, mats.k_current_damp)
+                            else:
+                                copy_values(mats.k_damp, mats.k_init_damp)
                         tangent_initialized = True
                         k_eff_factored = False
 
@@ -2561,6 +2853,18 @@ def run_transient_nonlinear(
                     for i in range(free_count):
                         F_zero_length_damp_f[i] = 0.0
 
+                if len(mats.updating_shell_masses) > 0:
+                    _update_nonlinear_shell_mass(mats, shell_cache, u)
+                if len(mats.asd_initial_tangents) > 0:
+                    _update_asd_initial_stiffness(
+                        mats,
+                        shell_cache,
+                        shell_elem_indices,
+                        elem_dof_offsets,
+                        elem_dof_pool,
+                        elem_free_pool,
+                        u,
+                    )
                 _assemble_transient_residual(
                     mats,
                     P_ext_f,
@@ -2575,9 +2879,13 @@ def run_transient_nonlinear(
                 if use_imposed_predictor:
                     swap(v_trial, predictor_v)
                     swap(a_trial, predictor_a)
-                if attempt_test_mode == 2:
+                if (
+                    attempt_test_mode == 2
+                    and not bfgs
+                    and (not broyden or len(broyden_history_z) > 0)
+                ):
                     var residual_norm = sqrt(sum_sq_float64_contiguous(R_f, free_count))
-                    if residual_norm <= attempt_tol:
+                    if residual_norm <= attempt_tol or iteration == max_updates:
                         if do_profile and not iter_closed:
                             var t_iter_end = Int(perf_counter_ns())
                             var iter_end_us = (t_iter_end - t0) // 1000
@@ -2588,15 +2896,20 @@ def run_transient_nonlinear(
                                 frame_nonlinear_iter,
                                 iter_end_us,
                             )
-                        converged = True
+                        converged = residual_norm <= attempt_tol
                         break
 
                 var effective_matrix_changed = (
-                    need_tangent_matrix or not k_eff_initialized or has_zero_length_dampers
+                    need_tangent_matrix
+                    or not k_eff_initialized
+                    or (
+                        not bfgs and (has_zero_length_dampers or len(mats.asd_initial_tangents) > 0)
+                    )
                 )
 
                 var direct_newton_solve = (
                     attempt_algorithm_mode == NonlinearAlgorithmMode.Newton
+                    and not bfgs
                     and attempt_algorithm_tag != AnalysisAlgorithmTag.Broyden
                     and attempt_algorithm_tag != AnalysisAlgorithmTag.KrylovNewton
                 )
@@ -2619,7 +2932,8 @@ def run_transient_nonlinear(
                             solve_start_us,
                         )
                     mats.load_effective(backend, a0, a1, has_zero_length_dampers)
-                    factorize_loaded(backend, runtime_metrics)
+                    if not try_factorize_loaded(backend, runtime_metrics):
+                        break
                     k_eff_initialized = True
                     k_eff_factored = True
                     for i in range(free_count):
@@ -2649,8 +2963,19 @@ def run_transient_nonlinear(
                         fac_start_us = (t_fac_start - t0) // 1000
                     var did_factor = effective_matrix_changed or not k_eff_factored
                     if did_factor:
-                        mats.load_effective(backend, a0, a1, has_zero_length_dampers)
-                        factorize_loaded(backend, runtime_metrics)
+                        if attempt_algorithm_tag == AnalysisAlgorithmTag.BFGSSecant:
+                            mats.k_effective.resize(len(secant_mass), 0.0)
+                            for slot in range(len(secant_mass)):
+                                var value = a1 * (rayleigh_alpha_m * secant_mass[slot])
+                                value += a0 * secant_mass[slot]
+                                if len(mats.penalty.stiffness) > 0:
+                                    value += mats.penalty.stiffness[slot]
+                                mats.k_effective[slot] = value
+                            load_pattern_values(backend, mats.pattern, mats.k_effective)
+                        else:
+                            mats.load_effective(backend, a0, a1, has_zero_length_dampers)
+                        if not try_factorize_loaded(backend, runtime_metrics):
+                            break
                         k_eff_initialized = True
                     if did_factor:
                         if do_profile:
@@ -2698,7 +3023,7 @@ def run_transient_nonlinear(
                 var max_diff = 0.0
                 var max_u = 0.0
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
-                    _copy_nonlinear_vector(krylov_base_direction, du_f, free_count)
+                    _copy_nonlinear_vector(linear_correction, du_f, free_count)
                     if has_coupled_elements:
                         krylov_apply_qr_acceleration(
                             du_f,
@@ -2737,6 +3062,9 @@ def run_transient_nonlinear(
                         for i in range(free_count):
                             lu_rhs[i] = delta_residual[i]
                         solve(backend, lu_rhs, current_z)
+                        # Newmark::update leaves X at the auxiliary SOE
+                        # solve for the residual difference.
+                        _copy_nonlinear_vector(linear_correction, current_z, free_count)
                         _broyden_update_direction(
                             du_f,
                             broyden_history_s,
@@ -2745,6 +3073,14 @@ def run_transient_nonlinear(
                             len(broyden_history_z),
                         )
                         broyden_history_z.append(current_z^)
+                elif bfgs:
+                    if need_tangent_matrix:
+                        bfgs_history.begin_cycle()
+                    else:
+                        bfgs_history.form_residual_difference(R_f, free_count)
+                        solve(backend, bfgs_history.residual_difference, linear_correction)
+                        bfgs_history.update(du_f, R_f, linear_correction, free_count)
+                    bfgs_history.record(du_f, R_f, free_count)
                 for i in range(free_count):
                     var idx = free[i]
                     var du = du_f[i]
@@ -2757,12 +3093,12 @@ def run_transient_nonlinear(
                         max_u = abs_val
                 # OpenSees keeps the linear correction in the SOE during the
                 # Krylov update. CTestNormDispIncr reads that correction.
-                ref test_update = (
-                    krylov_base_direction if has_coupled_elements
-                    and attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton else du_f
-                )
+                ref test_update = linear_correction if (
+                    attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
+                    or ((broyden or bfgs) and not need_tangent_matrix)
+                ) else du_f
                 var disp_incr_norm = sqrt(sum_sq_float64_contiguous(test_update, free_count))
-                var energy_incr = abs(dot_float64_contiguous(du_f, R_f, free_count))
+                var energy_incr = 0.0
 
                 for i in range(free_count):
                     u_f[i] += du_f[i]
@@ -2801,17 +3137,17 @@ def run_transient_nonlinear(
                         )
                 var line_search = attempt_algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
                 # OpenSees tests half the work against the residual after the update.
-                var use_updated_energy = (
-                    (ndm == 3 and ndf == 6) or has_coupled_elements
-                ) and attempt_test_mode == 3
+                var use_updated_energy = attempt_test_mode == 3
+                var check_bfgs_residual = (
+                    bfgs and attempt_test_mode == 2 and not need_tangent_matrix
+                )
                 # That residual evaluates every element at the updated
                 # displacement. Assemble the tangent with it, as OpenSees forms
                 # both from one state determination, so the next iteration does
                 # not evaluate the same state again.
                 var reuse_updated_assembly = (
-                    use_updated_energy
+                    (use_updated_energy or check_bfgs_residual)
                     and not line_search
-                    and not has_viscous_damper
                     and not has_zero_length_dampers
                 )
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
@@ -2829,13 +3165,17 @@ def run_transient_nonlinear(
                     )
                 )
                 if (
-                    line_search
-                    and not relative_probe_passed
-                    and (attempt_test_mode != 1 or disp_incr_norm > attempt_tol)
-                ) or use_updated_energy:
+                    (
+                        line_search
+                        and not relative_probe_passed
+                        and (attempt_test_mode != 1 or disp_incr_norm > attempt_tol)
+                    )
+                    or use_updated_energy
+                    or check_bfgs_residual
+                ):
                     var line_search_tol = _default_line_search_tol(attempt_line_search_eta)
                     var s0 = -dot_float64_contiguous(du_f, R_f, free_count)
-                    if use_updated_energy or abs(s0) > 0.0:
+                    if use_updated_energy or check_bfgs_residual or abs(s0) > 0.0:
                         _transient_residual(
                             typed_nodes,
                             typed_elements,
@@ -3071,18 +3411,38 @@ def run_transient_nonlinear(
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                     broyden_history_s.append(_copy_vector(du_f, free_count))
                 elif attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
-                    krylov_history.push(krylov_base_direction, du_f, free_count)
-                reaction_internal_current = False
+                    krylov_history.push(linear_correction, du_f, free_count)
+                reaction_internal_current = assembled_at_trial
 
-                if attempt_test_mode == 1 or relative_disp_mode:
+                var test_after_update = not broyden or not need_tangent_matrix
+                if bfgs:
+                    if not need_tangent_matrix:
+                        var result = bfgs_history.test(
+                            attempt_test_mode,
+                            relative_disp_test,
+                            test_update,
+                            R_f,
+                            free_count,
+                            attempt_tol,
+                            bfgs_count,
+                            attempt_max_iters,
+                        )
+                        if result != -1:
+                            converged = result > 0
+                            if do_profile and not iter_closed:
+                                _append_event(
+                                    events,
+                                    events_need_comma,
+                                    "C",
+                                    frame_nonlinear_iter,
+                                    (Int(perf_counter_ns()) - t0) // 1000,
+                                )
+                            break
+                elif test_after_update and (attempt_test_mode == 1 or relative_disp_mode):
                     var passes_disp_test = disp_incr_norm <= attempt_tol
                     if relative_disp_mode:
-                        ref correction = (
-                            krylov_base_direction if attempt_algorithm_tag
-                            == AnalysisAlgorithmTag.KrylovNewton else du_f
-                        )
                         passes_disp_test = relative_disp_test.accepts(
-                            relative_disp_test.norm(correction, free_count),
+                            relative_disp_test.norm(test_update, free_count),
                             first_disp_norm,
                             iteration + 1,
                             attempt_max_iters,
@@ -3101,7 +3461,7 @@ def run_transient_nonlinear(
                             )
                         converged = True
                         break
-                elif attempt_test_mode == 3:
+                elif test_after_update and attempt_test_mode == 3:
                     if energy_incr <= attempt_tol:
                         if do_profile and not iter_closed:
                             var t_iter_end = Int(perf_counter_ns())
@@ -3115,7 +3475,7 @@ def run_transient_nonlinear(
                             )
                         converged = True
                         break
-                elif attempt_test_mode == 0:
+                elif test_after_update and attempt_test_mode == 0:
                     if max_diff <= attempt_tol:
                         if do_profile and not iter_closed:
                             var t_iter_end = Int(perf_counter_ns())
@@ -3220,100 +3580,102 @@ def run_transient_nonlinear(
             or has_viscous_damper
             or has_soil_materials
             or len(shell_cache.continuum.nonlinear) > 0
+            or len(shell_cache.sfi_wall_indices) > 0
         ):
-            if do_profile:
-                var t_asm_post_start = Int(perf_counter_ns())
-                var asm_start_us = (t_asm_post_start - t0) // 1000
-                _append_event(
+            if not reaction_internal_current:
+                if do_profile:
+                    var t_asm_post_start = Int(perf_counter_ns())
+                    var asm_start_us = (t_asm_post_start - t0) // 1000
+                    _append_event(
+                        events,
+                        events_need_comma,
+                        "O",
+                        frame_assemble_stiffness,
+                        asm_start_us,
+                    )
+                assemble_global_stiffness_and_internal_native_soa(
+                    typed_nodes,
+                    typed_elements,
+                    node_x,
+                    node_y,
+                    node_z,
+                    elem_dof_offsets,
+                    elem_dof_pool,
+                    elem_dof_offsets,
+                    elem_free_pool,
+                    elem_node_offsets,
+                    elem_node_pool,
+                    elem_primary_material_ids,
+                    elem_type_tags,
+                    elem_geom_tags,
+                    elem_section_ids,
+                    elem_integration_tags,
+                    elem_num_int_pts,
+                    elem_area,
+                    elem_thickness,
+                    frame2d_elem_indices,
+                    frame3d_elem_indices,
+                    truss_elem_indices,
+                    zero_length_elem_indices,
+                    two_node_link_elem_indices,
+                    zero_length_section_elem_indices,
+                    quad_elem_indices,
+                    shell_elem_indices,
+                    active_element_load_state.element_loads,
+                    active_element_load_state.elem_load_offsets,
+                    active_element_load_state.elem_load_pool,
+                    1.0,
+                    typed_sections_by_id,
+                    typed_materials_by_id,
+                    id_to_index,
+                    node_count,
+                    ndf,
+                    ndm,
+                    u,
+                    uniaxial_defs,
+                    uniaxial_state_defs,
+                    uniaxial_states,
+                    elem_uniaxial_offsets,
+                    elem_uniaxial_counts,
+                    elem_uniaxial_state_ids,
+                    force_basic_offsets,
+                    force_basic_counts,
+                    force_basic_q,
+                    fiber_section_defs,
+                    fiber_section_cells,
+                    fiber_section_index_by_id,
+                    fiber_section3d_defs,
+                    fiber_section3d_cells,
+                    fiber_section3d_index_by_id,
+                    layered_shell_section_defs,
+                    shell_cache,
+                    force_beam_column2d_scratch,
+                    force_beam_column3d_scratch,
+                    asm_dof_map6,
+                    asm_dof_map12,
+                    asm_u_elem6,
+                    mats.assembler,
+                    F_int,
+                    do_profile,
+                    t0,
                     events,
                     events_need_comma,
-                    "O",
-                    frame_assemble_stiffness,
-                    asm_start_us,
+                    frame_assemble_uniaxial,
+                    frame_assemble_fiber,
+                    runtime_metrics,
+                    v,
+                    dt,
                 )
-            assemble_global_stiffness_and_internal_native_soa(
-                typed_nodes,
-                typed_elements,
-                node_x,
-                node_y,
-                node_z,
-                elem_dof_offsets,
-                elem_dof_pool,
-                elem_dof_offsets,
-                elem_free_pool,
-                elem_node_offsets,
-                elem_node_pool,
-                elem_primary_material_ids,
-                elem_type_tags,
-                elem_geom_tags,
-                elem_section_ids,
-                elem_integration_tags,
-                elem_num_int_pts,
-                elem_area,
-                elem_thickness,
-                frame2d_elem_indices,
-                frame3d_elem_indices,
-                truss_elem_indices,
-                zero_length_elem_indices,
-                two_node_link_elem_indices,
-                zero_length_section_elem_indices,
-                quad_elem_indices,
-                shell_elem_indices,
-                active_element_load_state.element_loads,
-                active_element_load_state.elem_load_offsets,
-                active_element_load_state.elem_load_pool,
-                1.0,
-                typed_sections_by_id,
-                typed_materials_by_id,
-                id_to_index,
-                node_count,
-                ndf,
-                ndm,
-                u,
-                uniaxial_defs,
-                uniaxial_state_defs,
-                uniaxial_states,
-                elem_uniaxial_offsets,
-                elem_uniaxial_counts,
-                elem_uniaxial_state_ids,
-                force_basic_offsets,
-                force_basic_counts,
-                force_basic_q,
-                fiber_section_defs,
-                fiber_section_cells,
-                fiber_section_index_by_id,
-                fiber_section3d_defs,
-                fiber_section3d_cells,
-                fiber_section3d_index_by_id,
-                layered_shell_section_defs,
-                shell_cache,
-                force_beam_column2d_scratch,
-                force_beam_column3d_scratch,
-                asm_dof_map6,
-                asm_dof_map12,
-                asm_u_elem6,
-                mats.assembler,
-                F_int,
-                do_profile,
-                t0,
-                events,
-                events_need_comma,
-                frame_assemble_uniaxial,
-                frame_assemble_fiber,
-                runtime_metrics,
-                v,
-                dt,
-            )
-            if do_profile:
-                var t_asm_post_end = Int(perf_counter_ns())
-                var asm_end_us = (t_asm_post_end - t0) // 1000
-                _append_event(
-                    events,
-                    events_need_comma,
-                    "C",
-                    frame_assemble_stiffness,
-                    asm_end_us,
-                )
+                if do_profile:
+                    var t_asm_post_end = Int(perf_counter_ns())
+                    var asm_end_us = (t_asm_post_end - t0) // 1000
+                    _append_event(
+                        events,
+                        events_need_comma,
+                        "C",
+                        frame_assemble_stiffness,
+                        asm_end_us,
+                    )
             reaction_internal_current = True
             if need_comm_tangent:
                 copy_values(mats.k_comm, mats.assembler.values)
@@ -3358,6 +3720,8 @@ def run_transient_nonlinear(
                 frame_uniaxial_commit_all,
                 commit_start_us,
             )
+        if len(mats.updating_shell_masses) > 0:
+            _update_nonlinear_shell_mass(mats, shell_cache, u)
         _uniaxial_commit_active_states(uniaxial_states, elem_uniaxial_state_ids)
         shell_cache.commit()
         force_beam_column3d_scratch.commit_corotational()
@@ -3391,7 +3755,7 @@ def run_transient_nonlinear(
         var F_int_reaction: List[Float64] = []
         var use_solver_internal_for_reaction = False
         if record_reactions:
-            if reaction_internal_current:
+            if reaction_internal_current and len(shell_cache.shell.nonlinear) == 0:
                 use_solver_internal_for_reaction = True
             else:
                 F_int_reaction = assemble_internal_forces_typed_soa(
@@ -3451,9 +3815,12 @@ def run_transient_nonlinear(
                     force_beam_column2d_scratch,
                     force_beam_column3d_scratch,
                 )
+                if len(mats.updating_shell_masses) > 0:
+                    _update_nonlinear_shell_mass(mats, shell_cache, u)
         if record_any_element_force:
             for i in range(elem_count):
                 elem_force_cached[i] = False
+        var sfi_reactions_updated = False
         for r in range(len(recorders)):
             var rec = recorders[r]
             if not transient_state.should_sample(rec, r, t):
@@ -3513,20 +3880,27 @@ def run_transient_nonlinear(
                 rec.type_tag == RecorderTypeTag.QuadStress
                 or rec.type_tag == RecorderTypeTag.QuadStrain
                 or rec.type_tag == RecorderTypeTag.QuadState
+                or rec.type_tag == RecorderTypeTag.SfiWallResponse
             ):
                 var elem_index_offset = recorder_element_index_offsets[r]
                 var elem_file_index_offset = recorder_element_file_index_offsets[r]
                 for eidx in range(rec.element_count):
                     var elem_index = recorder_element_indices[elem_index_offset + eidx]
-                    var values = shell_cache.record_quad(
+                    var values = _solid_response_for_recorder(
                         elem_index,
-                        rec.integration_point,
-                        rec.type_tag == RecorderTypeTag.QuadStress,
-                        rec.stress_components,
+                        typed_elements[elem_index],
+                        rec,
                         elem_dof_offsets[elem_index],
                         elem_dof_pool,
                         u,
-                        rec.type_tag == RecorderTypeTag.QuadState,
+                        shell_cache,
+                        typed_nodes,
+                        typed_sections_by_id,
+                        layered_shell_section_defs,
+                        uniaxial_defs,
+                        uniaxial_states,
+                        elem_uniaxial_offsets,
+                        elem_uniaxial_state_ids,
                     )
                     _append_output_at_index(
                         transient_output_buffers,
@@ -3587,7 +3961,9 @@ def run_transient_nonlinear(
                                 force_basic_offsets,
                                 force_basic_counts,
                                 force_basic_q,
-                                shell_cache.continuum,
+                                shell_cache,
+                                layered_shell_section_defs,
+                                force_beam_column3d_scratch,
                             )
                         elem_force_cached[elem_index] = True
                     var out_values = _select_element_recorder_dofs(
@@ -3630,6 +4006,7 @@ def run_transient_nonlinear(
                         force_basic_offsets,
                         force_basic_counts,
                         force_basic_q,
+                        force_beam_column3d_scratch,
                     )
                     var out_values = _select_element_recorder_dofs(values, rec, recorder_dofs_pool)
                     _append_output_at_index(
@@ -3670,7 +4047,16 @@ def run_transient_nonlinear(
                     var elem_index = recorder_element_indices[elem_index_offset + eidx]
                     var elem = typed_elements[elem_index].copy()
                     var values = _element_deformation_for_recorder(
-                        elem_index, elem, ndf, u, typed_nodes
+                        elem_index,
+                        elem,
+                        ndf,
+                        u,
+                        typed_nodes,
+                        uniaxial_defs,
+                        uniaxial_state_defs,
+                        uniaxial_states,
+                        elem_uniaxial_offsets,
+                        elem_uniaxial_state_ids,
                     )
                     var out_values = _select_element_recorder_dofs(values, rec, recorder_dofs_pool)
                     _append_output_at_index(
@@ -3681,6 +4067,24 @@ def run_transient_nonlinear(
             elif rec.type_tag == RecorderTypeTag.NodeReaction:
                 if not record_reactions:
                     abort("internal error: reaction recorder flag mismatch")
+                if not sfi_reactions_updated and len(shell_cache.sfi_wall_indices) > 0:
+                    var reassembled_reactions = not use_solver_internal_for_reaction
+                    if use_solver_internal_for_reaction:
+                        F_int_reaction = F_int.copy()
+                        use_solver_internal_for_reaction = False
+                    _refresh_sfi_reactions(
+                        shell_cache.sfi_wall_indices,
+                        typed_elements,
+                        elem_uniaxial_offsets,
+                        elem_uniaxial_state_ids,
+                        uniaxial_states,
+                        F_int_reaction,
+                        reassembled_reactions,
+                    )
+                    if record_any_element_force:
+                        for e in shell_cache.sfi_wall_indices:
+                            elem_force_cached[e] = False
+                    sfi_reactions_updated = True
                 var node_dof_index_offset = recorder_node_dof_index_offsets[r]
                 var node_file_index_offset = recorder_node_file_index_offsets[r]
                 for nidx in range(rec.node_count):
@@ -3761,7 +4165,9 @@ def run_transient_nonlinear(
                                 force_basic_offsets,
                                 force_basic_counts,
                                 force_basic_q,
-                                shell_cache.continuum,
+                                shell_cache,
+                                layered_shell_section_defs,
+                                force_beam_column3d_scratch,
                             )
                         elem_force_cached[elem_index] = True
                     var file_index = recorder_element_file_indices[elem_file_index_offset + eidx]
@@ -3807,6 +4213,7 @@ def run_transient_nonlinear(
                         force_basic_offsets,
                         force_basic_counts,
                         force_basic_q,
+                        force_beam_column3d_scratch,
                     )
                     var file_index = recorder_element_file_indices[elem_file_index_offset + eidx]
                     _update_envelope(
@@ -3844,6 +4251,9 @@ def run_transient_nonlinear(
                                 1.0,
                                 typed_nodes,
                                 typed_sections_by_id,
+                                fiber_section_defs,
+                                fiber_section_index_by_id,
+                                elem_uniaxial_offsets,
                                 force_basic_offsets,
                                 force_basic_counts,
                                 force_basic_q,
@@ -3915,6 +4325,7 @@ def run_transient_nonlinear(
                 fiber_section_defs,
                 fiber_section3d_defs,
                 shell_cache,
+                force_beam_column3d_scratch,
             )
             step_limit += more_steps
     clear(backend)

@@ -1,6 +1,7 @@
 # Shear–flexure interaction wall from OpenSees 3.7.1 SFI_MVLEM.cpp.
 from elements.mvlem import MVLEMGeometry
-from materials.fsam import PanelVector
+from materials.fsam import FSAMState, PanelVector
+from std.os import abort
 from materials.uniaxial.core import UniMaterialState
 from materials.uniaxial.ops import fsam_set_trial_strain
 
@@ -30,7 +31,6 @@ def sfi_mvlem_response(
     state_ids: List[Int],
     mut states: List[UniMaterialState],
     initial_tangent: Bool = False,
-    committed: Bool = False,
 ) -> SFIMVLEMResponse:
     var result = SFIMVLEMResponse(6 + len(wall.fibers))
     var h = wall.height
@@ -46,14 +46,12 @@ def sfi_mvlem_response(
         var axial_row: List[_] = [0.0, -1.0, -x, 0.0, 1.0, x]
         var eps_y = (-u[1] - x * u[2] + u[4] + x * u[5]) / h
         ref state = states[state_ids[offset + i]]
-        if not committed:
-            fsam_set_trial_strain(state, PanelVector(u[6 + i] / fiber.width, eps_y, gamma, 0.0))
+        fsam_set_trial_strain(state, PanelVector(u[6 + i] / fiber.width, eps_y, gamma, 0.0))
         ref panel = state.fsam[0]
-        var response = panel.committed if committed else panel.trial
-        # The OpenSees element force recorder reads the last assembled force.
-        # Committing a panel can initiate a crack and recompute its stresses.
-        var stress = panel.converged_stress if committed else response.stress
-        var tangent = panel.params.initial_tangent() if initial_tangent else response.tangent.copy()
+        var stress = panel.trial.stress
+        var tangent = (
+            panel.params.initial_tangent() if initial_tangent else panel.trial.tangent.copy()
+        )
 
         # OpenSees uses the three diagonal material moduli for the element
         # tangent. The force still depends on the coupled panel stresses.
@@ -73,3 +71,67 @@ def sfi_mvlem_response(
         for k in range(6):
             result.tangent[j][k] += shear_row[j] * shear_stiffness * shear_row[k]
     return result^
+
+
+def sfi_mvlem_recorded_force(
+    wall: MVLEMGeometry,
+    offset: Int,
+    state_ids: List[Int],
+    mut states: List[UniMaterialState],
+    refresh_for_reaction: Bool = False,
+    assembled_after_commit: Bool = False,
+) -> List[Float64]:
+    # A reaction read refreshes the element's cached resisting force. Return
+    # the change from the converged assembly for adding to the reaction vector.
+    var force: List[Float64] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    var axial_moment = 0.0
+    for i in range(len(wall.fibers)):
+        ref fiber = wall.fibers[i]
+        ref panel = states[state_ids[offset + i]].fsam[0]
+        var stress = panel.converged_stress
+        if refresh_for_reaction:
+            if assembled_after_commit:
+                stress = panel.trial.stress
+            stress = panel.committed.stress - stress
+            panel.converged_stress = panel.committed.stress
+            force.append(stress[0] * (wall.height * fiber.concrete_area / fiber.width))
+        var axial = stress[1] * fiber.concrete_area
+        force[0] -= stress[2] * fiber.concrete_area
+        force[4] += axial
+        axial_moment += axial * fiber.center
+    force[1] = -force[4]
+    force[2] = -force[0] * wall.c * wall.height - axial_moment
+    force[3] = -force[0]
+    force[5] = -force[0] * (1.0 - wall.c) * wall.height + axial_moment
+    return force^
+
+
+def sfi_mvlem_panel_response(panel: FSAMState, response: String) -> List[Float64]:
+    ref result = panel.committed
+    if response == "cracking_angles":
+        return [panel.cracks[1].angle, panel.cracks[2].angle]
+    if response == "strain_stress_steelx" or response == "strain_stress_steely":
+        var i = 0 if response == "strain_stress_steelx" else 1
+        return [result.material_strain[i], result.material_stress[i]]
+    if response == "strain_stress_concrete1" or response == "strain_stress_concrete2":
+        var i = 2 if panel.crack_count == 0 else 4
+        if response == "strain_stress_concrete2":
+            i += 1
+        return [result.material_strain[i], result.material_stress[i]]
+    if response == "strain_stress_interlock1" or response == "strain_stress_interlock2":
+        var i = 1 if response == "strain_stress_interlock1" else 2
+        if i > panel.crack_count:
+            return [0.0, 0.0]
+        return [panel.cracks[i].slip, panel.cracks[i].interlock]
+    var vector: PanelVector
+    if response == "panel_strain":
+        vector = result.strain
+    elif response == "panel_stress":
+        vector = result.stress
+    elif response == "panel_stress_concrete":
+        vector = result.concrete_stress
+    elif response == "panel_stress_steel":
+        vector = result.steel_stress
+    else:
+        abort("unsupported SFI_MVLEM panel response: " + response)
+    return [vector[0], vector[1], vector[2]]

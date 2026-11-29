@@ -1,5 +1,5 @@
 from elements.mvlem import MVLEMFiber, MVLEMGeometry
-from elements.sfi_mvlem import sfi_mvlem_response
+from elements.sfi_mvlem import sfi_mvlem_recorded_force, sfi_mvlem_response
 from materials import UniMaterialDef, UniMaterialState, uniaxial_commit, uniaxial_revert_trial
 from materials.fsam import FSAMParameters, FSAMState
 from materials.uniaxial.core import UniMaterialLeafState
@@ -57,10 +57,19 @@ def main() raises:
     assert_almost_equal(uncracked.force[0], -uncracked.force[3])
     uniaxial_commit(states[0])
     assert_equal(states[0].fsam[0].crack_count, 1)
-    var committed = sfi_mvlem_response(wall, dofs, 0, indices, states, committed=True)
+    var before_reaction = sfi_mvlem_recorded_force(wall, 0, indices, states)
+    assert_almost_equal(before_reaction[0], uncracked.force[0])
+    var reaction_delta = sfi_mvlem_recorded_force(
+        wall, 0, indices, states, refresh_for_reaction=True
+    )
+    var after_reaction = sfi_mvlem_recorded_force(wall, 0, indices, states)
+    assert_almost_equal(after_reaction[0], before_reaction[0] + reaction_delta[0])
+    assert_almost_equal(
+        after_reaction[0], -states[0].fsam[0].committed.stress[2] * wall.fibers[0].concrete_area
+    )
     dofs[3] = -0.01
     _ = sfi_mvlem_response(wall, dofs, 0, indices, states)
     uniaxial_revert_trial(states[0])
     assert_almost_equal(states[0].fsam[0].trial.strain[2], 0.0006, atol=1e-15)
-    var restored = sfi_mvlem_response(wall, dofs, 0, indices, states, committed=True)
-    assert_equal(restored.force[0], committed.force[0])
+    var restored = sfi_mvlem_recorded_force(wall, 0, indices, states)
+    assert_equal(restored[0], after_reaction[0])

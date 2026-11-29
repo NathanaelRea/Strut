@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_layered_shell_wall_cyclic",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/layered_shell_wall_cyclic.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Two-panel layered ShellMITC4 wall with orthogonal rebar under axial compression and cyclic shear. Checks displacements, reactions, global forces and Gauss-point stresses."
+}

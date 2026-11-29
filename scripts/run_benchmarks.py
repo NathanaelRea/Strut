@@ -881,6 +881,7 @@ def _load_direct_tcl_case(case: CaseSpec, repo_root: Path) -> tuple[dict, Path]:
         "parity_tolerance",
         "parity_tolerance_by_category",
         "parity_tolerance_by_recorder",
+        "parity_tolerance_reason",
         "parity_mode",
         "comparison",
     ):

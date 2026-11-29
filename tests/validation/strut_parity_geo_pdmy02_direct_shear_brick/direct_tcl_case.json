@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_pdmy02_direct_shear_brick",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/pdmy02_direct_shear_brick.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Single brick with PressureDependMultiYield02. Starts cyclic shear immediately after switching to the plastic stage."
+}

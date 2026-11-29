@@ -82,6 +82,9 @@ from solver.run_case.load_state import (
     add_uniform_excitation_load,
     set_uniform_excitation_initial_velocity,
     build_active_element_load_state,
+    PlainPatternLoads,
+    add_plain_pattern_nodal_loads,
+    has_plain_pattern_element_loads,
 )
 from solver.time_series import TimeSeriesInput, eval_time_series_input, find_time_series_input
 
@@ -97,6 +100,7 @@ from solver.run_case.helpers import (
     _flush_envelope_outputs,
     _format_values_line,
     _has_recorder_type,
+    _solid_response_for_recorder,
     _drift_value,
     _section_response_for_recorder,
     _update_envelope,
@@ -433,6 +437,7 @@ def run_transient_linear(
     frame_uniaxial_commit_all: Int,
     mut runtime_metrics: RuntimeProfileMetrics,
     mut session: SessionProgress,
+    additional_plain_loads: List[PlainPatternLoads] = [],
 ) raises:
     var dt = analysis.dt
     if dt <= 0.0:
@@ -521,6 +526,9 @@ def run_transient_linear(
             )
         else:
             initial_pattern_scale = 1.0
+    var has_element_loads = len(pattern_element_loads) > 0 or has_plain_pattern_element_loads(
+        additional_plain_loads
+    )
     var active_element_load_state = build_active_element_load_state(
         const_element_loads,
         pattern_element_loads,
@@ -529,6 +537,11 @@ def run_transient_linear(
         elem_id_to_index,
         ndm,
         ndf,
+        additional_plain_loads,
+        0.0,
+        time_series,
+        time_series_values,
+        time_series_times,
     )
     if do_profile:
         var t_reset_start = Int(perf_counter_ns())
@@ -920,7 +933,16 @@ def run_transient_linear(
                         ts_end_us,
                     )
                 _update_active_nodal_load[True](F_const, F_pattern, factor, F_ext_step)
-                if len(pattern_element_loads) > 0:
+                if len(additional_plain_loads) > 0:
+                    add_plain_pattern_nodal_loads(
+                        additional_plain_loads,
+                        t,
+                        time_series,
+                        time_series_values,
+                        time_series_times,
+                        F_ext_step,
+                    )
+                if has_element_loads:
                     active_element_load_state = build_active_element_load_state(
                         const_element_loads,
                         pattern_element_loads,
@@ -929,6 +951,11 @@ def run_transient_linear(
                         elem_id_to_index,
                         ndm,
                         ndf,
+                        additional_plain_loads,
+                        t,
+                        time_series,
+                        time_series_values,
+                        time_series_times,
                     )
                 if do_profile:
                     var t_reset_start = Int(perf_counter_ns())
@@ -939,7 +966,7 @@ def run_transient_linear(
                         PROFILE_FRAME_UNIAXIAL_COPY_RESET,
                         (t_reset_start - t0) // 1000,
                     )
-                if len(pattern_element_loads) > 0:
+                if has_element_loads:
                     invalidate_force_beam_column2d_load_cache(force_beam_column2d_scratch)
                     invalidate_frame3d_assembly_load_cache(force_beam_column3d_scratch)
                 if do_profile:
@@ -1310,21 +1337,28 @@ def run_transient_linear(
                 rec.type_tag == RecorderTypeTag.QuadStress
                 or rec.type_tag == RecorderTypeTag.QuadStrain
                 or rec.type_tag == RecorderTypeTag.QuadState
+                or rec.type_tag == RecorderTypeTag.SfiWallResponse
             ):
                 for eidx in range(rec.element_count):
                     var elem_id = recorder_elements_pool[rec.element_offset + eidx]
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var values = shell_cache.record_quad(
+                    var values = _solid_response_for_recorder(
                         elem_index,
-                        rec.integration_point,
-                        rec.type_tag == RecorderTypeTag.QuadStress,
-                        rec.stress_components,
+                        typed_elements[elem_index],
+                        rec,
                         elem_dof_offsets[elem_index],
                         elem_dof_pool,
                         u,
-                        rec.type_tag == RecorderTypeTag.QuadState,
+                        shell_cache,
+                        typed_nodes,
+                        typed_sections_by_id,
+                        layered_shell_section_defs,
+                        uniaxial_defs,
+                        uniaxial_states,
+                        elem_uniaxial_offsets,
+                        elem_uniaxial_state_ids,
                     )
                     _append_output(
                         transient_output_files,
@@ -1366,7 +1400,9 @@ def run_transient_linear(
                             force_basic_offsets,
                             force_basic_counts,
                             force_basic_q,
-                            shell_cache.continuum,
+                            shell_cache,
+                            layered_shell_section_defs,
+                            force_beam_column3d_scratch,
                         )
                         elem_force_cached[elem_index] = True
                     var line = _format_values_line(elem_force_values[elem_index])
@@ -1404,6 +1440,7 @@ def run_transient_linear(
                         force_basic_offsets,
                         force_basic_counts,
                         force_basic_q,
+                        force_beam_column3d_scratch,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     _append_output(
@@ -1448,7 +1485,16 @@ def run_transient_linear(
                     var elem_index = elem_id_to_index[elem_id]
                     var elem = typed_elements[elem_index].copy()
                     var values = _element_deformation_for_recorder(
-                        elem_index, elem, ndf, u, typed_nodes
+                        elem_index,
+                        elem,
+                        ndf,
+                        u,
+                        typed_nodes,
+                        uniaxial_defs,
+                        uniaxial_state_defs,
+                        uniaxial_states,
+                        elem_uniaxial_offsets,
+                        elem_uniaxial_state_ids,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     _append_output(
@@ -1518,7 +1564,9 @@ def run_transient_linear(
                             force_basic_offsets,
                             force_basic_counts,
                             force_basic_q,
-                            shell_cache.continuum,
+                            shell_cache,
+                            layered_shell_section_defs,
+                            force_beam_column3d_scratch,
                         )
                         elem_force_cached[elem_index] = True
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
@@ -1562,6 +1610,7 @@ def run_transient_linear(
                         force_basic_offsets,
                         force_basic_counts,
                         force_basic_q,
+                        force_beam_column3d_scratch,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     _update_envelope(
@@ -1675,6 +1724,7 @@ def run_transient_linear(
                 fiber_section_defs,
                 fiber_section3d_defs,
                 shell_cache,
+                force_beam_column3d_scratch,
             )
             step_limit += more_steps
     clear(backend)
