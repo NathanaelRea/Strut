@@ -89,6 +89,7 @@ from solver.assembly import (
     assemble_link_stiffness_native,
     assemble_internal_forces_typed_soa,
     assemble_zero_length_damping_secstif_sparse,
+    assemble_zero_length_trial_material_damping,
     assemble_zero_length_damping_sparse,
 )
 from solver.sparse_pattern import (
@@ -206,6 +207,16 @@ def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Boo
         if elem.exclude_frame_rayleigh:
             return True
         if elem.type == "zeroLengthND" or elem.type == "beamColumnJoint" or elem.type == "Joint2D":
+            return True
+        if (
+            elem.type_tag == ElementTypeTag.ZeroLengthContact2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthContact3D
+            or elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex
+            or elem.type_tag == ElementTypeTag.ASDEmbeddedNode
+            or elem.type_tag == ElementTypeTag.PileToe3D
+        ):
             return True
         if (
             elem.type_tag == ElementTypeTag.ZeroLength
@@ -1249,7 +1260,7 @@ def _assemble_link_filter_pair(
     mut mats: TransientSparseMatrices,
     typed_nodes: List[NodeInput],
     typed_elements: List[ElementInput],
-    shell_cache: SurfaceAssemblyCache,
+    mut shell_cache: SurfaceAssemblyCache,
     zero_length_elem_indices: List[Int],
     two_node_link_elem_indices: List[Int],
     ndf: Int,
@@ -1296,6 +1307,35 @@ def _assemble_link_filter_pair(
         mats.assembler,
     )
     mats.assembler.add_excluded_frame_tangents(elem_dof_offsets, elem_free_pool)
+    var matrix: List[Float64] = []
+    for e in shell_cache.zero_length_contact_elements:
+        if typed_elements[e].type_tag == ElementTypeTag.ASDEmbeddedNode:
+            mats.assembler.add_element_matrix_flat(
+                e,
+                elem_free_pool,
+                elem_dof_offsets[e],
+                typed_elements[e].dof_count,
+                shell_cache.penalty_matrices[shell_cache.penalty_matrix_index[e]],
+            )
+            continue
+        if (
+            typed_elements[e].type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+            or typed_elements[e].type_tag == ElementTypeTag.ZeroLengthInterface2D
+        ):
+            _ = shell_cache.evaluate_segment_contact(e, u, True, matrix)
+        else:
+            _ = shell_cache.evaluate_zero_length_contact(e, u, True, matrix)
+        mats.assembler.add_element_matrix_flat(
+            e, elem_free_pool, elem_dof_offsets[e], typed_elements[e].dof_count, matrix
+        )
+    for e in shell_cache.pile_toe_elements:
+        mats.assembler.add_element_matrix_flat(
+            e,
+            elem_free_pool,
+            elem_dof_offsets[e],
+            6,
+            shell_cache.penalty_matrices[shell_cache.penalty_matrix_index[e]],
+        )
     swap(mats.assembler.values, mats.k_link_all)
     var support_link_all = mats.assembler.support_values.copy()
     swap(mats.assembler.values, mats.k_link_rayleigh)
@@ -1958,6 +1998,7 @@ def run_transient_nonlinear(
         swap(mats.assembler.values, mats.c_boundary)
         swap(mats.assembler.support_values, mats.support_c_boundary)
 
+    mats.prepare_pile_toe_damping(shell_cache, elem_free_pool, elem_dof_offsets, beta_sum)
     var need_comm_tangent = rayleigh_beta_k_comm != 0.0
     var rayleigh_wall_indices: List[Int] = []
     if need_comm_tangent or rayleigh_beta_k_init != 0.0:
@@ -2040,6 +2081,8 @@ def run_transient_nonlinear(
     mats.use_k_comm_damp = need_comm_damp_tangent
     mats.has_c_zero_length = has_linear_material_damping
     mats.has_effective_damping = has_effective_damping
+    if has_trial_material_damping:
+        zero_values(mats.c_trial_material, mats.nnz())
     zero_values(mats.k_tangent, mats.nnz())
     if need_link_rayleigh_filter:
         zero_values(mats.k_link_all, mats.nnz())
@@ -3187,6 +3230,26 @@ def run_transient_nonlinear(
                             constraints_end_us,
                         )
                 reaction_internal_current = True
+                if has_trial_material_damping and need_tangent_matrix:
+                    var support_tangent = mats.assembler.support_values.copy()
+                    swap(mats.assembler.values, mats.c_trial_material)
+                    assemble_zero_length_trial_material_damping(
+                        typed_nodes,
+                        typed_elements,
+                        zero_length_elem_indices,
+                        ndf,
+                        ndm,
+                        uniaxial_states,
+                        elem_uniaxial_offsets,
+                        elem_uniaxial_counts,
+                        elem_uniaxial_state_ids,
+                        elem_dof_offsets,
+                        elem_free_pool,
+                        k_flat_scratch,
+                        mats.assembler,
+                    )
+                    swap(mats.assembler.values, mats.c_trial_material)
+                    mats.assembler.support_values = support_tangent^
                 if need_link_rayleigh_filter:
                     _assemble_link_filter_pair(
                         mats,
@@ -4314,6 +4377,7 @@ def run_transient_nonlinear(
                 t, time_series, time_series_values, time_series_times
             )
         _uniaxial_commit_active_states(uniaxial_states, elem_uniaxial_state_ids)
+        shell_cache.commit_zero_length_contacts(u)
         for i in range(len(shell_cache.pml_elements)):
             ref entry = shell_cache.pml_elements[i]
             entry.commit_step(u, elem_dof_pool, elem_dof_offsets[entry.element])
@@ -4648,6 +4712,8 @@ def run_transient_nonlinear(
                         force_basic_counts,
                         force_basic_q,
                         force_beam_column3d_scratch,
+                        shell_cache,
+                        rec.local_element_response,
                         velocity=v,
                     )
                     var out_values = _select_element_recorder_dofs(values, rec, recorder_dofs_pool)
@@ -4873,6 +4939,8 @@ def run_transient_nonlinear(
                         force_basic_counts,
                         force_basic_q,
                         force_beam_column3d_scratch,
+                        shell_cache,
+                        rec.local_element_response,
                         velocity=v,
                     )
                     var file_index = recorder_element_file_indices[elem_file_index_offset + eidx]

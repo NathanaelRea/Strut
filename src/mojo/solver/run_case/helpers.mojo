@@ -121,6 +121,8 @@ def _elem_dof(elem: ElementInput, idx: Int) -> Int:
         return 6 * (elem.wall_internal_node_start + idx - 24)
     if elem.pml_dofs:
         return elem.pml_dofs.value()[idx]
+    if elem.variable_dofs:
+        return elem.variable_dofs.value()[idx]
     if elem.type_tag == ElementTypeTag.SFIMVLEM and idx >= 6:
         return 3 * (elem.wall_internal_node_start + idx - 6)
     if idx == 0:
@@ -1512,9 +1514,23 @@ def _zero_length_element_force_global(
         var def_index = uniaxial_state_defs[state_index]
         var mat_def = uniaxial_defs[def_index]
         ref state = uniaxial_states[state_index]
-        _evaluate_uniaxial_for_recorder(mat_def, state, strain, rate, 0.0)
+        var force = state.sig_t
+        if len(state.liquefied_spring) > 0:
+            force = state.liquefied_spring[0].reported_stress(
+                mat_def.mat_type == UniMaterialTypeTag.PyLiq1,
+                state.py_tz_qz,
+                mat_def.p1,
+                mat_def.p4,
+                rate,
+            )
+        elif mat_def.mat_type != UniMaterialTypeTag.PySimple3:
+            if mat_def.mat_type == UniMaterialTypeTag.PySimple2:
+                uniaxial_set_trial_strain_rate(mat_def, state, strain, rate, 0.0)
+            else:
+                _evaluate_uniaxial_for_recorder(mat_def, state, strain, rate, 0.0)
+            force = state.sig_t
         for i in range(elem.dof_count):
-            f_elem[i] += row[i] * state.sig_t
+            f_elem[i] += row[i] * force
     return f_elem^
 
 
@@ -1571,8 +1587,22 @@ def _zero_length_basic_force_for_recorder(
         var def_index = uniaxial_state_defs[state_index]
         var mat_def = uniaxial_defs[def_index]
         ref state = uniaxial_states[state_index]
-        _evaluate_uniaxial_for_recorder(mat_def, state, strain, rate, 0.0)
-        q_basic[m] = state.sig_t
+        var force = state.sig_t
+        if len(state.liquefied_spring) > 0:
+            force = state.liquefied_spring[0].reported_stress(
+                mat_def.mat_type == UniMaterialTypeTag.PyLiq1,
+                state.py_tz_qz,
+                mat_def.p1,
+                mat_def.p4,
+                rate,
+            )
+        elif mat_def.mat_type != UniMaterialTypeTag.PySimple3:
+            if mat_def.mat_type == UniMaterialTypeTag.PySimple2:
+                uniaxial_set_trial_strain_rate(mat_def, state, strain, rate, 0.0)
+            else:
+                _evaluate_uniaxial_for_recorder(mat_def, state, strain, rate, 0.0)
+            force = state.sig_t
+        q_basic[m] = force
     return q_basic^
 
 
@@ -3820,6 +3850,40 @@ def _element_force_global_for_recorder(
         return surface.lysmer_triangles[surface.lysmer_triangle_index[elem_index]].record(
             displacement
         )
+    if elem.type_tag == ElementTypeTag.ASDEmbeddedNode:
+        ref stiffness = surface.penalty_matrices[surface.penalty_matrix_index[elem_index]]
+        var size = elem.dof_count
+        var force = List[Float64](capacity=size)
+        for i in range(size):
+            var total = 0.0
+            for j in range(size):
+                total += stiffness[i * size + j] * u[_elem_dof(elem, j)]
+            force.append(total)
+        return force^
+    if elem.type_tag == ElementTypeTag.PileToe3D:
+        ref stiffness = surface.penalty_matrices[surface.penalty_matrix_index[elem_index]]
+        var reaction = List[Float64](capacity=6)
+        for i in range(6):
+            reaction.append(-stiffness[i * 6 + i] * u[_elem_dof(elem, i)])
+        return reaction^
+    if elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex:
+        return surface.committed_asd_contact_force(elem_index)
+    if (
+        elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+        or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
+    ):
+        var scratch: List[Float64] = []
+        return surface.evaluate_segment_contact(elem_index, u, False, scratch)
+    if (
+        elem.type_tag == ElementTypeTag.ZeroLengthContact2D
+        or elem.type_tag == ElementTypeTag.ZeroLengthContact3D
+    ):
+        var scratch: List[Float64] = []
+        var local_force = surface.evaluate_zero_length_contact(elem_index, u, False, scratch)
+        var force = List[Float64](capacity=elem.dof_count)
+        for i in range(elem.dof_count):
+            force.append(local_force[i])
+        return force^
     if elem.type_tag == ElementTypeTag.Continuum:
         return surface.continuum.resisting_force(elem_index, u)
     if elem.type_tag == ElementTypeTag.Shell and elem.type == "shell":
@@ -4087,8 +4151,17 @@ def _element_local_force_for_recorder(
     force_basic_counts: List[Int],
     mut force_basic_q: List[Float64],
     mut frame3d: Frame3dAssemblyScratch,
+    surface: SurfaceAssemblyCache,
+    response: String = "",
     velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
+    if elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex:
+        return surface.asd_contact_response(elem_index, response)
+    if (
+        elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+        or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
+    ):
+        return surface.segment_contact_response(elem_index, response, u)
     if elem.type_tag == ElementTypeTag.Bearing:
         var id = elem_uniaxial_state_ids[elem_uniaxial_offsets[elem_index]]
         ref history = uniaxial_states[id].bearing_history[0]

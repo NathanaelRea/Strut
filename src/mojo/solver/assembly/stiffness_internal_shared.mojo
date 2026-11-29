@@ -250,6 +250,8 @@ def _elem_dof(elem: ElementInput, idx: Int) -> Int:
         return 6 * (elem.wall_internal_node_start + idx - 24)
     if elem.pml_dofs:
         return elem.pml_dofs.value()[idx]
+    if elem.variable_dofs:
+        return elem.variable_dofs.value()[idx]
     if elem.type_tag == ElementTypeTag.SFIMVLEM and idx >= 6:
         return 3 * (elem.wall_internal_node_start + idx - 6)
     if idx == 0:

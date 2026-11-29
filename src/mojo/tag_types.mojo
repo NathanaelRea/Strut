@@ -11,6 +11,13 @@ struct ElementTypeTag:
     comptime SFIMVLEM = 28
     comptime CatenaryCable = 29
     comptime BeamContact2D = 30
+    comptime ZeroLengthContact2D = 37
+    comptime ZeroLengthContact3D = 38
+    comptime ZeroLengthContactNTS2D = 39
+    comptime ZeroLengthContactASDimplex = 40
+    comptime ZeroLengthInterface2D = 41
+    comptime PileToe3D = 42
+    comptime ASDEmbeddedNode = 43
     comptime FourNodeQuad = 8
     comptime Shell = 9
     comptime ZeroLengthSection = 10
@@ -258,6 +265,12 @@ struct UniMaterialTypeTag:
     comptime Hertzdamp = 52
     comptime CoulombDamper = 53
     comptime Damper = 54
+    comptime PySimple2 = 55
+    comptime PySimple3 = 56
+    comptime PyLiq1 = 57
+    comptime TzLiq1 = 58
+    comptime QbSandCPT = 59
+    comptime TzSandCPT = 60
 
 
 struct NonlinearAlgorithmMode:

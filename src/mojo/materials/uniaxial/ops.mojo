@@ -25,6 +25,8 @@ from materials.uniaxial.multilinear import elastic_multilinear_response
 from materials.uniaxial.elastic_pp import elastic_pp_set_trial
 from materials.uniaxial.elastic_bilin import elastic_bilin_set_trial
 from materials.uniaxial.hardening import hardening_set_trial
+from materials.uniaxial.sand_cpt import sand_cpt_response, SAND_CPT_STRAIN_TOLERANCE
+from materials.uniaxial.py_simple3 import py_simple3_response
 from materials.uniaxial.py_simple1 import py_simple1_set_trial
 from materials.uniaxial.qz_simple1 import qz_simple1_set_trial
 from materials.uniaxial.hysteretic import hysteretic_asym_set_trial, hysteretic_smooth_set_trial
@@ -173,7 +175,10 @@ def uniaxial_set_trial_strain_concrete02(
 
 
 def uniaxial_set_trial_strain_py_simple1(
-    mat_def: UniMaterialDefinition, mut state: UniMaterialPointState, eps: Float64
+    mat_def: UniMaterialDefinition,
+    mut state: UniMaterialPointState,
+    eps: Float64,
+    strain_rate: Float64 = 0.0,
 ):
     py_simple1_set_trial(
         mat_def.p0,
@@ -186,6 +191,9 @@ def uniaxial_set_trial_strain_py_simple1(
         state.tangent_t,
         state.py_tz_qz,
         eps,
+        mat_def.mat_type == UniMaterialTypeTag.PySimple2,
+        strain_rate,
+        state.eps_c,
     )
 
 
@@ -294,7 +302,30 @@ def _set_trial_component(
     if mat_def.mat_type == UniMaterialTypeTag.Hysteretic:
         _hysteretic_set_trial(mat_def, state, eps)
         return
-    if mat_def.mat_type == UniMaterialTypeTag.PySimple1:
+    if (
+        mat_def.mat_type == UniMaterialTypeTag.QbSandCPT
+        or mat_def.mat_type == UniMaterialTypeTag.TzSandCPT
+    ):
+        if abs(state.eps_t - eps) < SAND_CPT_STRAIN_TOLERANCE:
+            return
+        state.eps_t = eps
+        if eps <= 0.0 and mat_def.mat_type == UniMaterialTypeTag.QbSandCPT:
+            state.sig_t = 0.0
+            state.tangent_t = 0.0
+        else:
+            ref points = mat_def.points.value()[]
+            var count = len(
+                points
+            ) // 2 if mat_def.mat_type == UniMaterialTypeTag.TzSandCPT else len(points)
+            var start = count if eps <= 0.0 else 0
+            var response = sand_cpt_response(points, eps, start, count)
+            state.sig_t = response[0]
+            state.tangent_t = response[1]
+        return
+    if (
+        mat_def.mat_type == UniMaterialTypeTag.PySimple1
+        or mat_def.mat_type == UniMaterialTypeTag.PySimple2
+    ):
         uniaxial_set_trial_strain_py_simple1(mat_def, state, eps)
         return
     if mat_def.mat_type == UniMaterialTypeTag.TzSimple1:
@@ -553,6 +584,53 @@ def _set_trial_with_rate(
             state.tangent_t = mat_def.p0
     elif mat_def.mat_type == UniMaterialTypeTag.ViscousDamper:
         uniaxial_set_trial_strain_viscous_damper(mat_def, state, eps, strain_rate, dt)
+    elif mat_def.mat_type == UniMaterialTypeTag.PySimple2:
+        uniaxial_set_trial_strain_py_simple1(mat_def, state, eps, strain_rate)
+    elif (
+        mat_def.mat_type == UniMaterialTypeTag.PyLiq1
+        or mat_def.mat_type == UniMaterialTypeTag.TzLiq1
+    ):
+        var stage = state.liquefied_spring[0].stage
+        var mean_stress = state.liquefied_spring[0].mean_stress
+        var response = state.liquefied_spring[0].update(
+            mat_def.mat_type == UniMaterialTypeTag.PyLiq1,
+            mat_def.p0,
+            mat_def.p1,
+            mat_def.p2,
+            mat_def.p3,
+            mat_def.p4,
+            mat_def.p5,
+            state.py_tz_qz,
+            eps,
+            state.eps_c,
+            strain_rate,
+            stage,
+            mean_stress,
+        )
+        state.eps_t = eps
+        state.sig_t = response.stress
+        state.tangent_t = response.tangent
+    elif mat_def.mat_type == UniMaterialTypeTag.PySimple3:
+        var previous_trial = state.py_simple3[1]
+        var result = py_simple3_response(
+            mat_def.p0,
+            mat_def.p1,
+            mat_def.p2,
+            mat_def.p3,
+            mat_def.p4,
+            state.py_simple3[0],
+            previous_trial,
+            state.eps_c,
+            state.sig_c,
+            state.tangent_c,
+            eps,
+            strain_rate,
+            dt,
+        )
+        state.eps_t = result[0]
+        state.sig_t = result[1]
+        state.tangent_t = result[2]
+        state.py_simple3[1] = result[3]
     elif mat_def.mat_type == UniMaterialTypeTag.ElasticMultiLinear:
         var response = elastic_multilinear_response(
             mat_def.points.value()[],
@@ -905,6 +983,10 @@ def _commit_point[keep_fatigue_stress: Bool = False](mut state: UniMaterialPoint
     if len(state.bilin_history) != 0:
         state.bilin_history[0] = state.bilin_history[1]
         state.bilin_has_commit = True
+    if len(state.py_simple3) > 0:
+        state.py_simple3[0] = state.py_simple3[1]
+    if len(state.liquefied_spring) > 0:
+        state.liquefied_spring[0].commit()
     if state.has_py_tz_qz:
         state.py_tz_qz.commit()
 
@@ -977,6 +1059,10 @@ def _revert_point(mut state: UniMaterialPointState):
     state.hysteretic_t = state.hysteretic_c
     if len(state.bilin_history) != 0:
         state.bilin_history[1] = state.bilin_history[0]
+    if len(state.py_simple3) > 0:
+        state.py_simple3[1] = state.py_simple3[0]
+    if len(state.liquefied_spring) > 0:
+        state.liquefied_spring[0].revert()
     if state.has_py_tz_qz:
         state.py_tz_qz.revert_trial()
 

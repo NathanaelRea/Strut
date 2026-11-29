@@ -102,6 +102,7 @@ from solver.run_case.load_state import (
     build_active_element_load_state,
     build_active_nodal_load,
 )
+from materials.uniaxial.core import CoupledForceHistory, UniMaterialState
 from solver.run_case.loader import load_case_state_from_input, resolve_uniform_excitations
 from solver.run_case.precheck import precheck_case_input_native
 from solver.run_case.quad_stage_domain import QuadStageDomain
@@ -1197,9 +1198,21 @@ def run_case_input(
                 has_removed_entities = True
             if stage.has_initial_state_reset:
                 if len(shell_cache.quads) + len(shell_cache.contacts) + len(
-                    frame2d_elem_indices
-                ) != len(typed_elements):
+                    shell_cache.up_quads
+                ) + len(frame2d_elem_indices) + len(zero_length_elem_indices) != len(
+                    typed_elements
+                ):
                     abort("InitialStateAnalysis reset requires a planar quad/beam/contact domain")
+                for e in zero_length_elem_indices:
+                    for i in range(elem_uniaxial_counts[e]):
+                        var p = elem_uniaxial_state_ids[elem_uniaxial_offsets[e] + i]
+                        ref definition = uniaxial_defs[uniaxial_state_defs[p]]
+                        var reset = UniMaterialState(definition)
+                        if uniaxial_states[p].coupled_force:
+                            reset.coupled_force = CoupledForceHistory()
+                        uniaxial_states[p] = reset^
+                shell_cache.py_liq_stage = 0
+                shell_cache.tz_liq_stage = 0
                 for e in frame2d_elem_indices:
                     ref beam = typed_elements[e]
                     if typed_sections_by_id[beam.section].type != "ElasticSection2d":
@@ -1210,8 +1223,12 @@ def run_case_input(
 
                 if stage.capture_initial_state:
                     shell_cache.capture_initial_state()
-                u = _zero_nodal_force_vector(total_dofs)
-                transient_state = TransientState(total_dofs, len(recorders))
+                if stage.preserve_newmark_on_initial_state_reset:
+                    for i in range(len(transient_state.next_sample_times)):
+                        transient_state.next_sample_times[i] = 0.0
+                else:
+                    u = _zero_nodal_force_vector(total_dofs)
+                    transient_state = TransientState(total_dofs, len(recorders))
                 committed_pattern_scale = 0.0
                 for i in range(len(force_basic_q)):
                     force_basic_q[i] = 0.0
@@ -1240,7 +1257,14 @@ def run_case_input(
                     material.base_material if material.type
                     == "InitialStateAnalysisWrapper" else update.material
                 )
-                if material.type == "stressDensity":
+                if material.type == "PyLiq1" or material.type == "TzLiq1":
+                    if update.stage != 0 and update.stage != 1:
+                        abort("liquefied spring material stage must be 0 or 1")
+                    if material.type == "PyLiq1":
+                        shell_cache.py_liq_stage = update.stage
+                    else:
+                        shell_cache.tz_liq_stage = update.stage
+                elif material.type == "stressDensity":
                     shell_cache.update_stress_density_stage(update.stage)
                 elif material.pm4sand:
                     shell_cache.update_pm4sand_stage(
@@ -1419,6 +1443,10 @@ def run_case_input(
                     time_series_values,
                     time_series_times,
                 )
+                if shell_cache.has_liq_stress_series:
+                    shell_cache.liq_time_series = time_series.copy()
+                    shell_cache.liq_series_values = time_series_values.copy()
+                    shell_cache.liq_series_times = time_series_times.copy()
 
             var has_stage_loads = len(stage.loads) > 0
             var has_stage_element_loads = len(stage.element_loads) > 0
@@ -2749,6 +2777,8 @@ def run_case_input(
                         force_basic_counts,
                         force_basic_q,
                         frame3d_scratch,
+                        shell_cache,
+                        rec.local_element_response,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     var file_path = output_file_path(out_dir, filename)
@@ -2899,6 +2929,8 @@ def run_case_input(
                         force_basic_counts,
                         force_basic_q,
                         frame3d_scratch,
+                        shell_cache,
+                        rec.local_element_response,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     _update_envelope(

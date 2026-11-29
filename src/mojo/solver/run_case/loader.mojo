@@ -743,6 +743,8 @@ def _elem_dof(elem: ElementInput, idx: Int) -> Int:
         return 6 * (elem.wall_internal_node_start + idx - 24)
     if elem.pml_dofs:
         return elem.pml_dofs.value()[idx]
+    if elem.variable_dofs:
+        return elem.variable_dofs.value()[idx]
     if elem.type_tag == ElementTypeTag.SFIMVLEM and idx >= 6:
         return node_dof_index(elem.wall_internal_node_start + idx - 6, 1, 3)
     if idx == 0:
@@ -1225,6 +1227,16 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             porous_atmospheric = material.porous_atmospheric
     for i in range(len(materials)):
         ref wrapper = typed_materials_by_id[i]
+        if wrapper.type == "FluidSolidPorous":
+            if wrapper.base_material < 0 or wrapper.soil_dimensions != 2:
+                abort("FluidSolidPorous requires a 2D multi-yield soil material")
+            ref base = materials[wrapper.base_material]
+            if base.soil_dimensions != 2 or (base.pimy_index < 0 and base.pdmy_index < 0):
+                abort("FluidSolidPorous requires a 2D multi-yield soil material")
+            wrapper.pimy_index = base.pimy_index
+            wrapper.pdmy_index = base.pdmy_index
+            wrapper.rho = base.rho
+            wrapper.porous_atmospheric = porous_atmospheric
         if wrapper.type == "InitialStateAnalysisWrapper":
             if wrapper.base_material < 0 or wrapper.soil_dimensions != 2:
                 abort("InitialStateAnalysisWrapper requires a 2D multi-yield soil material")
@@ -1361,11 +1373,13 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             )
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
             uniaxial_defs.append(mat_def)
-        elif mat_type == "PySimple1" or mat_type == "TzSimple1" or mat_type == "QzSimple1":
+        elif mat_type in ("PySimple1", "PySimple2", "TzSimple1", "QzSimple1"):
             var tag = UniMaterialTypeTag.PySimple1
             var p3 = mat.soil_drag_or_suction
             var p4 = mat.soil_dashpot
-            if mat_type == "TzSimple1":
+            if mat_type == "PySimple2":
+                tag = UniMaterialTypeTag.PySimple2
+            elif mat_type == "TzSimple1":
                 tag = UniMaterialTypeTag.TzSimple1
                 p3 = mat.soil_dashpot
                 p4 = 0.0
@@ -1663,6 +1677,11 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "SteelBRB"
             or mat_type == "SteelMP"
             or mat_type == "BoucWen"
+            or mat_type == "PySimple3"
+            or mat_type == "PyLiq1"
+            or mat_type == "TzLiq1"
+            or mat_type == "QbSandCPT"
+            or mat_type == "TzSandCPT"
             or mat_type == "SelfCentering"
             or mat_type == "HystereticSM"
             or mat_type == "IMKBilin"
@@ -1698,6 +1717,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "PressureDependMultiYield02"
             or mat_type == "PressureDependMultiYield03"
             or mat_type == "InitialStateAnalysisWrapper"
+            or mat_type == "FluidSolidPorous"
             or mat_type == "ContactMaterial2D"
             or mat_type == "PlaneStressUserMaterial"
             or mat_type == "ConcreteS"
@@ -2000,6 +2020,24 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         elem_ids[i] = eid
         _ensure_id_slot(elem_id_to_index, eid)
         elem_id_to_index[eid] = i
+
+    for i in range(len(uniaxial_defs)):
+        ref definition = uniaxial_defs[i]
+        if (
+            definition.mat_type == UniMaterialTypeTag.PyLiq1
+            or definition.mat_type == UniMaterialTypeTag.TzLiq1
+        ):
+            if definition.p8 < 0.0:
+                definition.p6 = Float64(
+                    _remap_compact_index_or_abort(
+                        Int(definition.p6), elem_id_to_index, "adjacent soil element"
+                    )
+                )
+                definition.p7 = Float64(
+                    _remap_compact_index_or_abort(
+                        Int(definition.p7), elem_id_to_index, "adjacent soil element"
+                    )
+                )
 
     for i in range(elem_count):
         var elem = typed_elements[i].copy()
@@ -2762,8 +2800,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             if elem.material < 0 or elem.material >= len(typed_materials_by_id):
                 abort("u-p quadrilateral material not found")
             ref mat = typed_materials_by_id[elem.material]
-            if mat.type == "InitialStateAnalysisWrapper":
-                abort("InitialStateAnalysisWrapper requires a fourNodeQuad")
+            if mat.type == "InitialStateAnalysisWrapper" and elem.type != "SSPquadUP":
+                abort("InitialStateAnalysisWrapper requires a fourNodeQuad or SSPquadUP")
             if (
                 mat.type != "ElasticIsotropic"
                 and not mat.bounding_cam_clay
@@ -2944,6 +2982,96 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 elem.solid_extra_nodes = nodes^
             elem.dof_count = ndm * elem.node_count
             continuum_indices.append(i)
+        elif elem.type_tag == ElementTypeTag.ASDEmbeddedNode:
+            if ndm != 2 and ndm != 3:
+                abort("ASDEmbeddedNodeElement requires a planar or spatial model")
+            if ndm == 2 and elem.node_count == 5:
+                abort("ASDEmbeddedNodeElement tetrahedral support requires three dimensions")
+            var dofs: List[Int] = []
+            for j in range(elem.node_count):
+                var node = _elem_node(elem, j)
+                var count = typed_nodes[node].ndf
+                if (ndm == 2 and count != 2 and count != 3) or (
+                    ndm == 3 and count != 3 and count != 4 and count != 6
+                ):
+                    abort("unsupported node DOF count for ASDEmbeddedNodeElement")
+                for d in range(count):
+                    dofs.append(node_dof_index(node, d + 1, ndf))
+            elem.dof_count = len(dofs)
+            elem.variable_dofs = dofs^
+        elif elem.type_tag == ElementTypeTag.PileToe3D:
+            if ndm != 3 or typed_nodes[elem.node_index_1].ndf != 6:
+                abort("PileToe3D requires a spatial toe node with six DOFs")
+            if elem.geom_tag == GeomTransfTag.Unknown:
+                abort("PileToe3D requires a supported three-dimensional coordinate transformation")
+            # Only the toe node participates in the element equations.
+            elem.node_count = 1
+            elem.dof_count = 6
+            for d in range(6):
+                _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
+        elif elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex:
+            var count = 0
+            for node in [elem.node_index_1, elem.node_index_2]:
+                var dofs = typed_nodes[node].ndf
+                if ndm == 2:
+                    if dofs != 2 and dofs != 3:
+                        abort("planar zeroLengthContactASDimplex nodes require two or three DOFs")
+                elif ndm == 3:
+                    if dofs != 3 and dofs != 4 and dofs != 6:
+                        abort(
+                            "spatial zeroLengthContactASDimplex nodes require three, four, or six"
+                            " DOFs"
+                        )
+                else:
+                    abort("zeroLengthContactASDimplex requires two or three dimensions")
+                for d in range(dofs):
+                    _set_elem_dof(elem, count, node_dof_index(node, d + 1, ndf))
+                    count += 1
+            elem.dof_count = count
+        elif (
+            elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
+        ):
+            if ndm != 2:
+                abort("segment contact requires a planar model")
+            if elem.solid_extra_nodes:
+                var nodes = elem.solid_extra_nodes.value().copy()
+                for j in range(len(nodes)):
+                    nodes[j] = _remap_compact_index_or_abort(nodes[j], id_to_index, "contact node")
+                elem.solid_extra_nodes = nodes^
+            var dofs: List[Int] = []
+            for j in range(elem.node_count):
+                var node = _elem_node(elem, j)
+                var count = (
+                    elem.contact_secondary_dof if j
+                    < elem.contact_secondary_count else elem.contact_primary_dof
+                )
+                if typed_nodes[node].ndf != count:
+                    abort("segment contact node DOF count does not match its group")
+                for d in range(count):
+                    dofs.append(node_dof_index(node, d + 1, ndf))
+            elem.dof_count = len(dofs)
+            elem.variable_dofs = dofs^
+        elif elem.type_tag == ElementTypeTag.ZeroLengthContact3D:
+            if (
+                ndm != 3
+                or typed_nodes[elem.node_index_1].ndf != 3
+                or typed_nodes[elem.node_index_2].ndf != 3
+            ):
+                abort("zeroLengthContact3D requires three translational DOFs at each node")
+            elem.dof_count = 6
+            for d in range(3):
+                _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
+                _set_elem_dof(elem, d + 3, node_dof_index(elem.node_index_2, d + 1, ndf))
+        elif elem.type_tag == ElementTypeTag.ZeroLengthContact2D:
+            ref first = typed_nodes[elem.node_index_1]
+            ref second = typed_nodes[elem.node_index_2]
+            if ndm != 2 or first.ndf != second.ndf or (first.ndf != 2 and first.ndf != 3):
+                abort("zeroLengthContact2D requires planar nodes with matching DOFs")
+            elem.dof_count = 2 * first.ndf
+            for d in range(first.ndf):
+                _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
+                _set_elem_dof(elem, d + first.ndf, node_dof_index(elem.node_index_2, d + 1, ndf))
         elif elem.type_tag == ElementTypeTag.BeamContact2D:
             if ndm != 2 or ndf != 3 or elem.node_count != 4:
                 abort(
@@ -3220,6 +3348,13 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or elem.type_tag == ElementTypeTag.PML
             or elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary
             or elem.type_tag == ElementTypeTag.LysmerTriangle
+            or elem.type_tag == ElementTypeTag.ZeroLengthContact2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthContact3D
+            or elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex
+            or elem.type_tag == ElementTypeTag.PileToe3D
+            or elem.type_tag == ElementTypeTag.ASDEmbeddedNode
         ):
             quad_elem_indices.append(e)
         elif elem.type_tag == ElementTypeTag.Shell:
@@ -3747,6 +3882,17 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
 
     var shell_cache = SurfaceAssemblyCache()
     shell_cache.coupled_sections.prepare(typed_elements, typed_sections_by_id)
+    for definition in uniaxial_defs:
+        if (
+            definition.mat_type == UniMaterialTypeTag.PyLiq1
+            or definition.mat_type == UniMaterialTypeTag.TzLiq1
+        ):
+            shell_cache.has_liquefied_springs = True
+            if definition.p8 >= 0.0 and not shell_cache.has_liq_stress_series:
+                shell_cache.liq_time_series = input.time_series.copy()
+                shell_cache.liq_series_values = input.time_series_values.copy()
+                shell_cache.liq_series_times = input.time_series_times.copy()
+                shell_cache.has_liq_stress_series = True
     for e in range(len(typed_elements)):
         if (
             typed_elements[e].type_tag == ElementTypeTag.SFIMVLEM
@@ -3762,6 +3908,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         typed_materials_by_id,
         elem_node_offsets,
         elem_node_pool,
+        ndm,
     )
     shell_cache.continuum.prepare(
         continuum_indices,
@@ -3941,6 +4088,13 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or elem.type_tag == ElementTypeTag.PML
             or elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary
             or elem.type_tag == ElementTypeTag.LysmerTriangle
+            or elem.type_tag == ElementTypeTag.ZeroLengthContact2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthContact3D
+            or elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex
+            or elem.type_tag == ElementTypeTag.PileToe3D
+            or elem.type_tag == ElementTypeTag.ASDEmbeddedNode
         ):
             continue
         if elem.type_tag == ElementTypeTag.Tri31:

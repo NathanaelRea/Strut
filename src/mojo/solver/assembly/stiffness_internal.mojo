@@ -86,7 +86,7 @@ from sections import (
     fiber_section2d_set_trial_from_offset,
     fiber_section3d_set_trial_from_offset,
 )
-from tag_types import BeamIntegrationTag, ElementTypeTag, GeomTransfTag
+from tag_types import BeamIntegrationTag, ElementTypeTag, GeomTransfTag, UniMaterialTypeTag
 
 
 def _initial_fiber_section_tangent(
@@ -737,6 +737,7 @@ def assemble_internal_forces_typed_soa(
     v: List[Float64] = List[Float64](),
     dt: Float64 = 0.0,
     domain_time: Optional[Float64] = None,
+    material_domain_step: Optional[Float64] = None,
     update_bearing: Bool = True,
 ) raises -> List[Float64]:
     var total_dofs = node_count * ndf
@@ -824,6 +825,7 @@ def assemble_internal_forces_typed_soa(
         v,
         dt,
         domain_time=domain_time,
+        material_domain_step=material_domain_step,
         update_bearing=update_bearing,
     )
     return F_int^
@@ -2276,6 +2278,7 @@ def assemble_global_stiffness_and_internal_native_soa[
     initial_wall_tangent: Bool = False,
     initial_element_tangent: Bool = False,
     domain_time: Optional[Float64] = None,
+    material_domain_step: Optional[Float64] = None,
     update_bearing: Bool = True,
     reuse_sfi3d_trial: Bool = False,
 ) raises:
@@ -2576,6 +2579,38 @@ def assemble_global_stiffness_and_internal_native_soa[
             PROFILE_FRAME_UNIAXIAL_TRIAL_UPDATE,
             t0,
         )
+        if shell_cache.has_liquefied_springs and (dt != 0.0 or material_domain_step):
+            for m in range(elem_uniaxial_counts[e]):
+                var state_index = elem_uniaxial_state_ids[elem_uniaxial_offsets[e] + m]
+                ref state = uniaxial_states[state_index]
+                if len(state.liquefied_spring) == 0:
+                    continue
+                ref definition = uniaxial_defs[uniaxial_state_defs[state_index]]
+                ref history = state.liquefied_spring[0]
+                history.stage = (
+                    shell_cache.py_liq_stage if definition.mat_type
+                    == UniMaterialTypeTag.PyLiq1 else shell_cache.tz_liq_stage
+                )
+                if history.stage == 0:
+                    continue
+                var mean: Float64
+                if definition.p8 >= 0.0:
+                    mean = shell_cache.liquefied_spring_series_stress(
+                        Int(definition.p8), domain_time.value() if domain_time else 0.0
+                    )
+                else:
+                    var first = Int(definition.p6)
+                    var second = Int(definition.p7)
+                    mean = shell_cache.liquefied_spring_soil_stress(
+                        first,
+                        second,
+                        elements[e].id,
+                        elements,
+                        elem_dof_offsets,
+                        elem_dof_pool,
+                        u,
+                    )
+                history.mean_stress = mean
         _assemble_zero_length_element_native(
             e,
             elements[e],
@@ -2595,7 +2630,7 @@ def assemble_global_stiffness_and_internal_native_soa[
             F_int,
             initial_element_tangent,
             v=v,
-            dt=dt,
+            dt=material_domain_step.value() if material_domain_step else dt,
         )
         _profile_scope_close(
             do_profile,
@@ -3007,6 +3042,7 @@ def assemble_global_stiffness_and_internal_native_soa[
         backend,
         F_int,
         runtime_metrics,
+        initial_element_tangent,
     )
 
 
@@ -3782,6 +3818,13 @@ def _assemble_global_stiffness_and_internal_filtered[
         elif (
             elem_type == ElementTypeTag.FourNodeQuad
             or elem_type == ElementTypeTag.BeamContact2D
+            or elem_type == ElementTypeTag.ZeroLengthContact2D
+            or elem_type == ElementTypeTag.ZeroLengthContact3D
+            or elem_type == ElementTypeTag.ZeroLengthContactNTS2D
+            or elem_type == ElementTypeTag.ZeroLengthInterface2D
+            or elem_type == ElementTypeTag.ZeroLengthContactASDimplex
+            or elem_type == ElementTypeTag.PileToe3D
+            or elem_type == ElementTypeTag.ASDEmbeddedNode
             or elem_type == ElementTypeTag.QuadUP
             or elem_type == ElementTypeTag.SSPBrickUP
             or elem_type == ElementTypeTag.Tri31

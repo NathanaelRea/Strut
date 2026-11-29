@@ -7,6 +7,8 @@ from materials.uniaxial.bilin import BilinHistory, BilinParameters
 from materials.uniaxial.hysteretic import HystereticHistory, HystereticParameters
 from std.memory import ArcPointer
 from std.os import abort
+from materials.uniaxial.liq_spring import LiquefiedSpringHistory
+from materials.uniaxial.py_simple3 import PySimple3Point
 from materials.uniaxial.py_simple1 import py_simple1_init_state, py_simple1_initial_tangent
 from materials.uniaxial.py_tz_qz_state import PyTzQzState
 from materials.uniaxial.qz_simple1 import qz_simple1_init_state, qz_simple1_initial_tangent
@@ -389,6 +391,8 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
     # PySimple1 / TzSimple1 / QzSimple1 history variables
     var has_py_tz_qz: Bool
     var py_tz_qz: PyTzQzState
+    var py_simple3: List[PySimple3Point]
+    var liquefied_spring: List[LiquefiedSpringHistory]
     # ViscousDamper history variables
     var damping_tangent: Float64
     var coulomb_flips: Int
@@ -477,6 +481,8 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.hysteretic_c = HystereticHistory()
         self.hysteretic_t = HystereticHistory()
         self.has_py_tz_qz = False
+        self.py_simple3 = []
+        self.liquefied_spring = []
         self.py_tz_qz = PyTzQzState()
         self.damping_tangent = 0.0
         self.coulomb_flips = 0
@@ -579,6 +585,8 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
             ]
 
         self.has_py_tz_qz = False
+        self.py_simple3 = []
+        self.liquefied_spring = []
         self.py_tz_qz = PyTzQzState()
 
         self.damping_tangent = 0.0
@@ -747,17 +755,36 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
                 self.sig_c = sigini
                 self.sig_t = sigini
 
-        if mat_def.mat_type == UniMaterialTypeTag.PySimple1:
+        if mat_def.mat_type == UniMaterialTypeTag.PySimple3:
+            self.py_simple3 = [PySimple3Point(), PySimple3Point()]
+        if (
+            mat_def.mat_type == UniMaterialTypeTag.PySimple1
+            or mat_def.mat_type == UniMaterialTypeTag.PySimple2
+            or mat_def.mat_type == UniMaterialTypeTag.PyLiq1
+        ):
             self.has_py_tz_qz = True
             var t0 = py_simple1_init_state(
-                mat_def.p0, mat_def.p1, mat_def.p2, mat_def.p3, mat_def.p4, self.py_tz_qz
+                mat_def.p0,
+                mat_def.p1,
+                mat_def.p2,
+                mat_def.p3,
+                mat_def.p4,
+                self.py_tz_qz,
+                mat_def.mat_type == UniMaterialTypeTag.PySimple2,
             )
             self.tangent_c = t0
             self.tangent_t = t0
-        elif mat_def.mat_type == UniMaterialTypeTag.TzSimple1:
+        elif (
+            mat_def.mat_type == UniMaterialTypeTag.TzSimple1
+            or mat_def.mat_type == UniMaterialTypeTag.TzLiq1
+        ):
             self.has_py_tz_qz = True
             var t0 = tz_simple1_init_state(
-                mat_def.p0, mat_def.p1, mat_def.p2, mat_def.p3, self.py_tz_qz
+                mat_def.p0,
+                mat_def.p1,
+                mat_def.p2,
+                mat_def.p4 if mat_def.mat_type == UniMaterialTypeTag.TzLiq1 else mat_def.p3,
+                self.py_tz_qz,
             )
             self.tangent_c = t0
             self.tangent_t = t0
@@ -768,6 +795,11 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
             )
             self.tangent_c = t0
             self.tangent_t = t0
+        if (
+            mat_def.mat_type == UniMaterialTypeTag.PyLiq1
+            or mat_def.mat_type == UniMaterialTypeTag.TzLiq1
+        ):
+            self.liquefied_spring = [LiquefiedSpringHistory(self.tangent_t, mat_def.p1)]
 
         comptime if Self.Components != Bool:
             var components = rebind[Optional[ArcPointer[List[ParallelComponent]]]](
@@ -891,6 +923,15 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.hysteretic_c = existing.hysteretic_c
         self.hysteretic_t = existing.hysteretic_t
         self.has_py_tz_qz = existing.has_py_tz_qz
+        if len(self.liquefied_spring) != len(existing.liquefied_spring):
+            self.liquefied_spring = existing.liquefied_spring.copy()
+        elif len(self.liquefied_spring) > 0:
+            self.liquefied_spring[0] = existing.liquefied_spring[0]
+        if len(self.py_simple3) != len(existing.py_simple3):
+            self.py_simple3 = existing.py_simple3.copy()
+        elif len(self.py_simple3) > 0:
+            self.py_simple3[0] = existing.py_simple3[0]
+            self.py_simple3[1] = existing.py_simple3[1]
         self.py_tz_qz = existing.py_tz_qz
         self.damping_tangent = existing.damping_tangent
         self.coulomb_flips = existing.coulomb_flips
@@ -1018,6 +1059,10 @@ def _uniaxial_tag_needs_rate(tag: Int) -> Bool:
         or tag == UniMaterialTypeTag.Hertzdamp
         or tag == UniMaterialTypeTag.CoulombDamper
         or tag == UniMaterialTypeTag.Damper
+        or tag == UniMaterialTypeTag.PySimple2
+        or tag == UniMaterialTypeTag.PySimple3
+        or tag == UniMaterialTypeTag.PyLiq1
+        or tag == UniMaterialTypeTag.TzLiq1
     )
 
 
@@ -1036,6 +1081,10 @@ def _has_trial_damping(mat_def: UniMaterialDefinition) -> Bool:
     return (
         mat_def.mat_type == UniMaterialTypeTag.CoulombDamper
         or mat_def.mat_type == UniMaterialTypeTag.Damper
+        or mat_def.mat_type == UniMaterialTypeTag.PySimple2
+        or mat_def.mat_type == UniMaterialTypeTag.PySimple3
+        or mat_def.mat_type == UniMaterialTypeTag.PyLiq1
+        or mat_def.mat_type == UniMaterialTypeTag.TzLiq1
         or (mat_def.mat_type == UniMaterialTypeTag.Maxwell and mat_def.p4 != 0.0)
     )
 
@@ -1053,6 +1102,14 @@ def uni_mat_has_trial_damping(mat_def: UniMaterialDef) -> Bool:
 
 def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
     if (
+        mat_def.mat_type == UniMaterialTypeTag.QbSandCPT
+        or mat_def.mat_type == UniMaterialTypeTag.TzSandCPT
+    ):
+        ref first = mat_def.points.value()[][0]
+        return first.stress / first.strain
+    if mat_def.mat_type == UniMaterialTypeTag.PySimple3:
+        return mat_def.p2
+    if (
         mat_def.mat_type == UniMaterialTypeTag.IMKBilin
         or mat_def.mat_type == UniMaterialTypeTag.IMKPinching
     ):
@@ -1066,6 +1123,10 @@ def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
         or mat_def.mat_type == UniMaterialTypeTag.Hertzdamp
         or mat_def.mat_type == UniMaterialTypeTag.BilinearOilDamper
         or mat_def.mat_type == UniMaterialTypeTag.Damper
+        or mat_def.mat_type == UniMaterialTypeTag.PySimple2
+        or mat_def.mat_type == UniMaterialTypeTag.PySimple3
+        or mat_def.mat_type == UniMaterialTypeTag.PyLiq1
+        or mat_def.mat_type == UniMaterialTypeTag.TzLiq1
     ):
         return 0.0
     if (
@@ -1131,10 +1192,21 @@ def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
         return mat_def.bilin.Ke0 * (1.0 + mat_def.bilin.nFactor)
     if mat_def.mat_type == UniMaterialTypeTag.Hysteretic:
         return mat_def.hysteretic.positive.slope1
-    if mat_def.mat_type == UniMaterialTypeTag.PySimple1:
+    if (
+        mat_def.mat_type == UniMaterialTypeTag.PySimple1
+        or mat_def.mat_type == UniMaterialTypeTag.PySimple2
+        or mat_def.mat_type == UniMaterialTypeTag.PyLiq1
+    ):
         return py_simple1_initial_tangent(
-            mat_def.p0, mat_def.p1, mat_def.p2, mat_def.p3, mat_def.p4
+            mat_def.p0,
+            mat_def.p1,
+            mat_def.p2,
+            mat_def.p3,
+            mat_def.p4,
+            mat_def.mat_type == UniMaterialTypeTag.PySimple2,
         )
+    if mat_def.mat_type == UniMaterialTypeTag.TzLiq1:
+        return tz_simple1_initial_tangent(mat_def.p0, mat_def.p1, mat_def.p2, mat_def.p4)
     if mat_def.mat_type == UniMaterialTypeTag.TzSimple1:
         return tz_simple1_initial_tangent(mat_def.p0, mat_def.p1, mat_def.p2, mat_def.p3)
     if mat_def.mat_type == UniMaterialTypeTag.QzSimple1:

@@ -469,6 +469,7 @@ struct SessionProgress(Movable):
                     model.force_basic_counts,
                     force_basic_q,
                     frame3d,
+                    shell_cache,
                 )
             elif kind == "element_basic_force":
                 values = _element_basic_force_for_recorder(

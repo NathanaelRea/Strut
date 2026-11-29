@@ -14,6 +14,7 @@ from elements.bbar_quad_up import (
     bbar_quad_up_soil_tangent,
 )
 from elements.quad4 import PlaneMatrix, quad4_elastic_tangent, quad4_plane_tangent
+from materials.initial_state_analysis import InitialStateAnalysisPoint
 from elements.quad_up import (
     QuadUPPoint,
     QuadUPShape,
@@ -74,6 +75,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
     var damping: List[Float64]
     var solid_row_mass: QuadUPVector
     var initial_stiffness: List[Float64]
+    var initial_state: Optional[InitialStateAnalysisPoint]
 
     def __init__(
         out self,
@@ -87,14 +89,15 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         pdmy_definitions: List[PressureDependMultiYieldDef],
     ):
         self.element = element
+        var wrapped = material.type == "InitialStateAnalysisWrapper"
         var wraps_porous = material.type == "FluidSolidPorous"
-        self.material = material.base_material if wraps_porous else elem.material
+        self.material = material.base_material if wraps_porous or wrapped else elem.material
         self.porous = FluidSolidPorousPoints(
             elem.material if wraps_porous else -1,
             2,
             material.porous_bulk,
             material.porous_atmospheric,
-            elem.node_count,
+            1 if elem.type == "SSPquadUP" else elem.node_count,
         )
         self.stage = 1 if material.manzari else 0
         self.pm4sand = []
@@ -108,7 +111,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         self.soil_points = SoilMaterialPoints(
             material.bounding_cam_clay,
             material.j2_cyclic_bounding_surface,
-            self.nodes,
+            1 if self.stabilized else self.nodes,
             cyc_liq_cp_definition=material.cyc_liq_cp,
             cyc_liq_cpsp_definition=material.cyc_liq_cpsp,
             plane_strain=True,
@@ -145,6 +148,9 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         self.pdmy = []
         self.elastic_tangent = PlaneMatrix(fill=0.0)
         self.initial_stiffness = []
+        self.initial_state = None
+        if wrapped:
+            self.initial_state = InitialStateAnalysisPoint()
         if material.manzari:
             for _ in range(len(self.solid_points)):
                 self.manzari.append(ManzariState(material.manzari.value()))
@@ -382,7 +388,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         var tangent = self.elastic_tangent
         for i in range(len(self.solid_points)):
             var point = self.solid_points[i]
-            var strain = self.point_strain(i, u)
+            var strain = self.material_strain(i, u)
             var stress = SoilVector(fill=0.0)
             var soil_tangent = SoilTangent(fill=0.0)
             if len(self.pm4sand) != 0:
@@ -473,6 +479,23 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
             return self.mixed_points[point].strain(u)
         return self.solid_points[point].strain(self.nodes, u)
 
+    def material_strain(self, point: Int, u: QuadUPVector) -> SoilVector:
+        var strain = self.point_strain(point, u)
+        if self.initial_state:
+            return self.initial_state.value().material_strain(strain)
+        return strain
+
+    def capture_initial_state(mut self):
+        if self.initial_state:
+            var strain = (
+                self.pimy[0].strain_c if self.pimy_definition
+                >= 0 else self.pdmy[0].strain_c.vector()
+            )
+            if self.pdmy_definition >= 0:
+                for i in range(3, 6):
+                    strain[i] *= 2.0
+            self.initial_state.value().capture(strain)
+
     def stabilized_stiffness(
         mut self,
         pimy_definitions: List[PressureIndependMultiYieldDef],
@@ -480,7 +503,11 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         mut matrix: List[Float64],
     ):
         var tangent = self.elastic_tangent
-        if self.pimy_definition >= 0:
+        if self.manzari:
+            tangent = quad4_plane_tangent(self.manzari[0].tangent())
+        elif self.pm4sand:
+            tangent = pm4sand_plane_tangent(self.pm4sand[0])
+        elif self.pimy_definition >= 0:
             tangent = quad4_plane_tangent(
                 self.pimy[0].tangent(pimy_definitions[self.pimy_definition], self.stage)
             )
@@ -488,6 +515,13 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
             tangent = quad4_plane_tangent(
                 self.pdmy[0].tangent(pdmy_definitions[self.pdmy_definition], self.stage, 2)
             )
+        elif self.soil_points.active():
+            tangent = quad4_plane_tangent(self.soil_points.tangent(0))
+        if self.porous.stage != 0:
+            tangent[0] += self.porous.bulk
+            tangent[1] += self.porous.bulk
+            tangent[3] += self.porous.bulk
+            tangent[4] += self.porous.bulk
         matrix = self.stabilization.copy()
         self.solid_points[0].add_stiffness(self.nodes, self.dofs, tangent, matrix)
 

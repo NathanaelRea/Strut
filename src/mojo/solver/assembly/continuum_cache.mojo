@@ -24,6 +24,7 @@ from materials.elastic_orthotropic import elastic_orthotropic_tangent
 from materials.asd_concrete_3d import asd_characteristic_length
 from materials.j2_plasticity import J2History, J2Vector, j2_trial
 from materials.plastic_damage_plane_stress import plane_damage_initial_tangent
+from materials.multi_yield import SoilVector
 from materials.elastic_cross_anisotropic import cross_anisotropic_tangent
 from materials.fluid_solid_porous import FluidSolidPorousPoints
 from materials.soil_material_points import SoilMaterialPoints
@@ -548,6 +549,26 @@ struct ContinuumAssemblyCache(Movable):
                 soil.value().stage = stage
             if soil and soil.value().porous.tag == material:
                 soil.value().porous.stage = stage
+
+    def liquefied_spring_soil_stress(
+        mut self, element: Int, updated: Bool, u: List[Float64]
+    ) -> Float64:
+        ref entry = self.entries[self.index_by_element[element]]
+        if not entry.element.soil or len(entry.element.soil.value().porous.points) != 1:
+            abort("liquefied spring requires FluidSolidPorous for SSPquad")
+        if updated:
+            _ = entry.element.evaluate_soil(entry.gather(u), False)
+        ref soil = entry.element.soil.value()
+        var stress = (
+            soil.independent[0]
+            .stress_t.vector() if soil.pimy else soil.dependent[0]
+            .stress_t.vector()
+        )
+        var pressure = soil.porous.points[0].pressure
+        if soil.porous.stage != 0:
+            stress[0] += pressure
+            stress[1] += pressure
+        return 0.5 * ((2.0 / 3.0) * stress[0] + (1.0 / 3.0) * stress[1] - pressure)
 
     def contains(self, index: Int) -> Bool:
         return (

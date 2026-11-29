@@ -78,6 +78,7 @@ from materials.uniaxial.pinching4 import Pinching4History
 from materials.uniaxial.multilinear import StressStrainPoint, elastic_multilinear_response
 from strut_io import CaseSourceInfo, read_text_native
 from solver.time_series import TimeSeriesInput, find_time_series_input
+from materials.uniaxial.sand_cpt import qb_sand_cpt_points, tz_sand_cpt_points
 from tag_types import (
     AnalysisAlgorithmTag,
     AnalysisTypeTag,
@@ -804,6 +805,26 @@ struct ElementInput(Copyable, Movable):
     var contact_gap_tol: Float64
     var contact_force_tol: Float64
     var contact_initial: Bool
+    var contact_normal_stiffness: Float64
+    var contact_tangential_stiffness: Float64
+    var contact_friction_ratio: Float64
+    var contact_normal_x: Float64
+    var contact_normal_y: Float64
+    var contact_normal_z: Float64
+    var contact_implex: Bool
+    var embedded_rotations: Bool
+    var embedded_pressure: Bool
+    var embedded_penalty: Float64
+    var embedded_pressure_penalty: Float64
+    var pile_toe_radius: Float64
+    var pile_toe_subgrade: Float64
+    var contact_secondary_count: Int
+    var contact_secondary_dof: Int
+    var contact_primary_dof: Int
+    var contact_direction: Int
+    var contact_cohesion: Float64
+    var contact_origin_x: Float64
+    var contact_origin_y: Float64
     var element_mass: Float64
     var exclude_frame_rayleigh: Bool
     var ignore_beam_point_load: Bool
@@ -864,6 +885,7 @@ struct ElementInput(Copyable, Movable):
     var dof_22: Int
     var dof_23: Int
     var dof_24: Int
+    var variable_dofs: Optional[List[Int]]
     var extra_dofs: Array[Int, 8]
 
     def __init__(out self):
@@ -958,6 +980,26 @@ struct ElementInput(Copyable, Movable):
         self.contact_gap_tol = 0.0
         self.contact_force_tol = 0.0
         self.contact_initial = True
+        self.contact_normal_stiffness = 0.0
+        self.contact_tangential_stiffness = 0.0
+        self.contact_friction_ratio = 0.0
+        self.contact_normal_x = 0.0
+        self.contact_normal_y = 0.0
+        self.contact_normal_z = 0.0
+        self.contact_implex = False
+        self.embedded_rotations = False
+        self.embedded_pressure = False
+        self.embedded_penalty = 1.0e18
+        self.embedded_pressure_penalty = 1.0e18
+        self.pile_toe_radius = 0.0
+        self.pile_toe_subgrade = 0.0
+        self.contact_secondary_count = 0
+        self.contact_secondary_dof = 2
+        self.contact_primary_dof = 2
+        self.contact_direction = 0
+        self.contact_cohesion = 0.0
+        self.contact_origin_x = 0.0
+        self.contact_origin_y = 0.0
         self.element_mass = 0.0
         self.exclude_frame_rayleigh = False
         self.ignore_beam_point_load = False
@@ -1018,6 +1060,7 @@ struct ElementInput(Copyable, Movable):
         self.dof_22 = -1
         self.dof_23 = -1
         self.dof_24 = -1
+        self.variable_dofs = None
         self.extra_dofs = Array[Int, 8](fill=-1)
 
     def brick_up_midside_dof(self, index: Int) -> Int:
@@ -1583,6 +1626,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
     var has_initial_state_reset: Bool
     var contact_friction: Optional[Bool]
     var capture_initial_state: Bool
+    var preserve_newmark_on_initial_state_reset: Bool
     var removed_nodes: List[Int]
     var removed_elements: List[Int]
     var permeability_updates: List[PermeabilityUpdate]
@@ -1622,6 +1666,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.has_initial_state_reset = False
         self.contact_friction = None
         self.capture_initial_state = False
+        self.preserve_newmark_on_initial_state_reset = False
         self.removed_nodes = []
         self.removed_elements = []
         self.permeability_updates = []
@@ -1661,6 +1706,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.has_initial_state_reset = copy.has_initial_state_reset
         self.contact_friction = copy.contact_friction
         self.capture_initial_state = copy.capture_initial_state
+        self.preserve_newmark_on_initial_state_reset = copy.preserve_newmark_on_initial_state_reset
         self.removed_nodes = copy.removed_nodes.copy()
         self.removed_elements = copy.removed_elements.copy()
         self.permeability_updates = copy.permeability_updates.copy()
@@ -1695,6 +1741,7 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
     var wall_response: String
     var continuum_response: String
     var continuum_material_response: String
+    var local_element_response: String
     var type_tag: Int
     var output: String
     var start_stage: Int
@@ -1727,6 +1774,7 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
         self.wall_response = ""
         self.continuum_response = ""
         self.continuum_material_response = ""
+        self.local_element_response = ""
         self.type_tag = RecorderTypeTag.Unknown
         self.output = ""
         self.start_stage = 0
@@ -1892,6 +1940,20 @@ def element_type_tag(type_name: String) -> Int:
         return ElementTypeTag.LysmerTriangle
     if continuum_nodes(type_name) > 0:
         return ElementTypeTag.Continuum
+    if type_name == "zeroLengthContactASDimplex":
+        return ElementTypeTag.ZeroLengthContactASDimplex
+    if type_name == "ASDEmbeddedNodeElement":
+        return ElementTypeTag.ASDEmbeddedNode
+    if type_name == "PileToe3D" or type_name == "PileToe3d":
+        return ElementTypeTag.PileToe3D
+    if type_name == "zeroLengthInterface2D":
+        return ElementTypeTag.ZeroLengthInterface2D
+    if type_name == "zeroLengthContactNTS2D":
+        return ElementTypeTag.ZeroLengthContactNTS2D
+    if type_name == "zeroLengthContact3D":
+        return ElementTypeTag.ZeroLengthContact3D
+    if type_name == "zeroLengthContact2D":
+        return ElementTypeTag.ZeroLengthContact2D
     if type_name == "BeamContact2D":
         return ElementTypeTag.BeamContact2D
     if type_name == "fourNodeQuad":
@@ -2678,6 +2740,62 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
             1.0 if exponent < 0.0 else exponent,
             _required_material_param(doc, params, "L"),
             1.0 if _json_get_bool(doc, params, "returnD", False) else 0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        )
+    if kind == "TzSandCPT":
+        var points = tz_sand_cpt_points(
+            _required_material_param(doc, params, "qc"),
+            _required_material_param(doc, params, "sigma"),
+            _required_material_param(doc, params, "D"),
+            _required_material_param(doc, params, "t"),
+            _required_material_param(doc, params, "h"),
+            _required_material_param(doc, params, "dz"),
+            _required_material_param(doc, params, "dcpt"),
+            _required_material_param(doc, params, "pa"),
+            _json_get_float(doc, params, "delta_f", 29.0),
+        )
+        var definition = UniMaterialDef(UniMaterialTypeTag.TzSandCPT, 0.0, 0.0, 0.0, 0.0)
+        definition.points = ArcPointer(points^)
+        return definition^
+    if kind == "QbSandCPT":
+        var points = qb_sand_cpt_points(
+            _required_material_param(doc, params, "qp"),
+            _required_material_param(doc, params, "D"),
+            _required_material_param(doc, params, "t"),
+            _required_material_param(doc, params, "dcpt"),
+        )
+        var definition = UniMaterialDef(UniMaterialTypeTag.QbSandCPT, 0.0, 0.0, 0.0, 0.0)
+        definition.points = ArcPointer(points^)
+        return definition^
+    if kind == "PyLiq1" or kind == "TzLiq1":
+        var is_py = kind == "PyLiq1"
+        return UniMaterialDef(
+            UniMaterialTypeTag.PyLiq1 if is_py else UniMaterialTypeTag.TzLiq1,
+            _required_material_param(doc, params, "soilType" if is_py else "tzType"),
+            _required_material_param(doc, params, "pult" if is_py else "tult"),
+            _required_material_param(doc, params, "y50" if is_py else "z50"),
+            _required_material_param(doc, params, "Cd") if is_py else 0.0,
+            _required_material_param(doc, params, "c"),
+            _required_material_param(doc, params, "pRes") if is_py else 0.0,
+            Float64(_json_get_int(doc, params, "solidElem1", -1)),
+            Float64(_json_get_int(doc, params, "solidElem2", -1)),
+            Float64(_json_get_int(doc, params, "timeSeries", -1)),
+            0.0,
+            0.0,
+        )
+    if kind == "PySimple3":
+        return UniMaterialDef(
+            UniMaterialTypeTag.PySimple3,
+            _required_material_param(doc, params, "pult"),
+            _required_material_param(doc, params, "pyield"),
+            _required_material_param(doc, params, "ke"),
+            _required_material_param(doc, params, "C"),
+            _json_get_float(doc, params, "dashpot", 0.0),
             0.0,
             0.0,
             0.0,
@@ -4110,6 +4228,9 @@ def parse_stage_input_from_native(
     if _json_has_key(doc, stage_index, "contact_friction"):
         stage.contact_friction = _json_get_bool(doc, stage_index, "contact_friction", True)
     stage.capture_initial_state = _json_get_bool(doc, stage_index, "initial_state_reset", False)
+    stage.preserve_newmark_on_initial_state_reset = _json_get_bool(
+        doc, stage_index, "preserve_newmark_on_initial_state_reset", False
+    )
     var removed_nodes = _json_key(doc, stage_index, "remove_nodes")
     if _json_has_value(doc, removed_nodes):
         for i in range(_json_expect_array_len(doc, removed_nodes, "removed nodes")):
@@ -5151,6 +5272,11 @@ def parse_case_input_native_from_source(
                 or parsed.type == "SteelBRB"
                 or parsed.type == "SteelMP"
                 or parsed.type == "BoucWen"
+                or parsed.type == "PySimple3"
+                or parsed.type == "PyLiq1"
+                or parsed.type == "TzLiq1"
+                or parsed.type == "QbSandCPT"
+                or parsed.type == "TzSandCPT"
                 or parsed.type == "SelfCentering"
                 or parsed.type == "HystereticSM"
                 or parsed.type == "IMKBilin"
@@ -5346,7 +5472,7 @@ def parse_case_input_native_from_source(
                     _json_get_float(doc, params, "nuhh", 0.0),
                     _json_get_float(doc, params, "Ghv", 0.0),
                 ]
-            if parsed.type == "PySimple1":
+            if parsed.type == "PySimple1" or parsed.type == "PySimple2":
                 parsed.soil_type = _json_get_int(doc, params, "soilType", 0)
                 parsed.soil_ultimate = _json_get_float(doc, params, "pult", 0.0)
                 parsed.soil_disp50 = _json_get_float(doc, params, "y50", 0.0)
@@ -5500,6 +5626,65 @@ def parse_case_input_native_from_source(
         parsed.id = _json_get_int(doc, elem, "id", 0)
         parsed.type = _json_get_string(doc, elem, "type", "")
         var nodes = _json_require_key(doc, elem, "nodes")
+        if parsed.type == "PileToe3D" or parsed.type == "PileToe3d":
+            if _json_expect_array_len(doc, nodes, "PileToe3D nodes") != 3:
+                abort("PileToe3D requires a toe node and two beam reference nodes")
+            parsed.pile_toe_radius = _required_material_param(doc, elem, "radius")
+            parsed.pile_toe_subgrade = _required_material_param(doc, elem, "k")
+        if parsed.type == "zeroLengthContactASDimplex":
+            if _json_expect_array_len(doc, nodes, "zeroLengthContactASDimplex nodes") != 2:
+                abort("zeroLengthContactASDimplex requires two nodes")
+            parsed.contact_normal_stiffness = _required_material_param(doc, elem, "Kn")
+            parsed.contact_tangential_stiffness = _required_material_param(doc, elem, "Kt")
+            parsed.contact_friction_ratio = _required_material_param(doc, elem, "mu")
+            parsed.contact_implex = _json_get_int(doc, elem, "intType", 0) == 1
+            parsed.contact_normal_x = 1.0
+            var normal = _json_key(doc, elem, "orient")
+            if _json_has_value(doc, normal):
+                if _json_expect_array_len(doc, normal, "zeroLengthContactASDimplex orient") != 3:
+                    abort("zeroLengthContactASDimplex requires a three-component orientation")
+                parsed.contact_normal_x = _json_number_value(
+                    doc, doc.array_item(normal, 0), "contact orientation"
+                )
+                parsed.contact_normal_y = _json_number_value(
+                    doc, doc.array_item(normal, 1), "contact orientation"
+                )
+                parsed.contact_normal_z = _json_number_value(
+                    doc, doc.array_item(normal, 2), "contact orientation"
+                )
+        if parsed.type == "zeroLengthContact3D":
+            if _json_expect_array_len(doc, nodes, "zeroLengthContact3D nodes") != 2:
+                abort("zeroLengthContact3D requires two nodes")
+            parsed.contact_normal_stiffness = _required_material_param(doc, elem, "Kn")
+            parsed.contact_tangential_stiffness = _required_material_param(doc, elem, "Kt")
+            parsed.contact_friction_ratio = _required_material_param(doc, elem, "friction")
+            parsed.contact_cohesion = _required_material_param(doc, elem, "cohesion")
+            parsed.contact_direction = _json_get_int(doc, elem, "direction", 0)
+            var origin = _json_key(doc, elem, "origin")
+            if _json_has_value(doc, origin):
+                if _json_expect_array_len(doc, origin, "zeroLengthContact3D origin") != 2:
+                    abort("zeroLengthContact3D requires a two-component radial origin")
+                parsed.contact_origin_x = _json_number_value(
+                    doc, doc.array_item(origin, 0), "contact origin"
+                )
+                parsed.contact_origin_y = _json_number_value(
+                    doc, doc.array_item(origin, 1), "contact origin"
+                )
+        if parsed.type == "zeroLengthContact2D":
+            if _json_expect_array_len(doc, nodes, "zeroLengthContact2D nodes") != 2:
+                abort("zeroLengthContact2D requires two nodes")
+            parsed.contact_normal_stiffness = _required_material_param(doc, elem, "Kn")
+            parsed.contact_tangential_stiffness = _required_material_param(doc, elem, "Kt")
+            parsed.contact_friction_ratio = _required_material_param(doc, elem, "friction")
+            var normal = _json_require_key(doc, elem, "normal")
+            if _json_expect_array_len(doc, normal, "zeroLengthContact2D normal") != 2:
+                abort("zeroLengthContact2D requires a two-component normal")
+            parsed.contact_normal_x = _json_number_value(
+                doc, doc.array_item(normal, 0), "contact normal"
+            )
+            parsed.contact_normal_y = _json_number_value(
+                doc, doc.array_item(normal, 1), "contact normal"
+            )
         if parsed.type == "BeamContact2D":
             if _json_expect_array_len(doc, nodes, "BeamContact2D nodes") != 4:
                 abort("BeamContact2D requires four nodes")
@@ -5576,7 +5761,46 @@ def parse_case_input_native_from_source(
                 )
         var node_count = _json_expect_array_len(doc, nodes, "element nodes")
         var solid_nodes = continuum_nodes(parsed.type)
-        if (
+        if parsed.type == "zeroLengthContactNTS2D" or parsed.type == "zeroLengthInterface2D":
+            if parsed.type == "zeroLengthInterface2D":
+                parsed.contact_secondary_dof = _json_get_int(doc, elem, "secondary_dof", 0)
+                parsed.contact_primary_dof = _json_get_int(doc, elem, "primary_dof", 0)
+                if (parsed.contact_secondary_dof != 2 and parsed.contact_secondary_dof != 3) or (
+                    parsed.contact_primary_dof != 2 and parsed.contact_primary_dof != 3
+                ):
+                    abort("zeroLengthInterface2D requires two or three DOFs per node group")
+            parsed.contact_secondary_count = _json_get_int(doc, elem, "secondary_count", 0)
+            if (
+                node_count < 2
+                or parsed.contact_secondary_count < 0
+                or parsed.contact_secondary_count > node_count
+            ):
+                abort(parsed.type + " has invalid secondary or primary node counts")
+            parsed.contact_normal_stiffness = _required_material_param(doc, elem, "Kn")
+            parsed.contact_tangential_stiffness = _required_material_param(doc, elem, "Kt")
+            parsed.contact_friction_ratio = _required_material_param(doc, elem, "phi")
+            if node_count > 4:
+                var extra_nodes: List[Int] = []
+                for n in range(4, node_count):
+                    extra_nodes.append(
+                        _json_int_value(doc, doc.array_item(nodes, n), "element nodes")
+                    )
+                parsed.solid_extra_nodes = extra_nodes^
+        elif parsed.type == "ASDEmbeddedNodeElement":
+            if node_count != 4 and node_count != 5:
+                abort(
+                    "ASDEmbeddedNodeElement requires a constrained node and three or four retained"
+                    " nodes"
+                )
+            parsed.embedded_rotations = _json_get_bool(doc, elem, "rot", False)
+            parsed.embedded_pressure = _json_get_bool(doc, elem, "p", False)
+            if parsed.embedded_rotations and parsed.embedded_pressure:
+                abort("ASDEmbeddedNodeElement cannot use both -rot and -p")
+            parsed.embedded_penalty = _json_get_float(doc, elem, "K", 1.0e18)
+            parsed.embedded_pressure_penalty = _json_get_float(
+                doc, elem, "KP", parsed.embedded_penalty
+            )
+        elif (
             parsed.type == "9_4_QuadUP"
             or parsed.type == "quadUP"
             or parsed.type == "SSPbrickUP"
@@ -6008,7 +6232,7 @@ def parse_case_input_native_from_source(
         if parsed.type == "SFI_MVLEM":
             parsed.do_rayleigh = True
         var orient = _json_key(doc, elem, "orient")
-        if _json_has_value(doc, orient):
+        if parsed.type != "zeroLengthContactASDimplex" and _json_has_value(doc, orient):
             var x_vals = _json_key(doc, orient, "x")
             if _json_has_value(doc, x_vals):
                 var x_count = _json_expect_array_len(doc, x_vals, "element orient x")
@@ -6514,6 +6738,7 @@ def parse_case_input_native_from_source(
                 parsed.integration_point = _json_get_int(doc, rec, "panel", 1) - 1
             elif parsed.type_tag == RecorderTypeTag.ElementLocalForce:
                 parsed.output = _json_get_string(doc, rec, "output", "element_local_force")
+                parsed.local_element_response = _json_get_string(doc, rec, "response", "")
             elif parsed.type_tag == RecorderTypeTag.ElementBasicForce:
                 parsed.material_stress = (
                     _json_get_string(doc, rec, "truss_response", "") == "material"

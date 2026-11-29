@@ -4,6 +4,18 @@ from materials.manzari_dafalias import ManzariState
 from elements.manzari_response import manzari_parameter, manzari_record, manzari_trial
 from materials.pm4sand import PM4SandState, PM4SandTensor, pm4sand_parameter
 from elements.pm4sand_plane import pm4sand_plane_tangent
+from elements.zero_length_contact import (
+    ZeroLengthContact2D,
+    ZeroLengthContact3D,
+    ContactPoint3D,
+    ContactNodeDofs,
+    ZeroLengthContactVector,
+)
+from std.math import sqrt, tan
+from elements.asd_embedded_node import embedded_node_stiffness
+from elements.pile_toe3d import pile_toe_stiffness
+from elements.asd_zero_length_contact import ASDZeroLengthContact
+from elements.segment_contact2d import SegmentContact2D, SegmentContactPoint
 from elements.beam_contact2d import BeamContact2D, ContactDofs, ContactVector, Point2d
 from tag_types import ElementTypeTag
 from solver.assembly.continuum_cache import ContinuumAssemblyCache
@@ -13,6 +25,7 @@ from std.os import abort
 from materials.fluid_solid_porous import FluidSolidPorousPoints
 from materials.soil_material_points import SoilMaterialPoints
 from materials.initial_state_analysis import InitialStateAnalysisPoint
+from materials.multi_yield import SoilVector
 
 from elements.quad4 import (
     PlaneMatrix,
@@ -44,6 +57,21 @@ from solver.time_series import TimeSeriesInput, eval_time_series_input, find_tim
 from solver.sparse_pattern import SparseAssembler, zero_values
 from solver.run_case.input_types import ElementInput, ElementLoadInput, MaterialInput, NodeInput
 from solver.assembly.stiffness_internal_shared import _elem_dof
+from solver.time_series import TimeSeriesInput, eval_time_series_input, find_time_series_input
+
+
+def _liq_soil_class(kind: String) -> Int:
+    if kind == "quadUP":
+        return 1
+    if kind == "9_4_QuadUP":
+        return 2
+    if kind == "SSPquadUP":
+        return 3
+    if kind == "SSPquad":
+        return 4
+    if kind == "fourNodeQuad":
+        return 0
+    abort("unsupported soil element type in liquefied spring: " + kind)
 
 
 def _asd_base_velocity(
@@ -297,6 +325,42 @@ struct QuadAssemblyEntry(Copyable, Movable):
             D[8] * strain[3],
         ]
 
+    def accumulate_porous_soil_stress(
+        mut self,
+        updated: Bool,
+        u: QuadVector,
+        soil_definitions: List[PressureIndependMultiYieldDef],
+        pdmy_definitions: List[PressureDependMultiYieldDef],
+        mut mean: Float64,
+    ):
+        if self.porous.tag < 0:
+            abort("liquefied spring requires FluidSolidPorous for a plain quad")
+        for i in range(4):
+            var strain = self.points[i].strain(u)
+            var stress: SoilVector
+            if self.soil_definition >= 0:
+                ref state = self.soil[i]
+                if updated:
+                    state.set_trial_strain(
+                        soil_definitions[self.soil_definition], self.stage, strain
+                    )
+                stress = state.stress_t.vector()
+            else:
+                ref state = self.pressure_dependent_soil[i]
+                if updated:
+                    state.set_trial_strain(
+                        pdmy_definitions[self.pressure_dependent_definition], self.stage, strain
+                    )
+                stress = state.stress_t.vector()
+            if updated:
+                _ = self.porous.trial_pressure(i, strain, stress)
+            if self.porous.stage != 0:
+                stress[0] += self.porous.points[i].pressure
+                stress[1] += self.porous.points[i].pressure
+            mean += (1.0 / 8.0) * (
+                (2.0 / 3.0) * stress[0] + (1.0 / 3.0) * stress[1] - self.porous.points[i].pressure
+            )
+
     def apply_pm4sand_parameter(mut self, name: String, value: Float64, point: Int):
         for i in range(len(self.pm4sand)):
             if point < 0 or point == i:
@@ -328,6 +392,18 @@ struct SurfaceAssemblyCache(Movable):
     var contacts: List[BeamContact2D]
     var contact_index: List[Int]
     var sand_points_present: Bool
+    var zero_length_contacts: List[ZeroLengthContact2D]
+    var zero_length_contact_index: List[Int]
+    var zero_length_contact_elements: List[Int]
+    var spatial_contacts: List[ZeroLengthContact3D]
+    var spatial_contact_index: List[Int]
+    var segment_contacts: List[SegmentContact2D]
+    var segment_contact_index: List[Int]
+    var pile_toe_elements: List[Int]
+    var penalty_matrices: List[List[Float64]]
+    var penalty_matrix_index: List[Int]
+    var asd_contacts: List[ASDZeroLengthContact]
+    var asd_contact_index: List[Int]
     var contact_friction: Bool
     var quad_index: List[Int]
     var pml_elements: List[PMLElement]
@@ -338,6 +414,13 @@ struct SurfaceAssemblyCache(Movable):
     var lysmer_triangle_index: List[Int]
     var up_quads: List[QuadUPAssemblyEntry]
     var up_quad_index: List[Int]
+    var has_liquefied_springs: Bool
+    var py_liq_stage: Int
+    var tz_liq_stage: Int
+    var has_liq_stress_series: Bool
+    var liq_time_series: List[TimeSeriesInput]
+    var liq_series_values: List[Float64]
+    var liq_series_times: List[Float64]
     var up_bricks: List[SSPBrickUPAssemblyEntry]
     var up_brick_index: List[Int]
     var has_soil_points: Bool
@@ -361,6 +444,18 @@ struct SurfaceAssemblyCache(Movable):
         self.contacts = []
         self.contact_index = []
         self.sand_points_present = False
+        self.zero_length_contacts = []
+        self.zero_length_contact_index = []
+        self.zero_length_contact_elements = []
+        self.spatial_contacts = []
+        self.spatial_contact_index = []
+        self.segment_contacts = []
+        self.segment_contact_index = []
+        self.pile_toe_elements = []
+        self.penalty_matrices = []
+        self.penalty_matrix_index = []
+        self.asd_contacts = []
+        self.asd_contact_index = []
         self.contact_friction = True
         self.quad_index = []
         self.pml_elements = []
@@ -371,6 +466,13 @@ struct SurfaceAssemblyCache(Movable):
         self.lysmer_triangle_index = []
         self.up_quads = []
         self.up_quad_index = []
+        self.has_liquefied_springs = False
+        self.py_liq_stage = 0
+        self.tz_liq_stage = 0
+        self.has_liq_stress_series = False
+        self.liq_time_series = []
+        self.liq_series_values = []
+        self.liq_series_times = []
         self.up_bricks = []
         self.up_brick_index = []
         self.has_soil_points = False
@@ -389,6 +491,7 @@ struct SurfaceAssemblyCache(Movable):
         materials: List[MaterialInput],
         node_offsets: List[Int],
         node_pool: List[Int],
+        ndm: Int,
     ):
         for material in materials:
             self.has_soil_points = (
@@ -413,6 +516,11 @@ struct SurfaceAssemblyCache(Movable):
             return
         self.quad_index.resize(len(elements), -1)
         self.contact_index.resize(len(elements), -1)
+        self.zero_length_contact_index.resize(len(elements), -1)
+        self.spatial_contact_index.resize(len(elements), -1)
+        self.segment_contact_index.resize(len(elements), -1)
+        self.penalty_matrix_index.resize(len(elements), -1)
+        self.asd_contact_index.resize(len(elements), -1)
         self.up_quad_index.resize(len(elements), -1)
         self.up_brick_index.resize(len(elements), -1)
         self.pml_index.resize(len(elements), -1)
@@ -504,6 +612,157 @@ struct SurfaceAssemblyCache(Movable):
                         materials[elem.material],
                         self.pimy_definitions,
                         self.pdmy_definitions,
+                    )
+                )
+                continue
+            if elem.type_tag == ElementTypeTag.ASDEmbeddedNode:
+                var points = List[ContactPoint3D](capacity=elem.node_count)
+                var dof_counts = List[Int](capacity=elem.node_count)
+                for i in range(elem.node_count):
+                    ref node = nodes[node_pool[node_offsets[e] + i]]
+                    points.append(ContactPoint3D(node.x, node.y, node.z, 0.0))
+                    dof_counts.append(node.ndf)
+                self.penalty_matrix_index[e] = len(self.penalty_matrices)
+                self.penalty_matrices.append(
+                    embedded_node_stiffness(
+                        points,
+                        dof_counts,
+                        ndm,
+                        elem.embedded_rotations,
+                        elem.embedded_pressure,
+                        elem.embedded_penalty,
+                        elem.embedded_pressure_penalty,
+                    )
+                )
+                self.zero_length_contact_elements.append(e)
+                continue
+            if elem.type_tag == ElementTypeTag.PileToe3D:
+                self.pile_toe_elements.append(e)
+                self.penalty_matrix_index[e] = len(self.penalty_matrices)
+                self.penalty_matrices.append(
+                    pile_toe_stiffness(elem.pile_toe_radius, elem.pile_toe_subgrade)
+                )
+                continue
+            if elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex:
+                ref first = nodes[elem.node_index_1]
+                ref second = nodes[elem.node_index_2]
+                var dimension = ndm
+                var dofs = ContactNodeDofs(fill=0)
+                for i in range(elem.dof_count):
+                    dofs[i] = _elem_dof(elem, i)
+                var normal = ContactPoint3D(
+                    elem.contact_normal_x, elem.contact_normal_y, elem.contact_normal_z, 0.0
+                )
+                if (
+                    sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2])
+                    < 1.0e-6
+                ):
+                    abort("zeroLengthContactASDimplex orientation vector is too small")
+                var gap = ContactPoint3D(
+                    second.x - first.x,
+                    second.y - first.y,
+                    second.z - first.z if dimension == 3 else 0.0,
+                    0.0,
+                )
+                self.zero_length_contact_elements.append(e)
+                self.asd_contact_index[e] = len(self.asd_contacts)
+                self.asd_contacts.append(
+                    ASDZeroLengthContact(
+                        dofs^,
+                        dimension,
+                        first.ndf,
+                        elem.dof_count,
+                        normal,
+                        gap,
+                        elem.contact_normal_stiffness,
+                        elem.contact_tangential_stiffness,
+                        elem.contact_friction_ratio,
+                        elem.contact_implex,
+                    )
+                )
+                continue
+            if (
+                elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+                or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
+            ):
+                var points = List[SegmentContactPoint](capacity=elem.node_count)
+                for i in range(elem.node_count):
+                    ref node = nodes[node_pool[node_offsets[e] + i]]
+                    points.append(SegmentContactPoint(node.x, node.y))
+                self.zero_length_contact_elements.append(e)
+                self.segment_contact_index[e] = len(self.segment_contacts)
+                self.segment_contacts.append(
+                    SegmentContact2D(
+                        points^,
+                        elem.variable_dofs.value().copy(),
+                        elem.contact_secondary_count,
+                        elem.contact_normal_stiffness,
+                        elem.contact_tangential_stiffness,
+                        tan(elem.contact_friction_ratio * 3.141592653589793 / 180.0),
+                        elem.contact_secondary_dof,
+                        elem.contact_primary_dof,
+                        elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D,
+                    )
+                )
+                continue
+            if elem.type_tag == ElementTypeTag.ZeroLengthContact3D:
+                ref first = nodes[elem.node_index_1]
+                ref second = nodes[elem.node_index_2]
+                var dofs = ContactNodeDofs(fill=0)
+                for i in range(6):
+                    dofs[i] = _elem_dof(elem, i)
+                var direction = elem.contact_direction
+                if direction < 0 or direction > 3:
+                    direction = 0
+                self.zero_length_contact_elements.append(e)
+                self.spatial_contact_index[e] = len(self.spatial_contacts)
+                self.spatial_contacts.append(
+                    ZeroLengthContact3D(
+                        dofs^,
+                        ContactPoint3D(first.x, first.y, first.z, 0.0),
+                        ContactPoint3D(second.x, second.y, second.z, 0.0),
+                        ContactPoint3D(elem.contact_origin_x, elem.contact_origin_y, 0.0, 0.0),
+                        direction,
+                        elem.contact_normal_stiffness,
+                        elem.contact_tangential_stiffness,
+                        elem.contact_friction_ratio,
+                        elem.contact_cohesion,
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        False,
+                    )
+                )
+                continue
+            if elem.type_tag == ElementTypeTag.ZeroLengthContact2D:
+                self.zero_length_contact_elements.append(e)
+                ref first = nodes[elem.node_index_1]
+                ref second = nodes[elem.node_index_2]
+                var dofs = ContactNodeDofs(fill=0)
+                for i in range(elem.dof_count):
+                    dofs[i] = _elem_dof(elem, i)
+                var nx = elem.contact_normal_x
+                var ny = elem.contact_normal_y
+                var norm = sqrt(nx * nx + ny * ny)
+                self.zero_length_contact_index[e] = len(self.zero_length_contacts)
+                self.zero_length_contacts.append(
+                    ZeroLengthContact2D(
+                        e,
+                        first.ndf,
+                        dofs^,
+                        first.x,
+                        first.y,
+                        second.x,
+                        second.y,
+                        nx / norm,
+                        ny / norm,
+                        elem.contact_normal_stiffness,
+                        elem.contact_tangential_stiffness,
+                        elem.contact_friction_ratio,
+                        0.0,
+                        0.0,
+                        0.0,
                     )
                 )
                 continue
@@ -702,6 +961,54 @@ struct SurfaceAssemblyCache(Movable):
         swap(assembler.values, values)
         swap(assembler.support_values, support_values)
 
+    def evaluate_zero_length_contact(
+        mut self,
+        element: Int,
+        u: List[Float64],
+        tangent: Bool,
+        mut matrix: List[Float64],
+        initial: Bool = False,
+    ) -> ZeroLengthContactVector:
+        if self.asd_contact_index[element] >= 0:
+            return self.asd_contacts[self.asd_contact_index[element]].evaluate(
+                u, tangent, matrix, initial
+            )
+        if self.spatial_contact_index[element] >= 0:
+            return self.spatial_contacts[self.spatial_contact_index[element]].evaluate(
+                u, tangent, matrix
+            )
+        return self.zero_length_contacts[self.zero_length_contact_index[element]].evaluate(
+            u, tangent, matrix
+        )
+
+    def evaluate_segment_contact(
+        mut self, element: Int, u: List[Float64], tangent: Bool, mut matrix: List[Float64]
+    ) -> List[Float64]:
+        return self.segment_contacts[self.segment_contact_index[element]].evaluate(
+            u, tangent, matrix
+        )
+
+    def segment_contact_response(
+        self, element: Int, kind: String, u: List[Float64]
+    ) -> List[Float64]:
+        return self.segment_contacts[self.segment_contact_index[element]].response(kind, u)
+
+    def asd_contact_response(self, element: Int, kind: String) -> List[Float64]:
+        return self.asd_contacts[self.asd_contact_index[element]].response(kind)
+
+    def committed_asd_contact_force(self, element: Int) -> List[Float64]:
+        return self.asd_contacts[self.asd_contact_index[element]].global_force_response()
+
+    def commit_zero_length_contacts(mut self, u: List[Float64]):
+        for i in range(len(self.asd_contacts)):
+            self.asd_contacts[i].commit(u)
+        for i in range(len(self.segment_contacts)):
+            self.segment_contacts[i].commit(u)
+        for i in range(len(self.zero_length_contacts)):
+            self.zero_length_contacts[i].commit(u)
+        for i in range(len(self.spatial_contacts)):
+            self.spatial_contacts[i].commit(u)
+
     def evaluate_contact(
         mut self, element: Int, u: List[Float64], form_tangent: Bool, mut tangent: List[Float64]
     ) -> ContactVector:
@@ -726,6 +1033,83 @@ struct SurfaceAssemblyCache(Movable):
         entry.evaluate(
             self.pimy_definitions, self.pdmy_definitions, local_u, tangent, force, matrix
         )
+
+    def liquefied_spring_series_stress(self, tag: Int, domain_time: Float64) raises -> Float64:
+        var i = find_time_series_input(self.liq_time_series, tag)
+        if i < 0:
+            abort("liquefied spring references a missing effective stress time series")
+        return eval_time_series_input(
+            self.liq_time_series[i], domain_time, self.liq_series_values, self.liq_series_times
+        )
+
+    def liquefied_spring_soil_stress(
+        mut self,
+        first: Int,
+        second: Int,
+        spring_tag: Int,
+        elements: List[ElementInput],
+        dof_offsets: List[Int],
+        dof_pool: List[Int],
+        u: List[Float64],
+    ) -> Float64:
+        var mean = 0.0
+        var reverse = _liq_soil_class(elements[first].type) > _liq_soil_class(elements[second].type)
+        for i in range(2):
+            var use_first = (i == 0) != reverse
+            if use_first:
+                mean = 0.0
+            var element = first if use_first else second
+            # Domain::update visits element tags in ascending order.
+            self.accumulate_liquefied_spring_soil_stress(
+                element,
+                elements[element].id < spring_tag,
+                dof_offsets[element],
+                dof_pool,
+                u,
+                mean,
+            )
+        return mean
+
+    def accumulate_liquefied_spring_soil_stress(
+        mut self,
+        element: Int,
+        updated: Bool,
+        dof_offset: Int,
+        dof_pool: List[Int],
+        u: List[Float64],
+        mut mean: Float64,
+    ):
+        if self.quad_index[element] >= 0:
+            var local_u = QuadVector(fill=0.0)
+            for i in range(8):
+                local_u[i] = u[dof_pool[dof_offset + i]]
+            self.quads[self.quad_index[element]].accumulate_porous_soil_stress(
+                updated, local_u, self.pimy_definitions, self.pdmy_definitions, mean
+            )
+            return
+        if self.continuum.contains(element):
+            mean += self.continuum.liquefied_spring_soil_stress(element, updated, u)
+            return
+        if self.up_quad_index[element] < 0:
+            abort("liquefied spring requires an adjacent quadUP or 9_4_QuadUP element")
+        ref entry = self.up_quads[self.up_quad_index[element]]
+        if entry.pdmy_definition < 0:
+            abort(
+                "liquefied spring adjacent soil requires PressureDependMultiYield or"
+                " PressureDependMultiYield02"
+            )
+        var local_u = QuadUPVector(fill=0.0)
+        if updated:
+            for i in range(entry.dofs):
+                local_u[i] = u[dof_pool[dof_offset + i]]
+        var weight = 1.0 / Float64(2 * len(entry.solid_points))
+        ref definition = self.pdmy_definitions[entry.pdmy_definition]
+        for i in range(len(entry.solid_points)):
+            ref state = entry.pdmy[i]
+            if updated:
+                state.set_trial_strain(definition, entry.stage, entry.material_strain(i, local_u))
+            var stress = state.stress_t.vector()
+            mean += weight * ((2.0 / 3.0) * stress[0] + (1.0 / 3.0) * stress[1])
 
     def evaluate_brick_up(
         mut self,
@@ -896,6 +1280,8 @@ struct SurfaceAssemblyCache(Movable):
         self.continuum.material_dt = increment
 
     def capture_initial_state(mut self):
+        for i in range(len(self.up_quads)):
+            self.up_quads[i].capture_initial_state()
         for i in range(len(self.quads)):
             ref quad = self.quads[i]
             for gp in range(len(quad.initial_state_points)):

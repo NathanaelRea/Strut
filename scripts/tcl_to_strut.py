@@ -660,6 +660,7 @@ class TclStrutBuilder:
         self.pending_time_reset = False
         self.initial_state_analysis = False
         self.pending_initial_state_reset: bool | None = None
+        self.preserve_newmark_on_initial_state_reset = False
         self.pending_node_removals: list[int] = []
         self.pending_element_removals: list[int] = []
         self.pending_contact_friction: bool | None = None
@@ -1416,6 +1417,8 @@ class TclStrutBuilder:
             return params["E"]
         if mat_type == "SteelMP":
             return params["E0"]
+        if mat_type == "PySimple3":
+            return params["ke"]
         if mat_type == "BoucWen":
             alpha, stiffness = params["alpha"], params["k0"]
             return alpha * stiffness + (1.0 - alpha) * stiffness * params["A0"]
@@ -3131,6 +3134,7 @@ class TclStrutBuilder:
         self.pending_time_reset = False
         self.initial_state_analysis = False
         self.pending_initial_state_reset = None
+        self.preserve_newmark_on_initial_state_reset = False
         self.pending_node_removals.clear()
         self.pending_element_removals.clear()
         self.pending_contact_friction = None
@@ -4643,9 +4647,56 @@ class TclStrutBuilder:
                     args,
                 )
             params = {"values": [float(value) for value in args[2:]]}
-        elif mat_type in {"PySimple1", "TzSimple1", "QzSimple1"}:
+        elif mat_type == "TzSandCPT":
+            if len(args) not in {10, 11}:
+                raise self._error(
+                    "TzSandCPT expects tag qc sigma D t h dz dcpt pa delta_f?",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(
+                zip(
+                    ("qc", "sigma", "D", "t", "h", "dz", "dcpt", "pa", "delta_f"),
+                    map(float, args[2:]),
+                )
+            )
+        elif mat_type == "QbSandCPT":
+            if len(args) != 6:
+                raise self._error(
+                    "QbSandCPT expects tag qp D t dcpt", "uniaxialMaterial", args
+                )
+            params = dict(zip(("qp", "D", "t", "dcpt"), map(float, args[2:])))
+        elif mat_type in {"PyLiq1", "TzLiq1"}:
+            names = (
+                ("soilType", "pult", "y50", "Cd", "c", "pRes")
+                if mat_type == "PyLiq1"
+                else ("tzType", "tult", "z50", "c")
+            )
+            if len(args) != len(names) + 4:
+                raise self._error(
+                    f"{mat_type} expects tag {' '.join(names)} and two soil elements or -timeSeries tag",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(zip(names, [int(args[2]), *map(float, args[3:-2])]))
+            if args[-2] == "-timeSeries":
+                params["timeSeries"] = int(args[-1])
+            else:
+                params.update(solidElem1=int(args[-2]), solidElem2=int(args[-1]))
+        elif mat_type == "PySimple3":
+            if not 4 <= len(args) - 2 <= 5:
+                raise self._error(
+                    "PySimple3 expects tag pult pyield ke C dashpot?",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(
+                zip(("pult", "pyield", "ke", "C", "dashpot"), map(float, args[2:]))
+            )
+        elif mat_type in {"PySimple1", "PySimple2", "TzSimple1", "QzSimple1"}:
             names, required = {
                 "PySimple1": (("soilType", "pult", "y50", "Cd", "c"), 4),
+                "PySimple2": (("soilType", "pult", "y50", "Cd", "c"), 4),
                 "TzSimple1": (("tzType", "tult", "z50", "c"), 3),
                 "QzSimple1": (("qzType", "qult", "z50", "suction", "c"), 3),
             }[mat_type]
@@ -6553,6 +6604,175 @@ class TclStrutBuilder:
                     "vs": float(args[7]),
                     "length": float(args[8]) if len(args) > 8 else 0.0,
                     "stage": int(args[9]) if len(args) > 9 else 0,
+                }
+            )
+            return ""
+        if element_type == "ASDEmbeddedNodeElement":
+            if len(args) < 6:
+                raise self._error(
+                    "ASDEmbeddedNodeElement expects tag constrained R1 R2 R3 ?R4? ?-rot|-p? ?-K K? ?-KP KP?",
+                    "element",
+                    args,
+                )
+            element = {
+                "id": int(args[1]),
+                "type": element_type,
+                "nodes": list(map(int, args[2:6])),
+            }
+            for index, option in enumerate(args[6:], start=6):
+                if option == "-rot" or option == "-p":
+                    element[option[1:]] = True
+                elif option == "-K" or option == "-KP":
+                    if index + 1 == len(args):
+                        raise self._error(f"missing {option} value", "element", args)
+                    element[option[1:]] = float(args[index + 1])
+                elif index == 6:
+                    try:
+                        element["nodes"].append(int(option))
+                    except ValueError:
+                        pass
+            if element.get("rot") and element.get("p"):
+                raise self._error("cannot combine -rot and -p", "element", args)
+            self.elements.append(element)
+            return ""
+        if element_type in {"PileToe3D", "PileToe3d"}:
+            if len(args) != 8:
+                raise self._error(
+                    "PileToe3D expects tag toeNode beamNodeI beamNodeJ radius k transfTag",
+                    "element",
+                    args,
+                )
+            geom = self.geom_transforms.get(int(args[7]))
+            if geom is None or geom.vecxz is None:
+                raise self._error(
+                    "PileToe3D requires a 3D geometric transformation", "element", args
+                )
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": "PileToe3D",
+                    "nodes": list(map(int, args[2:5])),
+                    "radius": float(args[5]),
+                    "k": float(args[6]),
+                    "geomTransf": geom.geom_type,
+                    "vecxz": list(geom.vecxz),
+                }
+            )
+            return ""
+        if element_type == "zeroLengthContactASDimplex":
+            if len(args) < 7:
+                raise self._error(
+                    "zeroLengthContactASDimplex expects tag i j Kn Kt mu ?-orient x y z? ?-intType mode?",
+                    "element",
+                    args,
+                )
+            element = {
+                "id": int(args[1]),
+                "type": element_type,
+                "nodes": list(map(int, args[2:4])),
+                "Kn": float(args[4]),
+                "Kt": float(args[5]),
+                "mu": float(args[6]),
+            }
+            index = 7
+            while index < len(args):
+                option = args[index]
+                index += 1
+                if option == "-orient":
+                    if index + 3 > len(args):
+                        raise self._error(
+                            "contact orientation requires three components",
+                            "element",
+                            args,
+                        )
+                    element["orient"] = list(map(float, args[index : index + 3]))
+                    index += 3
+                elif option == "-intType":
+                    if index == len(args):
+                        raise self._error(
+                            "missing contact integration type", "element", args
+                        )
+                    element["intType"] = int(args[index])
+                    index += 1
+            self.elements.append(element)
+            return ""
+        if element_type in {"zeroLengthContactNTS2D", "zeroLengthInterface2D"}:
+            interface = element_type == "zeroLengthInterface2D"
+            nodes_option = 9 if interface else 6
+            if (
+                len(args) < nodes_option + 6
+                or args[2] != "-sNdNum"
+                or args[4] not in {"-pNdNum", "-mNdNum"}
+                or (interface and args[6] != "-dof")
+                or args[nodes_option] != "-Nodes"
+            ):
+                raise self._error(
+                    f"{element_type} expects tag -sNdNum count -pNdNum count "
+                    + ("-dof secondary primary " if interface else "")
+                    + "-Nodes tags Kn Kt phi",
+                    "element",
+                    args,
+                )
+            secondary, primary = int(args[3]), int(args[5])
+            start = nodes_option + 1
+            end = start + secondary + primary
+            if secondary < 0 or primary < 0 or len(args) != end + 3:
+                raise self._error("invalid contact node counts", "element", args)
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": element_type,
+                    "secondary_count": secondary,
+                    "nodes": list(map(int, args[start:end])),
+                    **(
+                        {"secondary_dof": int(args[7]), "primary_dof": int(args[8])}
+                        if interface
+                        else {}
+                    ),
+                    "Kn": float(args[end]),
+                    "Kt": float(args[end + 1]),
+                    "phi": float(args[end + 2]),
+                }
+            )
+            return ""
+        if element_type == "zeroLengthContact3D":
+            if len(args) < 9:
+                raise self._error(
+                    "zeroLengthContact3D expects tag i j Kn Kt friction cohesion dir ?originX originY?",
+                    "element",
+                    args,
+                )
+            direction = int(args[8])
+            element = {
+                "id": int(args[1]),
+                "type": element_type,
+                "nodes": [int(args[2]), int(args[3])],
+                "Kn": float(args[4]),
+                "Kt": float(args[5]),
+                "friction": float(args[6]),
+                "cohesion": float(args[7]),
+                "direction": direction,
+            }
+            if direction == 0 and len(args) >= 11:
+                element["origin"] = list(map(float, args[9:11]))
+            self.elements.append(element)
+            return ""
+        if element_type == "zeroLengthContact2D":
+            if len(args) != 10 or args[7] != "-normal":
+                raise self._error(
+                    "zeroLengthContact2D expects tag i j Kn Kt friction -normal Nx Ny",
+                    "element",
+                    args,
+                )
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": element_type,
+                    "nodes": [int(args[2]), int(args[3])],
+                    "Kn": float(args[4]),
+                    "Kt": float(args[5]),
+                    "friction": float(args[6]),
+                    "normal": [float(args[8]), float(args[9])],
                 }
             )
             return ""
@@ -8533,6 +8753,8 @@ class TclStrutBuilder:
                         "include_time": include_time,
                     }
                     recorder.update(sampling)
+                    if "precision" in options:
+                        recorder["precision"] = options["precision"]
                     if len(remainder) == 4 and typ == "quad_stress":
                         recorder["stress_components"] = int(remainder[3])
                     if asd_response:
@@ -8657,6 +8879,10 @@ class TclStrutBuilder:
                     "recorder",
                     args,
                 )
+            elif kind in {"reaction", "reactions"} and all(
+                element_by_id[tag]["type"] == "PileToe3D" for tag in elements
+            ):
+                rec_type = "element_force"
             elif kind in {
                 "force",
                 "forces",
@@ -8673,6 +8899,31 @@ class TclStrutBuilder:
                     "MVLEM_3D local force recorder is unsupported", "recorder", args
                 )
             elif kind in {"localForce", "localForces"}:
+                rec_type = "element_local_force"
+            elif kind in {"pressure", "gap", "stiff", "stiffness"} and all(
+                element_by_id[tag]["type"]
+                in {"zeroLengthContactNTS2D", "zeroLengthInterface2D"}
+                for tag in elements
+            ):
+                rec_type = "element_local_force"
+            elif kind in {
+                "localForceImplex",
+                "localForcesImplex",
+                "localDisplacement",
+                "localDispJump",
+                "displacement",
+                "dispJump",
+                "slip",
+                "slipMultiplier",
+                "normalContactForce",
+                "NormalContactForce",
+                "tangentialContactForce",
+                "TangentialContactForce",
+                "cres",
+            } and all(
+                element_by_id[tag]["type"] == "zeroLengthContactASDimplex"
+                for tag in elements
+            ):
                 rec_type = "element_local_force"
             elif (
                 kind == "axialForce" or tuple(remainder) == ("material", "stress")
@@ -8767,11 +9018,21 @@ class TclStrutBuilder:
                     "include_time": include_time,
                     **sampling,
                 }
+                if rec_type == "element_force" and kind in {"reaction", "reactions"}:
+                    recorder["response"] = kind
                 if rec_type == "element_basic_force" and kind in {
                     "axialForce",
                     "material",
                 }:
                     recorder["truss_response"] = kind
+                if rec_type == "element_local_force" and element_by_id[elem_id][
+                    "type"
+                ] in {
+                    "zeroLengthContactASDimplex",
+                    "zeroLengthContactNTS2D",
+                    "zeroLengthInterface2D",
+                }:
+                    recorder["response"] = kind
                 if elem_dofs:
                     recorder["dofs"] = list(elem_dofs)
                 if "precision" in options:
@@ -9717,6 +9978,7 @@ class TclStrutBuilder:
                 )
 
     def _cmd_integrator(self, *args: str) -> str:
+        self.preserve_newmark_on_initial_state_reset = False
         if not args:
             raise self._error("integrator type is required", "integrator", args)
         self.load_control_has_run = False
@@ -9907,6 +10169,7 @@ class TclStrutBuilder:
         raise self._error(f"unsupported integrator `{args[0]}`", "integrator", args)
 
     def _cmd_analysis(self, *args: str) -> str:
+        self.preserve_newmark_on_initial_state_reset = False
         if len(args) != 1 or args[0] not in {"Static", "Transient"}:
             raise self._error("analysis must be Static or Transient", "analysis", args)
         self.analysis_type = args[0]
@@ -10477,7 +10740,10 @@ class TclStrutBuilder:
             self.pending_recorders = []
         if self.pending_initial_state_reset is not None:
             stage["initial_state_reset"] = self.pending_initial_state_reset
+            if self.preserve_newmark_on_initial_state_reset:
+                stage["preserve_newmark_on_initial_state_reset"] = True
             self.pending_initial_state_reset = None
+            self.preserve_newmark_on_initial_state_reset = False
         if self.pending_node_removals:
             stage["remove_nodes"] = self.pending_node_removals
             self.pending_node_removals = []
@@ -11081,6 +11347,13 @@ class TclStrutBuilder:
             self.initial_state_analysis = True
         elif args == ("off",):
             self.pending_initial_state_reset = self.initial_state_analysis
+            self.preserve_newmark_on_initial_state_reset = (
+                self.analysis_type == "Transient"
+                and self.integrator is not None
+                and self.integrator["type"] == "Newmark"
+                and self.last_stage is not None
+                and self.last_stage["analysis"]["type"].startswith("transient_")
+            )
             self.initial_state_analysis = False
             self.current_time = 0.0
             self.pending_time_reset = True
@@ -11106,6 +11379,8 @@ class TclStrutBuilder:
             "PressureDependMultiYield03",
             "InitialStateAnalysisWrapper",
             "FluidSolidPorous",
+            "PyLiq1",
+            "TzLiq1",
             "PM4Sand",
             "PM4Silt",
             "ManzariDafalias",
@@ -11189,6 +11464,7 @@ class TclStrutBuilder:
         return ""
 
     def _cmd_wipe_analysis(self, *args: str) -> str:
+        self.preserve_newmark_on_initial_state_reset = False
         if args:
             raise self._error("wipeAnalysis takes no arguments", "wipeAnalysis", args)
         self.constraints_handler = None

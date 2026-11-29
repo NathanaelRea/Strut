@@ -340,6 +340,7 @@ def _static_load_control_residual(
     mpc_coeff_pool: List[Float64],
     mut residual: List[Float64],
     domain_time: Float64,
+    domain_step: Float64,
 ) raises -> List[Float64]:
     var F_int = assemble_internal_forces_typed_soa(
         typed_nodes,
@@ -397,6 +398,7 @@ def _static_load_control_residual(
         shell_cache,
         force_beam_column2d_scratch,
         force_beam_column3d_scratch,
+        material_domain_step=domain_step,
         domain_time=domain_time,
     )
     var reduced: List[Float64] = []
@@ -477,6 +479,7 @@ def _static_displacement_control_residual(
     control_idx: Int,
     mut residual_aug: List[Float64],
     domain_time: Float64,
+    domain_step: Float64,
 ) raises:
     var active_element_load_state = build_active_element_load_state(
         const_element_loads,
@@ -543,6 +546,7 @@ def _static_displacement_control_residual(
         shell_cache,
         force_beam_column2d_scratch,
         force_beam_column3d_scratch,
+        material_domain_step=domain_step,
         domain_time=domain_time,
     )
     if has_transformation_mpc:
@@ -1656,6 +1660,7 @@ def run_static_nonlinear_load_control(
                         frame_assemble_uniaxial,
                         frame_assemble_fiber,
                         runtime_metrics,
+                        material_domain_step=load_control_time - committed_time,
                         domain_time=load_control_time,
                     )
                 elif use_native_internal_force_only:
@@ -1715,6 +1720,7 @@ def run_static_nonlinear_load_control(
                         shell_cache,
                         force_beam_column2d_scratch,
                         force_beam_column3d_scratch,
+                        material_domain_step=load_control_time - committed_time,
                         domain_time=load_control_time,
                     )
                 else:
@@ -1788,6 +1794,7 @@ def run_static_nonlinear_load_control(
                         frame_assemble_uniaxial,
                         frame_assemble_fiber,
                         runtime_metrics,
+                        material_domain_step=load_control_time - committed_time,
                         domain_time=load_control_time,
                     )
                     if has_transformation_mpc:
@@ -2154,6 +2161,7 @@ def run_static_nonlinear_load_control(
                         mpc_dof_pool,
                         mpc_coeff_pool,
                         F_f,
+                        domain_step=load_control_time - committed_time,
                         domain_time=load_control_time,
                     )
                     if use_penalty:
@@ -2257,6 +2265,7 @@ def run_static_nonlinear_load_control(
                             mpc_dof_pool,
                             mpc_coeff_pool,
                             F_f,
+                            domain_step=load_control_time - committed_time,
                             domain_time=load_control_time,
                         )
                         if (
@@ -2397,6 +2406,7 @@ def run_static_nonlinear_load_control(
                     shell_cache,
                     force_beam_column2d_scratch,
                     force_beam_column3d_scratch,
+                    material_domain_step=load_control_time - committed_time,
                     domain_time=load_control_time,
                     update_bearing=evaluation == 0,
                 )
@@ -2429,6 +2439,7 @@ def run_static_nonlinear_load_control(
                     uniaxial_states,
                 )
             _uniaxial_commit_active_states(uniaxial_states, elem_uniaxial_state_ids)
+            shell_cache.commit_zero_length_contacts(u)
             shell_cache.commit()
             force_beam_column3d_scratch.commit_corotational()
             fiber_section2d_commit_runtime_all(fiber_section_defs)
@@ -2721,6 +2732,8 @@ def run_static_nonlinear_load_control(
                             force_basic_counts,
                             force_basic_q,
                             force_beam_column3d_scratch,
+                            shell_cache,
+                            rec.local_element_response,
                         )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     if rec.type_tag == RecorderTypeTag.ElementLocalForce:
@@ -4089,6 +4102,7 @@ def run_static_nonlinear_displacement_control(
                                 frame_assemble_uniaxial,
                                 frame_assemble_fiber,
                                 runtime_metrics,
+                                material_domain_step=load_factor - lambda_base,
                                 domain_time=load_factor,
                                 # DisplacementControl forms the predictor tangent before updating the domain.
                                 reuse_sfi3d_trial=is_predictor,
@@ -4150,6 +4164,7 @@ def run_static_nonlinear_displacement_control(
                                 shell_cache,
                                 force_beam_column2d_scratch,
                                 force_beam_column3d_scratch,
+                                material_domain_step=load_factor - lambda_base,
                                 domain_time=load_factor,
                             )
                         else:
@@ -4223,6 +4238,7 @@ def run_static_nonlinear_displacement_control(
                                 frame_assemble_uniaxial,
                                 frame_assemble_fiber,
                                 runtime_metrics,
+                                material_domain_step=load_factor - lambda_base,
                                 domain_time=load_factor,
                                 reuse_sfi3d_trial=is_predictor,
                             )
@@ -4826,6 +4842,7 @@ def run_static_nonlinear_displacement_control(
                                 attempt_target,
                                 control_idx,
                                 updated_rhs_aug,
+                                domain_step=load_factor - lambda_base,
                                 domain_time=load_factor,
                             )
                             if (
@@ -4995,6 +5012,7 @@ def run_static_nonlinear_displacement_control(
                                         attempt_target,
                                         control_idx,
                                         updated_rhs_aug,
+                                        domain_step=load_factor - lambda_base,
                                         domain_time=load_factor,
                                     )
                                     if (
@@ -5180,6 +5198,7 @@ def run_static_nonlinear_displacement_control(
                     shell_cache,
                     force_beam_column2d_scratch,
                     force_beam_column3d_scratch,
+                    material_domain_step=load_factor - lambda_base,
                     domain_time=load_factor,
                 )
                 if reuse_loaded_beam_state:
@@ -5249,6 +5268,7 @@ def run_static_nonlinear_displacement_control(
                     uniaxial_states,
                 )
             _uniaxial_commit_active_states(uniaxial_states, elem_uniaxial_state_ids)
+            shell_cache.commit_zero_length_contacts(u)
             shell_cache.commit()
             force_beam_column3d_scratch.commit_corotational()
             fiber_section2d_commit_runtime_all(fiber_section_defs)
@@ -5625,6 +5645,8 @@ def run_static_nonlinear_displacement_control(
                             force_basic_counts,
                             force_basic_q,
                             force_beam_column3d_scratch,
+                            shell_cache,
+                            rec.local_element_response,
                         )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     if rec.type_tag == RecorderTypeTag.ElementLocalForce:
