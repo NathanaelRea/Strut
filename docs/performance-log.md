@@ -66,8 +66,9 @@ The mega-tall baseline here already has the model-build fix from the first row o
 | 2026-11-27 | Solver core without Python: native timers, paths, JSON and file writes; Python initialised only if something needs it. | Solver start before reading input, basic truss: 37 ms → about 14 ms. `Py_Initialize` plus `import pathlib` had cost 35 ms per process. | kept |
 | 2026-11-27 | Send the model to the solver over stdin instead of a temporary file. | Part of basic truss end to end 80 ms → 58.5 ms. | kept |
 | 2026-11-27 | Lazy session for every `--input-tcl` script, so batch and interactive scripts share one path. | Not built: it would change when Tcl commands observe solver results. | rejected |
+| 2026-11-29 | Embed Tcl 9 and submit the static truss model as typed `CaseInput` in the solver process. | Median end to end, Python → native: basic truss 39.89 → 6.67 ms, legacy example 2 39.53 → 6.68 ms, planar elastic truss 39.87 → 6.92 ms. OpenSees measured 6.90, 5.63, and 5.73 ms in the native pass. Bounds-checked build, 20 repeats and 3 warmups per engine. | kept |
 
-Open: basic truss end to end is 44 ms against 5.9 ms in OpenSees, and 221 of the 268 example scripts are slower end to end for the same reason. About 30 ms is CPython start-up and importing the Tcl front end (`tcl_to_strut.py`); the Tcl interpreter itself is under 1 ms.
+Open: native Tcl covers 3 of 375 enabled direct-Tcl cases. The other 372 cases still use Python, with its startup and conversion overhead. The most common first blockers are model declarations outside the supported planar two-DOF subset (164), interactive or replay Tcl (107), and unported uniaxial material forms (44).
 
 ### Interactive Tcl scripts (`analyze` in a loop, queries between analyses)
 

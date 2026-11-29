@@ -531,3 +531,28 @@ displacement is checked in its original units and sign.
 - OpenSees reference outputs are cached by JSON content hash in `tests/validation/<case>/reference/.ref_hash`. Set `STRUT_REFRESH_REFERENCE=1` to regenerate.
 - Benchmarks use `scripts/run_benchmarks.py`. The latest run is written to `benchmark/results/` (`benchmark/results-profile/` when `--profile`), and summary snapshots are archived in `benchmark/archive/` (both ignored by git). Runs with `--profile` default to `--no-archive`.
 - `scripts/run_benchmarks.py` is compute-only and does not run parity comparisons; run `uv run run_tests.py` first when you need correctness gates.
+
+### Native batch Tcl
+
+`build/strut/strut --input-tcl model.tcl --output results` embeds Tcl and submits
+the typed model in the same process. The initial subset covers planar elastic and elastic-perfectly-plastic
+trusses with one static LoadControl stage. The harness uses its staged bundle
+entry so compatibility rewrites and the explicit source order apply to both
+front ends. Relative `source` paths resolve from the sourcing file.
+
+For a Tcl command or script outside the supported subset the native binary exits
+with code **78** and reports the reason on stderr. The batch Python entry points
+retry those scripts with the Python converter and report which front end ran.
+Set `STRUT_TCL_FRONTEND=python` to select the Python path for comparison.
+Interactive and live-replay cases use the existing Python driver.
+
+`--dump-case-input FILE` writes a canonical projection of the typed fields
+populated by the batch builder. It also works with `--input FILE`, where the
+projection is taken after the existing native JSON parser. Floats in the
+projection use their IEEE 754 bits. The static truss unit test compares these
+dumps, and `uv run scripts/report_native_tcl.py --check` stages every enabled
+direct-Tcl manifest, lists the selected paths and fallback reasons, and compares
+dumps for each native case. The e2e benchmark times the native binary directly for
+supported batch Tcl scripts.
+
+See [the engine API](engine-api.md) for the interfaces shared by front ends.

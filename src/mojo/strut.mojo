@@ -1,24 +1,37 @@
+from std.sys.defines import get_defined_string
+from engine_api.debug import dump_case_input
+from solver.run_case.input_types import parse_case_input_native_from_source
+
 from std.os import abort
 from std.pathlib import Path
 from std.sys.arg import argv
 from std.time import perf_counter_ns
 
 from json_native import JsonValueTag
+from frontends.tcl import check_tcl, load_tcl_case
+from std.ffi import external_call
 from strut_gpu import require_gpu_backend
-from solver.run_case import run_case_from_native_source
-from solver.run_case.main import run_case_session
+from engine_api import submit_case, run_session_stdio, CaseInput
+from solver.run_case.precheck import precheck_case_input_native
+from std.os.path import dirname, realpath
 from solver.run_case.session import SessionProtocol
 from solver.run_case.input_types import _json_get_string
 from strut_io import (
+    arg_value,
     load_case_document,
     load_json_native,
     NativeCaseDocument,
+    CaseSourceInfo,
     parse_args,
 )
 
 
 def main() raises:
     var args = argv()
+    comptime if get_defined_string["STRUT_WITH_TCL", "1"]() == "1":
+        if len(args) == 2 and args[1] == "--check-tcl":
+            check_tcl()
+            return
     if len(args) == 2 and args[1] == "--check-gpu":
         require_gpu_backend()
         return
@@ -39,7 +52,7 @@ def main() raises:
     if session and input_path == "" and input_bin_path == "":
         if output_path != "" or write_input_bin_path != "":
             abort("session outputs are set by each open command")
-        run_case_session(backend, explain_backend)
+        run_session_stdio(backend, explain_backend)
         return
     if batch_path != "":
         var batch = load_json_native(batch_path)
@@ -59,14 +72,16 @@ def main() raises:
             var t_case_start = Int(perf_counter_ns())
             var loaded = load_case_document(entry_input, entry_input_bin, "")
             var case_load_us = (Int(perf_counter_ns()) - t_case_start) // 1000
-            run_case_from_native_source(
-                loaded.doc,
+            precheck_case_input_native(loaded.doc, not compute_only)
+            var input = parse_case_input_native_from_source(
+                loaded.doc, loaded.source_info, not compute_only
+            )
+            submit_case(
+                input^,
                 loaded.source_info,
                 entry_output,
                 entry_profile,
                 case_load_us,
-                not compute_only,
-                False,
                 backend,
                 explain_backend,
             )
@@ -74,18 +89,49 @@ def main() raises:
             (Path(entry_output) / "case_time_us.txt").write_text(String(elapsed_us) + "\n")
         return
 
-    if output_path == "":
+    var dump_path = arg_value(args, "--dump-case-input")
+    if output_path == "" and dump_path == "":
         if write_input_bin_path != "":
             _ = load_case_document(input_path, input_bin_path, write_input_bin_path)
             return
         abort(
-            "usage: strut.mojo -- (--input <case.json> | --input-bin <case.bin>) --output <dir>"
-            " [--batch <manifest.json>] [--profile <speedscope.json>] [--compute-only]"
-            " [--write-input-bin <case.bin>] [--session] [--backend cpu|gpu|auto]"
-            " [--explain-backend]"
+            "usage: strut.mojo -- (--input <case.json> | --input-bin <case.bin> | --input-tcl"
+            " <script.tcl>) --output <dir> [--batch <manifest.json>] [--profile <speedscope.json>]"
+            " [--compute-only] [--write-input-bin <case.bin>] [--session] [--backend cpu|gpu|auto]"
+            " [--explain-backend] [--dump-case-input <file>]"
         )
     var t_load_start = Int(perf_counter_ns())
     var loaded: NativeCaseDocument
+    var tcl_path = arg_value(args, "--input-tcl")
+    if tcl_path != "":
+        comptime if get_defined_string["STRUT_WITH_TCL", "1"]() == "1":
+            var input: CaseInput
+            var source = realpath(tcl_path)
+            try:
+                input = load_tcl_case(source, compute_only)
+            except error:
+                var message = String("native Tcl fallback: ") + String(error) + "\n"
+                var bytes = message.as_c_string_span()
+                _ = external_call["write", Int](Int32(2), bytes.ptr(), message.byte_length())
+                external_call["exit", NoneType](Int32(78))
+                return
+            if dump_path != "":
+                Path(dump_path).write_text(dump_case_input(input))
+                if output_path == "":
+                    return
+            var load_us = (Int(perf_counter_ns()) - t_load_start) // 1000
+            submit_case(
+                input^,
+                CaseSourceInfo(source, dirname(source)),
+                output_path,
+                profile_path,
+                load_us,
+                backend,
+                explain_backend,
+            )
+            return
+        else:
+            abort("this Strut binary was built without Tcl support")
     if input_path == "-":
         if session or input_bin_path != "" or write_input_bin_path != "":
             abort("stdin input does not support session or cache options")
@@ -98,14 +144,21 @@ def main() raises:
     else:
         loaded = load_case_document(input_path, input_bin_path, write_input_bin_path)
     var case_load_us = (Int(perf_counter_ns()) - t_load_start) // 1000
-    run_case_from_native_source(
-        loaded.doc,
+    precheck_case_input_native(loaded.doc, not compute_only)
+    var input = parse_case_input_native_from_source(
+        loaded.doc, loaded.source_info, not compute_only
+    )
+    if dump_path != "":
+        Path(dump_path).write_text(dump_case_input(input))
+        if output_path == "":
+            return
+    submit_case(
+        input^,
         loaded.source_info,
         output_path,
         profile_path,
         case_load_us,
-        not compute_only,
-        session,
         backend,
         explain_backend,
+        session,
     )

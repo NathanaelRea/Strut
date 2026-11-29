@@ -2743,11 +2743,47 @@ def _run_e2e_pass(
 ) -> dict:
     times = []
     analysis = []
+    native_tcl = False
+    if (
+        engine == "strut"
+        and "input_tcl" in entry
+        and env.get("STRUT_TCL_FRONTEND") != "python"
+    ):
+        ensure_clean_dir(target)
+        probe = subprocess.run(
+            [
+                str(binary),
+                "--input-tcl",
+                entry["input_tcl"],
+                "--dump-case-input",
+                str(target / "case-input.txt"),
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        if probe.returncode == 78:
+            if verbose:
+                log_err(probe.stderr.strip())
+            # Probe the frontend outside the timed runs.
+            env = {**env, "STRUT_TCL_FRONTEND": "python"}
+        else:
+            probe.check_returncode()
+            native_tcl = True
     for index in range(warmup + repeat):
         ensure_clean_dir(target)
         if engine == "opensees":
             cmd = [str(binary), entry["tcl"]]
             cwd = target
+        elif native_tcl:
+            cmd = [
+                str(binary),
+                "--input-tcl",
+                entry["input_tcl"],
+                "--output",
+                str(target),
+            ]
+            cwd = None
         else:
             cmd = _strut_e2e_command(repo_root, entry, target)
             env = {**env, "STRUT_MOJO_BIN": str(binary)}

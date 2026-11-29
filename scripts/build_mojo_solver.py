@@ -71,7 +71,7 @@ def _max_installed() -> bool:
     return True
 
 
-def _build_mojo(repo_root: Path, *, gpu: bool) -> int:
+def _build_mojo(repo_root: Path, *, gpu: bool, with_tcl: bool = True) -> int:
     if gpu and not _max_installed():
         print(
             "GPU builds need the MAX GPU APIs. Install them with: uv sync --group gpu",
@@ -84,6 +84,31 @@ def _build_mojo(repo_root: Path, *, gpu: bool) -> int:
 
     out_name = "strut_gpu" if gpu else "strut"
     target_args = [*mojo_target_args(), *mojo_build_args()]
+    if with_tcl:
+        tcl_dir = Path(sys.base_prefix) / "lib"
+        tcl = tcl_dir / "libtcl9.0.so"
+        tcl_library = tcl_dir / "tcl9.0"
+        if not tcl.is_file() or not (tcl_library / "init.tcl").is_file():
+            print(
+                "Build Strut with a uv-managed Python that bundles Tcl 9.",
+                file=sys.stderr,
+            )
+            return 1
+        target_args.extend(
+            [
+                "-D",
+                f"STRUT_TCL_LIBRARY={tcl_library}",
+                "-Xlinker",
+                str(tcl),
+                "-Xlinker",
+                "-rpath",
+                "-Xlinker",
+                str(tcl_dir),
+            ]
+        )
+    else:
+        out_name += "_json"
+        target_args.extend(["-D", "STRUT_WITH_TCL=0"])
     build_cmd = [
         "uv",
         "run",
@@ -183,9 +208,10 @@ def main() -> int:
     parser.add_argument(
         "--gpu", action="store_true", help="build for Mojo's detected GPU target"
     )
+    parser.add_argument("--without-tcl", action="store_true")
     args = parser.parse_args()
     repo_root = Path(__file__).resolve().parents[1]
-    return _build_mojo(repo_root, gpu=args.gpu)
+    return _build_mojo(repo_root, gpu=args.gpu, with_tcl=not args.without_tcl)
 
 
 if __name__ == "__main__":
