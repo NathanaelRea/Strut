@@ -2085,6 +2085,7 @@ def assemble_global_stiffness_and_internal_soa(
                 Int(perf_counter_ns()) - t_elem_start,
             )
 
+    shell_cache.apply_ssp_quad_up_self_weight(element_loads, elem_load_offsets, elem_load_pool)
     _assemble_surface_soa_indices(
         elements,
         quad_elem_indices,
@@ -2972,6 +2973,7 @@ def assemble_global_stiffness_and_internal_native_soa[
                 Int(perf_counter_ns()) - t_elem_start,
             )
 
+    shell_cache.apply_ssp_quad_up_self_weight(element_loads, elem_load_offsets, elem_load_pool)
     _assemble_surface_native_soa_indices(
         elements,
         quad_elem_indices,

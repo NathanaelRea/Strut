@@ -58,7 +58,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Source:** `material/uniaxial/PY/PyLiq1.cpp:446–625` and `material/uniaxial/PY/TzLiq1.cpp:407–585`.
 - **Effect:** The spring groups reads by adjacent element class. If the first element belongs to a class later in the lookup order, its branch clears the contribution already accumulated from the second element.
 - **Strut:** Preserves the source's accumulation order and the first-element reset. It also uses the soil trial strain available at the spring's position in the domain update.
-- **Tests:** `strut_parity_geo_liq_springs_quad_up` uses two same-class u-p elements and exercises consolidation and transient stress coupling.
+- **Tests:** `strut_parity_geo_liq_springs_quad_up` uses two same-class u-p elements. `strut_parity_geo_liq_springs_porous` uses the first-element reset across a `SSPquad` and a plain `quad`.
 
 ## Liquefied springs cast a u-p element's material array as an initial-state wrapper
 
@@ -66,6 +66,41 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Effect:** For a wrapped material at a quadrature point, the lookup casts the element's whole material array to `InitialStateAnalysisWrapper*`. OpenSees 3.8.0 segfaulted when the coupled `quadUP` probe activated the liquefaction stage after eight consolidation steps.
 - **Strut:** The initial-state wrapper in this u-p coupling path remains unsupported.
 - **Tests:** The active `strut_parity_geo_liq_springs_quad_up` fixture uses bare `PressureDependMultiYield02` material.
+
+## SSPquadUP lower-side pressure is applied to a pore-pressure DOF
+
+- **Source:** `element/UWelements/SSPquadUP.cpp:1318`.
+- **Effect:** the lower edge's contribution to the second node's vertical force is written to local index 2, the first node's pore-pressure DOF.
+- **Strut:** reproduced in the u-p quadrilateral assembly cache.
+- **Tests:** `strut_parity_geo_sspquadup_cyclic` applies lower-side pressure with the first pore-pressure DOF free.
+
+## SSPquadUP suppresses pressure mass when solid density is zero
+
+- **Source:** `element/UWelements/SSPquadUP.cpp:491–513`.
+- **Effect:** a density of zero discards pressure compressibility and stabilization along with the solid mass.
+- **Strut:** reproduced.
+- **Tests:** the nonlinear cyclic case has positive solid density.
+
+## SSPquadUP's stabilization mapping has four unused columns
+
+- **Source:** `element/UWelements/SSPquadUP.cpp:1133,1207` and `matrix/Matrix.cpp:944–947`.
+- **Effect:** the 2-by-12 mapping is passed to a triple product that writes an 8-by-8 matrix. The release build uses the first eight columns. Builds with `_G3DEBUG` reject the dimension mismatch and leave the stabilization matrix zero.
+- **Strut:** computes the release build's eight-column product.
+- **Tests:** `strut_parity_geo_sspquadup_cyclic` exercises solid stabilization on a distorted quadrilateral with independent top-node displacements.
+
+## SSPquadUP channel serialization loses stabilization and side pressures
+
+- **Source:** `element/UWelements/SSPquadUP.cpp:238,244–247,794–809,862–877`.
+- **Effect:** `sendSelf()` omits the pressure stabilization coefficient. `recvSelf()` reads pressures into `P` while assembly reads the separate side-pressure fields. A newly created receiver retains zero for both inputs.
+- **Strut:** retains these inputs from its case file. There is no OpenSees channel serialization path.
+- **Tests:** the serial cyclic fixture exercises both inputs without channel serialization.
+
+## SSPquadUP uses the current stiffness for all Rayleigh stiffness terms
+
+- **Source:** `element/UWelements/SSPquadUP.cpp:423–444`.
+- **Effect:** both the initial and committed stiffness damping coefficients multiply the current solid tangent, even after the material response becomes nonlinear.
+- **Strut:** the initial stiffness query uses the current element tangent. The global transient Rayleigh assembly corrects both stored stiffness contributions to use the current solid tangent for this element.
+- **Tests:** `strut_parity_geo_sspquadup_cyclic` applies both stiffness coefficients while the PIMY tangent changes.
 
 ## Commands the pinned binary rejects or crashes on
 

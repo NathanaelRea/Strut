@@ -536,6 +536,13 @@ def _emit_element_load(f, elem_load, ndm):
     elem_id = _require_field(elem_load, "element")
     load_type = _require_field(elem_load, "type")
 
+    if load_type == "selfWeight":
+        factors = [elem_load.get("factor_x", 0.0), elem_load.get("factor_y", 0.0)]
+        if "factor_z" in elem_load:
+            factors.append(elem_load["factor_z"])
+        f.write(f"  eleLoad -ele {elem_id} -type -selfWeight {_format_list(factors)}\n")
+        return
+
     if load_type == "beamThermal":
         pairs = zip(elem_load["temperatures"], elem_load["locations"], strict=True)
         values = " ".join(str(value) for pair in pairs for value in pair)
@@ -997,7 +1004,7 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
             for node_id in rec["nodes"]:
                 filename = f"{output}_node{node_id}.out"
                 f.write(
-                    f"recorder Node {precision_flag}-file {filename} {sampling}{time_series_flag}-node {node_id} -dof {' '.join(str(d) for d in dofs)} {response}\n"
+                    f"recorder Node {precision_flag}-file {filename} {time_flag}{sampling}{time_series_flag}-node {node_id} -dof {' '.join(str(d) for d in dofs)} {response}\n"
                 )
         elif rec_type == "element_force":
             output = rec.get("output", "element_force")
@@ -1022,6 +1029,13 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
                     "" if elem_id in ssp_quad_tags else f"material {point} "
                 )
                 command = f"{material_prefix}{response}{suffix}"
+                if (
+                    ssp_quad_tags.get(elem_id) == "SSPquadUP"
+                    and response == "stress"
+                    and point == 1
+                    and suffix == " 3"
+                ):
+                    command = "stress2D3"
                 if elem_id in mitc4_tags and point == 0:
                     command = "stresses" if response == "stress" else "strains"
                 elif elem_id in mitc4_tags:
@@ -1176,7 +1190,12 @@ def main():
     elements = _require_field(data, "elements")
     mitc4_tags = {element["id"] for element in elements if element["type"] == "shell"}
     ssp_quad_tags = {
-        element["id"] for element in elements if element["type"] == "SSPquad"
+        element["id"]: element["type"]
+        for element in elements
+        if element["type"] in {"SSPquad", "SSPquadUP"}
+    }
+    ssp_quad_up_tags = {
+        element["id"] for element in elements if element["type"] == "SSPquadUP"
     }
     sections = {sec["id"]: sec for sec in data.get("sections", [])}
     materials = {mat["id"]: mat for mat in data.get("materials", [])}
@@ -1741,6 +1760,24 @@ def main():
                 nu = params["nu"]
                 rho = params.get("rho", 0.0)
                 f.write(f"nDMaterial ElasticIsotropic {mat['id']} {E} {nu} {rho}\n")
+            elif mat["type"] == "PressureIndependMultiYield":
+                keys = ("nd", "rho", "G", "K", "cohesion", "peak_shear_strain")
+                values = [params[key] for key in keys]
+                values.extend(
+                    (
+                        params.get("friction_angle", 0.0),
+                        params.get("reference_pressure", 100.0),
+                        params.get("pressure_exponent", 0.0),
+                    )
+                )
+                curve = params.get("reduction_curve", [])
+                values.append(
+                    -len(curve) // 2 if curve else params.get("yield_surfaces", 20)
+                )
+                values.extend(curve)
+                f.write(
+                    f"nDMaterial PressureIndependMultiYield {mat['id']} {_format_list(values)}\n"
+                )
             elif mat["type"] == "DruckerPrager":
                 keys = (
                     "bulk",
@@ -2386,6 +2423,30 @@ def main():
                 if mass != 0.0:
                     line += f" -mass {mass}"
                 f.write(line + "\n")
+            elif elem["type"] == "SSPquadUP":
+                fields = (
+                    "thickness",
+                    "fluid_bulk",
+                    "fluid_density",
+                    "perm_x",
+                    "perm_y",
+                    "void_ratio",
+                    "stabilization",
+                )
+                options = (
+                    "body_x",
+                    "body_y",
+                    "pressure_upper",
+                    "pressure_lower",
+                    "pressure_left",
+                    "pressure_right",
+                )
+                values = [elem[key] for key in fields]
+                values.extend(elem.get(key, 0.0) for key in options)
+                f.write(
+                    f"element SSPquadUP {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{elem['material']} {_format_list(values)}\n"
+                )
             elif elem["type"] in {
                 "stdBrick",
                 "bbarBrick",
@@ -2563,6 +2624,8 @@ def main():
             active_constant_tag = None
             previous_stage_constants = ([], [])
             previous_plain_pattern = None
+            next_parameter_tag = 1
+            material_stages = {}
             for stage_idx, stage in enumerate(stages):
                 _emit_recorders(
                     f,
@@ -2585,6 +2648,32 @@ def main():
                 if stage_type is None:
                     raise ValueError("analysis.stages[].analysis missing type")
 
+                for update in stage.get("material_stages", []):
+                    material, value = update["material"], update["stage"]
+                    if material_stages.get(material) != value:
+                        f.write(
+                            f"updateMaterialStage -material {material} -stage {value}\n"
+                        )
+                        material_stages[material] = value
+                for update in stage.get("permeability_updates", []):
+                    element = update["element"]
+                    if element in ssp_quad_up_tags:
+                        axis = {"x": "hPerm", "y": "vPerm"}[update["axis"]]
+                        f.write(
+                            f"parameter {next_parameter_tag} element {element} {axis}\n"
+                        )
+                        f.write(
+                            f"updateParameter {next_parameter_tag} {update['value']}\n"
+                        )
+                        next_parameter_tag += 1
+                for update in stage.get("ssp_quad_up_updates", []):
+                    element = update["element"]
+                    name = update["parameter"]
+                    f.write(
+                        f"parameter {next_parameter_tag} element {element} {name}\n"
+                    )
+                    f.write(f"updateParameter {next_parameter_tag} {update['value']}\n")
+                    next_parameter_tag += 1
                 stage_ts_list = _normalize_time_series(stage.get("time_series"))
                 for ts in stage_ts_list:
                     if ts["tag"] not in early_ts_tags:

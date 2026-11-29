@@ -28,6 +28,7 @@ struct ElementLoadTypeTag:
     comptime BeamUniform = 1
     comptime BeamPoint = 2
     comptime BeamThermal = 3
+    comptime SelfWeight = 4
 
 
 struct GeomTransfTag:

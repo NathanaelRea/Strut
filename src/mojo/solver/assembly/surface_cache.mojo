@@ -31,7 +31,7 @@ from solver.assembly.ssp_brick_up_cache import SSPBrickUPAssemblyEntry
 from solver.assembly.quad_up_cache import QuadUPAssemblyEntry
 from solver.assembly.shell_cache import ShellAssemblyCache
 from solver.sparse_pattern import SparseAssembler, zero_values
-from solver.run_case.input_types import ElementInput, MaterialInput, NodeInput
+from solver.run_case.input_types import ElementInput, ElementLoadInput, MaterialInput, NodeInput
 from solver.assembly.stiffness_internal_shared import _elem_dof
 from solver.time_series import TimeSeriesInput, eval_time_series_input, find_time_series_input
 
@@ -45,7 +45,9 @@ def _liq_soil_class(kind: String) -> Int:
         return 3
     if kind == "SSPquad":
         return 4
-    return 0
+    if kind == "fourNodeQuad":
+        return 0
+    abort("unsupported soil element type in liquefied spring: " + kind)
 
 
 struct QuadAssemblyEntry(Copyable, Movable):
@@ -444,6 +446,31 @@ struct SurfaceAssemblyCache(Movable):
             elif self.up_brick_index[e] >= 0:
                 work += 256 * len(self.up_bricks[self.up_brick_index[e]].pdmy)
             self.quad_work.plan.append(work)
+
+    def apply_ssp_quad_up_self_weight(
+        mut self,
+        loads: List[ElementLoadInput],
+        load_offsets: List[Int],
+        load_pool: List[Int],
+    ):
+        for i in range(len(self.up_quads)):
+            ref entry = self.up_quads[i]
+            if not entry.stabilized:
+                continue
+            var x_factor = 1.0
+            var y_factor = 1.0
+            var e = entry.element
+            if len(load_offsets) > e + 1:
+                var first = load_offsets[e]
+                var last = load_offsets[e + 1]
+                if first < last:
+                    x_factor = 0.0
+                    y_factor = 0.0
+                    for j in range(first, last):
+                        ref load = loads[load_pool[j]]
+                        x_factor += load.wx
+                        y_factor += load.wy
+            entry.apply_body_factors(x_factor, y_factor)
 
     def evaluate_contact(
         mut self, element: Int, u: List[Float64], form_tangent: Bool, mut tangent: List[Float64]

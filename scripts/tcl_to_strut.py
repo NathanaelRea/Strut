@@ -25,6 +25,15 @@ _STATIC_PATH_INTEGRATORS = {
     "EQPath",
 }
 
+_SSP_QUAD_UP_PARAMETERS = {
+    "pressureLowerSide",
+    "pressureRightSide",
+    "pressureUpperSide",
+    "pressureLeftSide",
+    "b1",
+    "b2",
+}
+
 _BRICK_TYPES = {"stdBrick", "bbarBrick", "SSPbrick", "Brick8N", "Brick27N"}
 _BEARING_TYPES = {
     "elastomericBearingPlasticity",
@@ -66,6 +75,7 @@ _SOLID_INTEGRATION_POINTS = {
     "quad3d": 4,
     "fourNodeQuad": 4,
     "quadUP": 4,
+    "SSPquadUP": 1,
     "9_4_QuadUP": 9,
     "SSPbrickUP": 1,
 }
@@ -200,6 +210,7 @@ OPEN_SEES_COMMAND_ALIASES = {
         "corotTruss": "corotTruss",
         "ShellMITC4": "shell",
         "shellMITC4": "shell",
+        "SSPQuadUP": "SSPquadUP",
         "Truss": "truss",
         "truss": "truss",
         "nonlinearBeamColumn": "forceBeamColumn",
@@ -577,8 +588,9 @@ class TclStrutBuilder:
         self.removed_nodes: set[int] = set()
         self.removed_elements: set[int] = set()
         self.material_stages: dict[int, int] = {}
-        self.permeability_parameters: dict[int, tuple[int, str]] = {}
+        self.element_parameters: dict[int, tuple[int, str]] = {}
         self.permeability_updates: dict[tuple[int, str], float] = {}
+        self.ssp_quad_up_updates: dict[tuple[int, str], float] = {}
         self.active_pressure_motions: dict[int, dict[str, float]] | None = None
         self.prescribed_pressures: dict[tuple[int, int], dict[str, float]] = {}
         self.pending_recorders: list[int] = []
@@ -1891,7 +1903,7 @@ class TclStrutBuilder:
 
     def _has_coupled_soil(self) -> bool:
         return any(
-            element["type"] in {"quadUP", "9_4_QuadUP", "SSPbrickUP"}
+            element["type"] in {"quadUP", "9_4_QuadUP", "SSPbrickUP", "SSPquadUP"}
             for element in self.elements
         )
 
@@ -1915,7 +1927,7 @@ class TclStrutBuilder:
             or "contact_friction" in stage
         ):
             return False
-        if stage.get("permeability_updates"):
+        if stage.get("permeability_updates") or stage.get("ssp_quad_up_updates"):
             return False
         if "initial_state_reset" in stage:
             return False
@@ -2928,8 +2940,9 @@ class TclStrutBuilder:
         self.removed_nodes.clear()
         self.removed_elements.clear()
         self.material_stages.clear()
-        self.permeability_parameters.clear()
+        self.element_parameters.clear()
         self.permeability_updates.clear()
+        self.ssp_quad_up_updates.clear()
         self.prescribed_pressures.clear()
         self.imposed_motion_patterns.clear()
         self.last_eigenvalues.clear()
@@ -5763,6 +5776,46 @@ class TclStrutBuilder:
                 }
             )
             return ""
+        if element_type == "SSPquadUP":
+            if len(args) < 14:
+                raise self._error(
+                    "SSPquadUP expects id, four nodes, material, thickness, fluid bulk modulus, "
+                    "fluid density, two permeabilities, void ratio, and stabilization",
+                    "element",
+                    args,
+                )
+            fields = (
+                "thickness",
+                "fluid_bulk",
+                "fluid_density",
+                "perm_x",
+                "perm_y",
+                "void_ratio",
+                "stabilization",
+            )
+            options = (
+                "body_x",
+                "body_y",
+                "pressure_upper",
+                "pressure_lower",
+                "pressure_left",
+                "pressure_right",
+            )
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": element_type,
+                    "nodes": [int(value) for value in args[2:6]],
+                    "material": int(args[6]),
+                    **dict(zip(fields, map(float, args[7:14]))),
+                    **(
+                        dict(zip(options, map(float, args[14:])))
+                        if len(args) in {16, 20}
+                        else {}
+                    ),
+                }
+            )
+            return ""
         if element_type == "SSPbrickUP":
             if len(args) not in {18, 21}:
                 raise self._error(
@@ -6708,8 +6761,17 @@ class TclStrutBuilder:
                             }
                         )
                     return ""
+            if kind in {"stress2D3", "strain2D3"} and all(
+                element_by_id[elem]["type"] == "SSPquadUP" for elem in elements
+            ):
+                remainder = (
+                    ("material", "1", "stress", "3")
+                    if kind == "stress2D3"
+                    else ("material", "1", "strain")
+                )
+                kind = "material"
             if kind in {"stress", "stresses", "strain", "strains"} and all(
-                element_by_id[elem]["type"] in {"SSPbrickUP", "SSPquad"}
+                element_by_id[elem]["type"] in {"SSPbrickUP", "SSPquad", "SSPquadUP"}
                 for elem in elements
             ):
                 remainder = ("material", "1", *remainder)
@@ -7612,14 +7674,22 @@ class TclStrutBuilder:
                 "3D beamWithHinges currently supports nodal loads", "eleLoad", args
             )
         load_type = args[idx + 1]
-        if load_type not in {"-beamUniform", "-beamThermal"}:
+        if load_type == "-SelfWeight":
+            load_type = "-selfWeight"
+        if load_type not in {"-beamUniform", "-beamThermal", "-selfWeight"}:
             raise self._error(
                 f"unsupported eleLoad type `{load_type}`", "eleLoad", args
             )
         values = [float(value) for value in args[idx + 2 :]]
         model = self._require_model("eleLoad", args)
         payload: dict[str, Any] = {"type": load_type[1:]}
-        if load_type == "-beamThermal":
+        if load_type == "-selfWeight":
+            if len(values) not in {2, 3}:
+                raise self._error(
+                    "selfWeight expects xFactor yFactor ?zFactor?", "eleLoad", args
+                )
+            payload.update(zip(("factor_x", "factor_y", "factor_z"), values))
+        elif load_type == "-beamThermal":
             if model["ndm"] != 2 or len(values) not in {4, 10, 18}:
                 raise self._error(
                     "beamThermal expects 2, 5, or 9 temperature/location pairs in 2D",
@@ -8530,6 +8600,12 @@ class TclStrutBuilder:
                 for (elem, axis), value in self.permeability_updates.items()
             ]
             self.permeability_updates.clear()
+        if self.ssp_quad_up_updates:
+            stage["ssp_quad_up_updates"] = [
+                {"element": elem, "parameter": name, "value": value}
+                for (elem, name), value in self.ssp_quad_up_updates.items()
+            ]
+            self.ssp_quad_up_updates.clear()
         if self.pending_recorders:
             stage["sample_before"] = self.pending_recorders
             self.pending_recorders = []
@@ -8601,38 +8677,58 @@ class TclStrutBuilder:
         return ""
 
     def _cmd_parameter(self, *args: str) -> str:
-        if len(args) != 4 or args[1] != "element" or args[3] not in {"hPerm", "vPerm"}:
+        if (
+            len(args) != 4
+            or args[1] != "element"
+            or args[3] not in {"hPerm", "vPerm"} | _SSP_QUAD_UP_PARAMETERS
+        ):
             raise self._error(
-                "parameter expects tag element elementTag hPerm|vPerm",
+                "parameter expects tag element elementTag followed by a supported element parameter",
                 "parameter",
                 args,
             )
         tag, element = int(args[0]), int(args[2])
-        if tag in self.permeability_parameters:
+        if tag in self.element_parameters:
             raise self._error(f"duplicate parameter {tag}", "parameter", args)
         elem_type = next(
             (elem["type"] for elem in self.elements if elem["id"] == element), None
         )
-        if elem_type not in {"quadUP", "9_4_QuadUP"}:
+        if elem_type not in {"quadUP", "9_4_QuadUP", "SSPquadUP"}:
             raise self._error(
                 f"element {element} has no permeability parameter", "parameter", args
             )
-        self.permeability_parameters[tag] = element, "x" if args[3] == "hPerm" else "y"
+        name = args[3]
+        if name in _SSP_QUAD_UP_PARAMETERS and elem_type != "SSPquadUP":
+            raise self._error(
+                f"element {element} has no {name} parameter", "parameter", args
+            )
+        self.element_parameters[tag] = (
+            element,
+            {"hPerm": "x", "vPerm": "y"}.get(name, name),
+        )
         return str(tag)
 
     def _cmd_update_parameter(self, *args: str) -> str:
-        if len(args) != 2 or int(args[0]) not in self.permeability_parameters:
+        if len(args) != 2 or int(args[0]) not in self.element_parameters:
             raise self._error(
                 "updateParameter expects an existing tag and value",
                 "updateParameter",
                 args,
             )
         value = float(args[1])
-        if not math.isfinite(value) or value < 0.0:
-            raise self._error(
-                "permeability must be nonnegative", "updateParameter", args
-            )
-        self.permeability_updates[self.permeability_parameters[int(args[0])]] = value
+        element, name = self.element_parameters[int(args[0])]
+        if name in _SSP_QUAD_UP_PARAMETERS:
+            if not math.isfinite(value):
+                raise self._error(
+                    "SSPquadUP parameter must be finite", "updateParameter", args
+                )
+            self.ssp_quad_up_updates[element, name] = value
+        else:
+            if not math.isfinite(value) or value < 0.0:
+                raise self._error(
+                    "permeability must be nonnegative", "updateParameter", args
+                )
+            self.permeability_updates[element, name] = value
         return "0"
 
     def _cmd_set_parameter(self, *args: str) -> str:
@@ -8679,7 +8775,7 @@ class TclStrutBuilder:
 
     def _cmd_remove(self, *args: str) -> str:
         if len(args) == 2 and args[0] == "parameter":
-            self.permeability_parameters.pop(int(args[1]), None)
+            self.element_parameters.pop(int(args[1]), None)
             return ""
         if len(args) == 2 and args[0] in {"node", "element", "ele"}:
             tag = int(args[1])

@@ -791,6 +791,10 @@ def _element_accepts_beam_load(elem: ElementInput, ndm: Int, ndf: Int) -> Bool:
 def _validate_element_load_for_element(
     load: ElementLoadInput, elem: ElementInput, ndm: Int, ndf: Int
 ):
+    if load.type_tag == ElementLoadTypeTag.SelfWeight:
+        if elem.type != "SSPquadUP":
+            abort("selfWeight requires an SSPquadUP element")
+        return
     if load.type_tag == ElementLoadTypeTag.BeamThermal:
         if (
             ndm != 2

@@ -578,6 +578,7 @@ def _transient_residual(
             elem_free_pool,
             u,
         )
+    mats.ssp_quad_up_rayleigh.update(mats.assembler, shell_cache, elem_dof_offsets, elem_free_pool)
     _assemble_transient_residual(
         mats, P_ext_f, force, free, F_zero_length_damp_f, v_trial, a_trial, u_f, R_f
     )
@@ -780,6 +781,9 @@ def _assemble_transient_residual(
         )
         mats.supports.subtract_force(
             mats.support_mass_rayleigh, mats.supports.velocity, mats.alpha_m, R_f
+        )
+        mats.supports.subtract_force(
+            mats.ssp_quad_up_rayleigh.support_values, mats.supports.velocity, 1.0, R_f
         )
         if mats.has_c_zero_length:
             mats.supports.subtract_force(mats.support_c_material, mats.supports.velocity, 1.0, R_f)
@@ -2073,6 +2077,14 @@ def run_transient_nonlinear(
             )
     if need_initial_damp_tangent:
         link_filtered_values(mats.k_init_damp, mats.k_init, mats.k_link_all, mats.k_link_rayleigh)
+    mats.ssp_quad_up_rayleigh.initialize(
+        mats.assembler,
+        shell_cache,
+        elem_dof_offsets,
+        elem_free_pool,
+        rayleigh_beta_k_init,
+        rayleigh_beta_k_comm,
+    )
     if is_kr_alpha:
         if need_current_damp_tangent:
             if need_link_rayleigh_filter:
@@ -3029,6 +3041,9 @@ def run_transient_nonlinear(
                         elem_free_pool,
                         u,
                     )
+                mats.ssp_quad_up_rayleigh.update(
+                    mats.assembler, shell_cache, elem_dof_offsets, elem_free_pool
+                )
                 _assemble_transient_residual(
                     mats,
                     P_ext_f,
@@ -3927,6 +3942,9 @@ def run_transient_nonlinear(
                     if need_comm_damp_tangent:
                         copy_values(mats.k_comm_damp, mats.k_comm)
                 mats.support_k_comm = mats.assembler.support_values.copy()
+                mats.ssp_quad_up_rayleigh.capture_committed(
+                    mats.assembler, shell_cache, elem_dof_offsets, elem_free_pool
+                )
         if do_profile:
             var t_commit_start = Int(perf_counter_ns())
             var commit_start_us = (t_commit_start - t0) // 1000

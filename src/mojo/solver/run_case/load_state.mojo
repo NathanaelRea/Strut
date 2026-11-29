@@ -1,3 +1,4 @@
+from tag_types import ElementLoadTypeTag
 from std.collections import List
 from std.os import abort
 
@@ -129,10 +130,10 @@ def append_scaled_element_loads(
     src: List[ElementLoadInput],
     scale: Float64,
 ):
-    if scale == 0.0:
-        return
     for i in range(len(src)):
-        dst.append(_scaled_element_load(src[i], scale))
+        # A zero-factor SelfWeight still replaces the element's default body force.
+        if scale != 0.0 or src[i].type_tag == ElementLoadTypeTag.SelfWeight:
+            dst.append(_scaled_element_load(src[i], scale))
 
 
 def append_plain_pattern_element_loads(
