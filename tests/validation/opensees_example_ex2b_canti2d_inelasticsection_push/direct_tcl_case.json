@@ -2,7 +2,6 @@
   "name": "opensees_example_ex2b_canti2d_inelasticsection_push",
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_2b_nonlinear_cantilever_column_uniaxial_inelastic_section/Ex2b.Canti2D.InelasticSection.Push.tcl",
   "tcl_source_version": "3.7.1",
-  "enabled": false,
-  "replay_tcl": "live",
-  "disabled_reason": "OpenSees stopped after 10 gravity rows. The first lateral analyze call returned -2 and all four retries failed. Strut returned 0 and committed 50 lateral steps (60 total rows)."
+  "enabled": true,
+  "replay_tcl": "live"
 }

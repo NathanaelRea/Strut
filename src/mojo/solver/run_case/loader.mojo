@@ -3443,7 +3443,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             mpc_dof_pool[base + 2] = mpc_row_dof_3[i]
             mpc_coeff_pool[base + 2] = mpc_row_coeff_3[i]
 
-    F_total = _collapse_vector_by_mpc(F_total, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool)
+    if not root_uses_penalty:
+        F_total = _collapse_vector_by_mpc(F_total, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool)
 
     var active_index_by_dof: List[Int] = []
     active_index_by_dof.resize(total_dofs, -1)

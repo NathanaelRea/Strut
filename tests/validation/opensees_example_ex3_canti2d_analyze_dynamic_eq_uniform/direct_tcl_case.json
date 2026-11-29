@@ -8,5 +8,5 @@
     "Ex3.Canti2D.build.InelasticFiberSection.tcl",
     "Ex3.Canti2D.analyze.Dynamic.EQ.Uniform.tcl"
   ],
-  "disabled_reason": "Full-precision node 2 mismatch at step 22, component 1. OpenSees 5.736218e-06, Strut 5.737233e-06, absolute error 1.015e-09, relative error 1.769e-04."
+  "disabled_reason": "Full-precision node 1 mismatch at step 263, DOF 1. OpenSees 4.731016e-03, Strut 4.731023e-03, absolute error 7.286e-09, relative error 1.540e-06."
 }

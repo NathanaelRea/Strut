@@ -3999,7 +3999,7 @@ def _drift_value(
         abort("drift perp_dirn=3 requires z coordinates")
     var dof_i = node_dof_index(i_idx, dof, ndf)
     var dof_j = node_dof_index(j_idx, dof, ndf)
-    var dx = _node_coordinate(node_j, perp_dirn) - _node_coordinate(node_i, perp_dirn)
+    var dx = abs(_node_coordinate(node_j, perp_dirn) - _node_coordinate(node_i, perp_dirn))
     if dx == 0.0:
         abort("drift denominator is zero")
     return (u[dof_j] - u[dof_i]) / abs(dx)

@@ -4,7 +4,7 @@
   "tcl_source_version": "3.7.1",
   "source_url": "https://github.com/OpenSees/OpenSees/blob/v3.7.1/EXAMPLES/verification/AISC25.tcl",
   "enabled": false,
-  "disabled_reason": "Strut returns -3 from analyze on CBDI sweep rows 37–40 while OpenSees 3.8.0 converges. At row 37, OpenSees records 0.6559507209454665 tip displacement and Strut records zero after rollback. The earlier row-38 free-end moment discrepancy was on a near-zero component.",
+  "disabled_reason": "Strut returns -3 on CBDI sweep calls 37\u201340 with the published six-iteration cap, even with BandGeneral or RCM. OpenSees converges in 5, 5, 5, and 6 iterations and both variations preserve its statuses. A diagnostic seven-iteration cap lets Strut commit all four calls. Call 37 OpenSees tip displacement is 0.6559507209454665, versus Strut 0.6559507236844516 with the higher cap.",
   "parity_tolerance": {},
   "parity_tolerance_by_category": {},
   "parity_tolerance_by_recorder": {},

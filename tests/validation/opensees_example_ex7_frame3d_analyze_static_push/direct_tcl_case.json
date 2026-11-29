@@ -7,5 +7,5 @@
     "Ex7.Frame3D.build.RCsec.tcl",
     "Ex7.Frame3D.analyze.Static.Push.tcl"
   ],
-  "disabled_reason": "Full-precision static pushover differs after gravity. OpenSees has finite-penalty support displacements while Strut enforces the supports exactly. The script also has dependent-diaphragm pushover controls that the same Transformation handler cannot advance in OpenSees. First original mismatch is node 141 DOF 3 (-2.454813e-9 versus 3.835488e-16)."
+  "disabled_reason": "Both engines now use finite Penalty constraints and record 110 rows. The final node 111 DOF 3 differs by 9.041e-7, and the element 1111 local end torque is 3.324563e-3 in OpenSees versus 8.219273e-9 in Strut. In live Tcl, analyze 100 succeeds in OpenSees and returns -3 in Strut after 21 lateral commits. Strut's cutback loop records 114 rows rather than 110."
 }

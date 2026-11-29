@@ -636,8 +636,8 @@ def _validate_displacement_control_cutback(integrator, label):
         raise ValueError(f"{label} cutback must be in (0, 1)")
     if max_cutbacks < 0:
         raise ValueError(f"{label} max_cutbacks must be >= 0")
-    if min_du <= 0.0:
-        raise ValueError(f"{label} min_du must be > 0")
+    if min_du < 0.0:
+        raise ValueError(f"{label} min_du must be >= 0")
     return cutback, max_cutbacks, min_du
 
 
@@ -785,6 +785,7 @@ def _static_nonlinear_displacement_control_post_lines(
     *,
     relative=False,
     displacement_limit=None,
+    zero_increment=False,
 ):
     offset = f"[nodeDisp {int(node)} {int(dof)}]" if relative else "0.0"
     lines = [
@@ -797,10 +798,16 @@ def _static_nonlinear_displacement_control_post_lines(
         "  while {1} {",
         f"    set strut_dc_curr [nodeDisp {int(node)} {int(dof)}]",
         "    set strut_dc_remaining [expr {$strut_dc_start + $strut_dc_targ - $strut_dc_curr}]",
-        "    if {[expr abs($strut_dc_remaining)] <= $strut_dc_min_du} {",
-        "      break",
-        "    }",
-        "    set strut_dc_try_du $strut_dc_remaining",
+        *(
+            ["    set strut_dc_try_du 0.0"]
+            if zero_increment
+            else [
+                "    if {[expr abs($strut_dc_remaining)] <= $strut_dc_min_du} {",
+                "      break",
+                "    }",
+                "    set strut_dc_try_du $strut_dc_remaining",
+            ]
+        ),
         "    set strut_dc_ok 1",
         "    for {set strut_dc_cut 0} {$strut_dc_cut <= $strut_dc_max_cutbacks} {incr strut_dc_cut} {",
         f"      {integrator_line}",
@@ -833,6 +840,7 @@ def _static_nonlinear_displacement_control_post_lines(
             "    if {$strut_dc_ok != 0} {",
             '      error "analysis failed"',
             "    }",
+            *(["    break"] if zero_increment else []),
             "  }",
             "}",
         ]
@@ -2498,9 +2506,9 @@ def main():
                             )
                         else:
                             du = integrator.get("du")
-                            if du is None or float(du) == 0.0:
+                            if du is None:
                                 raise ValueError(
-                                    "DisplacementControl requires non-zero du when targets are omitted"
+                                    "DisplacementControl requires du when targets are omitted"
                                 )
                             step_targets = [
                                 float(du) * float(i + 1) for i in range(stage_steps)
@@ -2519,6 +2527,7 @@ def main():
                                     displacement_limit=integrator.get(
                                         "displacement_limit"
                                     ),
+                                    zero_increment=float(du) == 0.0,
                                 )
                             )
                     else:
@@ -2763,9 +2772,9 @@ def main():
                     )
                 else:
                     du = integrator.get("du")
-                    if du is None or float(du) == 0.0:
+                    if du is None:
                         raise ValueError(
-                            "DisplacementControl requires non-zero du when targets are omitted"
+                            "DisplacementControl requires du when targets are omitted"
                         )
                     step_targets = [float(du) * float(i + 1) for i in range(steps)]
                     static_nl_post_lines = (
@@ -2779,6 +2788,7 @@ def main():
                             min_du,
                             solver_chain,
                             relative=True,
+                            zero_increment=float(du) == 0.0,
                         )
                     )
             else:

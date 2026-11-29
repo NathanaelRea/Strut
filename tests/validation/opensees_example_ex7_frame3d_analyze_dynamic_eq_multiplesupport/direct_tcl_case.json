@@ -7,5 +7,5 @@
     "Ex7.Frame3D.build.RCsec.tcl",
     "Ex7.Frame3D.analyze.Dynamic.EQ.multipleSupport.tcl"
   ],
-  "disabled_reason": "Full-precision node 141 mismatch at step 9, component 2. OpenSees -3.586954e-03, Strut -3.586949e-03, absolute error 4.671e-09, relative error 1.302e-06."
+  "disabled_reason": "Full-precision node 141 mismatch at step 11, DOF 2. OpenSees -3.983055e-03, Strut -3.983029e-03, absolute error 2.596e-08, relative error 6.518e-06."
 }

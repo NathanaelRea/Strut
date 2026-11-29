@@ -88,6 +88,36 @@ from sections import (
 from tag_types import BeamIntegrationTag, ElementTypeTag, GeomTransfTag
 
 
+def _initial_fiber_section_tangent(
+    cells: List[FiberCell],
+    materials: List[UniMaterialDef],
+    offset: Int,
+    count: Int,
+    y_bar: Float64,
+    z_bar: Float64,
+) -> Tuple[Float64, Float64, Float64, Float64, Float64, Float64]:
+    var k11 = 0.0
+    var k12 = 0.0
+    var k13 = 0.0
+    var k22 = 0.0
+    var k23 = 0.0
+    var k33 = 0.0
+    for i in range(offset, offset + count):
+        ref cell = cells[i]
+        var y = cell.y - y_bar
+        var z = cell.z - z_bar
+        var axial = uni_mat_initial_tangent(materials[cell.def_index]) * cell.area
+        var bending_y = z * axial
+        var bending_z = -y * axial
+        k11 += axial
+        k12 += bending_y
+        k13 += bending_z
+        k22 += bending_y * z
+        k23 += bending_z * z
+        k33 += bending_z * -y
+    return (k11, k12, k13, k22, k23, k33)
+
+
 def _eval_zero_length_section3d(
     sec: SectionInput,
     sec_id: Int,
@@ -2666,6 +2696,25 @@ def assemble_global_stiffness_and_internal_native_soa[
                 zls_f_sec6,
                 zls_k_sec36,
             )
+            if initial_frame_tangent and sec.type == "FiberSection3d":
+                ref section = fiber_section3d_defs[fiber_section3d_index_by_id[sec_id]]
+                var ki = _initial_fiber_section_tangent(
+                    fiber_section3d_cells,
+                    uniaxial_defs,
+                    section.fiber_offset,
+                    section.fiber_count,
+                    section.y_bar,
+                    section.z_bar,
+                )
+                zls_k_sec36[0] = ki[0]
+                zls_k_sec36[4] = ki[1]
+                zls_k_sec36[5] = ki[2]
+                zls_k_sec36[24] = ki[1]
+                zls_k_sec36[28] = ki[3]
+                zls_k_sec36[29] = ki[4]
+                zls_k_sec36[30] = ki[2]
+                zls_k_sec36[34] = ki[4]
+                zls_k_sec36[35] = ki[5]
             for a in range(6):
                 for b in range(6):
                     var kab = zls_k_sec36[a * 6 + b]
@@ -2798,6 +2847,18 @@ def assemble_global_stiffness_and_internal_native_soa[
             k11 = resp.k11
             k12 = resp.k12
             k22 = resp.k22
+            if initial_frame_tangent:
+                var ki = _initial_fiber_section_tangent(
+                    fiber_section_cells,
+                    uniaxial_defs,
+                    sec_def.fiber_offset,
+                    sec_def.fiber_count,
+                    sec_def.y_bar,
+                    0.0,
+                )
+                k11 = ki[0]
+                k12 = ki[2]
+                k22 = ki[5]
         else:
             abort(
                 "zeroLengthSection requires FiberSection2d, ElasticSection2d, or"

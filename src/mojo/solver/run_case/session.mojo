@@ -124,12 +124,14 @@ struct SessionProgress(Movable):
     var replied: Bool
     var has_driver_time: Bool
     var failed: Bool
+    var failure_status: Int
     var steps: Int
     var time: Float64
     var increment: Float64
     var iterations: Int
     var displacement_increment: Float64
     var displacement_iterations: Int
+    var displacement_reference: List[Float64]
     var hs_increment: Float64
     var hs_reference: List[Float64]
 
@@ -155,12 +157,14 @@ struct SessionProgress(Movable):
         self.replied = False
         self.has_driver_time = False
         self.failed = False
+        self.failure_status = 0
         self.steps = 0
         self.time = 0.0
         self.increment = 0.0
         self.iterations = 0
         self.displacement_increment = 0.0
         self.displacement_iterations = 0
+        self.displacement_reference = []
         self.hs_increment = 0.0
         self.hs_reference = []
         self.model = SessionBorrow[RunCaseState].unsafe_dangling()
@@ -174,6 +178,7 @@ struct SessionProgress(Movable):
     def reset_static_integrator(mut self):
         self.displacement_increment = 0.0
         self.displacement_iterations = 0
+        self.displacement_reference.clear()
         self.hs_increment = 0.0
         self.hs_reference.clear()
 
@@ -227,8 +232,16 @@ struct SessionProgress(Movable):
                     node = ids[tag]
                 self.observed_nodes.append(node)
 
-    def fail(mut self, steps: Int, time: Float64, increment: Float64 = 0.0, iterations: Int = 0):
+    def fail(
+        mut self,
+        steps: Int,
+        time: Float64,
+        increment: Float64 = 0.0,
+        iterations: Int = 0,
+        status: Int = -3,
+    ):
         self.failed = True
+        self.failure_status = status
         self.has_driver_time = True
         self.steps = steps - self.command_start_step
         self.time = time
@@ -245,7 +258,7 @@ struct SessionProgress(Movable):
         var ndf = self.model[].ndf
         if self.binary_reply:
             self.reply_words.resize(2 + len(self.observed_nodes) * 3 * ndf, 0.0)
-            self.reply_words[0] = -3.0 if self.failed else 0.0
+            self.reply_words[0] = Float64(self.failure_status) if self.failed else 0.0
             self.reply_words[1] = time
             for i in range(len(self.observed_nodes)):
                 var node = self.observed_nodes[i]
@@ -608,7 +621,9 @@ struct SessionProgress(Movable):
     def result(self, steps: Int, time: Float64, extra: String) -> String:
         if self.failed:
             return (
-                '{"status":-3,"steps":'
+                '{"status":'
+                + String(self.failure_status)
+                + ',"steps":'
                 + String(self.steps)
                 + ',"time":'
                 + String(self.time)

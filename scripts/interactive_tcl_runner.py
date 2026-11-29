@@ -236,7 +236,7 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
         self._session_series: dict[int, dict[str, Any]] = {}
         self._session_series_source: list[dict[str, Any]] | None = None
         self._session_static_integrator: dict[str, Any] | None = None
-        self._session_hs_load: tuple[Any, Any] | None = None
+        self._session_static_load: tuple[Any, Any, Any] | None = None
         self._session_can_repeat = False
         self._session_transient_dt: str | None = None
         self._session_next_nodes: set[int] = set()
@@ -687,19 +687,21 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
             self.last_stage["analysis"]["steps"] if self.last_stage else 0
         )
         failed_retry = self._failed_load_control
-        self._append_replay_steps(args)
+        append_status = self._append_replay_steps(args)
         merged = len(self.analysis_stages) == previous_stages
         if self.last_stage is None or (
             merged and self.last_stage["analysis"]["steps"] == previous_last_steps
         ):
-            return "0"
+            if append_status != "0":
+                self._restore_analysis(previous, previous_stages, previous_last_steps)
+            return append_status
         session_result = self._analyze_in_session(
             args, merged, previous["current_time"], previous["load_control_has_run"]
         )
         if session_result is not None:
             status = session_result["status"]
             committed_steps = session_result["steps"]
-            if status == -3:
+            if status != 0:
                 self._restore_analysis(previous, previous_stages, previous_last_steps)
                 if committed_steps:
                     self._failed_load_control = failed_retry
@@ -777,6 +779,11 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
                 (str(committed_steps), *args[1:]), previous["current_time"]
             )
         self._failed_load_control = failed_load_control
+        if (
+            hs_result is None
+            and "DisplacementControl predictor" in result.stdout + result.stderr
+        ):
+            return "-2"
         return "-3"
 
     def _commit_session_time(
@@ -999,13 +1006,16 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
                 {"time_series": new_series}, self.entry_path, self.repo_root
             )
         payload = {"op": "analyze", "stage": stage}
+        static_load = None
         if static_control:
             payload["resume_integrator"] = resume_integrator
-        hs_load = None
-        if integrator == "HSConstraint":
-            hs_load = (stage.get("pattern"), stage.get("loads"))
-            if resume_integrator and hs_load != self._session_hs_load:
-                payload["refresh_hs_reference"] = True
+            static_load = (
+                stage.get("pattern"),
+                stage.get("loads"),
+                stage.get("element_loads"),
+            )
+            if resume_integrator and static_load != self._session_static_load:
+                payload["refresh_static_reference"] = True
         if active_recorders != self._session_recorders:
             payload.update(self._session_recorder_payload(active_recorders))
         response = self._session_analyze_request(payload)
@@ -1013,7 +1023,7 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
             self._session_static_integrator = (
                 self.integrator if static_control else None
             )
-            self._session_hs_load = hs_load
+            self._session_static_load = static_load
             self._session_recorders = active_recorders
             self._session_series = dict(self.time_series_by_tag)
             self._session_series_source = self.time_series
@@ -1920,7 +1930,7 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
             self._session_series.clear()
             self._session_series_source = None
             self._session_static_integrator = None
-            self._session_hs_load = None
+            self._session_static_load = None
             self._session_can_repeat = False
             self._session_next_nodes.clear()
             self._session_observed_nodes.clear()

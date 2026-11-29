@@ -8,5 +8,5 @@
     "Ex5.Frame2D.analyze.Static.Push.tcl"
   ],
   "replay_tcl": "live",
-  "disabled_reason": "Live replay restores 1,011 rows on both sides. At analyze call 62 OpenSees returns 0 and Strut returns -3. The published SSEle1sec1.out section-fiber stress/strain recorder also lacks Strut support."
+  "disabled_reason": "Both engines record 1,011 displacement rows. At analyze call 59 with Newton and EnergyIncr, OpenSees converges in one iteration and Strut returns -3. The script's SSEle1sec1.out fiber recorder is also unsupported."
 }

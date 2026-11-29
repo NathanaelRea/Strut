@@ -12,5 +12,5 @@
   "benchmark_size": "medium",
   "source_url": "https://opensees.berkeley.edu/wiki/index.php/Dynamic_Analyses_of_1-Story_Moment_Frame_with_Viscous_Dampers",
   "reference": "Sarven Akcelyan and Dimitrios G. Lignos, McGill University",
-  "disabled_reason": "Full-precision node 4 mismatch at step 29, component 1. OpenSees 6.910079e-04, Strut 6.910060e-04, absolute error 1.877e-09, relative error 2.717e-06."
+  "disabled_reason": "OpenSees ARPACK gives alphaM=0.3590390678639349 while Strut gives 0.359039245330507. Changing only the OpenSees eigen solver to FullGenLapack changes its own 40,960-step displacement history by up to 7.849e-7. With the same alphaM on both engines, their maximum displacement difference falls from 1.232e-6 to 2.193e-11."
 }

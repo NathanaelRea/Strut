@@ -265,7 +265,8 @@ def test_rigid_diaphragm_modal_eigen_uses_reduced_mass_matrix():
     ]
 
 
-def test_displacement_control_on_offset_3d_diaphragm_node(tmp_path: Path):
+@pytest.mark.parametrize("constraints", ["Transformation", "Penalty"])
+def test_displacement_control_on_offset_3d_diaphragm_node(tmp_path: Path, constraints):
     case_data = {
         "model": {"ndm": 3, "ndf": 6},
         "nodes": [
@@ -305,7 +306,7 @@ def test_displacement_control_on_offset_3d_diaphragm_node(tmp_path: Path):
         "analysis": {
             "type": "static_nonlinear",
             "steps": 2,
-            "constraints": "Transformation",
+            "constraints": constraints,
             "integrator": {
                 "type": "DisplacementControl",
                 "node": 3,
@@ -323,13 +324,22 @@ def test_displacement_control_on_offset_3d_diaphragm_node(tmp_path: Path):
         ],
     }
 
+    if constraints == "Penalty":
+        case_data["analysis"].update(penalty_sp=100.0, penalty_mp=100.0)
     _run_strut_case(case_data, tmp_path)
 
     master = _read_rows(tmp_path / "disp_node2.out")
     slave = _read_rows(tmp_path / "disp_node3.out")
     assert [row[0] for row in slave] == pytest.approx([0.1, 0.2])
-    for (translation, rotation), (slave_translation, _) in zip(master, slave):
-        assert translation + 4 * rotation == pytest.approx(slave_translation)
+    gaps = [
+        slave_translation - (translation + 4 * rotation)
+        for (translation, rotation), (slave_translation, _) in zip(master, slave)
+    ]
+    if constraints == "Penalty":
+        assert gaps[0] > 1e-4
+        assert gaps[1] == pytest.approx(2 * gaps[0])
+    else:
+        assert gaps == pytest.approx([0.0, 0.0])
 
 
 def test_rigid_diaphragm_transient_linear_uses_slave_mass_inertia():

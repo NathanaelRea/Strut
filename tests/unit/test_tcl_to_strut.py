@@ -677,7 +677,7 @@ def test_convert_hardening_uniaxial_material_preserves_parameters(tmp_path: Path
     }
 
 
-def test_convert_load_ignores_oversized_numeric_tail_beyond_model_ndf(tmp_path: Path):
+def test_convert_drops_load_with_oversized_vector(tmp_path: Path):
     script = tmp_path / "oversized_load.tcl"
     script.write_text(
         "\n".join(
@@ -704,7 +704,7 @@ def test_convert_load_ignores_oversized_numeric_tail_beyond_model_ndf(tmp_path: 
 
     case = tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
 
-    assert case.get("loads", []) == [{"node": 2, "dof": 1, "value": 5.0}]
+    assert case.get("loads", []) == []
 
 
 def test_convert_displacement_control_with_empty_plain_pattern_is_noop(tmp_path: Path):
@@ -752,7 +752,7 @@ def test_convert_displacement_control_with_empty_plain_pattern_is_noop(tmp_path:
     ]
 
 
-def test_convert_displacement_control_zero_increment_is_noop(tmp_path: Path):
+def test_convert_displacement_control_preserves_zero_increment(tmp_path: Path):
     script = tmp_path / "disp_control_zero_step.tcl"
     script.write_text(
         "\n".join(
@@ -784,10 +784,11 @@ def test_convert_displacement_control_zero_increment_is_noop(tmp_path: Path):
 
     case = tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
 
-    assert len(case["analysis"]["stages"]) == 1
-    stage = case["analysis"]["stages"][0]["analysis"]
-    assert stage["steps"] == 1
-    assert stage["integrator"]["du"] == pytest.approx(0.1)
+    zero_stage, push_stage = (stage["analysis"] for stage in case["analysis"]["stages"])
+    assert zero_stage["steps"] == 2
+    assert zero_stage["integrator"]["du"] == 0.0
+    assert push_stage["steps"] == 1
+    assert push_stage["integrator"]["du"] == pytest.approx(0.1)
 
 
 def test_convert_ex2a_eq_resolves_ground_motion_from_example_root_when_available(

@@ -2,12 +2,11 @@
   "name": "opensees_example_ex9c_build_rcsection_rectunconfinedsymm2d",
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_9_build_analyze_a_section_example/Ex9.analyze.MomentCurvature2D.tcl",
   "tcl_source_version": "3.7.1",
-  "enabled": false,
+  "enabled": true,
   "benchmark_skip": "OpenSees and Strut complete different numbers of moment-curvature steps (24 versus 106 in live parity).",
   "source_files": [
     "Ex9c.build.RCSection.RectUnconfinedSymm2D.tcl",
     "Ex9.analyze.MomentCurvature2D.tcl"
   ],
-  "replay_tcl": "live",
-  "disabled_reason": "After repairing the Tcl retry diagnostic, OpenSees commits 24 rows through curvature 0.00125. Strut commits 106 rows through 0.0102. The first differing analyze status is call 12 (OpenSees -3, Strut 0)."
+  "replay_tcl": "live"
 }
