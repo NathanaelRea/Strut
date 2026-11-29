@@ -41,7 +41,7 @@ MIN_PUBLISHED_SECONDS = 0.010
 # last band takes the rest.
 EXAMPLE_GROUPS = (
     ("Over one second", 1.0, True),
-    ("10 ms to one second", 0.0, True),
+    ("Under one second", 0.0, True),
 )
 
 
@@ -60,7 +60,8 @@ def _case_times(case: dict) -> dict[str, float]:
 
 
 def _is_published(times: dict[str, float]) -> bool:
-    return max(times.values(), default=0.0) >= MIN_PUBLISHED_SECONDS
+    """A case with no timings stays, so missing results are not hidden as fast."""
+    return not times or max(times.values()) >= MIN_PUBLISHED_SECONDS
 
 
 def _published(
@@ -404,7 +405,9 @@ def _timing_keys(
 def _analysis_lines(summary: dict, *, include_mp: bool) -> list[str]:
     rows, omitted = _benchmark_cases(summary)
     if not rows:
-        return []
+        return (
+            ["## Analysis time", "", _omitted_sentence(omitted), ""] if omitted else []
+        )
     keys = _timing_keys(rows, include_mp)
     names = _engine_names(summary, keys)
     paired = sum("opensees" in times and "strut" in times for _, times in rows)
@@ -514,7 +517,11 @@ def _e2e_lines(summary: dict, *, include_mp: bool) -> list[str]:
     rows, omitted = _published(rows)
     keys = _timing_keys(rows, include_mp)
     if not keys:
-        return []
+        return (
+            ["## End-to-end time", "", _omitted_sentence(omitted), ""]
+            if omitted
+            else []
+        )
     names = _engine_names(summary, keys)
     rows.sort(key=lambda row: (_case_family(row[0]), row[0]["name"]))
     paired = sum("opensees" in times and "strut" in times for _, times in rows)

@@ -122,7 +122,7 @@ def test_write_opensees_examples_markdown_groups_examples_by_opensees_time(
     assert "3 more cases ran under 10 ms on every engine and are left out" in text
     assert "| Validation suite, 4 comparable cases |" in text
     assert "#### Over one second" in text
-    assert "#### 10 ms to one second" in text
+    assert "#### Under one second" in text
     assert "Under 10 ms" not in text
     assert 'title "OpenSees examples manual: over one second"' in text
     assert "ex80_midframe_run_balanced" not in text
@@ -375,6 +375,7 @@ def test_markdown_lists_all_families_and_absolute_losses_with_e2e(tmp_path):
             "strut": {"analysis_us": 52_000},
         },
         {"name": "strut_incomplete", "strut": {"analysis_us": 10_000}},
+        {"name": "strut_untimed"},
         {
             "name": "strut_tiny",
             "opensees": {"analysis_us": 9_000},
@@ -414,6 +415,7 @@ def test_markdown_lists_all_families_and_absolute_losses_with_e2e(tmp_path):
     assert "### Strut validation cases" in text
     assert "strut_incomplete" in text
     assert "strut_tiny" not in text
+    assert "strut_untimed" in text
     assert "1 more case ran under 10 ms on every engine" in text
     loss_section, e2e_section = text.split("## Cases where Strut takes longer")[
         1
@@ -423,3 +425,35 @@ def test_markdown_lists_all_families_and_absolute_losses_with_e2e(tmp_path):
     )
     assert "| `opensees_example_soil` | 51.0 ms | 52.0 ms | 1.00 ms |" in loss_section
     assert "| `gallery_live` | live | 10.0 ms | 500 ms |" in e2e_section
+
+
+def test_markdown_keeps_sections_when_every_case_is_omitted(tmp_path):
+    tiny = {"opensees": {"analysis_us": 900}, "strut": {"analysis_us": 800}}
+    path = tmp_path / "summary.json"
+    path.write_text(json.dumps({"cases": [{"name": "tiny_a", **tiny}]}))
+    e2e = tmp_path / "e2e.json"
+    e2e.write_text(
+        json.dumps(
+            {
+                "cases": [
+                    {
+                        "name": "tiny_live",
+                        "opensees": {"e2e_median_s": 0.002},
+                        "strut": {"e2e_median_s": 0.003},
+                    }
+                ]
+            }
+        )
+    )
+    output = tmp_path / "output.md"
+    plot_benchmarks.write_opensees_examples_markdown(
+        results_path=path, output_path=output, e2e_results_path=e2e
+    )
+    text = output.read_text()
+    analysis, e2e_section = text.split("## Analysis time")[1].split(
+        "## End-to-end time"
+    )
+    assert "1 more case ran under 10 ms on every engine" in analysis
+    assert "1 more case ran under 10 ms on every engine" in e2e_section
+    assert "tiny_a" not in text
+    assert "tiny_live" not in text
