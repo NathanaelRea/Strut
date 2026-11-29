@@ -13,8 +13,9 @@ uniaxialMaterial Elastic 2 7000.0
 uniaxialMaterial Elastic 3 9000.0
 uniaxialMaterial Elastic 4 6500.0
 uniaxialMaterial Elastic 5 120.0
+uniaxialMaterial Elastic 6 3000.0
 element elastomericBearingBoucWen 1 1 2 2000.0 36.0 0.12 0.02 1.4 1.25 0.55 0.45 -P 1 -T 3 -My 4 -Mz 2 -orient 0.0 0.0 1.0 0.8 0.6 0.0 -shearDist 0.32 -iter 40 2.0e-13
-element zeroLength 2 3 2 -mat 5 5 -dir 1 2
+element zeroLength 2 3 2 -mat 5 6 -dir 1 2
 
 recorder Node -precision 16 -file disp.out -node 2 -dof 1 2 3 4 5 6 disp
 recorder Element -precision 16 -file force.out -ele 1 force
