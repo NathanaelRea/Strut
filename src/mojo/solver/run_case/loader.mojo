@@ -2224,6 +2224,16 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 for d in range(6):
                     _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
                     _set_elem_dof(elem, d + 6, node_dof_index(elem.node_index_2, d + 1, ndf))
+        elif elem.type_tag == ElementTypeTag.LysmerTriangle:
+            if ndm != 3 or ndf != 3 or elem.node_count != 3:
+                abort("LysmerTriangle requires three 3D nodes with three DOFs each")
+            elem.dof_count = 9
+            for j in range(3):
+                var node = _elem_node(elem, j)
+                if typed_nodes[node].ndf != 3:
+                    abort("LysmerTriangle requires three DOFs at every node")
+                for d in range(3):
+                    _set_elem_dof(elem, 3 * j + d, node_dof_index(node, d + 1, ndf))
         elif elem.type_tag == ElementTypeTag.SSPBrickUP:
             if ndm != 3 or ndf != 4:
                 abort(elem.type + " requires ndm=3, ndf=4")
@@ -2588,6 +2598,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or elem.type_tag == ElementTypeTag.QuadUP
             or elem.type_tag == ElementTypeTag.SSPBrickUP
             or elem.type_tag == ElementTypeTag.BeamContact2D
+            or elem.type_tag == ElementTypeTag.LysmerTriangle
         ):
             quad_elem_indices.append(e)
         elif elem.type_tag == ElementTypeTag.Shell:
@@ -3180,6 +3191,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             elem.type_tag == ElementTypeTag.QuadUP
             or elem.type_tag == ElementTypeTag.SSPBrickUP
             or elem.type_tag == ElementTypeTag.BeamContact2D
+            or elem.type_tag == ElementTypeTag.LysmerTriangle
         ):
             continue
         if elem.type_tag == ElementTypeTag.Tri31:

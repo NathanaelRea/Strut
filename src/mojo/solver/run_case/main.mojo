@@ -312,6 +312,7 @@ def run_case_input(
     var modal_num_modes = state.modal_num_modes
     var has_transformation_mpc = state.has_transformation_mpc
     var supports_linear_transient_fast_path = state.supports_linear_transient_fast_path
+    var has_lysmer_triangles = len(state.shell_cache.lysmer_triangles) > 0
     ref time_series = state.time_series
     ref time_series_values = state.time_series_values
     ref time_series_times = state.time_series_times
@@ -744,6 +745,7 @@ def run_case_input(
                 and len(analysis.supplemental.modal_damping) == 0
             )
         )
+        and not has_lysmer_triangles
         and not rayleigh.has_regional_damping()
         and uses_default_newmark(analysis)
     ):
@@ -851,7 +853,11 @@ def run_case_input(
         )
     elif analysis_type_tag == AnalysisTypeTag.TransientNonlinear or (
         analysis_type_tag == AnalysisTypeTag.TransientLinear
-        and (rayleigh.has_regional_damping() or not uses_default_newmark(analysis))
+        and (
+            has_lysmer_triangles
+            or rayleigh.has_regional_damping()
+            or not uses_default_newmark(analysis)
+        )
     ):
         var penalty_sp = _build_penalty_sp(
             state.penalty_sp_dofs, root_sp_constraints, id_to_index, typed_nodes, ndf
@@ -1247,6 +1253,16 @@ def run_case_input(
                 shell_cache.up_quads[shell_cache.up_quad_index[idx]].update_quad_up_parameter(
                     update.parameter, update.value
                 )
+            for update in stage.lysmer_updates:
+                var id = update.element
+                if id < 0 or id >= len(elem_id_to_index) or elem_id_to_index[id] < 0:
+                    abort("LysmerTriangle update references a missing element")
+                var idx = elem_id_to_index[id]
+                if typed_elements[idx].type_tag != ElementTypeTag.LysmerTriangle:
+                    abort("LysmerTriangle parameter update requires a LysmerTriangle element")
+                shell_cache.lysmer_triangles[
+                    shell_cache.lysmer_triangle_index[idx]
+                ].update_parameter(update.parameter, update.value)
             var stage_analysis_targets_pool = stage.analysis_integrator_targets_pool.copy()
             var stage_analysis_solver_chain_pool = stage.analysis_solver_chain_pool.copy()
             var stage_analysis = stage.analysis
@@ -1854,6 +1870,7 @@ def run_case_input(
                         and len(stage_analysis.supplemental.modal_damping) == 0
                     )
                 )
+                and not has_lysmer_triangles
                 and not stage_rayleigh.has_regional_damping()
                 and uses_default_newmark(stage_analysis)
             ):
@@ -1975,7 +1992,8 @@ def run_case_input(
             elif stage_type_tag == AnalysisTypeTag.TransientNonlinear or (
                 stage_type_tag == AnalysisTypeTag.TransientLinear
                 and (
-                    stage_rayleigh.has_regional_damping()
+                    has_lysmer_triangles
+                    or stage_rayleigh.has_regional_damping()
                     or not uses_default_newmark(stage_analysis)
                 )
             ):

@@ -23,6 +23,8 @@ from materials.pressure_independ_multi_yield import (
     PressureIndependMultiYieldDef,
     PressureIndependMultiYieldState,
 )
+from elements.continuum import ContinuumVector
+from elements.lysmer_triangle import LysmerTriangle, LysmerTriangleVector
 from elements.quad_up import QuadUPVector
 from elements.ssp_brick_up import BrickUPVector, SpatialVector
 from solver.assembly.ssp_brick_up_cache import SSPBrickUPAssemblyEntry
@@ -217,6 +219,8 @@ struct SurfaceAssemblyCache(Movable):
     var contact_index: List[Int]
     var contact_friction: Bool
     var quad_index: List[Int]
+    var lysmer_triangles: List[LysmerTriangle]
+    var lysmer_triangle_index: List[Int]
     var up_quads: List[QuadUPAssemblyEntry]
     var up_quad_index: List[Int]
     var up_bricks: List[SSPBrickUPAssemblyEntry]
@@ -234,6 +238,8 @@ struct SurfaceAssemblyCache(Movable):
         self.contact_index = []
         self.contact_friction = True
         self.quad_index = []
+        self.lysmer_triangles = []
+        self.lysmer_triangle_index = []
         self.up_quads = []
         self.up_quad_index = []
         self.up_bricks = []
@@ -256,8 +262,25 @@ struct SurfaceAssemblyCache(Movable):
         self.contact_index.resize(len(elements), -1)
         self.up_quad_index.resize(len(elements), -1)
         self.up_brick_index.resize(len(elements), -1)
+        self.lysmer_triangle_index.resize(len(elements), -1)
         for e in indices:
             ref elem = elements[e]
+            if elem.type_tag == ElementTypeTag.LysmerTriangle:
+                var offset = node_offsets[e]
+                ref a = nodes[node_pool[offset]]
+                ref b = nodes[node_pool[offset + 1]]
+                ref c = nodes[node_pool[offset + 2]]
+                self.lysmer_triangle_index[e] = len(self.lysmer_triangles)
+                self.lysmer_triangles.append(
+                    LysmerTriangle(
+                        e,
+                        ContinuumVector(a.x, a.y, a.z, 0.0),
+                        ContinuumVector(b.x, b.y, b.z, 0.0),
+                        ContinuumVector(c.x, c.y, c.z, 0.0),
+                        elem.lysmer_triangle.value(),
+                    )
+                )
+                continue
             if elem.type_tag == ElementTypeTag.SSPBrickUP:
                 self.up_brick_index[e] = len(self.up_bricks)
                 self.up_bricks.append(
@@ -391,6 +414,45 @@ struct SurfaceAssemblyCache(Movable):
                         factors[1] += load.wy
                         factors[2] += load.wz
             entry.apply_body_factors(factors)
+
+    def evaluate_lysmer_triangle(
+        mut self,
+        element: Int,
+        dof_offset: Int,
+        dof_pool: List[Int],
+        u: List[Float64],
+        tangent: Bool,
+        mut force: LysmerTriangleVector,
+        mut matrix: List[Float64],
+    ):
+        var displacement = LysmerTriangleVector(fill=0.0)
+        for i in range(9):
+            displacement[i] = u[dof_pool[dof_offset + i]]
+        self.lysmer_triangles[self.lysmer_triangle_index[element]].evaluate(
+            displacement, tangent, force, matrix
+        )
+
+    def form_lysmer_matrix[
+        stiffness: Bool
+    ](
+        self,
+        mut assembler: SparseAssembler,
+        dof_offsets: List[Int],
+        free_dof_pool: List[Int],
+        mut values: List[Float64],
+        mut support_values: List[Float64],
+    ):
+        zero_values(values, len(assembler.values))
+        zero_values(support_values, len(assembler.support_values))
+        swap(assembler.values, values)
+        swap(assembler.support_values, support_values)
+        for entry in self.lysmer_triangles:
+            ref matrix = (Pointer(to=entry.stiffness) if stiffness else Pointer(to=entry.damping))[]
+            assembler.add_element_matrix_flat(
+                entry.element, free_dof_pool, dof_offsets[entry.element], 9, matrix
+            )
+        swap(assembler.values, values)
+        swap(assembler.support_values, support_values)
 
     def evaluate_contact(
         mut self, element: Int, u: List[Float64], form_tangent: Bool, mut tangent: List[Float64]

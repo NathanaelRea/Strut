@@ -109,6 +109,27 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** accepts the implemented positional order and reports that order for incomplete input.
 - **Tests:** `strut_parity_geo_brick20up_pimy_cyclic` uses the pinned command's positional order.
 
+## LysmerTriangle transposes the interpolation dimensions passed to its matrix product
+
+- **Source:** `element/absorbentBoundaries/LysmerTriangle.cpp:49,223–229,363,406` and `matrix/Matrix.cpp:937–993`.
+- **Effect:** the release build interprets the 9-by-3 buffer as 3-by-9. Each 3-by-3 nodal block has a single repeated stiffness or damping coefficient, rather than the physical directional submatrix. The debug dimension check rejects the product.
+- **Strut:** reproduces the pinned release coefficients with explicit indices.
+- **Tests:** `strut_parity_geo_lysmertriangle_drucker_prager_cyclic` includes a horizontal surface and confirms the direction and magnitude of the stored reaction.
+
+## LysmerTriangle leaves the current spring and velocity forces out of the residual
+
+- **Source:** `element/absorbentBoundaries/LysmerTriangle.cpp:443–513`.
+- **Effect:** stages 1 and 2 calculate the spring force without adding it to the residual. The dashpot residual multiplies nodal velocities by zero. Stage 3 subtracts the stored spring reaction on each call to `getResistingForce()`, including calls made by a force recorder.
+- **Strut:** reproduces the implicit transient tangent and residual behavior. The force recorder repeats the subtraction in stage 3.
+- **Tests:** `strut_parity_geo_lysmertriangle_drucker_prager_cyclic` switches from stage 2 to 3 under cyclic loading and records the boundary force.
+
+## The pinned Tcl interpreter accepts LysmerVelocityLoader without applying a load
+
+- **Source:** `element/absorbentBoundaries/LysmerTriangle.cpp:421–430` and `domain/load/LysmerVelocityLoader.cpp:48–56` implement the load, but the Tcl element-load dispatcher does not register it.
+- **Effect:** the pinned command returns successfully while leaving the element's ground velocity zero. An otherwise unloaded transient probe with this command recorded zero motion.
+- **Strut:** accepts the spelling in direct Tcl and reproduces the no-op.
+- **Tests:** `strut_parity_geo_lysmertriangle_drucker_prager_cyclic` supplies the command alongside explicit nodal loading.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

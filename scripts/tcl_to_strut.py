@@ -35,6 +35,7 @@ _SSP_QUAD_UP_PARAMETERS = {
 }
 
 _BBAR_QUAD_UP_PARAMETERS = {"rho", "pressure"}
+_LYSMER_PARAMETERS = {"stage", "rho", "Vp", "Vs"}
 
 _BRICK_TYPES = {"stdBrick", "bbarBrick", "SSPbrick", "Brick8N", "Brick27N"}
 _BEARING_TYPES = {
@@ -597,6 +598,7 @@ class TclStrutBuilder:
         self.element_parameters: dict[int, tuple[int, str]] = {}
         self.permeability_updates: dict[tuple[int, str], float] = {}
         self.quad_up_parameter_updates: dict[tuple[int, str], float] = {}
+        self.lysmer_updates: dict[tuple[int, str], float] = {}
         self.active_pressure_motions: dict[int, dict[str, float]] | None = None
         self.prescribed_pressures: dict[tuple[int, int], dict[str, float]] = {}
         self.pending_recorders: list[int] = []
@@ -1941,7 +1943,11 @@ class TclStrutBuilder:
             or "contact_friction" in stage
         ):
             return False
-        if stage.get("permeability_updates") or stage.get("quad_up_parameter_updates"):
+        if (
+            stage.get("permeability_updates")
+            or stage.get("quad_up_parameter_updates")
+            or stage.get("lysmer_updates")
+        ):
             return False
         if "initial_state_reset" in stage:
             return False
@@ -2957,6 +2963,7 @@ class TclStrutBuilder:
         self.element_parameters.clear()
         self.permeability_updates.clear()
         self.quad_up_parameter_updates.clear()
+        self.lysmer_updates.clear()
         self.prescribed_pressures.clear()
         self.imposed_motion_patterns.clear()
         self.last_eigenvalues.clear()
@@ -5344,6 +5351,26 @@ class TclStrutBuilder:
         if not args:
             raise self._error("element type is required", "element", args)
         element_type = self._normalize_alias("element", args[0])
+        if element_type == "LysmerTriangle":
+            if len(args) not in {8, 9, 10}:
+                raise self._error(
+                    "LysmerTriangle expects id, three nodes, rho, Vp, Vs, optional length and stage",
+                    "element",
+                    args,
+                )
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": element_type,
+                    "nodes": list(map(int, args[2:5])),
+                    "rho": float(args[5]),
+                    "vp": float(args[6]),
+                    "vs": float(args[7]),
+                    "length": float(args[8]) if len(args) > 8 else 0.0,
+                    "stage": int(args[9]) if len(args) > 9 else 0,
+                }
+            )
+            return ""
         if element_type == "BeamContact2D":
             if len(args) not in {10, 11}:
                 raise self._error(
@@ -7677,6 +7704,15 @@ class TclStrutBuilder:
                 "3D beamWithHinges currently supports nodal loads", "eleLoad", args
             )
         load_type = args[idx + 1]
+        if load_type == "-LysmerVelocityLoader" and all(
+            any(
+                element["id"] == tag and element["type"] == "LysmerTriangle"
+                for element in self.elements
+            )
+            for tag in elements
+        ):
+            # This load spelling is accepted without creating a load by the pinned Tcl parser.
+            return ""
         if load_type == "-SelfWeight":
             load_type = "-selfWeight"
         if load_type not in {"-beamUniform", "-beamThermal", "-selfWeight"}:
@@ -8609,6 +8645,12 @@ class TclStrutBuilder:
                 for (elem, name), value in self.quad_up_parameter_updates.items()
             ]
             self.quad_up_parameter_updates.clear()
+        if self.lysmer_updates:
+            stage["lysmer_updates"] = [
+                {"element": elem, "parameter": name, "value": value}
+                for (elem, name), value in self.lysmer_updates.items()
+            ]
+            self.lysmer_updates.clear()
         if self.pending_recorders:
             stage["sample_before"] = self.pending_recorders
             self.pending_recorders = []
@@ -8687,6 +8729,7 @@ class TclStrutBuilder:
             not in {"hPerm", "vPerm", "xPerm", "yPerm", "zPerm"}
             | _SSP_QUAD_UP_PARAMETERS
             | _BBAR_QUAD_UP_PARAMETERS
+            | _LYSMER_PARAMETERS
         ):
             raise self._error(
                 "parameter expects tag element elementTag followed by a supported element parameter",
@@ -8699,6 +8742,13 @@ class TclStrutBuilder:
         elem_type = next(
             (elem["type"] for elem in self.elements if elem["id"] == element), None
         )
+        if elem_type == "LysmerTriangle":
+            if args[3] not in _LYSMER_PARAMETERS:
+                raise self._error(
+                    f"element {element} has no {args[3]} parameter", "parameter", args
+                )
+            self.element_parameters[tag] = element, args[3]
+            return str(tag)
         if elem_type not in {
             "quadUP",
             "9_4_QuadUP",
@@ -8747,7 +8797,16 @@ class TclStrutBuilder:
             )
         value = float(args[1])
         element, name = self.element_parameters[int(args[0])]
-        if name in _SSP_QUAD_UP_PARAMETERS | _BBAR_QUAD_UP_PARAMETERS:
+        if any(
+            elem["id"] == element and elem["type"] == "LysmerTriangle"
+            for elem in self.elements
+        ):
+            if not math.isfinite(value):
+                raise self._error(
+                    "LysmerTriangle parameter must be finite", "updateParameter", args
+                )
+            self.lysmer_updates[element, name] = value
+        elif name in _SSP_QUAD_UP_PARAMETERS | _BBAR_QUAD_UP_PARAMETERS:
             if not math.isfinite(value):
                 raise self._error(
                     "u-p quadrilateral parameter must be finite",
@@ -8767,7 +8826,8 @@ class TclStrutBuilder:
         if (
             len(args) < 5
             or args[0] != "-value"
-            or args[-1] not in {"xPerm", "yPerm", "zPerm", "friction"}
+            or args[-1]
+            not in {"xPerm", "yPerm", "zPerm", "friction"} | _LYSMER_PARAMETERS
         ):
             raise self._error(
                 "setParameter expects -value value -eleRange first last xPerm|yPerm|zPerm|friction",
@@ -8784,6 +8844,17 @@ class TclStrutBuilder:
             raise self._error(
                 "setParameter requires -ele or -eleRange", "setParameter", args
             )
+        if args[-1] in _LYSMER_PARAMETERS:
+            lysmer_ids = {
+                elem["id"] for elem in self.elements if elem["type"] == "LysmerTriangle"
+            }
+            if not ids or not ids <= lysmer_ids or not math.isfinite(value):
+                raise self._error(
+                    "invalid LysmerTriangle parameter update", "setParameter", args
+                )
+            for element in sorted(ids):
+                self.lysmer_updates[element, args[-1]] = value
+            return "0"
         if args[-1] == "friction":
             contact_ids = {
                 elem["id"] for elem in self.elements if elem["type"] == "BeamContact2D"

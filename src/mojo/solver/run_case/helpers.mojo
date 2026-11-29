@@ -23,6 +23,7 @@ from elements.sfi_mvlem import (
 )
 from elements.mvlem import mvlem_response
 from elements.link import LinkOrientation
+from elements.lysmer_triangle import LysmerTriangleVector
 from std.collections import Dict, List
 from std.math import atan2, sqrt
 from std.os import abort
@@ -3477,6 +3478,13 @@ def _element_force_global_for_recorder(
     mut frame3d: Frame3dAssemblyScratch,
     velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
+    if elem.type_tag == ElementTypeTag.LysmerTriangle:
+        var displacement = LysmerTriangleVector(fill=0.0)
+        for i in range(9):
+            displacement[i] = u[_elem_dof(elem, i)]
+        return surface.lysmer_triangles[surface.lysmer_triangle_index[elem_index]].record(
+            displacement
+        )
     if elem.type_tag == ElementTypeTag.Continuum:
         return surface.continuum.resisting_force(elem_index, u)
     if elem.type_tag == ElementTypeTag.Shell and elem.type == "shell":

@@ -2394,6 +2394,13 @@ def main():
                     f"element {elem['type']} {elem['id']} {_format_list(elem['nodes'])} "
                     f"{elem['material']} {_format_list(values)}{lumped}\n"
                 )
+            elif elem["type"] == "LysmerTriangle":
+                values = [elem[key] for key in ("rho", "vp", "vs")]
+                values.extend((elem.get("length", 0.0), elem.get("stage", 0)))
+                f.write(
+                    f"element LysmerTriangle {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{_format_list(values)}\n"
+                )
             elif elem["type"] == "bbarQuadUP":
                 fields = ("fluid_bulk", "fluid_density", "perm_x", "perm_y")
                 values = [elem[key] for key in fields]
@@ -2660,6 +2667,13 @@ def main():
                     name = update["parameter"]
                     f.write(
                         f"parameter {next_parameter_tag} element {element} {name}\n"
+                    )
+                    f.write(f"updateParameter {next_parameter_tag} {update['value']}\n")
+                    next_parameter_tag += 1
+                for update in stage.get("lysmer_updates", []):
+                    f.write(
+                        f"parameter {next_parameter_tag} element {update['element']} "
+                        f"{update['parameter']}\n"
                     )
                     f.write(f"updateParameter {next_parameter_tag} {update['value']}\n")
                     next_parameter_tag += 1

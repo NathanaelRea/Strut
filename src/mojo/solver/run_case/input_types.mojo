@@ -15,6 +15,7 @@ from materials.pressure_depend_multi_yield import PressureDependMultiYieldDef
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
 from materials.pressure_independ_multi_yield import PressureIndependMultiYieldDef
 from elements.continuum import continuum_nodes
+from elements.lysmer_triangle import LysmerTriangleParameters
 from materials.drucker_prager import DruckerPragerDefinition
 from std.collections import Array, List
 from std.pathlib import Path
@@ -652,6 +653,7 @@ struct ElementInput(Copyable, Movable):
     var quad_body_x: Float64
     var quad_body_y: Float64
     var up_side_pressure: StaticTuple[Float64, 4]
+    var lysmer_triangle: Optional[LysmerTriangleParameters]
     var up_bulk: Float64
     var up_lumped_mass: Bool
     var up_perm_x: Float64
@@ -783,6 +785,7 @@ struct ElementInput(Copyable, Movable):
         self.quad_body_x = 0.0
         self.quad_body_y = 0.0
         self.up_side_pressure = StaticTuple[Float64, 4](fill=0.0)
+        self.lysmer_triangle = None
         self.up_bulk = 0.0
         self.up_lumped_mass = False
         self.up_perm_x = 0.0
@@ -1355,7 +1358,7 @@ struct PermeabilityUpdate(ImplicitlyCopyable, Movable):
 
 
 @fieldwise_init
-struct QuadUPParameterUpdate(ImplicitlyCopyable, Movable):
+struct ElementParameterUpdate(ImplicitlyCopyable, Movable):
     var element: Int
     var parameter: String
     var value: Float64
@@ -1392,7 +1395,8 @@ struct StageInput(ImplicitlyCopyable, Movable):
     var removed_nodes: List[Int]
     var removed_elements: List[Int]
     var permeability_updates: List[PermeabilityUpdate]
-    var quad_up_parameter_updates: List[QuadUPParameterUpdate]
+    var quad_up_parameter_updates: List[ElementParameterUpdate]
+    var lysmer_updates: List[ElementParameterUpdate]
     var prescribed_pressures: List[PrescribedPressureInput]
     var analysis: AnalysisInput
     var analysis_integrator_targets_pool: List[Float64]
@@ -1424,6 +1428,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.removed_elements = []
         self.permeability_updates = []
         self.quad_up_parameter_updates = []
+        self.lysmer_updates = []
         self.prescribed_pressures = []
         self.analysis = AnalysisInput()
         self.analysis_integrator_targets_pool = []
@@ -1455,6 +1460,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.removed_elements = copy.removed_elements.copy()
         self.permeability_updates = copy.permeability_updates.copy()
         self.quad_up_parameter_updates = copy.quad_up_parameter_updates.copy()
+        self.lysmer_updates = copy.lysmer_updates.copy()
         self.prescribed_pressures = copy.prescribed_pressures.copy()
         self.analysis = copy.analysis
         self.analysis_integrator_targets_pool = copy.analysis_integrator_targets_pool.copy()
@@ -1647,6 +1653,8 @@ def element_type_tag(type_name: String) -> Int:
         or type_name == "bbarQuadUP"
     ):
         return ElementTypeTag.QuadUP
+    if type_name == "LysmerTriangle":
+        return ElementTypeTag.LysmerTriangle
     if continuum_nodes(type_name) > 0:
         return ElementTypeTag.Continuum
     if type_name == "BeamContact2D":
@@ -3592,7 +3600,18 @@ def parse_stage_input_from_native(
         ):
             var update = doc.array_item(quad_up_parameter_updates, i)
             stage.quad_up_parameter_updates.append(
-                QuadUPParameterUpdate(
+                ElementParameterUpdate(
+                    _json_get_int(doc, update, "element", -1),
+                    _json_get_string(doc, update, "parameter", ""),
+                    _json_get_float(doc, update, "value", 0.0),
+                )
+            )
+    var lysmer_updates = _json_key(doc, stage_index, "lysmer_updates")
+    if _json_has_value(doc, lysmer_updates):
+        for i in range(_json_expect_array_len(doc, lysmer_updates, "LysmerTriangle updates")):
+            var update = doc.array_item(lysmer_updates, i)
+            stage.lysmer_updates.append(
+                ElementParameterUpdate(
                     _json_get_int(doc, update, "element", -1),
                     _json_get_string(doc, update, "parameter", ""),
                     _json_get_float(doc, update, "value", 0.0),
@@ -4653,6 +4672,15 @@ def parse_case_input_native_from_source(
             parsed.cbdi = CbdiSettings(cbdi_iters, cbdi_tol)
         parsed.rho = _json_get_float(doc, elem, "rho", 0.0)
         parsed.use_cmass = _json_get_bool(doc, elem, "cMass", False)
+        if parsed.type == "LysmerTriangle":
+            parsed.rho = 0.0
+            parsed.lysmer_triangle = LysmerTriangleParameters(
+                _required_material_param(doc, elem, "rho"),
+                _required_material_param(doc, elem, "vp"),
+                _required_material_param(doc, elem, "vs"),
+                _json_get_float(doc, elem, "length", 0.0),
+                _json_get_int(doc, elem, "stage", 0),
+            )
         if parsed.type == "SSPquadUP":
             parsed.up_void_ratio = _json_get_float(doc, elem, "void_ratio", 0.0)
             parsed.up_stabilization = _json_get_float(doc, elem, "stabilization", 0.0)

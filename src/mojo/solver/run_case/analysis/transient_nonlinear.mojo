@@ -779,6 +779,12 @@ def _assemble_transient_residual(
             mats.support_k_comm, mats.supports.velocity, mats.beta_k_comm, R_f
         )
         mats.supports.subtract_force(
+            mats.support_lysmer_stiffness,
+            mats.supports.velocity,
+            -(mats.beta_k + mats.beta_k_init + mats.beta_k_comm),
+            R_f,
+        )
+        mats.supports.subtract_force(
             mats.support_mass_rayleigh, mats.supports.velocity, mats.alpha_m, R_f
         )
         mats.supports.subtract_force(
@@ -1735,6 +1741,24 @@ def run_transient_nonlinear(
     var tangent_v = a1
     var tangent_a = a0
     var beta_sum = rayleigh_beta_k + rayleigh_beta_k_init + rayleigh_beta_k_comm
+    if len(shell_cache.lysmer_triangles) > 0:
+        var support_tangent: List[Float64] = []
+        shell_cache.form_lysmer_matrix[False](
+            mats.assembler,
+            elem_dof_offsets,
+            elem_free_pool,
+            mats.lysmer_tangent_damping,
+            support_tangent,
+        )
+        if beta_sum != 0.0:
+            shell_cache.form_lysmer_matrix[True](
+                mats.assembler,
+                elem_dof_offsets,
+                elem_free_pool,
+                mats.lysmer_stiffness,
+                mats.support_lysmer_stiffness,
+            )
+
     var need_comm_tangent = rayleigh_beta_k_comm != 0.0
     var need_link_rayleigh_filter = beta_sum != 0.0 and _has_nonparticipating_link_for_rayleigh(
         typed_elements
@@ -3668,6 +3692,7 @@ def run_transient_nonlinear(
             or len(bearing_state_ids) > 0
             or has_soil_materials
             or len(shell_cache.continuum.nonlinear) > 0
+            or len(shell_cache.lysmer_triangles) > 0
             or len(shell_cache.sfi_wall_indices) > 0
         )
         if converged:
