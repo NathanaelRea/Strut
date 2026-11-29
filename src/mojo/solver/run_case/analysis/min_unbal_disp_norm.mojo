@@ -1,3 +1,6 @@
+from solver.run_case.analysis.static_step_size import adapt_static_increment
+
+
 @fieldwise_init
 struct MinUnbalDispNormState(ImplicitlyCopyable, Movable):
     var predictor_increment: Float64
@@ -25,12 +28,13 @@ struct MinUnbalDispNorm(ImplicitlyCopyable, Movable):
         previous_increment: Float64,
         determinant_sign: Float64,
     ) -> Float64:
-        var factor = Float64(self.desired_updates) / Float64(state.updates)
-        var increment = state.predictor_increment * factor
-        if increment < self.minimum:
-            increment = self.minimum
-        elif increment > self.maximum:
-            increment = self.maximum
+        var increment = adapt_static_increment(
+            state.predictor_increment,
+            self.desired_updates,
+            state.updates,
+            self.minimum,
+            self.maximum,
+        )
 
         state.predictor_increment = increment
         state.updates = 0

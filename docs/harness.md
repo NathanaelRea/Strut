@@ -89,8 +89,8 @@ Minimum required fields (v1.0):
   - Nonlinear uniaxial materials require `static_nonlinear` or `transient_nonlinear`.
   - `modal_eigen` requires `num_modes >= 1` and positive nodal masses on free DOFs.
   - `static_nonlinear` integrator options:
-    - Load control: `{ type: "LoadControl" }` (default)
-    - Displacement control: `{ type: "DisplacementControl", node, dof, du? | targets?, cutback?, max_cutbacks?, min_du? }`
+    - Load control: `{ type: "LoadControl", step?, num_iter?, min_step?, max_step? }` (default). Adaptive bounds are signed.
+    - Displacement control: `{ type: "DisplacementControl", node, dof, du? | targets?, num_iter?, min_du?, max_du?, initial_tangent?, signed_bounds?, cutback?, max_cutbacks? }`. `initial_tangent` uses the initial stiffness for the predictor. With `signed_bounds`, the adaptive displacement increment is clamped to the signed interval `[min_du, max_du]`. The Tcl converter sets this when it reads the positional adaptive arguments.
     - Minimum unbalanced displacement norm: `{ type: "MinUnbalDispNorm", step, num_iter?, min_step?, max_step?, use_determinant? }`. The bounds default to `step` and `num_iter` defaults to 1. Tcl requires all three adaptive arguments before `-det` or `-determinant`.
     - Arc-length control: `{ type: "ArcLength" | "ArcLength1", arc_length, alpha? }`. Use proportional Plain nodal loads with a Linear time series.
     - `algorithm`: `"Newton"` (default), `"ModifiedNewton"`, `"ModifiedNewtonInitial"`, `"Broyden"`, `"BFGS"`, `"KrylovNewton"`, or `"NewtonLineSearch"`

@@ -3622,3 +3622,45 @@ def test_reject_invalid_min_unbal_disp_norm_arguments(args, message, tmp_path):
     script.write_text(f"integrator MinUnbalDispNorm {args}\n", encoding="utf-8")
     with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
         tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+@pytest.mark.parametrize("parameters", ["", " 4 -0.05 -0.005"])
+def test_convert_displacement_control_initial_tangent(parameters, tmp_path):
+    script = tmp_path / "control.tcl"
+    script.write_text(
+        "model basic -ndm 2 -ndf 2\n"
+        "node 1 0 0\nnode 2 0 1\nfix 1 1 1\n"
+        "uniaxialMaterial Elastic 1 100.0\n"
+        "element corotTruss 1 1 2 1.0 1\n"
+        "timeSeries Linear 1\npattern Plain 1 1 { load 2 0.0 1.0 }\n"
+        f"integrator DisplacementControl 2 2 -0.01{parameters} -initial\n"
+        "analysis Static\nanalyze 2\n",
+        encoding="utf-8",
+    )
+
+    case = tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+    integrator = case["analysis"]["stages"][0]["analysis"]["integrator"]
+    assert integrator["initial_tangent"] is True
+    if parameters:
+        assert integrator["signed_bounds"] is True
+        assert integrator["num_iter"] == 4
+        assert integrator["min_du"] == -0.05
+        assert integrator["max_du"] == -0.005
+
+
+@pytest.mark.parametrize(
+    ("integrator", "args"),
+    [
+        ("LoadControl", "0.1 -numIter 3"),
+        ("DisplacementControl", "2 2 0.1 -numIter 3 -dUmin 0.05 -dUmax 0.2"),
+        ("DisplacementControl", "2 2 0.1 -dUmin 0.05"),
+        ("DisplacementControl", "2 2 0.1 -dUmax 0.2"),
+    ],
+)
+def test_reject_named_adaptive_control_arguments(integrator, args, tmp_path):
+    script = tmp_path / "control.tcl"
+    script.write_text(f"integrator {integrator} {args}\n", encoding="utf-8")
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match=f"unsupported {integrator} option"
+    ):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)

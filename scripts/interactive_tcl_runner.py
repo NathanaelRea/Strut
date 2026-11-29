@@ -1251,8 +1251,16 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
         failed, self._failed_load_control = self._failed_load_control, None
         if failed is not None and self.integrator is failed[0]:
             integrator, increment, iterations = failed
-            target_iters = integrator.get("num_iter", 1)
-            retry_increment = increment * target_iters / max(1, iterations)
+            target_iters = integrator.get("num_iter", 1) or 1
+            ratio = (
+                target_iters / iterations
+                if iterations
+                else math.copysign(math.inf, target_iters)
+            )
+            retry_increment = increment * ratio
+            if math.isinf(retry_increment):
+                bound = "min_step" if retry_increment < 0 else "max_step"
+                retry_increment = integrator.get(bound, integrator["step"])
             self.integrator = {
                 **integrator,
                 "step": retry_increment,

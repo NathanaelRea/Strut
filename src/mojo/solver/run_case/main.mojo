@@ -998,7 +998,7 @@ def run_case_input(
 
         var load_control_time = 0.0
         var load_control_step = 0.0
-        var load_control_iterations = 0
+        var load_control_iterations = -1
         var last_load_control_stage = -2
         var last_load_control_series = -1
 
@@ -1193,7 +1193,7 @@ def run_case_input(
                     force_basic_q[i] = 0.0
                 load_control_time = 0.0
                 load_control_step = 0.0
-                load_control_iterations = 0
+                load_control_iterations = -1
             if stage.contact_friction:
                 shell_cache.contact_friction = stage.contact_friction.value()
             var stage_recorders: List[RecorderInput] = []
@@ -1566,7 +1566,7 @@ def run_case_input(
                     ):
                         stage_analysis.start_time = load_control_time
                     if not stage.resume_load_control:
-                        load_control_iterations = 0
+                        load_control_iterations = -1
                     var penalty_sp = _build_penalty_sp(
                         state.penalty_sp_dofs, stage_sp_constraints, id_to_index, typed_nodes, ndf
                     )

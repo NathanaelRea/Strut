@@ -217,13 +217,13 @@ def _load_control_integrator_line(integrator, default_step):
     step = float(integrator.get("step", default_step))
     words = ["integrator", "LoadControl", str(step)]
     if any(key in integrator for key in ("num_iter", "min_step", "max_step")):
-        num_iter = int(integrator.get("num_iter", 1))
-        words.append(str(num_iter))
-        if "min_step" in integrator or "max_step" in integrator:
-            min_step = integrator.get("min_step", step)
-            words.append(str(float(min_step)))
-            if "max_step" in integrator:
-                words.append(str(float(integrator["max_step"])))
+        words.extend(
+            (
+                str(int(integrator.get("num_iter", 1))),
+                str(float(integrator.get("min_step", step))),
+                str(float(integrator.get("max_step", step))),
+            )
+        )
     return " ".join(words)
 
 
@@ -255,12 +255,18 @@ def _displacement_control_integrator_line(integrator, node, dof, du_token):
         du_token,
     ]
     if any(key in integrator for key in ("num_iter", "min_du", "max_du")):
-        words.append(str(int(integrator.get("num_iter", 1))))
-        if "min_du" in integrator or "max_du" in integrator:
-            min_du = integrator.get("min_du", du_token)
-            words.append(str(min_du))
-            if "max_du" in integrator:
-                words.append(str(float(integrator["max_du"])))
+        min_du = integrator.get("min_du", du_token)
+        max_du = integrator.get("max_du", du_token)
+        if not integrator.get("signed_bounds") and float(integrator.get("du", 0.0)) < 0:
+            magnitude = abs(float(integrator["du"]))
+            lower = abs(float(integrator.get("min_du", magnitude)))
+            upper = abs(float(integrator.get("max_du", magnitude)))
+            min_du, max_du = -max(lower, upper), -lower
+        words.extend(
+            (str(int(integrator.get("num_iter", 1))), str(min_du), str(max_du))
+        )
+    if integrator.get("initial_tangent"):
+        words.append("-initial")
     return " ".join(words)
 
 
@@ -658,7 +664,11 @@ def _validate_transient_nonlinear_test_type(test_type, label):
 def _validate_displacement_control_cutback(integrator, label):
     cutback = float(integrator.get("cutback", 0.5))
     max_cutbacks = int(integrator.get("max_cutbacks", 8))
-    min_du = float(integrator.get("min_du", 1.0e-10))
+    min_du = (
+        1.0e-10
+        if integrator.get("signed_bounds")
+        else float(integrator.get("min_du", 1.0e-10))
+    )
     if not (0.0 < cutback < 1.0):
         raise ValueError(f"{label} cutback must be in (0, 1)")
     if max_cutbacks < 0:

@@ -950,6 +950,8 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
     var integrator_theta: Float64
     var integrator_euler_option: Int
     var integrator_update_element_disp: Bool
+    var integrator_initial_tangent: Bool
+    var integrator_signed_bounds: Bool
     var integrator_num_iter: Int
     var has_integrator_num_iter: Bool
     var integrator_step: Float64
@@ -1031,6 +1033,8 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
         self.integrator_theta = 1.0
         self.integrator_euler_option = 0
         self.integrator_update_element_disp = False
+        self.integrator_initial_tangent = False
+        self.integrator_signed_bounds = False
         self.integrator_num_iter = 1
         self.has_integrator_num_iter = False
         self.integrator_step = 1.0
@@ -2680,6 +2684,12 @@ def parse_analysis_input_from_native(
         )
     analysis.integrator_gamma = _json_get_float(doc, integrator_index, "gamma", default_gamma)
     analysis.integrator_beta = _json_get_float(doc, integrator_index, "beta", default_beta)
+    analysis.integrator_initial_tangent = _json_get_bool(
+        doc, integrator_index, "initial_tangent", False
+    )
+    analysis.integrator_signed_bounds = _json_get_bool(
+        doc, integrator_index, "signed_bounds", False
+    )
     analysis.has_integrator_num_iter = _json_has_key(
         doc, integrator_index, "num_iter"
     ) or _json_has_key(doc, integrator_index, "numIter")

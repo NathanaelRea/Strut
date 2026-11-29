@@ -6517,6 +6517,15 @@ class TclStrutBuilder:
             self.algorithm_options = options
         return ""
 
+    def _check_static_integrator_options(self, args: tuple[str, ...], start: int):
+        for token in args[start:]:
+            if re.match(r"-[a-zA-Z]", token):
+                raise self._error(
+                    f"unsupported {args[0]} option `{token}`; adaptive arguments are positional",
+                    "integrator",
+                    args,
+                )
+
     def _cmd_integrator(self, *args: str) -> str:
         if not args:
             raise self._error("integrator type is required", "integrator", args)
@@ -6524,17 +6533,25 @@ class TclStrutBuilder:
         if args[0] == "LoadControl":
             if len(args) < 2:
                 raise self._error(
-                    "LoadControl expects one step size", "integrator", args
+                    "LoadControl expects dLambda ?Jd minLambda maxLambda?",
+                    "integrator",
+                    args,
                 )
-            integrator = {"type": "LoadControl", "step": float(args[1])}
-            if len(args) >= 3:
-                integrator["num_iter"] = int(float(args[2]))
-            if len(args) >= 4:
-                integrator["min_step"] = float(args[3])
-            if len(args) >= 5:
-                integrator["max_step"] = float(args[4])
-            if len(args) > 5:
-                integrator["extra_args"] = list(args[5:])
+            self._check_static_integrator_options(args, 2)
+            try:
+                integrator = {"type": "LoadControl", "step": float(args[1])}
+                if len(args) >= 5:
+                    integrator.update(
+                        num_iter=int(args[2]),
+                        min_step=float(args[3]),
+                        max_step=float(args[4]),
+                    )
+                if len(args) > 5:
+                    integrator["extra_args"] = list(args[5:])
+            except ValueError as exc:
+                raise self._error(
+                    "invalid LoadControl integrator arguments", "integrator", args
+                ) from exc
             self.integrator = integrator
             return ""
         if args[0] == "Newmark":
@@ -6601,24 +6618,39 @@ class TclStrutBuilder:
             }
             return ""
         if args[0] == "DisplacementControl":
-            if len(args) < 4:
+            initial_tangent = len(args) in {5, 8} and args[-1] == "-initial"
+            values = args[:-1] if initial_tangent else args
+            self._check_static_integrator_options(values, 4)
+            if len(values) < 4 or len(values) == 6:
                 raise self._error(
-                    "DisplacementControl expects node dof du", "integrator", args
+                    "DisplacementControl expects node dof dU ?Jd dUmin dUmax? ?-initial?",
+                    "integrator",
+                    args,
                 )
-            integrator = {
-                "type": "DisplacementControl",
-                "node": int(args[1]),
-                "dof": int(args[2]),
-                "du": float(args[3]),
-            }
-            if len(args) >= 5:
-                integrator["num_iter"] = int(float(args[4]))
-            if len(args) >= 6:
-                integrator["min_du"] = float(args[5])
-            if len(args) >= 7:
-                integrator["max_du"] = float(args[6])
-            if len(args) > 7:
-                integrator["extra_args"] = list(args[7:])
+            try:
+                integrator = {
+                    "type": "DisplacementControl",
+                    "node": int(values[1]),
+                    "dof": int(values[2]),
+                    "du": float(values[3]),
+                }
+                if len(values) >= 7:
+                    integrator.update(
+                        num_iter=int(values[4]),
+                        min_du=float(values[5]),
+                        max_du=float(values[6]),
+                        signed_bounds=True,
+                    )
+                if initial_tangent:
+                    integrator["initial_tangent"] = True
+                if len(values) > 7:
+                    integrator["extra_args"] = list(values[7:])
+            except ValueError as exc:
+                raise self._error(
+                    "invalid DisplacementControl integrator arguments",
+                    "integrator",
+                    args,
+                ) from exc
             self.integrator = integrator
             return ""
         if args[0] in {"ArcLength", "ArcLength1"}:

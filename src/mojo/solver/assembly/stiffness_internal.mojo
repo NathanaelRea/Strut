@@ -2142,6 +2142,7 @@ def _assemble_corot_truss(
     mut state: UniMaterialState,
     mut k_flat: List[Float64],
     mut F_int: List[Float64],
+    initial_tangent: Bool = False,
 ):
     var stride = dof_count // 2
     var relative_disp = TrussVector(0.0)
@@ -2159,6 +2160,11 @@ def _assemble_corot_truss(
     var force = area * state.sig_t
     var axial = area * state.tangent_t / chord.initial_length
     var geometric = force / chord.length
+    var direction = chord.direction
+    if initial_tangent:
+        direction = reference / chord.initial_length
+        axial = area * uni_mat_initial_tangent(mat_def) / chord.initial_length
+        geometric = 0.0
     for row in range(dof_count):
         for col in range(dof_count):
             k_flat[row * dof_count + col] = 0.0
@@ -2167,7 +2173,7 @@ def _assemble_corot_truss(
         F_int[elem_dof_pool[dof_offset + i]] -= fi
         F_int[elem_dof_pool[dof_offset + stride + i]] += fi
         for j in range(ndm):
-            var kij = (axial - geometric) * chord.direction[i] * chord.direction[j]
+            var kij = (axial - geometric) * direction[i] * direction[j]
             if i == j:
                 kij += geometric
             k_flat[i * dof_count + j] = kij
@@ -2413,6 +2419,7 @@ def assemble_global_stiffness_and_internal_native_soa[
                 state,
                 k_flat,
                 F_int,
+                initial_frame_tangent,
             )
             backend.add_element_matrix_flat(e, elem_free_pool, free_offset, dof_count, k_flat)
         elif ndf == 2:
@@ -2445,7 +2452,10 @@ def assemble_global_stiffness_and_internal_native_soa[
                 t0,
             )
             var N = state.sig_t * A
-            var k = state.tangent_t * A / L
+            var tangent = uni_mat_initial_tangent(
+                mat_def
+            ) if initial_frame_tangent else state.tangent_t
+            var k = tangent * A / L
             _truss_flat_stiffness[2](k, SIMD[DType.float64, 4](c, s, 0.0, 0.0), k_flat)
             backend.add_element_matrix_flat(e, elem_free_pool, free_offset, 4, k_flat)
             F_int[d0] -= N * c
@@ -2486,7 +2496,10 @@ def assemble_global_stiffness_and_internal_native_soa[
                 t0,
             )
             var N = state.sig_t * A
-            var k = state.tangent_t * A / L
+            var tangent = uni_mat_initial_tangent(
+                mat_def
+            ) if initial_frame_tangent else state.tangent_t
+            var k = tangent * A / L
             _truss_flat_stiffness[3](k, SIMD[DType.float64, 4](l, m, n, 0.0), k_flat)
             backend.add_element_matrix_flat(e, elem_free_pool, free_offset, 6, k_flat)
             F_int[d0] -= N * l

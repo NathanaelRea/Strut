@@ -130,7 +130,7 @@ struct SessionProgress(Movable):
     var time: Float64
     var increment: Float64
     var iterations: Int
-    var displacement_increment: Float64
+    var displacement_increment: Optional[Float64]
     var displacement_iterations: Int
     var displacement_reference: List[Float64]
     var path_increment: Float64
@@ -164,7 +164,7 @@ struct SessionProgress(Movable):
         self.time = 0.0
         self.increment = 0.0
         self.iterations = 0
-        self.displacement_increment = 0.0
+        self.displacement_increment = None
         self.displacement_iterations = 0
         self.displacement_reference = []
         self.path_increment = 0.0
@@ -179,7 +179,7 @@ struct SessionProgress(Movable):
         self.pattern_type_tag = PatternTypeTag.Plain
 
     def reset_static_integrator(mut self):
-        self.displacement_increment = 0.0
+        self.displacement_increment = None
         self.displacement_iterations = 0
         self.displacement_reference.clear()
         self.path_increment = 0.0
