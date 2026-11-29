@@ -789,6 +789,181 @@ def test_convert_pinching4_damage_modes(tmp_path: Path, mode, expected):
         builder._cmd_uniaxial_material("Pinching4", "2", *values.split(), "other")
 
 
+@pytest.mark.parametrize(
+    "material, arguments, key, expected",
+    [
+        (
+            "ReinforcingSteel",
+            "60 95 29000 600 .012 .12 -DMBuck 8 .9 -IsoHard 2 .1",
+            "values",
+            [
+                60,
+                95,
+                29000,
+                600,
+                0.012,
+                0.12,
+                2,
+                8,
+                0.9,
+                1,
+                0.5,
+                0,
+                -4.46,
+                0,
+                1 / 3,
+                18,
+                4,
+                2,
+                0.1,
+            ],
+        ),
+        ("Concrete04", "5 .002 .006 4200 .55 .004 .15", "beta", 0.15),
+        ("Concrete06", "5 .002 2 1.2 .55 .44 .00015 .45 .65", "alphaT", 0.65),
+        (
+            "Steel4",
+            "60 29000 -kin .02 21 .17 .13 -mem 0 -init 7",
+            "values",
+            [
+                60,
+                29000,
+                0.02,
+                21,
+                0.17,
+                0.13,
+                0.02,
+                21,
+                0.17,
+                0.13,
+                0,
+                1,
+                0,
+                50,
+                0,
+                0,
+                1,
+                0,
+                50,
+                6e9,
+                50,
+                6e9,
+                50,
+                0,
+                7,
+            ],
+        ),
+        (
+            "BoucWen",
+            ".11 1500 1.7 32 51 .93 .021 .085 .13 1e-10 35",
+            "maxIterations",
+            35,
+        ),
+        ("SelfCentering", "1000 160 8 .65 .023 .038 2.8", "BearDef", 0.038),
+        (
+            "IMKBilin",
+            "1000 .012 .04 .13 10 1.25 .27 -.013 -.035 -.112 -8.5 1.18 .22 .95 .75 1.15 1 1 1 1 .8",
+            "values",
+            [
+                1000,
+                0.012,
+                0.04,
+                0.13,
+                10,
+                1.25,
+                0.27,
+                -0.013,
+                -0.035,
+                -0.112,
+                -8.5,
+                1.18,
+                0.22,
+                0.95,
+                0.75,
+                1.15,
+                1,
+                1,
+                1,
+                1,
+                0.8,
+            ],
+        ),
+        (
+            "IMKPinching",
+            "1000 .012 .04 .13 10 1.25 .27 -.013 -.035 -.112 -8.5 1.18 .22 .95 .75 1.05 1.15 1 1 1 1 1 .8 .38 .45",
+            "values",
+            [
+                1000,
+                0.012,
+                0.04,
+                0.13,
+                10,
+                1.25,
+                0.27,
+                -0.013,
+                -0.035,
+                -0.112,
+                -8.5,
+                1.18,
+                0.22,
+                0.95,
+                0.75,
+                1.05,
+                1.15,
+                1,
+                1,
+                1,
+                1,
+                1,
+                0.8,
+                0.38,
+                0.45,
+            ],
+        ),
+    ],
+)
+def test_convert_advanced_uniaxial_material(
+    tmp_path, material, arguments, key, expected
+):
+    builder = tcl_to_strut.TclStrutBuilder(tmp_path / "material.tcl", REPO_ROOT)
+    builder._cmd_uniaxial_material(material, "1", *arguments.split())
+    assert builder.materials_by_id[1]["params"][key] == expected
+
+
+def test_convert_hysteretic_sm_xy_envelope_and_options(tmp_path):
+    builder = tcl_to_strut.TclStrutBuilder(tmp_path / "material.tcl", REPO_ROOT)
+    args = "-posEnvXY .01 10 .06 20 -pinch .4 -damage -.03 .001 -rotY .004"
+    builder._cmd_uniaxial_material("HystereticSM", "1", *args.split())
+    values = builder.materials_by_id[1]["params"]["values"]
+    assert values[:4] == pytest.approx([10, 0.01, 12, 0.02])
+    assert values[:14] == values[14:28]
+    assert values[28:] == [0.4, 0.4, -0.03, 0.001, 0, 0, 0, 0.004, 0.004]
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match="unsupported HystereticSM option"
+    ):
+        builder._cmd_uniaxial_material("HystereticSM", "2", *args.split(), "-unknown")
+
+
+@pytest.mark.parametrize(
+    "material, arguments, message",
+    [
+        ("ReinforcingSteel", "60 95 29000 600 .012 .12 -DMBuck 8 1.2", "alpha must be"),
+        ("Concrete04", "5 .002 .006 4200 .55", "Concrete04 expects"),
+        ("Concrete06", "5 .002 2 1.2 .55 .44 .00015 .45", "Concrete06 expects"),
+        ("Steel4", "60 29000 -asym -kin .02 21 .1 .2", "expects 8 numbers"),
+        ("BoucWen", ".11 1500 1.7 32 51 .93 .021 .085", "BoucWen expects"),
+        ("SelfCentering", "1000 160 8", "SelfCentering expects"),
+        ("IMKBilin", "1000", "21 parameters"),
+        ("IMKPinching", "1000", "25 parameters"),
+    ],
+)
+def test_convert_advanced_uniaxial_material_rejects_invalid_arguments(
+    tmp_path, material, arguments, message
+):
+    builder = tcl_to_strut.TclStrutBuilder(tmp_path / "material.tcl", REPO_ROOT)
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        builder._cmd_uniaxial_material(material, "1", *arguments.split())
+
+
 @pytest.mark.parametrize("material_type", ["InitStress", "InitStressMaterial"])
 def test_convert_init_stress_material(tmp_path: Path, material_type):
     builder = tcl_to_strut.TclStrutBuilder(tmp_path / "init-stress.tcl", REPO_ROOT)

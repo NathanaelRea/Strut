@@ -1159,6 +1159,32 @@ class TclStrutBuilder:
             return values[0] * (1.0 + (values[23] if len(values) == 24 else 0.0))
         if mat_type == "Hysteretic":
             return params["values"][0] / params["values"][1]
+        if mat_type == "ReinforcingSteel":
+            fy, _, modulus = params["values"][:3]
+            stretch = 1 + fy / modulus
+            return fy * stretch / math.log(stretch)
+        if mat_type == "Concrete04":
+            return params["Ec"]
+        if mat_type == "Concrete06":
+            return (
+                abs(params["fc"])
+                / abs(params["eo"])
+                * params["r"]
+                / (params["r"] - 1.0)
+            )
+        if mat_type == "Steel4":
+            return params["values"][1]
+        if mat_type == "BoucWen":
+            alpha, stiffness = params["alpha"], params["k0"]
+            return alpha * stiffness + (1.0 - alpha) * stiffness * params["A0"]
+        if mat_type == "SelfCentering":
+            return params["k1"]
+        if mat_type == "HystereticSM":
+            return params["values"][0] / params["values"][1]
+        if mat_type == "IMKBilin":
+            return params["values"][0]
+        if mat_type == "IMKPinching":
+            return params["values"][0]
         if mat_type == "Pinching4":
             values = params["values"]
             positive = values[0] / values[1]
@@ -3242,6 +3268,142 @@ class TclStrutBuilder:
             args,
         )
 
+    def _parse_hysteretic_sm(self, args: tuple[str, ...]) -> dict[str, Any]:
+        options = {
+            "posEnv": "positive",
+            "Env": "positive",
+            "env": "positive",
+            "posEnvXY": "positive_xy",
+            "EnvXY": "positive_xy",
+            "envXY": "positive_xy",
+            "negEnv": "negative",
+            "negEnvXY": "negative",
+            "pinch": "pinch",
+            "damage": "damage",
+            "degEnv": "degradation",
+            "rotY": "yield_rotation",
+            "beta": "beta",
+            "XYorder": "xy",
+            "xyOrder": "xy",
+        }
+        values: dict[str, list[float]] = {}
+        i = 2
+        positional = []
+        while i < len(args):
+            try:
+                positional.append(float(args[i]))
+            except ValueError:
+                break
+            i += 1
+        xy_order = False
+        while i < len(args):
+            flag = options.get(args[i].removeprefix("-"))
+            if flag is None:
+                raise self._error(
+                    f"unsupported HystereticSM option `{args[i]}`",
+                    "uniaxialMaterial",
+                    args,
+                )
+            i += 1
+            if flag == "xy":
+                xy_order = True
+                continue
+            if flag == "positive_xy":
+                flag = "positive"
+                xy_order = True
+            numbers = []
+            while i < len(args):
+                try:
+                    numbers.append(float(args[i]))
+                except ValueError:
+                    break
+                i += 1
+            if not numbers or (flag == "beta" and len(numbers) != 1):
+                raise self._error(
+                    f"HystereticSM invalid {flag} arguments", "uniaxialMaterial", args
+                )
+            if flag == "beta":
+                values[flag] = numbers
+            else:
+                values.setdefault(flag, []).extend(numbers)
+
+        if positional:
+            beta = positional.pop() if len(positional) % 2 else None
+            points_per_side, remainder = divmod(len(positional) - 4, 2)
+            if remainder or points_per_side not in {4, 6, 8, 10, 12, 14}:
+                raise self._error(
+                    "HystereticSM positional form expects equal envelopes, pinch, damage, and optional beta",
+                    "uniaxialMaterial",
+                    args,
+                )
+            values.setdefault("positive", []).extend(positional[:points_per_side])
+            values.setdefault("negative", []).extend(positional[points_per_side:-4])
+            values.setdefault("pinch", []).extend(positional[-4:-2])
+            values.setdefault("damage", []).extend(positional[-2:])
+            if beta is not None:
+                values["beta"] = [beta]
+
+        def expand_envelope(raw: list[float], direction: float) -> list[float]:
+            if len(raw) not in {4, 6, 8, 10, 12, 14}:
+                raise self._error(
+                    "HystereticSM envelopes require two to seven force-deformation pairs",
+                    "uniaxialMaterial",
+                    args,
+                )
+            if xy_order:
+                strain, stress = raw[::2], raw[1::2]
+            else:
+                strain, stress = raw[1::2], raw[::2]
+            strains = [direction * value for value in strain]
+            stresses = [direction * value for value in stress]
+            if (
+                strains[0] <= 0
+                or stresses[0] <= 0
+                or any(a >= b for a, b in zip(strains, strains[1:]))
+            ):
+                raise self._error(
+                    "HystereticSM envelopes need increasing deformation magnitudes and positive initial slopes",
+                    "uniaxialMaterial",
+                    args,
+                )
+            left_x, right_x = strains[-2:]
+            left_y, right_y = stresses[-2:]
+            slope = (right_y - left_y) / (right_x - left_x)
+            points = list(zip(stresses[:-1], strains[:-1]))
+            for i in range(len(points), 6):
+                rotation = left_x + 0.1 * (i + 1) * (right_x - left_x)
+                points.append((left_y + (rotation - left_x) * slope, rotation))
+            points.append((right_y, right_x))
+            return [component for point in points for component in point]
+
+        def pair(key: str, default: float) -> list[float]:
+            numbers = values.get(key, [default])
+            if len(numbers) > 2:
+                raise self._error(
+                    f"HystereticSM {key} expects one or two numbers",
+                    "uniaxialMaterial",
+                    args,
+                )
+            return numbers * 2 if len(numbers) == 1 else numbers
+
+        positive = expand_envelope(values.get("positive", []), 1.0)
+        negative = (
+            expand_envelope(values["negative"], -1.0)
+            if "negative" in values
+            else positive.copy()
+        )
+        rotation = [abs(value) for value in pair("yield_rotation", 0.0)]
+        normalized = (
+            positive
+            + negative
+            + pair("pinch", 1.0)
+            + pair("damage", 0.0)
+            + values.get("beta", [0.0])
+            + pair("degradation", 0.0)
+            + rotation
+        )
+        return {"values": normalized}
+
     def _cmd_uniaxial_material(self, *args: str) -> str:
         if len(args) < 2:
             raise self._error(
@@ -3620,6 +3782,218 @@ class TclStrutBuilder:
                 )
             mat_type = "InitStrainMaterial"
             params = {"material": int(args[2]), "epsInit": float(args[3])}
+        elif mat_type == "ReinforcingSteel":
+            if len(args) < 8:
+                raise self._error(
+                    "ReinforcingSteel expects tag fy fu Es Esh esh eult",
+                    "uniaxialMaterial",
+                    args,
+                )
+            values = list(map(float, args[2:8]))
+            if len(args) > 8:
+                values.extend(
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                        1.0,
+                        0.5,
+                        0.0,
+                        -4.46,
+                        0.0,
+                        1 / 3,
+                        18.0,
+                        4.0,
+                        0.0,
+                        0.01,
+                    ]
+                )
+                option_slices = {
+                    "-GABuck": (7, 4),
+                    "-DMBuck": (7, 2),
+                    "-CMFatigue": (11, 3),
+                    "-MPCurveParams": (14, 3),
+                    "-IsoHard": (17, 2),
+                }
+                i = 8
+                while i < len(args):
+                    option = args[i]
+                    if option not in option_slices:
+                        raise self._error(
+                            f"unsupported ReinforcingSteel option `{option}`",
+                            "uniaxialMaterial",
+                            args,
+                        )
+                    start, count = option_slices[option]
+                    if i + count >= len(args):
+                        raise self._error(
+                            f"ReinforcingSteel {option} expects {count} numbers",
+                            "uniaxialMaterial",
+                            args,
+                        )
+                    values[start : start + count] = map(
+                        float, args[i + 1 : i + 1 + count]
+                    )
+                    if option == "-GABuck":
+                        values[6] = 1
+                    elif option == "-DMBuck":
+                        values[6] = 2
+                        if not 0.75 <= values[8] <= 1.0:
+                            raise self._error(
+                                "ReinforcingSteel -DMBuck alpha must be between 0.75 and 1.0",
+                                "uniaxialMaterial",
+                                args,
+                            )
+                    i += 1 + count
+            params = {"values": values}
+        elif mat_type == "Concrete04":
+            if len(args) - 2 not in {4, 6, 7}:
+                raise self._error(
+                    "Concrete04 expects tag fpc epsc0 epscu Ec ft etu beta",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(
+                zip(
+                    ("fpc", "epsc0", "epscu", "Ec", "ft", "etu", "beta"),
+                    map(float, args[2:]),
+                )
+            )
+        elif mat_type == "Concrete06":
+            if len(args) - 2 not in {9}:
+                raise self._error(
+                    "Concrete06 expects tag fc eo r k alphaC fcr ecr b alphaT",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(
+                zip(
+                    ("fc", "eo", "r", "k", "alphaC", "fcr", "ecr", "b", "alphaT"),
+                    map(float, args[2:]),
+                )
+            )
+        elif mat_type == "Steel4":
+            if len(args) < 4:
+                raise self._error("Steel4 expects tag Fy E0", "uniaxialMaterial", args)
+            fy, stiffness = map(float, args[2:4])
+            kinematic = [0.0, 50.0, 0.1, 0.15] * 2
+            isotropic = [0.0, 1.0, 0.0, 50.0, 0.0, 0.0, 1.0, 0.0, 50.0]
+            ultimate = [1.0e8 * fy, 50.0] * 2
+            memory = 50
+            initial_stress = 0.0
+            options = {
+                "-kin": (4, kinematic),
+                "-iso": (5, isotropic),
+                "-ult": (2, ultimate),
+            }
+            asymmetric = False
+            i = 4
+            while i < len(args):
+                option = args[i]
+                i += 1
+                if option == "-asym":
+                    asymmetric = True
+                elif option in options:
+                    size, target = options[option]
+                    count = len(target) if asymmetric else size
+                    if i + count > len(args):
+                        raise self._error(
+                            f"Steel4 {option} expects {count} numbers",
+                            "uniaxialMaterial",
+                            args,
+                        )
+                    new_values = list(map(float, args[i : i + count]))
+                    target[:] = (
+                        new_values
+                        if asymmetric
+                        else new_values + new_values[: len(target) - size]
+                    )
+                    i += count
+                elif option in {"-mem", "-init"} and i < len(args):
+                    if option == "-mem":
+                        memory = int(args[i])
+                        if memory < 0:
+                            raise self._error(
+                                "Steel4 -mem expects a nonnegative size",
+                                "uniaxialMaterial",
+                                args,
+                            )
+                    else:
+                        initial_stress = float(args[i])
+                    i += 1
+                else:
+                    raise self._error(
+                        f"unsupported or incomplete Steel4 option `{option}`",
+                        "uniaxialMaterial",
+                        args,
+                    )
+            params = {
+                "values": [
+                    fy,
+                    stiffness,
+                    *kinematic,
+                    *isotropic,
+                    *ultimate,
+                    memory,
+                    initial_stress,
+                ]
+            }
+        elif mat_type == "BoucWen":
+            if not 9 <= len(args) - 2 <= 11:
+                raise self._error(
+                    "BoucWen expects tag alpha k0 n gamma beta A0 deltaA deltaNu deltaEta tolerance maxIterations",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(
+                zip(
+                    (
+                        "alpha",
+                        "k0",
+                        "n",
+                        "gamma",
+                        "beta",
+                        "A0",
+                        "deltaA",
+                        "deltaNu",
+                        "deltaEta",
+                        "tolerance",
+                        "maxIterations",
+                    ),
+                    map(float, args[2:]),
+                )
+            )
+            if len(args) == 13:
+                params["maxIterations"] = int(args[-1])
+        elif mat_type == "SelfCentering":
+            if not 4 <= len(args) - 2 <= 7:
+                raise self._error(
+                    "SelfCentering expects tag k1 k2 ActF beta SlipDef BearDef rBear",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(
+                zip(
+                    ("k1", "k2", "ActF", "beta", "SlipDef", "BearDef", "rBear"),
+                    map(float, args[2:]),
+                )
+            )
+        elif mat_type == "HystereticSM":
+            params = self._parse_hysteretic_sm(args)
+        elif mat_type == "IMKBilin":
+            if len(args) != 23:
+                raise self._error(
+                    "IMKBilin expects tag and 21 parameters", "uniaxialMaterial", args
+                )
+            params = {"values": list(map(float, args[2:]))}
+        elif mat_type == "IMKPinching":
+            if len(args) != 27:
+                raise self._error(
+                    "IMKPinching expects tag and 25 parameters",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = {"values": list(map(float, args[2:]))}
         elif mat_type == "Pinching4":
             if len(args) not in {30, 41}:
                 raise self._error(

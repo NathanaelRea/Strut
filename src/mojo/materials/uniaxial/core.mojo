@@ -14,8 +14,16 @@ from materials.uniaxial.concrete_cm import ConcreteCMHistory, ConcreteCMParamete
 from materials.uniaxial.steel_mpf import SteelMPFHistory, SteelMPFParameters
 from materials.uniaxial.wall_history import WallMaterialHistory
 from materials.uniaxial.elastic_pp_gap import ElasticPPGapHistory, ElasticPPGapParameters
+from materials.uniaxial.reinforcing_steel import ReinforcingSteelHistory
 from materials.uniaxial.pinching4 import Pinching4History
 from materials.uniaxial.multilinear import MultilinearHistory, StressStrainPoint
+from materials.uniaxial.concrete04 import Concrete04History
+from materials.uniaxial.concrete06 import Concrete06History, concrete06_initial_tangent
+from materials.uniaxial.steel4 import Steel4History
+from materials.uniaxial.bouc_wen import BoucWenHistory, bouc_wen_initial_tangent
+from materials.uniaxial.self_centering import SelfCenteringHistory
+from materials.uniaxial.hysteretic_sm import HystereticSMHistory
+from materials.uniaxial.imk import IMKHistory
 from materials.uniaxial.min_max import MinMaxHistory, StrainLimits
 from materials.uniaxial.ops import initialize_composite_response
 from materials.uniaxial.ratchet import RatchetHistory, RatchetParameters
@@ -380,7 +388,15 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
     var initial_stress_strain: Float64
     var multilinear: MultilinearHistory
     var gap_history: List[ElasticPPGapHistory]
+    var concrete04: List[Concrete04History]
+    var concrete06: List[Concrete06History]
+    var steel4: List[Steel4History]
+    var bouc_wen: List[BoucWenHistory]
+    var self_centering: List[SelfCenteringHistory]
+    var hysteretic_sm: List[HystereticSMHistory]
+    var imk: List[IMKHistory]
     var pinching4: List[Pinching4History]
+    var reinforcing_steel: List[ReinforcingSteelHistory]
 
     def __init__(out self):
         self.eps_c = 0.0
@@ -449,7 +465,15 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.initial_stress_strain = 0.0
         self.multilinear = MultilinearHistory()
         self.gap_history = []
+        self.concrete04 = []
+        self.concrete06 = []
+        self.steel4 = []
+        self.bouc_wen = []
+        self.self_centering = []
+        self.hysteretic_sm = []
+        self.imk = []
         self.pinching4 = []
+        self.reinforcing_steel = []
 
     def __init__(out self, mat_def: UniMaterialDefinition):
         self.eps_c = 0.0
@@ -528,8 +552,44 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.initial_stress_strain = 0.0
         self.multilinear = MultilinearHistory()
         self.gap_history = []
+        self.concrete04 = []
+        self.concrete06 = []
+        self.steel4 = []
+        self.bouc_wen = []
+        self.self_centering = []
+        self.hysteretic_sm = []
+        self.imk = []
         self.pinching4 = []
+        self.reinforcing_steel = []
         self.fatigue.params = mat_def.fatigue
+        if (
+            mat_def.mat_type == UniMaterialTypeTag.IMKBilin
+            or mat_def.mat_type == UniMaterialTypeTag.IMKPinching
+        ):
+            self.imk.append(IMKHistory(mat_def.parameters.value()[]))
+        if mat_def.mat_type == UniMaterialTypeTag.HystereticSM:
+            self.hysteretic_sm.append(HystereticSMHistory(mat_def.parameters.value()[]))
+        if mat_def.mat_type == UniMaterialTypeTag.SelfCentering:
+            var history = SelfCenteringHistory(mat_def.p0, mat_def.p2, mat_def.p3)
+            self.self_centering = [history, history]
+        if mat_def.mat_type == UniMaterialTypeTag.BoucWen:
+            var history = BoucWenHistory(0.0, 0.0)
+            self.bouc_wen = [history, history]
+        if mat_def.mat_type == UniMaterialTypeTag.Steel4:
+            var history = Steel4History(mat_def.parameters.value()[])
+            self.eps_t = history.committed.point.strain
+            self.eps_c = self.eps_t
+            self.sig_t = history.committed.point.stress
+            self.sig_c = self.sig_t
+            self.steel4.append(history^)
+        if mat_def.mat_type == UniMaterialTypeTag.Concrete06:
+            var history = Concrete06History(mat_def)
+            self.concrete06 = [history, history]
+        if mat_def.mat_type == UniMaterialTypeTag.Concrete04:
+            var history = Concrete04History(mat_def.p3, mat_def.p4 > 0.0)
+            self.concrete04 = [history, history]
+        if mat_def.mat_type == UniMaterialTypeTag.ReinforcingSteel:
+            self.reinforcing_steel.append(ReinforcingSteelHistory(mat_def.parameters.value()[]))
         if mat_def.mat_type == UniMaterialTypeTag.Pinching4:
             self.pinching4.append(Pinching4History(mat_def.parameters.value()[], mat_def.p1 != 0.0))
         if mat_def.mat_type == UniMaterialTypeTag.MultiLinear:
@@ -546,11 +606,15 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.fatigue.initial_tangent = tangent
         self.retain_trial_tangent = (
             mat_def.mat_type == UniMaterialTypeTag.Hysteretic
+            or mat_def.mat_type == UniMaterialTypeTag.IMKBilin
+            or mat_def.mat_type == UniMaterialTypeTag.IMKPinching
+            or mat_def.mat_type == UniMaterialTypeTag.HystereticSM
             or mat_def.mat_type == UniMaterialTypeTag.ElasticPP
             or mat_def.mat_type == UniMaterialTypeTag.Pinching4
         )
         self.retain_trial_response = (
             mat_def.mat_type == UniMaterialTypeTag.ElasticBilin
+            or mat_def.mat_type == UniMaterialTypeTag.BoucWen
             or mat_def.mat_type == UniMaterialTypeTag.Hardening
             or mat_def.mat_type == UniMaterialTypeTag.InitStrain
             or mat_def.mat_type == UniMaterialTypeTag.ElasticMultiLinear
@@ -751,6 +815,45 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.series_input = existing.series_input
         self.initial_stress_strain = existing.initial_stress_strain
         self.multilinear = existing.multilinear
+        if len(self.imk) != len(existing.imk):
+            self.imk = existing.imk.copy()
+        else:
+            for i in range(len(self.imk)):
+                self.imk[i] = existing.imk[i]
+        if len(self.hysteretic_sm) != len(existing.hysteretic_sm):
+            self.hysteretic_sm = existing.hysteretic_sm.copy()
+        else:
+            for i in range(len(self.hysteretic_sm)):
+                self.hysteretic_sm[i] = existing.hysteretic_sm[i]
+        if len(self.self_centering) != len(existing.self_centering):
+            self.self_centering = existing.self_centering.copy()
+        else:
+            for i in range(len(self.self_centering)):
+                self.self_centering[i] = existing.self_centering[i]
+        if len(self.bouc_wen) != len(existing.bouc_wen):
+            self.bouc_wen = existing.bouc_wen.copy()
+        else:
+            for i in range(len(self.bouc_wen)):
+                self.bouc_wen[i] = existing.bouc_wen[i]
+        if len(self.steel4) != len(existing.steel4):
+            self.steel4 = existing.steel4.copy()
+        else:
+            for i in range(len(self.steel4)):
+                self.steel4[i] = existing.steel4[i]
+        if len(self.concrete06) != len(existing.concrete06):
+            self.concrete06 = existing.concrete06.copy()
+        else:
+            for i in range(len(self.concrete06)):
+                self.concrete06[i] = existing.concrete06[i]
+        if len(self.concrete04) != len(existing.concrete04):
+            self.concrete04 = existing.concrete04.copy()
+        else:
+            for i in range(len(self.concrete04)):
+                self.concrete04[i] = existing.concrete04[i]
+        if len(self.reinforcing_steel) != len(existing.reinforcing_steel):
+            self.reinforcing_steel = existing.reinforcing_steel.copy()
+        elif len(self.reinforcing_steel) > 0:
+            self.reinforcing_steel[0] = existing.reinforcing_steel[0]
         if len(self.pinching4) != len(existing.pinching4):
             self.pinching4 = existing.pinching4.copy()
         elif len(self.pinching4) > 0:
@@ -787,6 +890,23 @@ def uni_mat_is_elastic(mat_def: UniMaterialDef) -> Bool:
 
 def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
     if (
+        mat_def.mat_type == UniMaterialTypeTag.IMKBilin
+        or mat_def.mat_type == UniMaterialTypeTag.IMKPinching
+    ):
+        return mat_def.p0
+    if mat_def.mat_type == UniMaterialTypeTag.HystereticSM:
+        return mat_def.p0
+    if mat_def.mat_type == UniMaterialTypeTag.SelfCentering:
+        return mat_def.p0
+    if mat_def.mat_type == UniMaterialTypeTag.BoucWen:
+        return bouc_wen_initial_tangent(mat_def)
+    if mat_def.mat_type == UniMaterialTypeTag.Steel4:
+        return mat_def.p0
+    if mat_def.mat_type == UniMaterialTypeTag.Concrete06:
+        return concrete06_initial_tangent(mat_def)
+    if mat_def.mat_type == UniMaterialTypeTag.Concrete04:
+        return mat_def.p3
+    if (
         mat_def.mat_type == UniMaterialTypeTag.Elastic
         or mat_def.mat_type == UniMaterialTypeTag.Hardening
         or mat_def.mat_type == UniMaterialTypeTag.ENT
@@ -800,6 +920,7 @@ def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
         or mat_def.mat_type == UniMaterialTypeTag.ElasticMultiLinear
         or mat_def.mat_type == UniMaterialTypeTag.MultiLinear
         or mat_def.mat_type == UniMaterialTypeTag.Pinching4
+        or mat_def.mat_type == UniMaterialTypeTag.ReinforcingSteel
     ):
         return mat_def.p0
     if (

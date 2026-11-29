@@ -128,6 +128,15 @@ def _is_supported_uniaxial_material(type_name: String) -> Bool:
         or type_name == "MultiLinear"
         or type_name == "ElasticPPGap"
         or type_name == "Pinching4"
+        or type_name == "ReinforcingSteel"
+        or type_name == "Concrete04"
+        or type_name == "Concrete06"
+        or type_name == "Steel4"
+        or type_name == "BoucWen"
+        or type_name == "SelfCentering"
+        or type_name == "HystereticSM"
+        or type_name == "IMKBilin"
+        or type_name == "IMKPinching"
     )
 
 

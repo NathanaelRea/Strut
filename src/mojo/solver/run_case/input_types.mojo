@@ -18,6 +18,7 @@ from elements.catenary_cable import CatenaryCable
 from elements.mvlem import MVLEMFiber, MVLEMGeometry
 from json_native import JsonDocument, JsonValueTag
 from materials.uniaxial.core import UniMaterialDef
+from materials.uniaxial.reinforcing_steel import ReinforcingSteelHistory
 from materials.uniaxial.pinching4 import Pinching4History
 from materials.uniaxial.multilinear import StressStrainPoint, elastic_multilinear_response
 from strut_io import CaseSourceInfo, read_text_native
@@ -2083,6 +2084,151 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
         )
         definition.parameters = ArcPointer(values^)
         return definition^
+    if kind == "ReinforcingSteel":
+        var values_node = _json_key(doc, params, "values")
+        var count = _json_expect_array_len(doc, values_node, "ReinforcingSteel values")
+        if count != 6 and count != 19:
+            raise Error("ReinforcingSteel expects six base values or 19 normalized values")
+        var values = List[Float64](capacity=19)
+        for i in range(count):
+            values.append(
+                _json_number_value(doc, doc.array_item(values_node, i), "ReinforcingSteel")
+            )
+        if count == 6:
+            var defaults: List[Float64] = [
+                0.0,
+                0.0,
+                1.0,
+                1.0,
+                0.5,
+                0.0,
+                -4.46,
+                0.0,
+                1.0 / 3.0,
+                18.0,
+                4.0,
+                0.0,
+                0.01,
+            ]
+            for i in range(len(defaults)):
+                values.append(defaults[i])
+        if values[6] != 0.0 and values[6] != 1.0 and values[6] != 2.0:
+            raise Error("ReinforcingSteel buckling model must be 0, 1 or 2")
+        if values[6] == 2.0 and (values[8] < 0.75 or values[8] > 1.0):
+            raise Error("ReinforcingSteel -DMBuck alpha must be between 0.75 and 1.0")
+        var history = ReinforcingSteelHistory(values)
+        var definition = UniMaterialDef(
+            UniMaterialTypeTag.ReinforcingSteel,
+            history.natural_modulus,
+            0.0,
+            0.0,
+            0.0,
+        )
+        definition.parameters = ArcPointer(values^)
+        return definition^
+    if kind == "Concrete04":
+        var definition = UniMaterialDef(
+            UniMaterialTypeTag.Concrete04,
+            -abs(_required_material_param(doc, params, "fpc")),
+            -abs(_required_material_param(doc, params, "epsc0")),
+            -abs(_required_material_param(doc, params, "epscu")),
+            _required_material_param(doc, params, "Ec"),
+        )
+        definition.p4 = max(_json_get_float(doc, params, "ft", 0.0), 0.0)
+        definition.p5 = _json_get_float(doc, params, "etu", 0.0)
+        definition.p6 = _json_get_float(doc, params, "beta", 0.1)
+        return definition^
+    if kind == "Concrete06":
+        return UniMaterialDef(
+            UniMaterialTypeTag.Concrete06,
+            -abs(_required_material_param(doc, params, "fc")),
+            -abs(_required_material_param(doc, params, "eo")),
+            _required_material_param(doc, params, "r"),
+            _required_material_param(doc, params, "k"),
+            _required_material_param(doc, params, "alphaC"),
+            _required_material_param(doc, params, "fcr"),
+            _required_material_param(doc, params, "ecr"),
+            _required_material_param(doc, params, "b"),
+            _required_material_param(doc, params, "alphaT"),
+            0.0,
+            0.0,
+        )
+    if kind == "Steel4":
+        var values_node = _json_key(doc, params, "values")
+        var count = _json_expect_array_len(doc, values_node, "Steel4 values")
+        if count != 25:
+            raise Error("Steel4 expects 25 parameters")
+        var values = List[Float64](capacity=count)
+        for i in range(count):
+            values.append(_json_number_value(doc, doc.array_item(values_node, i), "Steel4"))
+        var definition = UniMaterialDef(UniMaterialTypeTag.Steel4, values[1], 0.0, 0.0, 0.0)
+        definition.parameters = ArcPointer(values^)
+        return definition^
+    if kind == "BoucWen":
+        return UniMaterialDef(
+            UniMaterialTypeTag.BoucWen,
+            _required_material_param(doc, params, "alpha"),
+            _required_material_param(doc, params, "k0"),
+            _required_material_param(doc, params, "n"),
+            _required_material_param(doc, params, "gamma"),
+            _required_material_param(doc, params, "beta"),
+            _required_material_param(doc, params, "A0"),
+            _required_material_param(doc, params, "deltaA"),
+            _required_material_param(doc, params, "deltaNu"),
+            _required_material_param(doc, params, "deltaEta"),
+            _json_get_float(doc, params, "tolerance", 1.0e-8),
+            Float64(_json_get_int(doc, params, "maxIterations", 20)),
+        )
+    if kind == "SelfCentering":
+        return UniMaterialDef(
+            UniMaterialTypeTag.SelfCentering,
+            _required_material_param(doc, params, "k1"),
+            _required_material_param(doc, params, "k2"),
+            _required_material_param(doc, params, "ActF"),
+            _required_material_param(doc, params, "beta"),
+            _json_get_float(doc, params, "SlipDef", 0.0),
+            _json_get_float(doc, params, "BearDef", 0.0),
+            _json_get_float(doc, params, "rBear", 0.0),
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        )
+    if kind == "HystereticSM":
+        var values_node = _json_key(doc, params, "values")
+        var count = _json_expect_array_len(doc, values_node, "HystereticSM values")
+        if count != 37:
+            raise Error("HystereticSM expects 37 parameters")
+        var values = List[Float64](capacity=count)
+        for i in range(count):
+            values.append(_json_number_value(doc, doc.array_item(values_node, i), "HystereticSM"))
+        var definition = UniMaterialDef(
+            UniMaterialTypeTag.HystereticSM, values[0] / values[1], 0.0, 0.0, 0.0
+        )
+        definition.parameters = ArcPointer(values^)
+        return definition^
+    if kind == "IMKBilin":
+        var values_node = _json_key(doc, params, "values")
+        var count = _json_expect_array_len(doc, values_node, "IMKBilin values")
+        if count != 21:
+            raise Error("IMKBilin expects 21 parameters")
+        var values = List[Float64](capacity=count)
+        for i in range(count):
+            values.append(_json_number_value(doc, doc.array_item(values_node, i), "IMKBilin"))
+        var definition = UniMaterialDef(UniMaterialTypeTag.IMKBilin, values[0], 0.0, 0.0, 0.0)
+        definition.parameters = ArcPointer(values^)
+        return definition^
+    if kind == "IMKPinching":
+        var values_node = _json_key(doc, params, "values")
+        var count = _json_expect_array_len(doc, values_node, "IMKPinching values")
+        if count != 25:
+            raise Error("IMKPinching expects 25 parameters")
+        var values = List[Float64](capacity=count)
+        for i in range(count):
+            values.append(_json_number_value(doc, doc.array_item(values_node, i), "IMKPinching"))
+        var definition = UniMaterialDef(UniMaterialTypeTag.IMKPinching, values[0], 0.0, 0.0, 0.0)
+        definition.parameters = ArcPointer(values^)
+        return definition^
     if kind == "Hardening":
         var modulus = _required_material_param(doc, params, "E")
         var yield_stress = _required_material_param(doc, params, "sigmaY")
@@ -3527,6 +3673,15 @@ def parse_case_input_native_from_source(
                 or parsed.type == "MultiLinear"
                 or parsed.type == "ElasticPPGap"
                 or parsed.type == "Pinching4"
+                or parsed.type == "ReinforcingSteel"
+                or parsed.type == "Concrete04"
+                or parsed.type == "Concrete06"
+                or parsed.type == "Steel4"
+                or parsed.type == "BoucWen"
+                or parsed.type == "SelfCentering"
+                or parsed.type == "HystereticSM"
+                or parsed.type == "IMKBilin"
+                or parsed.type == "IMKPinching"
             ):
                 parsed.direct_uniaxial_def = read_small_material_def(doc, params, parsed.type)
                 if parsed.type == "ElasticMultiLinear":

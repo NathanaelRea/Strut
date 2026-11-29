@@ -16,6 +16,10 @@ from materials.uniaxial.core import (
     UniMaterialPointState,
     UniMaterialState,
 )
+from materials.uniaxial.concrete04 import concrete04_set_trial
+from materials.uniaxial.concrete06 import concrete06_set_trial
+from materials.uniaxial.bouc_wen import bouc_wen_set_trial
+from materials.uniaxial.self_centering import self_centering_set_trial
 from materials.uniaxial.ent import ent_set_trial
 from materials.uniaxial.multilinear import elastic_multilinear_response
 from materials.uniaxial.elastic_pp import elastic_pp_set_trial
@@ -343,6 +347,47 @@ def _set_trial_component(
         state.sig_t = response[0]
         state.tangent_t = response[1]
         return
+    if mat_def.mat_type == UniMaterialTypeTag.ReinforcingSteel:
+        var response = state.reinforcing_steel[0].evaluate(eps)
+        state.eps_t = response[0]
+        state.sig_t = response[1]
+        state.tangent_t = response[2]
+        return
+    if mat_def.mat_type == UniMaterialTypeTag.Concrete04:
+        concrete04_set_trial(mat_def, state, eps)
+        return
+    if mat_def.mat_type == UniMaterialTypeTag.Concrete06:
+        concrete06_set_trial(mat_def, state, eps)
+        return
+    if mat_def.mat_type == UniMaterialTypeTag.Steel4:
+        var response = state.steel4[0].evaluate(eps)
+        state.eps_t = response[0]
+        state.sig_t = response[1]
+        state.tangent_t = response[2]
+        return
+    if mat_def.mat_type == UniMaterialTypeTag.BoucWen:
+        bouc_wen_set_trial(mat_def, state, eps)
+        return
+    if mat_def.mat_type == UniMaterialTypeTag.SelfCentering:
+        self_centering_set_trial(mat_def, state, eps)
+        return
+    if mat_def.mat_type == UniMaterialTypeTag.HystereticSM:
+        var response = state.hysteretic_sm[0].evaluate(
+            eps, state.eps_c, state.sig_c, (state.sig_t, state.tangent_t)
+        )
+        state.eps_t = eps
+        state.sig_t = response[0]
+        state.tangent_t = response[1]
+        return
+    if (
+        mat_def.mat_type == UniMaterialTypeTag.IMKBilin
+        or mat_def.mat_type == UniMaterialTypeTag.IMKPinching
+    ):
+        var response = state.imk[0].evaluate(eps, state.eps_c, state.tangent_t)
+        state.eps_t = eps
+        state.sig_t = response[0]
+        state.tangent_t = response[1]
+        return
     abort("unsupported uniaxial material")
 
 
@@ -635,6 +680,25 @@ def _commit_point[keep_fatigue_stress: Bool = False](mut state: UniMaterialPoint
         state.gap_history[0].commit(state.eps_t, state.sig_t)
     if state.material_type == UniMaterialTypeTag.Pinching4:
         state.pinching4[0].commit()
+    if state.material_type == UniMaterialTypeTag.ReinforcingSteel:
+        state.reinforcing_steel[0].commit()
+    if state.material_type == UniMaterialTypeTag.Concrete04:
+        state.concrete04[0] = state.concrete04[1]
+    if state.material_type == UniMaterialTypeTag.Concrete06:
+        state.concrete06[0] = state.concrete06[1]
+    if state.material_type == UniMaterialTypeTag.Steel4:
+        state.steel4[0].commit()
+    if state.material_type == UniMaterialTypeTag.BoucWen:
+        state.bouc_wen[0] = state.bouc_wen[1]
+    if state.material_type == UniMaterialTypeTag.SelfCentering:
+        state.self_centering[0] = state.self_centering[1]
+    if state.material_type == UniMaterialTypeTag.HystereticSM:
+        state.hysteretic_sm[0].commit()
+    if (
+        state.material_type == UniMaterialTypeTag.IMKBilin
+        or state.material_type == UniMaterialTypeTag.IMKPinching
+    ):
+        state.imk[0].commit()
     state.wall_history.commit()
     if len(state.imk_peak_history) != 0:
         state.imk_peak_history[0] = state.imk_peak_history[1]
@@ -678,6 +742,21 @@ def _revert_point(mut state: UniMaterialPointState):
         state.ratchet.value().revert()
     if state.material_type == UniMaterialTypeTag.Pinching4:
         state.pinching4[0].revert()
+    if state.material_type == UniMaterialTypeTag.ReinforcingSteel:
+        state.reinforcing_steel[0].revert()
+    if state.material_type == UniMaterialTypeTag.Concrete04:
+        state.concrete04[1] = state.concrete04[0]
+    if state.material_type == UniMaterialTypeTag.Concrete06:
+        state.concrete06[1] = state.concrete06[0]
+    if state.material_type == UniMaterialTypeTag.Steel4:
+        state.steel4[0].revert()
+    if state.material_type == UniMaterialTypeTag.HystereticSM:
+        state.hysteretic_sm[0].revert()
+    if (
+        state.material_type == UniMaterialTypeTag.IMKBilin
+        or state.material_type == UniMaterialTypeTag.IMKPinching
+    ):
+        state.imk[0].revert()
     state.wall_history.revert()
     if len(state.imk_peak_history) != 0:
         state.imk_peak_history[1] = state.imk_peak_history[0]

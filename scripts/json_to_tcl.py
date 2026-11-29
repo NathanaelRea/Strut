@@ -1268,6 +1268,120 @@ def main():
                     + suffix
                     + "\n"
                 )
+            elif mat["type"] == "ReinforcingSteel":
+                values = params["values"]
+                tokens = list(map(str, values[:6]))
+                if len(values) == 19:
+                    if values[6] == 1:
+                        tokens += ["-GABuck", *map(str, values[7:11])]
+                    elif values[6] == 2:
+                        tokens += ["-DMBuck", *map(str, values[7:9])]
+                    elif values[6] != 0:
+                        raise ValueError(
+                            "ReinforcingSteel buckling model must be 0, 1 or 2"
+                        )
+                    tokens += ["-CMFatigue", *map(str, values[11:14])]
+                    tokens += ["-MPCurveParams", *map(str, values[14:17])]
+                    tokens += ["-IsoHard", *map(str, values[17:19])]
+                elif len(values) != 6:
+                    raise ValueError(
+                        "ReinforcingSteel expects six base values or 19 normalized values"
+                    )
+                f.write(
+                    f"uniaxialMaterial ReinforcingSteel {mat['id']} {' '.join(tokens)}\n"
+                )
+            elif mat["type"] == "Concrete04":
+                values = [params[key] for key in ("fpc", "epsc0", "epscu", "Ec")]
+                if any(key in params for key in ("ft", "etu", "beta")):
+                    values.extend((params["ft"], params["etu"]))
+                    if "beta" in params:
+                        values.append(params["beta"])
+                f.write(
+                    f"uniaxialMaterial Concrete04 {mat['id']} {' '.join(map(str, values))}\n"
+                )
+            elif mat["type"] == "Concrete06":
+                keys = ("fc", "eo", "r", "k", "alphaC", "fcr", "ecr", "b", "alphaT")
+                values = [params[key] for key in keys if key in params]
+                f.write(
+                    f"uniaxialMaterial Concrete06 {mat['id']} {' '.join(map(str, values))}\n"
+                )
+            elif mat["type"] == "Steel4":
+                values = params["values"]
+                if len(values) != 25:
+                    raise ValueError("Steel4 expects 25 normalized parameters")
+                tokens = [
+                    *map(str, values[:2]),
+                    "-asym",
+                    "-kin",
+                    *map(str, values[2:10]),
+                    "-iso",
+                    *map(str, values[10:19]),
+                    "-ult",
+                    *map(str, values[19:23]),
+                    "-mem",
+                    str(int(values[23])),
+                    "-init",
+                    str(values[24]),
+                ]
+                f.write(f"uniaxialMaterial Steel4 {mat['id']} {' '.join(tokens)}\n")
+            elif mat["type"] == "BoucWen":
+                keys = (
+                    "alpha",
+                    "k0",
+                    "n",
+                    "gamma",
+                    "beta",
+                    "A0",
+                    "deltaA",
+                    "deltaNu",
+                    "deltaEta",
+                )
+                values = [params[key] for key in keys]
+                if "tolerance" in params or "maxIterations" in params:
+                    values.append(params.get("tolerance", 1e-8))
+                if "maxIterations" in params:
+                    values.append(params["maxIterations"])
+                f.write(
+                    f"uniaxialMaterial BoucWen {mat['id']} {' '.join(map(str, values))}\n"
+                )
+            elif mat["type"] == "SelfCentering":
+                values = [params[key] for key in ("k1", "k2", "ActF", "beta")]
+                values.extend(
+                    params.get(key, 0.0) for key in ("SlipDef", "BearDef", "rBear")
+                )
+                f.write(
+                    f"uniaxialMaterial SelfCentering {mat['id']} {' '.join(map(str, values))}\n"
+                )
+            elif mat["type"] == "HystereticSM":
+                values = params["values"]
+                if len(values) != 37:
+                    raise ValueError("HystereticSM expects 37 normalized parameters")
+                tokens = [
+                    "-posEnv",
+                    *map(str, values[:14]),
+                    "-negEnv",
+                    *(str(-value) for value in values[14:28]),
+                    "-pinch",
+                    *map(str, values[28:30]),
+                    "-damage",
+                    *map(str, values[30:32]),
+                    "-beta",
+                    str(values[32]),
+                    "-degEnv",
+                    *map(str, values[33:35]),
+                    "-rotY",
+                    str(values[35]),
+                    str(-values[36]),
+                ]
+                f.write(
+                    f"uniaxialMaterial HystereticSM {mat['id']} {' '.join(tokens)}\n"
+                )
+            elif mat["type"] == "IMKBilin":
+                values = " ".join(map(str, params["values"]))
+                f.write(f"uniaxialMaterial IMKBilin {mat['id']} {values}\n")
+            elif mat["type"] == "IMKPinching":
+                values = " ".join(map(str, params["values"]))
+                f.write(f"uniaxialMaterial IMKPinching {mat['id']} {values}\n")
             elif mat["type"] == "Pinching4":
                 values = " ".join(map(str, params["values"]))
                 f.write(

@@ -1501,6 +1501,15 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "MultiLinear"
             or mat_type == "ElasticPPGap"
             or mat_type == "Pinching4"
+            or mat_type == "ReinforcingSteel"
+            or mat_type == "Concrete04"
+            or mat_type == "Concrete06"
+            or mat_type == "Steel4"
+            or mat_type == "BoucWen"
+            or mat_type == "SelfCentering"
+            or mat_type == "HystereticSM"
+            or mat_type == "IMKBilin"
+            or mat_type == "IMKPinching"
         ):
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
             uniaxial_defs.append(mat.direct_uniaxial_def)
