@@ -39,6 +39,27 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** reproduced.
 - **Tests:** `strut_parity_analysis_arc_length1_line_search_probe` and the other `ArcLength1` cases pass.
 
+## SSPquadUP lower-side pressure is applied to a pore-pressure DOF
+
+- **Source:** `element/UWelements/SSPquadUP.cpp:1318`.
+- **Effect:** the lower edge's contribution to the second node's vertical force is written to local index 2, the first node's pore-pressure DOF.
+- **Strut:** reproduced in the u-p quadrilateral assembly cache.
+- **Tests:** `strut_parity_geo_sspquadup_cyclic` applies lower-side pressure with the first pore-pressure DOF free.
+
+## SSPquadUP suppresses pressure mass when solid density is zero
+
+- **Source:** `element/UWelements/SSPquadUP.cpp:491–513`.
+- **Effect:** a density of zero discards pressure compressibility and stabilization along with the solid mass.
+- **Strut:** reproduced.
+- **Tests:** the nonlinear cyclic case has positive solid density.
+
+## SSPquadUP uses the current stiffness for all Rayleigh stiffness terms
+
+- **Source:** `element/UWelements/SSPquadUP.cpp:423–444`.
+- **Effect:** both the initial and committed stiffness damping coefficients multiply the current solid tangent, even after the material response becomes nonlinear.
+- **Strut:** the initial stiffness query uses the current element tangent. The transient Rayleigh assembly still uses its stored initial and committed tangents.
+- **Tests:** the nonlinear cyclic case does not specify Rayleigh damping.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

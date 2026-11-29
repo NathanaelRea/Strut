@@ -66,6 +66,7 @@ _SOLID_INTEGRATION_POINTS = {
     "quad3d": 4,
     "fourNodeQuad": 4,
     "quadUP": 4,
+    "SSPquadUP": 1,
     "9_4_QuadUP": 9,
     "SSPbrickUP": 1,
 }
@@ -200,6 +201,7 @@ OPEN_SEES_COMMAND_ALIASES = {
         "corotTruss": "corotTruss",
         "ShellMITC4": "shell",
         "shellMITC4": "shell",
+        "SSPQuadUP": "SSPquadUP",
         "Truss": "truss",
         "truss": "truss",
         "nonlinearBeamColumn": "forceBeamColumn",
@@ -1889,7 +1891,7 @@ class TclStrutBuilder:
 
     def _has_coupled_soil(self) -> bool:
         return any(
-            element["type"] in {"quadUP", "9_4_QuadUP", "SSPbrickUP"}
+            element["type"] in {"quadUP", "9_4_QuadUP", "SSPbrickUP", "SSPquadUP"}
             for element in self.elements
         )
 
@@ -5717,6 +5719,46 @@ class TclStrutBuilder:
                 }
             )
             return ""
+        if element_type == "SSPquadUP":
+            if len(args) < 14:
+                raise self._error(
+                    "SSPquadUP expects id, four nodes, material, thickness, fluid bulk modulus, "
+                    "fluid density, two permeabilities, void ratio, and stabilization",
+                    "element",
+                    args,
+                )
+            fields = (
+                "thickness",
+                "fluid_bulk",
+                "fluid_density",
+                "perm_x",
+                "perm_y",
+                "void_ratio",
+                "stabilization",
+            )
+            options = (
+                "body_x",
+                "body_y",
+                "pressure_upper",
+                "pressure_lower",
+                "pressure_left",
+                "pressure_right",
+            )
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": element_type,
+                    "nodes": [int(value) for value in args[2:6]],
+                    "material": int(args[6]),
+                    **dict(zip(fields, map(float, args[7:14]))),
+                    **(
+                        dict(zip(options, map(float, args[14:])))
+                        if len(args) in {16, 20}
+                        else {}
+                    ),
+                }
+            )
+            return ""
         if element_type == "SSPbrickUP":
             if len(args) not in {18, 21}:
                 raise self._error(
@@ -6663,7 +6705,7 @@ class TclStrutBuilder:
                         )
                     return ""
             if kind in {"stress", "stresses", "strain", "strains"} and all(
-                element_by_id[elem]["type"] in {"SSPbrickUP", "SSPquad"}
+                element_by_id[elem]["type"] in {"SSPbrickUP", "SSPquad", "SSPquadUP"}
                 for elem in elements
             ):
                 remainder = ("material", "1", *remainder)
@@ -8567,7 +8609,7 @@ class TclStrutBuilder:
         elem_type = next(
             (elem["type"] for elem in self.elements if elem["id"] == element), None
         )
-        if elem_type not in {"quadUP", "9_4_QuadUP"}:
+        if elem_type not in {"quadUP", "9_4_QuadUP", "SSPquadUP"}:
             raise self._error(
                 f"element {element} has no permeability parameter", "parameter", args
             )

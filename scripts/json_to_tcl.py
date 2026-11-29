@@ -986,6 +986,14 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
                 f.write(
                     f"recorder Node {precision_flag}-file {filename} {sampling}-node {node_id} -dof {' '.join(str(d) for d in dofs)} disp\n"
                 )
+        elif rec_type == "node_velocity":
+            output = rec.get("output", "node_vel")
+            dofs = _format_list(rec["dofs"])
+            for node_id in rec["nodes"]:
+                f.write(
+                    f"recorder Node {precision_flag}-file {output}_node{node_id}.out "
+                    f"{time_flag}{sampling}-node {node_id} -dof {dofs} vel\n"
+                )
         elif rec_type == "node_acceleration":
             dofs = rec["dofs"]
             output = rec.get("output", "node_accel")
@@ -1174,7 +1182,12 @@ def main():
     elements = _require_field(data, "elements")
     mitc4_tags = {element["id"] for element in elements if element["type"] == "shell"}
     ssp_quad_tags = {
-        element["id"] for element in elements if element["type"] == "SSPquad"
+        element["id"]
+        for element in elements
+        if element["type"] in {"SSPquad", "SSPquadUP"}
+    }
+    ssp_quad_up_tags = {
+        element["id"] for element in elements if element["type"] == "SSPquadUP"
     }
     sections = {sec["id"]: sec for sec in data.get("sections", [])}
     materials = {mat["id"]: mat for mat in data.get("materials", [])}
@@ -1686,6 +1699,24 @@ def main():
                 nu = params["nu"]
                 rho = params.get("rho", 0.0)
                 f.write(f"nDMaterial ElasticIsotropic {mat['id']} {E} {nu} {rho}\n")
+            elif mat["type"] == "PressureIndependMultiYield":
+                keys = ("nd", "rho", "G", "K", "cohesion", "peak_shear_strain")
+                values = [params[key] for key in keys]
+                values.extend(
+                    (
+                        params.get("friction_angle", 0.0),
+                        params.get("reference_pressure", 100.0),
+                        params.get("pressure_exponent", 0.0),
+                    )
+                )
+                curve = params.get("reduction_curve", [])
+                values.append(
+                    -len(curve) // 2 if curve else params.get("yield_surfaces", 20)
+                )
+                values.extend(curve)
+                f.write(
+                    f"nDMaterial PressureIndependMultiYield {mat['id']} {_format_list(values)}\n"
+                )
             elif mat["type"] == "DruckerPrager":
                 keys = (
                     "bulk",
@@ -2331,6 +2362,30 @@ def main():
                 if mass != 0.0:
                     line += f" -mass {mass}"
                 f.write(line + "\n")
+            elif elem["type"] == "SSPquadUP":
+                fields = (
+                    "thickness",
+                    "fluid_bulk",
+                    "fluid_density",
+                    "perm_x",
+                    "perm_y",
+                    "void_ratio",
+                    "stabilization",
+                )
+                options = (
+                    "body_x",
+                    "body_y",
+                    "pressure_upper",
+                    "pressure_lower",
+                    "pressure_left",
+                    "pressure_right",
+                )
+                values = [elem[key] for key in fields]
+                values.extend(elem.get(key, 0.0) for key in options)
+                f.write(
+                    f"element SSPquadUP {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{elem['material']} {_format_list(values)}\n"
+                )
             elif elem["type"] in {
                 "stdBrick",
                 "bbarBrick",
@@ -2508,6 +2563,8 @@ def main():
             active_constant_tag = None
             previous_stage_constants = ([], [])
             previous_plain_pattern = None
+            next_parameter_tag = 1
+            material_stages = {}
             for stage_idx, stage in enumerate(stages):
                 _emit_recorders(
                     f,
@@ -2530,6 +2587,24 @@ def main():
                 if stage_type is None:
                     raise ValueError("analysis.stages[].analysis missing type")
 
+                for update in stage.get("material_stages", []):
+                    material, value = update["material"], update["stage"]
+                    if material_stages.get(material) != value:
+                        f.write(
+                            f"updateMaterialStage -material {material} -stage {value}\n"
+                        )
+                        material_stages[material] = value
+                for update in stage.get("permeability_updates", []):
+                    element = update["element"]
+                    if element in ssp_quad_up_tags:
+                        axis = {"x": "hPerm", "y": "vPerm"}[update["axis"]]
+                        f.write(
+                            f"parameter {next_parameter_tag} element {element} {axis}\n"
+                        )
+                        f.write(
+                            f"updateParameter {next_parameter_tag} {update['value']}\n"
+                        )
+                        next_parameter_tag += 1
                 stage_ts_list = _normalize_time_series(stage.get("time_series"))
                 for ts in stage_ts_list:
                     _emit_time_series(f, ts, case_dir, data)

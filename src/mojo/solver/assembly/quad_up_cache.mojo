@@ -9,6 +9,7 @@ from elements.quad_up import (
     quad_up_displacement_dof,
     quad_up_points,
 )
+from elements.ssp_quad_up import ssp_quad_up_lumped_weights, ssp_quad_up_stabilization
 from materials.multi_yield import SoilVector
 from materials.pressure_depend_multi_yield import (
     PressureDependMultiYieldDef,
@@ -24,6 +25,8 @@ from solver.run_case.input_types import ElementInput, MaterialInput, NodeInput
 struct QuadUPAssemblyEntry(Copyable, Movable):
     var element: Int
     var material: Int
+    var stabilized: Bool
+    var stabilization: List[Float64]
     var stage: Int
     var nodes: Int
     var dofs: Int
@@ -39,6 +42,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
     var pimy: List[PressureIndependMultiYieldState]
     var pdmy: List[PressureDependMultiYieldState]
     var elastic_tangent: PlaneMatrix
+    var side_force: QuadUPVector
     var external_force: QuadUPVector
     var mass: List[Float64]
     var solid_mass: List[Float64]
@@ -60,6 +64,8 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         self.element = element
         self.material = elem.material
         self.stage = 0
+        self.stabilized = elem.type == "SSPquadUP"
+        self.stabilization = []
         self.nodes = elem.node_count
         self.dofs = elem.dof_count
         var x = QuadUPShape(fill=0.0)
@@ -68,8 +74,13 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
             ref node = nodes[node_pool[node_offset + i]]
             x[i] = node.x
             y[i] = node.y
-        self.solid_points = quad_up_points(self.nodes, self.nodes, elem.thickness, x, y)
-        self.pressure_points = quad_up_points(4, 4, elem.thickness, x, y)
+        if self.stabilized:
+            var center = QuadUPPoint(4, 0.0, 0.0, 4.0 * elem.thickness, x, y)
+            self.solid_points = [center]
+            self.pressure_points = [center]
+        else:
+            self.solid_points = quad_up_points(self.nodes, self.nodes, elem.thickness, x, y)
+            self.pressure_points = quad_up_points(4, 4, elem.thickness, x, y)
         self.fluid_density = elem.quad_density
         self.body_x = elem.quad_body_x
         self.body_y = elem.quad_body_y
@@ -82,60 +93,111 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         self.elastic_tangent = PlaneMatrix(fill=0.0)
         self.initial_stiffness = []
         if self.pimy_definition >= 0:
-            for _ in range(self.nodes):
+            for _ in range(len(self.solid_points)):
                 self.pimy.append(
                     PressureIndependMultiYieldState(pimy_definitions[self.pimy_definition])
                 )
         elif self.pdmy_definition >= 0:
-            for _ in range(self.nodes):
+            for _ in range(len(self.solid_points)):
                 self.pdmy.append(
                     PressureDependMultiYieldState(pdmy_definitions[self.pdmy_definition])
                 )
         else:
             self.elastic_tangent = quad4_elastic_tangent(material.E, material.nu, True)
 
+        self.side_force = QuadUPVector(fill=0.0)
         self.external_force = QuadUPVector(fill=0.0)
         self.solid_mass = []
         self.solid_mass.resize(self.dofs * self.dofs, 0.0)
         self.solid_row_mass = QuadUPVector(fill=0.0)
         self.damping = []
         self.damping.resize(self.dofs * self.dofs, 0.0)
-        for point in self.solid_points:
-            for i in range(self.nodes):
-                var row = quad_up_displacement_dof(i)
-                var weighted_shape = point.weight * material.rho * point.shape[i]
-                self.external_force[row] += weighted_shape * elem.quad_body_x
-                self.external_force[row + 1] += weighted_shape * elem.quad_body_y
-                for j in range(self.nodes):
-                    var col = quad_up_displacement_dof(j)
-                    var mass = weighted_shape * point.shape[j]
-                    self.solid_mass[row * self.dofs + col] += mass
-                    self.solid_mass[(row + 1) * self.dofs + col + 1] += mass
-                    self.solid_row_mass[row] += mass
-                    self.solid_row_mass[row + 1] += mass
-        self.mass = self.solid_mass.copy()
-        var coupling_points = quad_up_points(self.nodes, 4, elem.thickness, x, y)
-        for q in range(4):
-            var p = self.pressure_points[q]
-            var coupling = coupling_points[q]
+        if self.stabilized:
+            var center = self.solid_points[0]
+            var initial = self.elastic_tangent
+            if self.pimy_definition >= 0:
+                initial = quad4_plane_tangent(self.pimy[0].initial_tangent())
+            elif self.pdmy_definition >= 0:
+                initial = quad4_plane_tangent(
+                    self.pdmy[0].tangent(pdmy_definitions[self.pdmy_definition], 0, 2, True)
+                )
+            self.stabilization = ssp_quad_up_stabilization(x, y, center, initial)
+            var weights = ssp_quad_up_lumped_weights(x, y, elem.thickness, center)
+            var porosity = elem.up_void_ratio / (1.0 + elem.up_void_ratio)
+            for i in range(4):
+                var row = 3 * i
+                var mass = weights[i] * material.rho
+                self.solid_mass[row * 12 + row] = mass
+                self.solid_mass[(row + 1) * 12 + row + 1] = mass
+                self.solid_row_mass[row] = mass
+                self.solid_row_mass[row + 1] = mass
+                self.external_force[row] = mass * self.body_x
+                self.external_force[row + 1] = mass * self.body_y
+            self.mass = self.solid_mass.copy()
             for i in range(4):
                 var row = 3 * i + 2
                 for j in range(4):
-                    var col = 3 * j + 2
-                    self.mass[row * self.dofs + col] -= (
-                        p.weight * p.shape[i] * p.shape[j] / elem.up_bulk
-                    )
-                for j in range(self.nodes):
-                    var col = quad_up_displacement_dof(j)
-                    var dx = -coupling.weight * coupling.dx[j] * p.shape[i]
-                    var dy = -coupling.weight * coupling.dy[j] * p.shape[i]
-                    self.damping[row * self.dofs + col] += dx
-                    self.damping[col * self.dofs + row] += dx
-                    self.damping[row * self.dofs + col + 1] += dy
-                    self.damping[(col + 1) * self.dofs + row] += dy
+                    var col = 3 * j
+                    var dx = -0.25 * center.weight * center.dx[j]
+                    var dy = -0.25 * center.weight * center.dy[j]
+                    self.damping[row * 12 + col] = dx
+                    self.damping[col * 12 + row] = dx
+                    self.damping[row * 12 + col + 1] = dy
+                    self.damping[(col + 1) * 12 + row] = dy
+                    if material.rho != 0.0:
+                        self.mass[row * 12 + col + 2] = -center.weight * (
+                            porosity / (16.0 * elem.up_bulk)
+                            + elem.up_stabilization
+                            * (center.dx[i] * center.dx[j] + center.dy[i] * center.dy[j])
+                        )
+        else:
+            for point in self.solid_points:
+                for i in range(self.nodes):
+                    var row = quad_up_displacement_dof(i)
+                    var weighted_shape = point.weight * material.rho * point.shape[i]
+                    self.external_force[row] += weighted_shape * elem.quad_body_x
+                    self.external_force[row + 1] += weighted_shape * elem.quad_body_y
+                    for j in range(self.nodes):
+                        var col = quad_up_displacement_dof(j)
+                        var mass = weighted_shape * point.shape[j]
+                        self.solid_mass[row * self.dofs + col] += mass
+                        self.solid_mass[(row + 1) * self.dofs + col + 1] += mass
+                        self.solid_row_mass[row] += mass
+                        self.solid_row_mass[row + 1] += mass
+            self.mass = self.solid_mass.copy()
+            var coupling_points = quad_up_points(self.nodes, 4, elem.thickness, x, y)
+            for q in range(4):
+                var p = self.pressure_points[q]
+                var coupling = coupling_points[q]
+                for i in range(4):
+                    var row = 3 * i + 2
+                    for j in range(4):
+                        var col = 3 * j + 2
+                        self.mass[row * self.dofs + col] -= (
+                            p.weight * p.shape[i] * p.shape[j] / elem.up_bulk
+                        )
+                    for j in range(self.nodes):
+                        var col = quad_up_displacement_dof(j)
+                        var dx = -coupling.weight * coupling.dx[j] * p.shape[i]
+                        var dy = -coupling.weight * coupling.dy[j] * p.shape[i]
+                        self.damping[row * self.dofs + col] += dx
+                        self.damping[col * self.dofs + row] += dx
+                        self.damping[row * self.dofs + col + 1] += dy
+                        self.damping[(col + 1) * self.dofs + row] += dy
 
         self._form_fluid_terms()
-        if elem.quad_pressure != 0.0:
+        if self.stabilized:
+            for i in range(4):
+                var j = (i + 1) % 4
+                var pressure = 0.5 * elem.thickness * elem.up_side_pressure[i]
+                var fx = pressure * (y[j] - y[i])
+                var fy = -pressure * (x[j] - x[i])
+                self.side_force[3 * i] += fx
+                self.side_force[3 * j] += fx
+                self.side_force[3 * i + 1] += fy
+                # SSPquadUP assigns this lower-side term to the pressure DOF.
+                self.side_force[2 if i == 0 else 3 * j + 1] += fy
+        elif elem.quad_pressure != 0.0:
             # OpenSees integrates the constant edge traction using the edge length.
             for i in range(4):
                 var j = (i + 1) % 4
@@ -190,11 +252,18 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         mut matrix: List[Float64],
     ):
         for i in range(self.dofs):
-            force[i] = -self.external_force[i]
+            force[i] = -self.external_force[i] - self.side_force[i]
         if form_tangent:
             matrix.resize(self.dofs * self.dofs, 0.0)
             for i in range(len(matrix)):
                 matrix[i] = 0.0
+        if self.stabilized:
+            for i in range(self.dofs):
+                for j in range(self.dofs):
+                    var index = i * self.dofs + j
+                    force[i] += self.stabilization[index] * u[j]
+                    if form_tangent:
+                        matrix[index] = self.stabilization[index]
         var tangent = self.elastic_tangent
         for i in range(len(self.solid_points)):
             var point = self.solid_points[i]
@@ -245,6 +314,8 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         difference.resize(entries, 0.0)
         for i in range(entries):
             difference[i] = 0.0
+        if self.stabilized:
+            return
         for i in range(len(self.solid_points)):
             var point = self.solid_points[i]
             var current = self.elastic_tangent

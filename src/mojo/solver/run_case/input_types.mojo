@@ -20,6 +20,7 @@ from std.collections import Array, List
 from std.pathlib import Path
 from std.memory import ArcPointer
 from std.os import abort
+from std.utils import StaticTuple
 from elements.hinge_radau2d import HingeRadau2d
 from elements.force_beam_column_cbdi import CbdiSettings
 from sections.thermal_profile2d import ThermalProfile2d
@@ -650,6 +651,7 @@ struct ElementInput(Copyable, Movable):
     var quad_density: Float64
     var quad_body_x: Float64
     var quad_body_y: Float64
+    var up_side_pressure: StaticTuple[Float64, 4]
     var up_bulk: Float64
     var up_perm_x: Float64
     var up_perm_y: Float64
@@ -779,6 +781,7 @@ struct ElementInput(Copyable, Movable):
         self.quad_density = 0.0
         self.quad_body_x = 0.0
         self.quad_body_y = 0.0
+        self.up_side_pressure = StaticTuple[Float64, 4](fill=0.0)
         self.up_bulk = 0.0
         self.up_perm_x = 0.0
         self.up_perm_y = 0.0
@@ -1615,7 +1618,7 @@ def element_type_tag(type_name: String) -> Int:
         return ElementTypeTag.ZeroLengthSection
     if type_name == "SSPbrickUP":
         return ElementTypeTag.SSPBrickUP
-    if type_name == "quadUP" or type_name == "9_4_QuadUP":
+    if type_name == "quadUP" or type_name == "9_4_QuadUP" or type_name == "SSPquadUP":
         return ElementTypeTag.QuadUP
     if continuum_nodes(type_name) > 0:
         return ElementTypeTag.Continuum
@@ -4424,7 +4427,12 @@ def parse_case_input_native_from_source(
                 )
         var node_count = _json_expect_array_len(doc, nodes, "element nodes")
         var solid_nodes = continuum_nodes(parsed.type)
-        if parsed.type == "9_4_QuadUP" or parsed.type == "quadUP" or parsed.type == "SSPbrickUP":
+        if (
+            parsed.type == "9_4_QuadUP"
+            or parsed.type == "quadUP"
+            or parsed.type == "SSPbrickUP"
+            or parsed.type == "SSPquadUP"
+        ):
             var expected = 4
             if parsed.type == "9_4_QuadUP":
                 expected = 9
@@ -4580,12 +4588,24 @@ def parse_case_input_native_from_source(
             parsed.cbdi = CbdiSettings(cbdi_iters, cbdi_tol)
         parsed.rho = _json_get_float(doc, elem, "rho", 0.0)
         parsed.use_cmass = _json_get_bool(doc, elem, "cMass", False)
+        if parsed.type == "SSPquadUP":
+            parsed.up_void_ratio = _json_get_float(doc, elem, "void_ratio", 0.0)
+            parsed.up_stabilization = _json_get_float(doc, elem, "stabilization", 0.0)
+            parsed.up_side_pressure[0] = _json_get_float(doc, elem, "pressure_lower", 0.0)
+            parsed.up_side_pressure[1] = _json_get_float(doc, elem, "pressure_right", 0.0)
+            parsed.up_side_pressure[2] = _json_get_float(doc, elem, "pressure_upper", 0.0)
+            parsed.up_side_pressure[3] = _json_get_float(doc, elem, "pressure_left", 0.0)
         if parsed.type == "SSPbrickUP":
             parsed.up_perm_z = _json_get_float(doc, elem, "perm_z", 0.0)
             parsed.up_void_ratio = _json_get_float(doc, elem, "void_ratio", 0.0)
             parsed.up_stabilization = _json_get_float(doc, elem, "stabilization", 0.0)
             parsed.up_body_z = _json_get_float(doc, elem, "body_z", 0.0)
-        if parsed.type == "quadUP" or parsed.type == "9_4_QuadUP" or parsed.type == "SSPbrickUP":
+        if (
+            parsed.type == "quadUP"
+            or parsed.type == "9_4_QuadUP"
+            or parsed.type == "SSPbrickUP"
+            or parsed.type == "SSPquadUP"
+        ):
             parsed.up_bulk = _json_get_float(doc, elem, "fluid_bulk", 0.0)
             parsed.up_perm_x = _json_get_float(doc, elem, "perm_x", 0.0)
             parsed.up_perm_y = _json_get_float(doc, elem, "perm_y", 0.0)
@@ -4597,6 +4617,7 @@ def parse_case_input_native_from_source(
             or parsed.type == "quadUP"
             or parsed.type == "9_4_QuadUP"
             or parsed.type == "SSPbrickUP"
+            or parsed.type == "SSPquadUP"
             or solid_nodes > 0
         ):
             parsed.quad_pressure = _json_get_float(doc, elem, "pressure", 0.0)
