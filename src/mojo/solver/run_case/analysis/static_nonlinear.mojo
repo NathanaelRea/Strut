@@ -1232,6 +1232,7 @@ def run_static_nonlinear_load_control(
     if analysis.has_integrator_max_step:
         max_step_size = analysis.integrator_max_step
     var current_step_size = previous_step_size if previous_iterations > 0 else base_step_size
+    var reuse_loaded_beam_state = len(const_element_loads) > 0 or len(pattern_element_loads) > 0
     var load_control_time = analysis.start_time
     var next_recorder_time: List[Float64] = []
     next_recorder_time.resize(len(recorders), 0.0)
@@ -1469,6 +1470,14 @@ def run_static_nonlinear_load_control(
                         frame_assemble_stiffness,
                         asm_start_us,
                     )
+                # LoadControl::newStep changes the load without updating elements.
+                # EnergyIncr assembles the trial state after each correction.
+                var reuse_trial_state = (
+                    len(prescribed_dofs) == 0 if iter_idx == 0 else attempt_test_mode == 3
+                )
+                if reuse_loaded_beam_state:
+                    force_beam_column2d_scratch.reuse_trial_state = reuse_trial_state
+                    force_beam_column3d_scratch.set_reuse_trial_state(reuse_trial_state)
                 if use_native_tangent_assembly:
                     assemble_global_stiffness_and_internal_native_soa(
                         typed_nodes,
@@ -1679,6 +1688,9 @@ def run_static_nonlinear_load_control(
                             mpc_coeff_pool,
                             mpc_force_work,
                         )
+                if reuse_loaded_beam_state:
+                    force_beam_column2d_scratch.reuse_trial_state = False
+                    force_beam_column3d_scratch.set_reuse_trial_state(False)
                 if use_penalty and refresh_tangent:
                     for slot in range(len(penalty.stiffness)):
                         sparse_assembler.values[slot] += penalty.stiffness[slot]
@@ -3169,6 +3181,7 @@ def run_static_nonlinear_displacement_control(
             current_du_step = session.displacement_increment
             du_last_iters = session.displacement_iterations
 
+    var reuse_loaded_beam_state = len(const_element_loads) > 0 or len(pattern_element_loads) > 0
     var load_factor = analysis.start_time
     var hs_previous_increment = session.hs_increment
     var has_pattern_reference_load = False
@@ -3614,6 +3627,19 @@ def run_static_nonlinear_displacement_control(
                                 PROFILE_FRAME_UNIAXIAL_COPY_RESET,
                                 (t_reset_end - t0) // 1000,
                             )
+                        if reuse_loaded_beam_state:
+                            # The predictor takes the committed tangent. EnergyIncr
+                            # and line search have already evaluated the last correction.
+                            var reuse_trial_state = is_predictor or (
+                                iter_idx > 1
+                                and (
+                                    attempt_test_mode == 3
+                                    or iteration_algorithm_tag
+                                    == AnalysisAlgorithmTag.NewtonLineSearch
+                                )
+                            )
+                            force_beam_column2d_scratch.reuse_trial_state = reuse_trial_state
+                            force_beam_column3d_scratch.set_reuse_trial_state(reuse_trial_state)
                         if use_native_tangent_assembly:
                             assemble_global_stiffness_and_internal_native_soa(
                                 typed_nodes,
@@ -3845,6 +3871,9 @@ def run_static_nonlinear_displacement_control(
                                 frame_kff_extract,
                                 kff_start_us,
                             )
+                        if reuse_loaded_beam_state:
+                            force_beam_column2d_scratch.reuse_trial_state = False
+                            force_beam_column3d_scratch.set_reuse_trial_state(False)
                         if use_penalty and refresh_tangent:
                             for slot in range(len(penalty.stiffness)):
                                 sparse_assembler.values[slot] += penalty.stiffness[slot]
@@ -4480,6 +4509,18 @@ def run_static_nonlinear_displacement_control(
                     ndm,
                     ndf,
                 )
+            if reuse_loaded_beam_state:
+                var accepted_test = retry_test_modes[step_accepted_attempt]
+                var reuse_trial_state = (
+                    accepted_test == 2
+                    or accepted_test == 3
+                    or (
+                        retry_algorithm_tags[step_accepted_attempt]
+                        == AnalysisAlgorithmTag.NewtonLineSearch
+                    )
+                )
+                force_beam_column2d_scratch.reuse_trial_state = reuse_trial_state
+                force_beam_column3d_scratch.set_reuse_trial_state(reuse_trial_state)
             committed_F_int = assemble_internal_forces_typed_soa(
                 typed_nodes,
                 typed_elements,
@@ -4537,6 +4578,9 @@ def run_static_nonlinear_displacement_control(
                 force_beam_column2d_scratch,
                 force_beam_column3d_scratch,
             )
+            if reuse_loaded_beam_state:
+                force_beam_column2d_scratch.reuse_trial_state = False
+                force_beam_column3d_scratch.set_reuse_trial_state(False)
             if do_profile:
                 var t_commit_start = Int(perf_counter_ns())
                 var commit_start_us = (t_commit_start - t0) // 1000

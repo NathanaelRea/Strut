@@ -46,6 +46,7 @@ def force_beam_column3d_fiber_state_count(num_points: Int) -> Int:
 
 
 struct ForceBeamColumn3dScratch(Copyable, Movable):
+    var reuse_trial_state: Bool
     var corotational_states: List[Corotational3dState]
     var integration_cache: BeamIntegrationCache
     var R: Beam3dMat3
@@ -107,6 +108,7 @@ struct ForceBeamColumn3dScratch(Copyable, Movable):
     var section_init_fs33: List[Float64]
 
     def __init__(out self):
+        self.reuse_trial_state = False
         self.corotational_states = []
         self.integration_cache = BeamIntegrationCache()
         self.R = Beam3dMat3(fill=0.0)
@@ -2813,6 +2815,10 @@ def _force_beam_column3d_fiber_with_section[
     var basic_state_offset = kz_offset + num_int_pts
     var tangent_offset = basic_state_offset + 6
     var initialized_offset = tangent_offset + 25
+    var initialized = force_basic_q_state[initialized_offset]
+    var use_loaded_sections = has_elem_loads and (
+        initialized != 0.0 or not scratch.reuse_trial_state
+    )
     var accepted_basic_0 = force_basic_q_state[basic_state_offset]
     var accepted_basic_1 = force_basic_q_state[basic_state_offset + 1]
     var accepted_basic_2 = force_basic_q_state[basic_state_offset + 2]
@@ -2824,7 +2830,7 @@ def _force_beam_column3d_fiber_with_section[
     comptime if has_shear:
         shear.flexibility_y = sec_def.added_shear_flexibility_y * inv_L
         shear.flexibility_z = sec_def.added_shear_flexibility_z * inv_L
-        if has_elem_loads:
+        if use_loaded_sections:
             for ip in range(num_int_pts):
                 var loads = beam3d_section_load_response(
                     element_loads,
@@ -2874,8 +2880,8 @@ def _force_beam_column3d_fiber_with_section[
         + twist_increment * twist_increment
     )
     var converged = (
-        force_basic_q_state[initialized_offset] == 1.0
-        and not has_elem_loads
+        initialized != 0.0
+        and (scratch.reuse_trial_state or (initialized == 1.0 and not has_elem_loads))
         and displacement_increment <= 2.220446049250313e-16
     )
     if converged:
@@ -2916,7 +2922,7 @@ def _force_beam_column3d_fiber_with_section[
                 sec_def,
                 elem_inst_base,
                 num_int_pts,
-                has_elem_loads,
+                use_loaded_sections,
                 section_load_offset,
                 force_basic_q_state,
                 force_basic_q_offset,

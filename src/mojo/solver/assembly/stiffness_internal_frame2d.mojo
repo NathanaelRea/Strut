@@ -273,6 +273,10 @@ def _assemble_frame2d_native_soa_indices[
         workers = sweep.work.plan.worker_count(0, count)
         if workers > 1:
             sweep.ensure_workers(workers)
+            for worker in range(len(sweep.workers)):
+                sweep.workers[
+                    worker
+                ].kernel.reuse_trial_state = force_beam_column2d_scratch.reuse_trial_state
     var tangent = backend.accepts_element_matrices()
     var ctx = _Frame2dComputeContext(
         unsafe_untrack(Pointer(to=frame2d_elem_indices)),

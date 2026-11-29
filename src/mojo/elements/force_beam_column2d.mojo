@@ -40,6 +40,7 @@ from sections import (
 
 
 struct ForceBeamColumn2dScratch(Copyable, Movable):
+    var reuse_trial_state: Bool
     var integration_cache: BeamIntegrationCache
     var section_load_axial: List[Float64]
     var section_load_moment: List[Float64]
@@ -73,6 +74,7 @@ struct ForceBeamColumn2dScratch(Copyable, Movable):
     var section_batch_profile: FiberSection2dBatchProfile
 
     def __init__(out self):
+        self.reuse_trial_state = False
         self.integration_cache = BeamIntegrationCache()
         self.section_load_axial = []
         self.section_load_moment = []
@@ -1575,9 +1577,12 @@ def force_beam_column2d_global_tangent_and_internal(
         and elem_load_offsets[elem_index] < elem_load_offsets[elem_index + 1]
     )
     var converged = (
-        not has_element_loads
-        and not hinges.is_defined()
-        and force_basic_q_state[initialized_offset] == 1.0
+        not hinges.is_defined()
+        and force_basic_q_state[initialized_offset] != 0.0
+        and (
+            scratch.reuse_trial_state
+            or (not has_element_loads and force_basic_q_state[initialized_offset] == 1.0)
+        )
         and sqrt(remaining_0 * remaining_0 + remaining_1 * remaining_1 + remaining_2 * remaining_2)
         <= 2.220446049250313e-16
     )
@@ -1595,6 +1600,15 @@ def force_beam_column2d_global_tangent_and_internal(
             force_basic_q_state[tangent_offset + 5],
             force_basic_q_state[tangent_offset + 6],
         )
+
+    if (
+        has_element_loads
+        and scratch.reuse_trial_state
+        and force_basic_q_state[initialized_offset] == 0.0
+    ):
+        for ip in range(num_int_pts):
+            scratch.section_load_axial[ip] = 0.0
+            scratch.section_load_moment[ip] = 0.0
 
     var tolerance = 1.0e-12
     var max_subdivisions = 4
