@@ -612,9 +612,20 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
             while i < end:
                 self.sig_t += definitions[i].factor * states[i].sig_t
                 i += definitions[i].descendants + 1
+        elif self.material_type == UniMaterialTypeTag.TensionOnly:
+            self.sync_tension_only(states[start].tension_only_response())
         self.sig_c = self.sig_t
         self.eps_c = self.eps_t
         self.tangent_c = self.tangent_t
+
+    def tension_only_response(self) -> Tuple[Float64, Float64, Float64]:
+        var scale = 1.0e-4 if self.sig_t < 0.0 else 1.0
+        return (self.eps_t, scale * self.sig_t, scale * self.tangent_t)
+
+    def sync_tension_only(mut self, response: Tuple[Float64, Float64, Float64]):
+        self.eps_t = response[0]
+        self.sig_t = response[1]
+        self.tangent_t = response[2]
 
     def __init__(out self, *, copy: Self):
         self = Self()
@@ -716,6 +727,7 @@ def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
         or mat_def.mat_type == UniMaterialTypeTag.ElasticBilin
         or mat_def.mat_type == UniMaterialTypeTag.Parallel
         or mat_def.mat_type == UniMaterialTypeTag.Series
+        or mat_def.mat_type == UniMaterialTypeTag.TensionOnly
     ):
         return mat_def.p0
     if (

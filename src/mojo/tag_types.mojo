@@ -185,6 +185,7 @@ struct UniMaterialTypeTag:
     comptime Ratchet = 17
     comptime Steel01Thermal = 19
     comptime Series = 24
+    comptime TensionOnly = 25
 
 
 struct NonlinearAlgorithmMode:

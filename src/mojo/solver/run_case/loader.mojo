@@ -30,7 +30,12 @@ from materials import (
 from materials.fsam import FSAMParameters, FSAMState
 from materials.uniaxial.core import UniMaterialLeafState
 from materials.uniaxial.fatigue import FatigueParameters
-from materials.uniaxial.parallel import add_strain_limits, make_parallel_def, make_series_def
+from materials.uniaxial.parallel import (
+    add_strain_limits,
+    make_parallel_def,
+    make_series_def,
+    make_single_child_def,
+)
 from materials.uniaxial.min_max import StrainLimits
 from solver.assembly.surface_cache import SurfaceAssemblyCache
 from solver.dof import node_dof_index, require_dof_in_range
@@ -963,16 +968,19 @@ def _resolve_composite_definition(
 
     ref material = materials[material_id]
     index_by_id[material_id] = -2
-    if material.type == "MinMax":
+    if material.type == "MinMax" or material.type == "TensionOnly":
         if material.base_material < 0:
-            abort("MinMax requires a base material")
+            abort(material.type + " requires a base material")
         var child_index = _resolve_composite_definition(
             material.base_material, materials, definitions, index_by_id
         )
         var definition = definitions[child_index]
-        add_strain_limits(
-            definition.strain_limits, StrainLimits(material.strain_min, material.strain_max)
-        )
+        if material.type == "MinMax":
+            add_strain_limits(
+                definition.strain_limits, StrainLimits(material.strain_min, material.strain_max)
+            )
+        else:
+            definition = make_single_child_def(UniMaterialTypeTag.TensionOnly, definition)
         var index = len(definitions)
         definitions.append(definition)
         index_by_id[material_id] = index
@@ -1226,7 +1234,12 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             var mat_def = UniMaterialDef(UniMaterialTypeTag.ENT, mat.E, mat.ent_a, mat.ent_b, 0.0)
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
             uniaxial_defs.append(mat_def)
-        elif mat_type == "Parallel" or mat_type == "MinMax" or mat_type == "Series":
+        elif (
+            mat_type == "Parallel"
+            or mat_type == "MinMax"
+            or mat_type == "Series"
+            or mat_type == "TensionOnly"
+        ):
             continue
         elif mat_type == "Viscous":
             if mat.viscous_exponent != 1.0:
@@ -1505,6 +1518,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             materials[i].type == "Parallel"
             or materials[i].type == "MinMax"
             or materials[i].type == "Series"
+            or materials[i].type == "TensionOnly"
         ):
             _ = _resolve_composite_definition(i, materials, uniaxial_defs, uniaxial_def_by_id)
 

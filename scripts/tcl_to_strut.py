@@ -1151,7 +1151,7 @@ class TclStrutBuilder:
                 return abs(2.0 * fpc / epsc0)
         if mat_type == "ViscousDamper":
             return 0.0
-        if mat_type in {"Fatigue", "MinMax"}:
+        if mat_type in {"Fatigue", "MinMax", "TensionOnly"}:
             return self._material_modulus(int(params["material"]))
         if mat_type == "Series":
             children = iter(params["materials"])
@@ -3508,6 +3508,12 @@ class TclStrutBuilder:
                     "Series requires existing child materials", "uniaxialMaterial", args
                 )
             params["materials"] = children
+        elif mat_type == "TensionOnly":
+            if len(args) != 3 or int(args[2]) not in self.materials_by_id:
+                raise self._error(
+                    "TensionOnly expects tag existingMaterial", "uniaxialMaterial", args
+                )
+            params = {"material": int(args[2])}
         else:
             raise self._error(
                 f"unsupported uniaxial material `{mat_type}`",

@@ -93,6 +93,18 @@ def make_series_def(
     return result^
 
 
+def make_single_child_def(
+    material_type: Int, child: UniMaterialDef, offset: Float64 = 0.0
+) -> UniMaterialDef:
+    if child.mat_type == UniMaterialTypeTag.Viscous:
+        abort("uniaxial wrapper does not support Viscous components")
+    var components = List[ParallelComponent](capacity=1)
+    append_component(components, child)
+    var definition = UniMaterialDef(material_type, uni_mat_initial_tangent(child), offset, 0.0, 0.0)
+    definition.components = ArcPointer(components^)
+    return definition^
+
+
 def add_strain_limits(mut limits: Optional[StrainLimits], new_limits: StrainLimits):
     if limits:
         limits = limits.value().intersect(new_limits)

@@ -350,6 +350,7 @@ def _material_dependency_ids(material):
     if mat_type in {
         "Fatigue",
         "MinMax",
+        "TensionOnly",
         "PlateFiber",
         "PlateFromPlaneStress",
         "PlateRebar",
@@ -1197,6 +1198,10 @@ def main():
                     f"uniaxialMaterial Ratchet {mat['id']} "
                     + " ".join(map(str, values))
                     + "\n"
+                )
+            elif mat["type"] == "TensionOnly":
+                f.write(
+                    f"uniaxialMaterial TensionOnly {mat['id']} {params['material']}\n"
                 )
             elif mat["type"] == "MinMax":
                 flags = "".join(

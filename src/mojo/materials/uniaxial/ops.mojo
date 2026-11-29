@@ -461,6 +461,9 @@ def _composite_response(
 ) -> Tuple[Float64, Float64, Float64]:
     if material.mat_type == UniMaterialTypeTag.Series:
         return _series_response(material, definitions, children, start, end, previous, eps, dt)
+    if material.mat_type == UniMaterialTypeTag.TensionOnly:
+        _set_composite_child(definitions, children, start, eps, strain_rate, dt)
+        return children[start].tension_only_response()
     var stress = 0.0
     var tangent = 0.0
     var i = start
@@ -674,7 +677,10 @@ def uniaxial_commit[keep_fatigue_stress: Bool = False](mut state: UniMaterialSta
         force.committed = force.trial
     if _commit_material_point[keep_fatigue_stress](state) and state.components:
         ref children = state.components.value()
-        _commit_composite_children(children, 0, len(children))
+        if state.material_type != UniMaterialTypeTag.TensionOnly or children[0].sig_t >= 0.0:
+            _commit_composite_children(children, 0, len(children))
+        if state.material_type == UniMaterialTypeTag.TensionOnly:
+            state.sync_tension_only(children[0].tension_only_response())
 
 
 def _commit_composite_children(mut children: List[UniMaterialLeafState], start: Int, end: Int):
@@ -682,7 +688,12 @@ def _commit_composite_children(mut children: List[UniMaterialLeafState], start: 
     while i < end:
         var next = i + 1 + children[i].descendants
         if _commit_material_point(children[i]) and next > i + 1:
-            _commit_composite_children(children, i + 1, next)
+            var tension_only = children[i].material_type == UniMaterialTypeTag.TensionOnly
+            if not tension_only or children[i + 1].sig_t >= 0.0:
+                _commit_composite_children(children, i + 1, next)
+            if tension_only:
+                var response = children[i + 1].tension_only_response()
+                children[i].sync_tension_only(response)
         i = next
 
 
@@ -695,6 +706,11 @@ def _revert_composite_children(
         if _revert_material_point(children[i]) and next > i + 1:
             var child_type = children[i].material_type
             _revert_composite_children(children, i + 1, next, child_type)
+            if child_type == UniMaterialTypeTag.TensionOnly and (
+                not children[i].min_max or not children[i].min_max.value().trial_failed
+            ):
+                var response = children[i + 1].tension_only_response()
+                children[i].sync_tension_only(response)
         if material_type == UniMaterialTypeTag.Series:
             ref child = children[i]
             child.series_input = SeriesComponentHistory(
@@ -709,6 +725,10 @@ def uniaxial_revert_trial(mut state: UniMaterialState):
     if _revert_material_point(state) and state.components:
         ref children = state.components.value()
         _revert_composite_children(children, 0, len(children), state.material_type)
+        if state.material_type == UniMaterialTypeTag.TensionOnly and (
+            not state.min_max or not state.min_max.value().trial_failed
+        ):
+            state.sync_tension_only(children[0].tension_only_response())
 
 
 def uniaxial_commit_all(mut states: List[UniMaterialState]):
