@@ -35,6 +35,7 @@ Minimum required fields (v1.0):
   - `InitStrainMaterial` takes the base material tag in `params.material` and the initial strain in `params.epsInit`.
   - `InitStressMaterial` takes the base material tag in `params.material` and the target initial stress in `params.sigInit`.
   - `ElasticMultiLinear` takes equally sized `params.strains` and `params.stresses` lists with at least two points. `params.eta` defaults to zero.
+  - `MultiLinear` takes `params.strains` in increasing positive order and the corresponding `params.stresses`. It uses the supplied points to form the symmetric initial backbone.
 - `sections`: list of `{ id, type, params }`
   - Elastic: `ElasticSection2d`, `ElasticSection3d`, `ElasticMembranePlateSection`
   - Fiber (infrastructure): `FiberSection2d`, `FiberSection3d`
