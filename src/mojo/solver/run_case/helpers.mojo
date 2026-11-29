@@ -3380,6 +3380,20 @@ def _append_recorder_row(mut buffers: List[String], file_index: Int, values: Lis
     append_recorder_row(buffers[file_index], values)
 
 
+def _append_recorder_row(mut buffers: List[String], file_index: Int, value: Float64):
+    append_recorder_row(buffers[file_index], value)
+
+
+def _append_recorder_row(
+    mut buffers: List[String],
+    file_index: Int,
+    values: List[Float64],
+    recorder: RecorderInput,
+    dofs: List[Int],
+):
+    append_recorder_row(buffers[file_index], values, dofs, recorder.dof_offset, recorder.dof_count)
+
+
 def _has_recorder_type(recorders: List[RecorderInput], wanted_tag: Int) -> Bool:
     for r in range(len(recorders)):
         if recorders[r].type_tag == wanted_tag:

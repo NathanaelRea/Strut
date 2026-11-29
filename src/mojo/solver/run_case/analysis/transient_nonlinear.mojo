@@ -26,7 +26,7 @@ from solver.assembly.shell_mass import (
     add_shell_mass_sparse,
     shell_excitation_mass,
 )
-from solver.run_case.analysis.transient_state import TransientState
+from solver.run_case.analysis.transient_state import TransientRecorderPlan, TransientState
 from solver.run_case.analysis.transient_integrator import KRAlphaOperators, TransientIntegrator
 from std.algorithm import vectorize
 from std.collections import Dict, List
@@ -2142,6 +2142,7 @@ def run_transient_nonlinear(
     var lu_rhs: List[Float64] = []
     lu_rhs.resize(free_count, 0.0)
 
+    var recorder_plan = TransientRecorderPlan(recorders, transient_state)
     var record_reactions = _has_recorder_type(recorders, RecorderTypeTag.NodeReaction)
     var record_any_element_force = _has_recorder_type(
         recorders, RecorderTypeTag.ElementForce
@@ -2345,6 +2346,7 @@ def run_transient_nonlinear(
     var krylov_qr_rhs: List[Float64] = []
     var linear_correction: List[Float64] = []
     var step_limit = steps
+    var recorder_node_values: List[Float64] = []
     var step = 0
     while step < step_limit:
         _write_run_progress_throttled(
@@ -4055,9 +4057,10 @@ def run_transient_nonlinear(
             for i in range(elem_count):
                 elem_force_cached[i] = False
         var sfi_reactions_updated = False
-        for r in range(len(recorders)):
-            var rec = recorders[r]
-            if not transient_state.should_sample(rec, r, t):
+        for slot in range(len(recorder_plan.indices) if recorder_plan.begin_step(t) else 0):
+            var r = recorder_plan.indices[slot]
+            ref rec = recorders[r]
+            if not recorder_plan.should_sample(transient_state, rec.delta_t, r, t):
                 continue
             if (
                 rec.type_tag == RecorderTypeTag.NodeDisplacement
@@ -4069,8 +4072,8 @@ def run_transient_nonlinear(
                 var node_dof_index_offset = recorder_node_dof_index_offsets[r]
                 var node_file_index_offset = recorder_node_file_index_offsets[r]
                 for nidx in range(rec.node_count):
-                    var values: List[Float64] = []
-                    values.resize(rec.dof_count, 0.0)
+                    recorder_node_values.resize(rec.dof_count, 0.0)
+                    ref values = recorder_node_values
                     var dof_index_base = node_dof_index_offset + nidx * rec.dof_count
                     for j in range(rec.dof_count):
                         var dof_index = recorder_node_dof_indices[dof_index_base + j]
@@ -4203,13 +4206,12 @@ def run_transient_nonlinear(
                                 velocity=v,
                             )
                         elem_force_cached[elem_index] = True
-                    var out_values = _select_element_recorder_dofs(
-                        elem_force_values[elem_index], rec, recorder_dofs_pool
-                    )
                     _append_recorder_row(
                         transient_output_buffers,
                         recorder_element_file_indices[elem_file_index_offset + eidx],
-                        out_values,
+                        elem_force_values[elem_index],
+                        rec,
+                        recorder_dofs_pool,
                     )
             elif rec.type_tag == RecorderTypeTag.ElementLocalForce:
                 var elem_index_offset = recorder_element_index_offsets[r]
@@ -4245,11 +4247,12 @@ def run_transient_nonlinear(
                         force_beam_column3d_scratch,
                         velocity=v,
                     )
-                    var out_values = _select_element_recorder_dofs(values, rec, recorder_dofs_pool)
                     _append_recorder_row(
                         transient_output_buffers,
                         recorder_element_file_indices[elem_file_index_offset + eidx],
-                        out_values,
+                        values,
+                        rec,
+                        recorder_dofs_pool,
                     )
             elif rec.type_tag == RecorderTypeTag.ElementBasicForce:
                 var elem_index_offset = recorder_element_index_offsets[r]
@@ -4272,11 +4275,12 @@ def run_transient_nonlinear(
                         rec.material_stress,
                         velocity=v,
                     )
-                    var out_values = _select_element_recorder_dofs(values, rec, recorder_dofs_pool)
                     _append_recorder_row(
                         transient_output_buffers,
                         recorder_element_file_indices[elem_file_index_offset + eidx],
-                        out_values,
+                        values,
+                        rec,
+                        recorder_dofs_pool,
                     )
             elif rec.type_tag == RecorderTypeTag.ElementDeformation:
                 var elem_index_offset = recorder_element_index_offsets[r]
@@ -4296,11 +4300,12 @@ def run_transient_nonlinear(
                         elem_uniaxial_offsets,
                         elem_uniaxial_state_ids,
                     )
-                    var out_values = _select_element_recorder_dofs(values, rec, recorder_dofs_pool)
                     _append_recorder_row(
                         transient_output_buffers,
                         recorder_element_file_indices[elem_file_index_offset + eidx],
-                        out_values,
+                        values,
+                        rec,
+                        recorder_dofs_pool,
                     )
             elif rec.type_tag == RecorderTypeTag.NodeReaction:
                 if not record_reactions:
@@ -4326,8 +4331,8 @@ def run_transient_nonlinear(
                 var node_dof_index_offset = recorder_node_dof_index_offsets[r]
                 var node_file_index_offset = recorder_node_file_index_offsets[r]
                 for nidx in range(rec.node_count):
-                    var values: List[Float64] = []
-                    values.resize(rec.dof_count, 0.0)
+                    recorder_node_values.resize(rec.dof_count, 0.0)
+                    ref values = recorder_node_values
                     var dof_index_base = node_dof_index_offset + nidx * rec.dof_count
                     for j in range(rec.dof_count):
                         var dof_index = recorder_node_dof_indices[dof_index_base + j]
@@ -4349,7 +4354,7 @@ def run_transient_nonlinear(
                 _append_recorder_row(
                     transient_output_buffers,
                     recorder_drift_file_index[r],
-                    [value],
+                    value,
                 )
             elif rec.type_tag == RecorderTypeTag.EnvelopeElementForce:
                 var elem_index_offset = recorder_element_index_offsets[r]

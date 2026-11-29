@@ -1,6 +1,6 @@
 from solver.run_case.session import SessionProgress, transient_pattern_scale
 from solver.assembly.shell_mass import add_shell_mass_sparse, shell_excitation_mass
-from solver.run_case.analysis.transient_state import TransientState
+from solver.run_case.analysis.transient_state import TransientRecorderPlan, TransientState
 from std.algorithm import vectorize
 from std.collections import List
 from elements import (
@@ -773,6 +773,7 @@ def run_transient_linear(
     lu_rhs.resize(free_count, 0.0)
     var delta_u_f: List[Float64] = []
     delta_u_f.resize(free_count, 0.0)
+    var recorder_plan = TransientRecorderPlan(recorders, transient_state)
     var record_reactions = _has_recorder_type(recorders, RecorderTypeTag.NodeReaction)
     var record_any_element_force = _has_recorder_type(
         recorders, RecorderTypeTag.ElementForce
@@ -1270,9 +1271,10 @@ def run_transient_linear(
             for i in range(elem_count):
                 elem_force_cached[i] = False
 
-        for r in range(len(recorders)):
-            var rec = recorders[r]
-            if not transient_state.should_sample(rec, r, t):
+        for slot in range(len(recorder_plan.indices) if recorder_plan.begin_step(t) else 0):
+            var r = recorder_plan.indices[slot]
+            ref rec = recorders[r]
+            if not recorder_plan.should_sample(transient_state, rec.delta_t, r, t):
                 continue
             if (
                 rec.type_tag == RecorderTypeTag.NodeDisplacement
