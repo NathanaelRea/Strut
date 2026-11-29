@@ -308,6 +308,14 @@ def _zero_flat_prefix(mut values: List[Float64], count: Int):
         values[i] = 0.0
 
 
+def _zero_length_trial_damping(elem: ElementInput, state: UniMaterialState) -> Float64:
+    if elem.do_rayleigh or elem.damp_material_count > 0:
+        return state.damping_tangent
+    if len(state.py_simple3) > 0:
+        return state.py_simple3[1].damping_tangent
+    return state.damping_tangent + state.py_tz_qz.t_damp_tangent
+
+
 def assemble_zero_length_damping_sparse[
     S: ElementMatrixSink, trial_materials: Bool = False
 ](
@@ -340,7 +348,12 @@ def assemble_zero_length_damping_sparse[
             var has_damping = False
             var material_count = 1 if elem.type_tag == ElementTypeTag.Truss else elem.material_count
             for i in range(material_count):
-                if uniaxial_states[elem_uniaxial_state_ids[offset + i]].damping_tangent != 0.0:
+                ref state = uniaxial_states[elem_uniaxial_state_ids[offset + i]]
+                var eta = (
+                    _zero_length_trial_damping(elem, state) if elem.type_tag
+                    == ElementTypeTag.ZeroLength else state.damping_tangent
+                )
+                if eta != 0.0:
                     has_damping = True
                     break
             if not has_damping:
@@ -424,9 +437,10 @@ def assemble_zero_length_damping_sparse[
                 var row = _zero_length_row(_elem_dir(elem, m), ndm, ndf, trans)
                 var eta: Float64
                 comptime if trial_materials:
-                    eta = uniaxial_states[
-                        elem_uniaxial_state_ids[elem_uniaxial_offsets[e] + m]
-                    ].damping_tangent
+                    eta = _zero_length_trial_damping(
+                        elem,
+                        uniaxial_states[elem_uniaxial_state_ids[elem_uniaxial_offsets[e] + m]],
+                    )
                 else:
                     eta = _linear_link_damping(elem, m, materials_by_id)
                 _add_damping_row(row, eta, n, k_flat)
@@ -551,63 +565,3 @@ def assemble_zero_length_damping_secstif_sparse[
                         k_flat[i * n + j] += ri * tangent * rj
         if assemble_matrix:
             sink.add_element_matrix_flat(e, elem_free_pool, elem_free_offsets[e], n, k_flat)
-
-
-def assemble_zero_length_trial_material_damping[
-    S: ElementMatrixSink
-](
-    nodes: List[NodeInput],
-    elements: List[ElementInput],
-    zero_length_elem_indices: List[Int],
-    ndf: Int,
-    ndm: Int,
-    states: List[UniMaterialState],
-    state_offsets: List[Int],
-    state_counts: List[Int],
-    state_ids: List[Int],
-    free_offsets: List[Int],
-    free_pool: List[Int],
-    mut k_flat: List[Float64],
-    mut sink: S,
-):
-    # The material stress already includes its dashpot force. Scatter only
-    # the rate derivative for the effective tangent.
-    sink.zero_matrix()
-    for e in zero_length_elem_indices:
-        ref elem = elements[e]
-        if elem.do_rayleigh or elem.damp_material_count > 0:
-            continue
-        ref node1 = nodes[elem.node_index_1]
-        ref node2 = nodes[elem.node_index_2]
-        var trans = link_orientation_matrix(
-            ndm,
-            node1.x,
-            node1.y,
-            node1.z,
-            node2.x,
-            node2.y,
-            node2.z,
-            elem.has_orient_x,
-            elem.orient_x_1,
-            elem.orient_x_2,
-            elem.orient_x_3,
-            elem.has_orient_y,
-            elem.orient_y_1,
-            elem.orient_y_2,
-            elem.orient_y_3,
-            False,
-        )
-        var n = elem.dof_count
-        var has_damping = False
-        _zero_flat_prefix(k_flat, n * n)
-        for m in range(state_counts[e]):
-            ref state = states[state_ids[state_offsets[e] + m]]
-            var eta = state.py_tz_qz.t_damp_tangent
-            if len(state.py_simple3) > 0:
-                eta = state.py_simple3[1].damping_tangent
-            if eta != 0.0:
-                has_damping = True
-                var row = _zero_length_row(_elem_dir(elem, m), ndm, ndf, trans)
-                _add_damping_row(row, eta, n, k_flat)
-        if has_damping:
-            sink.add_element_matrix_flat(e, free_pool, free_offsets[e], n, k_flat)

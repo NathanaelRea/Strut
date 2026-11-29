@@ -1227,16 +1227,6 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             porous_atmospheric = material.porous_atmospheric
     for i in range(len(materials)):
         ref wrapper = typed_materials_by_id[i]
-        if wrapper.type == "FluidSolidPorous":
-            if wrapper.base_material < 0 or wrapper.soil_dimensions != 2:
-                abort("FluidSolidPorous requires a 2D multi-yield soil material")
-            ref base = materials[wrapper.base_material]
-            if base.soil_dimensions != 2 or (base.pimy_index < 0 and base.pdmy_index < 0):
-                abort("FluidSolidPorous requires a 2D multi-yield soil material")
-            wrapper.pimy_index = base.pimy_index
-            wrapper.pdmy_index = base.pdmy_index
-            wrapper.rho = base.rho
-            wrapper.porous_atmospheric = porous_atmospheric
         if wrapper.type == "InitialStateAnalysisWrapper":
             if wrapper.base_material < 0 or wrapper.soil_dimensions != 2:
                 abort("InitialStateAnalysisWrapper requires a 2D multi-yield soil material")
@@ -3198,9 +3188,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         var elem = typed_elements[e].copy()
         var offset = elem_dof_offsets[e]
         if elem.type_tag == ElementTypeTag.Continuum:
+            var dofs_per_node = elem.dof_count // elem.node_count
             for n in range(elem.node_count):
-                for d in range(ndm):
-                    elem_dof_pool[offset + n * ndm + d] = node_dof_index(
+                for d in range(dofs_per_node):
+                    elem_dof_pool[offset + n * dofs_per_node + d] = node_dof_index(
                         _elem_node(elem, n), d + 1, ndf
                     )
         else:

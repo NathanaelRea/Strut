@@ -3302,8 +3302,8 @@ def main():
                 values.extend([elem.get("body_x", 0.0), elem.get("body_y", 0.0)])
                 if kind == "SSPbrickUP":
                     values.append(elem.get("body_z", 0.0))
-                elif kind == "quadUP":
-                    values.append(elem.get("pressure", 0.0))
+                elif kind == "quadUP" and "pressure" in elem:
+                    values.append(elem["pressure"])
                 f.write(f"element {kind} {_format_list(values)}\n")
             elif elem["type"] in {"brickUP", "bbarBrickUP", "20_8_BrickUP"}:
                 fields = ("fluid_bulk", "fluid_density", "perm_x", "perm_y", "perm_z")

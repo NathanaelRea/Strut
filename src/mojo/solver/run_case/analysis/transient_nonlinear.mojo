@@ -89,7 +89,6 @@ from solver.assembly import (
     assemble_link_stiffness_native,
     assemble_internal_forces_typed_soa,
     assemble_zero_length_damping_secstif_sparse,
-    assemble_zero_length_trial_material_damping,
     assemble_zero_length_damping_sparse,
 )
 from solver.sparse_pattern import (
@@ -3230,26 +3229,6 @@ def run_transient_nonlinear(
                             constraints_end_us,
                         )
                 reaction_internal_current = True
-                if has_trial_material_damping and need_tangent_matrix:
-                    var support_tangent = mats.assembler.support_values.copy()
-                    swap(mats.assembler.values, mats.c_trial_material)
-                    assemble_zero_length_trial_material_damping(
-                        typed_nodes,
-                        typed_elements,
-                        zero_length_elem_indices,
-                        ndf,
-                        ndm,
-                        uniaxial_states,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_counts,
-                        elem_uniaxial_state_ids,
-                        elem_dof_offsets,
-                        elem_free_pool,
-                        k_flat_scratch,
-                        mats.assembler,
-                    )
-                    swap(mats.assembler.values, mats.c_trial_material)
-                    mats.assembler.support_values = support_tangent^
                 if need_link_rayleigh_filter:
                     _assemble_link_filter_pair(
                         mats,

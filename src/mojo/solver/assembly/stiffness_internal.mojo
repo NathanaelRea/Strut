@@ -2630,7 +2630,8 @@ def assemble_global_stiffness_and_internal_native_soa[
             F_int,
             initial_element_tangent,
             v=v,
-            dt=material_domain_step.value() if material_domain_step else dt,
+            dt=dt,
+            material_domain_step=material_domain_step,
         )
         _profile_scope_close(
             do_profile,

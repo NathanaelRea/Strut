@@ -431,6 +431,7 @@ def _assemble_zero_length_element_native[
     v: List[Float64] = List[Float64](),
     dt: Float64 = 0.0,
     reuse_rate_response: Bool = False,
+    material_domain_step: Optional[Float64] = None,
 ):
     if elem.type == "CoupledZeroLength":
         var index = elem_uniaxial_state_ids[elem_uniaxial_offsets[e]]
@@ -499,7 +500,11 @@ def _assemble_zero_length_element_native[
                 if len(v) != 0:
                     for i in range(elem.dof_count):
                         rate += row[i] * v[dof_map[i]]
-                uniaxial_set_trial_strain_rate(mat_def, state, strain, rate, dt)
+                var trial_dt = (
+                    material_domain_step.value() if mat_def.mat_type == UniMaterialTypeTag.PySimple3
+                    and material_domain_step else dt
+                )
+                uniaxial_set_trial_strain_rate(mat_def, state, strain, rate, trial_dt)
         else:
             uniaxial_set_trial_strain(mat_def, state, strain)
         var force = state.sig_t
