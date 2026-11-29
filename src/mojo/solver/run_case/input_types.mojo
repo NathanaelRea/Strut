@@ -1860,6 +1860,8 @@ def analysis_algorithm_tag(algorithm_name: String) -> Int:
         return AnalysisAlgorithmTag.SecantNewton
     if algorithm_name == "RaphsonNewton":
         return AnalysisAlgorithmTag.RaphsonNewton
+    if algorithm_name == "PeriodicNewton":
+        return AnalysisAlgorithmTag.PeriodicNewton
     return AnalysisAlgorithmTag.Unknown
 
 

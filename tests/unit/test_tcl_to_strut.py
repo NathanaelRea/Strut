@@ -3565,3 +3565,22 @@ def test_convert_raphson_newton_options(tmp_path):
         tcl_to_strut.TclToStrutError, match="unsupported RaphsonNewton option"
     ):
         tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+def test_convert_periodic_newton_options(tmp_path):
+    case = _convert_direct_tcl_manifest(
+        "strut_parity_analysis_periodic_newton_transient"
+    )
+    analyses = [stage["analysis"] for stage in case["analysis"]["stages"]]
+    assert analyses[0]["algorithm"] == "PeriodicNewton"
+    assert analyses[0]["algorithm_options"]["maxDim"] == 3
+    assert analyses[0]["algorithm_options"]["increment"] == "initial"
+    assert analyses[1]["algorithm_options"]["iterate"] == "initial"
+    script = tmp_path / "case.tcl"
+    script.write_text(
+        "wipe\nmodel basic -ndm 1 -ndf 1\nalgorithm PeriodicNewton -maxDim bad\n"
+    )
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match="invalid PeriodicNewton -maxDim value"
+    ):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)

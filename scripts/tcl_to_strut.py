@@ -1389,6 +1389,8 @@ class TclStrutBuilder:
         supported = {"-iterate", "-increment"}
         if name == "SecantNewton":
             supported.update({"-maxDim", "-numTerms", "-cutOut", "-cutout"})
+        elif name == "PeriodicNewton":
+            supported.add("-maxDim")
         for flag in tokens:
             if name == "SecantNewton" and flag == "-initial":
                 # OpenSees 3.8.0 accepts this bare flag without changing either tangent.
@@ -2098,7 +2100,7 @@ class TclStrutBuilder:
                 settings["fallback_line_search_eta"] = options["alpha"]
             else:
                 settings["fallback_line_search_options"] = options
-        if algorithm_args[0] in {"SecantNewton", "RaphsonNewton"}:
+        if algorithm_args[0] in {"SecantNewton", "RaphsonNewton", "PeriodicNewton"}:
             settings["fallback_acceleration_options"] = self._acceleration_options(
                 algorithm_args[0], algorithm_args[1:]
             )
@@ -6624,7 +6626,7 @@ class TclStrutBuilder:
                 options.update(self._bfgs_options(args[1:]))
             if args[0] == "NewtonLineSearch":
                 options.update(self._line_search_options(args[1:]))
-            if args[0] in {"SecantNewton", "RaphsonNewton"}:
+            if args[0] in {"SecantNewton", "RaphsonNewton", "PeriodicNewton"}:
                 options.update(self._acceleration_options(args[0], args[1:]))
             if args[0] == "KrylovNewton":
                 for i, token in enumerate(args[1:], start=1):

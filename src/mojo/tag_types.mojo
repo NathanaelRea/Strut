@@ -114,6 +114,7 @@ struct AnalysisAlgorithmTag:
     comptime BFGSSecant = 9
     comptime SecantNewton = 10
     comptime RaphsonNewton = 11
+    comptime PeriodicNewton = 12
 
 
 struct NonlinearTestTypeTag:

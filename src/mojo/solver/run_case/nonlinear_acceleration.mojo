@@ -49,6 +49,13 @@ struct SecantHistory(Movable):
         if iteration == 0:
             self.iteration = 0
             return options.increment
+        if tag == AnalysisAlgorithmTag.PeriodicNewton:
+            var period = max(1, options.max_dim)
+            # The current-tangent period begins with its counter already full.
+            var offset = 1 if options.iterate == NewtonTangent.Current else 0
+            if options.iterate != NewtonTangent.NoTangent and (iteration - offset) % period == 0:
+                return options.iterate
+            return NewtonTangent.Reuse
         if tag == AnalysisAlgorithmTag.RaphsonNewton:
             return (
                 options.iterate if options.iterate
@@ -113,4 +120,8 @@ struct SecantHistory(Movable):
 
 
 def is_accelerated_newton(tag: Int) -> Bool:
-    return tag == AnalysisAlgorithmTag.SecantNewton or tag == AnalysisAlgorithmTag.RaphsonNewton
+    return (
+        tag == AnalysisAlgorithmTag.SecantNewton
+        or tag == AnalysisAlgorithmTag.RaphsonNewton
+        or tag == AnalysisAlgorithmTag.PeriodicNewton
+    )
