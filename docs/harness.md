@@ -42,6 +42,7 @@ Minimum required fields (v1.0):
   - `ReinforcingSteel` takes the six base OpenSees numbers in `params.values`. When Tcl options are present the converter appends the buckling model (0, 1 for Gomes–Appleton, 2 for Dhakal–Maekawa), slenderness, buckling coefficient, reduction and residual fraction, the three fatigue numbers, the three Menegotto–Pinto numbers, and the two isotropic hardening numbers.
   - `Concrete04` takes `fpc`, `epsc0`, `epscu` and `Ec`, with optional `ft` and `etu` as a pair. The optional terminal tensile stress ratio `beta` defaults to `0.1`.
   - `Concrete06` takes `fc`, `eo`, `r`, `k`, `alphaC`, `fcr`, `ecr`, `b` and `alphaT`.
+  - `Steel4` uses 25 normalized `params.values` entries. They contain yield stress and elastic modulus, four kinematic numbers for each direction, five positive and four negative isotropic numbers, two ultimate-strength numbers for each direction, memory size, and initial stress.
 - `sections`: list of `{ id, type, params }`
   - Elastic: `ElasticSection2d`, `ElasticSection3d`, `ElasticMembranePlateSection`
   - Fiber (infrastructure): `FiberSection2d`, `FiberSection3d`
