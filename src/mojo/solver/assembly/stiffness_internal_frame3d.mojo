@@ -974,7 +974,9 @@ def _assemble_frame3d_soa_indices(
             )
 
 
-def _assemble_frame3d_element(
+def _assemble_frame3d_element[
+    use_cached_tangent: Bool
+](
     e: Int,
     elem: ElementInput,
     nodes: List[NodeInput],
@@ -1122,7 +1124,7 @@ def _assemble_frame3d_element(
             if sec_index < 0 or sec_index >= len(fiber_section3d_defs):
                 abort(elem.type + " fiber section not found")
             if elem_type == ElementTypeTag.ForceBeamColumn3d:
-                force_beam_column3d_fiber_global_tangent_and_internal(
+                force_beam_column3d_fiber_global_tangent_and_internal[use_cached_tangent](
                     e,
                     node1.x,
                     node1.y,

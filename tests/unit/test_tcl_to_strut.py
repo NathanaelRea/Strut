@@ -3207,6 +3207,51 @@ def test_convert_eigen_only_script_synthesizes_modal_eigen_stage(tmp_path: Path)
     assert case["analysis"]["stages"][0]["analysis"]["num_modes"] == 1
 
 
+def test_eigen_reads_the_committed_tangent_of_a_loaded_3d_fiber_beam(tmp_path: Path):
+    script = tmp_path / "loaded_beam.tcl"
+    script.write_text(
+        """model basic -ndm 3 -ndf 6
+node 1 0 0 0
+node 2 100 0 0
+fix 1 1 1 1 1 1 1
+mass 2 1 1 1 0 0 0
+uniaxialMaterial Concrete02 1 -4 -0.002 -0.8 -0.006 0.1 0.4 100
+uniaxialMaterial Steel02 2 60 29000 0.02 18 0.925 0.15
+section Fiber 1 -GJ 1e6 {
+    patch rect 1 8 8 -8 -8 8 8
+    fiber -6 -6 1 2
+    fiber -6 6 1 2
+    fiber 6 -6 1 2
+    fiber 6 6 1 2
+}
+geomTransf Linear 1 0 0 1
+element nonlinearBeamColumn 1 1 2 5 1 1
+pattern Plain 1 Linear {
+    eleLoad -ele 1 -type -beamUniform -0.05 0 -1
+}
+constraints Transformation
+numberer RCM
+system BandGeneral
+test EnergyIncr 1e-8 10
+algorithm Newton
+integrator LoadControl 0.1
+analysis Static
+analyze 10
+loadConst -time 0
+set values [eigen -fullGenLapack 3]
+""",
+        encoding="utf-8",
+    )
+
+    builder = tcl_to_strut.TclStrutBuilder(script, REPO_ROOT)
+    builder.convert()
+
+    # OpenSees 3.8.0, immediately after the tenth gravity commit.
+    assert builder.last_eigenvalues == pytest.approx(
+        [74.85831273464797, 74.87218591474392, 11170.254291135496], rel=1e-9
+    )
+
+
 def test_convert_ex9_moment_curvature_proc_detects_step_retry_policy():
     case = _convert_direct_tcl_manifest("opensees_example_ex9f_build_rcsection_circ2d")
     mc_stage = case["analysis"]["stages"][1]["analysis"]

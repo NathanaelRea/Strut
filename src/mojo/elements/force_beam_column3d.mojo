@@ -2513,7 +2513,9 @@ def force_beam_column3d_fiber_global_tangent_and_internal(
     )
 
 
-def force_beam_column3d_fiber_global_tangent_and_internal(
+def force_beam_column3d_fiber_global_tangent_and_internal[
+    use_cached_tangent: Bool = False
+](
     elem_index: Int,
     x1: Float64,
     y1: Float64,
@@ -2550,7 +2552,7 @@ def force_beam_column3d_fiber_global_tangent_and_internal(
     mut f_global_out: List[Float64],
 ):
     if sec_def.added_shear_flexibility_y != 0.0 or sec_def.added_shear_flexibility_z != 0.0:
-        _force_beam_column3d_fiber_with_section[True](
+        _force_beam_column3d_fiber_with_section[True, use_cached_tangent](
             elem_index,
             x1,
             y1,
@@ -2587,7 +2589,7 @@ def force_beam_column3d_fiber_global_tangent_and_internal(
             f_global_out,
         )
     else:
-        _force_beam_column3d_fiber_with_section[False](
+        _force_beam_column3d_fiber_with_section[False, use_cached_tangent](
             elem_index,
             x1,
             y1,
@@ -2626,7 +2628,7 @@ def force_beam_column3d_fiber_global_tangent_and_internal(
 
 
 def _force_beam_column3d_fiber_with_section[
-    has_shear: Bool
+    has_shear: Bool, use_cached_tangent: Bool
 ](
     elem_index: Int,
     x1: Float64,
@@ -2873,7 +2875,14 @@ def _force_beam_column3d_fiber_with_section[
         + remaining_4 * remaining_4
         + twist_increment * twist_increment
     )
-    var converged = (
+    var read_cached_tangent = False
+    comptime if use_cached_tangent:
+        # Eigenanalysis reads the last successful element tangent, including
+        # when a distributed load would otherwise trigger a compatibility update.
+        read_cached_tangent = (
+            geom_transf != "Corotational" and force_basic_q_state[initialized_offset] != 0.0
+        )
+    var converged = read_cached_tangent or (
         force_basic_q_state[initialized_offset] == 1.0
         and not has_elem_loads
         and displacement_increment <= 2.220446049250313e-16
@@ -2996,15 +3005,16 @@ def _force_beam_column3d_fiber_with_section[
             scratch.section_vs_kz,
         )
         abort("forceBeamColumn3d element compatibility did not converge")
-    force_basic_q_state[basic_state_offset] = accepted_basic_0
-    force_basic_q_state[basic_state_offset + 1] = accepted_basic_1
-    force_basic_q_state[basic_state_offset + 2] = accepted_basic_2
-    force_basic_q_state[basic_state_offset + 3] = accepted_basic_3
-    force_basic_q_state[basic_state_offset + 4] = accepted_basic_4
-    force_basic_q_state[basic_state_offset + 5] = torsion_basic
-    for i in range(25):
-        force_basic_q_state[tangent_offset + i] = scratch.k_basic_flat[i]
-    force_basic_q_state[initialized_offset] = -1.0 if has_elem_loads else 1.0
+    if not read_cached_tangent:
+        force_basic_q_state[basic_state_offset] = accepted_basic_0
+        force_basic_q_state[basic_state_offset + 1] = accepted_basic_1
+        force_basic_q_state[basic_state_offset + 2] = accepted_basic_2
+        force_basic_q_state[basic_state_offset + 3] = accepted_basic_3
+        force_basic_q_state[basic_state_offset + 4] = accepted_basic_4
+        force_basic_q_state[basic_state_offset + 5] = torsion_basic
+        for i in range(25):
+            force_basic_q_state[tangent_offset + i] = scratch.k_basic_flat[i]
+        force_basic_q_state[initialized_offset] = -1.0 if has_elem_loads else 1.0
     var q0 = accepted_q0
     var q1 = accepted_q1
     var q2 = accepted_q2

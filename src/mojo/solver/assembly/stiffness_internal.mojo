@@ -327,7 +327,7 @@ def assemble_global_stiffness_typed(
         K.append(row^)
     var F_int: List[Float64] = []
     F_int.resize(total_dofs, 0.0)
-    assemble_global_stiffness_and_internal(
+    assemble_global_stiffness_and_internal[use_cached_frame3d_tangent=True](
         nodes,
         elements,
         element_loads,
@@ -3011,7 +3011,9 @@ def assemble_global_stiffness_and_internal(
     )
 
 
-def assemble_global_stiffness_and_internal(
+def assemble_global_stiffness_and_internal[
+    use_cached_frame3d_tangent: Bool = False
+](
     nodes: List[NodeInput],
     elements: List[ElementInput],
     element_loads: List[ElementLoadInput],
@@ -3051,7 +3053,7 @@ def assemble_global_stiffness_and_internal(
     var dof_map6: List[Int] = []
     var dof_map12: List[Int] = []
     var u_elem6: List[Float64] = []
-    assemble_global_stiffness_and_internal(
+    assemble_global_stiffness_and_internal[use_cached_frame3d_tangent](
         nodes,
         elements,
         element_loads,
@@ -3171,7 +3173,9 @@ def assemble_global_stiffness_and_internal(
     )
 
 
-def assemble_global_stiffness_and_internal(
+def assemble_global_stiffness_and_internal[
+    use_cached_frame3d_tangent: Bool = False
+](
     nodes: List[NodeInput],
     elements: List[ElementInput],
     element_loads: List[ElementLoadInput],
@@ -3210,7 +3214,7 @@ def assemble_global_stiffness_and_internal(
     mut K: List[List[Float64]],
     mut F_int: List[Float64],
 ) raises:
-    _assemble_global_stiffness_and_internal_filtered(
+    _assemble_global_stiffness_and_internal_filtered[use_cached_frame3d_tangent](
         nodes,
         elements,
         element_loads,
@@ -3252,7 +3256,9 @@ def assemble_global_stiffness_and_internal(
     )
 
 
-def _assemble_global_stiffness_and_internal_filtered(
+def _assemble_global_stiffness_and_internal_filtered[
+    use_cached_frame3d_tangent: Bool = False
+](
     nodes: List[NodeInput],
     elements: List[ElementInput],
     element_loads: List[ElementLoadInput],
@@ -3353,7 +3359,7 @@ def _assemble_global_stiffness_and_internal_filtered(
             or elem_type == ElementTypeTag.ForceBeamColumn3d
             or elem_type == ElementTypeTag.DispBeamColumn3d
         ):
-            _assemble_frame3d_element(
+            _assemble_frame3d_element[use_cached_frame3d_tangent](
                 e,
                 elem,
                 nodes,
