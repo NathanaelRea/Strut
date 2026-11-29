@@ -54,6 +54,12 @@ struct Pinching4Envelope(ImplicitlyCopyable, Movable):
     var initial_stiffness: Float64
     var direction: Float64
 
+    def __init__(out self, *, copy: Self):
+        self.points = copy.points.copy()
+        self.pinching = copy.pinching
+        self.initial_stiffness = copy.initial_stiffness
+        self.direction = copy.direction
+
     def __init__(
         out self,
         values: List[Float64],
@@ -120,6 +126,16 @@ struct Pinching4Step(ImplicitlyCopyable, Movable):
     var cycles: Float64
     var damage: Array[Float64, 3]
 
+    def __init__(out self, *, copy: Self):
+        self.branch = copy.branch
+        self.low = copy.low
+        self.high = copy.high
+        self.minimum = copy.minimum
+        self.maximum = copy.maximum
+        self.energy = copy.energy
+        self.cycles = copy.cycles
+        self.damage = copy.damage.copy()
+
 
 struct Pinching4History(ImplicitlyCopyable, Movable):
     var positive: Pinching4Envelope
@@ -142,6 +158,27 @@ struct Pinching4History(ImplicitlyCopyable, Movable):
     var negative_strength: Float64
     var minimum_damaged: Float64
     var maximum_damaged: Float64
+
+    def __init__(out self, *, copy: Self):
+        self.positive = copy.positive
+        self.negative = copy.negative
+        self.damage_rules = copy.damage_rules.copy()
+        self.cycle_damage = copy.cycle_damage
+        self.energy_capacity = copy.energy_capacity
+        self.initial_tangent = copy.initial_tangent
+        self.committed = copy.committed
+        self.trial = copy.trial
+        self.committed_increment = copy.committed_increment
+        self.trial_increment = copy.trial_increment
+        self.reverted_increment = copy.reverted_increment
+        self.stiffness_damage_used = copy.stiffness_damage_used
+        self.strength_damage_used = copy.strength_damage_used
+        self.positive_stiffness = copy.positive_stiffness
+        self.negative_stiffness = copy.negative_stiffness
+        self.positive_strength = copy.positive_strength
+        self.negative_strength = copy.negative_strength
+        self.minimum_damaged = copy.minimum_damaged
+        self.maximum_damaged = copy.maximum_damaged
 
     def __init__(out self, values: List[Float64], cycle_damage: Bool):
         var symmetric = len(values) == 27
