@@ -1200,10 +1200,15 @@ def main():
                 points = " ".join(f"{strain} {stress}" for strain, stress in pairs)
                 f.write(f"uniaxialMaterial MultiLinear {mat['id']} {points}\n")
             elif mat["type"] == "ElasticPPGap":
-                damage = " damage" if params.get("damage") else ""
+                options = []
+                if "eta" in params or "damage" in params:
+                    options.append(str(params.get("eta", 0.0)))
+                if "damage" in params:
+                    options.append("damage" if params["damage"] else "noDamage")
+                suffix = " " + " ".join(options) if options else ""
                 f.write(
                     f"uniaxialMaterial ElasticPPGap {mat['id']} {params['E']} "
-                    f"{params['Fy']} {params['gap']} {params.get('eta', 0.0)}{damage}\n"
+                    f"{params['Fy']} {params['gap']}{suffix}\n"
                 )
             elif mat["type"] == "ElasticBilin":
                 positive = [params[key] for key in ("E1P", "E2P", "eps2P")]
