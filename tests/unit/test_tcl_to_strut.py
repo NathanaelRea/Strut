@@ -2707,7 +2707,7 @@ def test_convert_preserves_algorithm_integrator_test_and_system_options(tmp_path
                 "constraints Plain",
                 "numberer Plain",
                 "system SparseGeneral -piv",
-                "test NormDispIncr 1.0e-12 10 3 7 extraA extraB",
+                "test NormDispIncr 1.0e-12 10 3 7 1.0e6",
                 "algorithm Broyden 8",
                 "integrator LoadControl 0.1 5 0.01 0.2 extraLC",
                 "analysis Static",
@@ -2736,7 +2736,7 @@ def test_convert_preserves_algorithm_integrator_test_and_system_options(tmp_path
     assert first["integrator"]["extra_args"] == ["extraLC"]
     assert first["test_type"] == "NormDispIncr"
     assert first["test_print_flag"] == 3
-    assert first["test_extra_args"] == ["7", "extraA", "extraB"]
+    assert first["test_extra_args"] == ["7", "1.0e6"]
     assert first["numberer"] == "Plain"
     assert first["system"] == "SuperLU"
     assert first["system_options"] == ["-piv"]
@@ -3447,3 +3447,63 @@ def test_convert_rejects_bad_newton_line_search_options(tmp_path, options, messa
     )
     with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
         tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+@pytest.mark.parametrize("mode", ["static", "transient"])
+def test_convert_cutoffs_and_norm_types(mode):
+    case = _convert_direct_tcl_manifest(f"strut_parity_analysis_convergence_{mode}")
+    analyses = {
+        stage["analysis"]["test_type"]: stage["analysis"]
+        for stage in case["analysis"]["stages"]
+    }
+    assert analyses["RelativeNormDispIncr"]["test_extra_args"] == ["1"]
+    assert analyses["RelativeNormUnbalance"]["test_extra_args"] == ["3"]
+    assert analyses["RelativeTotalNormDispIncr"]["test_extra_args"] == ["0"]
+    assert analyses["FixedNumIter"]["max_iters"] == 2
+    assert analyses["FixedNumIter"]["test_extra_args"] == ["1"]
+    assert analyses["NormDispAndUnbalance"]["tol"] == 0.008
+    assert analyses["NormDispAndUnbalance"]["test_unbalance_tol"] == 0.03
+    assert analyses["NormDispAndUnbalance"]["test_max_incr"] == 20
+    assert analyses["NormDispOrUnbalance"]["test_extra_args"] == ["0"]
+
+
+@pytest.mark.parametrize(
+    "command, message",
+    [
+        ("test FixedNumIter 2.5", "invalid numeric argument for test FixedNumIter"),
+        ("test NormDispAndUnbalance 0.01 20", "NormDispAndUnbalance expects"),
+        ("test RelativeEnergyIncr 1e-4 10 0 bad", "invalid numeric argument"),
+        ("test MaxDispIncr 1e-4 10", "unsupported convergence test `MaxDispIncr`"),
+    ],
+)
+def test_convert_rejects_bad_test_arguments(tmp_path, command, message):
+    script = tmp_path / "case.tcl"
+    script.write_text(f"wipe\nmodel basic -ndm 1 -ndf 1\n{command}\n")
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+@pytest.mark.parametrize("mode", ["static", "transient"])
+def test_max_disp_incr_matches_open_sees_infinity_norm(tmp_path, mode):
+    case = _convert_direct_tcl_manifest(f"strut_parity_analysis_convergence_{mode}")
+    analysis = case["analysis"]["stages"][-2]["analysis"]
+    assert analysis["test_extra_args"] == ["0"]
+    outputs = []
+    for test_name in ("NormDispIncr", "MaxDispIncr"):
+        analysis["test_type"] = test_name
+        case_path = tmp_path / f"{test_name}.json"
+        case_path.write_text(json.dumps(case))
+        out = tmp_path / test_name
+        subprocess.check_call(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "run_strut_case.py"),
+                "--input",
+                str(case_path),
+                "--output",
+                str(out),
+            ]
+        )
+        outputs.append((out / "disp_node2.out").read_text())
+    assert outputs[0]
+    assert outputs[0] == outputs[1]

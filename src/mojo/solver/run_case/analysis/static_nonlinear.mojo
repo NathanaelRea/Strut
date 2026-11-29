@@ -1,7 +1,13 @@
 from solver.run_case.nonlinear_line_search import LineSearch, LineSearchKind, LineSearchOptions
 from solver.run_case.analysis.transient_state import TransientState
 from solver.run_case.session import SessionProgress
-from solver.run_case.nonlinear_convergence import RelativeNormDispIncrOptions
+from solver.run_case.nonlinear_convergence import (
+    ConvergenceTestOptions,
+    ConvergenceTestState,
+    line_search_required,
+    nonlinear_test_mode,
+    test_needs_updated_residual,
+)
 from std.collections import List
 from solver.run_case.analysis.penalty import PenaltyConstraints, PenaltyMPRows
 from elements import (
@@ -9,7 +15,6 @@ from elements import (
     reset_force_beam_column2d_scratch,
     invalidate_force_beam_column2d_load_cache,
 )
-from std.math import sqrt
 from materials import UniMaterialDef, UniMaterialState, uniaxial_commit, uniaxial_revert_trial
 from std.os import abort, getenv
 from std.time import perf_counter_ns
@@ -144,20 +149,6 @@ def _static_nonlinear_algorithm_mode(algorithm_tag: Int, algorithm: String, labe
     if algorithm_tag == AnalysisAlgorithmTag.BFGSSecant:
         abort("static BFGS -secant is unsupported: OpenSees reuses shared element scratch tangents")
     abort("unsupported " + label + " algorithm: " + algorithm)
-
-
-def _static_nonlinear_test_mode(test_type_tag: Int, test_type: String, label: String) -> Int:
-    if test_type_tag == NonlinearTestTypeTag.MaxDispIncr:
-        return 0
-    if test_type_tag == NonlinearTestTypeTag.NormDispIncr:
-        return 1
-    if test_type_tag == NonlinearTestTypeTag.NormUnbalance:
-        return 2
-    if test_type_tag == NonlinearTestTypeTag.EnergyIncr:
-        return 3
-    if test_type_tag == NonlinearTestTypeTag.RelativeNormDispIncr:
-        return NonlinearTestTypeTag.RelativeNormDispIncr
-    abort("unsupported " + label + " test_type: " + test_type)
 
 
 @always_inline
@@ -542,14 +533,14 @@ def _append_static_retry_attempt(
     krylov_max_dim: Int,
     test_type: String,
     test_type_tag: Int,
-    relative_disp_test: RelativeNormDispIncrOptions,
+    test_options: ConvergenceTestOptions,
     max_iters: Int,
     tol: Float64,
     label: String,
     mut retry_algorithm_tags: List[Int],
     mut retry_algorithm_modes: List[Int],
     mut retry_test_modes: List[Int],
-    mut retry_relative_disp_tests: List[RelativeNormDispIncrOptions],
+    mut retry_test_optionss: List[ConvergenceTestOptions],
     mut retry_max_iters: List[Int],
     mut retry_tols: List[Float64],
     mut retry_broyden_counts: List[Int],
@@ -560,8 +551,8 @@ def _append_static_retry_attempt(
         return
     retry_algorithm_tags.append(algorithm_tag)
     retry_algorithm_modes.append(_static_nonlinear_algorithm_mode(algorithm_tag, algorithm, label))
-    retry_test_modes.append(_static_nonlinear_test_mode(test_type_tag, test_type, label))
-    retry_relative_disp_tests.append(relative_disp_test)
+    retry_test_modes.append(nonlinear_test_mode(test_type_tag, test_type, label))
+    retry_test_optionss.append(test_options)
     if max_iters < 1:
         abort(label + "_max_iters must be >= 1")
     retry_max_iters.append(max_iters)
@@ -577,7 +568,7 @@ def _append_static_retry_attempt_from_input(
     mut retry_algorithm_tags: List[Int],
     mut retry_algorithm_modes: List[Int],
     mut retry_test_modes: List[Int],
-    mut retry_relative_disp_tests: List[RelativeNormDispIncrOptions],
+    mut retry_test_optionss: List[ConvergenceTestOptions],
     mut retry_max_iters: List[Int],
     mut retry_tols: List[Float64],
     mut retry_broyden_counts: List[Int],
@@ -592,14 +583,14 @@ def _append_static_retry_attempt_from_input(
         attempt.krylov_max_dim,
         attempt.test_type,
         attempt.test_type_tag,
-        attempt.relative_disp_test,
+        attempt.test_options,
         attempt.max_iters,
         attempt.tol,
         label,
         retry_algorithm_tags,
         retry_algorithm_modes,
         retry_test_modes,
-        retry_relative_disp_tests,
+        retry_test_optionss,
         retry_max_iters,
         retry_tols,
         retry_broyden_counts,
@@ -616,7 +607,7 @@ def _collect_static_solver_chain(
     mut retry_algorithm_tags: List[Int],
     mut retry_algorithm_modes: List[Int],
     mut retry_test_modes: List[Int],
-    mut retry_relative_disp_tests: List[RelativeNormDispIncrOptions],
+    mut retry_test_optionss: List[ConvergenceTestOptions],
     mut retry_max_iters: List[Int],
     mut retry_tols: List[Float64],
     mut retry_broyden_counts: List[Int],
@@ -630,7 +621,7 @@ def _collect_static_solver_chain(
             retry_algorithm_tags,
             retry_algorithm_modes,
             retry_test_modes,
-            retry_relative_disp_tests,
+            retry_test_optionss,
             retry_max_iters,
             retry_tols,
             retry_broyden_counts,
@@ -646,14 +637,14 @@ def _collect_static_solver_chain(
             0,
             analysis.test_type,
             analysis.test_type_tag,
-            analysis.relative_disp_test,
+            analysis.test_options,
             analysis.max_iters,
             analysis.tol,
             "static_nonlinear primary",
             retry_algorithm_tags,
             retry_algorithm_modes,
             retry_test_modes,
-            retry_relative_disp_tests,
+            retry_test_optionss,
             retry_max_iters,
             retry_tols,
             retry_broyden_counts,
@@ -710,14 +701,14 @@ def _collect_static_solver_chain(
         0,
         auto_test_type,
         auto_test_type_tag,
-        analysis.relative_disp_test,
+        analysis.test_options,
         auto_max_iters,
         auto_tol,
         "static_nonlinear auto_fallback",
         retry_algorithm_tags,
         retry_algorithm_modes,
         retry_test_modes,
-        retry_relative_disp_tests,
+        retry_test_optionss,
         retry_max_iters,
         retry_tols,
         retry_broyden_counts,
@@ -882,7 +873,7 @@ def run_static_nonlinear_load_control(
     var retry_algorithm_tags: List[Int] = []
     var retry_algorithm_modes: List[Int] = []
     var retry_test_modes: List[Int] = []
-    var retry_relative_disp_tests: List[RelativeNormDispIncrOptions] = []
+    var retry_test_optionss: List[ConvergenceTestOptions] = []
     var retry_max_iters: List[Int] = []
     var retry_tols: List[Float64] = []
     var retry_broyden_counts: List[Int] = []
@@ -896,7 +887,7 @@ def run_static_nonlinear_load_control(
         retry_algorithm_tags,
         retry_algorithm_modes,
         retry_test_modes,
-        retry_relative_disp_tests,
+        retry_test_optionss,
         retry_max_iters,
         retry_tols,
         retry_broyden_counts,
@@ -1392,8 +1383,8 @@ def run_static_nonlinear_load_control(
                 attempt_broyden_count = retry_broyden_counts[attempt]
                 attempt_krylov_max_dim = default_krylov_max_dim(retry_krylov_max_dims[attempt])
 
-            var relative_disp_test = retry_relative_disp_tests[attempt]
-            var first_disp_norm = 0.0
+            var test_options = retry_test_optionss[attempt]
+            var test_state = ConvergenceTestState()
             var tangent_initialized = False
             var tangent_factored = False
             var broyden_history_s: List[List[Float64]] = []
@@ -1401,7 +1392,7 @@ def run_static_nonlinear_load_control(
             var broyden_prev_residual: List[Float64] = []
             var has_broyden_prev_residual = False
             krylov_history.reset()
-            var checks_residual = attempt_test_mode == 2
+            var checks_residual = attempt_test_mode == NonlinearTestTypeTag.NormUnbalance
             completed_updates = 0
             var broyden = attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden
             var bfgs = is_bfgs(attempt_algorithm_tag)
@@ -1471,7 +1462,9 @@ def run_static_nonlinear_load_control(
                 # LoadControl::newStep changes the load without updating elements.
                 # EnergyIncr assembles the trial state after each correction.
                 var reuse_trial_state = (
-                    len(prescribed_dofs) == 0 if iter_idx == 0 else attempt_test_mode == 3
+                    len(prescribed_dofs)
+                    == 0 if iter_idx
+                    == 0 else test_needs_updated_residual(attempt_test_mode)
                 )
                 if reuse_loaded_beam_state:
                     force_beam_column2d_scratch.reuse_trial_state = reuse_trial_state
@@ -1771,10 +1764,26 @@ def run_static_nonlinear_load_control(
                     var kff_end_us = (t_kff_end - t0) // 1000
                     _append_event(events, events_need_comma, "C", frame_kff_extract, kff_end_us)
 
-                if checks_residual and not bfgs and (not broyden or len(broyden_history_z) > 0):
-                    var residual_norm = sqrt(sum_sq_float64_contiguous(F_f, free_count))
-                    converged = residual_norm <= attempt_tol
-                    if converged or iter_idx == max_updates:
+                if attempt_test_mode == NonlinearTestTypeTag.RelativeNormUnbalance:
+                    if iter_idx == 0:
+                        test_state.denominator = test_options.norm(F_f, free_count)
+                    elif bfgs and bfgs_history.updates == 0:
+                        bfgs_history.local_test.denominator = test_options.norm(F_f, free_count)
+                if (
+                    checks_residual
+                    and iter_idx > 0
+                    and not bfgs
+                    and (not broyden or len(broyden_history_z) > 0)
+                ):
+                    var test_result = test_state.residual_result(
+                        test_options,
+                        test_options.norm(F_f, free_count),
+                        iter_idx,
+                        max_updates,
+                        attempt_tol,
+                    )
+                    converged = test_result > 0
+                    if test_result != -1:
                         if do_profile:
                             var t_iter_end = Int(perf_counter_ns())
                             var iter_end_us = (t_iter_end - t0) // 1000
@@ -1913,19 +1922,11 @@ def run_static_nonlinear_load_control(
                         frame_solve_nonlinear,
                         solve_nl_end_us,
                     )
-                var max_diff = 0.0
-                var max_u = 0.0
                 for i in range(free_count):
                     var idx = free[i]
                     var du = u_f[i]
                     var value = u[idx] + du
                     u[idx] = value
-                    var diff = abs(du)
-                    if diff > max_diff:
-                        max_diff = diff
-                    var abs_val = abs(value)
-                    if abs_val > max_u:
-                        max_u = abs_val
                 if has_transformation_mpc:
                     _enforce_mpc_values(
                         u,
@@ -1937,32 +1938,105 @@ def run_static_nonlinear_load_control(
                         len(prescribed_dofs) > 0,
                     )
                 var line_search = attempt_algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
-                var check_energy = attempt_test_mode == 3
+                var check_updated_residual = test_needs_updated_residual(attempt_test_mode)
                 var check_bfgs_residual = bfgs and checks_residual and not refresh_tangent
                 F_int_reaction.clear()
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                     broyden_prev_residual = _copy_vector(F_f, free_count)
                     has_broyden_prev_residual = True
-                if line_search or check_energy or check_bfgs_residual:
-                    var probe_norm = 0.0
+                if line_search or check_updated_residual or check_bfgs_residual:
                     var s0 = -dot_float64_contiguous(u_f, F_f, free_count)
-                    if (
-                        check_energy
-                        or check_bfgs_residual
-                        or (
-                            abs(s0) > 0.0
-                            and (
-                                attempt_test_mode != NonlinearTestTypeTag.RelativeNormDispIncr
-                                or not relative_disp_test.accepts(
-                                    relative_disp_test.norm(u_f, free_count),
-                                    probe_norm,
-                                    1,
-                                    10,
-                                    attempt_tol,
-                                )
+                    F_int_reaction = _static_load_control_residual(
+                        typed_nodes,
+                        typed_elements,
+                        node_x,
+                        node_y,
+                        node_z,
+                        elem_dof_offsets,
+                        elem_dof_pool,
+                        elem_node_offsets,
+                        elem_node_pool,
+                        elem_primary_material_ids,
+                        elem_type_tags,
+                        elem_geom_tags,
+                        elem_section_ids,
+                        elem_integration_tags,
+                        elem_num_int_pts,
+                        elem_area,
+                        elem_thickness,
+                        frame2d_elem_indices,
+                        frame3d_elem_indices,
+                        truss_elem_indices,
+                        zero_length_elem_indices,
+                        two_node_link_elem_indices,
+                        zero_length_section_elem_indices,
+                        quad_elem_indices,
+                        shell_elem_indices,
+                        active_element_load_state.element_loads,
+                        active_element_load_state.elem_load_offsets,
+                        active_element_load_state.elem_load_pool,
+                        typed_sections_by_id,
+                        typed_materials_by_id,
+                        id_to_index,
+                        node_count,
+                        ndf,
+                        ndm,
+                        u,
+                        uniaxial_defs,
+                        uniaxial_state_defs,
+                        uniaxial_states,
+                        elem_uniaxial_offsets,
+                        elem_uniaxial_counts,
+                        elem_uniaxial_state_ids,
+                        force_basic_offsets,
+                        force_basic_counts,
+                        force_basic_q,
+                        fiber_section_defs,
+                        fiber_section_cells,
+                        fiber_section_index_by_id,
+                        fiber_section3d_defs,
+                        fiber_section3d_cells,
+                        fiber_section3d_index_by_id,
+                        layered_shell_section_defs,
+                        shell_cache,
+                        force_beam_column2d_scratch,
+                        force_beam_column3d_scratch,
+                        F_step,
+                        free,
+                        free_count,
+                        has_transformation_mpc,
+                        mpc_row_offsets,
+                        mpc_dof_pool,
+                        mpc_coeff_pool,
+                        F_f,
+                    )
+                    if use_penalty:
+                        penalty.subtract_force(u, F_f, free)
+                    var search = LineSearch(
+                        attempt_line_search,
+                        line_search
+                        and line_search_required(
+                            attempt_test_mode, test_options, u_f, F_f, free_count, attempt_tol
+                        ),
+                        s0,
+                        -dot_float64_contiguous(u_f, F_f, free_count),
+                    )
+                    while True:
+                        var delta_eta = search.next_delta()
+                        if delta_eta == 0.0:
+                            break
+                        for i in range(free_count):
+                            u[free[i]] += delta_eta * u_f[i]
+                        if has_transformation_mpc:
+                            _enforce_mpc_values(
+                                u,
+                                constrained,
+                                mpc_slave_dof,
+                                mpc_row_offsets,
+                                mpc_dof_pool,
+                                mpc_coeff_pool,
+                                len(prescribed_dofs) > 0,
                             )
-                        )
-                    ):
                         F_int_reaction = _static_load_control_residual(
                             typed_nodes,
                             typed_elements,
@@ -2029,127 +2103,18 @@ def run_static_nonlinear_load_control(
                         )
                         if use_penalty:
                             penalty.subtract_force(u, F_f, free)
-                        var search = LineSearch(
-                            attempt_line_search,
-                            line_search,
-                            s0,
-                            -dot_float64_contiguous(u_f, F_f, free_count),
-                        )
-                        while True:
-                            var delta_eta = search.next_delta()
-                            if delta_eta == 0.0:
-                                break
-                            for i in range(free_count):
-                                u[free[i]] += delta_eta * u_f[i]
-                            if has_transformation_mpc:
-                                _enforce_mpc_values(
-                                    u,
-                                    constrained,
-                                    mpc_slave_dof,
-                                    mpc_row_offsets,
-                                    mpc_dof_pool,
-                                    mpc_coeff_pool,
-                                    len(prescribed_dofs) > 0,
-                                )
-                            F_int_reaction = _static_load_control_residual(
-                                typed_nodes,
-                                typed_elements,
-                                node_x,
-                                node_y,
-                                node_z,
-                                elem_dof_offsets,
-                                elem_dof_pool,
-                                elem_node_offsets,
-                                elem_node_pool,
-                                elem_primary_material_ids,
-                                elem_type_tags,
-                                elem_geom_tags,
-                                elem_section_ids,
-                                elem_integration_tags,
-                                elem_num_int_pts,
-                                elem_area,
-                                elem_thickness,
-                                frame2d_elem_indices,
-                                frame3d_elem_indices,
-                                truss_elem_indices,
-                                zero_length_elem_indices,
-                                two_node_link_elem_indices,
-                                zero_length_section_elem_indices,
-                                quad_elem_indices,
-                                shell_elem_indices,
-                                active_element_load_state.element_loads,
-                                active_element_load_state.elem_load_offsets,
-                                active_element_load_state.elem_load_pool,
-                                typed_sections_by_id,
-                                typed_materials_by_id,
-                                id_to_index,
-                                node_count,
-                                ndf,
-                                ndm,
-                                u,
-                                uniaxial_defs,
-                                uniaxial_state_defs,
-                                uniaxial_states,
-                                elem_uniaxial_offsets,
-                                elem_uniaxial_counts,
-                                elem_uniaxial_state_ids,
-                                force_basic_offsets,
-                                force_basic_counts,
-                                force_basic_q,
-                                fiber_section_defs,
-                                fiber_section_cells,
-                                fiber_section_index_by_id,
-                                fiber_section3d_defs,
-                                fiber_section3d_cells,
-                                fiber_section3d_index_by_id,
-                                layered_shell_section_defs,
-                                shell_cache,
-                                force_beam_column2d_scratch,
-                                force_beam_column3d_scratch,
-                                F_step,
-                                free,
-                                free_count,
-                                has_transformation_mpc,
-                                mpc_row_offsets,
-                                mpc_dof_pool,
-                                mpc_coeff_pool,
-                                F_f,
-                            )
-                            if use_penalty:
-                                penalty.subtract_force(u, F_f, free)
-                            search.evaluate(u_f, F_f, free_count)
-                        for i in range(free_count):
-                            u_f[i] *= search.solution_eta
+                        search.evaluate(u_f, F_f, free_count)
+                    for i in range(free_count):
+                        u_f[i] *= search.solution_eta
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                     broyden_history_s.append(_copy_vector(u_f, free_count))
                 elif attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
                     krylov_history.push(krylov_base_direction, u_f, free_count)
                 completed_updates += 1
-                var disp_incr_norm = sqrt(sum_sq_float64_contiguous(u_f, free_count))
-                var converged_iter = not checks_residual and max_diff <= attempt_tol
-                if attempt_test_mode == 1:
-                    converged_iter = disp_incr_norm <= attempt_tol
-                elif attempt_test_mode == NonlinearTestTypeTag.RelativeNormDispIncr:
-                    ref correction = (
-                        krylov_base_direction if attempt_algorithm_tag
-                        == AnalysisAlgorithmTag.KrylovNewton else u_f
-                    )
-                    converged_iter = relative_disp_test.accepts(
-                        relative_disp_test.norm(correction, free_count),
-                        first_disp_norm,
-                        iter_idx + 1,
-                        attempt_max_iters,
-                        attempt_tol,
-                    )
-                elif attempt_test_mode == 3:
-                    ref correction = (
-                        krylov_base_direction if attempt_algorithm_tag
-                        == AnalysisAlgorithmTag.KrylovNewton else u_f
-                    )
-                    converged_iter = (
-                        0.5 * abs(dot_float64_contiguous(correction, F_f, free_count))
-                        <= attempt_tol
-                    )
+                ref test_correction = (
+                    krylov_base_direction if attempt_algorithm_tag
+                    == AnalysisAlgorithmTag.KrylovNewton else u_f
+                )
                 if do_profile:
                     var t_iter_end = Int(perf_counter_ns())
                     var iter_end_us = (t_iter_end - t0) // 1000
@@ -2164,7 +2129,7 @@ def run_static_nonlinear_load_control(
                     if not refresh_tangent:
                         var result = bfgs_history.test(
                             attempt_test_mode,
-                            relative_disp_test,
+                            test_options,
                             u_f,
                             F_f,
                             free_count,
@@ -2176,10 +2141,21 @@ def run_static_nonlinear_load_control(
                             converged = result > 0
                             step_converged_iters = completed_updates
                             break
-                elif converged_iter and (not broyden or not refresh_tangent):
-                    step_converged_iters = iter_idx + 1
-                    converged = True
-                    break
+                elif not checks_residual and (not broyden or not refresh_tangent):
+                    var result = test_state.evaluate(
+                        attempt_test_mode,
+                        test_options,
+                        test_correction,
+                        F_f,
+                        free_count,
+                        iter_idx + 1,
+                        attempt_max_iters,
+                        attempt_tol,
+                    )
+                    if result != -1:
+                        step_converged_iters = iter_idx + 1
+                        converged = result > 0
+                        break
             if converged:
                 break
         if do_profile:
@@ -2979,7 +2955,7 @@ def run_static_nonlinear_displacement_control(
     var retry_algorithm_tags: List[Int] = []
     var retry_algorithm_modes: List[Int] = []
     var retry_test_modes: List[Int] = []
-    var retry_relative_disp_tests: List[RelativeNormDispIncrOptions] = []
+    var retry_test_optionss: List[ConvergenceTestOptions] = []
     var retry_max_iters: List[Int] = []
     var retry_tols: List[Float64] = []
     var retry_broyden_counts: List[Int] = []
@@ -2993,7 +2969,7 @@ def run_static_nonlinear_displacement_control(
         retry_algorithm_tags,
         retry_algorithm_modes,
         retry_test_modes,
-        retry_relative_disp_tests,
+        retry_test_optionss,
         retry_max_iters,
         retry_tols,
         retry_broyden_counts,
@@ -3560,8 +3536,8 @@ def run_static_nonlinear_displacement_control(
                             retry_krylov_max_dims[attempt]
                         )
 
-                    var relative_disp_test = retry_relative_disp_tests[attempt]
-                    var first_disp_norm = 0.0
+                    var test_options = retry_test_optionss[attempt]
+                    var test_state = ConvergenceTestState()
                     var tangent_initialized = False
                     var tangent_factored = False
                     var broyden_updates = 0
@@ -3569,7 +3545,7 @@ def run_static_nonlinear_displacement_control(
                     # OpenSees DisplacementControl takes a predictor with the
                     # current tangent in newStep(), before the solution algorithm
                     # applies its own tangent policy and convergence test.
-                    var checks_residual = attempt_test_mode == 2
+                    var checks_residual = attempt_test_mode == NonlinearTestTypeTag.NormUnbalance
                     var broyden = attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden
                     var bfgs = is_bfgs(attempt_algorithm_tag)
                     var bfgs_count = bfgs_update_count(attempt_broyden_count) if bfgs else 0
@@ -3686,7 +3662,7 @@ def run_static_nonlinear_displacement_control(
                             var reuse_trial_state = is_predictor or (
                                 iter_idx > 1
                                 and (
-                                    attempt_test_mode == 3
+                                    test_needs_updated_residual(attempt_test_mode)
                                     or iteration_algorithm_tag
                                     == AnalysisAlgorithmTag.NewtonLineSearch
                                 )
@@ -4004,6 +3980,14 @@ def run_static_nonlinear_displacement_control(
                                 kff_end_us,
                             )
 
+                        if attempt_test_mode == NonlinearTestTypeTag.RelativeNormUnbalance:
+                            if iter_idx == 1:
+                                test_state.denominator = test_options.norm(R_f, free_count)
+                            elif bfgs and bfgs_history.updates == 0:
+                                bfgs_history.local_test.denominator = test_options.norm(
+                                    R_f, free_count
+                                )
+
                         # The first convergence test follows a correction,
                         # after the integrator has applied its predictor.
                         if (
@@ -4012,8 +3996,14 @@ def run_static_nonlinear_displacement_control(
                             and iter_idx > 1
                             and (not broyden or broyden_updates > 0)
                         ):
-                            var residual_norm = sqrt(sum_sq_float64_contiguous(R_f, free_count))
-                            if residual_norm <= attempt_tol or iter_idx > max_updates:
+                            var test_result = test_state.residual_result(
+                                test_options,
+                                test_options.norm(R_f, free_count),
+                                iter_idx - 1,
+                                max_updates,
+                                attempt_tol,
+                            )
+                            if test_result != -1:
                                 if do_profile:
                                     var t_iter_end = Int(perf_counter_ns())
                                     _append_event(
@@ -4024,7 +4014,7 @@ def run_static_nonlinear_displacement_control(
                                         (t_iter_end - t0) // 1000,
                                     )
                                 converged_iters = iter_idx - 1
-                                converged = residual_norm <= attempt_tol
+                                converged = test_result > 0
                                 break
 
                         for i in range(free_count):
@@ -4271,20 +4261,12 @@ def run_static_nonlinear_displacement_control(
                             # DisplacementControl::update leaves the projected direction
                             # and reference load in the SOE after the cycle's Newton seed.
                             bfgs_history.record(sol_aug, aug_load_column_free, free_count, -1.0)
-                        var max_diff = 0.0
-                        var max_u = 0.0
                         var update_eta = 1.0
                         for i in range(free_count):
                             var idx = free[i]
                             var du = sol_aug[i] * update_eta
                             var value = u[idx] + du
                             u[idx] = value
-                            var diff = abs(du)
-                            if diff > max_diff:
-                                max_diff = diff
-                            var abs_val = abs(value)
-                            if abs_val > max_u:
-                                max_u = abs_val
                         if not hs_active:
                             u[control_idx] = attempt_target
                         load_factor += sol_aug[free_count] * update_eta
@@ -4302,11 +4284,13 @@ def run_static_nonlinear_displacement_control(
                         var line_search = (
                             iteration_algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
                         )
-                        var check_energy = attempt_test_mode == 3 and not is_predictor
+                        var check_updated_residual = (
+                            test_needs_updated_residual(attempt_test_mode) and not is_predictor
+                        )
                         var check_bfgs_residual = (
                             bfgs and checks_residual and not is_predictor and not refresh_tangent
                         )
-                        if line_search or check_energy or check_bfgs_residual:
+                        if line_search or check_updated_residual or check_bfgs_residual:
                             _static_displacement_control_residual(
                                 typed_nodes,
                                 typed_elements,
@@ -4388,16 +4372,13 @@ def run_static_nonlinear_displacement_control(
                                 penalty.subtract_force(u, updated_rhs_aug, free)
                         if line_search:
                             var s0 = -dot_float64_contiguous(sol_aug, rhs_aug, free_count + 1)
-                            var probe_norm = 0.0
-                            if abs(s0) > 0.0 and (
-                                attempt_test_mode != NonlinearTestTypeTag.RelativeNormDispIncr
-                                or not relative_disp_test.accepts(
-                                    relative_disp_test.norm(sol_aug, free_count),
-                                    probe_norm,
-                                    1,
-                                    10,
-                                    attempt_tol,
-                                )
+                            if s0 != 0.0 and line_search_required(
+                                attempt_test_mode,
+                                test_options,
+                                sol_aug,
+                                updated_rhs_aug,
+                                free_count,
+                                attempt_tol,
                             ):
                                 var search = LineSearch(
                                     attempt_line_search,
@@ -4507,27 +4488,6 @@ def run_static_nonlinear_displacement_control(
                             break
                         if iteration_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
                             krylov_history.push(krylov_base_sol_aug, sol_aug, free_count + 1)
-                        var disp_incr_norm = sqrt(sum_sq_float64_contiguous(sol_aug, free_count))
-                        var converged_iter = attempt_test_mode == 0 and max_diff <= attempt_tol
-                        if attempt_test_mode == 1:
-                            converged_iter = disp_incr_norm <= attempt_tol
-                        elif (
-                            attempt_test_mode == NonlinearTestTypeTag.RelativeNormDispIncr
-                            and not is_predictor
-                        ):
-                            converged_iter = relative_disp_test.accepts(
-                                relative_disp_test.norm(sol_aug, free_count),
-                                first_disp_norm,
-                                iter_idx,
-                                attempt_max_iters,
-                                attempt_tol,
-                            )
-                        elif attempt_test_mode == 3:
-                            converged_iter = check_energy and (
-                                0.5
-                                * abs(dot_float64_contiguous(sol_aug, updated_rhs_aug, free_count))
-                                <= attempt_tol
-                            )
                         if do_profile:
                             var t_iter_end = Int(perf_counter_ns())
                             var iter_end_us = (t_iter_end - t0) // 1000
@@ -4546,7 +4506,7 @@ def run_static_nonlinear_displacement_control(
                             if not refresh_tangent:
                                 var result = bfgs_history.test(
                                     attempt_test_mode,
-                                    relative_disp_test,
+                                    test_options,
                                     sol_aug,
                                     updated_rhs_aug,
                                     free_count,
@@ -4558,10 +4518,21 @@ def run_static_nonlinear_displacement_control(
                                     converged = result > 0
                                     converged_iters = iter_idx
                                     break
-                        elif converged_iter and (not broyden or not refresh_tangent):
-                            converged_iters = iter_idx
-                            converged = True
-                            break
+                        elif not checks_residual and (not broyden or not refresh_tangent):
+                            var result = test_state.evaluate(
+                                attempt_test_mode,
+                                test_options,
+                                sol_aug,
+                                updated_rhs_aug,
+                                free_count,
+                                iter_idx,
+                                attempt_max_iters,
+                                attempt_tol,
+                            )
+                            if result != -1:
+                                converged_iters = iter_idx
+                                converged = result > 0
+                                break
                     if converged:
                         step_accepted_attempt = attempt
                         break
@@ -4625,8 +4596,8 @@ def run_static_nonlinear_displacement_control(
             if reuse_loaded_beam_state:
                 var accepted_test = retry_test_modes[step_accepted_attempt]
                 var reuse_trial_state = (
-                    accepted_test == 2
-                    or accepted_test == 3
+                    accepted_test == NonlinearTestTypeTag.NormUnbalance
+                    or test_needs_updated_residual(accepted_test)
                     or (
                         retry_algorithm_tags[step_accepted_attempt]
                         == AnalysisAlgorithmTag.NewtonLineSearch

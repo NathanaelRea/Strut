@@ -1,5 +1,5 @@
 from solver.run_case.nonlinear_line_search import LineSearchKind, LineSearchOptions
-from solver.run_case.nonlinear_convergence import RelativeNormDispIncrOptions
+from solver.run_case.nonlinear_convergence import ConvergenceTestOptions
 from solver.run_case.analysis.hs_constraint import HSConstraint
 from materials.pressure_depend_multi_yield import PressureDependMultiYieldDef
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
@@ -929,7 +929,7 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
     var tol: Float64
     var test_type: String
     var test_type_tag: Int
-    var relative_disp_test: RelativeNormDispIncrOptions
+    var test_options: ConvergenceTestOptions
     var step_retry_enabled: Bool
     var step_retry_restore_primary_after_success: Bool
     var step_retry_continue_after_failure: Bool
@@ -1002,7 +1002,7 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
         self.tol = 1.0e-10
         self.test_type = "NormUnbalance"
         self.test_type_tag = NonlinearTestTypeTag.NormUnbalance
-        self.relative_disp_test = RelativeNormDispIncrOptions(2, 0)
+        self.test_options = ConvergenceTestOptions(2, 0)
         self.step_retry_enabled = False
         self.step_retry_restore_primary_after_success = True
         self.step_retry_continue_after_failure = False
@@ -1047,7 +1047,7 @@ struct SolverAttemptInput(ImplicitlyCopyable, Movable):
     var krylov_max_dim: Int
     var test_type: String
     var test_type_tag: Int
-    var relative_disp_test: RelativeNormDispIncrOptions
+    var test_options: ConvergenceTestOptions
     var max_iters: Int
     var tol: Float64
 
@@ -1061,7 +1061,7 @@ struct SolverAttemptInput(ImplicitlyCopyable, Movable):
         self.krylov_max_dim = 0
         self.test_type = "NormUnbalance"
         self.test_type_tag = NonlinearTestTypeTag.NormUnbalance
-        self.relative_disp_test = RelativeNormDispIncrOptions(2, 0)
+        self.test_options = ConvergenceTestOptions(2, 0)
         self.max_iters = 20
         self.tol = 1.0e-10
 
@@ -1861,6 +1861,20 @@ def nonlinear_test_type_tag(test_type_name: String) -> Int:
         return NonlinearTestTypeTag.RelativeNormDispIncr
     if test_type_name == "EnergyIncr":
         return NonlinearTestTypeTag.EnergyIncr
+    if test_type_name == "MaxDispIncr":
+        return NonlinearTestTypeTag.MaxDispIncr
+    if test_type_name == "RelativeNormUnbalance":
+        return NonlinearTestTypeTag.RelativeNormUnbalance
+    if test_type_name == "RelativeEnergyIncr":
+        return NonlinearTestTypeTag.RelativeEnergyIncr
+    if test_type_name == "RelativeTotalNormDispIncr":
+        return NonlinearTestTypeTag.RelativeTotalNormDispIncr
+    if test_type_name == "FixedNumIter":
+        return NonlinearTestTypeTag.FixedNumIter
+    if test_type_name == "NormDispAndUnbalance":
+        return NonlinearTestTypeTag.NormDispAndUnbalance
+    if test_type_name == "NormDispOrUnbalance":
+        return NonlinearTestTypeTag.NormDispOrUnbalance
     return NonlinearTestTypeTag.Unknown
 
 
@@ -2195,21 +2209,40 @@ def _line_search_options(doc: JsonDocument, index: Int, options: Int) raises -> 
     )
 
 
-def _relative_disp_test_options(
-    doc: JsonDocument, index: Int, defaults: RelativeNormDispIncrOptions
-) raises -> RelativeNormDispIncrOptions:
+def _test_options(
+    doc: JsonDocument, index: Int, tag: Int, defaults: ConvergenceTestOptions
+) raises -> ConvergenceTestOptions:
     var print_flag = _json_get_int(doc, index, "test_print_flag", defaults.print_flag)
     var norm_type = defaults.norm_type
+    var max_incr = _json_get_int(doc, index, "test_max_incr", defaults.max_incr)
+    var max_tol = defaults.max_tol
     var extra_args = _json_key(doc, index, "test_extra_args")
     if extra_args >= 0:
+        var length = _json_expect_array_len(doc, extra_args, "test_extra_args")
         norm_type = 2
-        if _json_expect_array_len(doc, extra_args, "test_extra_args") > 0:
+        if length > 0:
             var arg = doc.array_item(extra_args, 0)
             if doc.node_tag(arg) == JsonValueTag.String:
                 norm_type = atol(StringSpan(doc.node_text(arg)))
             else:
                 norm_type = _json_int_value(doc, arg, "test_extra_args[0]")
-    return RelativeNormDispIncrOptions(norm_type, print_flag)
+        if length > 1 and (
+            tag == NonlinearTestTypeTag.NormDispIncr
+            or tag == NonlinearTestTypeTag.NormUnbalance
+            or tag == NonlinearTestTypeTag.EnergyIncr
+        ):
+            var arg = doc.array_item(extra_args, 1)
+            if doc.node_tag(arg) == JsonValueTag.String:
+                max_tol = atof(StringSpan(doc.node_text(arg)))
+            else:
+                max_tol = _json_number_value(doc, arg, "test_extra_args[1]")
+    return ConvergenceTestOptions(
+        norm_type,
+        print_flag,
+        _json_get_float(doc, index, "test_unbalance_tol", defaults.unbalance_tol),
+        max_incr,
+        max_tol,
+    )
 
 
 def _json_get_float_alias2(
@@ -2513,13 +2546,9 @@ def parse_analysis_input_from_native(
         abort("analysis rel_tol is unsupported")
     analysis.test_type = _json_get_string(doc, analysis_index, "test_type", "NormUnbalance")
     analysis.test_type_tag = nonlinear_test_type_tag(analysis.test_type)
-    if (
-        analysis.test_type_tag == NonlinearTestTypeTag.RelativeNormDispIncr
-        or analysis.algorithm == "BFGS"
-    ):
-        analysis.relative_disp_test = _relative_disp_test_options(
-            doc, analysis_index, analysis.relative_disp_test
-        )
+    analysis.test_options = _test_options(
+        doc, analysis_index, analysis.test_type_tag, analysis.test_options
+    )
 
     var step_retry_index = _json_key(doc, analysis_index, "step_retry")
     analysis.step_retry_restore_primary_after_success = _json_get_bool(
@@ -2709,13 +2738,13 @@ def parse_analysis_input_from_native(
                 doc, attempt_index, "test_type", analysis.test_type
             )
             attempt.test_type_tag = nonlinear_test_type_tag(attempt.test_type)
-            if (
-                attempt.test_type_tag == NonlinearTestTypeTag.RelativeNormDispIncr
-                or attempt.algorithm == "BFGS"
-            ):
-                attempt.relative_disp_test = _relative_disp_test_options(
-                    doc, attempt_index, analysis.relative_disp_test
-                )
+            var test_defaults = (
+                analysis.test_options if attempt.test_type_tag
+                == analysis.test_type_tag else ConvergenceTestOptions()
+            )
+            attempt.test_options = _test_options(
+                doc, attempt_index, attempt.test_type_tag, test_defaults
+            )
             attempt.max_iters = _json_get_int(doc, attempt_index, "max_iters", analysis.max_iters)
             attempt.tol = _json_get_float(doc, attempt_index, "tol", analysis.tol)
             if _json_has_key(doc, attempt_index, "rel_tol"):
@@ -2746,7 +2775,7 @@ def parse_analysis_input_from_native(
     )
     primary_attempt.test_type = analysis.test_type
     primary_attempt.test_type_tag = analysis.test_type_tag
-    primary_attempt.relative_disp_test = analysis.relative_disp_test
+    primary_attempt.test_options = analysis.test_options
     primary_attempt.max_iters = analysis.max_iters
     primary_attempt.tol = analysis.tol
     solver_chain_pool.append(primary_attempt^)

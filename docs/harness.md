@@ -92,7 +92,7 @@ Minimum required fields (v1.0):
     - Load control: `{ type: "LoadControl" }` (default)
     - Displacement control: `{ type: "DisplacementControl", node, dof, du? | targets?, cutback?, max_cutbacks?, min_du? }`
     - `algorithm`: `"Newton"` (default), `"ModifiedNewton"`, `"ModifiedNewtonInitial"`, `"Broyden"`, `"BFGS"`, `"KrylovNewton"`, or `"NewtonLineSearch"`
-    - `test_type`: `"NormUnbalance"` (default), `"NormDispIncr"`, `"NormUnbalance"`, or `"EnergyIncr"`
+    - `test_type` selects a nonlinear convergence test from the list below.
     - optional fallback controls:
       - `fallback_algorithm: "Newton" | "ModifiedNewton" | "ModifiedNewtonInitial"`
       - `fallback_test_type`, `fallback_tol`, `fallback_rel_tol`, `fallback_max_iters`
@@ -100,10 +100,15 @@ Minimum required fields (v1.0):
   - `transient_nonlinear` requires `dt > 0` and supports:
     - `integrator: { type: "Newmark", gamma?, beta? }`
     - `algorithm`: accepts the same algorithms as `static_nonlinear`
-    - `test_type: "NormUnbalance"` (default), `"NormDispIncr"`, `"NormUnbalance"`, or `"EnergyIncr"`
+    - `test_type` selects a nonlinear convergence test from the list below.
     - optional fallback controls:
       - `fallback_algorithm: "Newton" | "ModifiedNewton" | "ModifiedNewtonInitial" | "Broyden" | "NewtonLineSearch"`
       - `fallback_test_type`, `fallback_tol`, `fallback_rel_tol`, `fallback_max_iters`
+  - Both nonlinear analyses accept `NormUnbalance` (default), `NormDispIncr`, `EnergyIncr`, `RelativeNormDispIncr`, `RelativeNormUnbalance`, `RelativeEnergyIncr`, `RelativeTotalNormDispIncr`, `FixedNumIter`, `NormDispAndUnbalance`, and `NormDispOrUnbalance`.
+    - Set `test_extra_args` to `[normType]` to choose the norm order (default 2). A nonpositive order selects the infinity norm. The three absolute tests also accept `[normType, maxTol]`.
+    - Set `test_unbalance_tol` for the second tolerance in a combined test. Its optional `test_max_incr` defaults to `max_iters`.
+    - `FixedNumIter` uses `max_iters` as its target. Print flags 5 and 6 allow other tests to accept a step when the iteration or increase limit is reached.
+    - JSON also accepts `MaxDispIncr`, equivalent to `NormDispIncr` with the infinity norm. The corresponding OpenSees Tcl syntax is `test NormDispIncr tol maxIters printFlag 0`.
   - `NewtonLineSearch` accepts `algorithm_options.type` (`InitialInterpolated`, `Bisection`, `Secant`, or `RegulaFalsi`), `tol` (default 0.8), `maxIter` (10), `minEta` (0.1), `maxEta` (10), and `pFlag` (1). `LinearInterpolated` is a Tcl alias for `RegulaFalsi`.
   - Both nonlinear analyses accept BFGS in `analysis.algorithm` or a `solver_chain` attempt. Set `algorithm_options.max_iters` to the maximum number of secant corrections per tangent cycle (default 10). The convergence test's `max_iters` limits tangent cycles.
   - BFGS accepts `algorithm_options.tangent` values `"current"` (default) and `"initial"`. Newmark also accepts `"secant"`, which uses the nodal mass and damping contributions to the tangent, plus constraint terms.

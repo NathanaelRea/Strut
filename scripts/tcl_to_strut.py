@@ -2008,28 +2008,23 @@ class TclStrutBuilder:
     def _parse_test_settings(
         self, command_words: tuple[str, ...]
     ) -> Optional[dict[str, Any]]:
-        if not command_words or command_words[0] != "test" or len(command_words) < 4:
+        if not command_words or command_words[0] != "test" or len(command_words) < 3:
             return None
-        try:
-            settings: dict[str, Any] = {
-                "fallback_test_type": command_words[1],
-                "fallback_tol": self._resolve_numeric_token(command_words[2]),
-                "fallback_max_iters": int(
-                    self._resolve_numeric_token(command_words[3])
-                ),
-            }
-        except (ValueError, tkinter.TclError):
+        args = tuple(self._resolve_variable_token(token) for token in command_words[1:])
+        # Static inspection of retry bodies can precede their variable assignments.
+        if any("$" in arg or arg.startswith("[") for arg in args):
             return None
-        if len(command_words) >= 5:
-            try:
-                settings["fallback_test_print_flag"] = int(
-                    self._resolve_numeric_token(command_words[4])
-                )
-            except (ValueError, tkinter.TclError):
-                return None
-        if len(command_words) > 5:
-            settings["fallback_test_extra_args"] = list(command_words[5:])
-        return settings
+        test = self._convergence_test(args)
+        return {
+            (
+                "fallback_test_type"
+                if key == "type"
+                else f"fallback_{key}"
+                if key in {"tol", "max_iters"}
+                else f"fallback_test_{key}"
+            ): value
+            for key, value in test.items()
+        }
 
     def _parse_algorithm_settings(
         self, command_words: tuple[str, ...]
@@ -6481,19 +6476,85 @@ class TclStrutBuilder:
         self.system_options = list(args[1:])
         return ""
 
+    def _convergence_test(self, args: tuple[str, ...]) -> dict[str, Any]:
+        if not args:
+            raise self._error("test type is required", "test", args)
+        name, *values = args
+        combined = name in {"NormDispAndUnbalance", "NormDispOrUnbalance"}
+        absolute = name in {"NormDispIncr", "NormUnbalance", "EnergyIncr"}
+        fixed = name == "FixedNumIter"
+        if not (
+            combined
+            or absolute
+            or fixed
+            or name
+            in {
+                "RelativeNormDispIncr",
+                "RelativeNormUnbalance",
+                "RelativeEnergyIncr",
+                "RelativeTotalNormDispIncr",
+            }
+        ):
+            raise self._error(f"unsupported convergence test `{name}`", "test", args)
+        required = 3 if combined else 1 if fixed else 2
+        optional = 3
+        if not required <= len(values) <= required + optional:
+            signature = (
+                "dispTol unbalanceTol maxIters ?printFlag? ?normType? ?maxIncr?"
+                if combined
+                else "maxIters ?printFlag? ?normType? ?maxTol?"
+                if fixed
+                else "tol maxIters ?printFlag? ?normType? ?maxTol?"
+            )
+            raise self._error(f"test {name} expects {signature}", "test", args)
+        try:
+            test: dict[str, Any] = {
+                "type": name,
+                "tol": 0.0 if fixed else self.interp.tk.getdouble(values[0]),
+                "max_iters": self.interp.tk.getint(values[required - 1]),
+            }
+            if combined:
+                test["unbalance_tol"] = self.interp.tk.getdouble(values[1])
+            if len(values) > required:
+                test["print_flag"] = self.interp.tk.getint(values[required])
+            if len(values) > required + 1:
+                self.interp.tk.getint(values[required + 1])
+                test["extra_args"] = [values[required + 1]]
+            if len(values) > required + 2:
+                last = values[required + 2]
+                if combined:
+                    test["max_incr"] = self.interp.tk.getint(last)
+                else:
+                    self.interp.tk.getdouble(last)
+                    # In Tcl, only the absolute tests pass maxTol to the test object.
+                    if absolute:
+                        test["extra_args"].append(last)
+        except (ValueError, tkinter.TclError):
+            raise self._error(f"invalid numeric argument for test {name}", "test", args)
+        if test["max_iters"] <= 0 or (not fixed and test["tol"] == 0.0):
+            raise self._error(
+                f"test {name} requires positive maxIters and nonzero tolerance",
+                "test",
+                args,
+            )
+        return test
+
     def _cmd_test(self, *args: str) -> str:
-        if len(args) < 3:
-            raise self._error("test expects type tol maxIters", "test", args)
-        self.current_test = {
-            "type": args[0],
-            "tol": float(args[1]),
-            "max_iters": int(float(args[2])),
-        }
-        if len(args) >= 4:
-            self.current_test["print_flag"] = int(float(args[3]))
-        if len(args) > 4:
-            self.current_test["extra_args"] = list(args[4:])
+        self.current_test = self._convergence_test(args)
         return ""
+
+    def _apply_convergence_test(self, analysis: dict[str, Any]) -> None:
+        if self.current_test is None:
+            return
+        for key, value in self.current_test.items():
+            field = (
+                "test_type"
+                if key == "type"
+                else key
+                if key in {"tol", "max_iters"}
+                else f"test_{key}"
+            )
+            analysis[field] = value.copy() if isinstance(value, list) else value
 
     def _cmd_algorithm(self, *args: str) -> str:
         if not args:
@@ -6614,7 +6675,7 @@ class TclStrutBuilder:
     def _solver_chain_primary_attempt(self, analysis: dict[str, Any]) -> dict[str, Any]:
         attempt: dict[str, Any] = {
             "algorithm": analysis.get("algorithm", "Newton"),
-            "test_type": analysis.get("test_type", "MaxDispIncr"),
+            "test_type": analysis.get("test_type", "NormUnbalance"),
             "max_iters": analysis.get("max_iters", 20),
             "tol": analysis.get("tol", 1.0e-10),
         }
@@ -6630,13 +6691,22 @@ class TclStrutBuilder:
                 "fallback_algorithm", analysis.get("algorithm", "Newton")
             ),
             "test_type": attempt.get(
-                "fallback_test_type", analysis.get("test_type", "MaxDispIncr")
+                "fallback_test_type", analysis.get("test_type", "NormUnbalance")
             ),
             "max_iters": attempt.get(
                 "fallback_max_iters", analysis.get("max_iters", 20)
             ),
             "tol": attempt.get("fallback_tol", analysis.get("tol", 1.0e-10)),
         }
+        for field in (
+            "test_print_flag",
+            "test_extra_args",
+            "test_unbalance_tol",
+            "test_max_incr",
+        ):
+            value = attempt.get(f"fallback_{field}")
+            if value is not None and (field != "test_print_flag" or value != 0):
+                retry_attempt[field] = value
         if "fallback_broyden_count" in attempt:
             retry_attempt["algorithm_options"] = {
                 "max_iters": attempt["fallback_broyden_count"]
@@ -6802,14 +6872,7 @@ class TclStrutBuilder:
                 analysis["algorithm"] = self.algorithm_name
             if self.algorithm_options is not None:
                 analysis["algorithm_options"] = dict(self.algorithm_options)
-            if self.current_test is not None:
-                analysis["test_type"] = self.current_test["type"]
-                analysis["tol"] = self.current_test["tol"]
-                analysis["max_iters"] = self.current_test["max_iters"]
-                if "print_flag" in self.current_test:
-                    analysis["test_print_flag"] = self.current_test["print_flag"]
-                if "extra_args" in self.current_test:
-                    analysis["test_extra_args"] = list(self.current_test["extra_args"])
+            self._apply_convergence_test(analysis)
             if self.system_handler is not None:
                 analysis["system"] = self.system_handler
                 if self.system_options:
@@ -6973,18 +7036,7 @@ class TclStrutBuilder:
                 stage["analysis"]["algorithm"] = self.algorithm_name
             if self.algorithm_options is not None:
                 stage["analysis"]["algorithm_options"] = dict(self.algorithm_options)
-            if self.current_test is not None:
-                stage["analysis"]["test_type"] = self.current_test["type"]
-                stage["analysis"]["tol"] = self.current_test["tol"]
-                stage["analysis"]["max_iters"] = self.current_test["max_iters"]
-                if "print_flag" in self.current_test:
-                    stage["analysis"]["test_print_flag"] = self.current_test[
-                        "print_flag"
-                    ]
-                if "extra_args" in self.current_test:
-                    stage["analysis"]["test_extra_args"] = list(
-                        self.current_test["extra_args"]
-                    )
+            self._apply_convergence_test(stage["analysis"])
             if step_retry is not None and step_retry.attempts:
                 stage["analysis"]["solver_chain"] = [
                     self._solver_chain_primary_attempt(stage["analysis"]),
