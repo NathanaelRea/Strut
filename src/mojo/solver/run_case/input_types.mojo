@@ -15,6 +15,7 @@ from elements.continuum import continuum_nodes
 from materials.drucker_prager import DruckerPragerDefinition
 from std.collections import Array, List
 from std.pathlib import Path
+from std.memory import ArcPointer
 from std.os import abort
 from elements.hinge_radau2d import HingeRadau2d
 from elements.force_beam_column_cbdi import CbdiSettings
@@ -27,6 +28,9 @@ from elements.friction_model import FrictionModel, FrictionModelTag
 from elements.mvlem import MVLEMFiber, MVLEMGeometry
 from json_native import JsonDocument, JsonValueTag
 from materials.uniaxial.core import UniMaterialDef
+from materials.uniaxial.reinforcing_steel import ReinforcingSteelHistory
+from materials.uniaxial.pinching4 import Pinching4History
+from materials.uniaxial.multilinear import StressStrainPoint, elastic_multilinear_response
 from strut_io import CaseSourceInfo, read_text_native
 from solver.time_series import TimeSeriesInput, find_time_series_input
 from tag_types import (
@@ -359,6 +363,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var drucker_prager: Optional[DruckerPragerDefinition]
     var cross_anisotropic: Array[Float64, 5]
     var viscous_coefficient: Float64
+    var elastic_negative_modulus: Optional[Float64]
     var viscous_exponent: Float64
     var pimy_index: Int
     var pdmy_index: Int
@@ -395,6 +400,9 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var ent_a: Float64
     var ent_b: Float64
     var parallel_components: Optional[List[ParallelComponentInput]]
+    var series_iterations: Int
+    var series_tolerance: Float64
+    var initial_offset: Float64
     var direct_uniaxial_def: UniMaterialDef
     var fsam: Optional[FSAMInput]
 
@@ -439,6 +447,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.drucker_prager = None
         self.cross_anisotropic = Array[Float64, 5](fill=0.0)
         self.viscous_coefficient = 0.0
+        self.elastic_negative_modulus = None
         self.viscous_exponent = 1.0
         self.pimy_index = -1
         self.pdmy_index = -1
@@ -474,6 +483,9 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.ent_a = 0.0
         self.ent_b = 1.0
         self.parallel_components = None
+        self.series_iterations = 1
+        self.series_tolerance = 1.0e-10
+        self.initial_offset = 0.0
         self.direct_uniaxial_def = UniMaterialDef()
         self.fsam = None
         self.has_r0 = False
@@ -517,6 +529,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.drucker_prager = copy.drucker_prager
         self.cross_anisotropic = copy.cross_anisotropic.copy()
         self.viscous_coefficient = copy.viscous_coefficient
+        self.elastic_negative_modulus = copy.elastic_negative_modulus
         self.viscous_exponent = copy.viscous_exponent
         self.pimy_index = copy.pimy_index
         self.pdmy_index = copy.pdmy_index
@@ -552,6 +565,9 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.ent_a = copy.ent_a
         self.ent_b = copy.ent_b
         self.parallel_components = copy.parallel_components.copy()
+        self.series_iterations = copy.series_iterations
+        self.series_tolerance = copy.series_tolerance
+        self.initial_offset = copy.initial_offset
         self.direct_uniaxial_def = copy.direct_uniaxial_def
         self.fsam = copy.fsam
         self.has_r0 = copy.has_r0
@@ -2105,7 +2121,205 @@ def _required_material_param(doc: JsonDocument, params: Int, key: StringSpan) ra
     return _json_number_value(doc, _json_require_key(doc, params, key), String(key))
 
 
+def _read_material_values(
+    doc: JsonDocument, params: Int, kind: String, expected: Int, alternate: Int = -1
+) raises -> List[Float64]:
+    var values_node = _json_key(doc, params, "values")
+    var count = _json_expect_array_len(doc, values_node, kind + " values")
+    if count != expected and count != alternate:
+        if alternate >= 0:
+            raise Error(
+                kind + " expects " + String(expected) + " or " + String(alternate) + " values"
+            )
+        raise Error(kind + " expects " + String(expected) + " values")
+    var values = List[Float64](capacity=count)
+    for i in range(count):
+        values.append(_json_number_value(doc, doc.array_item(values_node, i), kind))
+    return values^
+
+
 def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises -> UniMaterialDef:
+    if kind == "ElasticMultiLinear" or kind == "MultiLinear":
+        var strains = _json_key(doc, params, "strains")
+        var stresses = _json_key(doc, params, "stresses")
+        var count = _json_expect_array_len(doc, strains, kind + " strains")
+        if count < 2 or _json_expect_array_len(doc, stresses, kind + " stresses") != count:
+            raise Error(kind + " requires equal strain and stress arrays with at least two points")
+        var points = List[StressStrainPoint](capacity=count)
+        for i in range(count):
+            var strain = _json_number_value(doc, doc.array_item(strains, i), kind + " strain")
+            var stress = _json_number_value(doc, doc.array_item(stresses, i), kind + " stress")
+            if i > 0 and strain <= points[i - 1].strain:
+                raise Error(kind + " requires strictly increasing strain points")
+            points.append(StressStrainPoint(strain, stress))
+        var definition: UniMaterialDef
+        if kind == "ElasticMultiLinear":
+            var segment = 0
+            var response = elastic_multilinear_response(points, segment, 0.0, 0.0)
+            definition = UniMaterialDef(
+                UniMaterialTypeTag.ElasticMultiLinear,
+                response[1],
+                _json_get_float(doc, params, "eta", 0.0),
+                Float64(segment),
+                0.0,
+            )
+        else:
+            if points[0].strain <= 0.0:
+                raise Error("MultiLinear requires a positive first strain point")
+            definition = UniMaterialDef(
+                UniMaterialTypeTag.MultiLinear,
+                points[0].stress / points[0].strain,
+                0.0,
+                0.0,
+                0.0,
+            )
+        definition.points = ArcPointer(points^)
+        return definition^
+    if kind == "ElasticPPGap":
+        var modulus = _required_material_param(doc, params, "E")
+        var yield_stress = _required_material_param(doc, params, "Fy")
+        var gap = _required_material_param(doc, params, "gap")
+        var hardening = _json_get_float(doc, params, "eta", 0.0)
+        if modulus == 0.0:
+            if yield_stress == 0.0:
+                raise Error("ElasticPPGap requires nonzero E or Fy")
+            modulus = abs(yield_stress) / 0.002
+        if hardening >= 1.0:
+            hardening = 0.0
+        var definition = UniMaterialDef(
+            UniMaterialTypeTag.ElasticPPGap, modulus, yield_stress, gap, hardening
+        )
+        if _json_get_bool(doc, params, "damage", False):
+            definition.p4 = 1.0
+        return definition^
+    if kind == "Pinching4":
+        var values = _read_material_values(doc, params, kind, 27, 38)
+        var mode = _json_get_string(doc, params, "damage", "")
+        if mode != "cycle" and mode != "energy":
+            raise Error("Pinching4 damage must be cycle or energy")
+        var history = Pinching4History(values, mode == "cycle")
+        var definition = UniMaterialDef(
+            UniMaterialTypeTag.Pinching4,
+            history.initial_tangent,
+            1.0 if mode == "cycle" else 0.0,
+            0.0,
+            0.0,
+        )
+        definition.parameters = ArcPointer(values^)
+        return definition^
+    if kind == "ReinforcingSteel":
+        var values = _read_material_values(doc, params, kind, 6, 19)
+        if len(values) == 6:
+            var defaults: List[Float64] = [
+                0.0,
+                0.0,
+                1.0,
+                1.0,
+                0.5,
+                0.0,
+                -4.46,
+                0.0,
+                1.0 / 3.0,
+                18.0,
+                4.0,
+                0.0,
+                0.01,
+            ]
+            for i in range(len(defaults)):
+                values.append(defaults[i])
+        if values[6] != 0.0 and values[6] != 1.0 and values[6] != 2.0:
+            raise Error("ReinforcingSteel buckling model must be 0, 1 or 2")
+        if values[6] == 2.0 and (values[8] < 0.75 or values[8] > 1.0):
+            raise Error("ReinforcingSteel -DMBuck alpha must be between 0.75 and 1.0")
+        var history = ReinforcingSteelHistory(values)
+        var definition = UniMaterialDef(
+            UniMaterialTypeTag.ReinforcingSteel,
+            history.natural_modulus,
+            0.0,
+            0.0,
+            0.0,
+        )
+        definition.parameters = ArcPointer(values^)
+        return definition^
+    if kind == "Concrete04":
+        var definition = UniMaterialDef(
+            UniMaterialTypeTag.Concrete04,
+            -abs(_required_material_param(doc, params, "fpc")),
+            -abs(_required_material_param(doc, params, "epsc0")),
+            -abs(_required_material_param(doc, params, "epscu")),
+            _required_material_param(doc, params, "Ec"),
+        )
+        definition.p4 = max(_json_get_float(doc, params, "ft", 0.0), 0.0)
+        definition.p5 = _json_get_float(doc, params, "etu", 0.0)
+        definition.p6 = _json_get_float(doc, params, "beta", 0.1)
+        return definition^
+    if kind == "Concrete06":
+        return UniMaterialDef(
+            UniMaterialTypeTag.Concrete06,
+            -abs(_required_material_param(doc, params, "fc")),
+            -abs(_required_material_param(doc, params, "eo")),
+            _required_material_param(doc, params, "r"),
+            _required_material_param(doc, params, "k"),
+            _required_material_param(doc, params, "alphaC"),
+            _required_material_param(doc, params, "fcr"),
+            _required_material_param(doc, params, "ecr"),
+            _required_material_param(doc, params, "b"),
+            _required_material_param(doc, params, "alphaT"),
+            0.0,
+            0.0,
+        )
+    if kind == "Steel4":
+        var values = _read_material_values(doc, params, kind, 25)
+        var definition = UniMaterialDef(UniMaterialTypeTag.Steel4, values[1], 0.0, 0.0, 0.0)
+        definition.parameters = ArcPointer(values^)
+        return definition^
+    if kind == "BoucWen":
+        return UniMaterialDef(
+            UniMaterialTypeTag.BoucWen,
+            _required_material_param(doc, params, "alpha"),
+            _required_material_param(doc, params, "k0"),
+            _required_material_param(doc, params, "n"),
+            _required_material_param(doc, params, "gamma"),
+            _required_material_param(doc, params, "beta"),
+            _required_material_param(doc, params, "A0"),
+            _required_material_param(doc, params, "deltaA"),
+            _required_material_param(doc, params, "deltaNu"),
+            _required_material_param(doc, params, "deltaEta"),
+            _json_get_float(doc, params, "tolerance", 1.0e-8),
+            Float64(_json_get_int(doc, params, "maxIterations", 20)),
+        )
+    if kind == "SelfCentering":
+        return UniMaterialDef(
+            UniMaterialTypeTag.SelfCentering,
+            _required_material_param(doc, params, "k1"),
+            _required_material_param(doc, params, "k2"),
+            _required_material_param(doc, params, "ActF"),
+            _required_material_param(doc, params, "beta"),
+            _json_get_float(doc, params, "SlipDef", 0.0),
+            _json_get_float(doc, params, "BearDef", 0.0),
+            _json_get_float(doc, params, "rBear", 0.0),
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        )
+    if kind == "HystereticSM":
+        var values = _read_material_values(doc, params, kind, 37)
+        var definition = UniMaterialDef(
+            UniMaterialTypeTag.HystereticSM, values[0] / values[1], 0.0, 0.0, 0.0
+        )
+        definition.parameters = ArcPointer(values^)
+        return definition^
+    if kind == "IMKBilin":
+        var values = _read_material_values(doc, params, kind, 21)
+        var definition = UniMaterialDef(UniMaterialTypeTag.IMKBilin, values[0], 0.0, 0.0, 0.0)
+        definition.parameters = ArcPointer(values^)
+        return definition^
+    if kind == "IMKPinching":
+        var values = _read_material_values(doc, params, kind, 25)
+        var definition = UniMaterialDef(UniMaterialTypeTag.IMKPinching, values[0], 0.0, 0.0, 0.0)
+        definition.parameters = ArcPointer(values^)
+        return definition^
     if kind == "Hardening":
         var modulus = _required_material_param(doc, params, "E")
         var yield_stress = _required_material_param(doc, params, "sigmaY")
@@ -3763,8 +3977,23 @@ def parse_case_input_native_from_source(
                 or parsed.type == "ElasticBilin"
                 or parsed.type == "Ratchet"
                 or parsed.type == "Hardening"
+                or parsed.type == "ElasticMultiLinear"
+                or parsed.type == "MultiLinear"
+                or parsed.type == "ElasticPPGap"
+                or parsed.type == "Pinching4"
+                or parsed.type == "ReinforcingSteel"
+                or parsed.type == "Concrete04"
+                or parsed.type == "Concrete06"
+                or parsed.type == "Steel4"
+                or parsed.type == "BoucWen"
+                or parsed.type == "SelfCentering"
+                or parsed.type == "HystereticSM"
+                or parsed.type == "IMKBilin"
+                or parsed.type == "IMKPinching"
             ):
                 parsed.direct_uniaxial_def = read_small_material_def(doc, params, parsed.type)
+                if parsed.type == "ElasticMultiLinear":
+                    parsed.viscous_coefficient = parsed.direct_uniaxial_def.p1
             if parsed.type == "FSAM":
                 parsed.fsam = FSAMInput(
                     _required_material_param(doc, params, "rho"),
@@ -3814,6 +4043,10 @@ def parse_case_input_native_from_source(
                 continue
             if _json_has_key(doc, params, "E"):
                 parsed.E = _json_get_float(doc, params, "E", 0.0)
+            if parsed.type == "Elastic":
+                parsed.viscous_coefficient = _json_get_float(doc, params, "eta", 0.0)
+                if _json_has_key(doc, params, "Eneg"):
+                    parsed.elastic_negative_modulus = _json_get_float(doc, params, "Eneg", parsed.E)
             if parsed.type == "DruckerPrager":
                 parsed.drucker_prager = DruckerPragerDefinition(
                     _json_get_float(doc, params, "bulk", 0.0),
@@ -3940,11 +4173,14 @@ def parse_case_input_native_from_source(
             if parsed.type == "ENT":
                 parsed.ent_a = _json_get_float(doc, params, "a", 0.0)
                 parsed.ent_b = _json_get_float(doc, params, "b", 1.0)
-            elif parsed.type == "Parallel":
+            elif parsed.type == "Parallel" or parsed.type == "Series":
                 var children = _json_key(doc, params, "materials")
-                var child_count = _json_expect_array_len(doc, children, "Parallel materials")
+                var child_count = _json_expect_array_len(doc, children, parsed.type + " materials")
                 if child_count == 0:
-                    abort("Parallel requires at least one child material")
+                    abort(parsed.type + " requires at least one child material")
+                if parsed.type == "Series":
+                    parsed.series_iterations = _json_get_int(doc, params, "maxIterations", 1)
+                    parsed.series_tolerance = _json_get_float(doc, params, "tolerance", 1.0e-10)
                 var factors = _json_key(doc, params, "factors")
                 var factor_count = _json_expect_array_len(doc, factors, "Parallel factors")
                 if factors >= 0 and factor_count != child_count:
@@ -3952,7 +4188,7 @@ def parse_case_input_native_from_source(
                 var components = List[ParallelComponentInput](capacity=child_count)
                 for j in range(child_count):
                     var child_id = _json_int_value(
-                        doc, doc.array_item(children, j), "Parallel child material"
+                        doc, doc.array_item(children, j), parsed.type + " child material"
                     )
                     var factor = 1.0
                     if factor_count > 0:
@@ -3961,6 +4197,10 @@ def parse_case_input_native_from_source(
                         )
                     components.append(ParallelComponentInput(child_id, factor))
                 parsed.parallel_components = components^
+            elif parsed.type == "InitStrainMaterial":
+                parsed.initial_offset = _required_material_param(doc, params, "epsInit")
+            elif parsed.type == "InitStressMaterial":
+                parsed.initial_offset = _required_material_param(doc, params, "sigInit")
             case_input.materials.append(parsed^)
 
     var friction_models = List[FrictionModel]()

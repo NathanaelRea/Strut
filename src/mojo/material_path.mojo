@@ -86,6 +86,19 @@ def _parse_material_input(doc: JsonDocument, material_index: Int) raises -> Mate
         or parsed.type == "ElasticBilin"
         or parsed.type == "Ratchet"
         or parsed.type == "Hardening"
+        or parsed.type == "ElasticMultiLinear"
+        or parsed.type == "MultiLinear"
+        or parsed.type == "ElasticPPGap"
+        or parsed.type == "Pinching4"
+        or parsed.type == "ReinforcingSteel"
+        or parsed.type == "Concrete04"
+        or parsed.type == "Concrete06"
+        or parsed.type == "Steel4"
+        or parsed.type == "BoucWen"
+        or parsed.type == "SelfCentering"
+        or parsed.type == "HystereticSM"
+        or parsed.type == "IMKBilin"
+        or parsed.type == "IMKPinching"
     ):
         parsed.direct_uniaxial_def = read_small_material_def(doc, params_index, parsed.type)
         return parsed^
@@ -169,6 +182,19 @@ def make_uniaxial_def(material: MaterialInput) raises -> UniMaterialDef:
         or mat_type == "ElasticBilin"
         or mat_type == "Ratchet"
         or mat_type == "Hardening"
+        or mat_type == "ElasticMultiLinear"
+        or mat_type == "MultiLinear"
+        or mat_type == "ElasticPPGap"
+        or mat_type == "Pinching4"
+        or mat_type == "ReinforcingSteel"
+        or mat_type == "Concrete04"
+        or mat_type == "Concrete06"
+        or mat_type == "Steel4"
+        or mat_type == "BoucWen"
+        or mat_type == "SelfCentering"
+        or mat_type == "HystereticSM"
+        or mat_type == "IMKBilin"
+        or mat_type == "IMKPinching"
     ):
         return material.direct_uniaxial_def
     if mat_type == "Steel02":

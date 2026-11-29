@@ -31,7 +31,12 @@ from materials import (
 from materials.fsam import FSAMParameters, FSAMState
 from materials.uniaxial.core import UniMaterialLeafState
 from materials.uniaxial.fatigue import FatigueParameters
-from materials.uniaxial.parallel import add_strain_limits, make_parallel_def
+from materials.uniaxial.parallel import (
+    add_strain_limits,
+    make_parallel_def,
+    make_series_def,
+    make_single_child_def,
+)
 from materials.uniaxial.min_max import StrainLimits
 from solver.assembly.surface_cache import SurfaceAssemblyCache
 from solver.dof import node_dof_index, require_dof_in_range
@@ -964,16 +969,30 @@ def _resolve_composite_definition(
 
     ref material = materials[material_id]
     index_by_id[material_id] = -2
-    if material.type == "MinMax":
+    if (
+        material.type == "MinMax"
+        or material.type == "TensionOnly"
+        or material.type == "InitStrainMaterial"
+        or material.type == "InitStressMaterial"
+    ):
         if material.base_material < 0:
-            abort("MinMax requires a base material")
+            abort(material.type + " requires a base material")
         var child_index = _resolve_composite_definition(
             material.base_material, materials, definitions, index_by_id
         )
         var definition = definitions[child_index]
-        add_strain_limits(
-            definition.strain_limits, StrainLimits(material.strain_min, material.strain_max)
-        )
+        if material.type == "MinMax":
+            add_strain_limits(
+                definition.strain_limits, StrainLimits(material.strain_min, material.strain_max)
+            )
+        elif material.type == "TensionOnly":
+            definition = make_single_child_def(UniMaterialTypeTag.TensionOnly, definition)
+        else:
+            var wrapper_type = (
+                UniMaterialTypeTag.InitStrain if material.type
+                == "InitStrainMaterial" else UniMaterialTypeTag.InitStress
+            )
+            definition = make_single_child_def(wrapper_type, definition, material.initial_offset)
         var index = len(definitions)
         definitions.append(definition)
         index_by_id[material_id] = index
@@ -991,7 +1010,12 @@ def _resolve_composite_definition(
         children.append(definitions[child_index])
         factors.append(component.factor)
     var index = len(definitions)
-    definitions.append(make_parallel_def(children, factors))
+    if material.type == "Series":
+        definitions.append(
+            make_series_def(children, material.series_iterations, material.series_tolerance)
+        )
+    else:
+        definitions.append(make_parallel_def(children, factors))
     index_by_id[material_id] = index
     return index
 
@@ -1071,7 +1095,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             ref components = mat.parallel_components.value()
             for j in range(len(components)):
                 components[j].material = _remap_compact_index_or_abort(
-                    components[j].material, material_index_by_raw_id, "Parallel child material"
+                    components[j].material, material_index_by_raw_id, mat.type + " child material"
                 )
         mat.id = i
         materials[i] = mat
@@ -1187,8 +1211,16 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         _ensure_id_slot(uniaxial_def_by_id, mid)
         var mat_type = mat.type
         if mat_type == "Elastic":
-            var E = mat.E
-            var mat_def = UniMaterialDef(UniMaterialTypeTag.Elastic, E, 0.0, 0.0, 0.0)
+            var negative_modulus = mat.E
+            if mat.elastic_negative_modulus:
+                negative_modulus = mat.elastic_negative_modulus.value()
+            var mat_def = UniMaterialDef(
+                UniMaterialTypeTag.Elastic,
+                mat.E,
+                mat.viscous_coefficient,
+                negative_modulus,
+                1.0 if negative_modulus != mat.E else 0.0,
+            )
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
             uniaxial_defs.append(mat_def)
         elif mat_type == "PySimple1" or mat_type == "TzSimple1" or mat_type == "QzSimple1":
@@ -1222,7 +1254,14 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             var mat_def = UniMaterialDef(UniMaterialTypeTag.ENT, mat.E, mat.ent_a, mat.ent_b, 0.0)
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
             uniaxial_defs.append(mat_def)
-        elif mat_type == "Parallel" or mat_type == "MinMax":
+        elif (
+            mat_type == "Parallel"
+            or mat_type == "MinMax"
+            or mat_type == "Series"
+            or mat_type == "TensionOnly"
+            or mat_type == "InitStrainMaterial"
+            or mat_type == "InitStressMaterial"
+        ):
             continue
         elif mat_type == "Viscous":
             if mat.viscous_exponent != 1.0:
@@ -1459,6 +1498,19 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "ElasticBilin"
             or mat_type == "Ratchet"
             or mat_type == "Hardening"
+            or mat_type == "ElasticMultiLinear"
+            or mat_type == "MultiLinear"
+            or mat_type == "ElasticPPGap"
+            or mat_type == "Pinching4"
+            or mat_type == "ReinforcingSteel"
+            or mat_type == "Concrete04"
+            or mat_type == "Concrete06"
+            or mat_type == "Steel4"
+            or mat_type == "BoucWen"
+            or mat_type == "SelfCentering"
+            or mat_type == "HystereticSM"
+            or mat_type == "IMKBilin"
+            or mat_type == "IMKPinching"
         ):
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
             uniaxial_defs.append(mat.direct_uniaxial_def)
@@ -1497,7 +1549,14 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         uniaxial_defs.append(mat_def)
 
     for i in range(len(materials)):
-        if materials[i].type == "Parallel" or materials[i].type == "MinMax":
+        if (
+            materials[i].type == "Parallel"
+            or materials[i].type == "MinMax"
+            or materials[i].type == "Series"
+            or materials[i].type == "TensionOnly"
+            or materials[i].type == "InitStrainMaterial"
+            or materials[i].type == "InitStressMaterial"
+        ):
             _ = _resolve_composite_definition(i, materials, uniaxial_defs, uniaxial_def_by_id)
 
     _write_run_progress(progress_path, "loading", "case", 0, 0, 2, load_step_count)
@@ -1918,6 +1977,11 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 abort("truss requires ndf=2, ndf=3, or ndf=6")
             if elem.area <= 0.0:
                 abort("truss requires area > 0")
+            if elem.type != "corotTruss" and elem.material >= 0:
+                ref material = typed_materials_by_id[elem.material]
+                elem.has_viscous_material = (
+                    material.type != "Viscous" and material.viscous_coefficient != 0.0
+                )
             if ndf == 2:
                 elem.dof_count = 4
                 _set_elem_dof(elem, 0, node_dof_index(elem.node_index_1, 1, ndf))
@@ -1947,7 +2011,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             for j in range(elem.material_count):
                 var id = _elem_material(elem, j)
                 if id >= 0 and id < len(typed_materials_by_id):
-                    if typed_materials_by_id[id].type == "Viscous":
+                    if typed_materials_by_id[id].viscous_coefficient != 0.0:
                         elem.has_viscous_material = True
             if elem.damp_material_count > 0 and elem.damp_material_count != elem.material_count:
                 abort("zeroLength dampMats/materials mismatch")
@@ -1960,6 +2024,11 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     abort("zeroLength damp material not found")
                 if damp_mat.type != "Elastic":
                     abort("zeroLength dampMats currently require Elastic materials")
+                if (
+                    damp_mat.elastic_negative_modulus
+                    and damp_mat.elastic_negative_modulus.value() != damp_mat.E
+                ):
+                    abort("zeroLength dampMats currently require symmetric Elastic stiffness")
             if elem.damping_tag >= 0:
                 if elem.damp_material_count > 0:
                     abort("zeroLength does not support both damp and dampMats")
@@ -2063,6 +2132,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 abort("twoNodeLink does not support dampMats")
             if elem.damping_tag >= 0:
                 abort("twoNodeLink does not support damp")
+            for j in range(elem.material_count):
+                var id = _elem_material(elem, j)
+                if id >= 0 and typed_materials_by_id[id].viscous_coefficient != 0.0:
+                    elem.has_viscous_material = True
             elem.dof_count = link_element_dof_count(ndm, ndf)
             for d in range(elem.dir_count):
                 _set_elem_dir(
@@ -2544,6 +2617,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     if (
                         mat_def.mat_type == UniMaterialTypeTag.Viscous
                         or mat_def.mat_type == UniMaterialTypeTag.ViscousDamper
+                        or typed_materials_by_id[mat_id].viscous_coefficient != 0.0
                     ):
                         abort("CoupledZeroLength requires a rate-independent material")
                     point.coupled_force = CoupledForceHistory()
@@ -2595,7 +2669,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     if definition_index < 0:
                         abort("FSAM constituents must be uniaxial materials")
                     var definition = uniaxial_defs[definition_index]
-                    if definition.mat_type == UniMaterialTypeTag.Parallel:
+                    if definition.components:
                         abort("FSAM requires individual uniaxial constituent materials")
                     constituents.append(definition)
                 var concrete = constituents[2]

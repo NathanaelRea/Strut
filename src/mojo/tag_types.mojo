@@ -211,6 +211,23 @@ struct UniMaterialTypeTag:
     comptime ElasticBilin = 16
     comptime Ratchet = 17
     comptime Steel01Thermal = 19
+    comptime Series = 24
+    comptime TensionOnly = 25
+    comptime InitStrain = 26
+    comptime InitStress = 27
+    comptime ElasticMultiLinear = 28
+    comptime MultiLinear = 29
+    comptime ElasticPPGap = 30
+    comptime Pinching4 = 31
+    comptime ReinforcingSteel = 32
+    comptime Concrete04 = 33
+    comptime Concrete06 = 34
+    comptime Steel4 = 35
+    comptime BoucWen = 36
+    comptime SelfCentering = 37
+    comptime HystereticSM = 38
+    comptime IMKBilin = 39
+    comptime IMKPinching = 40
 
 
 struct NonlinearAlgorithmMode:
