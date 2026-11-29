@@ -579,6 +579,7 @@ class TclStrutBuilder:
         self.material_stages: dict[int, int] = {}
         self.bounding_cam_clay_stage: int | None = None
         self.cyc_liq_cp_stage: int | None = None
+        self.cyc_liq_cpsp_stage: int | None = None
         self.j2_cyclic_bounding_surface_stage: int | None = None
         self.soil_parameter_updates: list[dict] = []
         self.permeability_parameters: dict[int, tuple[int, str]] = {}
@@ -1917,6 +1918,8 @@ class TclStrutBuilder:
             or self.last_stage.get("bounding_cam_clay_stage")
             != stage.get("bounding_cam_clay_stage")
             or self.last_stage.get("cyc_liq_cp_stage") != stage.get("cyc_liq_cp_stage")
+            or self.last_stage.get("cyc_liq_cpsp_stage")
+            != stage.get("cyc_liq_cpsp_stage")
             or self.last_stage.get("j2_cyclic_bounding_surface_stage")
             != stage.get("j2_cyclic_bounding_surface_stage")
             or "contact_friction" in stage
@@ -3211,6 +3214,39 @@ class TclStrutBuilder:
                     "id": tag,
                     "type": material_type,
                     "params": dict(zip(keys, map(float, args[2:]))),
+                }
+            )
+            return ""
+        if material_type == "CycLiqCPSP":
+            keys = (
+                "G0",
+                "kappa",
+                "h",
+                "Mfc",
+                "dre1",
+                "dre2",
+                "rdr",
+                "eta",
+                "dir",
+                "lamdac",
+                "ksi",
+                "e0",
+                "nb",
+                "nd",
+                "ein",
+                "rho",
+            )
+            if len(args) < 17:
+                raise self._error(
+                    "CycLiqCPSP requires tag, G0, kappa, h, Mfc, dre1, dre2, rdr, eta, dir, lamdac, ksi, e0, nb, nd and ein",
+                    "nDMaterial",
+                    args,
+                )
+            self._upsert_material(
+                {
+                    "id": tag,
+                    "type": material_type,
+                    "params": dict(zip(keys, map(float, args[2:18]))),
                 }
             )
             return ""
@@ -8407,7 +8443,7 @@ class TclStrutBuilder:
                 or (
                     self.integrator["type"] == "DisplacementControl"
                     and any(
-                        material["type"] == "CycLiqCP"
+                        material["type"] in {"CycLiqCP", "CycLiqCPSP"}
                         for material in self.materials_by_id.values()
                     )
                 )
@@ -8606,6 +8642,8 @@ class TclStrutBuilder:
             stage["bounding_cam_clay_stage"] = self.bounding_cam_clay_stage
         if self.cyc_liq_cp_stage is not None:
             stage["cyc_liq_cp_stage"] = self.cyc_liq_cp_stage
+        if self.cyc_liq_cpsp_stage is not None:
+            stage["cyc_liq_cpsp_stage"] = self.cyc_liq_cpsp_stage
         if self.j2_cyclic_bounding_surface_stage is not None:
             stage["j2_cyclic_bounding_surface_stage"] = (
                 self.j2_cyclic_bounding_surface_stage
@@ -8765,6 +8803,16 @@ class TclStrutBuilder:
                 continue
             if point and elem["type"] in {"SSPbrickUP", "SSPquad"}:
                 continue
+            if arguments[-1] == "updateMaterialStage":
+                if material["id"] != material_tag:
+                    continue
+                # setParameter updates Information::theDouble. The pinned
+                # cyclic material updates read the integer slot, which is zero.
+                if material["type"] == "CycLiqCP":
+                    self.cyc_liq_cp_stage = 0
+                elif material["type"] == "CycLiqCPSP":
+                    self.cyc_liq_cpsp_stage = 0
+                continue
             if arguments[-1] == "combinedBulkModulus":
                 if (
                     material["type"] == "FluidSolidPorous"
@@ -8815,7 +8863,8 @@ class TclStrutBuilder:
         if (
             len(args) >= 6
             and args[0] in {"-val", "-value"}
-            and args[-2] in {"materialState", "combinedBulkModulus"}
+            and args[-2]
+            in {"materialState", "combinedBulkModulus", "updateMaterialStage"}
         ):
             return self._set_soil_parameter(args[:-1], int(args[-1]))
         if (
@@ -8995,6 +9044,14 @@ class TclStrutBuilder:
                 for elem in self.elements
             ):
                 self.cyc_liq_cp_stage = stage
+            return ""
+        if material["type"] == "CycLiqCPSP":
+            if any(
+                elem.get("material") == tag
+                and elem["type"] in _SOLID_INTEGRATION_POINTS
+                for elem in self.elements
+            ):
+                self.cyc_liq_cpsp_stage = stage
             return ""
         if material["type"] == "J2CyclicBoundingSurface":
             if any(

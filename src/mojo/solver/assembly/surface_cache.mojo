@@ -93,6 +93,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
             material.j2_cyclic_bounding_surface,
             4,
             cyc_liq_cp_definition=material.cyc_liq_cp,
+            cyc_liq_cpsp_definition=material.cyc_liq_cpsp,
             plane_strain=True,
         )
         self.body_x = elem.quad_body_x
@@ -260,6 +261,7 @@ struct SurfaceAssemblyCache(Movable):
     var up_bricks: List[SSPBrickUPAssemblyEntry]
     var up_brick_index: List[Int]
     var has_soil_points: Bool
+    var has_cyclic_soil: Bool
     var has_viscous_j2: Bool
     var j2_time: Float64
     var j2_committed_time: Float64
@@ -281,6 +283,7 @@ struct SurfaceAssemblyCache(Movable):
         self.up_bricks = []
         self.up_brick_index = []
         self.has_soil_points = False
+        self.has_cyclic_soil = False
         self.has_viscous_j2 = False
         self.j2_time = 0.0
         self.j2_committed_time = 0.0
@@ -302,10 +305,13 @@ struct SurfaceAssemblyCache(Movable):
                 or Bool(material.bounding_cam_clay)
                 or Bool(material.j2_cyclic_bounding_surface)
             )
+            self.has_cyclic_soil = (
+                self.has_cyclic_soil or Bool(material.cyc_liq_cp) or Bool(material.cyc_liq_cpsp)
+            )
             self.has_soil_points = (
                 self.has_soil_points
                 or Bool(material.pressure_dependent_elastic)
-                or Bool(material.cyc_liq_cp)
+                or self.has_cyclic_soil
             )
             if (
                 material.j2_cyclic_bounding_surface
@@ -680,29 +686,68 @@ struct SurfaceAssemblyCache(Movable):
             if soil:
                 _update_bounding_surface_stage(soil.value().soil_points, stage, cam_clay)
 
-    def reuse_cyclic_soil_trial(mut self, reuse: Bool):
-        for i in range(len(self.quads)):
-            self.quads[i].soil_points.reuse_cyclic_trial = reuse
+    def configure_cpsp_transformation(
+        mut self,
+        transformation: Bool,
+        offsets: List[Int],
+        dofs: List[Int],
+        constrained: List[Bool],
+        slave: List[Bool],
+    ):
+        if not self.has_cyclic_soil:
+            return
+        for e in range(len(self.quad_index)):
+            if self.quad_index[e] >= 0:
+                ref soil = self.quads[self.quad_index[e]].soil_points
+                if soil.cyc_liq_cpsp_definition:
+                    soil.cpsp_transformed = transformation and _has_constrained_dof(
+                        e, offsets, dofs, constrained, slave
+                    )
         for i in range(len(self.up_quads)):
-            self.up_quads[i].soil_points.reuse_cyclic_trial = reuse
+            ref entry = self.up_quads[i]
+            if entry.soil_points.cyc_liq_cpsp_definition:
+                entry.soil_points.cpsp_transformed = transformation and _has_constrained_dof(
+                    entry.element, offsets, dofs, constrained, slave
+                )
         for i in range(len(self.up_bricks)):
-            self.up_bricks[i].soil_points.reuse_cyclic_trial = reuse
+            ref entry = self.up_bricks[i]
+            if entry.soil_points.cyc_liq_cpsp_definition:
+                entry.soil_points.cpsp_transformed = transformation and _has_constrained_dof(
+                    entry.element, offsets, dofs, constrained, slave
+                )
         for i in self.continuum.nonlinear:
-            ref soil = self.continuum.entries[i].element.soil
-            if soil:
-                soil.value().soil_points.reuse_cyclic_trial = reuse
+            ref entry = self.continuum.entries[i]
+            ref soil = entry.element.soil
+            if soil and soil.value().soil_points.cyc_liq_cpsp_definition:
+                soil.value().soil_points.cpsp_transformed = transformation and _has_constrained_dof(
+                    entry.index, offsets, dofs, constrained, slave
+                )
 
-    def update_cyc_liq_cp_stage(mut self, stage: Int):
+    def set_cyclic_soil_trial_mode(mut self, reuse: Bool, reference: Bool):
+        if not self.has_cyclic_soil:
+            return
         for i in range(len(self.quads)):
-            self.quads[i].soil_points.update_cyc_liq_cp_stage(stage)
+            _set_cyclic_trial_mode(self.quads[i].soil_points, reuse, reference)
         for i in range(len(self.up_quads)):
-            self.up_quads[i].soil_points.update_cyc_liq_cp_stage(stage)
+            _set_cyclic_trial_mode(self.up_quads[i].soil_points, reuse, reference)
         for i in range(len(self.up_bricks)):
-            self.up_bricks[i].soil_points.update_cyc_liq_cp_stage(stage)
+            _set_cyclic_trial_mode(self.up_bricks[i].soil_points, reuse, reference)
         for i in self.continuum.nonlinear:
             ref soil = self.continuum.entries[i].element.soil
             if soil:
-                soil.value().soil_points.update_cyc_liq_cp_stage(stage)
+                _set_cyclic_trial_mode(soil.value().soil_points, reuse, reference)
+
+    def update_cyclic_soil_stage(mut self, stage: Int, use_cpsp: Bool):
+        for i in range(len(self.quads)):
+            self.quads[i].soil_points.update_cyclic_soil_stage(stage, use_cpsp)
+        for i in range(len(self.up_quads)):
+            self.up_quads[i].soil_points.update_cyclic_soil_stage(stage, use_cpsp)
+        for i in range(len(self.up_bricks)):
+            self.up_bricks[i].soil_points.update_cyclic_soil_stage(stage, use_cpsp)
+        for i in self.continuum.nonlinear:
+            ref soil = self.continuum.entries[i].element.soil
+            if soil:
+                soil.value().soil_points.update_cyclic_soil_stage(stage, use_cpsp)
 
     def update_soil_parameter(mut self, element: Int, point: Int, name: String, value: Float64):
         if name == "combinedBulkModulus":
@@ -832,3 +877,18 @@ def _subtract_prescribed_pressure_force(
             for i in range(dof_count):
                 var slot = dof_count * i + j
                 force[dof_pool[offset + i]] -= damping[slot] * v + mass[slot] * a
+
+
+def _has_constrained_dof(
+    element: Int, offsets: List[Int], dofs: List[Int], constrained: List[Bool], slave: List[Bool]
+) -> Bool:
+    for i in range(offsets[element], offsets[element + 1]):
+        var dof = dofs[i]
+        if constrained[dof] or slave[dof]:
+            return True
+    return False
+
+
+def _set_cyclic_trial_mode(mut soil: SoilMaterialPoints, reuse: Bool, reference: Bool):
+    soil.reuse_cyclic_trial = reuse
+    soil.cyclic_reference_trial = reference

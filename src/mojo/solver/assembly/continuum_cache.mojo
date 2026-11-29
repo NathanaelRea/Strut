@@ -126,6 +126,7 @@ struct ContinuumAssemblyCache(Movable):
                 or mat.j2_cyclic_bounding_surface
                 or mat.pressure_dependent_elastic
                 or mat.cyc_liq_cp
+                or mat.cyc_liq_cpsp
             ):
                 tangent = ContinuumTangent(fill=0.0)
                 if mat.j2_cyclic_bounding_surface:
@@ -141,6 +142,10 @@ struct ContinuumAssemblyCache(Movable):
                     tangent = continuum_soil_tangent(
                         mat.cyc_liq_cp.value().initial_tangent(), components
                     )
+                if mat.cyc_liq_cpsp:
+                    tangent = continuum_soil_tangent(
+                        mat.cyc_liq_cpsp.value().initial_tangent(), components
+                    )
                 soil = ContinuumSoil(
                     elem.material,
                     0,
@@ -149,6 +154,7 @@ struct ContinuumAssemblyCache(Movable):
                         mat.j2_cyclic_bounding_surface,
                         pressure_elastic_definition=mat.pressure_dependent_elastic,
                         cyc_liq_cp_definition=mat.cyc_liq_cp,
+                        cyc_liq_cpsp_definition=mat.cyc_liq_cpsp,
                         plane_strain=components == 3,
                     ),
                     FluidSolidPorousPoints(),

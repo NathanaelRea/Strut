@@ -17,6 +17,7 @@ from materials.pressure_independ_multi_yield import PressureIndependMultiYieldDe
 from elements.continuum import continuum_nodes
 from materials.bounding_cam_clay import BoundingCamClayDef
 from materials.cyc_liq_cp import CycLiqCPDef
+from materials.cyc_liq_cpsp import CycLiqCPSPDef
 from materials.pressure_dependent_elastic import PressureDependentElasticDef
 from materials.j2_cyclic_bounding_surface import J2CyclicBoundingSurfaceDef
 from materials.drucker_prager import DruckerPragerDefinition
@@ -371,6 +372,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var rho: Float64
     var bounding_cam_clay: Optional[BoundingCamClayDef]
     var cyc_liq_cp: Optional[CycLiqCPDef]
+    var cyc_liq_cpsp: Optional[CycLiqCPSPDef]
     var pressure_dependent_elastic: Optional[PressureDependentElasticDef]
     var j2_cyclic_bounding_surface: Optional[J2CyclicBoundingSurfaceDef]
     var drucker_prager: Optional[DruckerPragerDefinition]
@@ -461,6 +463,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.rho = 0.0
         self.bounding_cam_clay = None
         self.cyc_liq_cp = None
+        self.cyc_liq_cpsp = None
         self.pressure_dependent_elastic = None
         self.j2_cyclic_bounding_surface = None
         self.drucker_prager = None
@@ -549,6 +552,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.rho = copy.rho
         self.bounding_cam_clay = copy.bounding_cam_clay
         self.cyc_liq_cp = copy.cyc_liq_cp
+        self.cyc_liq_cpsp = copy.cyc_liq_cpsp
         self.pressure_dependent_elastic = copy.pressure_dependent_elastic
         self.j2_cyclic_bounding_surface = copy.j2_cyclic_bounding_surface
         self.drucker_prager = copy.drucker_prager
@@ -1401,6 +1405,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
     var material_stages: List[MaterialStageInput]
     var bounding_cam_clay_stage: Optional[Int]
     var cyc_liq_cp_stage: Optional[Int]
+    var cyc_liq_cpsp_stage: Optional[Int]
     var j2_cyclic_bounding_surface_stage: Optional[Int]
     var soil_parameter_updates: List[SoilParameterUpdate]
     var has_initial_state_reset: Bool
@@ -1435,6 +1440,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.material_stages = []
         self.bounding_cam_clay_stage = None
         self.cyc_liq_cp_stage = None
+        self.cyc_liq_cpsp_stage = None
         self.j2_cyclic_bounding_surface_stage = None
         self.soil_parameter_updates = []
         self.has_initial_state_reset = False
@@ -1469,6 +1475,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.material_stages = copy.material_stages.copy()
         self.bounding_cam_clay_stage = copy.bounding_cam_clay_stage
         self.cyc_liq_cp_stage = copy.cyc_liq_cp_stage
+        self.cyc_liq_cpsp_stage = copy.cyc_liq_cpsp_stage
         self.j2_cyclic_bounding_surface_stage = copy.j2_cyclic_bounding_surface_stage
         self.soil_parameter_updates = copy.soil_parameter_updates.copy()
         self.has_initial_state_reset = copy.has_initial_state_reset
@@ -3588,6 +3595,8 @@ def parse_stage_input_from_native(
         )
     if _json_has_key(doc, stage_index, "cyc_liq_cp_stage"):
         stage.cyc_liq_cp_stage = _json_get_int(doc, stage_index, "cyc_liq_cp_stage", 0)
+    if _json_has_key(doc, stage_index, "cyc_liq_cpsp_stage"):
+        stage.cyc_liq_cpsp_stage = _json_get_int(doc, stage_index, "cyc_liq_cpsp_stage", 0)
     var soil_updates = _json_key(doc, stage_index, "soil_parameter_updates")
     if _json_has_value(doc, soil_updates):
         for i in range(_json_expect_array_len(doc, soil_updates, "soil parameter updates")):
@@ -4288,6 +4297,26 @@ def parse_case_input_native_from_source(
                     _json_get_float(doc, params, "rdr", 0.0),
                     _json_get_float(doc, params, "eta", 0.0),
                     _json_get_float(doc, params, "dir", 0.0),
+                    _json_get_float(doc, params, "ein", 0.0),
+                    parsed.rho,
+                )
+            if parsed.type == "CycLiqCPSP":
+                parsed.rho = _json_get_float(doc, params, "rho", 0.0)
+                parsed.cyc_liq_cpsp = CycLiqCPSPDef(
+                    _json_get_float(doc, params, "G0", 0.0),
+                    _json_get_float(doc, params, "kappa", 0.0),
+                    _json_get_float(doc, params, "h", 0.0),
+                    _json_get_float(doc, params, "Mfc", 0.0),
+                    _json_get_float(doc, params, "dre1", 0.0),
+                    _json_get_float(doc, params, "dre2", 0.0),
+                    _json_get_float(doc, params, "rdr", 0.0),
+                    _json_get_float(doc, params, "eta", 0.0),
+                    _json_get_float(doc, params, "dir", 0.0),
+                    _json_get_float(doc, params, "lamdac", 0.0),
+                    _json_get_float(doc, params, "ksi", 0.0),
+                    _json_get_float(doc, params, "e0", 0.0),
+                    _json_get_float(doc, params, "nb", 0.0),
+                    _json_get_float(doc, params, "nd", 0.0),
                     _json_get_float(doc, params, "ein", 0.0),
                     parsed.rho,
                 )

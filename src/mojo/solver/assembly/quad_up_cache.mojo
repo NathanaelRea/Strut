@@ -79,6 +79,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
             material.j2_cyclic_bounding_surface,
             self.nodes,
             cyc_liq_cp_definition=material.cyc_liq_cp,
+            cyc_liq_cpsp_definition=material.cyc_liq_cpsp,
             plane_strain=True,
         )
         var x = QuadUPShape(fill=0.0)

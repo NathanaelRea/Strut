@@ -422,6 +422,14 @@ def run_case_input(
 
     if session and analysis_type_tag != AnalysisTypeTag.Staged:
         abort("--session requires staged analysis input")
+    if analysis_type_tag != AnalysisTypeTag.Staged:
+        shell_cache.configure_cpsp_transformation(
+            analysis.constraints == "Transformation",
+            elem_dof_offsets,
+            elem_dof_pool,
+            constrained,
+            mpc_slave_dof,
+        )
     if analysis_type_tag == AnalysisTypeTag.StaticLinear:
         run_static_linear(
             typed_nodes,
@@ -1219,7 +1227,9 @@ def run_case_input(
                 )
                 shell_cache.update_material_stage(stage_material, update.stage)
             if stage.cyc_liq_cp_stage:
-                shell_cache.update_cyc_liq_cp_stage(stage.cyc_liq_cp_stage.value())
+                shell_cache.update_cyclic_soil_stage(stage.cyc_liq_cp_stage.value(), False)
+            if stage.cyc_liq_cpsp_stage:
+                shell_cache.update_cyclic_soil_stage(stage.cyc_liq_cpsp_stage.value(), True)
             if stage.bounding_cam_clay_stage:
                 shell_cache.update_bounding_surface_stage(
                     stage.bounding_cam_clay_stage.value(), True
@@ -1254,6 +1264,13 @@ def run_case_input(
             var stage_analysis_targets_pool = stage.analysis_integrator_targets_pool.copy()
             var stage_analysis_solver_chain_pool = stage.analysis_solver_chain_pool.copy()
             var stage_analysis = stage.analysis
+            shell_cache.configure_cpsp_transformation(
+                stage_analysis.constraints == "Transformation",
+                elem_dof_offsets,
+                elem_dof_pool,
+                constrained,
+                mpc_slave_dof,
+            )
             if shell_cache.has_viscous_j2 and stage_analysis.has_start_time:
                 shell_cache.reset_j2_time(stage_analysis.start_time)
             if (

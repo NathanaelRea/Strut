@@ -2,6 +2,7 @@ from std.collections import List
 from std.os import abort
 
 from materials.cyc_liq_cp import CycLiqCPDef, CycLiqCPState
+from materials.cyc_liq_cpsp import CycLiqCPSPDef, CycLiqCPSPState
 from materials.bounding_cam_clay import BoundingCamClayDef, BoundingCamClayState
 from materials.j2_cyclic_bounding_surface import (
     J2CyclicBoundingSurfaceDef,
@@ -20,8 +21,12 @@ struct SoilMaterialPoints(Copyable, Movable):
     var pressure_elastic_definition: Optional[PressureDependentElasticDef]
     var pressure_elastic_points: List[PressureDependentElasticState]
     var cyc_liq_cp_definition: Optional[CycLiqCPDef]
+    var cyc_liq_cpsp_definition: Optional[CycLiqCPSPDef]
     var cyc_liq_cp_points: List[CycLiqCPState]
+    var cyc_liq_cpsp_points: List[CycLiqCPSPState]
     var reuse_cyclic_trial: Bool
+    var cyclic_reference_trial: Bool
+    var cpsp_transformed: Bool
     var plane_strain: Bool
     var stage: Int
     var dt: Float64
@@ -36,6 +41,7 @@ struct SoilMaterialPoints(Copyable, Movable):
         count: Int = 0,
         pressure_elastic_definition: Optional[PressureDependentElasticDef] = None,
         cyc_liq_cp_definition: Optional[CycLiqCPDef] = None,
+        cyc_liq_cpsp_definition: Optional[CycLiqCPSPDef] = None,
         plane_strain: Bool = False,
     ):
         self.cam_definition = cam_definition
@@ -43,10 +49,14 @@ struct SoilMaterialPoints(Copyable, Movable):
         self.pressure_elastic_definition = pressure_elastic_definition
         self.pressure_elastic_points = []
         self.cyc_liq_cp_definition = cyc_liq_cp_definition
+        self.cyc_liq_cpsp_definition = cyc_liq_cpsp_definition
         self.cyc_liq_cp_points = []
+        self.cyc_liq_cpsp_points = []
         self.reuse_cyclic_trial = False
+        self.cyclic_reference_trial = False
+        self.cpsp_transformed = False
         self.plane_strain = plane_strain
-        self.stage = 0 if cyc_liq_cp_definition else 1
+        self.stage = 0 if cyc_liq_cp_definition or cyc_liq_cpsp_definition else 1
         self.dt = 0.0
         self.cam_points = []
         self.j2_points = []
@@ -59,11 +69,17 @@ struct SoilMaterialPoints(Copyable, Movable):
             or Bool(self.j2_definition)
             or Bool(self.pressure_elastic_definition)
             or Bool(self.cyc_liq_cp_definition)
+            or Bool(self.cyc_liq_cpsp_definition)
         )
 
-    def update_cyc_liq_cp_stage(mut self, stage: Int):
-        if self.cyc_liq_cp_definition:
+    def update_cyclic_soil_stage(mut self, stage: Int, use_cpsp: Bool):
+        var matches = Bool(self.cyc_liq_cpsp_definition) if use_cpsp else Bool(
+            self.cyc_liq_cp_definition
+        )
+        if matches and self.stage != stage:
             self.stage = stage
+            for i in range(len(self.cyc_liq_cpsp_points)):
+                self.cyc_liq_cpsp_points[i].trial_current = False
 
     def add_points(mut self, count: Int):
         if self.cam_definition:
@@ -80,6 +96,9 @@ struct SoilMaterialPoints(Copyable, Movable):
         elif self.cyc_liq_cp_definition:
             var state = CycLiqCPState(self.cyc_liq_cp_definition.value())
             self.cyc_liq_cp_points.resize(count, state)
+        elif self.cyc_liq_cpsp_definition:
+            var state = CycLiqCPSPState(self.cyc_liq_cpsp_definition.value())
+            self.cyc_liq_cpsp_points.resize(count, state)
 
     def step(mut self, point: Int, strain: SoilVector):
         if self.cam_definition:
@@ -90,7 +109,26 @@ struct SoilMaterialPoints(Copyable, Movable):
             )
         elif self.pressure_elastic_definition:
             self.pressure_elastic_points[point].set_trial_strain(strain)
-        elif not self.reuse_cyclic_trial:
+        elif self.reuse_cyclic_trial:
+            return
+        elif self.cyc_liq_cpsp_definition:
+            ref state = self.cyc_liq_cpsp_points[point]
+            if self.cyclic_reference_trial and not self.cpsp_transformed:
+                return
+            if state.trial_current:
+                var same_strain = True
+                for i in range(6):
+                    same_strain = same_strain and state.trial.strain[i] == strain[i]
+                if same_strain:
+                    return
+            var material = self.cyc_liq_cpsp_definition.value()
+            state.set_trial_strain(material, self.stage, strain)
+            if self.cpsp_transformed and not self.cyclic_reference_trial:
+                # The handler enforces constraints and updates the element before
+                # the domain updates it again at the same displacement.
+                state.set_trial_strain(material, self.stage, strain)
+            state.trial_current = True
+        else:
             var material_strain = strain
             if self.plane_strain:
                 # The pinned plane-strain material reads past the input vector's shear entry.
@@ -106,6 +144,8 @@ struct SoilMaterialPoints(Copyable, Movable):
             return self.j2_points[point].stress
         if self.pressure_elastic_definition:
             return self.pressure_elastic_points[point].trial_stress
+        if self.cyc_liq_cpsp_definition:
+            return self.cyc_liq_cpsp_points[point].trial.stress
         return self.cyc_liq_cp_points[point].trial.stress
 
     def tangent(self, point: Int) -> SoilTangent:
@@ -115,6 +155,8 @@ struct SoilMaterialPoints(Copyable, Movable):
             return self.j2_points[point].tangent(self.j2_definition.value(), self.stage, self.dt)
         if self.pressure_elastic_definition:
             return self.pressure_elastic_points[point].tangent()
+        if self.cyc_liq_cpsp_definition:
+            return self.cyc_liq_cpsp_points[point].tangent
         return self.cyc_liq_cp_points[point].tangent
 
     def initial_tangent(self, point: Int) -> SoilTangent:
@@ -125,6 +167,8 @@ struct SoilMaterialPoints(Copyable, Movable):
         if self.pressure_elastic_definition:
             ref definition = self.pressure_elastic_points[point].definition
             return definition.tangent(definition.modulus)
+        if self.cyc_liq_cpsp_definition:
+            return self.cyc_liq_cpsp_points[point].initial_tangent()
         return self.cyc_liq_cp_points[point].initial_tangent()
 
     def commit(mut self):
@@ -137,6 +181,9 @@ struct SoilMaterialPoints(Copyable, Movable):
         for i in range(len(self.cyc_liq_cp_points)):
             self.cyc_liq_cp_points[i].commit()
 
+        for i in range(len(self.cyc_liq_cpsp_points)):
+            self.cyc_liq_cpsp_points[i].commit()
+
     def record(
         self, point: Int, stress: Bool, dimensions: Int, internal: Bool = False
     ) -> List[Float64]:
@@ -145,6 +192,7 @@ struct SoilMaterialPoints(Copyable, Movable):
             + len(self.j2_points)
             + len(self.pressure_elastic_points)
             + len(self.cyc_liq_cp_points)
+            + len(self.cyc_liq_cpsp_points)
         )
         if point < 0 or point >= count:
             abort("soil material recorder point out of range")
@@ -165,6 +213,8 @@ struct SoilMaterialPoints(Copyable, Movable):
             value = self.cam_points[point].strain
         elif self.j2_definition:
             value = self.j2_points[point].strain
+        elif self.cyc_liq_cpsp_definition:
+            value = self.cyc_liq_cpsp_points[point].trial.strain
         else:
             value = self.cyc_liq_cp_points[point].trial.strain
         if dimensions == 2:

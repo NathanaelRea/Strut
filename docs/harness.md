@@ -365,6 +365,13 @@ upgrade under `3.7.1` so both existing dialects pick it up automatically.
   for the plastic response. Tcl sets the shared stage with
   `updateMaterialStage -material tag -stage stage`.
 
+- `CycLiqCPSP` takes `G0`, `kappa`, `h`, `Mfc`, `dre1`, `dre2`,
+  `rdr`, `eta`, `dir`, `lamdac`, `ksi`, `e0`, `nb`, `nd`, and
+  `ein`, with optional `rho` defaulting to 0. Use `cyc_liq_cpsp_stage` 0
+  for pressure-dependent elastic initialization, 1 for plastic response, and
+  2 for constant elastic initialization. Tcl sets the shared stage with
+  `updateMaterialStage -material tag -stage stage`.
+
 - `FluidSolidPorous` takes `nd`, the underlying `material` tag,
   `bulkModulus`, and optional `atmPressure` (default 101). The wrapper works
   with multi-yield soils of the same dimension and with

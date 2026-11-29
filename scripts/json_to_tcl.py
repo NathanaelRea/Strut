@@ -1726,6 +1726,28 @@ def main():
                     [params[key] for key in keys] + [params.get("rho", 0.0)]
                 )
                 f.write(f"nDMaterial CycLiqCP {mat['id']} {values}\n")
+            elif mat["type"] == "CycLiqCPSP":
+                keys = (
+                    "G0",
+                    "kappa",
+                    "h",
+                    "Mfc",
+                    "dre1",
+                    "dre2",
+                    "rdr",
+                    "eta",
+                    "dir",
+                    "lamdac",
+                    "ksi",
+                    "e0",
+                    "nb",
+                    "nd",
+                    "ein",
+                )
+                values = _format_list(
+                    [params[key] for key in keys] + [params.get("rho", 0.0)]
+                )
+                f.write(f"nDMaterial CycLiqCPSP {mat['id']} {values}\n")
             elif mat["type"] == "PressureDependentElastic3D":
                 values = [
                     params["E"],
@@ -2697,6 +2719,14 @@ def main():
                         if mat.get("type") == "CycLiqCP":
                             f.write(
                                 f"updateMaterialStage -material {mat['id']} -stage {stage['cyc_liq_cp_stage']}\n"
+                            )
+                            break
+                if "cyc_liq_cpsp_stage" in stage:
+                    for elem in elements:
+                        mat = materials.get(elem.get("material"), {})
+                        if mat.get("type") == "CycLiqCPSP":
+                            f.write(
+                                f"updateMaterialStage -material {mat['id']} -stage {stage['cyc_liq_cpsp_stage']}\n"
                             )
                             break
                 if "j2_cyclic_bounding_surface_stage" in stage:

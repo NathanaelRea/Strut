@@ -1540,6 +1540,9 @@ def run_static_nonlinear_load_control(
                     force_beam_column3d_scratch.set_reuse_trial_state(
                         reuse_trial_state and not has_transformation_mpc
                     )
+                if iter_idx == 0:
+                    # LoadControl::newStep applies the handler without a domain update.
+                    shell_cache.set_cyclic_soil_trial_mode(False, True)
                 if use_native_tangent_assembly:
                     assemble_global_stiffness_and_internal_native_soa(
                         typed_nodes,
@@ -1753,6 +1756,8 @@ def run_static_nonlinear_load_control(
                             mpc_coeff_pool,
                             mpc_force_work,
                         )
+                if iter_idx == 0:
+                    shell_cache.set_cyclic_soil_trial_mode(False, False)
                 if reuse_loaded_beam_state:
                     force_beam_column2d_scratch.reuse_trial_state = False
                     force_beam_column3d_scratch.set_reuse_trial_state(False)
@@ -3886,9 +3891,10 @@ def run_static_nonlinear_displacement_control(
                         )
                         # OpenSees newStep takes the committed tangent. A fresh
                         # domain reference first updates the elements at the committed strain.
-                        var reuse_cyclic_trial = is_predictor and not establish_reference
-                        if reuse_cyclic_trial:
-                            shell_cache.reuse_cyclic_soil_trial(True)
+                        if is_predictor:
+                            shell_cache.set_cyclic_soil_trial_mode(
+                                not establish_reference, establish_reference
+                            )
                         if use_native_tangent_assembly:
                             assemble_global_stiffness_and_internal_native_soa(
                                 typed_nodes,
@@ -4102,8 +4108,8 @@ def run_static_nonlinear_displacement_control(
                                     mpc_coeff_pool,
                                     mpc_force_work,
                                 )
-                        if reuse_cyclic_trial:
-                            shell_cache.reuse_cyclic_soil_trial(False)
+                        if is_predictor:
+                            shell_cache.set_cyclic_soil_trial_mode(False, False)
                         if do_profile:
                             var t_asm_end = Int(perf_counter_ns())
                             var asm_end_us = (t_asm_end - t0) // 1000

@@ -104,7 +104,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 
 ## CycLiqCP doubles the plastic tangent contraction twice
 
-- **Source** `material/nD/CycLiqCP.cpp:799–811`.
+- **Source** `material/nD/CycLiqCP.cpp:832–840`.
 - **Effect** The plastic correction denominator adds eight times the same stress-flow contraction.
 - **Strut** Reproduces the factor of eight.
 - **Tests** `strut_parity_geo_cyc_liq_cp_brick` enters the plastic shear correction.
@@ -115,6 +115,34 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Effect** The release build adds entries from a 6×6 identity to a 3×3 tensor in column-major order. Its first nine entries contribute to xx and one yz component, altering the volumetric and shear terms of the tangent.
 - **Strut** Uses the equivalent symmetric contributions to xx and yz when forming the elastic contractions.
 - **Tests** `strut_parity_geo_cyc_liq_cp_axial_load` couples axial force equilibrium with two shear reversals and records stress, strain, and displacement at every step.
+
+## CycLiqCPSP uses different normalizations for Lode angles
+
+- **Source** `material/nD/CycLiqCPSP.cpp:560–576,644–653,938–956,990–1003`.
+- **Effect** The angle used to update the peak stress ratio divides the stress ratio tensor by its squared norm. Bounding-surface projection and capping use the norm. An exactly isotropic starting stress terminates in the release matrix division before the special-case loading normal is reached.
+- **Strut** Uses both normalizations at the corresponding locations and reports an exactly zero ratio at the same division.
+- **Tests** `strut_parity_geo_cyc_liq_cpsp_brick` and `strut_parity_geo_cyc_liq_cpsp_quadup` seed nonzero stress ratios in an elastic stage before plastic cycling.
+
+## CycLiqCPSP mixes matrix sizes when forming the plastic tangent
+
+- **Source** `material/nD/CycLiqCPSP.cpp:119,358,1149,1196` and `matrix/Matrix.cpp:651–675`.
+- **Effect** The plastic tangent reads the first nine column-major entries of a 6×6 identity as a 3×3 tensor, shifting the volumetric correction into xx and one yz component.
+- **Strut** Uses the same equivalent symmetric contraction as for CycLiqCP with the separate CycLiqCPSP hardening and dilation terms.
+- **Tests** `strut_parity_geo_cyc_liq_cpsp_quadup` couples axial force equilibrium with the plastic tangent.
+
+## The cyclic liquefaction materials read integer stages from a double-valued parameter
+
+- **Source** `domain/component/ElementStateParameter.cpp:83–135`, `domain/component/Parameter.cpp:192–203`, and `material/nD/CycLiqCPSP.cpp:1536–1543`.
+- **Effect** Tcl `setParameter` supplies a double even though the material reads the integer slot. In the pinned release, passing `1` with `setParameter` selects elastic stage 0. The dedicated `updateMaterialStage` command passes an integer.
+- **Strut** Selects stage 0 for the double-valued parameter path when an element registers the cyclic material.
+- **Tests** `strut_parity_geo_cyc_liq_cpsp_brick` exercises the double-valued update between stages 2 and 1.
+
+## Transformation constraints update affected elements twice
+
+- **Source** `analysis/handler/TransformationConstraintHandler.cpp:258–300,451–481`, `analysis/model/AnalysisModel.cpp:556–587`, and `domain/domain/Domain.cpp:2250–2272`.
+- **Effect** The handler updates elements touching constrained nodes when it applies loads. The domain then updates those elements again at the same displacement. In CycLiqCPSP the first trial can change the peak stress ratio used by the second trial.
+- **Strut** Runs both CycLiqCPSP trials for transformed elements and reuses the resulting stress and tangent during assembly. Initial load-control application and displacement-control reference formation use only the handler's update.
+- **Tests** `strut_parity_geo_cyc_liq_cpsp_quadup` exercises the two updates under coupled axial force and shear displacement control.
 
 ## FluidSolidPorous shares its atmospheric pressure across wrapper tags
 
