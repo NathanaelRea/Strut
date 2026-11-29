@@ -135,6 +135,7 @@ def _is_supported_uniaxial_material(type_name: String) -> Bool:
         or type_name == "ModIMKPinching"
         or type_name == "Bilin02"
         or type_name == "RambergOsgoodSteel"
+        or type_name == "SteelBRB"
         or type_name == "SteelMP"
         or type_name == "BoucWen"
         or type_name == "SelfCentering"

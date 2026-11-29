@@ -1442,6 +1442,25 @@ def main():
                 f.write(
                     f"uniaxialMaterial RambergOsgoodSteel {mat['id']} {_format_list(values)}\n"
                 )
+            elif mat["type"] == "SteelBRB":
+                keys = (
+                    "E",
+                    "sigmaY0",
+                    "sigmaY_T",
+                    "alpha_T",
+                    "beta_T",
+                    "delta_T",
+                    "sigmaY_C",
+                    "alpha_C",
+                    "beta_C",
+                    "delta_C",
+                )
+                values = [params[key] for key in keys]
+                if "Tol" in params:
+                    values.append(params["Tol"])
+                f.write(
+                    f"uniaxialMaterial SteelBRB {mat['id']} {_format_list(values)}\n"
+                )
             elif mat["type"] == "SteelMP":
                 values = [params[key] for key in ("Fy", "E0", "b")]
                 optional = {"R0": 20.0, "cR1": 18.5, "cR2": 0.15, "a1": 0.0, "a2": 0.0}

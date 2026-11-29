@@ -81,3 +81,10 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect:** The short constructor runs the reset before assigning the default spring factor. The reset also swaps the initial committed positive and negative capping displacements. The first non-repeated trial reinitializes the stiffness and both capping points.
 - **Strut:** uses a deterministic zero spring factor for the short form and initializes the capping points on the first trial.
 - **Tests:** `strut_parity_material_mod_imk_pinching` supplies the spring factor and exercises the first-trial initialization and subsequent reversals.
+
+## SteelBRB keeps the last trial on revert
+
+- **Source:** `material/uniaxial/SteelBRB.cpp:136–152` and `:313–317`.
+- **Effect:** A zero strain increment reports the committed stress with the elastic tangent. Reverting leaves the trial strain, stress, and tangent intact. The next trial still starts from the committed internal variables.
+- **Strut:** reproduces both behaviors.
+- **Tests:** `strut_parity_material_steel_brb` covers cyclic loading and elastic unloading.

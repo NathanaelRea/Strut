@@ -30,6 +30,7 @@ from materials.uniaxial.qz_simple1 import qz_simple1_set_trial
 from materials.uniaxial.hysteretic import hysteretic_asym_set_trial, hysteretic_smooth_set_trial
 from materials.uniaxial.concrete_cm import ConcreteCMTrial
 from materials.uniaxial.mod_imk_pinching import ModIMKPinchingParameters
+from materials.uniaxial.steel_brb import SteelBRBBranch
 from materials.uniaxial.steel_mpf import SteelMPFPoint
 from materials.uniaxial.steel02 import _steel02_set_trial
 from materials.uniaxial.steel01_thermal import steel01_thermal_set_trial
@@ -390,6 +391,23 @@ def _set_trial_component(
         state.sig_t = response[0]
         state.tangent_t = response[1]
         return
+    if mat_def.mat_type == UniMaterialTypeTag.SteelBRB:
+        state.steel_brb[1] = state.steel_brb[0]
+        var tensile = SteelBRBBranch(mat_def.p2, mat_def.p3, mat_def.p4, mat_def.p5)
+        var compressive = SteelBRBBranch(mat_def.p6, mat_def.p7, mat_def.p8, mat_def.p9)
+        var response = state.steel_brb[1].evaluate(
+            mat_def.p0,
+            mat_def.p1,
+            tensile,
+            compressive,
+            mat_def.p10,
+            eps - state.eps_c,
+            state.sig_c,
+        )
+        state.eps_t = eps
+        state.sig_t = response[0]
+        state.tangent_t = response[1]
+        return
     if mat_def.mat_type == UniMaterialTypeTag.SteelMP:
         state.steel_mp[1] = state.steel_mp[0]
         state.eps_t = eps
@@ -735,6 +753,8 @@ def _commit_point[keep_fatigue_stress: Bool = False](mut state: UniMaterialPoint
         state.steel4[0].commit()
     if state.material_type == UniMaterialTypeTag.RambergOsgoodSteel:
         state.ramberg_osgood[0] = state.ramberg_osgood[1]
+    if state.material_type == UniMaterialTypeTag.SteelBRB:
+        state.steel_brb[0] = state.steel_brb[1]
     if state.material_type == UniMaterialTypeTag.SteelMP:
         state.steel_mp[0] = state.steel_mp[1]
     if state.material_type == UniMaterialTypeTag.BoucWen:

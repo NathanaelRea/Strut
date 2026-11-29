@@ -235,6 +235,7 @@ struct UniMaterialTypeTag:
     comptime IMKPinching = 40
     comptime RambergOsgoodSteel = 42
     comptime ModIMKPinching = 43
+    comptime SteelBRB = 44
 
 
 struct NonlinearAlgorithmMode:

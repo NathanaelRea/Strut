@@ -24,6 +24,7 @@ from materials.uniaxial.concrete06 import Concrete06History, concrete06_initial_
 from materials.uniaxial.steel4 import Steel4History
 from materials.uniaxial.bouc_wen import BoucWenHistory, bouc_wen_initial_tangent
 from materials.uniaxial.ramberg_osgood_steel import RambergOsgoodHistory
+from materials.uniaxial.steel_brb import SteelBRBHistory
 from materials.uniaxial.steel_mp import SteelMPHistory
 from materials.uniaxial.self_centering import SelfCenteringHistory
 from materials.uniaxial.hysteretic_sm import HystereticSMHistory
@@ -399,6 +400,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
     var concrete06: List[Concrete06History]
     var steel4: List[Steel4History]
     var ramberg_osgood: List[RambergOsgoodHistory]
+    var steel_brb: List[SteelBRBHistory]
     var steel_mp: List[SteelMPHistory]
     var bouc_wen: List[BoucWenHistory]
     var self_centering: List[SelfCenteringHistory]
@@ -481,6 +483,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.concrete06 = []
         self.steel4 = []
         self.ramberg_osgood = []
+        self.steel_brb = []
         self.steel_mp = []
         self.bouc_wen = []
         self.self_centering = []
@@ -578,6 +581,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.concrete06 = []
         self.steel4 = []
         self.ramberg_osgood = []
+        self.steel_brb = []
         self.steel_mp = []
         self.bouc_wen = []
         self.self_centering = []
@@ -599,6 +603,9 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         if mat_def.mat_type == UniMaterialTypeTag.RambergOsgoodSteel:
             var history = RambergOsgoodHistory(0, 0.0, 0.0)
             self.ramberg_osgood = [history, history]
+        if mat_def.mat_type == UniMaterialTypeTag.SteelBRB:
+            var history = SteelBRBHistory(0.0, 0.0)
+            self.steel_brb = [history, history]
         if mat_def.mat_type == UniMaterialTypeTag.SteelMP:
             var history = SteelMPHistory(mat_def.p0 / mat_def.p1)
             self.steel_mp = [history, history]
@@ -628,8 +635,8 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
             self.multilinear.trial_segment = Int(mat_def.p2)
 
         var tangent = (
-            0.0 if mat_def.mat_type
-            == UniMaterialTypeTag.Bilin else uni_mat_initial_tangent(mat_def)
+            0.0 if mat_def.mat_type == UniMaterialTypeTag.Bilin
+            or mat_def.mat_type == UniMaterialTypeTag.SteelBRB else uni_mat_initial_tangent(mat_def)
         )
         self.tangent_c = tangent
         self.tangent_t = tangent
@@ -644,6 +651,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         )
         self.retain_trial_response = (
             mat_def.mat_type == UniMaterialTypeTag.ElasticBilin
+            or mat_def.mat_type == UniMaterialTypeTag.SteelBRB
             or mat_def.mat_type == UniMaterialTypeTag.BoucWen
             or mat_def.mat_type == UniMaterialTypeTag.Hardening
             or mat_def.mat_type == UniMaterialTypeTag.InitStrain
@@ -871,6 +879,11 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         else:
             for i in range(len(self.ramberg_osgood)):
                 self.ramberg_osgood[i] = existing.ramberg_osgood[i]
+        if len(self.steel_brb) != len(existing.steel_brb):
+            self.steel_brb = existing.steel_brb.copy()
+        else:
+            for i in range(len(self.steel_brb)):
+                self.steel_brb[i] = existing.steel_brb[i]
         if len(self.steel_mp) != len(existing.steel_mp):
             self.steel_mp = existing.steel_mp.copy()
         else:
@@ -948,6 +961,8 @@ def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
         return mat_def.p0
     if mat_def.mat_type == UniMaterialTypeTag.RambergOsgoodSteel:
         return mat_def.p1
+    if mat_def.mat_type == UniMaterialTypeTag.SteelBRB:
+        return mat_def.p0
     if mat_def.mat_type == UniMaterialTypeTag.SteelMP:
         return mat_def.p1
     if mat_def.mat_type == UniMaterialTypeTag.SelfCentering:

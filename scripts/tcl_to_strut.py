@@ -1250,6 +1250,8 @@ class TclStrutBuilder:
             return params["values"][1]
         if mat_type == "RambergOsgoodSteel":
             return params["E0"]
+        if mat_type == "SteelBRB":
+            return params["E"]
         if mat_type == "SteelMP":
             return params["E0"]
         if mat_type == "BoucWen":
@@ -4307,6 +4309,27 @@ class TclStrutBuilder:
                     args,
                 )
             params = dict(zip(("Fy", "E0", "a", "n"), map(float, args[2:6])))
+        elif mat_type == "SteelBRB":
+            if len(args) not in (12, 13):
+                raise self._error(
+                    "SteelBRB expects tag E sigmaY0 sigmaY_T alpha_T beta_T delta_T sigmaY_C alpha_C beta_C delta_C and optional Tol",
+                    "uniaxialMaterial",
+                    args,
+                )
+            keys = (
+                "E",
+                "sigmaY0",
+                "sigmaY_T",
+                "alpha_T",
+                "beta_T",
+                "delta_T",
+                "sigmaY_C",
+                "alpha_C",
+                "beta_C",
+                "delta_C",
+                "Tol",
+            )
+            params = dict(zip(keys, map(float, args[2:])))
         elif mat_type == "SteelMP":
             count = len(args) - 2
             if count < 3 or 6 <= count < 8:

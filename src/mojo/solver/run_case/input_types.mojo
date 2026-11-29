@@ -2348,6 +2348,21 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
             _required_material_param(doc, params, "a"),
             _required_material_param(doc, params, "n"),
         )
+    if kind == "SteelBRB":
+        return UniMaterialDef(
+            UniMaterialTypeTag.SteelBRB,
+            _required_material_param(doc, params, "E"),
+            _required_material_param(doc, params, "sigmaY0"),
+            _required_material_param(doc, params, "sigmaY_T"),
+            _required_material_param(doc, params, "alpha_T"),
+            _required_material_param(doc, params, "beta_T"),
+            _required_material_param(doc, params, "delta_T"),
+            _required_material_param(doc, params, "sigmaY_C"),
+            _required_material_param(doc, params, "alpha_C"),
+            _required_material_param(doc, params, "beta_C"),
+            _required_material_param(doc, params, "delta_C"),
+            _json_get_float(doc, params, "Tol", 1.0e-14),
+        )
     if kind == "SteelMP":
         return UniMaterialDef(
             UniMaterialTypeTag.SteelMP,
@@ -4171,6 +4186,7 @@ def parse_case_input_native_from_source(
                 or parsed.type == "ModIMKPinching"
                 or parsed.type == "Bilin02"
                 or parsed.type == "RambergOsgoodSteel"
+                or parsed.type == "SteelBRB"
                 or parsed.type == "SteelMP"
                 or parsed.type == "BoucWen"
                 or parsed.type == "SelfCentering"
