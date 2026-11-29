@@ -117,3 +117,17 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect:** The static stage applies to all tags, while `Elastic2Plastic()` runs only on the copies reached by the stage parameter. The domain-wide command stops at the first matching element. Other copies can keep a different initial stress projection or critical stress ratio.
 - **Strut:** applies the shared stage in the domain and initializes the selected element copies.
 - **Tests:** the `strut_parity_geo_manzari_single_*` cases each switch one element from elastic confinement to elastoplastic shear.
+
+## PressureDependMultiYield03 inherits the zero-strain reversal test
+
+- **Source:** `material/nD/soil/PressureDependMultiYield03.cpp:2180–2194`.
+- **Effect:** Reconstructing and subtracting two equal stresses at a zero strain increment can produce a signed residual at floating-point precision. The residual can trigger load reversal even without a change in strain.
+- **Strut:** evaluates the source reversal test for the 03 variant.
+- **Tests:** the enabled cyclic 03 fixture exercises reversals under load. It does not use zero-strain holds as an independent parity assertion.
+
+## PressureDependMultiYield03 writes past the end of its send buffer
+
+- **Source:** `material/nD/soil/PressureDependMultiYield03.cpp:1167–1242`.
+- **Effect:** The final serialized shear stress uses index `79 + numOfSurfaces * 8`, equal to the buffer length.
+- **Strut:** stores the stress snapshot in each integration point's typed state.
+- **Tests:** the serial 03 parity cases do not exercise OpenSees channel serialization.

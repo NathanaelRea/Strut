@@ -258,6 +258,31 @@ Other element updates include `IntegrationScheme`, `Jacobian`,
 `refShearModulus`, `ShearModulus`, `poissonRatio`, `voidRatio`, and
 `stressCorrection`.
 
+### PressureDependMultiYield03 soil material
+
+Use `"type": "PressureDependMultiYield03"` with the following named
+fields in `params`, listed in Tcl argument order.
+
+| Tcl arguments | JSON fields |
+| --- | --- |
+| `nd rho refShearModul refBulkModul` | `nd rho G K` |
+| `frictionAng peakShearStra refPress pressDependCoe phaseTransformAngle` | `friction_angle peak_shear_strain reference_pressure pressure_exponent phase_angle` |
+| `mType ca cb cc cd ce` | `stress_path contraction contraction2 contraction3 contraction4 contraction5` |
+| `da db dc` | `dilate1 dilate2 dilate3` |
+
+Stress paths 0, 1, and 2 select triaxial compression, triaxial extension,
+and simple shear surface calibration. The optional `yield_surfaces`
+defaults to 20. To supply the modulus reduction curve, provide
+`reduction_curve` as alternating strain and G/Gmax values and set
+`yield_surfaces` to the point count. Other optional fields are
+`liquefy1`, `liquefy2`, `atmospheric_pressure`, and `cohesion`. Their
+defaults are 1.0, 0.0, 101.0, and 1.73.
+
+Use `material_stages` for stage changes and `nd_material_parameters` for
+element-targeted `shearModulus`, `bulkModulus`, `frictionAngle`, and
+`cohesion` updates. These updates change material properties shared by the
+tag. The strength updates also rebuild the selected points' yield surfaces.
+
 ## Harness Workflow
 
 1. JSON-authored cases use `scripts/json_to_tcl.py` to convert JSON models to deterministic Tcl when OpenSees reference generation is needed.

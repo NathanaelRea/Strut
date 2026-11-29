@@ -643,6 +643,42 @@ struct SurfaceAssemblyCache(Movable):
             abort("material state recorder requires a supported material")
         return quad.record(point, want_stress, stress_components, local_u, self.pdmy_definitions)
 
+    def apply_pdmy03_parameter(
+        mut self,
+        element: Int,
+        material: Int,
+        definition_index: Int,
+        point: Int,
+        name: String,
+        value: Float64,
+    ):
+        var definition = self.pdmy_definitions[definition_index].copy()
+        definition.update_03_parameter(name, value)
+        self.pdmy_definitions[definition_index] = definition.copy()
+        self.continuum.replace_pdmy03_definition(material, definition)
+        if name != "frictionAngle" and name != "cohesion":
+            return
+        if element < len(self.quad_index):
+            var quad = self.quad_index[element]
+            if quad >= 0 and self.quads[quad].material == material:
+                ref points = self.quads[quad].pressure_dependent_soil
+                for i in range(len(points)):
+                    if point < 0 or point == i:
+                        points[i].rebuild_03_surfaces(definition)
+                return
+            var up = self.up_quad_index[element]
+            if up >= 0 and self.up_quads[up].material == material:
+                ref points = self.up_quads[up].pdmy
+                for i in range(len(points)):
+                    if point < 0 or point == i:
+                        points[i].rebuild_03_surfaces(definition)
+                return
+            var brick = self.up_brick_index[element]
+            if brick >= 0 and self.up_bricks[brick].material == material and point <= 0:
+                self.up_bricks[brick].pdmy[0].rebuild_03_surfaces(definition)
+                return
+        self.continuum.rebuild_pdmy03_points(element, material, point)
+
     def _matching_manzari(self, element: Int, material: Int) -> Bool:
         if element < len(self.quad_index):
             var quad = self.quad_index[element]

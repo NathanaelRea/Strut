@@ -67,6 +67,7 @@ def _is_supported_material_type(type_name: String) -> Bool:
         or type_name == "PressureIndependMultiYield"
         or type_name == "PressureDependMultiYield"
         or type_name == "PressureDependMultiYield02"
+        or type_name == "PressureDependMultiYield03"
         or type_name == "PM4Sand"
         or type_name == "ManzariDafalias"
         or type_name == "InitialStateAnalysisWrapper"

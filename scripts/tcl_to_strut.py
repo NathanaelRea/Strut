@@ -3256,6 +3256,7 @@ class TclStrutBuilder:
                     "PressureIndependMultiYield",
                     "PressureDependMultiYield",
                     "PressureDependMultiYield02",
+                    "PressureDependMultiYield03",
                 }
             ):
                 raise self._error(
@@ -3272,6 +3273,55 @@ class TclStrutBuilder:
                     "params": {"material": base, "nd": 2},
                 }
             )
+            return ""
+        if material_type == "PressureDependMultiYield03":
+            required = (
+                "nd",
+                "rho",
+                "G",
+                "K",
+                "friction_angle",
+                "peak_shear_strain",
+                "reference_pressure",
+                "pressure_exponent",
+                "phase_angle",
+                "stress_path",
+                "contraction",
+                "contraction2",
+                "contraction3",
+                "contraction4",
+                "contraction5",
+                "dilate1",
+                "dilate2",
+                "dilate3",
+            )
+            optional = ("liquefy1", "liquefy2", "atmospheric_pressure", "cohesion")
+            end = 2 + len(required)
+            if len(args) < end:
+                raise self._error(
+                    "incomplete PressureDependMultiYield03 parameters",
+                    "nDMaterial",
+                    args,
+                )
+            params = dict(zip(required, map(float, args[2:end])))
+            params["nd"] = int(params["nd"])
+            if len(args) > end:
+                count = int(args[end])
+                curve_count = -count if -100 < count < 0 else 0
+                curve_end = end + 1 + 2 * curve_count
+                if not curve_end <= len(args) <= curve_end + len(optional):
+                    raise self._error(
+                        "invalid PressureDependMultiYield03 parameters or reduction curve",
+                        "nDMaterial",
+                        args,
+                    )
+                params["yield_surfaces"] = curve_count or count
+                if curve_count:
+                    params["reduction_curve"] = list(
+                        map(float, args[end + 1 : curve_end])
+                    )
+                params.update(zip(optional, map(float, args[curve_end:])))
+            self._upsert_material({"id": tag, "type": material_type, "params": params})
             return ""
         if material_type in {"PressureDependMultiYield", "PressureDependMultiYield02"}:
             variant_02 = material_type.endswith("02")
@@ -8640,6 +8690,10 @@ class TclStrutBuilder:
                 "materialState",
                 "Jacobian",
                 "stressCorrection",
+                "shearModulus",
+                "bulkModulus",
+                "frictionAngle",
+                "cohesion",
             }
         ):
             return self._set_nd_soil_parameter(args)
@@ -8688,8 +8742,17 @@ class TclStrutBuilder:
         name = args[-2]
         material = int(args[-1])
         material_type = self.materials_by_id.get(material, {}).get("type")
-        if material_type not in {"PM4Sand", "ManzariDafalias"}:
+        if material_type not in {
+            "PM4Sand",
+            "ManzariDafalias",
+            "PressureDependMultiYield03",
+        }:
             raise self._error("unsupported nD material parameter", "setParameter", args)
+        pdmy03_parameters = {"shearModulus", "bulkModulus", "frictionAngle", "cohesion"}
+        if (material_type == "PressureDependMultiYield03") != (
+            name in pdmy03_parameters
+        ):
+            return "0"
         if material_type == "PM4Sand" and name in {"Jacobian", "stressCorrection"}:
             return "0"
         if material_type == "ManzariDafalias" and name in {"FirstCall", "PostShake"}:
@@ -8864,6 +8927,7 @@ class TclStrutBuilder:
             "PressureIndependMultiYield",
             "PressureDependMultiYield",
             "PressureDependMultiYield02",
+            "PressureDependMultiYield03",
             "InitialStateAnalysisWrapper",
             "PM4Sand",
             "ManzariDafalias",

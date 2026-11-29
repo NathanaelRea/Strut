@@ -1532,6 +1532,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "PressureIndependMultiYield"
             or mat_type == "PressureDependMultiYield"
             or mat_type == "PressureDependMultiYield02"
+            or mat_type == "PressureDependMultiYield03"
             or mat_type == "InitialStateAnalysisWrapper"
             or mat_type == "ContactMaterial2D"
             or mat_type == "PlaneStressUserMaterial"

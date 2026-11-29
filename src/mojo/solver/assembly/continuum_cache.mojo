@@ -181,6 +181,22 @@ struct ContinuumAssemblyCache(Movable):
         for i in self.nonlinear:
             self.entries[i].element.commit()
 
+    def replace_pdmy03_definition(mut self, material: Int, definition: PressureDependMultiYieldDef):
+        for i in self.nonlinear:
+            ref soil = self.entries[i].element.soil
+            if soil and soil.value().material == material and soil.value().pdmy:
+                soil.value().pdmy = definition.copy()
+
+    def rebuild_pdmy03_points(mut self, element: Int, material: Int, point: Int):
+        if self.contains(element):
+            ref candidate = self.entries[self.index_by_element[element]].element.soil
+            if candidate and candidate.value().material == material and candidate.value().pdmy:
+                ref soil = candidate.value()
+                ref definition = soil.pdmy.value()
+                for i in range(len(soil.dependent)):
+                    if point < 0 or point == i:
+                        soil.dependent[i].rebuild_03_surfaces(definition)
+
     def matching_manzari(self, element: Int, material: Int) -> Bool:
         if self.contains(element):
             ref soil = self.entries[self.index_by_element[element]].element.soil

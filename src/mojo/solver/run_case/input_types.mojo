@@ -14,6 +14,7 @@ from solver.run_case.analysis.min_unbal_disp_norm import MinUnbalDispNorm
 from materials.manzari_dafalias import ManzariParameters, manzari_parameters
 from materials.pm4sand import PM4SandDefinition, pm4sand_definition
 from materials.pressure_depend_multi_yield import PressureDependMultiYieldDef
+from materials.pressure_depend_multi_yield_03 import PressureDependMultiYield03Parameters
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
 from materials.pressure_independ_multi_yield import PressureIndependMultiYieldDef
 from elements.continuum import continuum_nodes
@@ -4102,8 +4103,10 @@ def parse_case_input_native_from_source(
                 parsed.type == "PressureIndependMultiYield"
                 or parsed.type == "PressureDependMultiYield"
                 or parsed.type == "PressureDependMultiYield02"
+                or parsed.type == "PressureDependMultiYield03"
             ):
-                var variant_02 = parsed.type == "PressureDependMultiYield02"
+                var variant_03 = parsed.type == "PressureDependMultiYield03"
+                var variant_02 = parsed.type == "PressureDependMultiYield02" or variant_03
                 parsed.soil_dimensions = _json_get_int(doc, params, "nd", 2)
                 var curve_data = _json_key(doc, params, "reduction_curve")
                 var curve: List[Float64] = []
@@ -4142,6 +4145,13 @@ def parse_case_input_native_from_source(
                     )
                 else:
                     parsed.pdmy_index = len(case_input.pdmy_definitions)
+                    var stress_path: Optional[PressureDependMultiYield03Parameters] = None
+                    if variant_03:
+                        stress_path = PressureDependMultiYield03Parameters(
+                            Int(_required_material_param(doc, params, "stress_path")),
+                            _required_material_param(doc, params, "contraction4"),
+                            _required_material_param(doc, params, "contraction5"),
+                        )
                     case_input.pdmy_definitions.append(
                         PressureDependMultiYieldDef(
                             shear,
@@ -4164,7 +4174,12 @@ def parse_case_input_native_from_source(
                             _json_get_float(doc, params, "vol_limit2", 0.02),
                             _json_get_float(doc, params, "vol_limit3", 0.7),
                             _json_get_float(doc, params, "atmospheric_pressure", 101.0),
-                            _json_get_float(doc, params, "cohesion", 0.1 if variant_02 else 0.3),
+                            _json_get_float(
+                                doc,
+                                params,
+                                "cohesion",
+                                1.73 if variant_03 else (0.1 if variant_02 else 0.3),
+                            ),
                             _json_get_float(doc, params, "hv", 0.0),
                             _json_get_float(doc, params, "pv", 1.0),
                             PressureDependMultiYield02Parameters(
@@ -4175,6 +4190,7 @@ def parse_case_input_native_from_source(
                                 _json_get_float(doc, params, "liquefy1", 1.0),
                                 _json_get_float(doc, params, "liquefy2", 0.0),
                             ),
+                            stress_path,
                         )
                     )
                 case_input.materials.append(parsed^)

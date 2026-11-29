@@ -1241,6 +1241,15 @@ def run_case_input(
                     shell_cache.apply_manzari_parameter(
                         element, update.material, update.point, update.name, update.value
                     )
+                elif material.type == "PressureDependMultiYield03":
+                    shell_cache.apply_pdmy03_parameter(
+                        element,
+                        update.material,
+                        material.pdmy_index,
+                        update.point,
+                        update.name,
+                        update.value,
+                    )
                 else:
                     shell_cache.apply_pm4sand_parameter(
                         element, update.material, update.point, update.name, update.value

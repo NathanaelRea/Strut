@@ -1686,6 +1686,46 @@ def main():
                 nu = params["nu"]
                 rho = params.get("rho", 0.0)
                 f.write(f"nDMaterial ElasticIsotropic {mat['id']} {E} {nu} {rho}\n")
+            elif mat["type"] == "PressureDependMultiYield03":
+                keys = (
+                    "nd",
+                    "rho",
+                    "G",
+                    "K",
+                    "friction_angle",
+                    "peak_shear_strain",
+                    "reference_pressure",
+                    "pressure_exponent",
+                    "phase_angle",
+                    "stress_path",
+                    "contraction",
+                    "contraction2",
+                    "contraction3",
+                    "contraction4",
+                    "contraction5",
+                    "dilate1",
+                    "dilate2",
+                    "dilate3",
+                )
+                values = [params[key] for key in keys]
+                values[0] = int(values[0])
+                curve = params.get("reduction_curve", [])
+                values.append(
+                    -len(curve) // 2 if curve else int(params.get("yield_surfaces", 20))
+                )
+                values.extend(curve)
+                values.extend(
+                    params.get(key, default)
+                    for key, default in (
+                        ("liquefy1", 1.0),
+                        ("liquefy2", 0.0),
+                        ("atmospheric_pressure", 101.0),
+                        ("cohesion", 1.73),
+                    )
+                )
+                f.write(
+                    f"nDMaterial {mat['type']} {mat['id']} {_format_list(values)}\n"
+                )
             elif mat["type"] in {"PM4Sand", "ManzariDafalias"}:
                 f.write(
                     f"nDMaterial {mat['type']} {mat['id']} {_format_list(params['values'])}\n"

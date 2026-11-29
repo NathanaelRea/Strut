@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_pdmy03_single_quad",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/pdmy03_single_quad.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Plane strain confinement, reference modulus and strength updates, then cyclic shear."
+}
