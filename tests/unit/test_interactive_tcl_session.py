@@ -213,6 +213,7 @@ uniaxialMaterial Steel01 1 100 10 0.1
 element zeroLength 1 1 2 -mat 1 -dir 1
 timeSeries Path 1 -dt 1 -values {0 0.1 0.15 1 0} -useLast
 pattern Plain 1 1 {load 2 1}
+recorder Node -file transient.out -node 2 -dof 1 disp
 constraints Plain
 numberer Plain
 system BandGeneral
@@ -228,13 +229,24 @@ if {[analyze 1 1] != 0} {error "second step failed"}
 set displacement [nodeDisp 2 1]
 set velocity [nodeVel 2 1]
 set acceleration [nodeAccel 2 1]
+set recorded [open transient.out]
+set rows [read $recorded]
+if {[llength $rows] != 2 || abs([lindex $rows 1] - $displacement) > 1e-12} {
+    error "wrong recorder history before transient failure"
+}
 if {[analyze 1 1] != -3} {error "expected third-step failure"}
 if {[getTime] != 2} {error "failed step changed the clock"}
+if {[read $recorded] ne ""} {error "failed step wrote a recorder row"}
 if {[nodeDisp 2 1] != $displacement || [nodeVel 2 1] != $velocity ||
     [nodeAccel 2 1] != $acceleration} {error "failed step changed node state"}
 test NormDispIncr 1e-12 3
 if {[analyze 1 1] != 0} {error "retry failed"}
 if {[getTime] != 3} {error "retry did not advance the clock"}
+set row [read $recorded]
+close $recorded
+if {[llength $row] != 1 || abs([lindex $row 0] - [nodeDisp 2 1]) > 1e-12} {
+    error "incremental recorder read missed the successful transient retry"
+}
 """,
         encoding="utf-8",
     )
