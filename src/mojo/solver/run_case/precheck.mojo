@@ -116,6 +116,7 @@ def _is_supported_uniaxial_material(type_name: String) -> Bool:
         or type_name == "PyLiq1"
         or type_name == "TzLiq1"
         or type_name == "QbSandCPT"
+        or type_name == "TzSandCPT"
         or type_name == "TzSimple1"
         or type_name == "QzSimple1"
         or type_name == "ViscousDamper"

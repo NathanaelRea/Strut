@@ -268,16 +268,23 @@ def _set_trial_component(
     if mat_def.mat_type == UniMaterialTypeTag.Hysteretic:
         _hysteretic_set_trial(mat_def, state, eps)
         return
-    if mat_def.mat_type == UniMaterialTypeTag.QbSandCPT:
+    if (
+        mat_def.mat_type == UniMaterialTypeTag.QbSandCPT
+        or mat_def.mat_type == UniMaterialTypeTag.TzSandCPT
+    ):
         if abs(state.eps_t - eps) < SAND_CPT_STRAIN_TOLERANCE:
             return
         state.eps_t = eps
-        if eps <= 0.0:
+        if eps <= 0.0 and mat_def.mat_type == UniMaterialTypeTag.QbSandCPT:
             state.sig_t = 0.0
             state.tangent_t = 0.0
         else:
             ref points = mat_def.points.value()[]
-            var response = sand_cpt_response(points, eps, 0, len(points))
+            var count = len(
+                points
+            ) // 2 if mat_def.mat_type == UniMaterialTypeTag.TzSandCPT else len(points)
+            var start = count if eps <= 0.0 else 0
+            var response = sand_cpt_response(points, eps, start, count)
             state.sig_t = response[0]
             state.tangent_t = response[1]
         return

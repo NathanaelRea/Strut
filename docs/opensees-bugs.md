@@ -102,12 +102,12 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** the initial stiffness query uses the current element tangent. The global transient Rayleigh assembly corrects both stored stiffness contributions to use the current solid tangent for this element.
 - **Tests:** `strut_parity_geo_sspquadup_cyclic` applies both stiffness coefficients while the PIMY tangent changes.
 
-## QbSandCPT omits its discretized curve from channel serialization
+## The sand CPT springs omit their discretized curves from channel serialization
 
-- **Source:** `material/uniaxial/QbSandCPT.cpp:100,240–302`.
-- **Effect:** The material uses class tag zero and transfers only curve inputs and committed scalars. The receiver does not rebuild the interpolation table.
+- **Source:** `material/uniaxial/QbSandCPT.cpp:100,240–302` and `material/uniaxial/TzSandCPT.cpp:107,275–347`.
+- **Effect:** Both materials use class tag zero and transfer only selected inputs and committed scalars. Their receivers leave the interpolation tables empty, and TzSandCPT omits the friction angle.
 - **Strut:** Builds the interpolation points when loading the material definition and shares them across its instances.
-- **Tests:** `strut_parity_material_qb_sand_cpt` uses local construction and crosses the elastic, nonlinear, plateau and zero-force portions of the curve.
+- **Tests:** `strut_parity_material_qb_sand_cpt` and `strut_parity_material_tz_sand_cpt` use local construction and exercise both loading directions.
 
 ## Commands the pinned binary rejects or crashes on
 

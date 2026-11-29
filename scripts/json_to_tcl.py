@@ -1556,6 +1556,16 @@ def main():
                 E0 = params["E0"]
                 b = params["b"]
                 f.write(f"uniaxialMaterial {mat['type']} {mat['id']} {fy} {E0} {b}\n")
+            elif mat["type"] == "TzSandCPT":
+                values = [
+                    params[name]
+                    for name in ("qc", "sigma", "D", "t", "h", "dz", "dcpt", "pa")
+                ]
+                if "delta_f" in params:
+                    values.append(params["delta_f"])
+                f.write(
+                    f"uniaxialMaterial TzSandCPT {mat['id']} {' '.join(map(str, values))}\n"
+                )
             elif mat["type"] == "QbSandCPT":
                 values = [params[name] for name in ("qp", "D", "t", "dcpt")]
                 f.write(

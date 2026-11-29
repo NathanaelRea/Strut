@@ -1,5 +1,5 @@
 from std.collections import List
-from std.math import abs, sqrt, tanh
+from std.math import abs, sqrt, tan, tanh
 
 from materials.uniaxial.multilinear import StressStrainPoint
 
@@ -50,3 +50,44 @@ def sand_cpt_response(
     ref upper = points[index]
     var tangent = (upper.stress - lower.stress) / (upper.strain - lower.strain)
     return upper.stress + (strain - upper.strain) * tangent, tangent
+
+
+def tz_sand_cpt_points(
+    tip_resistance: Float64,
+    vertical_stress: Float64,
+    diameter: Float64,
+    thickness: Float64,
+    height: Float64,
+    segment_length: Float64,
+    cone_diameter: Float64,
+    atmospheric_pressure: Float64,
+    friction_angle: Float64,
+) -> List[StressStrainPoint]:
+    var qc = 1.0e-9 if tip_resistance < SAND_CPT_STRAIN_TOLERANCE else tip_resistance
+    var sigma = 1.0e-9 if vertical_stress < SAND_CPT_STRAIN_TOLERANCE else vertical_stress
+    var area_ratio = _effective_area_ratio(diameter, thickness, cone_diameter)
+    var distance = max(1.0, height / diameter)
+    var stationary = qc / 44.0 * area_ratio**0.3 * distance**-0.4
+    var increase = qc / 10.0 * (qc / sigma) ** -0.33 * (cone_diameter / diameter)
+    var shaft_capacity = (stationary + increase) * tan(friction_angle * _PI / 180.0)
+    var peak_displacement = sqrt(qc) * sigma**0.25 * diameter / atmospheric_pressure**0.75
+    var points = List[StressStrainPoint](capacity=20)
+    for i in range(10):
+        var fraction = 0.125 + Float64(i) * 0.1
+        var normalized_force = 2.0 * fraction * (1.0 - 0.5 * fraction)
+        points.append(
+            StressStrainPoint(
+                fraction * peak_displacement / 1250.0,
+                normalized_force * shaft_capacity * _PI * diameter * segment_length,
+            )
+        )
+    for i in range(10):
+        var fraction = 0.125 + Float64(i) * 0.1
+        var normalized_force = 2.0 * fraction * (1.0 - 0.5 * fraction)
+        points.append(
+            StressStrainPoint(
+                -fraction * peak_displacement / 625.0,
+                -0.75 * normalized_force * shaft_capacity * _PI * diameter * segment_length,
+            )
+        )
+    return points^
