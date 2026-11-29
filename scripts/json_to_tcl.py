@@ -1686,6 +1686,15 @@ def main():
                 nu = params["nu"]
                 rho = params.get("rho", 0.0)
                 f.write(f"nDMaterial ElasticIsotropic {mat['id']} {E} {nu} {rho}\n")
+            elif mat["type"] == "J2Plasticity":
+                params = mat["params"]
+                values = " ".join(
+                    str(params[key])
+                    for key in ("K", "G", "sig0", "sigInf", "delta", "H")
+                )
+                f.write(
+                    f"nDMaterial J2Plasticity {mat['id']} {values} {params.get('eta', 0)}\n"
+                )
             elif mat["type"] == "DruckerPrager":
                 keys = (
                     "bulk",

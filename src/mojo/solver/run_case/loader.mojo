@@ -1521,6 +1521,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "ElasticIsotropic"
             or mat_type == "FSAM"
             or mat_type == "ElasticCrossAnisotropic"
+            or mat_type == "J2Plasticity"
             or mat_type == "DruckerPrager"
             or mat_type == "PressureIndependMultiYield"
             or mat_type == "PressureDependMultiYield"
@@ -2268,7 +2269,13 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             if elem.material < 0:
                 abort("continuum element material not found")
             ref material = typed_materials_by_id[elem.material]
-            if material.drucker_prager:
+            if material.j2:
+                ref definition = material.j2.value()
+                if elem.type != "stdBrick" or definition.bulk <= 0.0 or definition.shear <= 0.0:
+                    abort("J2Plasticity requires stdBrick and positive elastic moduli")
+                if definition.eta != 0.0:
+                    abort("J2Plasticity currently requires zero viscosity")
+            elif material.drucker_prager:
                 ref definition = material.drucker_prager.value()
                 if elem.type != "stdBrick" or definition.bulk <= 0.0 or definition.shear <= 0.0:
                     abort("DruckerPrager requires stdBrick and positive elastic moduli")

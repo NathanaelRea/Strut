@@ -1,6 +1,7 @@
 from std.collections import Array, List
 from dense_linalg import lu_factorize_into, lu_solve_into
 from std.math import sqrt
+from materials.j2_plasticity import J2Definition, J2History, J2Trial, j2_trial
 from materials.drucker_prager import (
     DruckerPragerDefinition,
     DruckerPragerHistory,
@@ -449,6 +450,9 @@ struct ContinuumElement(Copyable, Movable):
     var strains: List[List[Float64]]
     var tangent: ContinuumTangent
     var weights: List[Float64]
+    var j2: Optional[J2Definition]
+    var j2_committed: List[J2History]
+    var j2_trials: List[J2Trial]
     var drucker_prager: Optional[DruckerPragerDefinition]
     var committed: List[DruckerPragerHistory]
     var trial: List[DruckerPragerTrial]
@@ -457,7 +461,11 @@ struct ContinuumElement(Copyable, Movable):
     var stabilization: List[Float64]
 
     def is_nonlinear(self) -> Bool:
-        return Bool(self.drucker_prager) or Bool(self.soil)
+        return Bool(self.j2) or Bool(self.drucker_prager) or Bool(self.soil)
+
+    def set_j2(mut self, definition: J2Definition):
+        self.j2 = definition
+        self.j2_committed.resize(len(self.strains), J2History())
 
     def set_drucker_prager(mut self, definition: DruckerPragerDefinition):
         self.drucker_prager = definition
@@ -466,13 +474,15 @@ struct ContinuumElement(Copyable, Movable):
     def commit(mut self):
         if self.soil:
             self.soil.value().commit()
+        for p in range(len(self.j2_trials)):
+            self.j2_committed[p] = self.j2_trials[p].history
         for p in range(len(self.trial)):
             self.committed[p] = self.trial[p].history
 
     def evaluate(mut self, u: List[Float64], tangent: Bool) -> List[Float64]:
         if self.soil:
             return self.evaluate_soil(u, tangent)
-        if not self.drucker_prager:
+        if not self.drucker_prager and not self.j2:
             return self.resisting_force(u)
         var force = self.body_force.copy()
         for i in range(self.dofs):
@@ -481,21 +491,33 @@ struct ContinuumElement(Copyable, Movable):
             for i in range(len(self.stiffness)):
                 self.stiffness[i] = 0.0
         self.trial.clear()
-        var definition = self.drucker_prager.value()
+        self.j2_trials.clear()
         for p in range(len(self.strains)):
             ref B = self.strains[p]
             var strain = DruckerPragerVector(fill=0.0)
             for i in range(6):
                 for j in range(self.dofs):
                     strain[i] += B[i * self.dofs + j] * u[j]
-            var trial = drucker_prager_trial(definition, self.committed[p], strain)
+            var stress: DruckerPragerVector
+            var material_tangent: ContinuumTangent
+            if self.j2:
+                var trial = j2_trial(self.j2.value(), self.j2_committed[p], strain)
+                stress = trial.stress.copy()
+                material_tangent = trial.tangent.copy()
+                self.j2_trials.append(trial^)
+            else:
+                var trial = drucker_prager_trial(
+                    self.drucker_prager.value(), self.committed[p], strain
+                )
+                stress = trial.stress.copy()
+                material_tangent = trial.tangent.copy()
+                self.trial.append(trial^)
             var weight = self.weights[p]
             for i in range(6):
                 for j in range(self.dofs):
-                    force[j] += weight * B[i * self.dofs + j] * trial.stress[i]
+                    force[j] += weight * B[i * self.dofs + j] * stress[i]
             if tangent:
-                _add_energy(self.stiffness, B, trial.tangent, self.dofs, 6, weight)
-            self.trial.append(trial)
+                _add_energy(self.stiffness, B, material_tangent, self.dofs, 6, weight)
         self.trial_force = force.copy()
         return force^
 
@@ -568,6 +590,14 @@ struct ContinuumElement(Copyable, Movable):
     ) -> List[Float64]:
         if point < 0 or point >= len(self.strains):
             abort("continuum material recorder integration point out of range")
+        if self.j2 and not state:
+            if point >= len(self.j2_trials):
+                abort("J2Plasticity recorder has no trial response")
+            ref trial = self.j2_trials[point]
+            var result: List[Float64] = []
+            for i in range(6):
+                result.append(trial.stress[i] if stress else trial.strain[i])
+            return result^
         if self.drucker_prager:
             if point >= len(self.trial):
                 abort("DruckerPrager recorder has no trial response")
@@ -948,6 +978,9 @@ def prepare_continuum(
         strains^,
         tangent.copy(),
         weights^,
+        None,
+        [],
+        [],
         None,
         [],
         [],

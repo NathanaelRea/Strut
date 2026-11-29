@@ -3126,6 +3126,17 @@ class TclStrutBuilder:
                 }
             )
             return ""
+        if material_type in {"J2Plasticity", "J2"}:
+            if len(args) not in {8, 9}:
+                raise self._error(
+                    "J2Plasticity expects tag K G sig0 sigInf delta H ?eta?",
+                    "nDMaterial",
+                    args,
+                )
+            keys = ("K", "G", "sig0", "sigInf", "delta", "H", "eta")
+            params = dict(zip(keys, map(float, args[2:])))
+            self._upsert_material({"id": tag, "type": "J2Plasticity", "params": params})
+            return ""
         if material_type == "DruckerPrager":
             keys = (
                 "bulk",

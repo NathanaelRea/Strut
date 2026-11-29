@@ -7,6 +7,7 @@ from elements.continuum import (
     isotropic_continuum_tangent,
     prepare_continuum,
 )
+from materials.j2_plasticity import J2History, J2Vector, j2_trial
 from materials.elastic_cross_anisotropic import cross_anisotropic_tangent
 from materials.pressure_depend_multi_yield import (
     PressureDependMultiYieldDef,
@@ -115,6 +116,8 @@ struct ContinuumAssemblyCache(Movable):
                 if p[0] <= 0.0 or p[1] <= 0.0 or p[4] <= 0.0:
                     abort("ElasticCrossAnisotropic requires positive moduli")
                 tangent = cross_anisotropic_tangent(p[0], p[1], p[2], p[3], p[4])
+            if mat.j2:
+                tangent = j2_trial(mat.j2.value(), J2History(), J2Vector(fill=0.0)).tangent.copy()
             if mat.drucker_prager:
                 tangent = mat.drucker_prager.value().elastic_tangent()
             var soil: Optional[ContinuumSoil] = None
@@ -142,6 +145,8 @@ struct ContinuumAssemblyCache(Movable):
             )
             if mat.drucker_prager:
                 solid.set_drucker_prager(mat.drucker_prager.value())
+            if mat.j2:
+                solid.set_j2(mat.j2.value())
             if solid.is_nonlinear():
                 self.nonlinear.append(len(self.entries))
             max_dofs = max(max_dofs, solid.dofs)

@@ -53,3 +53,10 @@ Strut does not implement these. The converter reports them as unsupported.
 ## Adding an entry
 
 When parity work turns up OpenSees behavior that looks wrong, match it in Strut anyway unless it crashes or cannot be matched. Then add an entry here with the source location, the effect, what Strut does, and the affected cases. Keep the full measurements in the case's `disabled_reason` and refer to the case from here.
+
+- **J2Plasticity plastic multiplier perturbation.** In
+  `SRC/material/nD/J2Plasticity.cpp`, `J2Plasticity::plastic_integrator`
+  reduces the converged plastic multiplier by a factor of `1 - 1e-8`.
+  This leaves the updated stress slightly off the converged yield surface.
+  Strut applies the same factor before updating plastic strain, hardening
+  and the tangent. Affected case: `strut_parity_geo_j2_plasticity_brick`.

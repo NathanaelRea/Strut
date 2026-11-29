@@ -530,3 +530,13 @@ displacement is checked in its original units and sign.
 - OpenSees reference outputs are cached by JSON content hash in `tests/validation/<case>/reference/.ref_hash`. Set `STRUT_REFRESH_REFERENCE=1` to regenerate.
 - Benchmarks use `scripts/run_benchmarks.py`. The latest run is written to `benchmark/results/` (`benchmark/results-profile/` when `--profile`), and summary snapshots are archived in `benchmark/archive/` (both ignored by git). Runs with `--profile` default to `--no-archive`.
 - `scripts/run_benchmarks.py` is compute-only and does not run parity comparisons; run `uv run run_tests.py` first when you need correctness gates.
+
+### J2Plasticity
+
+The `J2Plasticity` nD material accepts `K` (bulk modulus), `G` (shear
+modulus), `sig0` (initial yield stress), `sigInf` (saturation stress),
+`delta` (saturation rate), `H` (linear hardening modulus) and optional
+`eta` (viscosity, default zero) in the material's `params` object.
+Strut currently supports rate-independent integration in `stdBrick`.
+Each integration point stores its own committed plastic strain and
+hardening variable.
