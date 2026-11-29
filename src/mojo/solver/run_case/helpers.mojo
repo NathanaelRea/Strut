@@ -1877,6 +1877,8 @@ def _force_beam_column2d_element_force_global(
             var scratch = ForceBeamColumn2dScratch()
             var stiffness: List[List[Float64]] = []
             var force: List[Float64] = []
+            var q_offset = force_basic_offsets[elem_index]
+            var state_offset = max(0, q_offset)
             var q = elastic_beam_column2d_global_tangent_and_internal(
                 elem_index,
                 node1.x,
@@ -1896,8 +1898,9 @@ def _force_beam_column2d_element_force_global(
                 scratch,
                 stiffness,
                 force,
+                Span(force_basic_q)[state_offset : state_offset + force_basic_counts[elem_index]],
+                update_cbdi=False,
             )
-            var q_offset = force_basic_offsets[elem_index]
             if q_offset >= 0 and q_offset + 2 < len(force_basic_q):
                 force_basic_q[q_offset] = q[0]
                 force_basic_q[q_offset + 1] = q[1]
@@ -2376,7 +2379,7 @@ def _sync_force_beam_column2d_committed_basic_states(
         return
     for e in range(len(typed_elements)):
         ref elem = typed_elements[e]
-        if elem.type_tag != ElementTypeTag.ForceBeamColumn2d:
+        if elem.type_tag != ElementTypeTag.ForceBeamColumn2d or elem.cbdi.enabled():
             continue
         var num_int_pts = elem.num_int_pts
         var required_count = 3 + 2 * num_int_pts + 3

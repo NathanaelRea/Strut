@@ -6,7 +6,7 @@ from std.time import perf_counter_ns
 from elements.beam_loads import beam2d_basic_fixed_end_and_reactions, beam2d_section_load_response
 from elements.beam_integration import BeamIntegrationCache, beam_integration_cache_ensure
 from elements.hinge_radau2d import HingeRadau2d
-from elements.force_beam_column_cbdi import cbdi_elastic_basic_state
+from elements.force_beam_column_cbdi import cbdi_elastic_basic_state, cbdi_elastic_2d_update
 from elements.utils import (
     _beam2d_transform_force_local_to_global_in_place,
     _beam2d_transform_stiffness_local_to_global_in_place,
@@ -2002,7 +2002,9 @@ def _force_beam_column2d_basic_to_global(
     _beam2d_transform_force_local_to_global_in_place(f_global_out, c, s)
 
 
-def elastic_beam_column2d_global_tangent_and_internal(
+def elastic_beam_column2d_global_tangent_and_internal[
+    origin: Origin[mut=True]
+](
     elem_index: Int,
     x1: Float64,
     y1: Float64,
@@ -2021,6 +2023,8 @@ def elastic_beam_column2d_global_tangent_and_internal(
     mut scratch: ForceBeamColumn2dScratch,
     mut k_global: List[List[Float64]],
     mut f_global: List[Float64],
+    cbdi_state: Span[Float64, origin] = Span[Float64, MutAnyOrigin](),
+    update_cbdi: Bool = True,
 ) -> Tuple[Float64, Float64, Float64]:
     var dx = x2 - x1
     var dy = y2 - y1
@@ -2046,23 +2050,42 @@ def elastic_beam_column2d_global_tangent_and_internal(
     var ei = sec.E * sec.I
     if sec.cbdi.enabled():
         beam_integration_cache_ensure(scratch.integration_cache, integration, num_int_pts)
-        var loads: List[List[Float64]] = []
-        _ensure_zero_matrix(loads, 2, num_int_pts)
         # OpenSees CBDI2d includes fixed-end reactions in the transform,
         # while its section equilibrium omits the applied element load.
         var q: List[Float64] = []
         var k: List[List[Float64]] = []
-        cbdi_elastic_basic_state(
-            length,
-            ea,
-            [ei],
-            scratch.integration_cache,
-            loads,
-            [axial, v1, v2],
-            sec.cbdi,
-            q,
-            k,
-        )
+        if len(cbdi_state) != 0:
+            var has_element_loads = (
+                elem_index + 1 < len(elem_load_offsets)
+                and elem_load_offsets[elem_index + 1] > elem_load_offsets[elem_index]
+            )
+            cbdi_elastic_2d_update(
+                length,
+                ea,
+                ei,
+                scratch.integration_cache,
+                [axial, v1, v2],
+                sec.cbdi,
+                cbdi_state,
+                update_cbdi,
+                has_element_loads,
+                q,
+                k,
+            )
+        else:
+            var loads: List[List[Float64]] = []
+            _ensure_zero_matrix(loads, 2, num_int_pts)
+            cbdi_elastic_basic_state(
+                length,
+                ea,
+                [ei],
+                scratch.integration_cache,
+                loads,
+                [axial, v1, v2],
+                sec.cbdi,
+                q,
+                k,
+            )
         _force_beam_column2d_basic_to_global(
             -1,
             length,
