@@ -23,6 +23,7 @@ from std.collections import Array, List
 from elements.shell4 import SHELL4_MATRIX_SIZE
 
 from solver.run_case.analysis.penalty import PenaltyConstraints
+from solver.run_case.analysis.ssp_quad_up_rayleigh import SSPQuadUPRayleigh
 from solver.run_case.analysis.support_motion import SupportKinematics
 from std.os import abort
 
@@ -54,8 +55,14 @@ struct TransientSparseMatrices(Movable):
     var mass_rayleigh: List[Float64]
     var updating_shell_masses: List[ShellMass]
     var c_zero_length: List[Float64]
+    var c_boundary: List[Float64]
+    var support_c_boundary: List[Float64]
     var c_coupled: List[Float64]
     var c_trial_material: List[Float64]
+    var lysmer_tangent_damping: List[Float64]
+    var lysmer_stiffness: List[Float64]
+    var support_lysmer_stiffness: List[Float64]
+    var ssp_quad_up_rayleigh: SSPQuadUPRayleigh
     var penalty: PenaltyConstraints
     var supports: SupportKinematics
     var support_k_current: List[Float64]
@@ -105,8 +112,14 @@ struct TransientSparseMatrices(Movable):
         self.mass_rayleigh = []
         self.updating_shell_masses = []
         self.c_zero_length = []
+        self.c_boundary = []
+        self.support_c_boundary = []
         self.c_coupled = []
         self.c_trial_material = []
+        self.lysmer_tangent_damping = []
+        self.lysmer_stiffness = []
+        self.support_lysmer_stiffness = []
+        self.ssp_quad_up_rayleigh = SSPQuadUPRayleigh()
         self.penalty = PenaltyConstraints()
         self.supports = SupportKinematics([], [], [], 0, [])
         self.support_k_current = []
@@ -166,8 +179,14 @@ struct TransientSparseMatrices(Movable):
                 c += self.beta_k_comm * self.k_comm[s]
         if self.has_c_zero_length:
             c += self.c_zero_length[s]
+        if len(self.c_boundary) > 0:
+            c += self.c_boundary[s]
         if len(self.c_coupled) > 0:
             c += self.c_coupled[s]
+        if len(self.lysmer_stiffness) > 0:
+            c -= (self.beta_k + self.beta_k_init + self.beta_k_comm) * self.lysmer_stiffness[s]
+        if len(self.ssp_quad_up_rayleigh.values) > 0:
+            c += self.ssp_quad_up_rayleigh.values[s]
         if len(self.regional_damping) > 0:
             c += self.regional_damping[s]
         if len(self.modal_damping) > 0:
@@ -264,6 +283,8 @@ struct TransientSparseMatrices(Movable):
             value += damping_scale * self.damping_value(s)
         if damping_scale != 0.0 and len(self.c_trial_material) != 0:
             value += damping_scale * self.c_trial_material[s]
+        if len(self.lysmer_tangent_damping) > 0:
+            value += damping_scale * self.lysmer_tangent_damping[s]
         value += mass_scale * self.mass[s]
         if len(self.penalty.stiffness) > 0:
             value += self.penalty.stiffness[s]

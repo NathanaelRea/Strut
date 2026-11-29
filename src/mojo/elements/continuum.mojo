@@ -147,6 +147,62 @@ comptime BRICK_T: Array[Int, 27] = [
     1,
     0,
 ]
+# TwentyEightNodeBrickUP numbers edge and face nodes differently from Brick27N.
+comptime BRICK20_ORDER: Array[Int, 27] = [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    8,
+    9,
+    10,
+    11,
+    21,
+    22,
+    25,
+    23,
+    20,
+    24,
+    26,
+]
+comptime BRICK20_CORNER_EDGES: Array[Int, 24] = [
+    16,
+    11,
+    8,
+    17,
+    9,
+    8,
+    10,
+    9,
+    18,
+    19,
+    11,
+    10,
+    16,
+    15,
+    12,
+    17,
+    12,
+    13,
+    18,
+    13,
+    14,
+    19,
+    15,
+    14,
+]
 comptime GAUSS_2 = 0.5773502691896258
 comptime GAUSS_3 = 0.7745966692414834
 
@@ -189,6 +245,9 @@ def continuum_dimension(kind: String) -> Int:
         or kind == "FourNodeTetrahedron"
         or kind == "TenNodeTetrahedron"
         or kind == "quad3d"
+        or kind == "brickUP"
+        or kind == "bbarBrickUP"
+        or kind == "20_8_BrickUP"
     ):
         return 3
     return 2
@@ -243,7 +302,32 @@ def _quadrilateral_shape(r: Float64, s: Float64, a: Int, count: Int) -> Continuu
     return ContinuumVector(rx[0] * sy[0], rx[1] * sy[0], rx[0] * sy[1], 0.0)
 
 
+def _brick20_provisional_shape(r: Float64, s: Float64, t: Float64, node: Int) -> ContinuumVector:
+    var a = materialize[BRICK20_ORDER]()[node]
+    var i = materialize[BRICK_R]()[a]
+    var j = materialize[BRICK_S]()[a]
+    var k = materialize[BRICK_T]()[a]
+    var rx = _basis(r, i, i == 0)
+    var sy = _basis(s, j, j == 0)
+    var tz = _basis(t, k, k == 0)
+    return ContinuumVector(
+        rx[0] * sy[0] * tz[0], rx[1] * sy[0] * tz[0], rx[0] * sy[1] * tz[0], rx[0] * sy[0] * tz[1]
+    )
+
+
 def _brick_shape(r: Float64, s: Float64, t: Float64, a: Int, count: Int) -> ContinuumVector:
+    if count == 20:
+        var shape = _brick20_provisional_shape(r, s, t, a)
+        if a < 8:
+            var first = materialize[BRICK20_CORNER_EDGES]()[3 * a]
+            var second = materialize[BRICK20_CORNER_EDGES]()[3 * a + 1]
+            var third = materialize[BRICK20_CORNER_EDGES]()[3 * a + 2]
+            shape -= 0.5 * (
+                _brick20_provisional_shape(r, s, t, first)
+                + _brick20_provisional_shape(r, s, t, second)
+                + _brick20_provisional_shape(r, s, t, third)
+            )
+        return shape
     var quadratic = count == 27
     var rx = _basis(r, materialize[BRICK_R]()[a], quadratic)
     var sy = _basis(s, materialize[BRICK_S]()[a], quadratic)
@@ -329,6 +413,38 @@ def _point(
     )
 
 
+def brick20_integration_points(
+    coords: List[ContinuumVector], point_count: Int
+) -> List[ContinuumPoint]:
+    var points: List[ContinuumPoint] = []
+    var axes: Array[Int, 3] = [0, 1, 2]
+    var location = GAUSS_2 if point_count == 8 else GAUSS_3
+    var edge_weight = 1.0 if point_count == 8 else 5.0 / 9.0
+    for p in range(point_count):
+        var a = materialize[BRICK20_ORDER]()[p]
+        var i = materialize[BRICK_R]()[a]
+        var j = materialize[BRICK_S]()[a]
+        var k = materialize[BRICK_T]()[a]
+        var weight = (
+            (8.0 / 9.0 if i == 0 else edge_weight)
+            * (8.0 / 9.0 if j == 0 else edge_weight)
+            * (8.0 / 9.0 if k == 0 else edge_weight)
+        )
+        var point = _point(
+            coords,
+            axes,
+            3,
+            location * Float64(i),
+            location * Float64(j),
+            location * Float64(k),
+            weight,
+        )
+        if point.determinant <= 0.0:
+            abort("20_8_BrickUP requires a positive Jacobian")
+        points.append(point^)
+    return points^
+
+
 def _points(
     kind: String,
     coords: List[ContinuumVector],
@@ -336,6 +452,8 @@ def _points(
     dim: Int,
     thickness: Float64,
 ) -> List[ContinuumPoint]:
+    if kind == "20_8_BrickUP":
+        return brick20_integration_points(coords, 27)
     var points: List[ContinuumPoint] = []
     if kind == "FourNodeTetrahedron" or kind == "TenNodeTetrahedron":
         var simplex = tetrahedron_quadrature(coords)
@@ -387,17 +505,13 @@ def _points(
         for i in range(order):
             for j in range(order):
                 for k in range(order):
-                    points.append(
-                        _point(
-                            coords,
-                            axes,
-                            dim,
-                            gauss[i],
-                            gauss[j],
-                            gauss[k],
-                            weights[i] * weights[j] * weights[k],
-                        )
+                    var quadrature_weight = weights[i] * weights[j] * weights[k]
+                    var point = _point(
+                        coords, axes, dim, gauss[i], gauss[j], gauss[k], quadrature_weight
                     )
+                    if kind == "brickUP" or kind == "bbarBrickUP":
+                        point.weight = quadrature_weight * point.determinant
+                    points.append(point^)
     return points^
 
 
@@ -1238,7 +1352,7 @@ def prepare_continuum(
 
     var count = len(coords)
     var dofs = ndf * count
-    var mixed = kind == "bbarBrick" or kind == "bbarQuad"
+    var mixed = kind == "bbarBrick" or kind == "bbarQuad" or kind == "bbarBrickUP"
     var components = 6 if dim == 3 or mixed else 3
     var enhanced = kind == "enhancedQuad"
     var ssp_quad = kind == "SSPquad"

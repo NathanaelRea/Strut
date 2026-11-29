@@ -54,6 +54,9 @@ def assemble_regional_rayleigh(
             abort("regional Rayleigh element not found")
         var e = elem_id_to_index[entry.tag]
         var element = elements[e].copy()
+        if element.type_tag == ElementTypeTag.ASDAbsorbingBoundary:
+            # The boundary combines its regional coefficient with its dashpots.
+            continue
         if element.type_tag != ElementTypeTag.ElasticBeamColumn2d:
             abort("regional Rayleigh betaKInit requires elasticBeamColumn2d")
         var section = sections[element.section]

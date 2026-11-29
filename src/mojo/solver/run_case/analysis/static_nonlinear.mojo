@@ -1346,6 +1346,9 @@ def run_static_nonlinear_load_control(
         current_step_size = step_size
         var committed_time = load_control_time
         load_control_time += step_size
+        shell_cache.update_asd_base_motion(
+            load_control_time, time_series, time_series_values, time_series_times
+        )
         var scale = load_control_time
         if ts_index >= 0:
             scale = eval_time_series_input(
@@ -2543,6 +2546,7 @@ def run_static_nonlinear_load_control(
                 or rec.type_tag == RecorderTypeTag.QuadState
                 or rec.type_tag == RecorderTypeTag.SfiWallResponse
                 or rec.type_tag == RecorderTypeTag.ContinuumResponse
+                or rec.type_tag == RecorderTypeTag.ASDResponse
             ):
                 for eidx in range(rec.element_count):
                     var elem_id = recorder_elements_pool[rec.element_offset + eidx]
@@ -5446,6 +5450,7 @@ def run_static_nonlinear_displacement_control(
                 or rec.type_tag == RecorderTypeTag.QuadState
                 or rec.type_tag == RecorderTypeTag.SfiWallResponse
                 or rec.type_tag == RecorderTypeTag.ContinuumResponse
+                or rec.type_tag == RecorderTypeTag.ASDResponse
             ):
                 for eidx in range(rec.element_count):
                     var elem_id = recorder_elements_pool[rec.element_offset + eidx]

@@ -26,6 +26,21 @@ _STATIC_PATH_INTEGRATORS = {
 }
 
 _TETRAHEDRON_TYPES = {"FourNodeTetrahedron", "TenNodeTetrahedron"}
+
+_SSP_QUAD_UP_PARAMETERS = {
+    "pressureLowerSide",
+    "pressureRightSide",
+    "pressureUpperSide",
+    "pressureLeftSide",
+    "b1",
+    "b2",
+}
+
+_BBAR_QUAD_UP_PARAMETERS = {"rho", "pressure"}
+_ASD_BOUNDARY_ELEMENTS = {"ASDAbsorbingBoundary2D", "ASDAbsorbingBoundary3D"}
+_ASD_BOUNDARY_PARAMETERS = {"stage", "G", "v", "rho"}
+_LYSMER_PARAMETERS = {"stage", "rho", "Vp", "Vs"}
+
 _BRICK_TYPES = {"stdBrick", "bbarBrick", "SSPbrick", "Brick8N", "Brick27N"}
 _BEARING_TYPES = {
     "elastomericBearingPlasticity",
@@ -73,8 +88,13 @@ _SOLID_INTEGRATION_POINTS = {
     "quad3d": 4,
     "fourNodeQuad": 4,
     "quadUP": 4,
+    "bbarQuadUP": 4,
+    "SSPquadUP": 1,
     "9_4_QuadUP": 9,
     "SSPbrickUP": 1,
+    "brickUP": 8,
+    "bbarBrickUP": 8,
+    "20_8_BrickUP": 27,
 }
 _BLOCK3D_COORDS = (
     (-1, -1, -1),
@@ -212,6 +232,7 @@ OPEN_SEES_COMMAND_ALIASES = {
         "corotTruss": "corotTruss",
         "ShellMITC4": "shell",
         "shellMITC4": "shell",
+        "SSPQuadUP": "SSPquadUP",
         "Truss": "truss",
         "truss": "truss",
         "nonlinearBeamColumn": "forceBeamColumn",
@@ -652,7 +673,11 @@ class TclStrutBuilder:
         self.soil_parameter_updates: list[dict] = []
         self.permeability_parameters: dict[int, tuple[int, str]] = {}
         self.nd_material_parameters: list[dict] = []
+        self.element_parameters: dict[int, tuple[int, str]] = {}
         self.permeability_updates: dict[tuple[int, str], float] = {}
+        self.quad_up_parameter_updates: dict[tuple[int, str], float] = {}
+        self.asd_boundary_updates: list[dict[str, Any]] = []
+        self.lysmer_updates: dict[tuple[int, str], float] = {}
         self.active_pressure_motions: dict[int, dict[str, float]] | None = None
         self.prescribed_pressures: dict[tuple[int, int], dict[str, float]] = {}
         self.pending_recorders: list[int] = []
@@ -2042,7 +2067,17 @@ class TclStrutBuilder:
 
     def _has_coupled_soil(self) -> bool:
         return any(
-            element["type"] in {"quadUP", "9_4_QuadUP", "SSPbrickUP"}
+            element["type"]
+            in {
+                "quadUP",
+                "9_4_QuadUP",
+                "SSPbrickUP",
+                "SSPquadUP",
+                "brickUP",
+                "bbarBrickUP",
+                "20_8_BrickUP",
+                "bbarQuadUP",
+            }
             for element in self.elements
         )
 
@@ -2077,6 +2112,9 @@ class TclStrutBuilder:
             stage.get("permeability_updates")
             or stage.get("soil_parameter_updates")
             or stage.get("nd_material_parameters")
+            or stage.get("quad_up_parameter_updates")
+            or stage.get("asd_boundary_updates")
+            or stage.get("lysmer_updates")
         ):
             return False
         if "initial_state_reset" in stage:
@@ -3102,7 +3140,11 @@ class TclStrutBuilder:
         self.soil_parameter_updates.clear()
         self.permeability_parameters.clear()
         self.nd_material_parameters.clear()
+        self.element_parameters.clear()
         self.permeability_updates.clear()
+        self.quad_up_parameter_updates.clear()
+        self.lysmer_updates.clear()
+        self.asd_boundary_updates.clear()
         self.prescribed_pressures.clear()
         self.imposed_motion_patterns.clear()
         self.last_eigenvalues.clear()
@@ -6350,6 +6392,170 @@ class TclStrutBuilder:
                 element["orient"] = {"x": values[:3], "y": values[3:]}
             self.elements.append(element)
             return ""
+        if (
+            element_type.upper() in {"PML", "PMLVISCOUS", "PML3D", "PML3DVISCOUS"}
+            and self._require_model("element", args)["ndm"] == 3
+        ):
+            if len(args) < 19 or args[12].lower() not in {"general", "box"}:
+                raise self._error(
+                    "3D PML expects eight nodes, an elastic material, thickness, and a General or Box geometry",
+                    "element",
+                    args,
+                )
+            if args[12].lower() == "general" and args[12] != "General":
+                raise self._error("3D PML General is case-sensitive", "element", args)
+            entry = {
+                "id": int(args[1]),
+                "type": "PML3DVISCOUS",
+                "nodes": list(map(int, args[2:10])),
+                "material": int(args[10]),
+                "thickness": float(args[11]),
+                "mesh": args[12].capitalize(),
+                "geometry": list(map(float, args[13:19])),
+            }
+            options = {
+                "-newmark": ("newmark", 4),
+                "-cp": ("wave_speed", 1),
+                "-m": ("exponent", 1),
+                "-r": ("reflection", 1),
+                "-alphabeta": ("stretch", 2),
+            }
+            index = 19
+            while index < len(args):
+                flag = args[index].lower()
+                if flag not in options or (
+                    flag == "-alphabeta" and args[index] != flag
+                ):
+                    raise self._error(
+                        f"unknown 3D PML option {args[index]}", "element", args
+                    )
+                key, count = options[flag]
+                values = list(map(float, args[index + 1 : index + 1 + count]))
+                if len(values) != count:
+                    raise self._error(
+                        f"3D PML {flag} requires {count} values", "element", args
+                    )
+                entry[key] = values[0] if count == 1 else values
+                index += count + 1
+            self.elements.append(entry)
+            return ""
+        if (
+            element_type.upper() in {"PMLVISCOUS", "PML2DVISCOUS"}
+            and self._require_model("element", args)["ndm"] == 2
+        ):
+            if len(args) < 20:
+                raise self._error(
+                    "2D viscous PML expects four nodes, three Newmark values and eleven properties",
+                    "element",
+                    args,
+                )
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": "PML2DVISCOUS",
+                    "nodes": list(map(int, args[2:6])),
+                    "newmark": list(map(float, args[6:9])),
+                    "properties": list(map(float, args[9:20])),
+                }
+            )
+            return ""
+        if (
+            element_type.upper() in {"PML", "PML2D", "PML2D_12", "PML2D_3", "PML2D_5"}
+            and self._require_model("element", args)["ndm"] == 2
+        ):
+            type_name = (
+                "PML2D" if element_type.upper() == "PML" else element_type.upper()
+            )
+            condensed = type_name in {"PML2D_3", "PML2D_5"}
+            properties_start = 6 if type_name == "PML2D" else 7
+            required = 7 if condensed else 11
+            if len(args) < properties_start + required:
+                raise self._error(
+                    f"{type_name} requires {required} properties", "element", args
+                )
+            properties = list(
+                map(
+                    float,
+                    args[
+                        properties_start : properties_start + (10 if condensed else 11)
+                    ],
+                )
+            )
+            if condensed:
+                young, poisson, density = properties[:3]
+                defaults = (
+                    1.25,
+                    0.001,
+                    math.sqrt(young / (2 * (1 + poisson) * density)),
+                )
+                properties.extend(defaults[len(properties) - 7 :])
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": type_name,
+                    "nodes": list(map(int, args[2:properties_start])),
+                    "properties": properties,
+                }
+            )
+            return ""
+        if element_type in _ASD_BOUNDARY_ELEMENTS:
+            is_3d = element_type == "ASDAbsorbingBoundary3D"
+            fields = ("G", "v", "rho") if is_3d else ("G", "v", "rho", "thickness")
+            first_field = 10 if is_3d else 6
+            boundary_index = first_field + len(fields)
+            boundary_flags = set("BLRFK" if is_3d else "BLR")
+            if (
+                len(args) <= boundary_index
+                or not set(args[boundary_index]) & boundary_flags
+            ):
+                raise self._error(
+                    f"{element_type} expects id, nodes, {', '.join(fields)}, and boundary",
+                    "element",
+                    args,
+                )
+            boundary = args[boundary_index]
+            entry = {
+                "id": int(args[1]),
+                "type": element_type,
+                "nodes": list(map(int, args[2:first_field])),
+                **dict(zip(fields, map(float, args[first_field:boundary_index]))),
+                "boundary": boundary,
+            }
+            if "B" in boundary:
+                options = args[boundary_index + 1 :]
+                flags = {"-fx", "-fy", "-fz"} if is_3d else {"-fx", "-fy"}
+                for flag, tag in list(zip(options[::2], options[1::2]))[: len(flags)]:
+                    if (
+                        flag not in flags
+                        or flag[1:] in entry
+                        or int(tag) not in self.time_series_by_tag
+                    ):
+                        raise self._error(
+                            "invalid ASD base velocity series", "element", args
+                        )
+                    entry[flag[1:]] = int(tag)
+            self.elements.append(entry)
+            return ""
+        if element_type == "LysmerTriangle":
+            if len(args) not in {8, 9, 10}:
+                raise self._error(
+                    "LysmerTriangle expects id, three nodes, rho, Vp, Vs, optional length and stage",
+                    "element",
+                    args,
+                )
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": element_type,
+                    "nodes": list(map(int, args[2:5])),
+                    "rho": float(args[5]),
+                    "vp": float(args[6]),
+                    "vs": float(args[7]),
+                    "length": float(args[8]) if len(args) > 8 else 0.0,
+                    "stage": int(args[9]) if len(args) > 9 else 0,
+                }
+            )
+            return ""
         if element_type == "BeamContact2D":
             if len(args) not in {10, 11}:
                 raise self._error(
@@ -7039,6 +7245,79 @@ class TclStrutBuilder:
                 }
             )
             return ""
+        if element_type == "SSPquadUP":
+            if len(args) < 14:
+                raise self._error(
+                    "SSPquadUP expects id, four nodes, material, thickness, fluid bulk modulus, "
+                    "fluid density, two permeabilities, void ratio, and stabilization",
+                    "element",
+                    args,
+                )
+            fields = (
+                "thickness",
+                "fluid_bulk",
+                "fluid_density",
+                "perm_x",
+                "perm_y",
+                "void_ratio",
+                "stabilization",
+            )
+            options = (
+                "body_x",
+                "body_y",
+                "pressure_upper",
+                "pressure_lower",
+                "pressure_left",
+                "pressure_right",
+            )
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": element_type,
+                    "nodes": [int(value) for value in args[2:6]],
+                    "material": int(args[6]),
+                    **dict(zip(fields, map(float, args[7:14]))),
+                    **(
+                        dict(zip(options, map(float, args[14:])))
+                        if len(args) in {16, 20}
+                        else {}
+                    ),
+                }
+            )
+            return ""
+        if element_type in {"brickUP", "bbarBrickUP", "20_8_BrickUP"}:
+            nodes = 20 if element_type == "20_8_BrickUP" else 8
+            material_index = nodes + 2
+            end = material_index + 6
+            if len(args) < end:
+                raise self._error(
+                    f"{element_type} expects id, {nodes} nodes, material, fluid bulk, fluid density, "
+                    "three permeabilities, and optional body accelerations",
+                    "element",
+                    args,
+                )
+            fields = ("fluid_bulk", "fluid_density", "perm_x", "perm_y", "perm_z")
+            options = args[end:]
+            lumped = "-lumped" in options
+            if nodes == 20 and lumped:
+                raise self._error(
+                    "20_8_BrickUP requires consistent mass", "element", args
+                )
+            factors = [value for value in options if value != "-lumped"]
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": element_type,
+                    "nodes": list(map(int, args[2:material_index])),
+                    "material": int(args[material_index]),
+                    **dict(zip(fields, map(float, args[material_index + 1 : end]))),
+                    **dict(
+                        zip(("body_x", "body_y", "body_z"), map(float, factors[:3]))
+                    ),
+                    "lumped_mass": lumped,
+                }
+            )
+            return ""
         if element_type == "SSPbrickUP":
             if len(args) not in {18, 21}:
                 raise self._error(
@@ -7069,7 +7348,7 @@ class TclStrutBuilder:
                 }
             )
             return ""
-        if element_type in {"quadUP", "9_4_QuadUP"}:
+        if element_type in {"quadUP", "9_4_QuadUP", "bbarQuadUP"}:
             node_count = 9 if element_type == "9_4_QuadUP" else 4
             required = node_count + 8
             options = ("body_x", "body_y")
@@ -8105,6 +8384,31 @@ class TclStrutBuilder:
                     return ""
 
             if elements and all(
+                element_by_id[elem]["type"] in _ASD_BOUNDARY_ELEMENTS
+                for elem in elements
+            ):
+                response = kind
+                if (
+                    len(remainder) == 3
+                    and kind in {"material", "integrPoint"}
+                    and remainder[1] == "1"
+                ):
+                    response = remainder[2]
+                if response in _ASD_BOUNDARY_PARAMETERS | {"E"}:
+                    for elem_id in elements:
+                        self._append_recorder(
+                            {
+                                "type": "asd_response",
+                                "elements": [elem_id],
+                                "response": response,
+                                "output": output,
+                                "raw_path": raw_file,
+                                "include_time": include_time,
+                                **sampling,
+                            }
+                        )
+                    return
+            if elements and all(
                 element_by_id[elem]["type"] == "shell" for elem in elements
             ):
                 point = 0
@@ -8139,8 +8443,17 @@ class TclStrutBuilder:
                             }
                         )
                     return ""
+            if kind in {"stress2D3", "strain2D3"} and all(
+                element_by_id[elem]["type"] == "SSPquadUP" for elem in elements
+            ):
+                remainder = (
+                    ("material", "1", "stress", "3")
+                    if kind == "stress2D3"
+                    else ("material", "1", "strain")
+                )
+                kind = "material"
             if kind in {"stress", "stresses", "strain", "strains", "pressure"} and all(
-                element_by_id[elem]["type"] in {"SSPbrickUP", "SSPquad"}
+                element_by_id[elem]["type"] in {"SSPbrickUP", "SSPquad", "SSPquadUP"}
                 for elem in elements
             ):
                 remainder = ("material", "1", *remainder)
@@ -9171,14 +9484,36 @@ class TclStrutBuilder:
                 "3D beamWithHinges currently supports nodal loads", "eleLoad", args
             )
         load_type = args[idx + 1]
-        if load_type not in {"-beamUniform", "-beamPoint", "-beamThermal"}:
+        if load_type == "-LysmerVelocityLoader" and all(
+            any(
+                element["id"] == tag and element["type"] == "LysmerTriangle"
+                for element in self.elements
+            )
+            for tag in elements
+        ):
+            # This load spelling is accepted without creating a load by the pinned Tcl parser.
+            return ""
+        if load_type == "-SelfWeight":
+            load_type = "-selfWeight"
+        if load_type not in {
+            "-beamUniform",
+            "-beamPoint",
+            "-beamThermal",
+            "-selfWeight",
+        }:
             raise self._error(
                 f"unsupported eleLoad type `{load_type}`", "eleLoad", args
             )
         values = [float(value) for value in args[idx + 2 :]]
         model = self._require_model("eleLoad", args)
         payload: dict[str, Any] = {"type": load_type[1:]}
-        if load_type == "-beamThermal":
+        if load_type == "-selfWeight":
+            if len(values) not in {2, 3}:
+                raise self._error(
+                    "selfWeight expects xFactor yFactor ?zFactor?", "eleLoad", args
+                )
+            payload.update(zip(("factor_x", "factor_y", "factor_z"), values))
+        elif load_type == "-beamThermal":
             if model["ndm"] != 2 or len(values) not in {4, 10, 18}:
                 raise self._error(
                     "beamThermal expects 2, 5, or 9 temperature/location pairs in 2D",
@@ -10122,6 +10457,21 @@ class TclStrutBuilder:
                 for (elem, axis), value in self.permeability_updates.items()
             ]
             self.permeability_updates.clear()
+        if self.quad_up_parameter_updates:
+            stage["quad_up_parameter_updates"] = [
+                {"element": elem, "parameter": name, "value": value}
+                for (elem, name), value in self.quad_up_parameter_updates.items()
+            ]
+            self.quad_up_parameter_updates.clear()
+        if self.asd_boundary_updates:
+            stage["asd_boundary_updates"] = self.asd_boundary_updates
+            self.asd_boundary_updates = []
+        if self.lysmer_updates:
+            stage["lysmer_updates"] = [
+                {"element": elem, "parameter": name, "value": value}
+                for (elem, name), value in self.lysmer_updates.items()
+            ]
+            self.lysmer_updates.clear()
         if self.pending_recorders:
             stage["sample_before"] = self.pending_recorders
             self.pending_recorders = []
@@ -10193,38 +10543,123 @@ class TclStrutBuilder:
         return ""
 
     def _cmd_parameter(self, *args: str) -> str:
-        if len(args) != 4 or args[1] != "element" or args[3] not in {"hPerm", "vPerm"}:
+        if (
+            len(args) != 4
+            or args[1] != "element"
+            or args[3]
+            not in {"hPerm", "vPerm", "xPerm", "yPerm", "zPerm"}
+            | _SSP_QUAD_UP_PARAMETERS
+            | _BBAR_QUAD_UP_PARAMETERS
+            | _LYSMER_PARAMETERS
+            | _ASD_BOUNDARY_PARAMETERS
+        ):
             raise self._error(
-                "parameter expects tag element elementTag hPerm|vPerm",
+                "parameter expects tag element elementTag followed by a supported element parameter",
                 "parameter",
                 args,
             )
         tag, element = int(args[0]), int(args[2])
-        if tag in self.permeability_parameters:
+        if tag in self.element_parameters:
             raise self._error(f"duplicate parameter {tag}", "parameter", args)
         elem_type = next(
             (elem["type"] for elem in self.elements if elem["id"] == element), None
         )
-        if elem_type not in {"quadUP", "9_4_QuadUP"}:
+        if elem_type in _ASD_BOUNDARY_ELEMENTS:
+            if args[3] not in _ASD_BOUNDARY_PARAMETERS:
+                raise self._error(
+                    f"element {element} has no {args[3]} parameter", "parameter", args
+                )
+            self.element_parameters[tag] = element, args[3]
+            return str(tag)
+        if elem_type == "LysmerTriangle":
+            if args[3] not in _LYSMER_PARAMETERS:
+                raise self._error(
+                    f"element {element} has no {args[3]} parameter", "parameter", args
+                )
+            self.element_parameters[tag] = element, args[3]
+            return str(tag)
+        if elem_type not in {
+            "quadUP",
+            "9_4_QuadUP",
+            "SSPquadUP",
+            "brickUP",
+            "bbarBrickUP",
+            "20_8_BrickUP",
+            "bbarQuadUP",
+        }:
             raise self._error(
                 f"element {element} has no permeability parameter", "parameter", args
             )
-        self.permeability_parameters[tag] = element, "x" if args[3] == "hPerm" else "y"
+        name = args[3]
+        if name in _SSP_QUAD_UP_PARAMETERS and elem_type != "SSPquadUP":
+            raise self._error(
+                f"element {element} has no {name} parameter", "parameter", args
+            )
+        if name in _BBAR_QUAD_UP_PARAMETERS and elem_type != "bbarQuadUP":
+            raise self._error(
+                f"element {element} has no {name} parameter", "parameter", args
+            )
+        if name in {"xPerm", "yPerm", "zPerm"} and elem_type != "brickUP":
+            raise self._error(
+                f"element {element} has no {name} parameter", "parameter", args
+            )
+        axis = {"hPerm": "x", "vPerm": "y"}.get(name, name)
+        if elem_type == "brickUP":
+            axis = {
+                "hPerm": "x",
+                "vPerm": "yz",
+                "xPerm": "x",
+                "yPerm": "y",
+                "zPerm": "y",
+            }[name]
+        if elem_type in {"bbarBrickUP", "20_8_BrickUP"}:
+            axis = {"hPerm": "x", "vPerm": "yz"}[name]
+        self.element_parameters[tag] = element, axis
         return str(tag)
 
     def _cmd_update_parameter(self, *args: str) -> str:
-        if len(args) != 2 or int(args[0]) not in self.permeability_parameters:
+        if len(args) != 2 or int(args[0]) not in self.element_parameters:
             raise self._error(
                 "updateParameter expects an existing tag and value",
                 "updateParameter",
                 args,
             )
         value = float(args[1])
-        if not math.isfinite(value) or value < 0.0:
-            raise self._error(
-                "permeability must be nonnegative", "updateParameter", args
+        element, name = self.element_parameters[int(args[0])]
+        if any(
+            elem["id"] == element and elem["type"] in _ASD_BOUNDARY_ELEMENTS
+            for elem in self.elements
+        ):
+            if not math.isfinite(value):
+                raise self._error(
+                    "ASD boundary parameter must be finite", "updateParameter", args
+                )
+            self.asd_boundary_updates.append(
+                {"element": element, "parameter": name, "value": value}
             )
-        self.permeability_updates[self.permeability_parameters[int(args[0])]] = value
+        elif any(
+            elem["id"] == element and elem["type"] == "LysmerTriangle"
+            for elem in self.elements
+        ):
+            if not math.isfinite(value):
+                raise self._error(
+                    "LysmerTriangle parameter must be finite", "updateParameter", args
+                )
+            self.lysmer_updates[element, name] = value
+        elif name in _SSP_QUAD_UP_PARAMETERS | _BBAR_QUAD_UP_PARAMETERS:
+            if not math.isfinite(value):
+                raise self._error(
+                    "u-p quadrilateral parameter must be finite",
+                    "updateParameter",
+                    args,
+                )
+            self.quad_up_parameter_updates[element, name] = value
+        else:
+            if not math.isfinite(value) or value < 0.0:
+                raise self._error(
+                    "permeability must be nonnegative", "updateParameter", args
+                )
+            self.permeability_updates[element, name] = value
         return "0"
 
     def _set_soil_parameter(
@@ -10378,7 +10813,10 @@ class TclStrutBuilder:
         if (
             len(args) < 5
             or args[0] != "-value"
-            or args[-1] not in {"xPerm", "yPerm", "zPerm", "friction"}
+            or args[-1]
+            not in {"xPerm", "yPerm", "zPerm", "friction"}
+            | _LYSMER_PARAMETERS
+            | _ASD_BOUNDARY_PARAMETERS
         ):
             raise self._error(
                 "setParameter expects -value value -eleRange first last xPerm|yPerm|zPerm|friction",
@@ -10395,6 +10833,29 @@ class TclStrutBuilder:
             raise self._error(
                 "setParameter requires -ele or -eleRange", "setParameter", args
             )
+        if args[-1] in _ASD_BOUNDARY_PARAMETERS and any(
+            elem["id"] in ids and elem["type"] in _ASD_BOUNDARY_ELEMENTS
+            for elem in self.elements
+        ):
+            for elem in self.elements:
+                if elem["id"] in ids and elem["type"] in _ASD_BOUNDARY_ELEMENTS:
+                    self.asd_boundary_updates.append(
+                        {"element": elem["id"], "parameter": args[-1], "value": value}
+                    )
+                    ids.remove(elem["id"])
+            if not ids:
+                return "0"
+        if args[-1] in _LYSMER_PARAMETERS:
+            lysmer_ids = {
+                elem["id"] for elem in self.elements if elem["type"] == "LysmerTriangle"
+            }
+            if not ids or not ids <= lysmer_ids or not math.isfinite(value):
+                raise self._error(
+                    "invalid LysmerTriangle parameter update", "setParameter", args
+                )
+            for element in sorted(ids):
+                self.lysmer_updates[element, args[-1]] = value
+            return "0"
         if args[-1] == "friction":
             contact_ids = {
                 elem["id"] for elem in self.elements if elem["type"] == "BeamContact2D"
@@ -10405,15 +10866,22 @@ class TclStrutBuilder:
             return "0"
         if not math.isfinite(value) or value < 0.0:
             raise self._error("permeability must be nonnegative", "setParameter", args)
-        brick_ids = {
-            elem["id"] for elem in self.elements if elem["type"] == "SSPbrickUP"
+        brick_types = {
+            elem["id"]: elem["type"]
+            for elem in self.elements
+            if elem["type"] in {"SSPbrickUP", "brickUP"}
         }
-        if not ids or not ids <= brick_ids:
+        if not ids or not ids <= brick_types.keys():
             raise self._error(
-                "setParameter requires SSPbrickUP elements", "setParameter", args
+                "setParameter requires brickUP or SSPbrickUP elements",
+                "setParameter",
+                args,
             )
         for element in sorted(ids):
-            self.permeability_updates[element, args[-1][0]] = value
+            axis = args[-1][0]
+            if axis == "z" and brick_types[element] == "brickUP":
+                axis = "y"
+            self.permeability_updates[element, axis] = value
         return "0"
 
     def _set_nd_soil_parameter(
@@ -10514,7 +10982,7 @@ class TclStrutBuilder:
 
     def _cmd_remove(self, *args: str) -> str:
         if len(args) == 2 and args[0] == "parameter":
-            self.permeability_parameters.pop(int(args[1]), None)
+            self.element_parameters.pop(int(args[1]), None)
             return ""
         if len(args) == 2 and args[0] in {"node", "element", "ele"}:
             tag = int(args[1])

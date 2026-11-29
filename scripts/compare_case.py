@@ -610,6 +610,7 @@ _ELEMENT_OUTPUTS = {
     "sfi_wall_response",
     "continuum_response",
     "mvlem_wall_response",
+    "asd_response",
     "contact_secondary_force",
     "contact_friction_force",
     "contact_scalar_force",

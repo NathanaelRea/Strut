@@ -9,7 +9,7 @@ from materials.multi_yield import SoilTangent, SoilVector
 # OpenSees SSPbrickUP interpolations and hourglass stabilization (see COPYRIGHT.md).
 comptime SpatialVector = StaticTuple[Float64, 3]
 comptime BrickCoordinates = StaticTuple[SpatialVector, 8]
-comptime BrickUPVector = StaticTuple[Float64, 32]
+comptime BrickUPVector = StaticTuple[Float64, 68]
 comptime _Matrix3 = StaticTuple[Float64, 9]
 comptime _NodeScalars = StaticTuple[Float64, 8]
 

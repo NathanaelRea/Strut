@@ -5,6 +5,7 @@ from elements.elastic_timoshenko_mass import timoshenko_consistent_mass
 from solver.assembly.frame_mass import FrameMass
 from elements.shell_asd_t3 import ASDT3SecStif
 from elements.mvlem_3d import MVLEM3DGeometry, WallCornerPoints, WallPoint, prepare_wall3d_height
+from std.bit import count_trailing_zeros
 from elements.bearing_state import BearingHistory, BEARING_EPSILON, TriplePendulumHistory
 from elements.multi_fp_2d import MultiFP2dHistory
 from elements.rubber_bearing import RubberBearingHistory
@@ -628,7 +629,12 @@ def _node_constraint(node: NodeInput, idx: Int) -> Int:
         return node.constraint_4
     if idx == 4:
         return node.constraint_5
-    return node.constraint_6
+    if idx == 5:
+        return node.constraint_6
+    var bits = node.extra_constraints
+    for _ in range(6, idx):
+        bits &= bits - 1
+    return 1 + Int(count_trailing_zeros(bits))
 
 
 def _elem_node(elem: ElementInput, idx: Int) -> Int:
@@ -735,6 +741,8 @@ def _elem_dof(elem: ElementInput, idx: Int) -> Int:
         return 6 * elem.extra_node_indices[idx // 6 - 4] + idx % 6
     if elem.type_tag == ElementTypeTag.SFIMVLEM3D and idx >= 24:
         return 6 * (elem.wall_internal_node_start + idx - 24)
+    if elem.pml_dofs:
+        return elem.pml_dofs.value()[idx]
     if elem.type_tag == ElementTypeTag.SFIMVLEM and idx >= 6:
         return node_dof_index(elem.wall_internal_node_start + idx - 6, 1, 3)
     if idx == 0:
@@ -785,6 +793,8 @@ def _elem_dof(elem: ElementInput, idx: Int) -> Int:
         return elem.dof_23
     if idx == 23:
         return elem.dof_24
+    if idx >= 32 and elem.type_tag == ElementTypeTag.SSPBrickUP:
+        return elem.brick_up_midside_dof(idx)
     return elem.extra_dofs[idx - 24]
 
 
@@ -807,6 +817,16 @@ def _element_accepts_beam_load(elem: ElementInput, ndm: Int, ndf: Int) -> Bool:
 def _validate_element_load_for_element(
     load: ElementLoadInput, elem: ElementInput, ndm: Int, ndf: Int
 ):
+    if load.type_tag == ElementLoadTypeTag.SelfWeight:
+        if (
+            elem.type != "SSPquadUP"
+            and elem.type != "bbarQuadUP"
+            and elem.type != "brickUP"
+            and elem.type != "bbarBrickUP"
+            and elem.type != "20_8_BrickUP"
+        ):
+            abort("selfWeight requires a supported u-p element")
+        return
     if load.type_tag == ElementLoadTypeTag.BeamThermal:
         if (
             ndm != 2
@@ -1112,14 +1132,16 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
     var is_3d_truss = ndm == 3 and ndf == 3
     var is_3d_shell = ndm == 3 and ndf == 6
     var is_3d_soil = ndm == 3 and ndf == 4
+    var is_pml_width = (ndm == 2 and (ndf == 5 or ndf == 12)) or (ndm == 3 and ndf == 9)
     if (
         not (ndm == 1 and ndf == 1)
         and not is_2d
         and not is_3d_truss
         and not is_3d_shell
         and not is_3d_soil
+        and not is_pml_width
     ):
-        abort("only ndm=1 ndf=1, ndm=2 ndf=2/3, and ndm=3 ndf=3/4/6 supported")
+        abort("unsupported model dimension and DOF count")
 
     var node_count = len(typed_nodes)
     var node_ids: List[Int] = []
@@ -2589,44 +2611,151 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 for d in range(6):
                     _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
                     _set_elem_dof(elem, d + 6, node_dof_index(elem.node_index_2, d + 1, ndf))
+        elif elem.type_tag == ElementTypeTag.PML and elem.pml_3d_properties:
+            if ndm != 3 or elem.node_count != 8:
+                abort(elem.type + " requires eight 3D nodes")
+            if (
+                elem.material < 0
+                or elem.material >= len(typed_materials_by_id)
+                or typed_materials_by_id[elem.material].type != "ElasticIsotropic"
+            ):
+                abort(elem.type + " requires an ElasticIsotropic material")
+            elem.dof_count = 72
+            var dofs: List[Int] = []
+            for j in range(8):
+                var node = _elem_node(elem, j)
+                if typed_nodes[node].ndf != 9:
+                    abort(elem.type + " requires nine DOFs at each node")
+                for d in range(9):
+                    dofs.append(node_dof_index(node, d + 1, ndf))
+            elem.pml_dofs = dofs^
+        elif elem.type_tag == ElementTypeTag.PML:
+            var condensed = elem.type == "PML2D_3" or elem.type == "PML2D_5"
+            var relocated = condensed or elem.type == "PML2D_12"
+            if ndm != 2 or elem.node_count != (5 if relocated else 4):
+                abort(elem.type + " requires four planar points and any required stress node")
+            var stress_width = 12
+            if condensed:
+                stress_width = 3 if elem.type == "PML2D_3" else 5
+                var xmin = typed_nodes[elem.node_index_1].x
+                var ymin = typed_nodes[elem.node_index_1].y
+                for j in range(1, 5):
+                    ref n = typed_nodes[_elem_node(elem, j)]
+                    xmin = min(xmin, n.x)
+                    ymin = min(ymin, n.y)
+                var order: List[Int] = []
+                order.resize(5, -1)
+                for j in range(5):
+                    var node = _elem_node(elem, j)
+                    ref n = typed_nodes[node]
+                    var left = abs(n.x - xmin) < 1.0e-4
+                    var bottom = abs(n.y - ymin) < 1.0e-4
+                    var slot = (1 if bottom else 0) if left else (
+                        2 if bottom else (3 if n.ndf == 2 else 4)
+                    )
+                    if order[slot] >= 0:
+                        abort(elem.type + " requires four corners and an upper-right stress node")
+                    order[slot] = node
+                for node in order:
+                    if node < 0:
+                        abort(elem.type + " requires four corners and an upper-right stress node")
+                elem.node_index_1 = order[0]
+                elem.node_index_2 = order[1]
+                elem.node_index_3 = order[2]
+                elem.node_index_4 = order[3]
+                elem.extra_node_indices[0] = order[4]
+            var index = 0
+            elem.dof_count = 8 + stress_width if relocated else 20
+            for j in range(elem.node_count):
+                var count = stress_width if j == 4 else (2 if relocated else 5)
+                var node = _elem_node(elem, j)
+                if typed_nodes[node].ndf != count:
+                    abort(elem.type + " node has an incompatible DOF count")
+                for d in range(count):
+                    _set_elem_dof(elem, index, node_dof_index(node, d + 1, ndf))
+                    index += 1
+        elif elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary:
+            var dimension = 2 if elem.type == "ASDAbsorbingBoundary2D" else 3
+            if ndm != dimension or ndf < dimension or elem.node_count != 1 << dimension:
+                abort(elem.type + " has an incompatible model dimension or node count")
+            elem.dof_count = dimension * elem.node_count
+            for j in range(elem.node_count):
+                var node = _elem_node(elem, j)
+                if typed_nodes[node].ndf < dimension:
+                    abort(elem.type + " requires translation DOFs at every node")
+                for d in range(dimension):
+                    _set_elem_dof(elem, dimension * j + d, node_dof_index(node, d + 1, ndf))
+        elif elem.type_tag == ElementTypeTag.LysmerTriangle:
+            if ndm != 3 or ndf != 3 or elem.node_count != 3:
+                abort("LysmerTriangle requires three 3D nodes with three DOFs each")
+            elem.dof_count = 9
+            for j in range(3):
+                var node = _elem_node(elem, j)
+                if typed_nodes[node].ndf != 3:
+                    abort("LysmerTriangle requires three DOFs at every node")
+                for d in range(3):
+                    _set_elem_dof(elem, 3 * j + d, node_dof_index(node, d + 1, ndf))
         elif elem.type_tag == ElementTypeTag.SSPBrickUP:
             if ndm != 3 or ndf != 4:
-                abort("SSPbrickUP requires ndm=3, ndf=4")
+                abort(elem.type + " requires ndm=3, ndf=4")
             if elem.material < 0 or elem.material >= len(typed_materials_by_id):
-                abort("SSPbrickUP material not found")
+                abort(elem.type + " material not found")
             ref mat = typed_materials_by_id[elem.material]
-            if (
-                mat.type != "ElasticIsotropic"
-                and not mat.bounding_cam_clay
-                and not mat.j2_cyclic_bounding_surface
-                and not mat.cyc_liq_cp
-                and not mat.cyc_liq_cpsp
-                and not mat.pressure_dependent_elastic
-                and not mat.manzari
-                and not (
-                    (
-                        mat.pdmy_index >= 0
-                        or mat.type == "MultiYieldSurfaceClay"
-                        or mat.type == "FluidSolidPorous"
+            if elem.type == "SSPbrickUP":
+                if (
+                    mat.type != "ElasticIsotropic"
+                    and not mat.bounding_cam_clay
+                    and not mat.j2_cyclic_bounding_surface
+                    and not mat.cyc_liq_cp
+                    and not mat.cyc_liq_cpsp
+                    and not mat.pressure_dependent_elastic
+                    and not mat.manzari
+                    and not (
+                        (
+                            mat.pdmy_index >= 0
+                            or mat.type == "MultiYieldSurfaceClay"
+                            or mat.type == "FluidSolidPorous"
+                        )
+                        and mat.soil_dimensions == 3
                     )
-                    and mat.soil_dimensions == 3
+                ):
+                    abort("SSPbrickUP requires a supported three-dimensional soil material")
+            else:
+                var supported_material = mat.type == "ElasticIsotropic" or (
+                    mat.pdmy_index >= 0 and mat.soil_dimensions == 3
                 )
-            ):
-                abort("SSPbrickUP requires a supported three-dimensional soil material")
+                if elem.type != "SSPbrickUP":
+                    supported_material = (
+                        supported_material
+                        or Bool(mat.drucker_prager)
+                        or (mat.pimy_index >= 0 and mat.soil_dimensions == 3)
+                    )
+                if not supported_material:
+                    abort(elem.type + " requires a supported three-dimensional material")
             if elem.up_bulk <= 0.0 or elem.up_void_ratio < 0.0 or elem.up_stabilization < 0.0:
                 abort(
-                    "SSPbrickUP requires positive fluid bulk modulus and nonnegative void ratio and"
+                    elem.type
+                    + " requires positive fluid bulk modulus and nonnegative void ratio and"
                     " stabilization"
                 )
             if elem.quad_density < 0.0 or min(elem.up_perm_x, elem.up_perm_y, elem.up_perm_z) < 0.0:
-                abort("SSPbrickUP requires nonnegative fluid density and permeabilities")
-            elem.dof_count = 32
-            for j in range(8):
+                abort(elem.type + " requires nonnegative fluid density and permeabilities")
+            elem.dof_count = 32 + 3 * (elem.node_count - 8)
+            if elem.solid_extra_nodes:
+                var nodes = elem.solid_extra_nodes.value().copy()
+                for n in range(len(nodes)):
+                    nodes[n] = _remap_compact_index_or_abort(nodes[n], id_to_index, "element node")
+                    if nodes[n] < 0:
+                        abort("element node not found")
+                elem.solid_extra_nodes = nodes^
+            for j in range(elem.node_count):
                 var node = _elem_node(elem, j)
-                if typed_nodes[node].ndf != 4:
-                    abort("SSPbrickUP requires four DOFs at each node")
-                for d in range(4):
-                    _set_elem_dof(elem, 4 * j + d, node_dof_index(node, d + 1, ndf))
+                var local_ndf = 4 if j < 8 else 3
+                if typed_nodes[node].ndf != local_ndf:
+                    abort(elem.type + " requires four DOFs at corners and three at midside nodes")
+                if j < 8:
+                    for d in range(4):
+                        _set_elem_dof(elem, 4 * j + d, node_dof_index(node, d + 1, ndf))
         elif elem.type_tag == ElementTypeTag.QuadUP:
             if ndm != 2 or ndf != 3:
                 abort(elem.type + " requires ndm=2, ndf=3")
@@ -2726,7 +2855,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             elem.dof_count = 2 * ndf
             continuum_indices.append(i)
         elif elem.type_tag == ElementTypeTag.Continuum:
-            if ndm != continuum_dimension(elem.type) or ndf != ndm:
+            if ndm != continuum_dimension(elem.type) or ndf < ndm:
                 abort(elem.type + " requires matching solid model dimensions")
             if elem.material < 0:
                 abort("continuum element material not found")
@@ -2813,7 +2942,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     if nodes[n] < 0:
                         abort("element node not found")
                 elem.solid_extra_nodes = nodes^
-            elem.dof_count = ndf * elem.node_count
+            elem.dof_count = ndm * elem.node_count
             continuum_indices.append(i)
         elif elem.type_tag == ElementTypeTag.BeamContact2D:
             if ndm != 2 or ndf != 3 or elem.node_count != 4:
@@ -2942,8 +3071,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         var offset = elem_dof_offsets[e]
         if elem.type_tag == ElementTypeTag.Continuum:
             for n in range(elem.node_count):
-                for d in range(ndf):
-                    elem_dof_pool[offset + n * ndf + d] = node_dof_index(
+                for d in range(ndm):
+                    elem_dof_pool[offset + n * ndm + d] = node_dof_index(
                         _elem_node(elem, n), d + 1, ndf
                     )
         else:
@@ -3088,6 +3217,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or elem.type_tag == ElementTypeTag.QuadUP
             or elem.type_tag == ElementTypeTag.SSPBrickUP
             or elem.type_tag == ElementTypeTag.BeamContact2D
+            or elem.type_tag == ElementTypeTag.PML
+            or elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary
+            or elem.type_tag == ElementTypeTag.LysmerTriangle
         ):
             quad_elem_indices.append(e)
         elif elem.type_tag == ElementTypeTag.Shell:
@@ -3806,6 +3938,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             elem.type_tag == ElementTypeTag.QuadUP
             or elem.type_tag == ElementTypeTag.SSPBrickUP
             or elem.type_tag == ElementTypeTag.BeamContact2D
+            or elem.type_tag == ElementTypeTag.PML
+            or elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary
+            or elem.type_tag == ElementTypeTag.LysmerTriangle
         ):
             continue
         if elem.type_tag == ElementTypeTag.Tri31:
@@ -3962,36 +4097,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         if root_uses_penalty:
             continue
         for j in range(node.constraint_count):
-            if j == 0:
-                var dof = node.constraint_1
-                require_dof_in_range(dof, ndf, "constraint")
-                var idx = node_dof_index(i, dof, ndf)
-                constrained[idx] = True
-            elif j == 1:
-                var dof = node.constraint_2
-                require_dof_in_range(dof, ndf, "constraint")
-                var idx = node_dof_index(i, dof, ndf)
-                constrained[idx] = True
-            elif j == 2:
-                var dof = node.constraint_3
-                require_dof_in_range(dof, ndf, "constraint")
-                var idx = node_dof_index(i, dof, ndf)
-                constrained[idx] = True
-            elif j == 3:
-                var dof = node.constraint_4
-                require_dof_in_range(dof, ndf, "constraint")
-                var idx = node_dof_index(i, dof, ndf)
-                constrained[idx] = True
-            elif j == 4:
-                var dof = node.constraint_5
-                require_dof_in_range(dof, ndf, "constraint")
-                var idx = node_dof_index(i, dof, ndf)
-                constrained[idx] = True
-            else:
-                var dof = node.constraint_6
-                require_dof_in_range(dof, ndf, "constraint")
-                var idx = node_dof_index(i, dof, ndf)
-                constrained[idx] = True
+            var dof = _node_constraint(node, j)
+            require_dof_in_range(dof, node.ndf, "constraint")
+            constrained[node_dof_index(i, dof, ndf)] = True
 
     _write_run_progress(progress_path, "loading", "case", 0, 0, 4, load_step_count)
 

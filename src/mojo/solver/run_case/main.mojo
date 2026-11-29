@@ -1,3 +1,4 @@
+from elements.asd_absorbing_boundary import BoundaryVector
 from solver.assembly.frame3d_scratch import Frame3dAssemblyScratch
 from solver.run_case.analysis.transient_state import TransientState
 from std.collections import List
@@ -313,6 +314,10 @@ def run_case_input(
     var modal_num_modes = state.modal_num_modes
     var has_transformation_mpc = state.has_transformation_mpc
     var supports_linear_transient_fast_path = state.supports_linear_transient_fast_path
+    var has_boundary_dynamics = (
+        len(state.shell_cache.asd_boundaries) > 0 or len(state.shell_cache.pml_elements) > 0
+    )
+    var has_lysmer_triangles = len(state.shell_cache.lysmer_triangles) > 0
     ref time_series = state.time_series
     ref time_series_values = state.time_series_values
     ref time_series_times = state.time_series_times
@@ -755,6 +760,8 @@ def run_case_input(
                 and len(analysis.supplemental.modal_damping) == 0
             )
         )
+        and not has_boundary_dynamics
+        and not has_lysmer_triangles
         and not rayleigh.has_regional_damping()
         and uses_default_newmark(analysis)
     ):
@@ -862,7 +869,12 @@ def run_case_input(
         )
     elif analysis_type_tag == AnalysisTypeTag.TransientNonlinear or (
         analysis_type_tag == AnalysisTypeTag.TransientLinear
-        and (rayleigh.has_regional_damping() or not uses_default_newmark(analysis))
+        and (
+            has_boundary_dynamics
+            or has_lysmer_triangles
+            or rayleigh.has_regional_damping()
+            or not uses_default_newmark(analysis)
+        )
     ):
         var penalty_sp = _build_penalty_sp(
             state.penalty_sp_dofs, root_sp_constraints, id_to_index, typed_nodes, ndf
@@ -1319,6 +1331,41 @@ def run_case_input(
                     )
                 else:
                     abort("permeability update requires a coupled soil element")
+            for update in stage.quad_up_parameter_updates:
+                var id = update.element
+                if id < 0 or id >= len(elem_id_to_index) or elem_id_to_index[id] < 0:
+                    abort("u-p quadrilateral update references a missing element")
+                var idx = elem_id_to_index[id]
+                if (
+                    typed_elements[idx].type != "SSPquadUP"
+                    and typed_elements[idx].type != "bbarQuadUP"
+                ):
+                    abort("u-p quadrilateral parameter update requires an SSPquadUP or bbarQuadUP")
+                shell_cache.up_quads[shell_cache.up_quad_index[idx]].update_quad_up_parameter(
+                    update.parameter, update.value
+                )
+            for update in stage.asd_boundary_updates:
+                var id = update.element
+                if id < 0 or id >= len(elem_id_to_index) or elem_id_to_index[id] < 0:
+                    abort("ASD boundary update references a missing element")
+                var idx = elem_id_to_index[id]
+                if typed_elements[idx].type_tag != ElementTypeTag.ASDAbsorbingBoundary:
+                    abort("ASD boundary update requires an ASD absorbing boundary element")
+                ref entry = shell_cache.asd_boundaries[shell_cache.asd_boundary_index[idx]]
+                var local = BoundaryVector(fill=0.0)
+                for i in range(entry.dofs if len(u) > 0 else 0):
+                    local[i] = u[elem_dof_pool[elem_dof_offsets[idx] + entry.input_dof(i)]]
+                entry.update_parameter(update.parameter, update.value, local)
+            for update in stage.lysmer_updates:
+                var id = update.element
+                if id < 0 or id >= len(elem_id_to_index) or elem_id_to_index[id] < 0:
+                    abort("LysmerTriangle update references a missing element")
+                var idx = elem_id_to_index[id]
+                if typed_elements[idx].type_tag != ElementTypeTag.LysmerTriangle:
+                    abort("LysmerTriangle parameter update requires a LysmerTriangle element")
+                shell_cache.lysmer_triangles[
+                    shell_cache.lysmer_triangle_index[idx]
+                ].update_parameter(update.parameter, update.value)
             var stage_analysis_targets_pool = stage.analysis_integrator_targets_pool.copy()
             var stage_analysis_solver_chain_pool = stage.analysis_solver_chain_pool.copy()
             var stage_analysis = stage.analysis
@@ -1971,6 +2018,8 @@ def run_case_input(
                         and len(stage_analysis.supplemental.modal_damping) == 0
                     )
                 )
+                and not has_boundary_dynamics
+                and not has_lysmer_triangles
                 and not stage_rayleigh.has_regional_damping()
                 and uses_default_newmark(stage_analysis)
             ):
@@ -2092,7 +2141,9 @@ def run_case_input(
             elif stage_type_tag == AnalysisTypeTag.TransientNonlinear or (
                 stage_type_tag == AnalysisTypeTag.TransientLinear
                 and (
-                    stage_rayleigh.has_regional_damping()
+                    has_boundary_dynamics
+                    or has_lysmer_triangles
+                    or stage_rayleigh.has_regional_damping()
                     or not uses_default_newmark(stage_analysis)
                 )
             ):
@@ -2597,6 +2648,7 @@ def run_case_input(
                 or rec.type_tag == RecorderTypeTag.QuadState
                 or rec.type_tag == RecorderTypeTag.SfiWallResponse
                 or rec.type_tag == RecorderTypeTag.ContinuumResponse
+                or rec.type_tag == RecorderTypeTag.ASDResponse
             ):
                 for eidx in range(rec.element_count):
                     var elem_id = recorder_elements_pool[rec.element_offset + eidx]

@@ -1,6 +1,7 @@
 from elements.shell_asd_t3 import ASDShellT3State
 from elements.shell_mitc9 import SHELL9_DOFS, shell9_response
 from std.collections import Array, List
+from elements.lysmer_triangle import LysmerTriangleVector
 from elements.quad4 import QuadMatrix, QuadVector
 from elements.quad_up import QuadUPVector
 from elements.ssp_brick_up import BrickUPVector
@@ -492,6 +493,22 @@ def _compute_surface_element(
         var local_force = cache.evaluate_contact(e, u, tangent, flat)
         for a in range(elem.dof_count):
             force[unsafe_offset=a] = local_force[a]
+    elif elem.type_tag == ElementTypeTag.PML:
+        ref entry = cache.pml_elements[cache.pml_index[e]]
+        var local_force = entry.force(u, dofs, dof_offset, history=True)
+        for a in range(entry.dofs):
+            force[unsafe_offset=a] = local_force[a]
+        if tangent:
+            flat = entry.tangent.copy()
+    elif elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary:
+        var local_force = cache.evaluate_asd_boundary(e, dof_offset, dofs, u, tangent, flat)
+        for a in range(elem.dof_count):
+            force[unsafe_offset=a] = local_force[a]
+    elif elem.type_tag == ElementTypeTag.LysmerTriangle:
+        var local_force = LysmerTriangleVector(fill=0.0)
+        cache.evaluate_lysmer_triangle(e, dof_offset, dofs, u, tangent, local_force, flat)
+        for a in range(9):
+            force[unsafe_offset=a] = local_force[a]
     elif elem.type_tag == ElementTypeTag.SSPBrickUP:
         var local_force = BrickUPVector(fill=0.0)
         cache.evaluate_brick_up(e, dof_offset, dofs, u, tangent, local_force, flat)
@@ -794,6 +811,40 @@ def _assemble_surface_element(
                 K[row][_elem_dof(elem, j)] += flat[i * elem.dof_count + j]
         return
 
+    if elem.type_tag == ElementTypeTag.PML:
+        ref entry = shell_cache.pml_elements[shell_cache.pml_index[e]]
+        var dof_map: List[Int] = []
+        for i in range(entry.dofs):
+            dof_map.append(_elem_dof(elem, i))
+        var force = entry.force(u, dof_map, 0)
+        for i in range(entry.dofs):
+            F_int[dof_map[i]] += force[i]
+            for j in range(entry.dofs):
+                K[dof_map[i]][dof_map[j]] += entry.tangent[entry.dofs * i + j]
+        return
+    if elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary:
+        var dof_map: List[Int] = []
+        for i in range(elem.dof_count):
+            dof_map.append(_elem_dof(elem, i))
+        var flat: List[Float64] = []
+        var force = shell_cache.evaluate_asd_boundary(e, 0, dof_map, u, True, flat)
+        for i in range(elem.dof_count):
+            F_int[dof_map[i]] += force[i]
+            for j in range(elem.dof_count):
+                K[dof_map[i]][dof_map[j]] += flat[elem.dof_count * i + j]
+        return
+    if elem.type_tag == ElementTypeTag.LysmerTriangle:
+        var dof_map: List[Int] = []
+        for i in range(9):
+            dof_map.append(_elem_dof(elem, i))
+        var force = LysmerTriangleVector(fill=0.0)
+        var flat: List[Float64] = []
+        shell_cache.evaluate_lysmer_triangle(e, 0, dof_map, u, True, force, flat)
+        for i in range(9):
+            F_int[dof_map[i]] += force[i]
+            for j in range(9):
+                K[dof_map[i]][dof_map[j]] += flat[9 * i + j]
+        return
     if elem.type_tag == ElementTypeTag.SSPBrickUP:
         var dof_map: List[Int] = []
         for i in range(elem.dof_count):

@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_asd_boundary_3d_corner_cyclic",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/asd_boundary_3d_corner_cyclic.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Cyclic DruckerPrager soil adjoining ASDAbsorbingBoundary3D faces, edges and a corner."
+}

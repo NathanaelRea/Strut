@@ -547,9 +547,34 @@ def _emit_rayleigh(f, rayleigh):
         )
 
 
+def _emit_plain_nodal_loads(f, loads, nodes, ndm, ndf, builder_ndf):
+    loads_by_node = {}
+    for load in loads:
+        node_id = load["node"]
+        node_ndf = nodes[node_id].get("ndf", ndf)
+        values = loads_by_node.setdefault(node_id, [0.0] * node_ndf)
+        dof = load["dof"]
+        if not 1 <= dof <= node_ndf:
+            raise ValueError(f"load dof {dof} out of range 1..{node_ndf}")
+        values[dof - 1] += load["value"]
+    for node_id, values in loads_by_node.items():
+        if len(values) != builder_ndf:
+            f.write(f"  model BasicBuilder -ndm {ndm} -ndf {len(values)}\n")
+        f.write(f"  load {node_id} {_format_list(values)}\n")
+        if len(values) != builder_ndf:
+            f.write(f"  model BasicBuilder -ndm {ndm} -ndf {builder_ndf}\n")
+
+
 def _emit_element_load(f, elem_load, ndm):
     elem_id = _require_field(elem_load, "element")
     load_type = _require_field(elem_load, "type")
+
+    if load_type == "selfWeight":
+        factors = [elem_load.get("factor_x", 0.0), elem_load.get("factor_y", 0.0)]
+        if "factor_z" in elem_load:
+            factors.append(elem_load["factor_z"])
+        f.write(f"  eleLoad -ele {elem_id} -type -selfWeight {_format_list(factors)}\n")
+        return
 
     if load_type == "beamThermal":
         pairs = zip(elem_load["temperatures"], elem_load["locations"], strict=True)
@@ -984,7 +1009,14 @@ def _static_nonlinear_displacement_control_post_lines(
 
 
 def _emit_recorders(
-    f, recorders, node_by_id, ndf, direct_material_recorders, mitc4_tags, wall3d_tags
+    f,
+    recorders,
+    node_by_id,
+    ndf,
+    direct_material_recorders,
+    ssp_quad_tags,
+    mitc4_tags,
+    wall3d_tags,
 ):
     for rec in recorders:
         rec_type = rec["type"]
@@ -1050,6 +1082,13 @@ def _emit_recorders(
                     "" if elem_id in direct_material_recorders else f"material {point} "
                 )
                 command = f"{material_prefix}{response}{suffix}"
+                if (
+                    ssp_quad_tags.get(elem_id) == "SSPquadUP"
+                    and response == "stress"
+                    and point == 1
+                    and suffix == " 3"
+                ):
+                    command = "stress2D3"
                 if elem_id in mitc4_tags and point == 0:
                     command = "stresses" if response == "stress" else "strains"
                 elif elem_id in mitc4_tags:
@@ -1072,6 +1111,13 @@ def _emit_recorders(
                 f.write(
                     f"recorder Element {precision_flag}-file {output}_ele{elem_id}.out "
                     f"{sampling}-ele {elem_id} {response}\n"
+                )
+        elif rec_type == "asd_response":
+            output = rec.get("output", rec_type)
+            for elem_id in rec["elements"]:
+                f.write(
+                    f"recorder Element {precision_flag}-file {output}_ele{elem_id}.out "
+                    f"{sampling}-ele {elem_id} {rec['response']}\n"
                 )
         elif rec_type in {"sfi_wall_response", "mvlem_wall_response"}:
             output = rec.get("output", rec_type)
@@ -1227,7 +1273,22 @@ def main():
     direct_material_recorders = {
         element["id"]
         for element in elements
-        if element["type"] in {"SSPquad", "SSPbrickUP"}
+        if element["type"] in {"SSPquad", "SSPbrickUP", "SSPquadUP"}
+    }
+    ssp_quad_tags = {
+        element["id"]: element["type"]
+        for element in elements
+        if element["type"] in {"SSPquad", "SSPquadUP"}
+    }
+    parameterized_quad_up_tags = {
+        element["id"]
+        for element in elements
+        if element["type"] in {"SSPquadUP", "bbarQuadUP"}
+    }
+    brick_up_tags = {
+        element["id"]
+        for element in elements
+        if element["type"] in {"brickUP", "bbarBrickUP", "20_8_BrickUP"}
     }
     sections = {sec["id"]: sec for sec in data.get("sections", [])}
     materials = {mat["id"]: mat for mat in data.get("materials", [])}
@@ -1240,6 +1301,13 @@ def main():
         101.0,
     )
     node_by_id = {node["id"]: node for node in nodes}
+    # The OpenSees quad factory and the load command consult the builder's
+    # default width. Explicit node widths retain the auxiliary PML DOFs.
+    builder_ndf = ndf
+    if any(elem["type"].startswith("PML") for elem in elements) and any(
+        node.get("ndf", ndf) == ndm for node in nodes
+    ):
+        builder_ndf = ndm
 
     recorders = data.get("recorders", [])
 
@@ -1248,12 +1316,12 @@ def main():
 
     with tcl_path.open("w", encoding="utf-8") as f:
         _write_header(f)
-        f.write(f"model BasicBuilder -ndm {ndm} -ndf {ndf}\n")
+        f.write(f"model BasicBuilder -ndm {ndm} -ndf {builder_ndf}\n")
 
         for node in nodes:
             node_id = node["id"]
             node_ndf = node.get("ndf", ndf)
-            ndf_option = f" -ndf {node_ndf}" if node_ndf != ndf else ""
+            ndf_option = f" -ndf {node_ndf}" if node_ndf != builder_ndf else ""
             if ndm == 1:
                 f.write(f"node {node_id} {node['x']}{ndf_option}\n")
             elif ndm == 2:
@@ -3026,6 +3094,100 @@ def main():
                 elif kind == "quadUP":
                     values.append(elem.get("pressure", 0.0))
                 f.write(f"element {kind} {_format_list(values)}\n")
+            elif elem["type"] in {"brickUP", "bbarBrickUP", "20_8_BrickUP"}:
+                fields = ("fluid_bulk", "fluid_density", "perm_x", "perm_y", "perm_z")
+                values = [elem[key] for key in fields]
+                values.extend(
+                    elem.get(key, 0.0) for key in ("body_x", "body_y", "body_z")
+                )
+                lumped = " -lumped" if elem.get("lumped_mass") else ""
+                f.write(
+                    f"element {elem['type']} {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{elem['material']} {_format_list(values)}{lumped}\n"
+                )
+            elif elem["type"] in {"PML3D", "PML3DVISCOUS"}:
+                mesh = elem.get("mesh", "General")
+                f.write(
+                    f"element PML {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{elem['material']} {elem['thickness']} {mesh} {_format_list(elem['geometry'])}"
+                )
+                for key, flag in (
+                    ("newmark", "-Newmark"),
+                    ("wave_speed", "-Cp"),
+                    ("exponent", "-m"),
+                    ("reflection", "-R"),
+                    ("stretch", "-alphabeta"),
+                ):
+                    if key in elem:
+                        values = (
+                            elem[key] if isinstance(elem[key], list) else [elem[key]]
+                        )
+                        f.write(f" {flag} {_format_list(values)}")
+                f.write("\n")
+            elif elem["type"] == "PML2DVISCOUS":
+                f.write(
+                    f"element PMLVISCOUS {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{_format_list(elem['newmark'])} {_format_list(elem['properties'])}\n"
+                )
+            elif elem["type"] in {"PML2D", "PML2D_12", "PML2D_3", "PML2D_5"}:
+                command = "PML" if elem["type"] == "PML2D" else elem["type"]
+                f.write(
+                    f"element {command} {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{_format_list(elem['properties'])}\n"
+                )
+            elif elem["type"] in {"ASDAbsorbingBoundary2D", "ASDAbsorbingBoundary3D"}:
+                values = [elem[key] for key in ("G", "v", "rho")]
+                if elem["type"] == "ASDAbsorbingBoundary2D":
+                    values.append(elem["thickness"])
+                values.append(elem["boundary"])
+                flags = "".join(
+                    f" -{key} {elem[key]}" for key in ("fx", "fy", "fz") if key in elem
+                )
+                f.write(
+                    f"element {elem['type']} {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{_format_list(values)}{flags}\n"
+                )
+            elif elem["type"] == "LysmerTriangle":
+                values = [elem[key] for key in ("rho", "vp", "vs")]
+                values.extend((elem.get("length", 0.0), elem.get("stage", 0)))
+                f.write(
+                    f"element LysmerTriangle {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{_format_list(values)}\n"
+                )
+            elif elem["type"] == "bbarQuadUP":
+                fields = ("fluid_bulk", "fluid_density", "perm_x", "perm_y")
+                values = [elem[key] for key in fields]
+                values.extend(
+                    elem.get(key, 0.0) for key in ("body_x", "body_y", "pressure")
+                )
+                f.write(
+                    f"element bbarQuadUP {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{elem['thickness']} {elem['material']} {_format_list(values)}\n"
+                )
+            elif elem["type"] == "SSPquadUP":
+                fields = (
+                    "thickness",
+                    "fluid_bulk",
+                    "fluid_density",
+                    "perm_x",
+                    "perm_y",
+                    "void_ratio",
+                    "stabilization",
+                )
+                options = (
+                    "body_x",
+                    "body_y",
+                    "pressure_upper",
+                    "pressure_lower",
+                    "pressure_left",
+                    "pressure_right",
+                )
+                values = [elem[key] for key in fields]
+                values.extend(elem.get(key, 0.0) for key in options)
+                f.write(
+                    f"element SSPquadUP {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{elem['material']} {_format_list(values)}\n"
+                )
             elif elem["type"] in {
                 "tri6n",
                 "FourNodeTetrahedron",
@@ -3154,20 +3316,7 @@ def main():
                 if ts_tag not in ts_tags:
                     raise ValueError(f"pattern time_series tag {ts_tag} not found")
                 f.write(f"pattern Plain {pattern_tag} {ts_tag} {{\n")
-                if loads:
-                    load_map = {}
-                    for load in loads:
-                        node_id = load["node"]
-                        node_ndf = node_by_id.get(node_id, {}).get("ndf", ndf)
-                        vec = load_map.setdefault(node_id, [0.0] * node_ndf)
-                        dof = load["dof"]
-                        if not 1 <= dof <= node_ndf:
-                            raise ValueError(
-                                f"load dof {dof} out of range 1..{node_ndf}"
-                            )
-                        vec[dof - 1] += load["value"]
-                    for node_id, vec in load_map.items():
-                        f.write(f"  load {node_id} {' '.join(str(v) for v in vec)}\n")
+                _emit_plain_nodal_loads(f, loads, node_by_id, ndm, ndf, builder_ndf)
                 for elem_load in element_loads:
                     _emit_element_load(f, elem_load, ndm)
                 for sp in pattern.get("sp_constraints", []):
@@ -3227,6 +3376,8 @@ def main():
             active_constant_tag = None
             previous_stage_constants = ([], [])
             previous_plain_pattern = None
+            next_parameter_tag = 1
+            material_stages = {}
             for stage_idx, stage in enumerate(stages):
                 for update in stage.get("material_stages", []):
                     f.write(
@@ -3255,6 +3406,7 @@ def main():
                     node_by_id,
                     ndf,
                     direct_material_recorders,
+                    ssp_quad_tags,
                     mitc4_tags,
                     wall3d_tags,
                 )
@@ -3323,6 +3475,50 @@ def main():
                 if stage_type is None:
                     raise ValueError("analysis.stages[].analysis missing type")
 
+                for update in stage.get("material_stages", []):
+                    material, value = update["material"], update["stage"]
+                    if material_stages.get(material) != value:
+                        f.write(
+                            f"updateMaterialStage -material {material} -stage {value}\n"
+                        )
+                        material_stages[material] = value
+                for update in stage.get("permeability_updates", []):
+                    element = update["element"]
+                    if (
+                        element in parameterized_quad_up_tags
+                        or element in brick_up_tags
+                    ):
+                        params = {"x": "hPerm", "y": "vPerm"}
+                        if element in brick_up_tags:
+                            params = {"x": "hPerm", "y": "yPerm", "yz": "vPerm"}
+                        axis = params[update["axis"]]
+                        f.write(
+                            f"parameter {next_parameter_tag} element {element} {axis}\n"
+                        )
+                        f.write(
+                            f"updateParameter {next_parameter_tag} {update['value']}\n"
+                        )
+                        next_parameter_tag += 1
+                for update in stage.get(
+                    "quad_up_parameter_updates", stage.get("ssp_quad_up_updates", [])
+                ):
+                    element = update["element"]
+                    name = update["parameter"]
+                    f.write(
+                        f"parameter {next_parameter_tag} element {element} {name}\n"
+                    )
+                    f.write(f"updateParameter {next_parameter_tag} {update['value']}\n")
+                    next_parameter_tag += 1
+                for update in (
+                    *stage.get("asd_boundary_updates", ()),
+                    *stage.get("lysmer_updates", ()),
+                ):
+                    f.write(
+                        f"parameter {next_parameter_tag} element {update['element']} "
+                        f"{update['parameter']}\n"
+                    )
+                    f.write(f"updateParameter {next_parameter_tag} {update['value']}\n")
+                    next_parameter_tag += 1
                 stage_ts_list = _normalize_time_series(stage.get("time_series"))
                 for ts in stage_ts_list:
                     _emit_time_series(f, ts, case_dir, data)
@@ -3369,22 +3565,9 @@ def main():
                                 f"pattern time_series tag {ts_tag} not found"
                             )
                         f.write(f"pattern Plain {pattern_tag} {ts_tag} {{\n")
-                        if stage_loads:
-                            load_map = {}
-                            for load in stage_loads:
-                                node_id = load["node"]
-                                node_ndf = node_by_id.get(node_id, {}).get("ndf", ndf)
-                                vec = load_map.setdefault(node_id, [0.0] * node_ndf)
-                                dof = load["dof"]
-                                if not 1 <= dof <= node_ndf:
-                                    raise ValueError(
-                                        f"load dof {dof} out of range 1..{node_ndf}"
-                                    )
-                                vec[dof - 1] += load["value"]
-                            for node_id, vec in load_map.items():
-                                f.write(
-                                    f"  load {node_id} {' '.join(str(v) for v in vec)}\n"
-                                )
+                        _emit_plain_nodal_loads(
+                            f, stage_loads, node_by_id, ndm, ndf, builder_ndf
+                        )
                         for elem_load in stage_element_loads:
                             _emit_element_load(f, elem_load, ndm)
                         for sp in stage_pattern.get("sp_constraints", []):
@@ -3421,21 +3604,9 @@ def main():
                         active_constant_tag = next_constant_tag
                         next_constant_tag += 1
                         f.write(f"pattern Plain {active_constant_tag} Constant {{\n")
-                        constant_nodes = {}
-                        for load in stage_constants[0]:
-                            node_id = load["node"]
-                            node_ndf = node_by_id.get(node_id, {}).get("ndf", ndf)
-                            dof = int(load["dof"])
-                            if not 1 <= dof <= node_ndf:
-                                raise ValueError(
-                                    f"load dof {dof} out of range 1..{node_ndf}"
-                                )
-                            values = constant_nodes.setdefault(
-                                node_id, [0.0] * node_ndf
-                            )
-                            values[dof - 1] += load["value"]
-                        for node_id, values in constant_nodes.items():
-                            f.write(f"  load {node_id} {' '.join(map(str, values))}\n")
+                        _emit_plain_nodal_loads(
+                            f, stage_constants[0], node_by_id, ndm, ndf, builder_ndf
+                        )
                         for element_load in stage_constants[1]:
                             _emit_element_load(f, element_load, ndm)
                         f.write("}\n")
@@ -4000,6 +4171,7 @@ def main():
             node_by_id,
             ndf,
             direct_material_recorders,
+            ssp_quad_tags,
             mitc4_tags,
             wall3d_tags,
         )

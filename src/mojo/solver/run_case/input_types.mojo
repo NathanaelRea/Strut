@@ -1,6 +1,8 @@
 from elements.joint2d_damage import Joint2DDamageDef
 from elements.beam_integration import BeamPointQuadrature
 from std.utils import StaticTuple
+from std.bit import pop_count
+from elements.continuum import ContinuumVector
 from solver.run_case.nonlinear_acceleration import (
     AccelerationOptions,
     HallMethod,
@@ -38,11 +40,16 @@ from materials.cyc_liq_cp import CycLiqCPDef
 from materials.cyc_liq_cpsp import CycLiqCPSPDef
 from materials.pressure_dependent_elastic import PressureDependentElasticDef
 from materials.j2_cyclic_bounding_surface import J2CyclicBoundingSurfaceDef
+from elements.asd_absorbing_boundary import ASDAbsorbingParameters
+from elements.pml import PMLProperties
+from elements.pml_3d import PML3DProperties, PMLHistoryProperties
+from elements.lysmer_triangle import LysmerTriangleParameters
 from materials.drucker_prager import DruckerPragerDefinition
 from std.collections import Array, List
 from std.pathlib import Path
 from std.memory import ArcPointer
 from std.os import abort
+from std.utils import StaticTuple
 from elements.hinge_radau2d import HingeRadau2d
 from elements.force_beam_column_cbdi import CbdiSettings
 from sections.elliptical import EllipticalDefinition
@@ -114,6 +121,7 @@ struct NodeInput(ImplicitlyCopyable, Movable):
     var constraint_4: Int
     var constraint_5: Int
     var constraint_6: Int
+    var extra_constraints: UInt64
 
     def __init__(out self):
         self.id = 0
@@ -129,6 +137,7 @@ struct NodeInput(ImplicitlyCopyable, Movable):
         self.constraint_4 = 0
         self.constraint_5 = 0
         self.constraint_6 = 0
+        self.extra_constraints = 0
 
     def __init__(out self, id: Int, x: Float64, y: Float64, z: Float64, has_z: Bool):
         self.id = id
@@ -144,6 +153,7 @@ struct NodeInput(ImplicitlyCopyable, Movable):
         self.constraint_4 = 0
         self.constraint_5 = 0
         self.constraint_6 = 0
+        self.extra_constraints = 0
 
 
 struct SectionInput(ImplicitlyCopyable, Movable):
@@ -774,7 +784,16 @@ struct ElementInput(Copyable, Movable):
     var quad_density: Float64
     var quad_body_x: Float64
     var quad_body_y: Float64
+    var up_side_pressure: StaticTuple[Float64, 4]
+    var pml_3d_properties: Optional[PML3DProperties]
+    var pml_history: PMLHistoryProperties
+    var pml_dofs: Optional[List[Int]]
+    var pml_properties: Optional[PMLProperties]
+    var asd_boundary_flags: String
+    var asd_boundary: Optional[ASDAbsorbingParameters]
+    var lysmer_triangle: Optional[LysmerTriangleParameters]
     var up_bulk: Float64
+    var up_lumped_mass: Bool
     var up_perm_x: Float64
     var up_perm_y: Float64
     var up_perm_z: Float64
@@ -919,7 +938,16 @@ struct ElementInput(Copyable, Movable):
         self.quad_density = 0.0
         self.quad_body_x = 0.0
         self.quad_body_y = 0.0
+        self.up_side_pressure = StaticTuple[Float64, 4](fill=0.0)
+        self.pml_3d_properties = None
+        self.pml_history = PMLHistoryProperties(fill=0.0)
+        self.pml_dofs = None
+        self.pml_properties = None
+        self.asd_boundary_flags = ""
+        self.asd_boundary = None
+        self.lysmer_triangle = None
         self.up_bulk = 0.0
+        self.up_lumped_mass = False
         self.up_perm_x = 0.0
         self.up_perm_y = 0.0
         self.up_perm_z = 0.0
@@ -991,6 +1019,11 @@ struct ElementInput(Copyable, Movable):
         self.dof_23 = -1
         self.dof_24 = -1
         self.extra_dofs = Array[Int, 8](fill=-1)
+
+    def brick_up_midside_dof(self, index: Int) -> Int:
+        var midside = index - 32
+        var node = self.solid_extra_nodes.value()[4 + midside // 3]
+        return 4 * node + midside % 3
 
 
 struct ElementLoadInput(ImplicitlyCopyable, Movable):
@@ -1511,6 +1544,13 @@ struct PermeabilityUpdate(ImplicitlyCopyable, Movable):
 
 
 @fieldwise_init
+struct ElementParameterUpdate(ImplicitlyCopyable, Movable):
+    var element: Int
+    var parameter: String
+    var value: Float64
+
+
+@fieldwise_init
 struct PrescribedPressureInput(ImplicitlyCopyable, Movable):
     var node: Int
     var dof: Int
@@ -1547,6 +1587,9 @@ struct StageInput(ImplicitlyCopyable, Movable):
     var removed_elements: List[Int]
     var permeability_updates: List[PermeabilityUpdate]
     var nd_material_parameters: List[NDMaterialParameterUpdate]
+    var quad_up_parameter_updates: List[ElementParameterUpdate]
+    var asd_boundary_updates: List[ElementParameterUpdate]
+    var lysmer_updates: List[ElementParameterUpdate]
     var prescribed_pressures: List[PrescribedPressureInput]
     var analysis: AnalysisInput
     var analysis_integrator_targets_pool: List[Float64]
@@ -1583,6 +1626,9 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.removed_elements = []
         self.permeability_updates = []
         self.nd_material_parameters = []
+        self.quad_up_parameter_updates = []
+        self.asd_boundary_updates = []
+        self.lysmer_updates = []
         self.prescribed_pressures = []
         self.analysis = AnalysisInput()
         self.analysis_integrator_targets_pool = []
@@ -1619,6 +1665,9 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.removed_elements = copy.removed_elements.copy()
         self.permeability_updates = copy.permeability_updates.copy()
         self.nd_material_parameters = copy.nd_material_parameters.copy()
+        self.quad_up_parameter_updates = copy.quad_up_parameter_updates.copy()
+        self.asd_boundary_updates = copy.asd_boundary_updates.copy()
+        self.lysmer_updates = copy.lysmer_updates.copy()
         self.prescribed_pressures = copy.prescribed_pressures.copy()
         self.analysis = copy.analysis
         self.analysis_integrator_targets_pool = copy.analysis_integrator_targets_pool.copy()
@@ -1642,6 +1691,7 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
     var material_response: String
     var material_response_average: Bool
     var material_response_args: SIMD[DType.float64, 4]
+    var asd_response: String
     var wall_response: String
     var continuum_response: String
     var continuum_material_response: String
@@ -1673,6 +1723,7 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
         self.material_response = ""
         self.material_response_average = False
         self.material_response_args = SIMD[DType.float64, 4](0.0)
+        self.asd_response = ""
         self.wall_response = ""
         self.continuum_response = ""
         self.continuum_material_response = ""
@@ -1811,10 +1862,34 @@ def element_type_tag(type_name: String) -> Int:
         return ElementTypeTag.TwoNodeLink
     if type_name == "zeroLengthSection":
         return ElementTypeTag.ZeroLengthSection
-    if type_name == "SSPbrickUP":
+    if (
+        type_name == "SSPbrickUP"
+        or type_name == "brickUP"
+        or type_name == "bbarBrickUP"
+        or type_name == "20_8_BrickUP"
+    ):
         return ElementTypeTag.SSPBrickUP
-    if type_name == "quadUP" or type_name == "9_4_QuadUP":
+    if (
+        type_name == "quadUP"
+        or type_name == "9_4_QuadUP"
+        or type_name == "SSPquadUP"
+        or type_name == "bbarQuadUP"
+    ):
         return ElementTypeTag.QuadUP
+    if (
+        type_name == "PML2D"
+        or type_name == "PML2D_12"
+        or type_name == "PML2D_3"
+        or type_name == "PML2D_5"
+        or type_name == "PML2DVISCOUS"
+        or type_name == "PML3D"
+        or type_name == "PML3DVISCOUS"
+    ):
+        return ElementTypeTag.PML
+    if type_name == "ASDAbsorbingBoundary2D" or type_name == "ASDAbsorbingBoundary3D":
+        return ElementTypeTag.ASDAbsorbingBoundary
+    if type_name == "LysmerTriangle":
+        return ElementTypeTag.LysmerTriangle
     if continuum_nodes(type_name) > 0:
         return ElementTypeTag.Continuum
     if type_name == "BeamContact2D":
@@ -2294,6 +2369,8 @@ def recorder_type_tag(type_name: String) -> Int:
         return RecorderTypeTag.ContinuumResponse
     if type_name == "sfi_wall_response" or type_name == "mvlem_wall_response":
         return RecorderTypeTag.SfiWallResponse
+    if type_name == "asd_response":
+        return RecorderTypeTag.ASDResponse
     if type_name == "node_displacement":
         return RecorderTypeTag.NodeDisplacement
     if type_name == "element_force":
@@ -2334,6 +2411,8 @@ def element_load_type_tag(type_name: String) -> Int:
         return ElementLoadTypeTag.BeamPoint
     if type_name == "beamThermal":
         return ElementLoadTypeTag.BeamThermal
+    if type_name == "selfWeight":
+        return ElementLoadTypeTag.SelfWeight
     return ElementLoadTypeTag.Unknown
 
 
@@ -3908,6 +3987,10 @@ def parse_element_load_input_from_native(
         _json_get_float_alias3(doc, load_index, "px", "N", "Paxial", 0.0),
         _json_get_float_alias3(doc, load_index, "x", "xL", "aOverL", 0.0),
     )
+    if load.type_tag == ElementLoadTypeTag.SelfWeight:
+        load.wx = _json_get_float(doc, load_index, "factor_x", 0.0)
+        load.wy = _json_get_float(doc, load_index, "factor_y", 0.0)
+        load.wz = _json_get_float(doc, load_index, "factor_z", 0.0)
     if load.type_tag == ElementLoadTypeTag.BeamThermal:
         var temperatures = _json_key(doc, load_index, "temperatures")
         var locations = _json_key(doc, load_index, "locations")
@@ -4116,6 +4199,43 @@ def parse_stage_input_from_native(
                     _json_get_int(doc, update, "element", -1),
                     _json_get_string(doc, update, "axis", ""),
                     _json_get_float(doc, update, "value", -1.0),
+                )
+            )
+    var quad_up_parameter_updates = _json_key(doc, stage_index, "quad_up_parameter_updates")
+    if not _json_has_value(doc, quad_up_parameter_updates):
+        quad_up_parameter_updates = _json_key(doc, stage_index, "ssp_quad_up_updates")
+    if _json_has_value(doc, quad_up_parameter_updates):
+        for i in range(
+            _json_expect_array_len(doc, quad_up_parameter_updates, "u-p quadrilateral updates")
+        ):
+            var update = doc.array_item(quad_up_parameter_updates, i)
+            stage.quad_up_parameter_updates.append(
+                ElementParameterUpdate(
+                    _json_get_int(doc, update, "element", -1),
+                    _json_get_string(doc, update, "parameter", ""),
+                    _json_get_float(doc, update, "value", 0.0),
+                )
+            )
+    var asd_updates = _json_key(doc, stage_index, "asd_boundary_updates")
+    if _json_has_value(doc, asd_updates):
+        for i in range(_json_expect_array_len(doc, asd_updates, "ASD boundary updates")):
+            var update = doc.array_item(asd_updates, i)
+            stage.asd_boundary_updates.append(
+                ElementParameterUpdate(
+                    _json_get_int(doc, update, "element", -1),
+                    _json_get_string(doc, update, "parameter", ""),
+                    _json_get_float(doc, update, "value", 0.0),
+                )
+            )
+    var lysmer_updates = _json_key(doc, stage_index, "lysmer_updates")
+    if _json_has_value(doc, lysmer_updates):
+        for i in range(_json_expect_array_len(doc, lysmer_updates, "LysmerTriangle updates")):
+            var update = doc.array_item(lysmer_updates, i)
+            stage.lysmer_updates.append(
+                ElementParameterUpdate(
+                    _json_get_int(doc, update, "element", -1),
+                    _json_get_string(doc, update, "parameter", ""),
+                    _json_get_float(doc, update, "value", 0.0),
                 )
             )
     var pressures = _json_key(doc, stage_index, "prescribed_pressures")
@@ -4354,8 +4474,6 @@ def parse_case_input_native_from_source(
         var constraints = _json_key(doc, node, "constraints")
         if _json_has_value(doc, constraints):
             var count = _json_expect_array_len(doc, constraints, "node constraints")
-            if count > 6:
-                count = 6
             parsed.constraint_count = count
             if count > 0:
                 parsed.constraint_1 = _json_int_value(
@@ -4381,6 +4499,15 @@ def parse_case_input_native_from_source(
                 parsed.constraint_6 = _json_int_value(
                     doc, doc.array_item(constraints, 5), "node constraints"
                 )
+            if count > 6:
+                for j in range(6, count):
+                    var value = _json_int_value(
+                        doc, doc.array_item(constraints, j), "node constraints"
+                    )
+                    if value <= 0 or value > 64:
+                        abort("extra node constraint DOF must be in 1..64")
+                    parsed.extra_constraints |= UInt64(1) << UInt64(value - 1)
+                parsed.constraint_count = 6 + Int(pop_count(parsed.extra_constraints))
         parsed.ndf = _json_get_int(doc, node, "ndf", case_input.model.ndf)
         case_input.nodes.append(parsed)
 
@@ -5449,14 +5576,47 @@ def parse_case_input_native_from_source(
                 )
         var node_count = _json_expect_array_len(doc, nodes, "element nodes")
         var solid_nodes = continuum_nodes(parsed.type)
-        if parsed.type == "9_4_QuadUP" or parsed.type == "quadUP" or parsed.type == "SSPbrickUP":
+        if (
+            parsed.type == "9_4_QuadUP"
+            or parsed.type == "quadUP"
+            or parsed.type == "SSPbrickUP"
+            or parsed.type == "brickUP"
+            or parsed.type == "bbarBrickUP"
+            or parsed.type == "20_8_BrickUP"
+            or parsed.type == "SSPquadUP"
+            or parsed.type == "bbarQuadUP"
+            or parsed.type == "ASDAbsorbingBoundary3D"
+            or parsed.type == "PML2D_12"
+            or parsed.type == "PML2D_3"
+            or parsed.type == "PML2D_5"
+            or parsed.type == "PML3D"
+            or parsed.type == "PML3DVISCOUS"
+        ):
             var expected = 4
             if parsed.type == "9_4_QuadUP":
                 expected = 9
-            elif parsed.type == "SSPbrickUP":
+            elif (
+                parsed.type == "SSPbrickUP"
+                or parsed.type == "brickUP"
+                or parsed.type == "bbarBrickUP"
+                or parsed.type == "ASDAbsorbingBoundary3D"
+                or parsed.type == "PML3D"
+                or parsed.type == "PML3DVISCOUS"
+            ):
                 expected = 8
+            elif parsed.type == "20_8_BrickUP":
+                expected = 20
+            if parsed.type == "PML2D_12" or parsed.type == "PML2D_3" or parsed.type == "PML2D_5":
+                expected = 5
             if node_count != expected:
                 abort(parsed.type + " has an invalid node count")
+            if expected == 20:
+                var extra_nodes: List[Int] = []
+                for n in range(4, node_count):
+                    extra_nodes.append(
+                        _json_int_value(doc, doc.array_item(nodes, n), "element nodes")
+                    )
+                parsed.solid_extra_nodes = extra_nodes^
         elif parsed.type == "ShellMITC9":
             if node_count != 9:
                 abort("ShellMITC9 requires nine nodes")
@@ -5671,12 +5831,146 @@ def parse_case_input_native_from_source(
             parsed.cbdi = CbdiSettings(cbdi_iters, cbdi_tol)
         parsed.rho = _json_get_float(doc, elem, "rho", 0.0)
         parsed.use_cmass = _json_get_bool(doc, elem, "cMass", False)
-        if parsed.type == "SSPbrickUP":
+        if parsed.type == "ASDAbsorbingBoundary2D" or parsed.type == "ASDAbsorbingBoundary3D":
+            var boundary = _json_get_string(doc, elem, "boundary", "")
+            var bottom = "B" in boundary
+            var left = "L" in boundary
+            var right = "R" in boundary
+            var is_3d = parsed.type == "ASDAbsorbingBoundary3D"
+            if not (bottom or left or right or (is_3d and ("F" in boundary or "K" in boundary))):
+                abort("ASD absorbing boundary flags are missing")
+            var thickness = 1.0
+            if not is_3d:
+                thickness = _required_material_param(doc, elem, "thickness")
+            parsed.asd_boundary_flags = boundary
+            parsed.rho = 0.0
+            parsed.asd_boundary = ASDAbsorbingParameters(
+                _required_material_param(doc, elem, "G"),
+                _required_material_param(doc, elem, "v"),
+                _required_material_param(doc, elem, "rho"),
+                thickness,
+                bottom,
+                left,
+                right,
+                _json_get_int(doc, elem, "fx", -1),
+                _json_get_int(doc, elem, "fy", -1),
+                _json_get_int(doc, elem, "fz", -1),
+            )
+        if parsed.type == "PML3D" or parsed.type == "PML3DVISCOUS":
+            var geometry = _json_key(doc, elem, "geometry")
+            if _json_expect_array_len(doc, geometry, "PML geometry") != 6:
+                abort("3D PML requires six geometry values")
+            var center = ContinuumVector(0.0)
+            var normal = ContinuumVector(0.0)
+            for axis in range(3):
+                center[axis] = _json_number_value(doc, doc.array_item(geometry, axis), "PML point")
+                normal[axis] = _json_number_value(
+                    doc, doc.array_item(geometry, axis + 3), "PML normal"
+                )
+            if _json_get_string(doc, elem, "mesh", "General") == "Box":
+                # Tcl passes a zero element center to the box classifier.
+                for axis in range(3):
+                    var size = normal[axis] * (1.0 if axis == 2 else 0.5)
+                    normal[axis] = 0.0
+                    if center[axis] - size > 0.0:
+                        center[axis] -= size
+                        normal[axis] = -1.0
+                    elif axis < 2 and center[axis] + size <= 0.0:
+                        center[axis] += size
+                        normal[axis] = 1.0
+            var history = PMLHistoryProperties(fill=0.0)
+            history[0] = 1.0 / 12.0
+            history[1] = 0.25
+            history[2] = 0.5
+            history[3] = 1.0 / 48.0
+            var newmark = _json_key(doc, elem, "newmark")
+            if _json_has_value(doc, newmark):
+                if _json_expect_array_len(doc, newmark, "PML Newmark") != 4:
+                    abort("3D PML Newmark requires gamma, beta, eta, and keisi")
+                history[2] = _json_number_value(doc, doc.array_item(newmark, 0), "PML gamma")
+                history[1] = _json_number_value(doc, doc.array_item(newmark, 1), "PML beta")
+                history[0] = _json_number_value(doc, doc.array_item(newmark, 2), "PML eta")
+                history[3] = _json_number_value(doc, doc.array_item(newmark, 3), "PML keisi")
+            var stretch = _json_key(doc, elem, "stretch")
+            var explicit_stretch = _json_has_value(doc, stretch)
+            var alpha = 0.0
+            var beta = 0.0
+            if explicit_stretch:
+                if _json_expect_array_len(doc, stretch, "PML stretch") != 2:
+                    abort("PML stretch requires alpha and beta")
+                alpha = _json_number_value(doc, doc.array_item(stretch, 0), "PML alpha")
+                beta = _json_number_value(doc, doc.array_item(stretch, 1), "PML beta")
+            var wave_speed: Optional[Float64] = None
+            if _json_has_key(doc, elem, "wave_speed"):
+                wave_speed = _required_material_param(doc, elem, "wave_speed")
+            parsed.pml_3d_properties = PML3DProperties(
+                _required_material_param(doc, elem, "thickness"),
+                center,
+                normal,
+                _json_get_float(doc, elem, "exponent", 2.0),
+                _json_get_float(doc, elem, "reflection", 1.0e-8),
+                wave_speed,
+                explicit_stretch,
+                alpha,
+                beta,
+                history,
+            )
+        elif element_type_tag(parsed.type) == ElementTypeTag.PML:
+            var properties = _json_key(doc, elem, "properties")
+            var count = _json_expect_array_len(doc, properties, "PML properties")
+            var expected = 10 if parsed.type == "PML2D_3" or parsed.type == "PML2D_5" else 11
+            if count != expected:
+                abort(parsed.type + " has an invalid number of properties")
+            var values = PMLProperties(fill=0.0)
+            for j in range(count):
+                values[j] = _json_number_value(doc, doc.array_item(properties, j), "PML property")
+            if parsed.type == "PML2DVISCOUS":
+                var newmark = _json_key(doc, elem, "newmark")
+                if _json_expect_array_len(doc, newmark, "PML Newmark") != 3:
+                    abort("PML2DVISCOUS Newmark requires eta, beta and gamma")
+                for j in range(3):
+                    parsed.pml_history[j] = _json_number_value(
+                        doc, doc.array_item(newmark, j), "PML Newmark"
+                    )
+            parsed.pml_properties = values
+        if parsed.type == "LysmerTriangle":
+            parsed.rho = 0.0
+            parsed.lysmer_triangle = LysmerTriangleParameters(
+                _required_material_param(doc, elem, "rho"),
+                _required_material_param(doc, elem, "vp"),
+                _required_material_param(doc, elem, "vs"),
+                _json_get_float(doc, elem, "length", 0.0),
+                _json_get_int(doc, elem, "stage", 0),
+            )
+        if parsed.type == "SSPquadUP":
+            parsed.up_void_ratio = _json_get_float(doc, elem, "void_ratio", 0.0)
+            parsed.up_stabilization = _json_get_float(doc, elem, "stabilization", 0.0)
+            parsed.up_side_pressure[0] = _json_get_float(doc, elem, "pressure_lower", 0.0)
+            parsed.up_side_pressure[1] = _json_get_float(doc, elem, "pressure_right", 0.0)
+            parsed.up_side_pressure[2] = _json_get_float(doc, elem, "pressure_upper", 0.0)
+            parsed.up_side_pressure[3] = _json_get_float(doc, elem, "pressure_left", 0.0)
+        if parsed.type == "brickUP" or parsed.type == "bbarBrickUP":
+            parsed.up_lumped_mass = _json_get_bool(doc, elem, "lumped_mass", False)
+        if (
+            parsed.type == "SSPbrickUP"
+            or parsed.type == "brickUP"
+            or parsed.type == "bbarBrickUP"
+            or parsed.type == "20_8_BrickUP"
+        ):
             parsed.up_perm_z = _json_get_float(doc, elem, "perm_z", 0.0)
             parsed.up_void_ratio = _json_get_float(doc, elem, "void_ratio", 0.0)
             parsed.up_stabilization = _json_get_float(doc, elem, "stabilization", 0.0)
             parsed.up_body_z = _json_get_float(doc, elem, "body_z", 0.0)
-        if parsed.type == "quadUP" or parsed.type == "9_4_QuadUP" or parsed.type == "SSPbrickUP":
+        if (
+            parsed.type == "quadUP"
+            or parsed.type == "9_4_QuadUP"
+            or parsed.type == "SSPbrickUP"
+            or parsed.type == "brickUP"
+            or parsed.type == "bbarBrickUP"
+            or parsed.type == "20_8_BrickUP"
+            or parsed.type == "SSPquadUP"
+            or parsed.type == "bbarQuadUP"
+        ):
             parsed.up_bulk = _json_get_float(doc, elem, "fluid_bulk", 0.0)
             parsed.up_perm_x = _json_get_float(doc, elem, "perm_x", 0.0)
             parsed.up_perm_y = _json_get_float(doc, elem, "perm_y", 0.0)
@@ -5688,6 +5982,11 @@ def parse_case_input_native_from_source(
             or parsed.type == "quadUP"
             or parsed.type == "9_4_QuadUP"
             or parsed.type == "SSPbrickUP"
+            or parsed.type == "brickUP"
+            or parsed.type == "bbarBrickUP"
+            or parsed.type == "20_8_BrickUP"
+            or parsed.type == "SSPquadUP"
+            or parsed.type == "bbarQuadUP"
             or solid_nodes > 0
         ):
             parsed.quad_pressure = _json_get_float(doc, elem, "pressure", 0.0)
@@ -6140,6 +6439,7 @@ def parse_case_input_native_from_source(
             or parsed.type_tag == RecorderTypeTag.QuadState
             or parsed.type_tag == RecorderTypeTag.ContinuumResponse
             or parsed.type_tag == RecorderTypeTag.SfiWallResponse
+            or parsed.type_tag == RecorderTypeTag.ASDResponse
             or parsed.type_tag == RecorderTypeTag.ContactSecondaryForce
             or parsed.type_tag == RecorderTypeTag.ContactFrictionForce
             or parsed.type_tag == RecorderTypeTag.ContactScalarForce
@@ -6195,6 +6495,17 @@ def parse_case_input_native_from_source(
                 )
                 parsed.integration_point = _json_get_int(doc, rec, "component", 1) - 1
                 parsed.stress_components = _json_get_int(doc, rec, "stress_components", 0)
+            elif parsed.type_tag == RecorderTypeTag.ASDResponse:
+                parsed.output = _json_get_string(doc, rec, "output", "asd_response")
+                parsed.asd_response = _json_get_string(doc, rec, "response", "")
+                if (
+                    parsed.asd_response != "stage"
+                    and parsed.asd_response != "G"
+                    and parsed.asd_response != "v"
+                    and parsed.asd_response != "rho"
+                    and parsed.asd_response != "E"
+                ):
+                    abort("unsupported ASD absorbing boundary recorder response")
             elif parsed.type_tag == RecorderTypeTag.SfiWallResponse:
                 parsed.output = _json_get_string(
                     doc, rec, "output", _json_get_string(doc, rec, "type", "sfi_wall_response")

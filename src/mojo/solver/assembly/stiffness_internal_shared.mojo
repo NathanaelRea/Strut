@@ -248,6 +248,8 @@ def _elem_dof(elem: ElementInput, idx: Int) -> Int:
         return 6 * elem.extra_node_indices[idx // 6 - 4] + idx % 6
     if elem.type_tag == ElementTypeTag.SFIMVLEM3D and idx >= 24:
         return 6 * (elem.wall_internal_node_start + idx - 24)
+    if elem.pml_dofs:
+        return elem.pml_dofs.value()[idx]
     if elem.type_tag == ElementTypeTag.SFIMVLEM and idx >= 6:
         return 3 * (elem.wall_internal_node_start + idx - 6)
     if idx == 0:
@@ -298,6 +300,8 @@ def _elem_dof(elem: ElementInput, idx: Int) -> Int:
         return elem.dof_23
     if idx == 23:
         return elem.dof_24
+    if idx >= 32 and elem.type_tag == ElementTypeTag.SSPBrickUP:
+        return elem.brick_up_midside_dof(idx)
     return elem.extra_dofs[idx - 24]
 
 

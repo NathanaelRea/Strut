@@ -590,6 +590,7 @@ def _transient_residual(
             elem_free_pool,
             u,
         )
+    mats.ssp_quad_up_rayleigh.update(mats.assembler, shell_cache, elem_dof_offsets, elem_free_pool)
     _assemble_transient_residual(
         mats, P_ext_f, force, free, F_zero_length_damp_f, v_trial, a_trial, u_f, R_f
     )
@@ -851,10 +852,20 @@ def _assemble_transient_residual(
             mats.support_k_comm, mats.supports.velocity, mats.beta_k_comm, R_f
         )
         mats.supports.subtract_force(
+            mats.support_lysmer_stiffness,
+            mats.supports.velocity,
+            -(mats.beta_k + mats.beta_k_init + mats.beta_k_comm),
+            R_f,
+        )
+        mats.supports.subtract_force(
             mats.support_mass_rayleigh, mats.supports.velocity, mats.alpha_m, R_f
+        )
+        mats.supports.subtract_force(
+            mats.ssp_quad_up_rayleigh.support_values, mats.supports.velocity, 1.0, R_f
         )
         if mats.has_c_zero_length:
             mats.supports.subtract_force(mats.support_c_material, mats.supports.velocity, 1.0, R_f)
+        mats.supports.subtract_force(mats.support_c_boundary, mats.supports.velocity, 1.0, R_f)
         mats.supports.subtract_force(mats.support_mass, mats.supports.acceleration, 1.0, R_f)
         if len(mats.support_inertia_correction) > 0:
             mats.supports.subtract_force(
@@ -1533,6 +1544,14 @@ def run_transient_nonlinear(
     var beta = analysis.integrator_beta
     if standard_newmark and beta <= 0.0:
         abort("Newmark beta must be > 0")
+    for i in range(len(shell_cache.pml_elements)):
+        ref entry = shell_cache.pml_elements[i]
+        if len(entry.integral) > 0 and not standard_newmark:
+            abort("viscous PML histories require displacement-form Newmark")
+        entry.configure_3d_rayleigh(
+            rayleigh_alpha_m, max(rayleigh_beta_k, rayleigh_beta_k_init, rayleigh_beta_k_comm)
+        )
+        entry.form_tangent(dt)
 
     var use_penalty = analysis.constraints_tag == ConstraintHandlerTag.Penalty
     var has_transformation_mpc = base_has_transformation_mpc and not use_penalty
@@ -1751,6 +1770,29 @@ def run_transient_nonlinear(
             mpc_coeff_pool,
         )
     var excitation_mass: List[Float64] = []
+    var has_boundary_dynamics = (
+        len(shell_cache.asd_boundaries) > 0 or len(shell_cache.pml_elements) > 0
+    )
+    if has_boundary_dynamics:
+        for entry in shell_cache.pml_elements:
+            mats.assembler.add_element_matrix_flat(
+                entry.element,
+                elem_free_pool,
+                elem_dof_offsets[entry.element],
+                entry.dofs,
+                entry.mass,
+            )
+        for entry in shell_cache.asd_boundaries:
+            if not entry.absorbing:
+                continue
+            var offset = elem_dof_offsets[entry.element]
+            mats.assembler.add_element_matrix_flat(
+                entry.element, elem_free_pool, offset, entry.dofs, entry.input_matrix(entry.mass)
+            )
+        for i in range(len(mats.mass)):
+            mats.mass[i] += mats.assembler.values[i]
+            mats.assembler.values[i] = 0.0
+
     if has_coupled_elements:
         shell_cache.add_up_transient_matrices(
             mats.assembler,
@@ -1802,7 +1844,7 @@ def run_transient_nonlinear(
         mats, typed_elements, two_node_link_elem_indices, elem_dof_offsets, elem_free_pool
     )
     if len(uniform_excitations) > 0 and len(shell_cache.shell.masses) > 0:
-        if has_coupled_elements:
+        if len(excitation_mass) > 0:
             excitation_mass = shell_excitation_mass(shell_cache.shell.masses, excitation_mass)
         else:
             excitation_mass = shell_excitation_mass(shell_cache.shell.masses, M_total)
@@ -1857,6 +1899,65 @@ def run_transient_nonlinear(
     var tangent_v = a1
     var tangent_a = a0
     var beta_sum = rayleigh_beta_k + rayleigh_beta_k_init + rayleigh_beta_k_comm
+    if len(shell_cache.lysmer_triangles) > 0:
+        var support_tangent: List[Float64] = []
+        shell_cache.form_lysmer_matrix[False](
+            mats.assembler,
+            elem_dof_offsets,
+            elem_free_pool,
+            mats.lysmer_tangent_damping,
+            support_tangent,
+        )
+        if beta_sum != 0.0:
+            shell_cache.form_lysmer_matrix[True](
+                mats.assembler,
+                elem_dof_offsets,
+                elem_free_pool,
+                mats.lysmer_stiffness,
+                mats.support_lysmer_stiffness,
+            )
+
+    if has_boundary_dynamics:
+        mats.c_boundary.resize(mats.nnz(), 0.0)
+        mats.support_c_boundary.resize(len(mats.assembler.support_values), 0.0)
+        swap(mats.assembler.values, mats.c_boundary)
+        swap(mats.assembler.support_values, mats.support_c_boundary)
+        for entry in shell_cache.pml_elements:
+            var damping = entry.damping.copy()
+            if beta_sum != 0.0:
+                for i in range(len(damping)):
+                    damping[i] -= beta_sum * entry.tangent[i]
+            mats.assembler.add_element_matrix_flat(
+                entry.element, elem_free_pool, elem_dof_offsets[entry.element], entry.dofs, damping
+            )
+        for entry in shell_cache.asd_boundaries:
+            var alpha_ff = rayleigh_alpha_m
+            var beta_ff = rayleigh_beta_k
+            if beta_ff == 0.0:
+                beta_ff = (
+                    rayleigh_beta_k_init if rayleigh_beta_k_init != 0.0 else rayleigh_beta_k_comm
+                )
+            for override in rayleigh.element_beta_k_init:
+                if override.tag == typed_elements[entry.element].id:
+                    alpha_ff = 0.0
+                    beta_ff = override.coefficient
+            var damping = entry.damping.copy()
+            for i in range(entry.dofs * entry.dofs):
+                damping[i] += (
+                    alpha_ff * entry.mass[i]
+                    + beta_ff * entry.free_field_stiffness[i]
+                    - beta_sum * entry.stiffness[i]
+                )
+            mats.assembler.add_element_matrix_flat(
+                entry.element,
+                elem_free_pool,
+                elem_dof_offsets[entry.element],
+                entry.dofs,
+                entry.input_matrix(damping),
+            )
+        swap(mats.assembler.values, mats.c_boundary)
+        swap(mats.assembler.support_values, mats.support_c_boundary)
+
     var need_comm_tangent = rayleigh_beta_k_comm != 0.0
     var rayleigh_wall_indices: List[Int] = []
     if need_comm_tangent or rayleigh_beta_k_init != 0.0:
@@ -1884,6 +1985,7 @@ def run_transient_nonlinear(
         or rayleigh_beta_k != 0.0
         or rayleigh_beta_k_init != 0.0
         or rayleigh_beta_k_comm != 0.0
+        or has_boundary_dynamics
         or has_linear_material_damping
         or has_coupled_elements
         or rayleigh.has_regional_damping()
@@ -2252,6 +2354,14 @@ def run_transient_nonlinear(
             )
     if need_initial_damp_tangent:
         link_filtered_values(mats.k_init_damp, mats.k_init, mats.k_link_all, mats.k_link_rayleigh)
+    mats.ssp_quad_up_rayleigh.initialize(
+        mats.assembler,
+        shell_cache,
+        elem_dof_offsets,
+        elem_free_pool,
+        rayleigh_beta_k_init,
+        rayleigh_beta_k_comm,
+    )
     if is_kr_alpha:
         if need_current_damp_tangent:
             if need_link_rayleigh_filter:
@@ -2429,6 +2539,7 @@ def run_transient_nonlinear(
             or rec.type_tag == RecorderTypeTag.QuadState
             or rec.type_tag == RecorderTypeTag.SfiWallResponse
             or rec.type_tag == RecorderTypeTag.ContinuumResponse
+            or rec.type_tag == RecorderTypeTag.ASDResponse
             or rec.type_tag == RecorderTypeTag.ElementLocalForce
             or rec.type_tag == RecorderTypeTag.ElementBasicForce
             or rec.type_tag == RecorderTypeTag.ElementDeformation
@@ -2601,6 +2712,9 @@ def run_transient_nonlinear(
                     constraints_end_us,
                 )
 
+        for i in range(len(shell_cache.pml_elements)):
+            ref entry = shell_cache.pml_elements[i]
+            entry.begin_step(dt, beta, u, v, a, elem_dof_pool, elem_dof_offsets[entry.element])
         copy_float64_contiguous(u_n, u_f, free_count)
         copy_float64_contiguous(v_n, v_f, free_count)
         copy_float64_contiguous(a_n, a_f, free_count)
@@ -2654,6 +2768,8 @@ def run_transient_nonlinear(
         _set_asd_t3_damping_step(
             shell_cache, t, dt, time_series, time_series_values, time_series_times
         )
+        shell_cache.update_asd_base_motion(t, time_series, time_series_values, time_series_times)
+
         if len(mats.supports.dofs) > 0:
             mats.supports.update(t, time_series, time_series_values, time_series_times)
             if not use_penalty:
@@ -3229,6 +3345,9 @@ def run_transient_nonlinear(
                         elem_free_pool,
                         u,
                     )
+                mats.ssp_quad_up_rayleigh.update(
+                    mats.assembler, shell_cache, elem_dof_offsets, elem_free_pool
+                )
                 _assemble_transient_residual(
                     mats,
                     P_ext_f,
@@ -3896,6 +4015,8 @@ def run_transient_nonlinear(
             or len(shell_cache.continuum.nonlinear) > 0
             or len(shell_cache.shell.j2_states) > 0
             or len(shell_cache.coupled_sections.elements) > 0
+            or has_boundary_dynamics
+            or len(shell_cache.lysmer_triangles) > 0
             or len(shell_cache.sfi_wall_indices) > 0
             or len(shell_cache.shell.asd_triangles) > 0
         )
@@ -4123,6 +4244,9 @@ def run_transient_nonlinear(
             if need_comm_tangent:
                 copy_values(mats.k_comm, mats.assembler.values)
                 mats.support_k_comm = mats.assembler.support_values.copy()
+                mats.ssp_quad_up_rayleigh.capture_committed(
+                    mats.assembler, shell_cache, elem_dof_offsets, elem_free_pool
+                )
                 _restore_asd_t3_committed_rayleigh(
                     mats, shell_cache, shell_elem_indices, elem_dof_offsets, elem_free_pool
                 )
@@ -4186,7 +4310,13 @@ def run_transient_nonlinear(
             _update_nonlinear_shell_mass(mats, shell_cache, u)
         if not standard_newmark:
             t += (1.0 - integration.time_fraction) * dt
+            shell_cache.update_asd_base_motion(
+                t, time_series, time_series_values, time_series_times
+            )
         _uniaxial_commit_active_states(uniaxial_states, elem_uniaxial_state_ids)
+        for i in range(len(shell_cache.pml_elements)):
+            ref entry = shell_cache.pml_elements[i]
+            entry.commit_step(u, elem_dof_pool, elem_dof_offsets[entry.element])
         shell_cache.commit(t)
         # Domain::commit zeros getDT before reactions read the retained damping force.
         _set_asd_t3_damping_step(
@@ -4377,6 +4507,7 @@ def run_transient_nonlinear(
                 or rec.type_tag == RecorderTypeTag.QuadState
                 or rec.type_tag == RecorderTypeTag.SfiWallResponse
                 or rec.type_tag == RecorderTypeTag.ContinuumResponse
+                or rec.type_tag == RecorderTypeTag.ASDResponse
             ):
                 var elem_index_offset = recorder_element_index_offsets[r]
                 var elem_file_index_offset = recorder_element_file_index_offsets[r]

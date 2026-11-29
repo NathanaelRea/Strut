@@ -23,6 +23,9 @@ struct ElementTypeTag:
     comptime Bearing = 31
     comptime MVLEM3D = 32
     comptime SFIMVLEM3D = 33
+    comptime LysmerTriangle = 35
+    comptime ASDAbsorbingBoundary = 36
+    comptime PML = 34
 
 
 struct ElementLoadTypeTag:
@@ -30,6 +33,7 @@ struct ElementLoadTypeTag:
     comptime BeamUniform = 1
     comptime BeamPoint = 2
     comptime BeamThermal = 3
+    comptime SelfWeight = 4
 
 
 struct GeomTransfTag:
@@ -187,6 +191,7 @@ struct RecorderTypeTag:
     comptime ContactPrimaryForce = 23
     comptime SfiWallResponse = 24
     comptime ContinuumResponse = 25
+    comptime ASDResponse = 26
 
 
 struct TimeSeriesTypeTag:

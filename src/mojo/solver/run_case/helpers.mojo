@@ -35,6 +35,8 @@ from elements.sfi_mvlem import (
 )
 from elements.mvlem import mvlem_response
 from elements.link import LinkOrientation
+from elements.asd_absorbing_boundary import BoundaryVector
+from elements.lysmer_triangle import LysmerTriangleVector
 from std.collections import Dict, List
 from std.math import atan2, sqrt
 from std.os import abort
@@ -117,6 +119,8 @@ def _elem_dir(elem: ElementInput, idx: Int) -> Int:
 def _elem_dof(elem: ElementInput, idx: Int) -> Int:
     if elem.type_tag == ElementTypeTag.SFIMVLEM3D and idx >= 24:
         return 6 * (elem.wall_internal_node_start + idx - 24)
+    if elem.pml_dofs:
+        return elem.pml_dofs.value()[idx]
     if elem.type_tag == ElementTypeTag.SFIMVLEM and idx >= 6:
         return 3 * (elem.wall_internal_node_start + idx - 6)
     if idx == 0:
@@ -3796,6 +3800,26 @@ def _element_force_global_for_recorder(
             surface.coupled_sections.index_by_element[elem_index]
         ]
         return entry.evaluate(u, False).force.copy()
+    if elem.type_tag == ElementTypeTag.PML:
+        return surface.pml_elements[surface.pml_index[elem_index]].force(u, _elem_dof_map(elem), 0)
+    if elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary:
+        ref entry = surface.asd_boundaries[surface.asd_boundary_index[elem_index]]
+        var displacement = BoundaryVector(fill=0.0)
+        for i in range(entry.dofs):
+            displacement[i] = u[_elem_dof(elem, entry.input_dof(i))]
+        var force = entry.resisting_force(displacement)
+        var response: List[Float64] = []
+        response.resize(entry.dofs, 0.0)
+        for i in range(entry.dofs):
+            response[entry.input_dof(i)] = force[i]
+        return response^
+    if elem.type_tag == ElementTypeTag.LysmerTriangle:
+        var displacement = LysmerTriangleVector(fill=0.0)
+        for i in range(9):
+            displacement[i] = u[_elem_dof(elem, i)]
+        return surface.lysmer_triangles[surface.lysmer_triangle_index[elem_index]].record(
+            displacement
+        )
     if elem.type_tag == ElementTypeTag.Continuum:
         return surface.continuum.resisting_force(elem_index, u)
     if elem.type_tag == ElementTypeTag.Shell and elem.type == "shell":
@@ -4852,6 +4876,14 @@ def _solid_response_for_recorder(
             recorder.continuum_material_response,
             u,
         )
+    if recorder.type_tag == RecorderTypeTag.ASDResponse:
+        if elem.type_tag != ElementTypeTag.ASDAbsorbingBoundary:
+            abort("ASD recorder requires an ASD absorbing boundary")
+        return [
+            surface.asd_boundaries[surface.asd_boundary_index[index]].response(
+                recorder.asd_response
+            )
+        ]
     if recorder.type_tag == RecorderTypeTag.SfiWallResponse:
         if elem.type_tag == ElementTypeTag.MVLEM3D:
             return mvlem_3d_recorded_response(

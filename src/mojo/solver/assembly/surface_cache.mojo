@@ -31,14 +31,34 @@ from materials.pressure_independ_multi_yield import (
     PressureIndependMultiYieldDef,
     PressureIndependMultiYieldState,
 )
+from elements.continuum import ContinuumVector
+from elements.asd_absorbing_boundary import ASDAbsorbingBoundary, BoundaryVector
+from elements.pml import PMLElement, PMLProperties
+from elements.lysmer_triangle import LysmerTriangle, LysmerTriangleVector
 from elements.quad_up import QuadUPVector
-from elements.ssp_brick_up import BrickUPVector
+from elements.ssp_brick_up import BrickUPVector, SpatialVector
 from solver.assembly.ssp_brick_up_cache import SSPBrickUPAssemblyEntry
 from solver.assembly.quad_up_cache import QuadUPAssemblyEntry
 from solver.assembly.shell_cache import ShellAssemblyCache
+from solver.time_series import TimeSeriesInput, eval_time_series_input, find_time_series_input
 from solver.sparse_pattern import SparseAssembler, zero_values
-from solver.run_case.input_types import ElementInput, MaterialInput, NodeInput
+from solver.run_case.input_types import ElementInput, ElementLoadInput, MaterialInput, NodeInput
 from solver.assembly.stiffness_internal_shared import _elem_dof
+
+
+def _asd_base_velocity(
+    tag: Int,
+    t: Float64,
+    series: List[TimeSeriesInput],
+    values: List[Float64],
+    times: List[Float64],
+) raises -> Float64:
+    if tag < 0:
+        return 0.0
+    var index = find_time_series_input(series, tag)
+    if index < 0:
+        abort("ASD boundary velocity time series is missing")
+    return eval_time_series_input(series[index], t, values, times)
 
 
 struct QuadAssemblyEntry(Copyable, Movable):
@@ -310,6 +330,12 @@ struct SurfaceAssemblyCache(Movable):
     var sand_points_present: Bool
     var contact_friction: Bool
     var quad_index: List[Int]
+    var pml_elements: List[PMLElement]
+    var pml_index: List[Int]
+    var asd_boundaries: List[ASDAbsorbingBoundary]
+    var asd_boundary_index: List[Int]
+    var lysmer_triangles: List[LysmerTriangle]
+    var lysmer_triangle_index: List[Int]
     var up_quads: List[QuadUPAssemblyEntry]
     var up_quad_index: List[Int]
     var up_bricks: List[SSPBrickUPAssemblyEntry]
@@ -337,6 +363,12 @@ struct SurfaceAssemblyCache(Movable):
         self.sand_points_present = False
         self.contact_friction = True
         self.quad_index = []
+        self.pml_elements = []
+        self.pml_index = []
+        self.asd_boundaries = []
+        self.asd_boundary_index = []
+        self.lysmer_triangles = []
+        self.lysmer_triangle_index = []
         self.up_quads = []
         self.up_quad_index = []
         self.up_bricks = []
@@ -383,8 +415,68 @@ struct SurfaceAssemblyCache(Movable):
         self.contact_index.resize(len(elements), -1)
         self.up_quad_index.resize(len(elements), -1)
         self.up_brick_index.resize(len(elements), -1)
+        self.pml_index.resize(len(elements), -1)
+        self.asd_boundary_index.resize(len(elements), -1)
+        self.lysmer_triangle_index.resize(len(elements), -1)
         for e in indices:
             ref elem = elements[e]
+            if elem.type_tag == ElementTypeTag.PML:
+                var points: List[ContinuumVector] = []
+                for j in range(elem.node_count if elem.type != "PML2D_12" else 4):
+                    ref node = nodes[node_pool[node_offsets[e] + j]]
+                    points.append(ContinuumVector(node.x, node.y, node.z, 0.0))
+                self.pml_index[e] = len(self.pml_elements)
+                var properties = PMLProperties(fill=0.0)
+                var solid_material = ContinuumVector(0.0)
+                if elem.pml_3d_properties:
+                    ref material = materials[elem.material]
+                    solid_material = ContinuumVector(material.E, material.nu, material.rho, 0.0)
+                else:
+                    properties = elem.pml_properties.value()
+                self.pml_elements.append(
+                    PMLElement(
+                        e,
+                        points,
+                        properties,
+                        elem.type,
+                        elem.pml_history,
+                        elem.pml_3d_properties,
+                        solid_material,
+                    )
+                )
+                continue
+            if elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary:
+                var points: List[ContinuumVector] = []
+                for j in range(elem.node_count):
+                    ref node = nodes[node_pool[node_offsets[e] + j]]
+                    points.append(ContinuumVector(node.x, node.y, node.z, 0.0))
+                self.asd_boundary_index[e] = len(self.asd_boundaries)
+                self.asd_boundaries.append(
+                    ASDAbsorbingBoundary(
+                        e,
+                        points^,
+                        elem.asd_boundary.value(),
+                        elem.asd_boundary_flags,
+                        elem.dof_count // elem.node_count,
+                    )
+                )
+                continue
+            if elem.type_tag == ElementTypeTag.LysmerTriangle:
+                var offset = node_offsets[e]
+                ref a = nodes[node_pool[offset]]
+                ref b = nodes[node_pool[offset + 1]]
+                ref c = nodes[node_pool[offset + 2]]
+                self.lysmer_triangle_index[e] = len(self.lysmer_triangles)
+                self.lysmer_triangles.append(
+                    LysmerTriangle(
+                        e,
+                        ContinuumVector(a.x, a.y, a.z, 0.0),
+                        ContinuumVector(b.x, b.y, b.z, 0.0),
+                        ContinuumVector(c.x, c.y, c.z, 0.0),
+                        elem.lysmer_triangle.value(),
+                    )
+                )
+                continue
             if elem.type_tag == ElementTypeTag.SSPBrickUP:
                 self.up_brick_index[e] = len(self.up_bricks)
                 self.up_bricks.append(
@@ -458,10 +550,10 @@ struct SurfaceAssemblyCache(Movable):
         var max_dofs = 0
         for e in indices:
             max_dofs = max(max_dofs, elements[e].dof_count)
-        # Bound a batch of 32-DOF u-p matrices to about 2 MB.
-        self.quad_work = ParallelElementWork(
-            min(256, len(indices)), max_dofs * max_dofs, max_dofs, 0, 512
-        )
+        # Bound a batch of u-p matrices to about 2 MB.
+        var matrix_size = max_dofs * max_dofs
+        var capacity = min(256, 262144 // matrix_size, len(indices))
+        self.quad_work = ParallelElementWork(capacity, matrix_size, max_dofs, 0, 512)
         self.quad_work.plan.cumulative.reserve(len(indices) + 1)
         for e in indices:
             ref elem = elements[e]
@@ -490,6 +582,125 @@ struct SurfaceAssemblyCache(Movable):
                 self.sand_points_present = self.sand_points_present or Bool(brick.manzari)
                 work += 256 * (len(brick.pdmy) + Int(Bool(brick.manzari)))
             self.quad_work.plan.append(work)
+
+    def apply_up_self_weight(
+        mut self,
+        loads: List[ElementLoadInput],
+        load_offsets: List[Int],
+        load_pool: List[Int],
+    ):
+        for i in range(len(self.up_quads)):
+            ref entry = self.up_quads[i]
+            if not (entry.stabilized or entry.mixed):
+                continue
+            var x_factor = 1.0
+            var y_factor = 1.0
+            var e = entry.element
+            if len(load_offsets) > e + 1:
+                var first = load_offsets[e]
+                var last = load_offsets[e + 1]
+                if first < last:
+                    x_factor = 0.0
+                    y_factor = 0.0
+                    for j in range(first, last):
+                        ref load = loads[load_pool[j]]
+                        x_factor += load.wx
+                        y_factor += load.wy
+            entry.apply_body_factors(x_factor, y_factor)
+
+        for i in range(len(self.up_bricks)):
+            ref entry = self.up_bricks[i]
+            if not entry.standard:
+                continue
+            var factors = SpatialVector(fill=1.0)
+            var e = entry.element
+            if len(load_offsets) > e + 1:
+                var first = load_offsets[e]
+                var last = load_offsets[e + 1]
+                if first < last:
+                    factors = SpatialVector(fill=0.0)
+                    for j in range(first, last):
+                        ref load = loads[load_pool[j]]
+                        factors[0] += load.wx
+                        factors[1] += load.wy
+                        factors[2] += load.wz
+            entry.apply_body_factors(factors)
+
+    def update_asd_base_motion(
+        mut self,
+        time: Float64,
+        series: List[TimeSeriesInput],
+        values: List[Float64],
+        times: List[Float64],
+    ) raises:
+        for i in range(len(self.asd_boundaries)):
+            ref entry = self.asd_boundaries[i]
+            if entry.absorbing and entry.properties.bottom:
+                entry.set_base_velocity(
+                    _asd_base_velocity(entry.properties.series_x, time, series, values, times),
+                    _asd_base_velocity(entry.properties.series_y, time, series, values, times),
+                    _asd_base_velocity(entry.properties.series_z, time, series, values, times),
+                )
+
+    def evaluate_asd_boundary(
+        self,
+        element: Int,
+        dof_offset: Int,
+        dof_pool: List[Int],
+        u: List[Float64],
+        tangent: Bool,
+        mut matrix: List[Float64],
+    ) -> BoundaryVector:
+        ref entry = self.asd_boundaries[self.asd_boundary_index[element]]
+        var local_u = BoundaryVector(fill=0.0)
+        for i in range(entry.dofs):
+            local_u[i] = u[dof_pool[dof_offset + entry.input_dof(i)]]
+        var local = entry.resisting_force(local_u)
+        var force = BoundaryVector(fill=0.0)
+        for i in range(entry.dofs):
+            force[entry.input_dof(i)] = local[i]
+        if tangent:
+            matrix = entry.input_matrix(entry.stiffness)
+        return force
+
+    def evaluate_lysmer_triangle(
+        mut self,
+        element: Int,
+        dof_offset: Int,
+        dof_pool: List[Int],
+        u: List[Float64],
+        tangent: Bool,
+        mut force: LysmerTriangleVector,
+        mut matrix: List[Float64],
+    ):
+        var displacement = LysmerTriangleVector(fill=0.0)
+        for i in range(9):
+            displacement[i] = u[dof_pool[dof_offset + i]]
+        self.lysmer_triangles[self.lysmer_triangle_index[element]].evaluate(
+            displacement, tangent, force, matrix
+        )
+
+    def form_lysmer_matrix[
+        stiffness: Bool
+    ](
+        self,
+        mut assembler: SparseAssembler,
+        dof_offsets: List[Int],
+        free_dof_pool: List[Int],
+        mut values: List[Float64],
+        mut support_values: List[Float64],
+    ):
+        zero_values(values, len(assembler.values))
+        zero_values(support_values, len(assembler.support_values))
+        swap(assembler.values, values)
+        swap(assembler.support_values, support_values)
+        for entry in self.lysmer_triangles:
+            ref matrix = (Pointer(to=entry.stiffness) if stiffness else Pointer(to=entry.damping))[]
+            assembler.add_element_matrix_flat(
+                entry.element, free_dof_pool, dof_offsets[entry.element], 9, matrix
+            )
+        swap(assembler.values, values)
+        swap(assembler.support_values, support_values)
 
     def evaluate_contact(
         mut self, element: Int, u: List[Float64], form_tangent: Bool, mut tangent: List[Float64]
@@ -528,7 +739,7 @@ struct SurfaceAssemblyCache(Movable):
     ):
         ref entry = self.up_bricks[self.up_brick_index[element]]
         var local_u = BrickUPVector(fill=0.0)
-        for i in range(32):
+        for i in range(entry.dofs):
             local_u[i] = u[dof_pool[dof_offset + i]]
         entry.evaluate(
             self.pimy_definitions, self.pdmy_definitions, local_u, tangent, force, matrix
@@ -550,7 +761,7 @@ struct SurfaceAssemblyCache(Movable):
             )
         for brick in self.up_bricks:
             assembler.add_element_matrix_flat(
-                brick.element, free_dof_pool, dof_offsets[brick.element], 32, brick.mass
+                brick.element, free_dof_pool, dof_offsets[brick.element], brick.dofs, brick.mass
             )
         for i in range(len(mass)):
             mass[i] += assembler.values[i]
@@ -567,7 +778,11 @@ struct SurfaceAssemblyCache(Movable):
                 )
             for brick in self.up_bricks:
                 assembler.add_element_matrix_flat(
-                    brick.element, free_dof_pool, dof_offsets[brick.element], 32, brick.solid_mass
+                    brick.element,
+                    free_dof_pool,
+                    dof_offsets[brick.element],
+                    brick.dofs,
+                    brick.solid_mass,
                 )
             for i in range(len(mass_rayleigh)):
                 mass_rayleigh[i] += assembler.values[i]
@@ -579,7 +794,7 @@ struct SurfaceAssemblyCache(Movable):
             )
         for brick in self.up_bricks:
             assembler.add_element_matrix_flat(
-                brick.element, free_dof_pool, dof_offsets[brick.element], 32, brick.damping
+                brick.element, free_dof_pool, dof_offsets[brick.element], brick.dofs, brick.damping
             )
         damping = assembler.values.copy()
 
@@ -591,8 +806,8 @@ struct SurfaceAssemblyCache(Movable):
                 mass[dof_pool[dof_offsets[entry.element] + i]] += entry.solid_row_mass[i]
 
         for brick in self.up_bricks:
-            for i in range(32):
-                mass[dof_pool[dof_offsets[brick.element] + i]] += brick.solid_mass[32 * i + i]
+            for i in range(brick.dofs):
+                mass[dof_pool[dof_offsets[brick.element] + i]] += brick.row_mass[i]
 
     def replace_quad_up_stiffness_with_initial(
         mut self,
@@ -609,6 +824,14 @@ struct SurfaceAssemblyCache(Movable):
             assembler.add_element_matrix_flat(
                 entry.element, free_dof_pool, dof_offsets[entry.element], entry.dofs, difference
             )
+
+        for i in range(len(self.up_bricks)):
+            ref brick = self.up_bricks[i]
+            if brick.standard:
+                brick.standard.value().initial_stiffness_difference(difference)
+                assembler.add_element_matrix_flat(
+                    brick.element, free_dof_pool, dof_offsets[brick.element], brick.dofs, difference
+                )
 
     def add_up_prescribed_pressure_load(
         self,
@@ -633,7 +856,7 @@ struct SurfaceAssemblyCache(Movable):
             _subtract_prescribed_pressure_force(
                 dof_offsets[brick.element],
                 dof_pool,
-                32,
+                brick.dofs,
                 brick.damping,
                 brick.mass,
                 velocity,
@@ -645,6 +868,9 @@ struct SurfaceAssemblyCache(Movable):
         return len(self.up_quads) > 0 or len(self.up_bricks) > 0
 
     def has_soil_materials(self) -> Bool:
+        for brick in self.up_bricks:
+            if brick.standard and brick.standard.value().solid.is_nonlinear():
+                return True
         return (
             self.sand_points_present
             or self.has_soil_points
@@ -709,18 +935,13 @@ struct SurfaceAssemblyCache(Movable):
         want_state: Bool = False,
     ) -> List[Float64]:
         if element < len(self.up_brick_index) and self.up_brick_index[element] >= 0:
-            if want_state:
-                ref entry = self.up_bricks[self.up_brick_index[element]]
-                if entry.porous.tag >= 0:
-                    return entry.porous.record(0)
-                return entry.soil_points.record(0, False, 3, True)
+            ref entry = self.up_bricks[self.up_brick_index[element]]
             var local_u = BrickUPVector(fill=0.0)
-            for i in range(32):
+            for i in range(entry.dofs):
                 local_u[i] = u[elem_dof_pool[dof_offset + i]]
-            ref brick = self.up_bricks[self.up_brick_index[element]]
-            if want_state and brick.manzari:
-                return manzari_record(brick.manzari.value(), want_stress, False, True)
-            return brick.record(want_stress, stress_components, local_u, self.pdmy_definitions)
+            return entry.record(
+                point, want_stress, want_state, stress_components, local_u, self.pdmy_definitions
+            )
         if element < len(self.up_quad_index) and self.up_quad_index[element] >= 0:
             ref entry = self.up_quads[self.up_quad_index[element]]
             if want_state:
