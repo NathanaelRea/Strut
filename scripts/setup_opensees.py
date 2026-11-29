@@ -223,6 +223,17 @@ def smoke_test(prefix: Path) -> None:
                 "--mca",
                 "accelerator",
                 "null",
+                # Single-node shared memory. Without this, UCX probes RDMA NICs
+                # such as Azure's MANA on GitHub runners and the send fails.
+                "--mca",
+                "pml",
+                "ob1",
+                "--mca",
+                "btl",
+                "self,sm",
+                "--mca",
+                "osc",
+                "^ucx",
                 str(prefix / "bin" / "OpenSeesMP"),
                 "smoke_mp.tcl",
             ],

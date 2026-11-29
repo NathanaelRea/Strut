@@ -379,6 +379,9 @@ def _validation_names() -> list[str]:
         if data.get("benchmark_size") == "large":
             continue
         names.append(path.parent.name)
+    # Timed cases stay in the suite when strict parity disables them: timing
+    # needs both engines to run the script, not to agree on every digit.
+    names.extend(case.name for case in TIMED_VALIDATION_CASES if case.name not in names)
     return names
 
 
