@@ -1155,8 +1155,14 @@ def main():
         for mat in _ordered_materials(materials):
             params = mat["params"]
             if mat["type"] == "Elastic":
-                E = params["E"]
-                f.write(f"uniaxialMaterial Elastic {mat['id']} {E}\n")
+                values = [params["E"]]
+                if "eta" in params or "Eneg" in params:
+                    values.append(params.get("eta", 0.0))
+                if "Eneg" in params:
+                    values.append(params["Eneg"])
+                f.write(
+                    f"uniaxialMaterial Elastic {mat['id']} {' '.join(map(str, values))}\n"
+                )
             elif mat["type"] in {"HystereticSmooth", "HystereticAsym"}:
                 keys = (
                     ("ka", "kb", "fbar", "beta")

@@ -182,12 +182,10 @@ def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Boo
     return False
 
 
-def _has_zero_length_damp_mats(elements: List[ElementInput]) -> Bool:
+def _has_linear_material_damping(elements: List[ElementInput]) -> Bool:
     for i in range(len(elements)):
         var elem = elements[i].copy()
-        if elem.type_tag == ElementTypeTag.ZeroLength and (
-            elem.damp_material_count > 0 or elem.has_viscous_material
-        ):
+        if elem.damp_material_count > 0 or elem.has_viscous_material:
             return True
     return False
 
@@ -782,6 +780,8 @@ def _assemble_transient_residual(
         mats.supports.subtract_force(
             mats.support_mass_rayleigh, mats.supports.velocity, mats.alpha_m, R_f
         )
+        if mats.has_c_zero_length:
+            mats.supports.subtract_force(mats.support_c_material, mats.supports.velocity, 1.0, R_f)
         mats.supports.subtract_force(mats.support_mass, mats.supports.acceleration, 1.0, R_f)
 
 
@@ -1705,14 +1705,14 @@ def run_transient_nonlinear(
     var need_link_rayleigh_filter = beta_sum != 0.0 and _has_nonparticipating_link_for_rayleigh(
         typed_elements
     )
-    var has_zero_length_damp_mats = _has_zero_length_damp_mats(typed_elements)
+    var has_linear_material_damping = _has_linear_material_damping(typed_elements)
     var has_zero_length_dampers = _has_zero_length_dampers(typed_elements)
     var has_effective_damping = (
         rayleigh_alpha_m != 0.0
         or rayleigh_beta_k != 0.0
         or rayleigh_beta_k_init != 0.0
         or rayleigh_beta_k_comm != 0.0
-        or has_zero_length_damp_mats
+        or has_linear_material_damping
         or has_coupled_elements
         or rayleigh.has_regional_damping()
         or has_modal_damping
@@ -1746,7 +1746,7 @@ def run_transient_nonlinear(
     mats.use_current_k_damp = has_coupled_elements and need_current_damp_tangent
     mats.use_k_init_damp = need_initial_damp_tangent
     mats.use_k_comm_damp = need_comm_damp_tangent
-    mats.has_c_zero_length = has_zero_length_damp_mats
+    mats.has_c_zero_length = has_linear_material_damping
     mats.has_effective_damping = has_effective_damping
     zero_values(mats.k_tangent, mats.nnz())
     if need_link_rayleigh_filter:
@@ -1763,7 +1763,7 @@ def run_transient_nonlinear(
         zero_values(mats.k_comm, mats.nnz())
     if need_comm_damp_tangent:
         zero_values(mats.k_comm_damp, mats.nnz())
-    if has_zero_length_damp_mats:
+    if has_linear_material_damping:
         zero_values(mats.c_zero_length, mats.nnz())
     if has_zero_length_dampers:
         zero_values(mats.k_zero_length_damp, mats.nnz())
@@ -1908,8 +1908,10 @@ def run_transient_nonlinear(
             analysis.supplemental.modal_damping,
             analysis.supplemental.modal_damping_num_modes,
         )
-    if has_zero_length_damp_mats:
+    if has_linear_material_damping:
         swap(mats.assembler.values, mats.c_zero_length)
+        mats.support_c_material.resize(len(mats.assembler.support_values), 0.0)
+        swap(mats.assembler.support_values, mats.support_c_material)
         assemble_zero_length_damping_sparse(
             typed_nodes,
             typed_elements,
@@ -1921,6 +1923,7 @@ def run_transient_nonlinear(
             k_flat_scratch,
             mats.assembler,
         )
+        swap(mats.assembler.support_values, mats.support_c_material)
         swap(mats.assembler.values, mats.c_zero_length)
     if need_initial_tangent:
         copy_values(mats.k_init, mats.assembler.values)
@@ -3964,6 +3967,7 @@ def run_transient_nonlinear(
                                 shell_cache,
                                 layered_shell_section_defs,
                                 force_beam_column3d_scratch,
+                                velocity=v,
                             )
                         elem_force_cached[elem_index] = True
                     var out_values = _select_element_recorder_dofs(
@@ -4007,6 +4011,7 @@ def run_transient_nonlinear(
                         force_basic_counts,
                         force_basic_q,
                         force_beam_column3d_scratch,
+                        velocity=v,
                     )
                     var out_values = _select_element_recorder_dofs(values, rec, recorder_dofs_pool)
                     _append_output_at_index(
@@ -4033,6 +4038,7 @@ def run_transient_nonlinear(
                         elem_uniaxial_counts,
                         elem_uniaxial_state_ids,
                         rec.material_stress,
+                        velocity=v,
                     )
                     var out_values = _select_element_recorder_dofs(values, rec, recorder_dofs_pool)
                     _append_output_at_index(
@@ -4168,6 +4174,7 @@ def run_transient_nonlinear(
                                 shell_cache,
                                 layered_shell_section_defs,
                                 force_beam_column3d_scratch,
+                                velocity=v,
                             )
                         elem_force_cached[elem_index] = True
                     var file_index = recorder_element_file_indices[elem_file_index_offset + eidx]
@@ -4214,6 +4221,7 @@ def run_transient_nonlinear(
                         force_basic_counts,
                         force_basic_q,
                         force_beam_column3d_scratch,
+                        velocity=v,
                     )
                     var file_index = recorder_element_file_indices[elem_file_index_offset + eidx]
                     _update_envelope(

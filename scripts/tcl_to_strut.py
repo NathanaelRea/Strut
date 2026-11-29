@@ -1005,7 +1005,11 @@ class TclStrutBuilder:
     def _upsert_material(self, entry: dict[str, Any]) -> None:
         if entry.get("type") == "Elastic":
             params = entry.get("params", {})
-            if "E" in params:
+            if (
+                "E" in params
+                and not params.get("eta", 0.0)
+                and params.get("Eneg", params["E"]) == params["E"]
+            ):
                 self.material_ids_by_e[float(params["E"])] = int(entry["id"])
         self.materials_by_id[int(entry["id"])] = entry
         self._sync_materials()
@@ -3227,7 +3231,11 @@ class TclStrutBuilder:
         mat_type = args[0]
         tag = int(args[1])
         if mat_type == "Elastic":
-            params = {"E": float(args[2])}
+            if not 3 <= len(args) <= 5:
+                raise self._error(
+                    "Elastic expects tag E ?eta? ?Eneg?", "uniaxialMaterial", args
+                )
+            params = dict(zip(("E", "eta", "Eneg"), map(float, args[2:])))
         elif mat_type == "ENT":
             if not 3 <= len(args) <= 5:
                 raise self._error("ENT expects tag E ?a? ?b?", "uniaxialMaterial", args)

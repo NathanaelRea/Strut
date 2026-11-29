@@ -349,6 +349,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var drucker_prager: Optional[DruckerPragerDefinition]
     var cross_anisotropic: Array[Float64, 5]
     var viscous_coefficient: Float64
+    var elastic_negative_modulus: Optional[Float64]
     var viscous_exponent: Float64
     var pimy_index: Int
     var pdmy_index: Int
@@ -432,6 +433,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.drucker_prager = None
         self.cross_anisotropic = Array[Float64, 5](fill=0.0)
         self.viscous_coefficient = 0.0
+        self.elastic_negative_modulus = None
         self.viscous_exponent = 1.0
         self.pimy_index = -1
         self.pdmy_index = -1
@@ -513,6 +515,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.drucker_prager = copy.drucker_prager
         self.cross_anisotropic = copy.cross_anisotropic.copy()
         self.viscous_coefficient = copy.viscous_coefficient
+        self.elastic_negative_modulus = copy.elastic_negative_modulus
         self.viscous_exponent = copy.viscous_exponent
         self.pimy_index = copy.pimy_index
         self.pdmy_index = copy.pdmy_index
@@ -3494,6 +3497,10 @@ def parse_case_input_native_from_source(
                 continue
             if _json_has_key(doc, params, "E"):
                 parsed.E = _json_get_float(doc, params, "E", 0.0)
+            if parsed.type == "Elastic":
+                parsed.viscous_coefficient = _json_get_float(doc, params, "eta", 0.0)
+                if _json_has_key(doc, params, "Eneg"):
+                    parsed.elastic_negative_modulus = _json_get_float(doc, params, "Eneg", parsed.E)
             if parsed.type == "DruckerPrager":
                 parsed.drucker_prager = DruckerPragerDefinition(
                     _json_get_float(doc, params, "bulk", 0.0),

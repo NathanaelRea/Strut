@@ -730,7 +730,11 @@ comptime UniMaterialState = UniMaterialPointState[Optional[List[UniMaterialLeafS
 
 
 def uni_mat_is_elastic(mat_def: UniMaterialDef) -> Bool:
-    return mat_def.mat_type == UniMaterialTypeTag.Elastic and not mat_def.strain_limits
+    return (
+        mat_def.mat_type == UniMaterialTypeTag.Elastic
+        and not mat_def.strain_limits
+        and (mat_def.p3 == 0.0 or mat_def.p2 == mat_def.p0)
+    )
 
 
 def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:

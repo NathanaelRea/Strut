@@ -33,13 +33,16 @@ from tag_types import UniMaterialTypeTag
 
 
 def uniaxial_set_trial_strain_elastic(
-    mat_def: UniMaterialDefinition, mut state: UniMaterialPointState, eps: Float64
+    mat_def: UniMaterialDefinition,
+    mut state: UniMaterialPointState,
+    eps: Float64,
+    strain_rate: Float64 = 0.0,
 ):
-    if eps == state.eps_t:
+    if eps == state.eps_t and mat_def.p1 == 0.0:
         return
     state.eps_t = eps
-    var E = mat_def.p0
-    state.sig_t = E * eps
+    var E = mat_def.p2 if eps < 0.0 and mat_def.p3 != 0.0 else mat_def.p0
+    state.sig_t = E * eps + mat_def.p1 * strain_rate
     state.tangent_t = E
     state.eps_p_t = state.eps_p_c
     state.alpha_t = state.alpha_c
@@ -367,7 +370,9 @@ def _set_trial_with_rate(
     strain_rate: Float64,
     dt: Float64,
 ):
-    if mat_def.mat_type == UniMaterialTypeTag.ViscousDamper:
+    if mat_def.mat_type == UniMaterialTypeTag.Elastic:
+        uniaxial_set_trial_strain_elastic(mat_def, state, eps, strain_rate)
+    elif mat_def.mat_type == UniMaterialTypeTag.ViscousDamper:
         uniaxial_set_trial_strain_viscous_damper(mat_def, state, eps, strain_rate, dt)
     else:
         _set_trial_component(mat_def, state, eps)

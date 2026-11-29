@@ -1,9 +1,15 @@
 from std.collections import List
 from std.os import abort
+from std.math import sqrt
 
 from elements import link_orientation_matrix
 from materials import UniMaterialState
-from solver.assembly.stiffness_internal_links import _zero_length_row
+from solver.assembly.stiffness_internal_links import (
+    _LinkVector,
+    _zero_length_row,
+    _two_node_link_tgl,
+    _two_node_link_tlb,
+)
 from solver.assembly.stiffness_internal_shared import (
     _elem_damp_material,
     _elem_material,
@@ -26,9 +32,7 @@ from tag_types import ElementTypeTag
 def _linear_link_damping(elem: ElementInput, m: Int, materials: List[MaterialInput]) -> Float64:
     var result = 0.0
     if elem.has_viscous_material:
-        var material = materials[_elem_material(elem, m)]
-        if material.type == "Viscous":
-            result = material.viscous_coefficient
+        result = materials[_elem_material(elem, m)].viscous_coefficient
     if m < elem.damp_material_count:
         result += materials[_elem_damp_material(elem, m)].E
     return result
@@ -315,16 +319,34 @@ def assemble_zero_length_damping_sparse[
     mut k_flat: List[Float64],
     mut sink: S,
 ):
-    """Zero-length `-dampMats` viscous matrix scattered into `sink`."""
+    """Constant uniaxial damping scattered into the transient matrix."""
     sink.zero_matrix()
     for e in range(len(elements)):
         var elem = elements[e].copy()
-        if elem.type_tag != ElementTypeTag.ZeroLength:
-            continue
         if elem.damp_material_count <= 0 and not elem.has_viscous_material:
             continue
         var node1 = nodes[elem.node_index_1]
         var node2 = nodes[elem.node_index_2]
+        var n = elem.dof_count
+        _zero_flat_prefix(k_flat, n * n)
+        var dx = node2.x - node1.x
+        var dy = node2.y - node1.y
+        var dz = node2.z - node1.z if ndm == 3 else 0.0
+        var length = sqrt(dx * dx + dy * dy + dz * dz)
+        if elem.type_tag == ElementTypeTag.Truss:
+            var axis = _LinkVector(fill=0.0)
+            axis[0] = dx / length
+            axis[1] = dy / length
+            axis[2] = dz / length
+            var row = _LinkVector(fill=0.0)
+            for d in range(n // 2):
+                row[d] = -axis[d]
+                row[d + n // 2] = axis[d]
+            var eta = materials_by_id[elem.material].viscous_coefficient
+            _add_damping_row(row, eta * elem.area / length, n, k_flat)
+            sink.add_element_matrix_flat(e, elem_free_pool, elem_free_offsets[e], n, k_flat)
+            continue
+        var two_node_link = elem.type_tag == ElementTypeTag.TwoNodeLink
         var trans = link_orientation_matrix(
             ndm,
             node1.x,
@@ -341,22 +363,33 @@ def assemble_zero_length_damping_sparse[
             elem.orient_y_1,
             elem.orient_y_2,
             elem.orient_y_3,
-            False,
+            two_node_link,
         )
-        var n = elem.dof_count
-        _zero_flat_prefix(k_flat, n * n)
-        for m in range(elem.material_count):
-            var row = _zero_length_row(_elem_dir(elem, m), ndm, ndf, trans)
-            var eta = _linear_link_damping(elem, m, materials_by_id)
-            for i in range(n):
-                var ri = row[i]
-                if ri == 0.0:
-                    continue
-                for j in range(n):
-                    var rj = row[j]
-                    if rj != 0.0:
-                        k_flat[i * n + j] += ri * eta * rj
+        if two_node_link:
+            var tgl = _two_node_link_tgl(ndm, ndf, trans)
+            var tlb = _two_node_link_tlb(ndm, ndf, elem, length)
+            for m in range(elem.material_count):
+                var row = _LinkVector(fill=0.0)
+                for i in range(n):
+                    for j in range(n):
+                        row[i] += tlb[m][j] * tgl[j][i]
+                _add_damping_row(row, _linear_link_damping(elem, m, materials_by_id), n, k_flat)
+        else:
+            for m in range(elem.material_count):
+                var row = _zero_length_row(_elem_dir(elem, m), ndm, ndf, trans)
+                _add_damping_row(row, _linear_link_damping(elem, m, materials_by_id), n, k_flat)
         sink.add_element_matrix_flat(e, elem_free_pool, elem_free_offsets[e], n, k_flat)
+
+
+def _add_damping_row(row: _LinkVector, eta: Float64, n: Int, mut matrix: List[Float64]):
+    for i in range(n):
+        var ri = row[i]
+        if ri == 0.0:
+            continue
+        for j in range(n):
+            var rj = row[j]
+            if rj != 0.0:
+                matrix[i * n + j] += ri * eta * rj
 
 
 def assemble_zero_length_damping_secstif_sparse[

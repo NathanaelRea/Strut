@@ -686,6 +686,23 @@ def test_convert_init_strain_material(tmp_path: Path, material_type):
         builder._cmd_uniaxial_material(material_type, "4", "8", "0.01")
 
 
+@pytest.mark.parametrize(
+    "arguments, expected",
+    [
+        (("1000",), {"E": 1000.0}),
+        (("1000", "4.5"), {"E": 1000.0, "eta": 4.5}),
+        (("1000", "0", "0"), {"E": 1000.0, "eta": 0.0, "Eneg": 0.0}),
+        (("1000", "4.5", "640"), {"E": 1000.0, "eta": 4.5, "Eneg": 640.0}),
+    ],
+)
+def test_convert_elastic_optional_parameters(tmp_path: Path, arguments, expected):
+    builder = tcl_to_strut.TclStrutBuilder(tmp_path / "elastic.tcl", REPO_ROOT)
+    builder._cmd_uniaxial_material("Elastic", "1", *arguments)
+    assert builder.materials_by_id[1]["params"] == expected
+    with pytest.raises(tcl_to_strut.TclToStrutError, match="Elastic expects tag E"):
+        builder._cmd_uniaxial_material("Elastic", "2", "1000", "0", "640", "extra")
+
+
 @pytest.mark.parametrize("material_type", ["InitStress", "InitStressMaterial"])
 def test_convert_init_stress_material(tmp_path: Path, material_type):
     builder = tcl_to_strut.TclStrutBuilder(tmp_path / "init-stress.tcl", REPO_ROOT)
