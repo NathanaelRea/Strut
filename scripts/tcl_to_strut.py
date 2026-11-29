@@ -1376,6 +1376,61 @@ class TclStrutBuilder:
                         )
         return options
 
+    def _line_search_options(self, args: tuple[str, ...]) -> dict[str, Any]:
+        options: dict[str, Any] = {}
+        # Keep the legacy one-number form used in older Strut inputs.
+        if len(args) == 1 and not args[0].startswith("-"):
+            try:
+                return {"alpha": float(args[0])}
+            except ValueError:
+                pass
+        tokens = iter(args)
+        types = {
+            "InitialInterpolated",
+            "Bisection",
+            "Secant",
+            "RegulaFalsi",
+            "LinearInterpolated",
+        }
+        for flag in tokens:
+            if flag not in {
+                "-type",
+                "-tol",
+                "-maxIter",
+                "-minEta",
+                "-maxEta",
+                "-pFlag",
+            }:
+                raise self._error(
+                    f"unsupported NewtonLineSearch option `{flag}`", "algorithm", args
+                )
+            value = next(tokens, None)
+            if value is None:
+                raise self._error(
+                    f"NewtonLineSearch {flag} requires a value", "algorithm", args
+                )
+            if flag == "-type":
+                if value not in types:
+                    raise self._error(
+                        f"unsupported NewtonLineSearch type `{value}`",
+                        "algorithm",
+                        args,
+                    )
+                options["type"] = value
+                continue
+            try:
+                if flag in {"-maxIter", "-pFlag"}:
+                    options[flag[1:]] = self.interp.tk.getint(value)
+                else:
+                    options[flag[1:]] = self.interp.tk.getdouble(value)
+            except (ValueError, tkinter.TclError):
+                raise self._error(
+                    f"invalid NewtonLineSearch {flag} value `{value}`",
+                    "algorithm",
+                    args,
+                )
+        return options
+
     def _parse_inline_series_spec(self, spec: str) -> dict[str, Any]:
         parts = [str(part) for part in self.interp.tk.splitlist(spec)]
         if not parts:
@@ -1996,12 +2051,11 @@ class TclStrutBuilder:
         if algorithm_args[0] == "BFGS":
             settings["fallback_bfgs_options"] = self._bfgs_options(algorithm_args[1:])
         if algorithm_args[0] == "NewtonLineSearch" and len(algorithm_args) >= 2:
-            try:
-                settings["fallback_line_search_eta"] = self._resolve_numeric_token(
-                    algorithm_args[1]
-                )
-            except (ValueError, tkinter.TclError):
-                pass
+            options = self._line_search_options(algorithm_args[1:])
+            if "alpha" in options:
+                settings["fallback_line_search_eta"] = options["alpha"]
+            else:
+                settings["fallback_line_search_options"] = options
         if algorithm_args[0] == "KrylovNewton":
             for i, token in enumerate(algorithm_args[1:], start=1):
                 if token == "-maxDim" and i + 1 < len(algorithm_args):
@@ -6457,10 +6511,7 @@ class TclStrutBuilder:
             if args[0] == "BFGS":
                 options.update(self._bfgs_options(args[1:]))
             if args[0] == "NewtonLineSearch":
-                try:
-                    options["alpha"] = float(args[1])
-                except (ValueError, IndexError):
-                    pass
+                options.update(self._line_search_options(args[1:]))
             if args[0] == "KrylovNewton":
                 for i, token in enumerate(args[1:], start=1):
                     if token == "-maxDim" and i + 1 < len(args):
@@ -6592,6 +6643,10 @@ class TclStrutBuilder:
             }
         elif "fallback_bfgs_options" in attempt:
             retry_attempt["algorithm_options"] = dict(attempt["fallback_bfgs_options"])
+        elif "fallback_line_search_options" in attempt:
+            retry_attempt["algorithm_options"] = dict(
+                attempt["fallback_line_search_options"]
+            )
         elif "fallback_line_search_eta" in attempt:
             retry_attempt["algorithm_options"] = {
                 "alpha": attempt["fallback_line_search_eta"]

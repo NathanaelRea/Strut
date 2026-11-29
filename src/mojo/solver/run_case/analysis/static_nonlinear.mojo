@@ -1,3 +1,4 @@
+from solver.run_case.nonlinear_line_search import LineSearch, LineSearchKind, LineSearchOptions
 from solver.run_case.analysis.transient_state import TransientState
 from solver.run_case.session import SessionProgress
 from solver.run_case.nonlinear_convergence import RelativeNormDispIncrOptions
@@ -164,30 +165,6 @@ def _default_broyden_count(count: Int) -> Int:
     if count < 1:
         return 10
     return count
-
-
-@always_inline
-def _default_line_search_tol(tol: Float64) -> Float64:
-    if tol <= 0.0:
-        return 0.8
-    return tol
-
-
-@always_inline
-def _update_initial_interpolated_eta(
-    s0: Float64, s: Float64, r: Float64, r0: Float64, eta_prev: Float64
-) -> Float64:
-    var denom = s0 - s
-    if abs(denom) <= 1.0e-16:
-        return eta_prev
-    var eta = eta_prev * s0 / denom
-    if eta > 10.0:
-        eta = 10.0
-    if r > r0:
-        eta = 1.0
-    if eta < 0.1:
-        eta = 0.1
-    return eta
 
 
 def _copy_vector(src: List[Float64], count: Int) -> List[Float64]:
@@ -561,7 +538,7 @@ def _append_static_retry_attempt(
     algorithm: String,
     algorithm_tag: Int,
     broyden_count: Int,
-    line_search_eta: Float64,
+    line_search_options: LineSearchOptions,
     krylov_max_dim: Int,
     test_type: String,
     test_type_tag: Int,
@@ -576,7 +553,7 @@ def _append_static_retry_attempt(
     mut retry_max_iters: List[Int],
     mut retry_tols: List[Float64],
     mut retry_broyden_counts: List[Int],
-    mut retry_line_search_etas: List[Float64],
+    mut retry_line_search_options: List[LineSearchOptions],
     mut retry_krylov_max_dims: List[Int],
 ):
     if algorithm.byte_length() == 0:
@@ -590,7 +567,7 @@ def _append_static_retry_attempt(
     retry_max_iters.append(max_iters)
     retry_tols.append(tol)
     retry_broyden_counts.append(broyden_count)
-    retry_line_search_etas.append(line_search_eta)
+    retry_line_search_options.append(line_search_options)
     retry_krylov_max_dims.append(krylov_max_dim)
 
 
@@ -604,14 +581,14 @@ def _append_static_retry_attempt_from_input(
     mut retry_max_iters: List[Int],
     mut retry_tols: List[Float64],
     mut retry_broyden_counts: List[Int],
-    mut retry_line_search_etas: List[Float64],
+    mut retry_line_search_options: List[LineSearchOptions],
     mut retry_krylov_max_dims: List[Int],
 ):
     _append_static_retry_attempt(
         attempt.algorithm,
         attempt.algorithm_tag,
         attempt.broyden_count,
-        attempt.line_search_eta,
+        attempt.line_search,
         attempt.krylov_max_dim,
         attempt.test_type,
         attempt.test_type_tag,
@@ -626,7 +603,7 @@ def _append_static_retry_attempt_from_input(
         retry_max_iters,
         retry_tols,
         retry_broyden_counts,
-        retry_line_search_etas,
+        retry_line_search_options,
         retry_krylov_max_dims,
     )
 
@@ -643,7 +620,7 @@ def _collect_static_solver_chain(
     mut retry_max_iters: List[Int],
     mut retry_tols: List[Float64],
     mut retry_broyden_counts: List[Int],
-    mut retry_line_search_etas: List[Float64],
+    mut retry_line_search_options: List[LineSearchOptions],
     mut retry_krylov_max_dims: List[Int],
 ):
     for i in range(analysis.solver_chain_count):
@@ -657,7 +634,7 @@ def _collect_static_solver_chain(
             retry_max_iters,
             retry_tols,
             retry_broyden_counts,
-            retry_line_search_etas,
+            retry_line_search_options,
             retry_krylov_max_dims,
         )
     if len(retry_algorithm_modes) == 0:
@@ -665,7 +642,7 @@ def _collect_static_solver_chain(
             analysis.algorithm,
             analysis.algorithm_tag,
             0,
-            1.0,
+            LineSearchOptions(LineSearchKind.InitialInterpolated, 0.8, 10, 0.1, 10.0, 1),
             0,
             analysis.test_type,
             analysis.test_type_tag,
@@ -680,7 +657,7 @@ def _collect_static_solver_chain(
             retry_max_iters,
             retry_tols,
             retry_broyden_counts,
-            retry_line_search_etas,
+            retry_line_search_options,
             retry_krylov_max_dims,
         )
     if (
@@ -729,7 +706,7 @@ def _collect_static_solver_chain(
         auto_algorithm,
         auto_algorithm_tag,
         0,
-        1.0,
+        LineSearchOptions(LineSearchKind.InitialInterpolated, 0.8, 10, 0.1, 10.0, 1),
         0,
         auto_test_type,
         auto_test_type_tag,
@@ -744,7 +721,7 @@ def _collect_static_solver_chain(
         retry_max_iters,
         retry_tols,
         retry_broyden_counts,
-        retry_line_search_etas,
+        retry_line_search_options,
         retry_krylov_max_dims,
     )
 
@@ -909,7 +886,7 @@ def run_static_nonlinear_load_control(
     var retry_max_iters: List[Int] = []
     var retry_tols: List[Float64] = []
     var retry_broyden_counts: List[Int] = []
-    var retry_line_search_etas: List[Float64] = []
+    var retry_line_search_options: List[LineSearchOptions] = []
     var retry_krylov_max_dims: List[Int] = []
     _collect_static_solver_chain(
         analysis,
@@ -923,7 +900,7 @@ def run_static_nonlinear_load_control(
         retry_max_iters,
         retry_tols,
         retry_broyden_counts,
-        retry_line_search_etas,
+        retry_line_search_options,
         retry_krylov_max_dims,
     )
     if len(retry_algorithm_modes) == 0:
@@ -935,7 +912,7 @@ def run_static_nonlinear_load_control(
     var max_iters = retry_max_iters[0]
     var tol = retry_tols[0]
     var primary_broyden_count = retry_broyden_counts[0]
-    var primary_line_search_eta = retry_line_search_etas[0]
+    var primary_line_search = retry_line_search_options[0]
     var primary_krylov_max_dim = default_krylov_max_dim(retry_krylov_max_dims[0])
     var chain_has_modified_newton_initial = False
     for i in range(retry_attempt_count):
@@ -1386,7 +1363,7 @@ def run_static_nonlinear_load_control(
         var converged = False
         var attempt_algorithm_tag = primary_algorithm_tag
         var attempt_algorithm_mode = primary_algorithm_mode
-        var attempt_line_search_eta = primary_line_search_eta
+        var attempt_line_search = primary_line_search
         var attempt_test_mode = primary_test_mode
         var attempt_max_iters = max_iters
         var attempt_tol = tol
@@ -1408,7 +1385,7 @@ def run_static_nonlinear_load_control(
                 fiber_section3d_revert_trial_runtime_all(fiber_section3d_defs)
                 attempt_algorithm_tag = retry_algorithm_tags[attempt]
                 attempt_algorithm_mode = retry_algorithm_modes[attempt]
-                attempt_line_search_eta = retry_line_search_etas[attempt]
+                attempt_line_search = retry_line_search_options[attempt]
                 attempt_test_mode = retry_test_modes[attempt]
                 attempt_max_iters = retry_max_iters[attempt]
                 attempt_tol = retry_tols[attempt]
@@ -1967,7 +1944,6 @@ def run_static_nonlinear_load_control(
                     broyden_prev_residual = _copy_vector(F_f, free_count)
                     has_broyden_prev_residual = True
                 if line_search or check_energy or check_bfgs_residual:
-                    var line_search_tol = _default_line_search_tol(attempt_line_search_eta)
                     var probe_norm = 0.0
                     var s0 = -dot_float64_contiguous(u_f, F_f, free_count)
                     if (
@@ -2053,17 +2029,16 @@ def run_static_nonlinear_load_control(
                         )
                         if use_penalty:
                             penalty.subtract_force(u, F_f, free)
-                        var s = -dot_float64_contiguous(u_f, F_f, free_count)
-                        var r0 = abs(s / s0) if line_search and s0 != 0.0 else 0.0
-                        var r = r0
-                        var eta_prev = 1.0
-                        var line_search_iter = 0
-                        while r > line_search_tol and line_search_iter < 10:
-                            line_search_iter += 1
-                            var eta = _update_initial_interpolated_eta(s0, s, r, r0, eta_prev)
-                            if eta == eta_prev:
+                        var search = LineSearch(
+                            attempt_line_search,
+                            line_search,
+                            s0,
+                            -dot_float64_contiguous(u_f, F_f, free_count),
+                        )
+                        while True:
+                            var delta_eta = search.next_delta()
+                            if delta_eta == 0.0:
                                 break
-                            var delta_eta = eta - eta_prev
                             for i in range(free_count):
                                 u[free[i]] += delta_eta * u_f[i]
                             if has_transformation_mpc:
@@ -2142,11 +2117,9 @@ def run_static_nonlinear_load_control(
                             )
                             if use_penalty:
                                 penalty.subtract_force(u, F_f, free)
-                            s = dot_float64_contiguous(u_f, F_f, free_count)
-                            r = abs(s / s0)
-                            eta_prev = eta
+                            search.evaluate(u_f, F_f, free_count)
                         for i in range(free_count):
-                            u_f[i] *= eta_prev
+                            u_f[i] *= search.solution_eta
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                     broyden_history_s.append(_copy_vector(u_f, free_count))
                 elif attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
@@ -3010,7 +2983,7 @@ def run_static_nonlinear_displacement_control(
     var retry_max_iters: List[Int] = []
     var retry_tols: List[Float64] = []
     var retry_broyden_counts: List[Int] = []
-    var retry_line_search_etas: List[Float64] = []
+    var retry_line_search_options: List[LineSearchOptions] = []
     var retry_krylov_max_dims: List[Int] = []
     _collect_static_solver_chain(
         analysis,
@@ -3024,7 +2997,7 @@ def run_static_nonlinear_displacement_control(
         retry_max_iters,
         retry_tols,
         retry_broyden_counts,
-        retry_line_search_etas,
+        retry_line_search_options,
         retry_krylov_max_dims,
     )
     if len(retry_algorithm_modes) == 0:
@@ -3036,7 +3009,7 @@ def run_static_nonlinear_displacement_control(
     var max_iters = retry_max_iters[0]
     var tol = retry_tols[0]
     var primary_broyden_count = retry_broyden_counts[0]
-    var primary_line_search_eta = retry_line_search_etas[0]
+    var primary_line_search = retry_line_search_options[0]
     var primary_krylov_max_dim = default_krylov_max_dim(retry_krylov_max_dims[0])
     var chain_has_modified_newton_initial = False
     for i in range(retry_attempt_count):
@@ -3555,7 +3528,7 @@ def run_static_nonlinear_displacement_control(
                 var converged_iters = 0
                 var attempt_algorithm_tag = primary_algorithm_tag
                 var attempt_algorithm_mode = primary_algorithm_mode
-                var attempt_line_search_eta = primary_line_search_eta
+                var attempt_line_search = primary_line_search
                 var attempt_test_mode = primary_test_mode
                 var attempt_max_iters = max_iters
                 var attempt_tol = tol
@@ -3578,7 +3551,7 @@ def run_static_nonlinear_displacement_control(
                     if attempt > 0:
                         attempt_algorithm_tag = retry_algorithm_tags[attempt]
                         attempt_algorithm_mode = retry_algorithm_modes[attempt]
-                        attempt_line_search_eta = retry_line_search_etas[attempt]
+                        attempt_line_search = retry_line_search_options[attempt]
                         attempt_test_mode = retry_test_modes[attempt]
                         attempt_max_iters = retry_max_iters[attempt]
                         attempt_tol = retry_tols[attempt]
@@ -4414,7 +4387,6 @@ def run_static_nonlinear_displacement_control(
                                 )
                                 penalty.subtract_force(u, updated_rhs_aug, free)
                         if line_search:
-                            var line_search_tol = _default_line_search_tol(attempt_line_search_eta)
                             var s0 = -dot_float64_contiguous(sol_aug, rhs_aug, free_count + 1)
                             var probe_norm = 0.0
                             if abs(s0) > 0.0 and (
@@ -4427,21 +4399,18 @@ def run_static_nonlinear_displacement_control(
                                     attempt_tol,
                                 )
                             ):
-                                var s = -dot_float64_contiguous(
-                                    sol_aug, updated_rhs_aug, free_count + 1
+                                var search = LineSearch(
+                                    attempt_line_search,
+                                    line_search,
+                                    s0,
+                                    -dot_float64_contiguous(
+                                        sol_aug, updated_rhs_aug, free_count + 1
+                                    ),
                                 )
-                                var r0 = abs(s / s0)
-                                var r = r0
-                                var eta_prev = 1.0
-                                var line_search_iter = 0
-                                while r > line_search_tol and line_search_iter < 10:
-                                    line_search_iter += 1
-                                    var eta = _update_initial_interpolated_eta(
-                                        s0, s, r, r0, eta_prev
-                                    )
-                                    if eta == eta_prev:
+                                while True:
+                                    var delta_eta = search.next_delta()
+                                    if delta_eta == 0.0:
                                         break
-                                    var delta_eta = eta - eta_prev
                                     for i in range(free_count):
                                         u[free[i]] += delta_eta * sol_aug[i]
                                     load_factor += delta_eta * sol_aug[free_count]
@@ -4531,13 +4500,9 @@ def run_static_nonlinear_displacement_control(
                                             no_series_data,
                                         )
                                         penalty.subtract_force(u, updated_rhs_aug, free)
-                                    s = dot_float64_contiguous(
-                                        sol_aug, updated_rhs_aug, free_count + 1
-                                    )
-                                    r = abs(s / s0)
-                                    eta_prev = eta
+                                    search.evaluate(sol_aug, updated_rhs_aug, free_count + 1)
                                 for i in range(free_count + 1):
-                                    sol_aug[i] *= eta_prev
+                                    sol_aug[i] *= search.solution_eta
                         if force_beam_column2d_scratch.compatibility_failed:
                             break
                         if iteration_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:

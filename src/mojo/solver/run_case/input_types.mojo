@@ -1,3 +1,4 @@
+from solver.run_case.nonlinear_line_search import LineSearchKind, LineSearchOptions
 from solver.run_case.nonlinear_convergence import RelativeNormDispIncrOptions
 from solver.run_case.analysis.hs_constraint import HSConstraint
 from materials.pressure_depend_multi_yield import PressureDependMultiYieldDef
@@ -1042,7 +1043,7 @@ struct SolverAttemptInput(ImplicitlyCopyable, Movable):
     var algorithm: String
     var algorithm_tag: Int
     var broyden_count: Int
-    var line_search_eta: Float64
+    var line_search: LineSearchOptions
     var krylov_max_dim: Int
     var test_type: String
     var test_type_tag: Int
@@ -1054,7 +1055,9 @@ struct SolverAttemptInput(ImplicitlyCopyable, Movable):
         self.algorithm = ""
         self.algorithm_tag = AnalysisAlgorithmTag.Unknown
         self.broyden_count = 0
-        self.line_search_eta = 1.0
+        self.line_search = LineSearchOptions(
+            LineSearchKind.InitialInterpolated, 0.8, 10, 0.1, 10.0, 1
+        )
         self.krylov_max_dim = 0
         self.test_type = "NormUnbalance"
         self.test_type_tag = NonlinearTestTypeTag.NormUnbalance
@@ -2166,6 +2169,32 @@ def _algorithm_options_tag(doc: JsonDocument, tag: Int, options_index: Int) rais
     return tag
 
 
+def _line_search_options(doc: JsonDocument, index: Int, options: Int) raises -> LineSearchOptions:
+    var name = _json_get_string(doc, options, "type", "InitialInterpolated")
+    var kind = LineSearchKind.InitialInterpolated
+    if name == "Bisection":
+        kind = LineSearchKind.Bisection
+    elif name == "Secant":
+        kind = LineSearchKind.Secant
+    elif name == "RegulaFalsi" or name == "LinearInterpolated":
+        kind = LineSearchKind.RegulaFalsi
+    elif name != "InitialInterpolated":
+        abort("unsupported NewtonLineSearch type: " + name)
+    var legacy_tol = _json_get_float(
+        doc, index, "line_search_eta", _json_get_float(doc, options, "alpha", 0.8)
+    )
+    if legacy_tol <= 0.0:
+        legacy_tol = 0.8
+    return LineSearchOptions(
+        kind,
+        _json_get_float(doc, options, "tol", legacy_tol),
+        _json_get_int(doc, options, "maxIter", 10),
+        _json_get_float(doc, options, "minEta", 0.1),
+        _json_get_float(doc, options, "maxEta", 10.0),
+        _json_get_int(doc, options, "pFlag", 1),
+    )
+
+
 def _relative_disp_test_options(
     doc: JsonDocument, index: Int, defaults: RelativeNormDispIncrOptions
 ) raises -> RelativeNormDispIncrOptions:
@@ -2666,12 +2695,10 @@ def parse_analysis_input_from_native(
                     "bfgs_count",
                     _json_get_int(doc, attempt_algorithm_options_index, "max_iters", -1),
                 )
-            attempt.line_search_eta = _json_get_float(
-                doc,
-                attempt_index,
-                "line_search_eta",
-                _json_get_float(doc, attempt_algorithm_options_index, "alpha", 1.0),
-            )
+            if attempt.algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch:
+                attempt.line_search = _line_search_options(
+                    doc, attempt_index, attempt_algorithm_options_index
+                )
             attempt.krylov_max_dim = _json_get_int(
                 doc,
                 attempt_index,
@@ -2710,9 +2737,10 @@ def parse_analysis_input_from_native(
             "bfgs_count",
             _json_get_int(doc, primary_algorithm_options_index, "max_iters", -1),
         )
-    primary_attempt.line_search_eta = _json_get_float(
-        doc, primary_algorithm_options_index, "alpha", 1.0
-    )
+    if primary_attempt.algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch:
+        primary_attempt.line_search = _line_search_options(
+            doc, analysis_index, primary_algorithm_options_index
+        )
     primary_attempt.krylov_max_dim = _json_get_int(
         doc, primary_algorithm_options_index, "maxDim", 0
     )

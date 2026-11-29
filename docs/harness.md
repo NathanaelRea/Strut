@@ -104,6 +104,7 @@ Minimum required fields (v1.0):
     - optional fallback controls:
       - `fallback_algorithm: "Newton" | "ModifiedNewton" | "ModifiedNewtonInitial" | "Broyden" | "NewtonLineSearch"`
       - `fallback_test_type`, `fallback_tol`, `fallback_rel_tol`, `fallback_max_iters`
+  - `NewtonLineSearch` accepts `algorithm_options.type` (`InitialInterpolated`, `Bisection`, `Secant`, or `RegulaFalsi`), `tol` (default 0.8), `maxIter` (10), `minEta` (0.1), `maxEta` (10), and `pFlag` (1). `LinearInterpolated` is a Tcl alias for `RegulaFalsi`.
   - Both nonlinear analyses accept BFGS in `analysis.algorithm` or a `solver_chain` attempt. Set `algorithm_options.max_iters` to the maximum number of secant corrections per tangent cycle (default 10). The convergence test's `max_iters` limits tangent cycles.
   - BFGS accepts `algorithm_options.tangent` values `"current"` (default) and `"initial"`. Newmark also accepts `"secant"`, which uses the nodal mass and damping contributions to the tangent, plus constraint terms.
     - OpenSees static `-secant` reads the shared FE tangent scratch matrices (OpenSees `StaticIntegrator.cpp:69` and `FE_Element.cpp:120`). On a single elastic zero-length spring under LoadControl, OpenSees 3.8.0 reports a zero pivot and returns success with BandGeneral, while ProfileSPD returns `-3`.

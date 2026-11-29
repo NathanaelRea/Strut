@@ -3410,3 +3410,40 @@ analyze 1 0.25
     assert [
         float(value) for value in (output / "accel_node1.out").read_text().split()
     ] == [32.0, 600.0, 14.0]
+
+
+@pytest.mark.parametrize("mode", ["static", "transient"])
+def test_convert_newton_line_search_options(mode):
+    case = _convert_direct_tcl_manifest(f"strut_parity_analysis_line_search_{mode}")
+    options = [
+        stage["analysis"]["algorithm_options"] for stage in case["analysis"]["stages"]
+    ]
+    assert [item["type"] for item in options] == [
+        "Bisection",
+        "Secant",
+        "RegulaFalsi",
+        "InitialInterpolated",
+    ]
+    for item in options:
+        assert item["tol"] == 0.3
+        assert item["maxIter"] == 4
+        assert item["minEta"] == 0.2
+        assert item["maxEta"] == 6.0
+
+
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        ("-type GoldenSection", "unsupported NewtonLineSearch type"),
+        ("-maxIter 2.5", "invalid NewtonLineSearch -maxIter value"),
+        ("-minEta", "NewtonLineSearch -minEta requires a value"),
+        ("-unknown 1", "unsupported NewtonLineSearch option"),
+    ],
+)
+def test_convert_rejects_bad_newton_line_search_options(tmp_path, options, message):
+    script = tmp_path / "case.tcl"
+    script.write_text(
+        f"wipe\nmodel basic -ndm 1 -ndf 1\nalgorithm NewtonLineSearch {options}\n"
+    )
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)

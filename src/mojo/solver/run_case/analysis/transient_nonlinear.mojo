@@ -1,3 +1,4 @@
+from solver.run_case.nonlinear_line_search import LineSearch, LineSearchKind, LineSearchOptions
 from elements.shell_asd_transform import asd_corotational_response
 from elements.shell4 import SHELL4_DOFS, SHELL4_MATRIX_SIZE, SHELL4_SCRATCH_SIZE
 from solver.assembly.stiffness_internal_surface import _ShellComputeData
@@ -205,30 +206,6 @@ def _default_broyden_count(count: Int) -> Int:
     if count < 1:
         return 10
     return count
-
-
-@always_inline
-def _default_line_search_tol(tol: Float64) -> Float64:
-    if tol <= 0.0:
-        return 0.8
-    return tol
-
-
-@always_inline
-def _update_initial_interpolated_eta(
-    s0: Float64, s: Float64, r: Float64, r0: Float64, eta_prev: Float64
-) -> Float64:
-    var denom = s0 - s
-    if abs(denom) <= 1.0e-16:
-        return eta_prev
-    var eta = eta_prev * s0 / denom
-    if eta > 10.0:
-        eta = 10.0
-    if r > r0:
-        eta = 1.0
-    if eta < 0.1:
-        eta = 0.1
-    return eta
 
 
 def _copy_vector(src: List[Float64], count: Int) -> List[Float64]:
@@ -1005,7 +982,7 @@ def _append_transient_solver_attempt(
     algorithm: String,
     algorithm_tag: Int,
     broyden_count: Int,
-    line_search_eta: Float64,
+    line_search_options: LineSearchOptions,
     krylov_max_dim: Int,
     test_type: String,
     test_type_tag: Int,
@@ -1020,7 +997,7 @@ def _append_transient_solver_attempt(
     mut retry_max_iters: List[Int],
     mut retry_tols: List[Float64],
     mut retry_broyden_counts: List[Int],
-    mut retry_line_search_etas: List[Float64],
+    mut retry_line_search_options: List[LineSearchOptions],
     mut retry_krylov_max_dims: List[Int],
 ):
     if algorithm.byte_length() == 0:
@@ -1036,7 +1013,7 @@ def _append_transient_solver_attempt(
     retry_max_iters.append(max_iters)
     retry_tols.append(tol)
     retry_broyden_counts.append(broyden_count)
-    retry_line_search_etas.append(line_search_eta)
+    retry_line_search_options.append(line_search_options)
     retry_krylov_max_dims.append(krylov_max_dim)
 
 
@@ -1050,14 +1027,14 @@ def _append_transient_solver_attempt_from_input(
     mut retry_max_iters: List[Int],
     mut retry_tols: List[Float64],
     mut retry_broyden_counts: List[Int],
-    mut retry_line_search_etas: List[Float64],
+    mut retry_line_search_options: List[LineSearchOptions],
     mut retry_krylov_max_dims: List[Int],
 ):
     _append_transient_solver_attempt(
         attempt.algorithm,
         attempt.algorithm_tag,
         attempt.broyden_count,
-        attempt.line_search_eta,
+        attempt.line_search,
         attempt.krylov_max_dim,
         attempt.test_type,
         attempt.test_type_tag,
@@ -1072,7 +1049,7 @@ def _append_transient_solver_attempt_from_input(
         retry_max_iters,
         retry_tols,
         retry_broyden_counts,
-        retry_line_search_etas,
+        retry_line_search_options,
         retry_krylov_max_dims,
     )
 
@@ -1087,7 +1064,7 @@ def _collect_transient_solver_chain(
     mut retry_max_iters: List[Int],
     mut retry_tols: List[Float64],
     mut retry_broyden_counts: List[Int],
-    mut retry_line_search_etas: List[Float64],
+    mut retry_line_search_options: List[LineSearchOptions],
     mut retry_krylov_max_dims: List[Int],
 ):
     for i in range(analysis.solver_chain_count):
@@ -1101,7 +1078,7 @@ def _collect_transient_solver_chain(
             retry_max_iters,
             retry_tols,
             retry_broyden_counts,
-            retry_line_search_etas,
+            retry_line_search_options,
             retry_krylov_max_dims,
         )
     if len(retry_algorithm_modes) == 0:
@@ -1109,7 +1086,7 @@ def _collect_transient_solver_chain(
             analysis.algorithm,
             analysis.algorithm_tag,
             0,
-            1.0,
+            LineSearchOptions(LineSearchKind.InitialInterpolated, 0.8, 10, 0.1, 10.0, 1),
             0,
             analysis.test_type,
             analysis.test_type_tag,
@@ -1124,7 +1101,7 @@ def _collect_transient_solver_chain(
             retry_max_iters,
             retry_tols,
             retry_broyden_counts,
-            retry_line_search_etas,
+            retry_line_search_options,
             retry_krylov_max_dims,
         )
     if analysis.has_solver_chain_override or len(retry_algorithm_modes) != 1:
@@ -1137,7 +1114,7 @@ def _collect_transient_solver_chain(
         "Newton",
         AnalysisAlgorithmTag.Newton,
         0,
-        1.0,
+        LineSearchOptions(LineSearchKind.InitialInterpolated, 0.8, 10, 0.1, 10.0, 1),
         0,
         analysis.test_type,
         analysis.test_type_tag,
@@ -1152,7 +1129,7 @@ def _collect_transient_solver_chain(
         retry_max_iters,
         retry_tols,
         retry_broyden_counts,
-        retry_line_search_etas,
+        retry_line_search_options,
         retry_krylov_max_dims,
     )
 
@@ -1380,7 +1357,7 @@ def run_transient_nonlinear(
     var retry_max_iters: List[Int] = []
     var retry_tols: List[Float64] = []
     var retry_broyden_counts: List[Int] = []
-    var retry_line_search_etas: List[Float64] = []
+    var retry_line_search_options: List[LineSearchOptions] = []
     var retry_krylov_max_dims: List[Int] = []
     _collect_transient_solver_chain(
         analysis,
@@ -1392,7 +1369,7 @@ def run_transient_nonlinear(
         retry_max_iters,
         retry_tols,
         retry_broyden_counts,
-        retry_line_search_etas,
+        retry_line_search_options,
         retry_krylov_max_dims,
     )
     if len(retry_algorithm_modes) == 0:
@@ -1404,7 +1381,7 @@ def run_transient_nonlinear(
     var max_iters = retry_max_iters[0]
     var tol = retry_tols[0]
     var primary_broyden_count = retry_broyden_counts[0]
-    var primary_line_search_eta = retry_line_search_etas[0]
+    var primary_line_search = retry_line_search_options[0]
     var primary_krylov_max_dim = default_krylov_max_dim(retry_krylov_max_dims[0])
 
     var integrator_tag = analysis.integrator_tag
@@ -2494,7 +2471,7 @@ def run_transient_nonlinear(
         var reaction_internal_current = False
         var attempt_algorithm_tag = primary_algorithm_tag
         var attempt_algorithm_mode = primary_algorithm_mode
-        var attempt_line_search_eta = primary_line_search_eta
+        var attempt_line_search = primary_line_search
         var attempt_test_mode = primary_test_mode
         var attempt_max_iters = max_iters
         var attempt_tol = tol
@@ -2521,7 +2498,7 @@ def run_transient_nonlinear(
                 fiber_section3d_revert_trial_runtime_all(fiber_section3d_defs)
                 attempt_algorithm_tag = retry_algorithm_tags[attempt]
                 attempt_algorithm_mode = retry_algorithm_modes[attempt]
-                attempt_line_search_eta = retry_line_search_etas[attempt]
+                attempt_line_search = retry_line_search_options[attempt]
                 attempt_test_mode = retry_test_modes[attempt]
                 attempt_max_iters = retry_max_iters[attempt]
                 attempt_tol = retry_tols[attempt]
@@ -3173,7 +3150,6 @@ def run_transient_nonlinear(
                     or use_updated_energy
                     or check_bfgs_residual
                 ):
-                    var line_search_tol = _default_line_search_tol(attempt_line_search_eta)
                     var s0 = -dot_float64_contiguous(du_f, R_f, free_count)
                     if use_updated_energy or check_bfgs_residual or abs(s0) > 0.0:
                         _transient_residual(
@@ -3274,17 +3250,16 @@ def run_transient_nonlinear(
                             runtime_metrics,
                         )
                         assembled_at_trial = reuse_updated_assembly
-                        var s = -dot_float64_contiguous(du_f, R_f, free_count)
-                        var r0 = abs(s / s0) if line_search and s0 != 0.0 else 0.0
-                        var r = r0
-                        var eta_prev = 1.0
-                        var line_search_iter = 0
-                        while r > line_search_tol and line_search_iter < 10:
-                            line_search_iter += 1
-                            var eta = _update_initial_interpolated_eta(s0, s, r, r0, eta_prev)
-                            if eta == eta_prev:
+                        var search = LineSearch(
+                            attempt_line_search,
+                            line_search,
+                            s0,
+                            -dot_float64_contiguous(du_f, R_f, free_count),
+                        )
+                        while True:
+                            var delta_eta = search.next_delta()
+                            if delta_eta == 0.0:
                                 break
-                            var delta_eta = eta - eta_prev
                             for i in range(free_count):
                                 var delta = delta_eta * du_f[i]
                                 u_f[i] += delta
@@ -3398,16 +3373,14 @@ def run_transient_nonlinear(
                                 mpc_force_work,
                                 runtime_metrics,
                             )
-                            s = dot_float64_contiguous(du_f, R_f, free_count)
-                            r = abs(s / s0)
-                            eta_prev = eta
+                            search.evaluate(du_f, R_f, free_count)
                         for i in range(free_count):
-                            du_f[i] *= eta_prev
+                            du_f[i] *= search.solution_eta
                         if use_updated_energy:
                             energy_incr = 0.5 * abs(
                                 dot_float64_contiguous(test_update, R_f, free_count)
                             )
-                        disp_incr_norm *= abs(eta_prev)
+                        disp_incr_norm *= abs(search.solution_eta)
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                     broyden_history_s.append(_copy_vector(du_f, free_count))
                 elif attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
