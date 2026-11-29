@@ -1839,6 +1839,7 @@ def run_case_input(
                         runtime_metrics,
                         step_result,
                         transient_state,
+                        stage.has_resume_static_path,
                     )
                     replay_time = stage_final_pattern_scale
                     if (

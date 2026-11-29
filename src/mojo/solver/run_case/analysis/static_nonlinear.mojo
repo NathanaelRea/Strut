@@ -3027,6 +3027,7 @@ def run_static_nonlinear_displacement_control(
     mut runtime_metrics: RuntimeProfileMetrics,
     mut session: SessionProgress,
     committed_motion: TransientState,
+    use_domain_reference: Bool = False,
 ) raises -> Float64:
     var bearing_state_ids = bearing_history_state_ids(
         typed_elements, two_node_link_elem_indices, elem_uniaxial_offsets, elem_uniaxial_state_ids
@@ -3389,6 +3390,7 @@ def run_static_nonlinear_displacement_control(
         not path_active
         and (
             session.enabled
+            or use_domain_reference
             or signed_bounds
             or initial_predictor
             or getenv("STRUT_TCL_REPLAY") != ""
@@ -3882,6 +3884,11 @@ def run_static_nonlinear_displacement_control(
                         sparse_assembler.capture_tangent_scratch = (
                             uses_tangent_scratch and is_predictor
                         )
+                        # OpenSees newStep takes the committed tangent. A fresh
+                        # domain reference first updates the elements at the committed strain.
+                        var reuse_cyclic_trial = is_predictor and not establish_reference
+                        if reuse_cyclic_trial:
+                            shell_cache.reuse_cyclic_soil_trial(True)
                         if use_native_tangent_assembly:
                             assemble_global_stiffness_and_internal_native_soa(
                                 typed_nodes,
@@ -4095,6 +4102,8 @@ def run_static_nonlinear_displacement_control(
                                     mpc_coeff_pool,
                                     mpc_force_work,
                                 )
+                        if reuse_cyclic_trial:
+                            shell_cache.reuse_cyclic_soil_trial(False)
                         if do_profile:
                             var t_asm_end = Int(perf_counter_ns())
                             var asm_end_us = (t_asm_end - t0) // 1000

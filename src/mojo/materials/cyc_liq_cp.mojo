@@ -317,7 +317,7 @@ struct CycLiqCPState(ImplicitlyCopyable):
         self.peak_ratio = max(self.peak_ratio, norm)
         var bound = _bounding_ratio(self.trial.backstress, ratio, self.peak_ratio, norm)
         var normal = _loading_normal(bound)
-        var left = _add_mean_stress(normal, -_dot(ratio, normal) / 3.0)
+        var left = _add_tangent_identity(normal, -_dot(ratio, normal) / 3.0)
         var distance = _stress_ratio_norm(_add_scaled(ratio, self.trial.backstress, -1.0))
         var bound_distance = _stress_ratio_norm(_add_scaled(bound, self.trial.backstress, -1.0))
         var hardening = max(
@@ -331,7 +331,7 @@ struct CycLiqCPState(ImplicitlyCopyable):
         ) + _irreversible_dilation(material, self.trial.irreversible, self.trial.monotonic_shear)
         if pressure < _MIN_PRESSURE + _TOLERANCE:
             dilation = 0.0
-        var right = _add_mean_stress(normal, dilation / 3.0)
+        var right = _add_tangent_identity(normal, dilation / 3.0)
         var stress_direction = _contract_elastic(right, self.bulk, self.shear)
         var yield_direction = _contract_elastic(left, self.bulk, self.shear)
         var denominator = hardening + 8.0 * _dot(yield_direction, right)
@@ -401,3 +401,13 @@ def _irreversible_dilation(material: CycLiqCPDef, irreversible: Float64, shear: 
         * exp(-material.irreversible_exponent * irreversible)
         / (saturation * saturation)
     )
+
+
+def _add_tangent_identity(direction: SoilVector, scale: Float64) -> SoilVector:
+    # The release OpenSees build reads the first nine column-major entries of
+    # its 6x6 identity. Entries 0 and 7 land at xx and yz of the 3x3 tensor.
+    # The symmetric elastic contraction uses the average of yz and zy.
+    var result = direction
+    result[0] += scale
+    result[4] += 0.5 * scale
+    return result

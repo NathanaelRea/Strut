@@ -21,6 +21,7 @@ struct SoilMaterialPoints(Copyable, Movable):
     var pressure_elastic_points: List[PressureDependentElasticState]
     var cyc_liq_cp_definition: Optional[CycLiqCPDef]
     var cyc_liq_cp_points: List[CycLiqCPState]
+    var reuse_cyclic_trial: Bool
     var plane_strain: Bool
     var stage: Int
     var dt: Float64
@@ -43,6 +44,7 @@ struct SoilMaterialPoints(Copyable, Movable):
         self.pressure_elastic_points = []
         self.cyc_liq_cp_definition = cyc_liq_cp_definition
         self.cyc_liq_cp_points = []
+        self.reuse_cyclic_trial = False
         self.plane_strain = plane_strain
         self.stage = 0 if cyc_liq_cp_definition else 1
         self.dt = 0.0
@@ -88,7 +90,7 @@ struct SoilMaterialPoints(Copyable, Movable):
             )
         elif self.pressure_elastic_definition:
             self.pressure_elastic_points[point].set_trial_strain(strain)
-        else:
+        elif not self.reuse_cyclic_trial:
             var material_strain = strain
             if self.plane_strain:
                 # The pinned plane-strain material reads past the input vector's shear entry.

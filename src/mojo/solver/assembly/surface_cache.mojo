@@ -680,6 +680,18 @@ struct SurfaceAssemblyCache(Movable):
             if soil:
                 _update_bounding_surface_stage(soil.value().soil_points, stage, cam_clay)
 
+    def reuse_cyclic_soil_trial(mut self, reuse: Bool):
+        for i in range(len(self.quads)):
+            self.quads[i].soil_points.reuse_cyclic_trial = reuse
+        for i in range(len(self.up_quads)):
+            self.up_quads[i].soil_points.reuse_cyclic_trial = reuse
+        for i in range(len(self.up_bricks)):
+            self.up_bricks[i].soil_points.reuse_cyclic_trial = reuse
+        for i in self.continuum.nonlinear:
+            ref soil = self.continuum.entries[i].element.soil
+            if soil:
+                soil.value().soil_points.reuse_cyclic_trial = reuse
+
     def update_cyc_liq_cp_stage(mut self, stage: Int):
         for i in range(len(self.quads)):
             self.quads[i].soil_points.update_cyc_liq_cp_stage(stage)

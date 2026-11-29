@@ -8404,6 +8404,13 @@ class TclStrutBuilder:
                 return "-2"
             if (
                 self.integrator["type"] in _BATCH_CONTINUATION_INTEGRATORS
+                or (
+                    self.integrator["type"] == "DisplacementControl"
+                    and any(
+                        material["type"] == "CycLiqCP"
+                        for material in self.materials_by_id.values()
+                    )
+                )
                 or self.integrator.get("signed_bounds")
                 or self.integrator.get("initial_tangent")
             ):

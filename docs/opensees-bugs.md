@@ -109,6 +109,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut** Reproduces the factor of eight.
 - **Tests** `strut_parity_geo_cyc_liq_cp_brick` enters the plastic shear correction.
 
+## CycLiqCP mixes matrix sizes when forming the plastic tangent
+
+- **Source** `material/nD/CycLiqCP.cpp:120,235,807,830` and `matrix/Matrix.cpp:651–675`.
+- **Effect** The release build adds entries from a 6×6 identity to a 3×3 tensor in column-major order. Its first nine entries contribute to xx and one yz component, altering the volumetric and shear terms of the tangent.
+- **Strut** Uses the equivalent symmetric contributions to xx and yz when forming the elastic contractions.
+- **Tests** `strut_parity_geo_cyc_liq_cp_axial_load` couples axial force equilibrium with two shear reversals and records stress, strain, and displacement at every step.
+
 ## FluidSolidPorous shares its atmospheric pressure across wrapper tags
 
 - **Source** `material/nD/soil/FluidSolidPorousMaterial.cpp:28`, `:116`, and `:284–288`.
