@@ -14,6 +14,7 @@ from sections.fiber3d import (
     fiber_section3d_runtime_alloc_instances,
     fiber_section3d_set_trial_instance,
 )
+from sections.fiber_kernels import fiber_same_bits
 from std.testing import assert_equal, assert_false, assert_true
 from tag_types import UniMaterialTypeTag
 
@@ -76,3 +77,16 @@ def main() raises:
     var unload3 = fiber_section3d_set_trial_instance(sec3, 0, -0.0005, 0.0, 0.0)
     assert_true(unload2.axial_force > before2.axial_force)
     assert_true(unload3.axial_force > before3.axial_force)
+
+    # A reverted trial must leave committed fiber strains at the
+    # displacement and curvatures from the preceding commit.
+    var bent = fiber_section3d_set_trial_instance(sec3, 1, -0.001, 0.0003, -0.00025)
+    fiber_section3d_commit_from_offset(sec3, states, offset3 + 4, 4)
+    _ = fiber_section3d_set_trial_instance(sec3, 1, 0.0002, 0.0, 0.0)
+    fiber_section3d_revert_trial_from_offset(sec3, states, offset3 + 4, 4)
+    var restored = fiber_section3d_set_trial_instance(sec3, 1, -0.001, 0.0003, -0.00025)
+    assert_true(fiber_same_bits(bent.axial_force, restored.axial_force))
+    assert_true(fiber_same_bits(bent.moment_y, restored.moment_y))
+    assert_true(fiber_same_bits(bent.moment_z, restored.moment_z))
+    assert_true(fiber_same_bits(bent.k11, restored.k11))
+    assert_true(fiber_same_bits(bent.k23, restored.k23))
