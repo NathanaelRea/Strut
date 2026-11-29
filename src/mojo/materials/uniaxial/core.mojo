@@ -494,8 +494,11 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
             mat_def.mat_type == UniMaterialTypeTag.Hysteretic
             or mat_def.mat_type == UniMaterialTypeTag.ElasticPP
         )
-        self.retain_trial_response = mat_def.mat_type == UniMaterialTypeTag.ElasticBilin
-        if self.retain_trial_response and mat_def.p2 == 0.0:
+        self.retain_trial_response = (
+            mat_def.mat_type == UniMaterialTypeTag.ElasticBilin
+            or mat_def.mat_type == UniMaterialTypeTag.Hardening
+        )
+        if mat_def.mat_type == UniMaterialTypeTag.ElasticBilin and mat_def.p2 == 0.0:
             self.tangent_t = mat_def.p1
         if mat_def.mat_type == UniMaterialTypeTag.Ratchet:
             self.ratchet = RatchetHistory(mat_def.ratchet_params())
@@ -659,6 +662,7 @@ def uni_mat_is_elastic(mat_def: UniMaterialDef) -> Bool:
 def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
     if (
         mat_def.mat_type == UniMaterialTypeTag.Elastic
+        or mat_def.mat_type == UniMaterialTypeTag.Hardening
         or mat_def.mat_type == UniMaterialTypeTag.ENT
         or mat_def.mat_type == UniMaterialTypeTag.ElasticPP
         or mat_def.mat_type == UniMaterialTypeTag.ElasticBilin

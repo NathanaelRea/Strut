@@ -1200,6 +1200,13 @@ def main():
                 f.write(
                     f"uniaxialMaterial {mat['type']} {mat['id']} {_format_list(values)}\n"
                 )
+            elif mat["type"] == "Hardening":
+                values = [params[key] for key in ("E", "sigmaY", "Hiso", "Hkin")]
+                if "eta" in params:
+                    values.append(params["eta"])
+                f.write(
+                    f"uniaxialMaterial Hardening {mat['id']} {_format_list(values)}\n"
+                )
             elif mat["type"] == "Steel02":
                 fy = params["Fy"]
                 E0 = params["E0"]

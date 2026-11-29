@@ -462,6 +462,11 @@ struct SessionProgress(Movable):
                     model.ndf,
                     u,
                     model.typed_nodes,
+                    model.uniaxial_defs,
+                    model.uniaxial_state_defs,
+                    uniaxial_states,
+                    model.elem_uniaxial_offsets,
+                    model.elem_uniaxial_state_ids,
                 )
             elif kind == "section_force" or want_defo:
                 values = _section_response_for_recorder(

@@ -1,8 +1,7 @@
 {
   "name": "strut_parity_uniaxial_hardening",
   "entry_tcl": "tests/fixtures/strut_parity/uniaxial_hardening.tcl",
-  "enabled": false,
-  "disabled_reason": "Hardening with nonzero isotropic hardening (Hiso=4000, Hkin=2000) mismatches OpenSees on reverse yield at step 23 (reaction node 1 dof 1 & element 1 dof 1: ref=3.140635e+02 got=2.650485e+02, rel=1.561e-01): tcl_to_strut.py maps Hardening to pure kinematic Steel01 with b=(Hiso+Hkin)/(E+Hiso+Hkin), missing isotropic yield-surface expansion.",
+  "enabled": true,
   "parity_tolerance": {},
   "parity_tolerance_by_category": {},
   "parity_tolerance_by_recorder": {},

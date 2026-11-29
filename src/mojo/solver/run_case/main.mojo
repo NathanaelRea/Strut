@@ -87,7 +87,10 @@ from strut_io import CaseSourceInfo, make_output_dir, output_file_path
 from json_native import JsonDocument
 from solver.run_case.load_state import (
     ActiveElementLoadState,
+    PlainPatternLoads,
+    add_plain_pattern_nodal_loads,
     add_uniform_excitation_load,
+    append_plain_pattern_element_loads,
     append_scaled_element_loads,
     build_active_element_load_state,
     build_active_nodal_load,
@@ -964,6 +967,7 @@ def run_case_input(
         var stage_rayleigh = rayleigh.copy()
         var stage_F = F_pattern.copy()
         var stage_element_loads = pattern_element_loads.copy()
+        var stage_plain_loads: List[PlainPatternLoads] = []
         var committed_pattern_scale = 0.0
         var committed_const_F = F_const.copy()
         var committed_const_element_loads = const_element_loads.copy()
@@ -997,10 +1001,31 @@ def run_case_input(
                         out_dir, transient_output_files, transient_output_buffers
                     )
                     return
+                var query_F: List[Float64] = []
+                var query_element_loads: List[ElementLoadInput] = []
+                if len(stage_plain_loads) > 0 and (op == "element" or op == "reactions"):
+                    query_F = committed_const_F.copy()
+                    query_element_loads = committed_const_element_loads.copy()
+                    add_plain_pattern_nodal_loads(
+                        stage_plain_loads,
+                        replay_time,
+                        time_series,
+                        time_series_values,
+                        time_series_times,
+                        query_F,
+                    )
+                    append_plain_pattern_element_loads(
+                        stage_plain_loads,
+                        replay_time,
+                        time_series,
+                        time_series_values,
+                        time_series_times,
+                        query_element_loads,
+                    )
                 step_result.bind_loads(
-                    committed_const_F,
+                    query_F if len(query_F) > 0 else committed_const_F,
                     stage_F,
-                    committed_const_element_loads,
+                    query_element_loads if len(query_F) > 0 else committed_const_element_loads,
                     stage_element_loads,
                     stage_uniform_excitations,
                     stage_pattern_type_tag,
@@ -1029,8 +1054,25 @@ def run_case_input(
                         append_scaled_element_loads(
                             const_element_loads, stage_element_loads, committed_pattern_scale
                         )
+                        add_plain_pattern_nodal_loads(
+                            stage_plain_loads,
+                            replay_time,
+                            time_series,
+                            time_series_values,
+                            time_series_times,
+                            F_const,
+                        )
+                        append_plain_pattern_element_loads(
+                            stage_plain_loads,
+                            replay_time,
+                            time_series,
+                            time_series_values,
+                            time_series_times,
+                            const_element_loads,
+                        )
                     stage_F = _zero_nodal_force_vector(total_dofs)
                     stage_element_loads = []
+                    stage_plain_loads = []
                     committed_pattern_scale = 0.0
                     stage_pattern_type = "Plain"
                     stage_pattern_type_tag = PatternTypeTag.Plain
@@ -1074,6 +1116,7 @@ def run_case_input(
                             step_result.hs_reference.clear()
                         session_stage = stage
                         session_stage.pattern.has_pattern = False
+                        session_stage.additional_plain_patterns = []
                         session_stage.loads = []
                         session_stage.element_loads = []
                         session_stage.time_series = []
@@ -1217,6 +1260,7 @@ def run_case_input(
             var has_stage_element_loads = len(stage.element_loads) > 0
 
             if stage.pattern.has_pattern:
+                stage_plain_loads = []
                 stage_sp_constraints = stage.pattern.sp_constraints.copy()
                 var stage_pattern_type_next = stage.pattern.type
                 var stage_pattern_type_next_tag = stage.pattern.type_tag
@@ -1227,6 +1271,25 @@ def run_case_input(
                     stage_ts_index = find_time_series_input(time_series, stage_ts_tag)
                     if stage_ts_index < 0:
                         abort("time_series tag not found")
+                    for plain in stage.additional_plain_patterns:
+                        var index = find_time_series_input(time_series, plain.time_series)
+                        if index < 0:
+                            abort("Plain pattern time_series tag not found")
+                        var nodal: List[Float64] = []
+                        if len(plain.loads) > 0:
+                            nodal = _build_stage_nodal_force_vector(
+                                plain.loads,
+                                id_to_index,
+                                ndf,
+                                total_dofs,
+                                has_transformation_mpc and not stage_is_penalty,
+                                mpc_row_offsets,
+                                mpc_dof_pool,
+                                mpc_coeff_pool,
+                            )
+                        stage_plain_loads.append(
+                            PlainPatternLoads(index, nodal^, plain.element_loads.copy())
+                        )
                     if has_stage_loads:
                         stage_F = _build_stage_nodal_force_vector(
                             stage.loads,
@@ -1350,6 +1413,24 @@ def run_case_input(
             if stage_type_tag == AnalysisTypeTag.StaticLinear:
                 if stage_pattern_type_tag != PatternTypeTag.Plain:
                     abort("staged static_linear only supports Plain pattern")
+                var linear_const_F = stage_const_F.copy()
+                var linear_const_element_loads = stage_const_element_loads.copy()
+                add_plain_pattern_nodal_loads(
+                    stage_plain_loads,
+                    1.0,
+                    time_series,
+                    time_series_values,
+                    time_series_times,
+                    linear_const_F,
+                )
+                append_plain_pattern_element_loads(
+                    stage_plain_loads,
+                    1.0,
+                    time_series,
+                    time_series_values,
+                    time_series_times,
+                    linear_const_element_loads,
+                )
                 run_static_linear(
                     typed_nodes,
                     typed_elements,
@@ -1378,7 +1459,7 @@ def run_case_input(
                     zero_length_section_elem_indices,
                     quad_elem_indices,
                     shell_elem_indices,
-                    stage_const_element_loads,
+                    linear_const_element_loads,
                     stage_element_loads,
                     typed_sections_by_id,
                     typed_materials_by_id,
@@ -1388,7 +1469,7 @@ def run_case_input(
                     ndf,
                     ndm,
                     u,
-                    stage_const_F,
+                    linear_const_F,
                     stage_F,
                     uniaxial_defs,
                     uniaxial_state_defs,
@@ -1440,6 +1521,7 @@ def run_case_input(
                         time_series_values,
                         time_series_times,
                     )
+                replay_time = 1.0
             elif stage_type_tag == AnalysisTypeTag.StaticNonlinear:
                 var stage_integrator_type = stage_analysis.integrator_type
                 var stage_integrator_tag = stage_analysis.integrator_tag
@@ -1572,6 +1654,7 @@ def run_case_input(
                         transient_state,
                         load_control_step,
                         load_control_iterations,
+                        stage_plain_loads,
                     )
                     load_control_time = completed[0]
                     load_control_step = completed[1]
@@ -1591,6 +1674,11 @@ def run_case_input(
                     stage_integrator_tag == IntegratorTypeTag.DisplacementControl
                     or stage_integrator_tag == IntegratorTypeTag.HSConstraint
                 ):
+                    if len(stage_plain_loads) > 0:
+                        abort(
+                            "DisplacementControl and HSConstraint require proportional Plain"
+                            " pattern loads"
+                        )
                     var stage_disp_steps = stage_analysis.steps
                     if session:
                         stage_analysis.integrator_max_cutbacks = 0
@@ -1810,6 +1898,7 @@ def run_case_input(
                     frame_uniaxial_commit_all,
                     runtime_metrics,
                     step_result,
+                    stage_plain_loads,
                 )
                 if stage_pattern_type_tag == PatternTypeTag.Plain:
                     stage_final_pattern_scale = 1.0
@@ -1948,6 +2037,7 @@ def run_case_input(
                     frame3d_scratch,
                     runtime_metrics,
                     step_result,
+                    stage_plain_loads,
                 )
                 if stage_pattern_type_tag == PatternTypeTag.Plain:
                     stage_final_pattern_scale = 1.0
@@ -1972,6 +2062,11 @@ def run_case_input(
                     elem_id_to_index,
                     ndm,
                     ndf,
+                    stage_plain_loads,
+                    replay_time,
+                    time_series,
+                    time_series_values,
+                    time_series_times,
                 )
                 if session:
                     swap(transient_output_files, static_output_files)
@@ -2071,8 +2166,25 @@ def run_case_input(
                         stage_element_loads,
                         stage_final_pattern_scale,
                     )
+                    add_plain_pattern_nodal_loads(
+                        stage_plain_loads,
+                        replay_time,
+                        time_series,
+                        time_series_values,
+                        time_series_times,
+                        F_const,
+                    )
+                    append_plain_pattern_element_loads(
+                        stage_plain_loads,
+                        replay_time,
+                        time_series,
+                        time_series_values,
+                        time_series_times,
+                        const_element_loads,
+                    )
                 stage_F = _zero_nodal_force_vector(total_dofs)
                 stage_element_loads = []
+                stage_plain_loads = []
                 committed_pattern_scale = 0.0
                 stage_pattern_type = "Plain"
                 stage_pattern_type_tag = PatternTypeTag.Plain
@@ -2420,6 +2532,11 @@ def run_case_input(
                         ndf,
                         u,
                         typed_nodes,
+                        uniaxial_defs,
+                        uniaxial_state_defs,
+                        uniaxial_states,
+                        elem_uniaxial_offsets,
+                        elem_uniaxial_state_ids,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     var file_path = output_file_path(out_dir, filename)

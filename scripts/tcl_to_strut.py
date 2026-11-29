@@ -478,6 +478,7 @@ class TclStrutBuilder:
         self.current_plain_pattern: Optional[PendingPlainPattern] = None
         self.current_section: Optional[PendingFiberSection] = None
         self.constant_patterns: dict[int, dict[str, Any]] = {}
+        self.plain_patterns: dict[int, dict[str, Any]] = {}
         self.current_pattern: Optional[dict[str, Any]] = None
         self.current_rayleigh: Optional[dict[str, Any]] = None
         self.current_test: Optional[dict[str, Any]] = None
@@ -1073,6 +1074,9 @@ class TclStrutBuilder:
                     for key in motion_series_keys:
                         if motion.get(key) == tag:
                             motion[key] = new_tag
+                for plain in stage.get("additional_plain_patterns", []):
+                    if plain["time_series"] == tag:
+                        plain["time_series"] = new_tag
                 pattern = stage.get("pattern")
                 if isinstance(pattern, dict):
                     if pattern.get("time_series") == tag:
@@ -1087,6 +1091,9 @@ class TclStrutBuilder:
                     for key in motion_series_keys:
                         if motion.get(key) == tag:
                             motion[key] = new_tag
+            for plain in self.plain_patterns.values():
+                if plain["time_series"] == tag:
+                    plain["time_series"] = new_tag
             if isinstance(self.current_pattern, dict):
                 if self.current_pattern.get("time_series") == tag:
                     self.current_pattern["time_series"] = new_tag
@@ -1588,6 +1595,10 @@ class TclStrutBuilder:
         ):
             return False
         if self.last_stage.get("pattern") != stage.get("pattern"):
+            return False
+        if self.last_stage.get("additional_plain_patterns") != stage.get(
+            "additional_plain_patterns"
+        ):
             return False
         if self.last_stage.get("loads", []) != stage.get("loads", []):
             return False
@@ -2578,6 +2589,7 @@ class TclStrutBuilder:
         self.modal_damping = None
         self.node_displacements.clear()
         self.constant_patterns.clear()
+        self.plain_patterns.clear()
         self.pending_recorders.clear()
         self.pending_initialize = False
         self.step_retry_policies_by_location.clear()
@@ -3329,14 +3341,28 @@ class TclStrutBuilder:
                 )
             params = {"Fy": float(args[2]), "E0": float(args[3]), "b": float(args[4])}
         elif mat_type == "Steel02":
-            params = {
-                "Fy": float(args[2]),
-                "E0": float(args[3]),
-                "b": float(args[4]),
-                "R0": float(args[5]),
-                "cR1": float(args[6]),
-                "cR2": float(args[7]),
-            }
+            names = (
+                "Fy",
+                "E0",
+                "b",
+                "R0",
+                "cR1",
+                "cR2",
+                "a1",
+                "a2",
+                "a3",
+                "a4",
+                "sigInit",
+            )
+            if len(args) - 2 not in {3, 6, 10, 11}:
+                raise self._error(
+                    "Steel02 expects 3, 6, 10, or 11 parameters after the tag",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(
+                zip(names[: len(args) - 2], map(float, args[2:]), strict=True)
+            )
         elif mat_type in {"Bilin", "Hysteretic", "ModIMKPeakOriented"}:
             counts = (12, 13, 16, 17) if mat_type == "Hysteretic" else (23, 24)
             if len(args) - 2 not in counts:
@@ -3418,25 +3444,15 @@ class TclStrutBuilder:
         elif mat_type == "Hardening":
             if len(args) < 6:
                 raise self._error(
-                    "Hardening expects `tag E sigmaY Hiso Hkin`",
+                    "Hardening expects `tag E sigmaY Hiso Hkin <eta>`",
                     "uniaxialMaterial",
                     args,
                 )
-            e0 = float(args[2])
-            if abs(e0) <= 0.0:
-                raise self._error(
-                    "Hardening requires nonzero elastic modulus",
-                    "uniaxialMaterial",
-                    args,
-                )
-            h_total = float(args[4]) + float(args[5])
-            denom = e0 + h_total
-            hardening_ratio = (h_total / denom) if abs(denom) > 0.0 else 0.0
-            hardening_ratio = max(0.0, min(hardening_ratio, 0.999999))
-            # Map Hardening to Steel01 with exact elastoplastic tangent
-            # E * (Hiso + Hkin) / (E + Hiso + Hkin) matching OpenSees HardeningMaterial.
-            mat_type = "Steel01"
-            params = {"Fy": float(args[3]), "E0": e0, "b": hardening_ratio}
+            params = dict(
+                zip(("E", "sigmaY", "Hiso", "Hkin"), map(float, args[2:6]), strict=True)
+            )
+            if len(args) > 6:
+                params["eta"] = float(args[6])
         else:
             raise self._error(
                 f"unsupported uniaxial material `{mat_type}`",
@@ -5749,27 +5765,120 @@ class TclStrutBuilder:
         if series["type"] == "Constant" and not plain.get("sp_constraints"):
             self.constant_patterns[plain["tag"]] = plain
 
-    def _constant_pattern_loads(self) -> tuple[list[dict], list[dict]]:
+    def _constant_pattern_loads(
+        self, primary_tag: int | None
+    ) -> tuple[list[dict], list[dict]]:
         loads, element_loads = [], []
         for pattern in self.constant_patterns.values():
+            if pattern["tag"] == primary_tag:
+                continue
             factor = self.time_series_by_tag[pattern["time_series"]].get("factor", 1.0)
-            loads.extend(
-                {**load, "value": factor * load["value"]} for load in pattern["loads"]
-            )
-            element_loads.extend(
-                {
-                    key: (
-                        factor * value
-                        if key in {"wy", "wz", "wx"}
-                        else [factor * temp for temp in value]
-                        if key == "temperatures"
-                        else value
-                    )
-                    for key, value in load.items()
-                }
-                for load in pattern["element_loads"]
-            )
+            nodal, elemental = self._scaled_plain_loads(pattern, factor)
+            loads.extend(nodal)
+            element_loads.extend(elemental)
         return loads, element_loads
+
+    @staticmethod
+    def _scaled_plain_loads(
+        pattern: dict, factor: float
+    ) -> tuple[list[dict], list[dict]]:
+        loads = [{**load, "value": factor * load["value"]} for load in pattern["loads"]]
+        element_loads = [
+            {
+                key: (
+                    factor * value
+                    if key in {"wy", "wz", "wx", "py", "pz", "px"}
+                    else [factor * temp for temp in value]
+                    if key == "temperatures"
+                    else value
+                )
+                for key, value in load.items()
+            }
+            for load in pattern["element_loads"]
+        ]
+        return loads, element_loads
+
+    def _set_plain_stage(self, stage: dict[str, Any]) -> None:
+        primary = self.current_pattern
+        active = [
+            pattern
+            for tag, pattern in self.plain_patterns.items()
+            if pattern is primary or tag not in self.constant_patterns
+        ]
+        displacement_control = stage["analysis"]["integrator"]["type"] in {
+            "DisplacementControl",
+            "HSConstraint",
+        }
+        if len(active) > 1:
+            primary = next(
+                (pattern for pattern in active if pattern.get("sp_constraints")),
+                primary,
+            )
+            if displacement_control and not primary.get("sp_constraints"):
+                primary = next(
+                    (
+                        pattern
+                        for pattern in active
+                        if self.time_series_by_tag[pattern["time_series"]]["type"]
+                        == "Linear"
+                        and self.time_series_by_tag[pattern["time_series"]].get(
+                            "factor", 1.0
+                        )
+                        != 0.0
+                    ),
+                    primary,
+                )
+        series_tag = primary["time_series"]
+        stage["pattern"] = {
+            key: value
+            for key, value in primary.items()
+            if key in {"type", "tag", "time_series", "sp_constraints"}
+        }
+        stage["loads"] = list(primary["loads"])
+        stage["element_loads"] = list(primary["element_loads"])
+        for pattern in active:
+            if pattern is primary:
+                continue
+            other_tag = pattern["time_series"]
+            if other_tag == series_tag:
+                stage["loads"].extend(pattern["loads"])
+                stage["element_loads"].extend(pattern["element_loads"])
+                if pattern.get("sp_constraints"):
+                    stage["pattern"]["sp_constraints"] = [
+                        *stage["pattern"].get("sp_constraints", []),
+                        *pattern["sp_constraints"],
+                    ]
+                continue
+            if pattern.get("sp_constraints"):
+                raise self._error(
+                    "Plain patterns with prescribed displacements must share a time series",
+                    "analyze",
+                    [],
+                )
+            if displacement_control:
+                primary_series = self.time_series_by_tag[series_tag]
+                other_series = self.time_series_by_tag[other_tag]
+                if other_series["type"] == "Constant":
+                    self.constant_patterns[pattern["tag"]] = pattern
+                    continue
+                primary_factor = primary_series.get("factor", 1.0)
+                if (
+                    primary_series["type"] == other_series["type"] == "Linear"
+                    and primary_factor
+                ):
+                    nodal, elemental = self._scaled_plain_loads(
+                        pattern, other_series.get("factor", 1.0) / primary_factor
+                    )
+                    stage["loads"].extend(nodal)
+                    stage["element_loads"].extend(elemental)
+                    continue
+            stage.setdefault("additional_plain_patterns", []).append(
+                {
+                    key: value
+                    for key, value in pattern.items()
+                    if key in {"tag", "time_series", "loads", "element_loads"}
+                }
+            )
 
     def _cmd_pattern(self, *args: str) -> str:
         if not args:
@@ -5802,6 +5911,8 @@ class TclStrutBuilder:
                     series = self._parse_inline_series_spec(args[2])
                     series["tag"] = ts_tag
                     self._register_time_series_entry(series, generated=True)
+            if tag in self.plain_patterns:
+                raise self._error(f"duplicate Plain pattern tag {tag}", "pattern", args)
             self._preserve_constant_pattern()
             self.current_pattern = {"type": "Plain", "tag": tag, "time_series": ts_tag}
             self.current_plain_pattern = PendingPlainPattern(
@@ -5823,6 +5934,7 @@ class TclStrutBuilder:
                             self.current_plain_pattern.sp_constraints
                         )
                 self.current_plain_pattern = None
+            self.plain_patterns[tag] = self.current_pattern
             return ""
 
         if pattern_type == "UniformExcitation":
@@ -6604,7 +6716,12 @@ class TclStrutBuilder:
                 if self.load_control_has_run:
                     stage["resume_load_control"] = True
                 self.load_control_has_run = True
-            if self.current_pattern is not None:
+            if (
+                self.current_pattern is not None
+                and self.current_pattern["type"] == "Plain"
+            ):
+                self._set_plain_stage(stage)
+            elif self.current_pattern is not None:
                 stage["pattern"] = {
                     key: value
                     for key, value in self.current_pattern.items()
@@ -6645,6 +6762,7 @@ class TclStrutBuilder:
                 and stage.get("pattern", {}).get("type") == "Plain"
                 and not stage.get("loads")
                 and not stage.get("element_loads")
+                and not stage.get("additional_plain_patterns")
             ):
                 # Benchmarked OpenSees treats displacement-control stages with an
                 # empty reference load vector as ineffective; preserve the
@@ -6714,15 +6832,7 @@ class TclStrutBuilder:
                         if key in pattern_keys
                     }
                 elif self.current_pattern.get("type") == "Plain":
-                    stage["pattern"] = {
-                        key: value
-                        for key, value in self.current_pattern.items()
-                        if key in {"type", "tag", "time_series", "sp_constraints"}
-                    }
-                    stage["loads"] = list(self.current_pattern.get("loads", []))
-                    stage["element_loads"] = list(
-                        self.current_pattern.get("element_loads", [])
-                    )
+                    self._set_plain_stage(stage)
             elif self.pattern_removed:
                 stage["pattern"] = {"type": "None"}
                 stage["loads"] = []
@@ -6787,7 +6897,11 @@ class TclStrutBuilder:
                 stage["analysis"]["support_motions"] = motions
                 stage["analysis"]["type"] = "transient_nonlinear"
         if self.constant_patterns:
-            constant_loads, constant_element_loads = self._constant_pattern_loads()
+            constant_loads, constant_element_loads = self._constant_pattern_loads(
+                stage.get("pattern", {}).get("tag")
+                if stage.get("pattern", {}).get("type") == "Plain"
+                else None
+            )
             stage["constant_loads"] = constant_loads
             stage["constant_element_loads"] = constant_element_loads
         if self.material_stages:
@@ -7010,6 +7124,7 @@ class TclStrutBuilder:
         if len(args) == 2 and args[0] == "loadPattern":
             tag = int(args[1])
             self.constant_patterns.pop(tag, None)
+            removed_plain = self.plain_patterns.pop(tag, None)
             self.imposed_motion_patterns.pop(tag, None)
             if (
                 self.current_pattern is not None
@@ -7031,7 +7146,11 @@ class TclStrutBuilder:
                 self.current_pattern is not None
                 and int(self.current_pattern.get("tag", -1)) == tag
             ):
-                self.current_pattern = None
+                self.current_pattern = (
+                    next(reversed(self.plain_patterns.values()), None)
+                    if removed_plain is not None
+                    else None
+                )
                 self.current_plain_pattern = None
             self.pattern_removed = True
             return ""
@@ -7048,6 +7167,7 @@ class TclStrutBuilder:
         if not self.pattern_removed or self.current_pattern or self.constant_patterns:
             self.last_stage["load_const"] = {"time": self.current_time}
             self.constant_patterns.clear()
+            self.plain_patterns.clear()
             if self.current_pattern and self.current_pattern["type"] == "Plain":
                 self.current_pattern = None
         self.pending_time_reset = True
@@ -7155,9 +7275,10 @@ class TclStrutBuilder:
             return ""
         count = len(self.last_eigenvalues)
         ratios = list(map(float, args[:count]))
-        if len(args) == 1:
-            ratios *= count
-        self.modal_damping = {"modal_damping": ratios}
+        self.modal_damping = {
+            "modal_damping": ratios,
+            "modal_damping_num_modes": count,
+        }
         return ""
 
     def _cmd_rayleigh(self, *args: str) -> str:

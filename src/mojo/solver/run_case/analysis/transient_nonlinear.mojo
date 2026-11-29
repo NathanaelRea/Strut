@@ -109,6 +109,9 @@ from solver.run_case.load_state import (
     add_uniform_excitation_load,
     set_uniform_excitation_initial_velocity,
     build_active_element_load_state,
+    PlainPatternLoads,
+    add_plain_pattern_nodal_loads,
+    has_plain_pattern_element_loads,
 )
 from solver.run_case.nonlinear_krylov_qr import krylov_apply_qr_acceleration
 from solver.run_case.nonlinear_krylov import (
@@ -1189,6 +1192,7 @@ def run_transient_nonlinear(
     mut force_beam_column3d_scratch: Frame3dAssemblyScratch,
     mut runtime_metrics: RuntimeProfileMetrics,
     mut session: SessionProgress,
+    additional_plain_loads: List[PlainPatternLoads] = [],
 ) raises:
     _write_run_progress_throttled(
         progress_path,
@@ -1603,6 +1607,9 @@ def run_transient_nonlinear(
             )
         else:
             initial_pattern_scale = 1.0
+    var has_element_loads = len(pattern_element_loads) > 0 or has_plain_pattern_element_loads(
+        additional_plain_loads
+    )
     var active_element_load_state = build_active_element_load_state(
         const_element_loads,
         pattern_element_loads,
@@ -1611,11 +1618,14 @@ def run_transient_nonlinear(
         elem_id_to_index,
         ndm,
         ndf,
+        additional_plain_loads,
+        0.0,
+        time_series,
+        time_series_values,
+        time_series_times,
     )
     var refresh_step_element_load_cache = (
-        pattern_type_tag == PatternTypeTag.Plain
-        and ts_index >= 0
-        and len(pattern_element_loads) > 0
+        pattern_type_tag == PatternTypeTag.Plain and ts_index >= 0 and has_element_loads
     )
     if do_profile:
         var t_reset_start = Int(perf_counter_ns())
@@ -1717,7 +1727,11 @@ def run_transient_nonlinear(
         for s in range(len(mats.penalty.stiffness)):
             modal_stiffness[s] += mats.penalty.stiffness[s]
         mats.modal_damping = build_modal_damping(
-            mats.pattern, modal_stiffness, mats.mass, analysis.supplemental.modal_damping
+            mats.pattern,
+            modal_stiffness,
+            mats.mass,
+            analysis.supplemental.modal_damping,
+            analysis.supplemental.modal_damping_num_modes,
         )
     if has_zero_length_damp_mats:
         swap(mats.assembler.values, mats.c_zero_length)
@@ -2245,7 +2259,16 @@ def run_transient_nonlinear(
                         ts_end_us,
                     )
                 _update_active_nodal_load[True](F_const, F_pattern, factor, F_ext_step)
-                if len(pattern_element_loads) > 0:
+                if len(additional_plain_loads) > 0:
+                    add_plain_pattern_nodal_loads(
+                        additional_plain_loads,
+                        t,
+                        time_series,
+                        time_series_values,
+                        time_series_times,
+                        F_ext_step,
+                    )
+                if has_element_loads:
                     active_element_load_state = build_active_element_load_state(
                         const_element_loads,
                         pattern_element_loads,
@@ -2254,6 +2277,11 @@ def run_transient_nonlinear(
                         elem_id_to_index,
                         ndm,
                         ndf,
+                        additional_plain_loads,
+                        t,
+                        time_series,
+                        time_series_values,
+                        time_series_times,
                     )
             else:
                 _update_active_nodal_load[True](F_const, F_pattern, 1.0, F_ext_step)
@@ -3726,7 +3754,16 @@ def run_transient_nonlinear(
                     var elem_index = recorder_element_indices[elem_index_offset + eidx]
                     var elem = typed_elements[elem_index].copy()
                     var values = _element_deformation_for_recorder(
-                        elem_index, elem, ndf, u, typed_nodes
+                        elem_index,
+                        elem,
+                        ndf,
+                        u,
+                        typed_nodes,
+                        uniaxial_defs,
+                        uniaxial_state_defs,
+                        uniaxial_states,
+                        elem_uniaxial_offsets,
+                        elem_uniaxial_state_ids,
                     )
                     var out_values = _select_element_recorder_dofs(values, rec, recorder_dofs_pool)
                     _append_output_at_index(

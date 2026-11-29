@@ -877,14 +877,17 @@ struct SupportMotionInput(ImplicitlyCopyable, Movable):
 
 struct AnalysisConstraintsInput(ImplicitlyCopyable, Movable):
     var modal_damping: List[Float64]
+    var modal_damping_num_modes: Int
     var support_motions: List[SupportMotionInput]
 
     def __init__(out self):
         self.modal_damping = []
+        self.modal_damping_num_modes = -1
         self.support_motions = []
 
     def __init__(out self, *, copy: Self):
         self.modal_damping = copy.modal_damping.copy()
+        self.modal_damping_num_modes = copy.modal_damping_num_modes
         self.support_motions = copy.support_motions.copy()
 
 
@@ -1279,6 +1282,13 @@ struct PrescribedPressureInput(ImplicitlyCopyable, Movable):
     var acceleration: Float64
 
 
+@fieldwise_init
+struct PlainPatternInput(Copyable, Movable):
+    var time_series: Int
+    var loads: List[NodalLoadInput]
+    var element_loads: List[ElementLoadInput]
+
+
 struct StageInput(ImplicitlyCopyable, Movable):
     var constant_loads: List[NodalLoadInput]
     var constant_element_loads: List[ElementLoadInput]
@@ -1296,6 +1306,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
     var analysis_integrator_targets_pool: List[Float64]
     var analysis_solver_chain_pool: List[SolverAttemptInput]
     var pattern: PatternInput
+    var additional_plain_patterns: List[PlainPatternInput]
     var rayleigh: RayleighInput
     var loads: List[NodalLoadInput]
     var element_loads: List[ElementLoadInput]
@@ -1322,6 +1333,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.analysis_integrator_targets_pool = []
         self.analysis_solver_chain_pool = []
         self.pattern = PatternInput()
+        self.additional_plain_patterns = []
         self.rayleigh = RayleighInput()
         self.loads = []
         self.element_loads = []
@@ -1348,6 +1360,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.analysis_integrator_targets_pool = copy.analysis_integrator_targets_pool.copy()
         self.analysis_solver_chain_pool = copy.analysis_solver_chain_pool.copy()
         self.pattern = copy.pattern
+        self.additional_plain_patterns = copy.additional_plain_patterns.copy()
         self.rayleigh = copy.rayleigh
         self.loads = copy.loads.copy()
         self.element_loads = copy.element_loads.copy()
@@ -1973,6 +1986,18 @@ def _required_material_param(doc: JsonDocument, params: Int, key: StringSpan) ra
 
 
 def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises -> UniMaterialDef:
+    if kind == "Hardening":
+        var modulus = _required_material_param(doc, params, "E")
+        var yield_stress = _required_material_param(doc, params, "sigmaY")
+        var isotropic = _required_material_param(doc, params, "Hiso")
+        var kinematic = _required_material_param(doc, params, "Hkin")
+        if modulus <= 0.0 or modulus + isotropic + kinematic == 0.0:
+            raise Error("Hardening requires E > 0 and a nonzero return mapping denominator")
+        var definition = UniMaterialDef(
+            UniMaterialTypeTag.Hardening, modulus, yield_stress, isotropic, kinematic
+        )
+        definition.p4 = _json_get_float(doc, params, "eta", 0.0)
+        return definition^
     if kind == "ElasticPP":
         var E = _required_material_param(doc, params, "E")
         var positive = abs(_required_material_param(doc, params, "epsyP"))
@@ -2396,6 +2421,9 @@ def parse_analysis_input_from_native(
     analysis.constraints_tag = constraint_handler_tag(analysis.constraints)
     analysis.penalty_sp = _json_get_float(doc, analysis_index, "penalty_sp", 0.0)
     analysis.penalty_mp = _json_get_float(doc, analysis_index, "penalty_mp", 0.0)
+    analysis.supplemental.modal_damping_num_modes = _json_get_int(
+        doc, analysis_index, "modal_damping_num_modes", -1
+    )
     var modal_damping = _json_key(doc, analysis_index, "modal_damping")
     for i in range(_json_expect_array_len(doc, modal_damping, "modal_damping")):
         analysis.supplemental.modal_damping.append(
@@ -2921,6 +2949,21 @@ def parse_stage_input_from_native(
                 )
             )
     stage.pattern = parse_pattern_input_from_native(doc, _json_key(doc, stage_index, "pattern"))
+    var additional = _json_key(doc, stage_index, "additional_plain_patterns")
+    for i in range(_json_expect_array_len(doc, additional, "additional Plain patterns")):
+        var index = doc.array_item(additional, i)
+        var series = _json_get_int(doc, index, "time_series", -1)
+        var nodal: List[NodalLoadInput] = []
+        var loads = _json_key(doc, index, "loads")
+        for j in range(_json_expect_array_len(doc, loads, "Plain pattern loads")):
+            nodal.append(parse_nodal_load_input_from_native(doc, doc.array_item(loads, j)))
+        var elemental: List[ElementLoadInput] = []
+        var element_loads = _json_key(doc, index, "element_loads")
+        for j in range(_json_expect_array_len(doc, element_loads, "Plain pattern element loads")):
+            elemental.append(
+                parse_element_load_input_from_native(doc, doc.array_item(element_loads, j))
+            )
+        stage.additional_plain_patterns.append(PlainPatternInput(series, nodal^, elemental^))
     stage.rayleigh = parse_rayleigh_input_from_native(doc, _json_key(doc, stage_index, "rayleigh"))
 
     var load_const_index = _json_key(doc, stage_index, "load_const")
@@ -3343,6 +3386,7 @@ def parse_case_input_native_from_source(
                 parsed.type == "ElasticPP"
                 or parsed.type == "ElasticBilin"
                 or parsed.type == "Ratchet"
+                or parsed.type == "Hardening"
             ):
                 parsed.direct_uniaxial_def = read_small_material_def(doc, params, parsed.type)
             if parsed.type == "FSAM":

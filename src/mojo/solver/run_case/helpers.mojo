@@ -1284,6 +1284,11 @@ def _zero_length_deformation_for_recorder(
     ndf: Int,
     ndm: Int,
     u: List[Float64],
+    uniaxial_defs: List[UniMaterialDef],
+    uniaxial_state_defs: List[Int],
+    uniaxial_states: List[UniMaterialState],
+    elem_uniaxial_offsets: List[Int],
+    elem_uniaxial_state_ids: List[Int],
 ) raises -> List[Float64]:
     var node1 = nodes[elem.node_index_1]
     var node2 = nodes[elem.node_index_2]
@@ -1310,6 +1315,15 @@ def _zero_length_deformation_for_recorder(
     var deformation: List[Float64] = []
     deformation.resize(elem.dir_count, 0.0)
     for m in range(elem.dir_count):
+        var state_index = elem_uniaxial_state_ids[elem_uniaxial_offsets[elem_index] + m]
+        ref state = uniaxial_states[state_index]
+        ref material = uniaxial_defs[uniaxial_state_defs[state_index]]
+        # These materials can report a strain different from the spring displacement.
+        if state.min_max or (
+            material.mat_type == UniMaterialTypeTag.Steel02 and material.p10 != 0.0
+        ):
+            deformation[m] = state.eps_t
+            continue
         var row = _zero_length_row(_elem_dir(elem, m), ndm, ndf, trans)
         for i in range(elem.dof_count):
             deformation[m] += row[i] * ug[i]
@@ -3771,12 +3785,29 @@ def _element_deformation_for_recorder(
     ndf: Int,
     u: List[Float64],
     nodes: List[NodeInput],
+    uniaxial_defs: List[UniMaterialDef],
+    uniaxial_state_defs: List[Int],
+    uniaxial_states: List[UniMaterialState],
+    elem_uniaxial_offsets: List[Int],
+    elem_uniaxial_state_ids: List[Int],
 ) raises -> List[Float64]:
     var elem_ndm = 2
     if ndf >= 6 or nodes[elem.node_index_1].has_z or nodes[elem.node_index_2].has_z:
         elem_ndm = 3
     if elem.type_tag == ElementTypeTag.ZeroLength:
-        return _zero_length_deformation_for_recorder(elem_index, elem, nodes, ndf, elem_ndm, u)
+        return _zero_length_deformation_for_recorder(
+            elem_index,
+            elem,
+            nodes,
+            ndf,
+            elem_ndm,
+            u,
+            uniaxial_defs,
+            uniaxial_state_defs,
+            uniaxial_states,
+            elem_uniaxial_offsets,
+            elem_uniaxial_state_ids,
+        )
     if elem.type_tag == ElementTypeTag.TwoNodeLink:
         return _two_node_link_deformation_for_recorder(elem, nodes, ndf, elem_ndm, u)
     if (
@@ -3830,7 +3861,7 @@ def _drift_value(
     var dx = _node_coordinate(node_j, perp_dirn) - _node_coordinate(node_i, perp_dirn)
     if dx == 0.0:
         abort("drift denominator is zero")
-    return (u[dof_j] - u[dof_i]) / dx
+    return (u[dof_j] - u[dof_i]) / abs(dx)
 
 
 def _scaled_forces(F_total: List[Float64], scale: Float64) -> List[Float64]:

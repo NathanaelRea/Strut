@@ -166,6 +166,7 @@ struct UniMaterialTypeTag:
     comptime PySimple1 = 20
     comptime TzSimple1 = 21
     comptime QzSimple1 = 22
+    comptime Hardening = 23
     comptime ViscousDamper = 7
     comptime HystereticSmooth = 8
     comptime HystereticAsym = 9

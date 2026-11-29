@@ -8,8 +8,8 @@ node 2 0.0 0.0
 fix 1 1 1
 fix 2 0 1
 
-# Hardening: tag E sigmaY Hiso Hkin (nonzero isotropic AND kinematic hardening)
-uniaxialMaterial Hardening 1 200000.0 300.0 4000.0 2000.0
+# Hardening: tag E sigmaY Hiso Hkin eta (nonzero isotropic AND kinematic hardening)
+uniaxialMaterial Hardening 1 200000.0 300.0 4000.0 2000.0 0.25
 
 element zeroLength 1 1 2 -mat 1 -dir 1
 

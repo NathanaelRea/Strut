@@ -108,6 +108,9 @@ from solver.run_case.helpers import (
 )
 from solver.run_case.load_state import (
     build_active_element_load_state,
+    PlainPatternLoads,
+    add_plain_pattern_nodal_loads,
+    has_plain_pattern_element_loads,
 )
 from solver.run_case.nonlinear_krylov import (
     default_krylov_max_dim,
@@ -851,6 +854,7 @@ def run_static_nonlinear_load_control(
     committed_motion: TransientState,
     previous_step_size: Float64 = 0.0,
     previous_iterations: Int = 0,
+    additional_plain_loads: List[PlainPatternLoads] = [],
 ) raises -> Tuple[Float64, Float64, Int]:
     _write_run_progress_throttled(
         progress_path,
@@ -1220,7 +1224,9 @@ def run_static_nonlinear_load_control(
     )
     reset_force_beam_column2d_scratch(force_beam_column2d_scratch)
     reset_frame3d_assembly_scratch(force_beam_column3d_scratch)
-    var has_pattern_element_loads = len(pattern_element_loads) > 0
+    var has_pattern_element_loads = len(
+        pattern_element_loads
+    ) > 0 or has_plain_pattern_element_loads(additional_plain_loads)
     var F_step = List[Float64]()
     var mpc_force_work = List[Float64]()
     var u_base = List[Float64]()
@@ -1298,6 +1304,15 @@ def run_static_nonlinear_load_control(
                 len(prescribed_dofs) > 0,
             )
         _update_active_nodal_load(F_const, F_pattern, scale, F_step)
+        if len(additional_plain_loads) > 0:
+            add_plain_pattern_nodal_loads(
+                additional_plain_loads,
+                load_control_time,
+                time_series,
+                time_series_values,
+                time_series_times,
+                F_step,
+            )
         if has_pattern_element_loads:
             active_element_load_state = build_active_element_load_state(
                 const_element_loads,
@@ -1307,6 +1322,11 @@ def run_static_nonlinear_load_control(
                 elem_id_to_index,
                 ndm,
                 ndf,
+                additional_plain_loads,
+                load_control_time,
+                time_series,
+                time_series_values,
+                time_series_times,
             )
         if do_profile:
             var t_reset_start = Int(perf_counter_ns())
@@ -2506,6 +2526,11 @@ def run_static_nonlinear_load_control(
                         ndf,
                         u,
                         typed_nodes,
+                        uniaxial_defs,
+                        uniaxial_state_defs,
+                        uniaxial_states,
+                        elem_uniaxial_offsets,
+                        elem_uniaxial_state_ids,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     _append_output(
@@ -4752,6 +4777,11 @@ def run_static_nonlinear_displacement_control(
                         ndf,
                         u,
                         typed_nodes,
+                        uniaxial_defs,
+                        uniaxial_state_defs,
+                        uniaxial_states,
+                        elem_uniaxial_offsets,
+                        elem_uniaxial_state_ids,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     _append_output(

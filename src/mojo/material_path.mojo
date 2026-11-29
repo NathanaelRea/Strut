@@ -81,7 +81,12 @@ def _parse_material_input(doc: JsonDocument, material_index: Int) raises -> Mate
     var params_index = _json_key(doc, material_index, "params")
     parsed.id = _json_get_int(doc, material_index, "id", -1)
     parsed.type = _json_get_string(doc, material_index, "type", "")
-    if parsed.type == "ElasticPP" or parsed.type == "ElasticBilin" or parsed.type == "Ratchet":
+    if (
+        parsed.type == "ElasticPP"
+        or parsed.type == "ElasticBilin"
+        or parsed.type == "Ratchet"
+        or parsed.type == "Hardening"
+    ):
         parsed.direct_uniaxial_def = read_small_material_def(doc, params_index, parsed.type)
         return parsed^
     if parsed.type == "ConcreteCM" or parsed.type == "SteelMPF":
@@ -163,6 +168,7 @@ def make_uniaxial_def(material: MaterialInput) raises -> UniMaterialDef:
         or mat_type == "ElasticPP"
         or mat_type == "ElasticBilin"
         or mat_type == "Ratchet"
+        or mat_type == "Hardening"
     ):
         return material.direct_uniaxial_def
     if mat_type == "Steel02":

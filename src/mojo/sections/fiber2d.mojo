@@ -2729,8 +2729,6 @@ def _build_fiber_section2d_def(
         if def_index < 0 or def_index >= len(uniaxial_defs):
             abort("FiberSection2d fiber material definition out of range")
         var mat_def = uniaxial_defs[def_index]
-        if mat_def.fatigue.enabled:
-            abort("FiberSection2d does not support Fatigue material state")
         var y_rel = cell.y - y_bar
         var initial_ks = uni_mat_initial_tangent(mat_def) * cell.area
         initial_k11 += initial_ks
@@ -2749,7 +2747,7 @@ def _build_fiber_section2d_def(
             sec_def.nonlinear_mat_defs.append(mat_def)
             sec_def.steel02_family_position_by_nonlinear_index.append(-1)
             sec_def.concrete02_family_position_by_nonlinear_index.append(-1)
-            if mat_def.strain_limits:
+            if mat_def.strain_limits or mat_def.fatigue.enabled:
                 sec_def.other_nonlinear_indices.append(nonlinear_index)
             elif mat_def.mat_type == UniMaterialTypeTag.Steel01:
                 sec_def.steel01_nonlinear_indices.append(nonlinear_index)
@@ -3841,7 +3839,8 @@ def fiber_section2d_commit_from_offset(
     var other_count = len(sec_def.other_nonlinear_indices)
     var other_base = (local_offset // sec_def.fiber_count) * other_count
     for j in range(other_count):
-        uniaxial_commit(sec_def.runtime_other_states[other_base + j])
+        # FiberSection2d retains the last trial resultant through a fatigue failure commit.
+        uniaxial_commit[keep_fatigue_stress=True](sec_def.runtime_other_states[other_base + j])
 
 
 def fiber_section2d_revert_trial_from_offset(
@@ -3967,7 +3966,7 @@ def fiber_section2d_commit_runtime_all(mut defs: List[FiberSection2dDef]):
                 sec_def.concrete02_padded_count,
             )
         for j in range(len(sec_def.runtime_other_states)):
-            uniaxial_commit(sec_def.runtime_other_states[j])
+            uniaxial_commit[keep_fatigue_stress=True](sec_def.runtime_other_states[j])
 
 
 def fiber_section2d_revert_trial_runtime_all(mut defs: List[FiberSection2dDef]):
