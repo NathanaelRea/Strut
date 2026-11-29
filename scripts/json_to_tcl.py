@@ -1885,6 +1885,11 @@ def main():
                         f"{sec_type} requires at least one uniaxial response"
                     )
                 f.write(f"section Aggregator {sec['id']} {' '.join(tokens)}\n")
+            elif sec["type"] == "Elliptical2":
+                keys = ("E1", "E2", "sigY1", "sigY2", "Hiso", "Hkin1", "Hkin2")
+                values = " ".join(str(params[key]) for key in keys)
+                codes = f"{params.get('code1', 'Mz')} {params.get('code2', 'Vy')}"
+                f.write(f"section Elliptical2 {sec['id']} {values} {codes}\n")
             elif sec["type"] == "RCSection2d":
                 keys = (
                     "core",
@@ -2324,12 +2329,14 @@ def main():
                         "FiberSection2d",
                         "WFSection2d",
                         "RCSection2d",
+                        "Elliptical2",
                         "ElasticSection2d",
                         "AggregatorSection2d",
                     )
                 elif ndm == 3 and ndf == 6:
                     allowed_sec_types = (
                         "FiberSection3d",
+                        "Elliptical2",
                         "ElasticSection3d",
                         "AggregatorSection3d",
                     )
@@ -2341,7 +2348,17 @@ def main():
                     raise ValueError(
                         f"zeroLengthSection requires one of {', '.join(allowed_sec_types)}"
                     )
-                f.write(f"element zeroLengthSection {elem['id']} {n1} {n2} {sec_id}\n")
+                line = f"element zeroLengthSection {elem['id']} {n1} {n2} {sec_id}"
+                orient = elem.get("orient", {})
+                if orient:
+                    x = orient.get("x", (1.0, 0.0, 0.0))
+                    y = orient.get(
+                        "y", (-x[1], x[0], 0.0) if ndm == 2 else _choose_ref_y_from_x(x)
+                    )
+                    line += f" -orient {_format_list(x)} {_format_list(y)}"
+                if "doRayleigh" in elem:
+                    line += f" -doRayleigh {int(elem['doRayleigh'])}"
+                f.write(line + "\n")
             elif elem["type"] == "CatenaryCable":
                 n1, n2 = elem["nodes"]
                 keys = (

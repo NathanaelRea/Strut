@@ -597,3 +597,13 @@ The per-bar reinforcement areas are `Atop`, `Abottom`, and `Aside`.
 OpenSees uses at least one subdivision for `nfcore` and `nfcover`
 and at least two bars for `nfs`. The section integrates concrete slices
 across the depth and places the steel at the face and side bar elevations.
+
+### Elliptical2
+
+`Elliptical2` uses `params.E1`, `E2`, `sigY1`, `sigY2`, `Hiso`,
+`Hkin1`, and `Hkin2`. The ordered response codes `code1` and `code2`
+default to `Mz` and `Vy`. Each code may be `P`, `Vy`, `Vz`, `T`,
+`My`, or `Mz`. Tcl accepts `Elliptical` and `Elliptical2`.
+Use the section with `zeroLengthSection` in 2D or 3D. The element applies
+its orientation to the section deformation and reports section forces
+and deformations in the specified code order.

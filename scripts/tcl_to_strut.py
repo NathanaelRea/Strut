@@ -4494,6 +4494,21 @@ class TclStrutBuilder:
             # Trusses read the axial material directly; aggregators still need
             # the section itself, so fall through to the generic handler.
             self.axial_section_materials[int(args[1])] = (1.0, int(args[2]))
+        if section_type in {"Elliptical", "Elliptical2"}:
+            if len(args) not in {9, 11}:
+                raise self._error(
+                    "Elliptical2 expects tag E1 E2 sigY1 sigY2 Hiso Hkin1 Hkin2 ?code1 code2?",
+                    "section",
+                    args,
+                )
+            keys = ("E1", "E2", "sigY1", "sigY2", "Hiso", "Hkin1", "Hkin2")
+            params: dict[str, Any] = dict(zip(keys, map(float, args[2:9])))
+            if len(args) == 11:
+                params.update(code1=args[9], code2=args[10])
+            self._upsert_section(
+                {"id": int(args[1]), "type": "Elliptical2", "params": params}
+            )
+            return ""
         if section_type == "RCSection2d":
             if len(args) != 14:
                 raise self._error(
@@ -5925,14 +5940,31 @@ class TclStrutBuilder:
             self.elements.append(element)
             return ""
         if element_type == "zeroLengthSection":
-            self.elements.append(
-                {
-                    "id": int(args[1]),
-                    "type": "zeroLengthSection",
-                    "nodes": [int(args[2]), int(args[3])],
-                    "section": int(args[4]),
-                }
-            )
+            element = {
+                "id": int(args[1]),
+                "type": "zeroLengthSection",
+                "nodes": [int(args[2]), int(args[3])],
+                "section": int(args[4]),
+            }
+            index = 5
+            while index < len(args):
+                if args[index] == "-orient":
+                    size = 6
+                    if index + size >= len(args):
+                        raise self._error(
+                            "zeroLengthSection orientation is incomplete",
+                            "element",
+                            args,
+                        )
+                    values = list(map(float, args[index + 1 : index + 1 + size]))
+                    element["orient"] = {"x": values[:3], "y": values[3:]}
+                    index += size + 1
+                elif args[index] == "-doRayleigh" and index + 1 < len(args):
+                    element["doRayleigh"] = bool(int(args[index + 1]))
+                    index += 2
+                else:
+                    index += 1
+            self.elements.append(element)
             return ""
         if element_type == "twoNodeLink":
             model = self._require_model("element", args)
@@ -6940,8 +6972,14 @@ class TclStrutBuilder:
                         "recorder",
                         args,
                     )
-                section_idx = int(remainder[1])
-                response = remainder[2]
+                if len(remainder) == 2 and all(
+                    element_by_id[e]["type"] == "zeroLengthSection" for e in elements
+                ):
+                    section_idx = 1
+                    response = remainder[1]
+                else:
+                    section_idx = int(remainder[1])
+                    response = remainder[2]
                 if response == "fiber":
                     return ""
                 if response in {"force", "forces"}:

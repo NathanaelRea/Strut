@@ -89,6 +89,7 @@ def _is_supported_section_type(type_name: String) -> Bool:
         or type_name == "ElasticSection3d"
         or type_name == "FiberSection2d"
         or type_name == "FiberSection3d"
+        or type_name == "Elliptical2"
         or type_name == "WFSection2d"
         or type_name == "RCSection2d"
         or type_name == "NDFiberSection2d"

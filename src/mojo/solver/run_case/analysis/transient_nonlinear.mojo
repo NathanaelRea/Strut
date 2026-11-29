@@ -3657,6 +3657,7 @@ def run_transient_nonlinear(
             or has_soil_materials
             or len(shell_cache.continuum.nonlinear) > 0
             or len(shell_cache.shell.j2_states) > 0
+            or len(shell_cache.coupled_sections.elements) > 0
             or len(shell_cache.sfi_wall_indices) > 0
         )
         if converged:
@@ -4499,6 +4500,7 @@ def run_transient_nonlinear(
                                 force_basic_counts,
                                 force_basic_q,
                                 want_defo,
+                                shell_cache.coupled_sections,
                             )
                         var file_index = recorder_section_file_indices[
                             section_file_index_offset + eidx * rec.section_count + sidx

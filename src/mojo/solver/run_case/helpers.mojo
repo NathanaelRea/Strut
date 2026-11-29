@@ -1,3 +1,4 @@
+from solver.assembly.coupled_section_cache import CoupledSectionCache
 from elements.nd_beam_column import nd_section_record
 from elements.force_beam_column2d import force_beam_column2d_basic_displacement
 from elements.beam_loads import beam2d_thermal_load
@@ -3249,7 +3250,12 @@ def _section_response_for_recorder(
     force_basic_counts: List[Int],
     mut force_basic_q: List[Float64],
     want_deformation: Bool,
+    coupled_sections: CoupledSectionCache,
 ) raises -> List[Float64]:
+    if coupled_sections.contains(elem_index):
+        if section_no != 1:
+            abort("zeroLengthSection has one section")
+        return coupled_sections.record(elem_index, want_deformation)
     if elem.section >= 0 and sections_by_id[elem.section].nd_fiber:
         if section_no < 1 or section_no > elem.num_int_pts:
             abort("NDFiber section recorder index out of range")
@@ -3502,6 +3508,11 @@ def _element_force_global_for_recorder(
     mut frame3d: Frame3dAssemblyScratch,
     velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
+    if surface.coupled_sections.contains(elem_index):
+        ref entry = surface.coupled_sections.elements[
+            surface.coupled_sections.index_by_element[elem_index]
+        ]
+        return entry.evaluate(u, False).force.copy()
     if elem.type_tag == ElementTypeTag.Continuum:
         return surface.continuum.resisting_force(elem_index, u)
     if elem.type_tag == ElementTypeTag.Shell and elem.type == "shell":

@@ -526,6 +526,7 @@ struct SessionProgress(Movable):
                     model.force_basic_counts,
                     force_basic_q,
                     want_defo,
+                    shell_cache.coupled_sections,
                 )
             else:
                 self.protocol.reply('{"error":"unknown element response"}')

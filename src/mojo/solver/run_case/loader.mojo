@@ -2229,6 +2229,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     sec.type != "FiberSection2d"
                     and sec.type != "ElasticSection2d"
                     and sec.type != "AggregatorSection2d"
+                    and not sec.elliptical
                 ):
                     abort(
                         "zeroLengthSection (2D) requires FiberSection2d, ElasticSection2d, or"
@@ -2249,6 +2250,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     sec.type != "FiberSection3d"
                     and sec.type != "ElasticSection3d"
                     and sec.type != "AggregatorSection3d"
+                    and not sec.elliptical
                 ):
                     abort(
                         "zeroLengthSection (3D) requires FiberSection3d, ElasticSection3d, or"
@@ -2983,7 +2985,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             var sec_id = elem.section
             elem_uniaxial_offsets[e] = len(elem_uniaxial_state_ids)
             var sec = typed_sections_by_id[sec_id]
-            if sec.type == "FiberSection2d":
+            if sec.elliptical:
+                elem_uniaxial_counts[e] = 0
+                used_nonelastic_uniaxial = True
+            elif sec.type == "FiberSection2d":
                 var sec_index = fiber_section_index_by_id[sec_id]
                 if sec_index < 0 or sec_index >= len(fiber_section_defs):
                     abort("zeroLengthSection fiber section not found")
@@ -3100,6 +3105,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         elem_uniaxial_state_ids.append(state_id)
 
     var shell_cache = SurfaceAssemblyCache()
+    shell_cache.coupled_sections.prepare(typed_elements, typed_sections_by_id)
     for e in range(len(typed_elements)):
         if typed_elements[e].type_tag == ElementTypeTag.SFIMVLEM:
             shell_cache.sfi_wall_indices.append(e)

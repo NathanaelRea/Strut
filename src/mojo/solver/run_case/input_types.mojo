@@ -24,6 +24,7 @@ from std.memory import ArcPointer
 from std.os import abort
 from elements.hinge_radau2d import HingeRadau2d
 from elements.force_beam_column_cbdi import CbdiSettings
+from sections.elliptical import EllipticalDefinition
 from sections.section_integration_2d import (
     IntegratedFiber,
     reinforced_concrete_fibers,
@@ -155,6 +156,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
     var plate_fiber_gauss: Bool
     var nd_fiber: Bool
     var nd_fiber_alpha: Float64
+    var elliptical: Optional[EllipticalDefinition]
     var shell_layer_offset: Int
     var shell_layer_count: Int
     var hinge_radau: HingeRadau2d
@@ -195,6 +197,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.plate_fiber_gauss = False
         self.nd_fiber = False
         self.nd_fiber_alpha = 1.0
+        self.elliptical = None
         self.shell_layer_offset = 0
         self.shell_layer_count = 0
         self.hinge_radau = HingeRadau2d()
@@ -235,6 +238,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.plate_fiber_gauss = False
         self.nd_fiber = False
         self.nd_fiber_alpha = 1.0
+        self.elliptical = None
         self.shell_layer_offset = 0
         self.shell_layer_count = 0
         self.hinge_radau = HingeRadau2d()
@@ -2531,6 +2535,22 @@ def _json_get_int(
     return _json_int_value(doc, node_index, String(key))
 
 
+def _elliptical_response_code(code: String) -> Int:
+    if code == "P":
+        return 0
+    if code == "Vy":
+        return 1
+    if code == "Vz":
+        return 2
+    if code == "T":
+        return 3
+    if code == "My":
+        return 4
+    if code == "Mz":
+        return 5
+    abort("invalid Elliptical2 section response code")
+
+
 def _append_integrated_section_fibers(
     mut case_input: CaseInput,
     mut parsed: SectionInput,
@@ -3921,6 +3941,18 @@ def parse_case_input_native_from_source(
                 parsed.shear_z_material = _json_get_int(doc, params, "shear_z_material", -1)
             if _json_has_key(doc, params, "base_section"):
                 parsed.base_section = _json_get_int(doc, params, "base_section", -1)
+            if parsed.type == "Elliptical2":
+                parsed.elliptical = EllipticalDefinition(
+                    _json_get_float(doc, params, "E1", 0.0),
+                    _json_get_float(doc, params, "E2", 0.0),
+                    _json_get_float(doc, params, "sigY1", 0.0),
+                    _json_get_float(doc, params, "sigY2", 0.0),
+                    _json_get_float(doc, params, "Hiso", 0.0),
+                    _json_get_float(doc, params, "Hkin1", 0.0),
+                    _json_get_float(doc, params, "Hkin2", 0.0),
+                    _elliptical_response_code(_json_get_string(doc, params, "code1", "Mz")),
+                    _elliptical_response_code(_json_get_string(doc, params, "code2", "Vy")),
+                )
             if parsed.type == "WFSection2d":
                 if case_input.model.ndm != 2:
                     abort("WFSection2d requires a 2D model")

@@ -108,3 +108,11 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
   individual web area, so extra fibers extend beyond the web and repeat
   the web area. Strut matches those locations and weights before computing
   the centroid. Affected parity case is `strut_parity_geo_wf_section_2d`.
+
+- **zeroLengthSection orientation arity differs across OpenSees builders.**
+  The legacy Tcl route in `SRC/element/zeroLength/TclZeroLength.cpp` requires
+  both orientation vectors in 2D. The OPS factory in
+  `SRC/element/zeroLength/ZeroLengthSection.cpp` reads only the 2D x vector
+  and synthesizes y. Strut's Tcl converter follows the pinned legacy
+  builder and keeps both vectors. Affected case is
+  `strut_parity_geo_elliptical_section`.

@@ -1827,6 +1827,17 @@ def assemble_global_stiffness_and_internal_soa(
         zls_k_sec36.resize(36, 0.0)
     for idx in range(len(zero_length_section_elem_indices)):
         var e = zero_length_section_elem_indices[idx]
+        if shell_cache.coupled_sections.contains(e):
+            ref entry = shell_cache.coupled_sections.elements[
+                shell_cache.coupled_sections.index_by_element[e]
+            ]
+            var result = entry.evaluate(u, False)
+            var dofs = len(entry.dofs)
+            for a in range(dofs):
+                F_int[entry.dofs[a]] += result.force[a]
+                for b in range(dofs):
+                    K[entry.dofs[a]][entry.dofs[b]] += result.tangent[a * dofs + b]
+            continue
         var t_elem_start = 0
         if runtime_metrics.enabled:
             t_elem_start = Int(perf_counter_ns())
@@ -2667,6 +2678,18 @@ def assemble_global_stiffness_and_internal_native_soa[
         zls_k_sec36.resize(36, 0.0)
     for idx in range(len(zero_length_section_elem_indices)):
         var e = zero_length_section_elem_indices[idx]
+        if shell_cache.coupled_sections.contains(e):
+            ref entry = shell_cache.coupled_sections.elements[
+                shell_cache.coupled_sections.index_by_element[e]
+            ]
+            var result = entry.evaluate(u, initial_element_tangent)
+            var dofs = len(entry.dofs)
+            backend.add_element_matrix_flat(
+                e, elem_free_pool, elem_free_offsets[e], dofs, result.tangent
+            )
+            for a in range(dofs):
+                F_int[entry.dofs[a]] += result.force[a]
+            continue
         var t_elem_start = 0
         if runtime_metrics.enabled:
             t_elem_start = Int(perf_counter_ns())
@@ -3554,6 +3577,17 @@ def _assemble_global_stiffness_and_internal_filtered[
                 update_bearing=filter_mode == 0,
             )
         elif elem_type == ElementTypeTag.ZeroLengthSection:
+            if shell_cache.coupled_sections.contains(e):
+                ref entry = shell_cache.coupled_sections.elements[
+                    shell_cache.coupled_sections.index_by_element[e]
+                ]
+                var result = entry.evaluate(u, False)
+                var dofs = len(entry.dofs)
+                for a in range(dofs):
+                    F_int[entry.dofs[a]] += result.force[a]
+                    for b in range(dofs):
+                        K[entry.dofs[a]][entry.dofs[b]] += result.tangent[a * dofs + b]
+                continue
             var sec = sections_by_id[elem.section]
             var elem_offset = elem_uniaxial_offsets[e]
             var elem_state_count = elem_uniaxial_counts[e]

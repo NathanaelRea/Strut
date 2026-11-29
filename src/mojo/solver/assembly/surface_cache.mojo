@@ -1,3 +1,4 @@
+from solver.assembly.coupled_section_cache import CoupledSectionCache
 from elements.beam_contact2d import BeamContact2D, ContactDofs, ContactVector, Point2d
 from tag_types import ElementTypeTag
 from solver.assembly.continuum_cache import ContinuumAssemblyCache
@@ -210,6 +211,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
 struct SurfaceAssemblyCache(Movable):
     var material_committed_time: Float64
     var material_trial_time: Float64
+    var coupled_sections: CoupledSectionCache
     var shell: ShellAssemblyCache
     var continuum: ContinuumAssemblyCache
     var sfi_wall_indices: List[Int]
@@ -229,6 +231,7 @@ struct SurfaceAssemblyCache(Movable):
     def __init__(out self):
         self.material_committed_time = 0.0
         self.material_trial_time = 0.0
+        self.coupled_sections = CoupledSectionCache()
         self.shell = ShellAssemblyCache()
         self.continuum = ContinuumAssemblyCache()
         self.sfi_wall_indices = []
@@ -533,6 +536,7 @@ struct SurfaceAssemblyCache(Movable):
             if not self.contacts[i].removed:
                 self.contacts[i].commit()
         self.material_committed_time = time.value() if time else self.material_trial_time
+        self.coupled_sections.commit()
         self.shell.commit_layered_states()
         self.continuum.commit()
         if self.has_soil_materials():
