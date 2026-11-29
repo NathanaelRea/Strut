@@ -246,13 +246,14 @@ the element response even during nonlinear geometry updates.
 ### mixedBeamColumn
 
 Use a `forceBeamColumn2d` or `forceBeamColumn3d` element with
-`mixed_elastic: true` in the matching elastic section's `params`.
-The Tcl form uses a tagged `beamIntegration` rule with a uniform elastic
-section without shear. The element uses OpenSees' mixed compatibility
+`mixed_elastic: true` in the matching elastic section's `params`, or
+`mixed_fiber: true` in the matching fiber section's `params`.
+The Tcl form uses a tagged `beamIntegration` rule with a uniform section
+without shear. The element uses OpenSees' mixed compatibility
 projection, including its dependence on the quadrature rule. External
 coordinate transformations support PDelta and Corotational response.
-Set `mixed_geom_nonlinear: true` for internal `-geomNonlinear` with elastic
-sections. The current implementation requires the default Rayleigh behavior.
+Set `mixed_geom_nonlinear: true` for internal `-geomNonlinear`.
+The current implementation requires the default Rayleigh behavior.
 
 ### zeroLengthND
 

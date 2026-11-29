@@ -1,3 +1,4 @@
+from elements.mixed_beam_column import mixed_beam_history_size
 from solver.run_case.joint2d_input import expand_joint2d_center_nodes
 from elements.elastic_timoshenko_mass import timoshenko_consistent_mass
 from solver.assembly.frame_mass import FrameMass
@@ -1596,6 +1597,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 fiber_section_cells,
             )
             fiber_section_index_by_id[sid] = len(fiber_section_defs) - 1
+            ref fiber = fiber_section_defs[fiber_section_index_by_id[sid]]
+            fiber.mixed = sec.mixed_fiber
+            fiber.mixed_geom_nonlinear = sec.mixed_geom_nonlinear
         elif sec_type == "FiberSection3d":
             _ensure_id_slot(fiber_section3d_index_by_id, sid)
             append_fiber_section3d_from_input(
@@ -1611,6 +1615,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             fiber_section3d_index_by_id[sid] = len(fiber_section3d_defs) - 1
             ref fiber = fiber_section3d_defs[fiber_section3d_index_by_id[sid]]
             ref mapped = typed_sections_by_id[sid]
+            fiber.mixed = sec.mixed_fiber
+            fiber.mixed_geom_nonlinear = sec.mixed_geom_nonlinear
             fiber.added_shear_flexibility_y = fiber_aggregated_shear_flexibility(
                 mapped.shear_y_material, uniaxial_defs, uniaxial_def_by_id
             )
@@ -2882,6 +2888,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             )
             if sec.type == "FiberSection2d" or sec.hinge_radau.is_defined():
                 force_basic_counts[e] = force_beam_column2d_fiber_state_count(elem.num_int_pts)
+                if sec.mixed_fiber:
+                    force_basic_counts[e] += mixed_beam_history_size(3, elem.num_int_pts)
             elif sec.type == "ElasticSection2d":
                 force_basic_counts[
                     e
@@ -2971,6 +2979,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 var state_count = num_int_pts * sec_def.fiber_count
                 if elem.type_tag == ElementTypeTag.ForceBeamColumn3d:
                     force_basic_counts[e] = force_beam_column3d_fiber_state_count(num_int_pts)
+                    if sec.mixed_fiber:
+                        force_basic_counts[e] += mixed_beam_history_size(5, num_int_pts)
                     for _ in range(force_basic_counts[e]):
                         force_basic_q.append(0.0)
                 elem_uniaxial_offsets[e] = fiber_section3d_runtime_alloc_instances(

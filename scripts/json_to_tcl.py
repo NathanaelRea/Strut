@@ -2202,7 +2202,9 @@ def main():
                     element_cmd = "dispBeamColumnThermal"
                 if sec["params"].get("elastic_force"):
                     element_cmd = "elasticForceBeamColumn"
-                if sec["params"].get("mixed_elastic"):
+                if sec["params"].get("mixed_elastic") or sec["params"].get(
+                    "mixed_fiber"
+                ):
                     element_cmd = "mixedBeamColumn"
                 if elem.get("cbdi"):
                     element_cmd = "forceBeamColumnCBDI"

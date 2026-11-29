@@ -1,3 +1,5 @@
+from elements.mixed_beam_column import read_mixed_beam_history
+from elements.force_beam_column3d import force_beam_column3d_fiber_state_count
 from elements.mixed_beam_column_geometry import mixed_moment_lever
 from solver.assembly.frame_mass import add_frame_recorded_excitation
 from elements.elastic_timoshenko import add_timoshenko_uniform_load
@@ -1181,6 +1183,9 @@ def _beam_column3d_element_force_global(
         if sec_index < 0 or sec_index >= len(fiber_section3d_defs):
             abort(beam_col_type + " fiber section not found")
         if elem.type_tag == ElementTypeTag.ForceBeamColumn3d:
+            var scratch = ForceBeamColumn3dScratch()
+            if sec.mixed_fiber:
+                scratch.reuse_trial_state = True
             force_beam_column3d_fiber_global_tangent_and_internal(
                 elem_index,
                 node1.x,
@@ -1213,9 +1218,40 @@ def _beam_column3d_element_force_global(
                 force_basic_q,
                 force_basic_offsets[elem_index],
                 force_basic_counts[elem_index],
+                scratch,
                 k_global,
                 f_elem,
             )
+            if local_elastic_force and sec.mixed_fiber:
+                var q = scratch.elastic_basic_force
+                var dx = node2.x - node1.x
+                var dy = node2.y - node1.y
+                var dz = node2.z - node1.z
+                var length = sqrt(dx * dx + dy * dy + dz * dz)
+                var fixed = beam3d_basic_fixed_end_and_reactions(
+                    element_loads,
+                    elem_load_offsets,
+                    elem_load_pool,
+                    elem_index,
+                    load_scale,
+                    length,
+                )
+                var vy = (q[1] + q[2]) / length
+                var vz = (q[3] + q[4]) / length
+                return [
+                    -q[0] + fixed[5],
+                    vy + fixed[6],
+                    -vz + fixed[8],
+                    -q[5],
+                    q[3],
+                    q[1],
+                    q[0],
+                    -vy + fixed[7],
+                    vz + fixed[9],
+                    q[5],
+                    q[4],
+                    q[2],
+                ]
         else:
             beam_column3d_fiber_global_tangent_and_internal(
                 elem_index,
@@ -3078,6 +3114,20 @@ def _beam_column3d_section_response(
                     ],
                     True,
                 )
+            if sec.mixed_fiber:
+                var history = read_mixed_beam_history(
+                    force_basic_q,
+                    q_offset + force_beam_column3d_fiber_state_count(num_int_pts),
+                    5,
+                    num_int_pts,
+                )
+                ref stress = history.sections[section_no - 1].stress
+                return [
+                    stress[0],
+                    stress[1],
+                    stress[2],
+                    sec.beam_shear_modulus(elem.type_tag) * sec.J * twist,
+                ]
             var load_response = beam3d_section_load_response(
                 element_loads,
                 elem_load_offsets,
@@ -4032,9 +4082,14 @@ def _element_local_force_for_recorder(
             elem_load_pool,
             1.0,
             local_elastic_force=sections_by_id[elem.section].elastic_force
-            or sections_by_id[elem.section].mixed_elastic,
+            or sections_by_id[elem.section].mixed_elastic
+            or sections_by_id[elem.section].mixed_fiber,
         )
-        if sections_by_id[elem.section].elastic_force or sections_by_id[elem.section].mixed_elastic:
+        if (
+            sections_by_id[elem.section].elastic_force
+            or sections_by_id[elem.section].mixed_elastic
+            or sections_by_id[elem.section].mixed_fiber
+        ):
             return f_global^
         return _beam3d_force_global_to_local(
             elem, nodes[elem.node_index_1], nodes[elem.node_index_2], f_global

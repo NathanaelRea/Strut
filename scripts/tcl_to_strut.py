@@ -5879,9 +5879,13 @@ class TclStrutBuilder:
             output_type = f"{output_type}{ndim}d"
             if elastic_force or mixed:
                 sec = self.sections_by_id.get(section_id)
-                if sec is None or sec["type"] != f"ElasticSection{ndim}d":
+                if sec is None or sec["type"] not in (
+                    {f"ElasticSection{ndim}d", f"FiberSection{ndim}d"}
+                    if mixed
+                    else {f"ElasticSection{ndim}d"}
+                ):
                     raise self._error(
-                        f"{element_type} requires ElasticSection{ndim}d",
+                        f"{element_type} section type is unsupported",
                         "element",
                         args,
                     )
@@ -5901,7 +5905,13 @@ class TclStrutBuilder:
                         "type": sec["type"],
                         "params": {
                             **sec["params"],
-                            ("mixed_elastic" if mixed else "elastic_force"): True,
+                            (
+                                "mixed_fiber"
+                                if mixed and sec["type"].startswith("Fiber")
+                                else "mixed_elastic"
+                                if mixed
+                                else "elastic_force"
+                            ): True,
                             **(
                                 {"mixed_geom_nonlinear": True}
                                 if mixed_geom_nonlinear

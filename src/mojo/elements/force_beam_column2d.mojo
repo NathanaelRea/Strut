@@ -1,3 +1,9 @@
+from elements.mixed_beam_column import (
+    MixedBeamLinearization,
+    mixed_section_shape,
+    read_mixed_beam_history,
+    write_mixed_beam_history,
+)
 from elements.mixed_beam_column_geometry import mixed_elastic_geometric_response
 from elements.mixed_beam_column_elastic import mixed_elastic_bending
 from std.collections import List
@@ -1542,6 +1548,103 @@ def force_beam_column2d_global_tangent_and_internal(
     var basic_prev_0 = force_basic_q_state[basic_state_offset]
     var basic_prev_1 = force_basic_q_state[basic_state_offset + 1]
     var basic_prev_2 = force_basic_q_state[basic_state_offset + 2]
+
+    if sec_def.mixed:
+        var history_offset = force_basic_q_offset + active_basic_count
+        var initialized = force_basic_q_state[history_offset] != 0.0
+        var state = read_mixed_beam_history(force_basic_q_state, history_offset, 3, num_int_pts)
+        var displacement: List[Float64] = [v_basic_0, v_basic_1, v_basic_2]
+        if not initialized:
+            var initial = MixedBeamLinearization(3)
+            var zero: List[Float64] = [0.0, 0.0, 0.0]
+            for point in range(num_int_pts):
+                ref section = state.sections[point]
+                section.flexibility = [
+                    [sec_def.initial_f00, sec_def.initial_f01],
+                    [sec_def.initial_f01, sec_def.initial_f11],
+                ]
+                var xi = scratch.integration_cache.xis[point]
+                var shape = mixed_section_shape(xi, L, zero, 0.0, sec_def.mixed_geom_nonlinear)
+                initial.add_section(
+                    shape,
+                    section,
+                    L * scratch.integration_cache.weights[point],
+                    L,
+                    sec_def.mixed_geom_nonlinear,
+                )
+            initial.finish(state)
+        var current_length = L
+        if sec_def.mixed_geom_nonlinear and geom_transf == "Corotational":
+            current_length += v_basic_0
+        var previous_axial_force = state.force[0]
+        if not initialized or not scratch.reuse_trial_state or displacement != state.basic:
+            state.predict(displacement)
+            var linearization = MixedBeamLinearization(3)
+            for point in range(num_int_pts):
+                ref section = state.sections[point]
+                var xi = scratch.integration_cache.xis[point]
+                var shape = mixed_section_shape(
+                    xi,
+                    current_length,
+                    displacement,
+                    previous_axial_force,
+                    sec_def.mixed_geom_nonlinear,
+                )
+                section.predict(
+                    shape,
+                    state.natural,
+                    [scratch.section_load_axial[point], scratch.section_load_moment[point]],
+                )
+                var response = _fiber_section2d_set_trial_from_offset(
+                    sec_def,
+                    uniaxial_states,
+                    elem_state_offset + point * fibers_per_section,
+                    fibers_per_section,
+                    section.deformation[0],
+                    section.deformation[1],
+                )
+                section.set_response(
+                    [response.axial_force, response.moment_z],
+                    [[response.k11, response.k12], [response.k12, response.k22]],
+                )
+                linearization.add_section(
+                    shape,
+                    section,
+                    L * scratch.integration_cache.weights[point],
+                    current_length,
+                    sec_def.mixed_geom_nonlinear,
+                )
+                force_basic_q_state[eps0_offset + point] = section.deformation[0]
+                force_basic_q_state[kappa_offset + point] = section.deformation[1]
+            linearization.finish(state)
+            for i in range(3):
+                force_basic_q_state[force_basic_q_offset + i] = state.force[i]
+            write_mixed_beam_history(force_basic_q_state, history_offset, state)
+        _force_beam_column2d_basic_to_global(
+            elem_index,
+            L,
+            c,
+            s,
+            scratch.u_local,
+            geom_transf,
+            state.force[0],
+            state.force[1],
+            state.force[2],
+            state.tangent[0][0],
+            state.tangent[0][1],
+            state.tangent[0][2],
+            state.tangent[1][0],
+            state.tangent[1][1],
+            state.tangent[1][2],
+            state.tangent[2][0],
+            state.tangent[2][1],
+            state.tangent[2][2],
+            fixed_end,
+            scratch.basic_map_cache,
+            k_global_out,
+            f_global_out,
+        )
+        return
 
     _ensure_force_beam_column2d_section_history_capacity(scratch, num_int_pts)
 

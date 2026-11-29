@@ -1,3 +1,9 @@
+from elements.mixed_beam_column import (
+    MixedBeamLinearization,
+    mixed_section_shape,
+    read_mixed_beam_history,
+    write_mixed_beam_history,
+)
 from elements.mixed_beam_column_geometry import mixed_elastic_geometric_response
 from elements.mixed_beam_column_elastic import mixed_elastic_bending
 from elements.fiber_beam_shear_3d import FiberBeamShear3D
@@ -2918,6 +2924,144 @@ def _force_beam_column3d_fiber_with_section[
     var eps0_offset = force_basic_q_offset + 5
     var ky_offset = eps0_offset + num_int_pts
     var kz_offset = ky_offset + num_int_pts
+
+    if sec_def.mixed:
+        var history_offset = force_basic_q_offset + state_count
+        var initialized = force_basic_q_state[history_offset] != 0.0
+        var state = read_mixed_beam_history(force_basic_q_state, history_offset, 5, num_int_pts)
+        var displacement: List[Float64] = [v_basic_0, v_basic_1, v_basic_2, v_basic_3, v_basic_4]
+        if not initialized:
+            var initial = MixedBeamLinearization(5)
+            var zero: List[Float64] = [0.0, 0.0, 0.0, 0.0, 0.0]
+            for point in range(num_int_pts):
+                ref section = state.sections[point]
+                var response = fiber_section3d_set_trial_instance(
+                    sec_def, elem_inst_base + point, 0.0, 0.0, 0.0
+                )
+                section.set_response(
+                    [0.0, 0.0, 0.0],
+                    [
+                        [response.k11, response.k13, response.k12],
+                        [response.k13, response.k33, response.k23],
+                        [response.k12, response.k23, response.k22],
+                    ],
+                )
+                var xi = scratch.integration_cache.xis[point]
+                var shape = mixed_section_shape(xi, L, zero, 0.0, sec_def.mixed_geom_nonlinear)
+                initial.add_section(
+                    shape,
+                    section,
+                    L * scratch.integration_cache.weights[point],
+                    L,
+                    sec_def.mixed_geom_nonlinear,
+                )
+            initial.finish(state)
+        var current_length = L
+        if sec_def.mixed_geom_nonlinear and corotational:
+            current_length = corotational.value().length
+        var previous_axial_force = state.force[0]
+        if not initialized or not scratch.reuse_trial_state or displacement != state.basic:
+            state.predict(displacement)
+            var linearization = MixedBeamLinearization(5)
+            for point in range(num_int_pts):
+                ref section = state.sections[point]
+                var xi = scratch.integration_cache.xis[point]
+                var shape = mixed_section_shape(
+                    xi,
+                    current_length,
+                    displacement,
+                    previous_axial_force,
+                    sec_def.mixed_geom_nonlinear,
+                )
+                var load = beam3d_section_load_response(
+                    element_loads,
+                    elem_load_offsets,
+                    elem_load_pool,
+                    elem_index,
+                    load_scale,
+                    xi * L,
+                    L,
+                )
+                section.predict(shape, state.natural, [load[0], load[2], load[1]])
+                var response = fiber_section3d_set_trial_instance(
+                    sec_def,
+                    elem_inst_base + point,
+                    section.deformation[0],
+                    section.deformation[2],
+                    section.deformation[1],
+                )
+                section.set_response(
+                    [response.axial_force, response.moment_z, response.moment_y],
+                    [
+                        [response.k11, response.k13, response.k12],
+                        [response.k13, response.k33, response.k23],
+                        [response.k12, response.k23, response.k22],
+                    ],
+                )
+                linearization.add_section(
+                    shape,
+                    section,
+                    L * scratch.integration_cache.weights[point],
+                    current_length,
+                    sec_def.mixed_geom_nonlinear,
+                )
+                force_basic_q_state[eps0_offset + point] = section.deformation[0]
+                force_basic_q_state[ky_offset + point] = section.deformation[2]
+                force_basic_q_state[kz_offset + point] = section.deformation[1]
+            linearization.finish(state)
+            for i in range(5):
+                force_basic_q_state[force_basic_q_offset + i] = state.force[i]
+            write_mixed_beam_history(force_basic_q_state, history_offset, state)
+        for i in range(5):
+            for j in range(5):
+                scratch.k_basic_flat[i * 5 + j] = state.tangent[i][j]
+        var q0 = state.force[0]
+        var q1 = state.force[1]
+        var q2 = state.force[2]
+        var q3 = state.force[3]
+        var q4 = state.force[4]
+        var torsion_k = G * J / current_length
+        var torsion_force = torsion_k * torsion_basic
+        scratch.elastic_basic_force = StaticTuple[Float64, 6](q0, q1, q2, q3, q4, torsion_force)
+        if corotational:
+            _force_beam_column3d_corotational_response(
+                corotational.value(),
+                q0,
+                q1,
+                q2,
+                q3,
+                q4,
+                torsion_force,
+                torsion_k,
+                fe5,
+                fe6,
+                fe7,
+                fe8,
+                fe9,
+                scratch,
+                k_global_out,
+                f_global_out,
+            )
+            return
+        _beam3d_assemble_local_stiffness_from_basic(
+            scratch.k_basic_flat, inv_L, torsion_k, scratch.k_local_flat
+        )
+        _beam3d_assemble_local_force_from_basic(
+            q0, q1, q2, q3, q4, torsion_force, inv_L, scratch.f_local
+        )
+        scratch.f_local[0] += fe5
+        scratch.f_local[1] += fe6
+        scratch.f_local[2] += fe8
+        scratch.f_local[7] += fe7
+        scratch.f_local[8] += fe9
+        if geom_transf == "PDelta":
+            _beam3d_add_axial_geometric_stiffness_flat(scratch.k_local_flat, q0, inv_L)
+            _beam3d_add_axial_geometric_force(scratch.f_local, scratch.u_local, q0, inv_L)
+        _beam3d_transform_stiffness_local_to_global_flat(
+            scratch.R, scratch.k_local_flat, scratch.k_work_flat, k_global_out
+        )
+        _beam3d_transform_f_local_to_global_static(scratch.R, scratch.f_local, f_global_out)
+        return
 
     var basic_state_offset = kz_offset + num_int_pts
     var tangent_offset = basic_state_offset + 6
