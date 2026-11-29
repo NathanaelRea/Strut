@@ -1,3 +1,5 @@
+from elements.elastic_timoshenko import add_timoshenko_uniform_load
+from elements.elastic_timoshenko import elastic_timoshenko_3d
 from solver.parallel import strut_parallelize, unsafe_untrack
 from std.atomic import Atomic, Ordering
 from std.collections import List
@@ -104,7 +106,36 @@ def _frame3d_element_tangent_and_force(
         u_elem12[i] = u[elem_dof_pool[dof_offset + i]]
     var elem_type = elem_type_tags[e]
     var geom_name = _geom_transf_name_from_tag(elem_geom_tags[e])
-    if elem_type == ElementTypeTag.ElasticBeamColumn3d:
+    if elem_type == ElementTypeTag.ElasticBeamColumn3d and sec.timoshenko:
+        elastic_timoshenko_3d(
+            sec,
+            x2 - x1,
+            y2 - y1,
+            z2 - z1,
+            elem.has_geom_vecxz,
+            elem.geom_vecxz_1,
+            elem.geom_vecxz_2,
+            elem.geom_vecxz_3,
+            u_elem12,
+            k_elem12,
+            f_elem12,
+        )
+        add_timoshenko_uniform_load(
+            element_loads,
+            elem_load_offsets,
+            elem_load_pool,
+            e,
+            load_scale,
+            x2 - x1,
+            y2 - y1,
+            z2 - z1,
+            f_elem12,
+            elem.has_geom_vecxz,
+            elem.geom_vecxz_1,
+            elem.geom_vecxz_2,
+            elem.geom_vecxz_3,
+        )
+    elif elem_type == ElementTypeTag.ElasticBeamColumn3d:
         if sec.type != "ElasticSection3d":
             abort("elasticBeamColumn3d requires ElasticSection3d")
         force_beam_column3d_global_tangent_and_internal(
@@ -169,6 +200,9 @@ def _frame3d_element_tangent_and_force(
                 elem.integration,
                 elem.num_int_pts,
                 elem.cbdi,
+                sec.elastic_force,
+                sec.mixed_elastic,
+                sec.mixed_geom_nonlinear,
             )
         else:
             disp_beam_column3d_global_tangent_and_internal(
@@ -728,7 +762,36 @@ def _assemble_frame3d_soa_indices(
             PROFILE_FRAME_ASSEMBLE_FIBER_GEOMETRY,
             t0,
         )
-        if elem_type == ElementTypeTag.ElasticBeamColumn3d:
+        if elem_type == ElementTypeTag.ElasticBeamColumn3d and sec.timoshenko:
+            elastic_timoshenko_3d(
+                sec,
+                x2 - x1,
+                y2 - y1,
+                z2 - z1,
+                elem.has_geom_vecxz,
+                elem.geom_vecxz_1,
+                elem.geom_vecxz_2,
+                elem.geom_vecxz_3,
+                u_elem12,
+                k_elem12,
+                f_elem12,
+            )
+            add_timoshenko_uniform_load(
+                element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+                e,
+                load_scale,
+                x2 - x1,
+                y2 - y1,
+                z2 - z1,
+                f_elem12,
+                elem.has_geom_vecxz,
+                elem.geom_vecxz_1,
+                elem.geom_vecxz_2,
+                elem.geom_vecxz_3,
+            )
+        elif elem_type == ElementTypeTag.ElasticBeamColumn3d:
             if sec.type != "ElasticSection3d":
                 abort("elasticBeamColumn3d requires ElasticSection3d")
             force_beam_column3d_global_tangent_and_internal(
@@ -794,6 +857,9 @@ def _assemble_frame3d_soa_indices(
                         elem.integration,
                         elem.num_int_pts,
                         elem.cbdi,
+                        sec.elastic_force,
+                        sec.mixed_elastic,
+                        sec.mixed_geom_nonlinear,
                     )
                 else:
                     disp_beam_column3d_global_tangent_and_internal(
@@ -1023,7 +1089,36 @@ def _assemble_frame3d_element[
         u_elem12[i] = u[dof_map12[i]]
     var k_elem12: List[List[Float64]] = []
     var f_elem12: List[Float64] = []
-    if elem_type == ElementTypeTag.ElasticBeamColumn3d:
+    if elem_type == ElementTypeTag.ElasticBeamColumn3d and sec.timoshenko:
+        elastic_timoshenko_3d(
+            sec,
+            node2.x - node1.x,
+            node2.y - node1.y,
+            node2.z - node1.z,
+            elem.has_geom_vecxz,
+            elem.geom_vecxz_1,
+            elem.geom_vecxz_2,
+            elem.geom_vecxz_3,
+            u_elem12,
+            k_elem12,
+            f_elem12,
+        )
+        add_timoshenko_uniform_load(
+            element_loads,
+            elem_load_offsets,
+            elem_load_pool,
+            e,
+            load_scale,
+            node2.x - node1.x,
+            node2.y - node1.y,
+            node2.z - node1.z,
+            f_elem12,
+            elem.has_geom_vecxz,
+            elem.geom_vecxz_1,
+            elem.geom_vecxz_2,
+            elem.geom_vecxz_3,
+        )
+    elif elem_type == ElementTypeTag.ElasticBeamColumn3d:
         if sec.type != "ElasticSection3d":
             abort("elasticBeamColumn3d requires ElasticSection3d")
         force_beam_column3d_global_tangent_and_internal(
@@ -1089,6 +1184,9 @@ def _assemble_frame3d_element[
                     elem.integration,
                     elem.num_int_pts,
                     elem.cbdi,
+                    sec.elastic_force,
+                    sec.mixed_elastic,
+                    sec.mixed_geom_nonlinear,
                 )
             else:
                 disp_beam_column3d_global_tangent_and_internal(

@@ -1,4 +1,6 @@
 from sections.nd_fiber import NDFiberSection
+from elements.beam_integration import BeamPointQuadrature
+from elements.mixed_beam_section import MixedPointSection
 from sections.patch_cells import (
     circ_cell_area_and_centroid,
     circ_layer_effective_angles,
@@ -72,6 +74,11 @@ struct FiberCell(Defaultable, ImplicitlyCopyable, Movable):
 
 
 struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
+    var elastic_force_points: Bool
+    var mixed: Bool
+    var mixed_points: List[MixedPointSection]
+    var mixed_quadrature: BeamPointQuadrature
+    var mixed_geom_nonlinear: Bool
     var fiber_offset: Int
     var fiber_count: Int
     var nd_section: Optional[NDFiberSection]
@@ -204,6 +211,11 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
     var runtime_c2_dept_t: List[Float64]
 
     def __init__(out self):
+        self.elastic_force_points = False
+        self.mixed = False
+        self.mixed_points = []
+        self.mixed_quadrature = BeamPointQuadrature()
+        self.mixed_geom_nonlinear = False
         self.fiber_offset = 0
         self.fiber_count = 0
         self.nd_section = None
@@ -336,6 +348,11 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_c2_dept_t = []
 
     def __init__(out self, fiber_offset: Int, fiber_count: Int, y_bar: Float64):
+        self.elastic_force_points = False
+        self.mixed = False
+        self.mixed_points = []
+        self.mixed_quadrature = BeamPointQuadrature()
+        self.mixed_geom_nonlinear = False
         self.fiber_offset = fiber_offset
         self.fiber_count = fiber_count
         self.nd_section = None
@@ -468,6 +485,11 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_c2_dept_t = []
 
     def __init__(out self, *, copy: Self):
+        self.elastic_force_points = copy.elastic_force_points
+        self.mixed = copy.mixed
+        self.mixed_points = copy.mixed_points.copy()
+        self.mixed_quadrature = copy.mixed_quadrature
+        self.mixed_geom_nonlinear = copy.mixed_geom_nonlinear
         self.fiber_offset = copy.fiber_offset
         self.fiber_count = copy.fiber_count
         self.nd_section = copy.nd_section

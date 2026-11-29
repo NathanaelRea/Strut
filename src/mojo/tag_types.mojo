@@ -43,6 +43,10 @@ struct BeamIntegrationTag:
     comptime Legendre = 2
     comptime Radau = 3
     comptime HingeRadau = 4
+    comptime Trapezoidal = 5
+    comptime NewtonCotes = 6
+    comptime CompositeSimpson = 7
+    comptime Custom = 8
 
 
 struct NumbererTag:
@@ -180,6 +184,7 @@ struct RecorderTypeTag:
     comptime ContactScalarForce = 22
     comptime ContactPrimaryForce = 23
     comptime SfiWallResponse = 24
+    comptime ContinuumResponse = 25
 
 
 struct TimeSeriesTypeTag:

@@ -1,3 +1,4 @@
+from elements.elastic_timoshenko import elastic_timoshenko_2d
 from std.collections import Dict
 from elements import beam_global_stiffness
 from std.os import abort
@@ -58,14 +59,33 @@ def assemble_regional_rayleigh(
         var section = sections[element.section]
         var i = element.node_index_1
         var j = element.node_index_2
-        var stiffness = beam_global_stiffness(
-            section.E * (entry.coefficient - rayleigh.beta_k_init),
-            section.A,
-            section.I,
-            node_x[i],
-            node_y[i],
-            node_x[j],
-            node_y[j],
-        )
+        var weight = entry.coefficient - rayleigh.beta_k_init
+        var stiffness: List[List[Float64]] = []
+        if section.timoshenko:
+            var zero: List[Float64] = []
+            zero.resize(6, 0.0)
+            var force: List[Float64] = []
+            elastic_timoshenko_2d(
+                section,
+                node_x[j] - node_x[i],
+                node_y[j] - node_y[i],
+                zero,
+                stiffness,
+                force,
+                initial=True,
+            )
+            for row in range(6):
+                for col in range(6):
+                    stiffness[row][col] *= weight
+        else:
+            stiffness = beam_global_stiffness(
+                section.E * weight,
+                section.A,
+                section.I,
+                node_x[i],
+                node_y[i],
+                node_x[j],
+                node_y[j],
+            )
         mats.assembler.add_element_matrix(e, elem_free_pool, elem_dof_offsets[e], 6, stiffness)
     swap(mats.assembler.values, mats.regional_damping)

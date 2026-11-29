@@ -1,3 +1,6 @@
+from elements.joint2d_damage import Joint2DDamageDef
+from elements.beam_integration import BeamPointQuadrature
+from std.utils import StaticTuple
 from solver.run_case.nonlinear_acceleration import (
     AccelerationOptions,
     HallMethod,
@@ -137,6 +140,15 @@ struct SectionInput(ImplicitlyCopyable, Movable):
     var Iy: Float64
     var G: Float64
     var J: Float64
+    var mixed_geom_nonlinear: Bool
+    var mixed_fiber: Bool
+    var mixed_point_count: Int
+    var mixed_sections: StaticTuple[Int, 20]
+    var mixed_quadrature: BeamPointQuadrature
+    var mixed_elastic: Bool
+    var elastic_force: Bool
+    var timoshenko: Bool
+    var timoshenko_geom_nonlinear: Bool
     var shear_rigidity_y: Float64
     var shear_rigidity_z: Float64
     var base_torsional_rigidity: Float64
@@ -179,6 +191,15 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.Iy = 0.0
         self.G = 0.0
         self.J = 0.0
+        self.mixed_geom_nonlinear = False
+        self.mixed_fiber = False
+        self.mixed_point_count = 0
+        self.mixed_sections = StaticTuple[Int, 20](fill=-1)
+        self.mixed_quadrature = BeamPointQuadrature()
+        self.mixed_elastic = False
+        self.elastic_force = False
+        self.timoshenko = False
+        self.timoshenko_geom_nonlinear = False
         self.shear_rigidity_y = 0.0
         self.shear_rigidity_z = 0.0
         self.base_torsional_rigidity = 0.0
@@ -221,6 +242,15 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.Iy = 0.0
         self.G = 0.0
         self.J = 0.0
+        self.mixed_geom_nonlinear = False
+        self.mixed_fiber = False
+        self.mixed_point_count = 0
+        self.mixed_sections = StaticTuple[Int, 20](fill=-1)
+        self.mixed_quadrature = BeamPointQuadrature()
+        self.mixed_elastic = False
+        self.elastic_force = False
+        self.timoshenko = False
+        self.timoshenko_geom_nonlinear = False
         self.shear_rigidity_y = 0.0
         self.shear_rigidity_z = 0.0
         self.base_torsional_rigidity = 0.0
@@ -671,6 +701,13 @@ struct ElementInput(Copyable, Movable):
     var dir_4: Int
     var dir_5: Int
     var dir_6: Int
+    var joint_center: Int
+    var joint_center_fix: Int
+    var joint_large_displacement: Int
+    var joint_materials: List[Int]
+    var joint_damage: List[Optional[Joint2DDamageDef]]
+    var joint_height_factor: Float64
+    var joint_width_factor: Float64
     var area: Float64
     var thickness: Float64
     var formulation: String
@@ -703,6 +740,8 @@ struct ElementInput(Copyable, Movable):
     var contact_force_tol: Float64
     var contact_initial: Bool
     var element_mass: Float64
+    var exclude_frame_rayleigh: Bool
+    var ignore_beam_point_load: Bool
     var do_rayleigh: Bool
     var has_orient_x: Bool
     var orient_x_1: Float64
@@ -800,6 +839,13 @@ struct ElementInput(Copyable, Movable):
         self.dir_4 = 0
         self.dir_5 = 0
         self.dir_6 = 0
+        self.joint_center = -1
+        self.joint_center_fix = 0
+        self.joint_large_displacement = 0
+        self.joint_materials = []
+        self.joint_damage = []
+        self.joint_height_factor = 1.0
+        self.joint_width_factor = 1.0
         self.area = 0.0
         self.thickness = 0.0
         self.formulation = "PlaneStress"
@@ -832,6 +878,8 @@ struct ElementInput(Copyable, Movable):
         self.contact_force_tol = 0.0
         self.contact_initial = True
         self.element_mass = 0.0
+        self.exclude_frame_rayleigh = False
+        self.ignore_beam_point_load = False
         self.do_rayleigh = False
         self.has_orient_x = False
         self.orient_x_1 = 0.0
@@ -1206,6 +1254,7 @@ struct MPConstraintInput(ImplicitlyCopyable, Movable):
     var rigid_matrix_31: Float64
     var rigid_matrix_32: Float64
     var rigid_matrix_33: Float64
+    var joint_rotation_node: Int
     var rigid_dx: Float64
     var rigid_dy: Float64
     var rigid_dz: Float64
@@ -1241,6 +1290,7 @@ struct MPConstraintInput(ImplicitlyCopyable, Movable):
         self.rigid_matrix_31 = 0.0
         self.rigid_matrix_32 = 0.0
         self.rigid_matrix_33 = 0.0
+        self.joint_rotation_node = -1
         self.rigid_dx = 0.0
         self.rigid_dy = 0.0
         self.rigid_dz = 0.0
@@ -1276,6 +1326,7 @@ struct MPConstraintInput(ImplicitlyCopyable, Movable):
         self.rigid_matrix_31 = 0.0
         self.rigid_matrix_32 = 0.0
         self.rigid_matrix_33 = 0.0
+        self.joint_rotation_node = -1
         self.rigid_dx = 0.0
         self.rigid_dy = 0.0
         self.rigid_dz = 0.0
@@ -1500,6 +1551,8 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
     var material_response_average: Bool
     var material_response_args: SIMD[DType.float64, 4]
     var wall_response: String
+    var continuum_response: String
+    var continuum_material_response: String
     var type_tag: Int
     var output: String
     var start_stage: Int
@@ -1529,6 +1582,8 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
         self.material_response_average = False
         self.material_response_args = SIMD[DType.float64, 4](0.0)
         self.wall_response = ""
+        self.continuum_response = ""
+        self.continuum_material_response = ""
         self.type_tag = RecorderTypeTag.Unknown
         self.output = ""
         self.start_stage = 0
@@ -1702,6 +1757,14 @@ def beam_integration_tag(integration_name: String) -> Int:
         return BeamIntegrationTag.Legendre
     if integration_name == "Radau":
         return BeamIntegrationTag.Radau
+    if integration_name == "Trapezoidal":
+        return BeamIntegrationTag.Trapezoidal
+    if integration_name == "NewtonCotes":
+        return BeamIntegrationTag.NewtonCotes
+    if integration_name == "CompositeSimpson":
+        return BeamIntegrationTag.CompositeSimpson
+    if integration_name == "Custom":
+        return BeamIntegrationTag.Custom
     return BeamIntegrationTag.Unknown
 
 
@@ -2128,6 +2191,8 @@ def recorder_type_tag(type_name: String) -> Int:
         return RecorderTypeTag.QuadStrain
     if type_name == "quad_state":
         return RecorderTypeTag.QuadState
+    if type_name == "continuum_response":
+        return RecorderTypeTag.ContinuumResponse
     if type_name == "sfi_wall_response":
         return RecorderTypeTag.SfiWallResponse
     if type_name == "node_displacement":
@@ -4225,6 +4290,47 @@ def parse_case_input_native_from_source(
                 parsed.G = _json_get_float(doc, params, "G", 0.0)
             if _json_has_key(doc, params, "J"):
                 parsed.J = _json_get_float(doc, params, "J", 0.0)
+            parsed.mixed_geom_nonlinear = _json_get_bool(doc, params, "mixed_geom_nonlinear", False)
+            parsed.mixed_fiber = _json_get_bool(doc, params, "mixed_fiber", False)
+            var mixed_sections = _json_key(doc, params, "mixed_sections")
+            if _json_has_value(doc, mixed_sections):
+                parsed.mixed_point_count = _json_expect_array_len(
+                    doc, mixed_sections, "mixed sections"
+                )
+                if parsed.mixed_point_count < 1 or parsed.mixed_point_count > 20:
+                    abort("beam section set requires 1 to 20 integration sections")
+                for point in range(parsed.mixed_point_count):
+                    parsed.mixed_sections[point] = _json_int_value(
+                        doc, doc.array_item(mixed_sections, point), "mixed section tag"
+                    )
+            var locations = _json_key(doc, params, "mixed_point_locations")
+            if _json_has_value(doc, locations):
+                var shifts = _json_key(doc, params, "mixed_point_shifts")
+                var weights = _json_key(doc, params, "mixed_point_weights")
+                var count = parsed.mixed_point_count
+                if (
+                    _json_expect_array_len(doc, locations, "beam integration locations") != count
+                    or _json_expect_array_len(doc, shifts, "beam integration shifts") != count
+                    or _json_expect_array_len(doc, weights, "beam integration weights") != count
+                ):
+                    abort("custom beam integration arrays must match the section count")
+                parsed.mixed_quadrature.count = count
+                for point in range(count):
+                    parsed.mixed_quadrature.locations[point] = _json_number_value(
+                        doc, doc.array_item(locations, point), "beam integration location"
+                    )
+                    parsed.mixed_quadrature.shifts[point] = _json_number_value(
+                        doc, doc.array_item(shifts, point), "beam integration shift"
+                    )
+                    parsed.mixed_quadrature.weights[point] = _json_number_value(
+                        doc, doc.array_item(weights, point), "beam integration weight"
+                    )
+            parsed.mixed_elastic = _json_get_bool(doc, params, "mixed_elastic", False)
+            parsed.elastic_force = _json_get_bool(doc, params, "elastic_force", False)
+            parsed.timoshenko = _json_get_bool(doc, params, "timoshenko", False)
+            parsed.timoshenko_geom_nonlinear = _json_get_bool(
+                doc, params, "timoshenko_geom_nonlinear", False
+            )
             parsed.shear_rigidity_y = _json_get_float(doc, params, "shear_rigidity_y", 0.0)
             parsed.shear_rigidity_z = _json_get_float(doc, params, "shear_rigidity_z", 0.0)
             parsed.base_torsional_rigidity = _json_get_float(
@@ -4967,6 +5073,58 @@ def parse_case_input_native_from_source(
             parsed.section = _json_get_int(doc, elem, "section", -1)
         if _json_has_key(doc, elem, "material"):
             parsed.material = _json_get_int(doc, elem, "material", -1)
+        if parsed.type == "zeroLengthND":
+            parsed.material_1 = _json_get_int(doc, elem, "uniaxial_material", -1)
+            parsed.material_count = 1 if parsed.material_1 >= 0 else 0
+        if parsed.type == "beamColumnJoint":
+            var joint_mats = _json_key(doc, elem, "joint_materials")
+            if _json_expect_array_len(doc, joint_mats, "beamColumnJoint materials") != 13:
+                abort("beamColumnJoint requires 13 uniaxial materials")
+            for i in range(13):
+                parsed.joint_materials.append(
+                    _json_int_value(doc, doc.array_item(joint_mats, i), "beamColumnJoint material")
+                )
+            parsed.joint_height_factor = _json_get_float(doc, elem, "height_factor", 1.0)
+            parsed.joint_width_factor = _json_get_float(doc, elem, "width_factor", 1.0)
+        if parsed.type == "Joint2D":
+            parsed.joint_center = _json_get_int(doc, elem, "center_node", -1)
+            parsed.joint_large_displacement = _json_get_int(doc, elem, "large_displacement", 0)
+            var fix = _json_key(doc, elem, "center_fix")
+            if _json_has_value(doc, fix):
+                if _json_expect_array_len(doc, fix, "Joint2D center_fix") != 4:
+                    abort("Joint2D center_fix requires four values")
+                for i in range(4):
+                    var flag = _json_int_value(doc, doc.array_item(fix, i), "Joint2D center_fix")
+                    if flag != 0 and flag != 1:
+                        abort("Joint2D center_fix values must be 0 or 1")
+                    parsed.joint_center_fix |= flag << i
+            var joint_mats = _json_key(doc, elem, "joint_materials")
+            if _json_expect_array_len(doc, joint_mats, "Joint2D materials") != 5:
+                abort("Joint2D requires four end material tags and a panel material tag")
+            for i in range(5):
+                var tag = _json_int_value(doc, doc.array_item(joint_mats, i), "Joint2D material")
+                parsed.joint_materials.append(-1 if i < 4 and tag == 0 else tag)
+            var damage = _json_key(doc, elem, "joint_damage")
+            if _json_has_value(doc, damage):
+                var count = _json_expect_array_len(doc, damage, "Joint2D damage")
+                for i in range(count):
+                    var entry = doc.array_item(damage, i)
+                    if not _json_has_value(doc, entry):
+                        parsed.joint_damage.append(None)
+                        continue
+                    var model = _json_get_string(doc, entry, "model", "")
+                    var measure = _json_get_string(doc, entry, "measure", "")
+                    var values = _json_key(doc, entry, "parameters")
+                    var args: List[Float64] = []
+                    for j in range(
+                        _json_expect_array_len(doc, values, "Joint2D damage parameters")
+                    ):
+                        args.append(
+                            _json_number_value(
+                                doc, doc.array_item(values, j), "Joint2D damage parameter"
+                            )
+                        )
+                    parsed.joint_damage.append(Joint2DDamageDef(model, measure, args^))
         var mat_ids = _json_key(doc, elem, "materials")
         if _json_has_value(doc, mat_ids):
             var material_count = _json_expect_array_len(doc, mat_ids, "element materials")
@@ -5110,7 +5268,10 @@ def parse_case_input_native_from_source(
             if solid_nodes > 0:
                 parsed.continuum_body_z = _json_get_float(doc, elem, "body_z", 0.0)
         parsed.element_mass = _json_get_float(doc, elem, "mass", 0.0)
-        parsed.do_rayleigh = _json_get_bool(doc, elem, "doRayleigh", False)
+        var frame_defaults_to_rayleigh = (
+            parsed.type == "forceBeamColumn2d" or parsed.type == "forceBeamColumn3d"
+        )
+        parsed.do_rayleigh = _json_get_bool(doc, elem, "doRayleigh", frame_defaults_to_rayleigh)
         if parsed.type == "MVLEM":
             _ = _required_material_param(doc, elem, "density")
             parsed.do_rayleigh = True
@@ -5546,6 +5707,7 @@ def parse_case_input_native_from_source(
             or parsed.type_tag == RecorderTypeTag.QuadStress
             or parsed.type_tag == RecorderTypeTag.QuadStrain
             or parsed.type_tag == RecorderTypeTag.QuadState
+            or parsed.type_tag == RecorderTypeTag.ContinuumResponse
             or parsed.type_tag == RecorderTypeTag.SfiWallResponse
             or parsed.type_tag == RecorderTypeTag.ContactSecondaryForce
             or parsed.type_tag == RecorderTypeTag.ContactFrictionForce
@@ -5593,6 +5755,14 @@ def parse_case_input_native_from_source(
                 parsed.integration_point = _json_get_int(doc, rec, "integration_point", 1) - 1
                 if parsed.integration_point < -1 or parsed.integration_point >= 27:
                     abort("solid material recorder integration point must be in 0..27")
+                parsed.stress_components = _json_get_int(doc, rec, "stress_components", 0)
+            elif parsed.type_tag == RecorderTypeTag.ContinuumResponse:
+                parsed.output = _json_get_string(doc, rec, "output", "continuum_response")
+                parsed.continuum_response = _json_get_string(doc, rec, "response", "")
+                parsed.continuum_material_response = _json_get_string(
+                    doc, rec, "material_response", ""
+                )
+                parsed.integration_point = _json_get_int(doc, rec, "component", 1) - 1
                 parsed.stress_components = _json_get_int(doc, rec, "stress_components", 0)
             elif parsed.type_tag == RecorderTypeTag.SfiWallResponse:
                 parsed.output = _json_get_string(doc, rec, "output", "sfi_wall_response")

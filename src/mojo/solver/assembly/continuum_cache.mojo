@@ -1,3 +1,8 @@
+from solver.run_case.joint2d_transform import Joint2DArm
+from elements.joint2d import Joint2D, Joint2DSpring
+from elements.beam_column_joint import BeamColumnJoint
+from elements.zero_length_nd import prepare_zero_length_nd
+from materials import UniMaterialDef
 from std.collections import Array, List
 from elements.continuum import (
     ContinuumElement,
@@ -7,6 +12,8 @@ from elements.continuum import (
     ContinuumVector,
     isotropic_continuum_tangent,
     prepare_continuum,
+    prepare_joint_element,
+    prepare_joint2d_element,
 )
 from materials.elastic_orthotropic import elastic_orthotropic_tangent
 from materials.asd_concrete_3d import asd_characteristic_length
@@ -73,6 +80,8 @@ struct ContinuumAssemblyCache(Movable):
     var material_dt: Float64
     var nonlinear: List[Int]
     var asd_controlled: List[Int]
+    var joint2d_arms: List[Joint2DArm]
+    var accumulated_joint_deformation: List[Float64]
     var index_by_element: List[Int]
     var entries: List[ContinuumAssemblyEntry]
     var work: ParallelElementWork
@@ -81,9 +90,37 @@ struct ContinuumAssemblyCache(Movable):
         self.material_dt = 0.0
         self.nonlinear = []
         self.asd_controlled = []
+        self.joint2d_arms = []
+        self.accumulated_joint_deformation = []
         self.index_by_element = []
         self.entries = []
         self.work = ParallelElementWork()
+
+    def record_response(
+        mut self,
+        element: Int,
+        response: String,
+        component: Int,
+        material_response: String,
+        u: List[Float64],
+    ) -> List[Float64]:
+        var index = self.index_by_element[element]
+        if index < 0:
+            abort("continuum response requires a continuum element")
+        ref entry = self.entries[index]
+        if entry.element.beam_column_joint:
+            return entry.element.beam_column_joint.value().record(
+                response, component, material_response, self.accumulated_joint_deformation
+            )
+        if entry.element.joint2d:
+            return entry.element.joint2d.value().record(
+                response, component, material_response, entry.gather(u)
+            )
+        if response == "material":
+            return entry.element.record_point_material(
+                material_response, component, entry.gather(u)
+            )
+        abort("continuum response is unsupported for this element")
 
     def prepare(
         mut self,
@@ -97,6 +134,8 @@ struct ContinuumAssemblyCache(Movable):
         dof_pool: List[Int],
         pimy: List[PressureIndependMultiYieldDef],
         pdmy: List[PressureDependMultiYieldDef],
+        uniaxial_defs: List[UniMaterialDef],
+        uniaxial_def_by_id: List[Int],
     ):
         if len(indices) == 0:
             return
@@ -104,7 +143,6 @@ struct ContinuumAssemblyCache(Movable):
         var max_dofs = 0
         for i in indices:
             ref elem = elements[i]
-            ref mat = materials[elem.material]
             var coords: List[ContinuumVector] = []
             for a in range(node_offsets[i], node_offsets[i + 1]):
                 ref node = nodes[node_pool[a]]
@@ -112,9 +150,82 @@ struct ContinuumAssemblyCache(Movable):
             var dofs: List[Int] = []
             for a in range(dof_offsets[i], dof_offsets[i + 1]):
                 dofs.append(dof_pool[a])
+            if elem.type == "Joint2D":
+                var springs: List[Joint2DSpring] = []
+                for j in range(4):
+                    var tag = elem.joint_materials[j]
+                    self.joint2d_arms.append(
+                        Joint2DArm(
+                            dofs[3 * j],
+                            dofs[12],
+                            coords[j][0] - coords[4][0],
+                            coords[j][1] - coords[4][1],
+                            elem.joint_large_displacement,
+                            tag < 0,
+                        )
+                    )
+                    if tag >= 0:
+                        var retained = 17 if j % 2 == 0 else 14
+                        springs.append(
+                            Joint2DSpring(
+                                3 * j + 2,
+                                retained,
+                                uniaxial_defs[uniaxial_def_by_id[tag]],
+                                elem.joint_damage[j].copy() if len(elem.joint_damage) > j else None,
+                            )
+                        )
+                springs.append(
+                    Joint2DSpring(
+                        17,
+                        14,
+                        uniaxial_defs[uniaxial_def_by_id[elem.joint_materials[4]]],
+                        elem.joint_damage[4].copy() if len(elem.joint_damage) > 4 else None,
+                    )
+                )
+                self.index_by_element[i] = len(self.entries)
+                self.nonlinear.append(len(self.entries))
+                max_dofs = max(max_dofs, elem.dof_count)
+                var solid = prepare_joint2d_element(
+                    elem.dof_count,
+                    Joint2D(
+                        springs^,
+                        coords[2][0] - coords[0][0],
+                        coords[2][1] - coords[0][1],
+                        coords[3][0] - coords[1][0],
+                        coords[3][1] - coords[1][1],
+                    ),
+                )
+                self.entries.append(ContinuumAssemblyEntry(i, dofs^, solid^))
+                continue
+            if elem.type == "beamColumnJoint":
+                var joint_nodes: List[NodeInput] = []
+                for a in range(node_offsets[i], node_offsets[i + 1]):
+                    joint_nodes.append(nodes[node_pool[a]])
+                var definitions: List[UniMaterialDef] = []
+                for j in range(len(elem.joint_materials)):
+                    definitions.append(
+                        uniaxial_defs[uniaxial_def_by_id[elem.joint_materials[j]]].copy()
+                    )
+                var joint = BeamColumnJoint(
+                    joint_nodes,
+                    elem.dof_count // 4,
+                    elem.joint_height_factor,
+                    elem.joint_width_factor,
+                    definitions^,
+                )
+                self.index_by_element[i] = len(self.entries)
+                self.nonlinear.append(len(self.entries))
+                max_dofs = max(max_dofs, elem.dof_count)
+                self.entries.append(
+                    ContinuumAssemblyEntry(i, dofs^, prepare_joint_element(elem.dof_count, joint^))
+                )
+                continue
+            ref mat = materials[elem.material]
             var components = (
                 3 if elem.dof_count == 2 * elem.node_count or elem.type == "quad3d" else 6
             )
+            if elem.type == "zeroLengthND":
+                components = 3 if elem.dof_count == 6 else 6
             if elem.type == "bbarQuad":
                 components = 6
             var tangent = isotropic_continuum_tangent(
@@ -163,17 +274,23 @@ struct ContinuumAssemblyCache(Movable):
             if elem.type == "Brick8N" or elem.type == "Brick27N":
                 body *= density
             self.index_by_element[i] = len(self.entries)
-            var solid = prepare_continuum(
-                elem.type,
-                coords,
-                elem.thickness,
-                density,
-                body,
-                elem.quad_pressure,
-                tangent,
-                soil^,
-                Bool(mat.j2) or Bool(mat.concrete_damage) or Bool(mat.asd_concrete),
-            )
+            var solid: ContinuumElement
+            if elem.type == "zeroLengthND":
+                solid = prepare_zero_length_nd(elem, tangent, soil^)
+                if elem.material_1 >= 0:
+                    solid.set_parallel_spring(uniaxial_defs[uniaxial_def_by_id[elem.material_1]])
+            else:
+                solid = prepare_continuum(
+                    elem.type,
+                    coords,
+                    elem.thickness,
+                    density,
+                    body,
+                    elem.quad_pressure,
+                    tangent,
+                    soil^,
+                    Bool(mat.j2) or Bool(mat.concrete_damage) or Bool(mat.asd_concrete),
+                )
             if mat.asd_concrete:
                 var length = asd_characteristic_length(coords)
                 solid.set_asd(mat.asd_concrete.value(), length)
@@ -324,6 +441,28 @@ struct ContinuumAssemblyCache(Movable):
                 for a in range(dofs):
                     for b in range(dofs):
                         K[entry.dofs[a]][entry.dofs[b]] += entry.element.stiffness[a * dofs + b]
+
+    def add_nonrayleigh_stiffness(
+        self,
+        elements: List[ElementInput],
+        free_offsets: List[Int],
+        free_pool: List[Int],
+        mut sink: SparseAssembler,
+    ):
+        for i in range(len(self.entries)):
+            ref entry = self.entries[i]
+            if (
+                elements[entry.index].type == "zeroLengthND"
+                or elements[entry.index].type == "beamColumnJoint"
+                or elements[entry.index].type == "Joint2D"
+            ):
+                sink.add_element_matrix_flat(
+                    entry.index,
+                    free_pool,
+                    free_offsets[entry.index],
+                    entry.element.dofs,
+                    entry.element.stiffness,
+                )
 
     def accumulate_lumped_mass(self, mut mass: List[Float64], mut rayleigh: List[Float64]):
         for i in range(len(self.entries)):

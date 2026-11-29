@@ -1,4 +1,5 @@
 from materials.uniaxial.core import uni_mat_needs_trial_rate, uni_mat_has_trial_damping
+from solver.assembly.frame_mass import add_frame_mass_sparse, clear_frame_excitation
 from solver.run_case.nonlinear_acceleration import (
     AccelerationOptions,
     apply_tangent_weights,
@@ -194,6 +195,10 @@ from tag_types import (
 def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Bool:
     for e in range(len(elements)):
         var elem = elements[e].copy()
+        if elem.exclude_frame_rayleigh:
+            return True
+        if elem.type == "zeroLengthND" or elem.type == "beamColumnJoint" or elem.type == "Joint2D":
+            return True
         if (
             elem.type_tag == ElementTypeTag.ZeroLength
             or elem.type_tag == ElementTypeTag.TwoNodeLink
@@ -1163,6 +1168,7 @@ def _assemble_link_filter_pair(
     mut mats: TransientSparseMatrices,
     typed_nodes: List[NodeInput],
     typed_elements: List[ElementInput],
+    shell_cache: SurfaceAssemblyCache,
     zero_length_elem_indices: List[Int],
     two_node_link_elem_indices: List[Int],
     ndf: Int,
@@ -1202,6 +1208,13 @@ def _assemble_link_filter_pair(
         mats.assembler,
         F_link_scratch,
     )
+    shell_cache.continuum.add_nonrayleigh_stiffness(
+        typed_elements,
+        elem_dof_offsets,
+        elem_free_pool,
+        mats.assembler,
+    )
+    mats.assembler.add_excluded_frame_tangents(elem_dof_offsets, elem_free_pool)
     swap(mats.assembler.values, mats.k_link_all)
     var support_link_all = mats.assembler.support_values.copy()
     swap(mats.assembler.values, mats.k_link_rayleigh)
@@ -1352,6 +1365,7 @@ def run_transient_nonlinear(
     additional_plain_loads: List[PlainPatternLoads] = [],
 ) raises:
     shell_cache.start_material_time(analysis.start_time)
+    clear_frame_excitation(shell_cache.frame_masses)
     var bearing_state_ids = bearing_history_state_ids(
         typed_elements, two_node_link_elem_indices, elem_uniaxial_offsets, elem_uniaxial_state_ids
     )
@@ -1574,6 +1588,13 @@ def run_transient_nonlinear(
         pattern,
     )
     var mats = TransientSparseMatrices(pattern^, assembler^)
+    if rayleigh_beta_k != 0.0 or rayleigh_beta_k_init != 0.0 or rayleigh_beta_k_comm != 0.0:
+        for e in range(len(typed_elements)):
+            if typed_elements[e].exclude_frame_rayleigh:
+                mats.assembler.exclude_frame_from_damping(
+                    e, elem_dof_offsets[e + 1] - elem_dof_offsets[e]
+                )
+
     if use_penalty:
         mats.penalty.prepare(
             mats.pattern,
@@ -1655,8 +1676,12 @@ def run_transient_nonlinear(
             mats.assembler, mats.mass_rayleigh, elem_dof_offsets, elem_free_pool
         )
     add_shell_mass_sparse(shell_cache.shell.masses, mats.assembler, mats.mass)
+    add_frame_mass_sparse(shell_cache.frame_masses, mats.assembler, mats.mass)
     if rayleigh_alpha_m != 0.0:
         add_shell_mass_sparse(shell_cache.shell.masses, mats.assembler, mats.mass_rayleigh)
+        add_frame_mass_sparse(
+            shell_cache.frame_masses, mats.assembler, mats.mass_rayleigh, rayleigh_only=True
+        )
     if len(analysis.supplemental.support_motions) > 0:
         mats.supports = SupportKinematics(
             analysis.supplemental.support_motions, typed_nodes, id_to_index, ndf, time_series
@@ -1675,6 +1700,7 @@ def run_transient_nonlinear(
             mats.assembler, support_mass_scratch, elem_dof_offsets, elem_free_pool
         )
         add_shell_mass_sparse(shell_cache.shell.masses, mats.assembler, support_mass_scratch)
+        add_frame_mass_sparse(shell_cache.frame_masses, mats.assembler, support_mass_scratch)
         mats.support_mass = mats.assembler.support_values.copy()
         if rayleigh_alpha_m != 0.0:
             mats.support_mass_rayleigh = mats.support_mass.copy()
@@ -2010,6 +2036,7 @@ def run_transient_nonlinear(
             mats,
             typed_nodes,
             typed_elements,
+            shell_cache,
             zero_length_elem_indices,
             two_node_link_elem_indices,
             ndf,
@@ -2244,6 +2271,7 @@ def run_transient_nonlinear(
             or rec.type_tag == RecorderTypeTag.QuadStrain
             or rec.type_tag == RecorderTypeTag.QuadState
             or rec.type_tag == RecorderTypeTag.SfiWallResponse
+            or rec.type_tag == RecorderTypeTag.ContinuumResponse
             or rec.type_tag == RecorderTypeTag.ElementLocalForce
             or rec.type_tag == RecorderTypeTag.ElementBasicForce
             or rec.type_tag == RecorderTypeTag.ElementDeformation
@@ -2510,6 +2538,7 @@ def run_transient_nonlinear(
                 mpc_dof_pool,
                 mpc_coeff_pool,
                 F_ext_step,
+                shell_cache.frame_masses,
             )
             if do_profile:
                 var t_ts_end = Int(perf_counter_ns())
@@ -2887,6 +2916,7 @@ def run_transient_nonlinear(
                         mats,
                         typed_nodes,
                         typed_elements,
+                        shell_cache,
                         zero_length_elem_indices,
                         two_node_link_elem_indices,
                         ndf,
@@ -3925,6 +3955,7 @@ def run_transient_nonlinear(
                         mats,
                         typed_nodes,
                         typed_elements,
+                        shell_cache,
                         zero_length_elem_indices,
                         two_node_link_elem_indices,
                         ndf,
@@ -4142,6 +4173,7 @@ def run_transient_nonlinear(
                 or rec.type_tag == RecorderTypeTag.QuadStrain
                 or rec.type_tag == RecorderTypeTag.QuadState
                 or rec.type_tag == RecorderTypeTag.SfiWallResponse
+                or rec.type_tag == RecorderTypeTag.ContinuumResponse
             ):
                 var elem_index_offset = recorder_element_index_offsets[r]
                 var elem_file_index_offset = recorder_element_file_index_offsets[r]

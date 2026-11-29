@@ -91,6 +91,14 @@ def _beam_integration_name_from_tag(integration_tag: Int) -> String:
         return "Legendre"
     if integration_tag == BeamIntegrationTag.Radau:
         return "Radau"
+    if integration_tag == BeamIntegrationTag.Trapezoidal:
+        return "Trapezoidal"
+    if integration_tag == BeamIntegrationTag.NewtonCotes:
+        return "NewtonCotes"
+    if integration_tag == BeamIntegrationTag.CompositeSimpson:
+        return "CompositeSimpson"
+    if integration_tag == BeamIntegrationTag.Custom:
+        return "Custom"
     abort("unsupported beam integration tag")
 
 

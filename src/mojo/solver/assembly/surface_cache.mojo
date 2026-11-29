@@ -1,4 +1,5 @@
 from solver.assembly.coupled_section_cache import CoupledSectionCache
+from solver.assembly.frame_mass import FrameMass
 from elements.beam_contact2d import BeamContact2D, ContactDofs, ContactVector, Point2d
 from tag_types import ElementTypeTag
 from solver.assembly.continuum_cache import ContinuumAssemblyCache
@@ -213,6 +214,7 @@ struct SurfaceAssemblyCache(Movable):
     var material_trial_time: Float64
     var coupled_sections: CoupledSectionCache
     var shell: ShellAssemblyCache
+    var frame_masses: List[FrameMass]
     var continuum: ContinuumAssemblyCache
     var sfi_wall_indices: List[Int]
     var quad_work: ParallelElementWork
@@ -233,6 +235,7 @@ struct SurfaceAssemblyCache(Movable):
         self.material_trial_time = 0.0
         self.coupled_sections = CoupledSectionCache()
         self.shell = ShellAssemblyCache()
+        self.frame_masses = []
         self.continuum = ContinuumAssemblyCache()
         self.sfi_wall_indices = []
         self.quad_work = ParallelElementWork()

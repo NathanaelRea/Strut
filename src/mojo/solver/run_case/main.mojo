@@ -1305,7 +1305,14 @@ def run_case_input(
                                 id_to_index,
                                 ndf,
                                 total_dofs,
-                                has_transformation_mpc and not stage_is_penalty,
+                                has_transformation_mpc
+                                and not stage_is_penalty
+                                and not (
+                                    len(shell_cache.continuum.joint2d_arms) > 0
+                                    and stage_analysis.type_tag == AnalysisTypeTag.StaticNonlinear
+                                    and stage_analysis.constraints_tag
+                                    == ConstraintHandlerTag.Transformation
+                                ),
                                 mpc_row_offsets,
                                 mpc_dof_pool,
                                 mpc_coeff_pool,
@@ -1319,7 +1326,14 @@ def run_case_input(
                             id_to_index,
                             ndf,
                             total_dofs,
-                            has_transformation_mpc and not stage_is_penalty,
+                            has_transformation_mpc
+                            and not stage_is_penalty
+                            and not (
+                                len(shell_cache.continuum.joint2d_arms) > 0
+                                and stage_analysis.type_tag == AnalysisTypeTag.StaticNonlinear
+                                and stage_analysis.constraints_tag
+                                == ConstraintHandlerTag.Transformation
+                            ),
                             mpc_row_offsets,
                             mpc_dof_pool,
                             mpc_coeff_pool,
@@ -1346,7 +1360,14 @@ def run_case_input(
                         id_to_index,
                         ndf,
                         total_dofs,
-                        has_transformation_mpc and not stage_is_penalty,
+                        has_transformation_mpc
+                        and not stage_is_penalty
+                        and not (
+                            len(shell_cache.continuum.joint2d_arms) > 0
+                            and stage_analysis.type_tag == AnalysisTypeTag.StaticNonlinear
+                            and stage_analysis.constraints_tag
+                            == ConstraintHandlerTag.Transformation
+                        ),
                         mpc_row_offsets,
                         mpc_dof_pool,
                         mpc_coeff_pool,
@@ -2466,6 +2487,7 @@ def run_case_input(
                 or rec.type_tag == RecorderTypeTag.QuadStrain
                 or rec.type_tag == RecorderTypeTag.QuadState
                 or rec.type_tag == RecorderTypeTag.SfiWallResponse
+                or rec.type_tag == RecorderTypeTag.ContinuumResponse
             ):
                 for eidx in range(rec.element_count):
                     var elem_id = recorder_elements_pool[rec.element_offset + eidx]

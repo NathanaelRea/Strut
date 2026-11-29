@@ -120,6 +120,11 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from beam_quadrature import (
+    CUSTOM_BEAM_RULES,
+    custom_beam_quadrature,
+    custom_beam_sections,
+)
 from direct_tcl_support import read_tcl_text
 from tcl_case_types import (
     Analysis,
@@ -203,6 +208,7 @@ OPEN_SEES_COMMAND_ALIASES = {
         "Truss": "truss",
         "truss": "truss",
         "nonlinearBeamColumn": "forceBeamColumn",
+        "elasticTimoshenkoBeam": "ElasticTimoshenkoBeam",
         "forceBeamColumn": "forceBeamColumn",
     },
     "section": {
@@ -270,10 +276,60 @@ _SYSTEM_NAME_ALIASES = {
     "Umfpack": "UmfPack",
 }
 
+_JOINT2D_RESPONSES = {
+    "node": "internalNode",
+    "internalNode": "internalNode",
+    "size": "jointSize",
+    "jointSize": "jointSize",
+    "moment": "moment",
+    "force": "moment",
+    "defo": "deformation",
+    "deformations": "deformation",
+    "deformation": "deformation",
+    "defoANDforce": "deformationANDforce",
+    "deformationANDforce": "deformationANDforce",
+    "deformationsANDforces": "deformationANDforce",
+    "stiff": "stiffness",
+    "stiffness": "stiffness",
+    "plasticRotation": "plasticRotation",
+    "plasticDeformation": "plasticRotation",
+    "damage": "damage",
+    "damages": "damage",
+    "spring": "spring",
+    "material": "spring",
+    "energy": "energy",
+    "Energy": "energy",
+}
+
+_BEAM_COLUMN_JOINT_SPRINGS = (
+    "node1barslipl",
+    "node1barslipr",
+    "node1interfaceshear",
+    "node2barslipb",
+    "node2barslipt",
+    "node2interfaceshear",
+    "node3barslipl",
+    "node3barslipr",
+    "node3interfaceshear",
+    "node4barslipb",
+    "node4barslipt",
+    "node4interfaceshear",
+    "shearpanel",
+)
+
+_BEAM_COLUMN_JOINT_RESPONSES = {
+    "externaldisplacement": "externalDisplacement",
+    "internaldisplacement": "internalDisplacement",
+    "deformation": "deformation",
+}
+
 _BEAM_INTEGRATION_MIN_POINTS = {
     "Lobatto": 2,
     "Legendre": 1,
     "Radau": 1,
+    "Trapezoidal": 2,
+    "NewtonCotes": 2,
+    "CompositeSimpson": 3,
 }
 
 
@@ -519,9 +575,13 @@ class TclStrutBuilder:
         self.nodes: dict[int, dict[str, Any]] = {}
         self.node_ndfs: dict[int, int] = {}
         self.geom_transforms: dict[int, GeomTransformDef] = {}
+        self.beam_integrations: dict[
+            int, tuple[str, tuple[int, ...], tuple[str, ...]]
+        ] = {}
         self.friction_models: dict[int, dict[str, Any]] = {}
         self.materials: list[dict[str, Any]] = []
         self.materials_by_id: dict[int, dict[str, Any]] = {}
+        self.joint_damage_models: dict[int, dict[str, Any]] = {}
         self.material_ids_by_e: dict[float, int] = {}
         self.sections: list[dict[str, Any]] = []
         self.sections_by_id: dict[int, dict[str, Any]] = {}
@@ -639,10 +699,16 @@ class TclStrutBuilder:
             "frictionModel", self._wrap_command(self._cmd_friction_model)
         )
         self.interp.createcommand(
+            "damageModel", self._wrap_command(self._cmd_damage_model)
+        )
+        self.interp.createcommand(
             "uniaxialMaterial", self._wrap_command(self._cmd_uniaxial_material)
         )
         self.interp.createcommand(
             "geomTransf", self._wrap_command(self._cmd_geom_transf)
+        )
+        self.interp.createcommand(
+            "beamIntegration", self._wrap_command(self._cmd_beam_integration)
         )
         self.interp.createcommand("block2D", self._wrap_command(self._cmd_block_2d))
         self.interp.createcommand("block3D", self._wrap_command(self._cmd_block_3d))
@@ -943,6 +1009,7 @@ class TclStrutBuilder:
         allowed_commands = {
             "algorithm",
             "analysis",
+            "beamIntegration",
             "analyze",
             "close",
             "clock",
@@ -1014,6 +1081,7 @@ class TclStrutBuilder:
             "test",
             "timeSeries",
             "frictionModel",
+            "damageModel",
             "uniaxialMaterial",
             "updateMaterialStage",
             "updateParameter",
@@ -1110,6 +1178,11 @@ class TclStrutBuilder:
             params = section.get("params", {})
             if int(params.get("base_section", -1)) == section_id:
                 params["base_section"] = new_id
+            if "mixed_sections" in params:
+                params["mixed_sections"] = [
+                    new_id if tag == section_id else tag
+                    for tag in params["mixed_sections"]
+                ]
 
     def _upsert_section(
         self, entry: dict[str, Any], *, generated: bool = False
@@ -1930,6 +2003,7 @@ class TclStrutBuilder:
             "zeroLength",
             "CoupledZeroLength",
             "zeroLengthSection",
+            "zeroLengthND",
             "twoNodeLink",
             "MVLEM",
             "SFI_MVLEM",
@@ -2106,9 +2180,15 @@ class TclStrutBuilder:
         min_points = _BEAM_INTEGRATION_MIN_POINTS.get(integration)
         if min_points is None:
             raise self._error(
-                f"{element_type} supports integration Lobatto, Legendre, or Radau",
+                f"{element_type} has an unsupported beam integration rule",
                 "element",
                 args,
+            )
+        if integration == "NewtonCotes" and num_int_pts > 10:
+            raise self._error("NewtonCotes requires at most 10 points", "element", args)
+        if integration == "CompositeSimpson" and num_int_pts % 2 == 0:
+            raise self._error(
+                "CompositeSimpson requires an odd point count", "element", args
             )
         if num_int_pts < min_points:
             raise self._error(
@@ -2939,9 +3019,11 @@ class TclStrutBuilder:
         self.nodes.clear()
         self.node_ndfs.clear()
         self.geom_transforms.clear()
+        self.beam_integrations.clear()
         self.friction_models.clear()
         self.materials.clear()
         self.materials_by_id.clear()
+        self.joint_damage_models.clear()
         self.material_ids_by_e.clear()
         self.sections.clear()
         self.sections_by_id.clear()
@@ -3074,6 +3156,19 @@ class TclStrutBuilder:
             raise self._error("fix expects a node and fixities", "fix", args)
         node_id = int(args[0])
         node = self.nodes.get(node_id)
+        if node is None:
+            for element in self.elements:
+                if element["type"] == "Joint2D" and element["center_node"] == node_id:
+                    flags = [int(value) for value in args[1:]]
+                    if len(flags) != 4 or any(flag not in (0, 1) for flag in flags):
+                        raise self._error(
+                            "Joint2D center requires four binary fixities", "fix", args
+                        )
+                    element["center_fix"] = [
+                        max(old, new)
+                        for old, new in zip(element.get("center_fix", [0] * 4), flags)
+                    ]
+                    return ""
         if node is None:
             raise self._error(f"node {node_id} not found", "fix", args)
         if len(args) != self.node_ndfs[node_id] + 1:
@@ -3932,6 +4027,45 @@ class TclStrutBuilder:
         )
         return {"values": normalized}
 
+    def _cmd_damage_model(self, *args: str) -> str:
+        model, tag, *values = args
+        measure = ""
+        if model == "NormalizedPeak" and len(values) == 3:
+            measure = values.pop().lower()
+            if measure in {"plasticdefo", "plasticstrain", "plasticdeformation"}:
+                measure = "plastic"
+            elif measure == "totalenergy":
+                measure = "energy"
+            elif measure in {"strain", "defo"}:
+                measure = "deformation"
+            if measure not in {"force", "deformation", "plastic", "energy"}:
+                raise self._error("invalid NormalizedPeak measure", "damageModel", args)
+        elif (
+            model == "HystereticEnergy"
+            and len(values) == 2
+            or model == "ParkAng"
+            and len(values) == 3
+        ):
+            pass
+        elif model == "Mehanny" and len(values) in {5, 7, 9}:
+            values = [
+                *values,
+                *({5: ["0", "0", "1", "1"], 7: ["1", "1"], 9: []}[len(values)]),
+            ]
+        else:
+            raise self._error(
+                "unsupported Joint2D damage model or argument count",
+                "damageModel",
+                args,
+            )
+        self.joint_damage_models[int(tag)] = {
+            "model": model,
+            "measure": measure,
+            "parameters": [float(v) for v in values],
+            "tcl_args": list(args),
+        }
+        return ""
+
     def _cmd_uniaxial_material(self, *args: str) -> str:
         if len(args) < 2:
             raise self._error(
@@ -4750,6 +4884,49 @@ class TclStrutBuilder:
                 args,
             )
         self._upsert_material({"id": tag, "type": mat_type, "params": params})
+        return ""
+
+    def _cmd_beam_integration(self, *args: str) -> str:
+        if len(args) < 4:
+            raise self._error(
+                "beamIntegration requires a rule, tag, and sections",
+                "beamIntegration",
+                args,
+            )
+        integration, tag = args[:2]
+        if integration in CUSTOM_BEAM_RULES:
+            try:
+                sections = custom_beam_sections(integration, args[2:])
+            except (ValueError, IndexError) as exc:
+                raise self._error(str(exc), "beamIntegration", args) from exc
+            if not 1 <= len(sections) <= 20:
+                raise self._error(
+                    "custom beam integration needs 1 to 20 sections",
+                    "beamIntegration",
+                    args,
+                )
+            self.beam_integrations[int(tag)] = (
+                "Custom",
+                sections,
+                (integration, *args[2:]),
+            )
+            return ""
+        if integration == "NewtoCotes":
+            integration = "NewtonCotes"
+        if len(args) == 4:
+            section, count = map(int, args[2:])
+            sections = (section,) * count
+        else:
+            count = int(args[2])
+            sections = tuple(map(int, args[3:]))
+            if len(sections) != count:
+                raise self._error(
+                    "beamIntegration section count does not match its section tags",
+                    "beamIntegration",
+                    args,
+                )
+        self._validate_beam_integration("beamIntegration", integration, count, args)
+        self.beam_integrations[int(tag)] = (integration, sections, ())
         return ""
 
     def _cmd_geom_transf(self, *args: str) -> str:
@@ -5789,6 +5966,104 @@ class TclStrutBuilder:
         if not args:
             raise self._error("element type is required", "element", args)
         element_type = self._normalize_alias("element", args[0])
+        if element_type in {"Joint2D", "joint2D"}:
+            damage_start = next(
+                (i for i, arg in enumerate(args) if arg.lower() == "-damage"), len(args)
+            )
+            properties, damage_args = args[:damage_start], args[damage_start + 1 :]
+            if len(properties) not in {9, 13} or len(damage_args) not in {
+                0,
+                1 if len(properties) == 9 else 5,
+            }:
+                raise self._error(
+                    "invalid Joint2D material or damage arguments", "element", args
+                )
+            mode = int(properties[-1])
+            if mode not in {0, 1, 2}:
+                raise self._error("invalid Joint2D LrgDsp", "element", args)
+            materials = [int(arg) for arg in properties[7:-1]]
+            if len(materials) == 1:
+                materials = [0, 0, 0, 0, *materials]
+            damage_tags = [int(arg) for arg in damage_args]
+            for tag in damage_tags:
+                if tag and tag not in self.joint_damage_models:
+                    raise self._error(
+                        "Joint2D damage model is undefined", "element", args
+                    )
+            # The short syntax resolves its damage tag in an inner scope and
+            # never passes that model to the joint constructor.
+            damage = (
+                [
+                    self.joint_damage_models.get(tag) if tag and material else None
+                    for tag, material in zip(damage_tags, materials)
+                ]
+                if len(damage_tags) == 5
+                else []
+            )
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": "Joint2D",
+                    "nodes": [int(arg) for arg in args[2:6]],
+                    "center_node": int(args[6]),
+                    "joint_materials": materials,
+                    "large_displacement": mode,
+                    "joint_damage": damage,
+                    "joint_damage_tags": damage_tags,
+                    "joint_damage_tcl": {
+                        str(tag): self.joint_damage_models[tag]["tcl_args"]
+                        for tag in damage_tags
+                        if tag
+                    },
+                }
+            )
+            return ""
+        if element_type == "beamColumnJoint":
+            if len(args) not in {19, 21}:
+                raise self._error(
+                    "beamColumnJoint expects an ID, four nodes, 13 uniaxial tags, and optional height and width factors",
+                    "element",
+                    args,
+                )
+            element = {
+                "id": int(args[1]),
+                "type": element_type,
+                "nodes": [int(arg) for arg in args[2:6]],
+                "joint_materials": [int(arg) for arg in args[6:19]],
+            }
+            if len(args) == 21:
+                element["height_factor"], element["width_factor"] = map(
+                    float, args[19:]
+                )
+            self.elements.append(element)
+            return ""
+        if element_type == "zeroLengthND":
+            if len(args) not in {5, 6, 12, 13}:
+                raise self._error(
+                    "zeroLengthND expects tag iNode jNode nDMatTag ?uniMatTag? ?-orient x1 x2 x3 y1 y2 y3?",
+                    "element",
+                    args,
+                )
+            tag, i_node, j_node, material = map(int, args[1:5])
+            element = {
+                "id": tag,
+                "type": element_type,
+                "nodes": [i_node, j_node],
+                "material": material,
+            }
+            index = 5
+            if len(args) in {6, 13}:
+                material_id = int(args[5])
+                if material_id in self.materials_by_id:
+                    element["uniaxial_material"] = material_id
+                index += 1
+            if index < len(args):
+                if args[index] != "-orient":
+                    raise self._error("zeroLengthND expects -orient", "element", args)
+                values = list(map(float, args[index + 1 :]))
+                element["orient"] = {"x": values[:3], "y": values[3:]}
+            self.elements.append(element)
+            return ""
         if element_type == "BeamContact2D":
             if len(args) not in {10, 11}:
                 raise self._error(
@@ -6016,6 +6291,80 @@ class TclStrutBuilder:
                 }
             )
             return ""
+        if element_type == "ElasticTimoshenkoBeam":
+            model = self._require_model("element", args)
+            is_3d = model["ndm"] == 3
+            properties = (
+                ("E", "G", "A", "J", "Iy", "Iz", "Avy", "Avz")
+                if is_3d
+                else ("E", "G", "A", "I", "Avy")
+            )
+            suffix = "3d" if is_3d else "2d"
+            option_start = next(
+                (
+                    i
+                    for i in range(4, len(args))
+                    if args[i] in {"-mass", "-cMass", "-geomNonlinear"}
+                ),
+                len(args),
+            )
+            if option_start == 6:
+                section = self.sections_by_id.get(int(args[4]))
+                if section is None or section["type"] != f"ElasticSection{suffix}":
+                    raise self._error(
+                        f"ElasticTimoshenkoBeam requires ElasticSection{suffix}",
+                        "element",
+                        args,
+                    )
+                params = section["params"].copy()
+                params["G"] = params.get("G") or 1.0
+                for axis in ("y", "z") if is_3d else ("y",):
+                    key = f"shear_rigidity_{axis}"
+                    params[key] = params.get(key) or params["G"] * params["A"]
+            elif option_start == 5 + len(properties):
+                params = dict(
+                    zip(properties, map(float, args[4 : option_start - 1]), strict=True)
+                )
+                params["shear_rigidity_y"] = params["G"] * params.pop("Avy")
+                if is_3d:
+                    params["shear_rigidity_z"] = params["G"] * params.pop("Avz")
+            else:
+                raise self._error(
+                    "ElasticTimoshenkoBeam requires a section tag or explicit properties",
+                    "element",
+                    args,
+                )
+            options = self._parse_beam_options(
+                tuple(arg for arg in args[option_start:] if arg != "-geomNonlinear"),
+                command_args=args,
+            )
+            transf_tag = int(args[option_start - 1])
+            geom = self.geom_transforms.get(transf_tag)
+            if geom is None:
+                raise self._error(
+                    f"geomTransf tag {transf_tag} not defined", "element", args
+                )
+            params["timoshenko"] = True
+            params["timoshenko_geom_nonlinear"] = (
+                "-geomNonlinear" in args[option_start:]
+            )
+            section_id = self._next_free_section_id()
+            self._upsert_section(
+                {"id": section_id, "type": f"ElasticSection{suffix}", "params": params},
+                generated=True,
+            )
+            element = {
+                "id": int(args[1]),
+                "type": f"elasticBeamColumn{suffix}",
+                "nodes": [int(args[2]), int(args[3])],
+                "section": section_id,
+                "geomTransf": geom.geom_type,
+            }
+            if geom.vecxz is not None:
+                element["vecxz"] = list(geom.vecxz)
+            element.update(options)
+            self.elements.append(element)
+            return ""
         if element_type == "elasticBeamColumn":
             model = self._require_model("element", args)
             elem_id = int(args[1])
@@ -6083,16 +6432,22 @@ class TclStrutBuilder:
             return ""
         if element_type in {
             "forceBeamColumn",
+            "elasticForceBeamColumn",
+            "mixedBeamColumn",
             "forceBeamColumnCBDI",
             "dispBeamColumn",
             "dispBeamColumnThermal",
         }:
             model = self._require_model("element", args)
             cbdi = element_type == "forceBeamColumnCBDI"
+            elastic_force = element_type == "elasticForceBeamColumn"
+            mixed = element_type == "mixedBeamColumn"
+            if elastic_force:
+                args = tuple("-cMass" if arg == "-cmass" else arg for arg in args)
             thermal = element_type == "dispBeamColumnThermal"
             output_type = (
                 "forceBeamColumn"
-                if cbdi
+                if cbdi or elastic_force or mixed
                 else "dispBeamColumn"
                 if thermal
                 else element_type
@@ -6104,7 +6459,45 @@ class TclStrutBuilder:
             integration_args = (
                 tuple(self.interp.tk.splitlist(args[5])) if len(args) >= 6 else ()
             )
-            if len(integration_args) == 3:
+            mixed_geom_nonlinear = mixed and "-geomNonlinear" in args
+            if mixed_geom_nonlinear:
+                args = tuple(arg for arg in args if arg != "-geomNonlinear")
+            mixed_rayleigh = True
+            if mixed and "-doRayleigh" in args:
+                index = args.index("-doRayleigh")
+                if index + 1 >= len(args):
+                    raise self._error(
+                        "mixedBeamColumn -doRayleigh requires a value", "element", args
+                    )
+                mixed_rayleigh = int(args[index + 1]) == 1
+                args = args[:index] + args[index + 2 :]
+            custom_quadrature: tuple[str, ...] = ()
+            nonuniform_sections: tuple[int, ...] = ()
+            integration_tag = (
+                int(args[5])
+                if len(integration_args) == 1
+                and integration_args[0].lstrip("-").isdigit()
+                else None
+            )
+            if integration_tag in self.beam_integrations and (
+                len(args) == 6 or args[6].startswith("-")
+            ):
+                transf_tag = int(args[4])
+                integration, points, custom_quadrature = self.beam_integrations[
+                    integration_tag
+                ]
+                section_id = points[0]
+                num_int_pts = len(points)
+                if custom_quadrature or any(tag != section_id for tag in points):
+                    if not mixed and not elastic_force:
+                        raise self._error(
+                            f"{element_type} requires uniform integration sections",
+                            "element",
+                            args,
+                        )
+                    nonuniform_sections = points
+                options = self._parse_beam_options(args[6:], command_args=args)
+            elif len(integration_args) == 3:
                 transf_tag = int(args[4])
                 integration, section, points = integration_args
                 section_id = int(section)
@@ -6130,7 +6523,23 @@ class TclStrutBuilder:
                 section_id = int(args[5])
                 transf_tag = int(args[6])
                 options = self._parse_beam_options(args[7:], command_args=args)
-            self._validate_beam_integration(output_type, integration, num_int_pts, args)
+            if mixed and not (
+                integration_tag in self.beam_integrations
+                and (len(args) == 6 or args[6].startswith("-"))
+            ):
+                raise self._error(
+                    "mixedBeamColumn requires a beamIntegration tag", "element", args
+                )
+            if mixed and num_int_pts > 10:
+                raise self._error(
+                    "mixedBeamColumn supports at most 10 integration points",
+                    "element",
+                    args,
+                )
+            if not custom_quadrature:
+                self._validate_beam_integration(
+                    output_type, integration, num_int_pts, args
+                )
             geom = self.geom_transforms.get(transf_tag)
             if geom is None:
                 raise self._error(
@@ -6138,6 +6547,114 @@ class TclStrutBuilder:
                 )
             ndim = int(model["ndm"])
             output_type = f"{output_type}{ndim}d"
+            if elastic_force and not nonuniform_sections:
+                source = self.sections_by_id.get(section_id)
+                if source is not None and source["type"] == f"FiberSection{ndim}d":
+                    nonuniform_sections = (section_id,) * num_int_pts
+            if nonuniform_sections:
+                point_sections = [
+                    self.sections_by_id.get(tag) for tag in nonuniform_sections
+                ]
+                if any(
+                    section is None
+                    or section["type"]
+                    not in {f"ElasticSection{ndim}d", f"FiberSection{ndim}d"}
+                    or (mixed and section["params"].get("shear_rigidity_y"))
+                    or (mixed and section["params"].get("shear_rigidity_z"))
+                    for section in point_sections
+                ):
+                    raise self._error(
+                        f"{element_type} section type is unsupported by its integration rule",
+                        "element",
+                        args,
+                    )
+                first = point_sections[0]["params"]
+                section_id = self._next_free_section_id()
+                params = {
+                    ("mixed_fiber" if mixed else "elastic_force"): True,
+                    "mixed_sections": list(nonuniform_sections),
+                    "mixed_geom_nonlinear": mixed_geom_nonlinear,
+                }
+                if custom_quadrature:
+                    rule, *quadrature_args = custom_quadrature
+                    node_i, node_j = (self.nodes[int(tag)] for tag in args[2:4])
+                    length = math.sqrt(
+                        sum(
+                            (node_j.get(axis, 0.0) - node_i.get(axis, 0.0)) ** 2
+                            for axis in ("x", "y", "z")
+                        )
+                    )
+                    try:
+                        xi, shifts, weights = custom_beam_quadrature(
+                            rule, tuple(quadrature_args), length
+                        )
+                    except (ValueError, IndexError, ArithmeticError) as exc:
+                        raise self._error(str(exc), "element", args) from exc
+                    params.update(
+                        mixed_point_locations=xi,
+                        mixed_point_shifts=shifts,
+                        mixed_point_weights=weights,
+                        mixed_quadrature_tcl=[
+                            rule,
+                            *[float(word) for word in quadrature_args],
+                        ],
+                    )
+                if ndim == 3:
+                    params.update(G=first.get("G", 0.0), J=first.get("J", 0.0))
+                self._upsert_section(
+                    {
+                        "id": section_id,
+                        "type": f"FiberSection{ndim}d",
+                        "params": params,
+                    },
+                    generated=True,
+                )
+                options.pop("cMass", None)
+            elif elastic_force or mixed:
+                sec = self.sections_by_id.get(section_id)
+                if sec is None or sec["type"] not in (
+                    {f"ElasticSection{ndim}d", f"FiberSection{ndim}d"}
+                    if mixed
+                    else {f"ElasticSection{ndim}d"}
+                ):
+                    raise self._error(
+                        f"{element_type} section type is unsupported",
+                        "element",
+                        args,
+                    )
+                if mixed and (
+                    sec["params"].get("shear_rigidity_y")
+                    or sec["params"].get("shear_rigidity_z")
+                ):
+                    raise self._error(
+                        "mixedBeamColumn requires an elastic section without shear",
+                        "element",
+                        args,
+                    )
+                section_id = self._next_free_section_id()
+                self._upsert_section(
+                    {
+                        "id": section_id,
+                        "type": sec["type"],
+                        "params": {
+                            **sec["params"],
+                            (
+                                "mixed_fiber"
+                                if mixed and sec["type"].startswith("Fiber")
+                                else "mixed_elastic"
+                                if mixed
+                                else "elastic_force"
+                            ): True,
+                            **(
+                                {"mixed_geom_nonlinear": True}
+                                if mixed_geom_nonlinear
+                                else {}
+                            ),
+                        },
+                    },
+                    generated=True,
+                )
+                options.pop("cMass", None)
             element = {
                 "id": int(args[1]),
                 "type": output_type,
@@ -6147,6 +6664,8 @@ class TclStrutBuilder:
                 "integration": integration,
                 "num_int_pts": num_int_pts,
             }
+            if mixed and not mixed_rayleigh:
+                element["doRayleigh"] = False
             if ndim == 3 and geom.vecxz is not None:
                 element["vecxz"] = list(geom.vecxz)
             # The legacy OpenSees Tcl builder constructs ForceBeamColumn3d
@@ -7003,7 +7522,18 @@ class TclStrutBuilder:
                     "reaction": "node_reaction",
                 }[kind]
                 for node_id in nodes:
-                    if node_id not in self.nodes:
+                    joint_center = any(
+                        element["type"] == "Joint2D"
+                        and element["center_node"] == node_id
+                        for element in self.elements
+                    )
+                    if joint_center and any(dof > 3 for dof in dofs):
+                        raise self._error(
+                            "Joint2D center node recorders support DOFs 1 through 3",
+                            "recorder",
+                            args,
+                        )
+                    if node_id not in self.nodes and not joint_center:
                         continue
                     recorder = {
                         "type": rec_type,
@@ -7118,6 +7648,98 @@ class TclStrutBuilder:
                     "Element recorder response is required", "recorder", args
                 )
             kind = remainder[0]
+            if (
+                kind == "material"
+                and elements
+                and all(element_by_id[e]["type"] == "zeroLengthND" for e in elements)
+            ):
+                if len(remainder) not in {2, 3}:
+                    raise self._error(
+                        "zeroLengthND material recorder requires a response",
+                        "recorder",
+                        args,
+                    )
+                material_response = remainder[1]
+                if material_response == "Tangent":
+                    material_response = "tangent"
+                for element in elements:
+                    recorder = {
+                        "type": "continuum_response",
+                        "elements": [element],
+                        "response": "material",
+                        "output": output,
+                        "raw_path": raw_file,
+                        "include_time": include_time,
+                        **sampling,
+                        "material_response": material_response,
+                    }
+                    if len(remainder) == 3:
+                        recorder["stress_components"] = int(remainder[2])
+                    if "precision" in options:
+                        recorder["precision"] = options["precision"]
+                    self._append_recorder(recorder)
+                return ""
+            if elements and all(
+                element_by_id[e]["type"] == "Joint2D" for e in elements
+            ):
+                joint_response = _JOINT2D_RESPONSES.get(kind.lstrip("-"))
+                if joint_response:
+                    for element in elements:
+                        recorder = {
+                            "type": "continuum_response",
+                            "elements": [element],
+                            "response": joint_response,
+                            "output": output,
+                            "raw_path": raw_file,
+                            "include_time": include_time,
+                            **sampling,
+                        }
+                        if joint_response == "spring":
+                            if len(remainder) != 3:
+                                raise self._error(
+                                    "Joint2D spring recorder requires a spring and response",
+                                    "recorder",
+                                    args,
+                                )
+                            recorder["component"] = int(remainder[1])
+                            recorder["material_response"] = remainder[2]
+                        if "precision" in options:
+                            recorder["precision"] = options["precision"]
+                        self._append_recorder(recorder)
+                    return ""
+            if elements and all(
+                element_by_id[e]["type"] == "beamColumnJoint" for e in elements
+            ):
+                joint_response = _BEAM_COLUMN_JOINT_RESPONSES.get(kind.lower())
+                component = None
+                if kind.lower() in _BEAM_COLUMN_JOINT_SPRINGS:
+                    joint_response = kind
+                    component = _BEAM_COLUMN_JOINT_SPRINGS.index(kind.lower()) + 1
+                    if len(remainder) != 2:
+                        raise self._error(
+                            "beamColumnJoint spring recorder requires a material response",
+                            "recorder",
+                            args,
+                        )
+                if joint_response:
+                    for element in elements:
+                        recorder = {
+                            "type": "continuum_response",
+                            "elements": [element],
+                            "response": joint_response,
+                            "output": output,
+                            "raw_path": raw_file,
+                            "include_time": include_time,
+                            **sampling,
+                        }
+                        if component is not None:
+                            recorder["component"] = component
+                            recorder["material_response"] = remainder[1]
+                        if "precision" in options:
+                            recorder["precision"] = options["precision"]
+                        self._append_recorder(recorder)
+                    return ""
+
             if elements and all(
                 element_by_id[elem]["type"] == "shell" for elem in elements
             ):
@@ -8127,7 +8749,7 @@ class TclStrutBuilder:
                 "3D beamWithHinges currently supports nodal loads", "eleLoad", args
             )
         load_type = args[idx + 1]
-        if load_type not in {"-beamUniform", "-beamThermal"}:
+        if load_type not in {"-beamUniform", "-beamPoint", "-beamThermal"}:
             raise self._error(
                 f"unsupported eleLoad type `{load_type}`", "eleLoad", args
             )
@@ -8148,6 +8770,16 @@ class TclStrutBuilder:
                     "beamThermal locations must increase", "eleLoad", args
                 )
             payload.update(temperatures=temperatures, locations=locations)
+        elif load_type == "-beamPoint":
+            components = (
+                ("py", "pz", "x", "px") if model["ndm"] == 3 else ("py", "x", "px")
+            )
+            if len(values) not in {len(components) - 1, len(components)}:
+                syntax = "Py Pz x ?Px?" if model["ndm"] == 3 else "Py x ?Px?"
+                raise self._error(f"beamPoint expects `{syntax}`", "eleLoad", args)
+            payload.update(zip(components, values))
+            if not 0.0 <= payload["x"] <= 1.0:
+                raise self._error("beamPoint x must be in [0, 1]", "eleLoad", args)
         else:
             components = ("wy", "wz", "wx") if model["ndm"] == 3 else ("wy", "wx")
             if len(values) not in {len(components) - 1, len(components)}:

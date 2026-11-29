@@ -5,6 +5,8 @@ import math
 import re
 from pathlib import Path
 
+from beam_quadrature import CUSTOM_BEAM_RULES
+
 
 def _constraints_to_fix(ndf, constraints):
     if constraints is None:
@@ -123,14 +125,19 @@ _BEAM_INTEGRATION_MIN_POINTS = {
     "Lobatto": 2,
     "Legendre": 1,
     "Radau": 1,
+    "Trapezoidal": 2,
+    "NewtonCotes": 2,
+    "CompositeSimpson": 3,
 }
 
 
 def _validate_beam_integration(elem_type, integration, num_int_pts):
     if integration not in _BEAM_INTEGRATION_MIN_POINTS:
-        raise ValueError(
-            f"{elem_type} supports integration Lobatto, Legendre, or Radau"
-        )
+        raise ValueError(f"{elem_type} has an unsupported beam integration rule")
+    if integration == "NewtonCotes" and num_int_pts > 10:
+        raise ValueError("NewtonCotes requires at most 10 points")
+    if integration == "CompositeSimpson" and num_int_pts % 2 == 0:
+        raise ValueError("CompositeSimpson requires an odd point count")
     min_points = _BEAM_INTEGRATION_MIN_POINTS[integration]
     if num_int_pts < min_points:
         raise ValueError(
@@ -1044,6 +1051,20 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
                 f.write(
                     f"recorder Element {precision_flag}-file {filename} {sampling}"
                     f"-ele {elem_id} {command}\n"
+                )
+        elif rec_type == "continuum_response":
+            output = rec.get("output", "continuum_response")
+            response = rec["response"]
+            if "material_response" in rec:
+                if response == "spring":
+                    response += " " + str(rec["component"])
+                response += " " + rec["material_response"]
+                if rec["response"] == "material" and "stress_components" in rec:
+                    response += " " + str(rec["stress_components"])
+            for elem_id in rec["elements"]:
+                f.write(
+                    f"recorder Element {precision_flag}-file {output}_ele{elem_id}.out "
+                    f"{sampling}-ele {elem_id} {response}\n"
                 )
         elif rec_type == "sfi_wall_response":
             output = rec.get("output", rec_type)
@@ -2117,6 +2138,8 @@ def main():
                 "NDFiberSection2d",
                 "NDFiberSection3d",
             ):
+                if params.get("mixed_sections"):
+                    continue
                 sec_type = sec["type"]
                 patches = params.get("patches", [])
                 layers = params.get("layers", [])
@@ -2347,14 +2370,31 @@ def main():
                 )
             integration = elem.get("integration", "Lobatto")
             num_int_pts = int(elem.get("num_int_pts", 3))
-            _validate_beam_integration(elem_type, integration, num_int_pts)
+            if integration != "Custom":
+                _validate_beam_integration(elem_type, integration, num_int_pts)
             key = (integration, elem["section"], num_int_pts)
             if key in integration_tags:
                 continue
             integration_tags[key] = next_int_tag
-            f.write(
-                f"beamIntegration {integration} {next_int_tag} {elem['section']} {num_int_pts}\n"
-            )
+            tcl_rule = "NewtoCotes" if integration == "NewtonCotes" else integration
+            if integration == "Custom":
+                fields = sec["params"].get("mixed_quadrature_tcl")
+                if not fields or fields[0] not in CUSTOM_BEAM_RULES:
+                    raise ValueError("Custom integration requires mixed_quadrature_tcl")
+                values = " ".join(format(float(field), ".17g") for field in fields[1:])
+                f.write(f"beamIntegration {fields[0]} {next_int_tag} {values}\n")
+                next_int_tag += 1
+                continue
+            point_sections = sec["params"].get("mixed_sections")
+            if point_sections:
+                if len(point_sections) != num_int_pts:
+                    raise ValueError(
+                        "mixedBeamColumn section count must match num_int_pts"
+                    )
+                arguments = " ".join(map(str, (num_int_pts, *point_sections)))
+            else:
+                arguments = f"{elem['section']} {num_int_pts}"
+            f.write(f"beamIntegration {tcl_rule} {next_int_tag} {arguments}\n")
             next_int_tag += 1
 
         ts_tags = set()
@@ -2367,8 +2407,31 @@ def main():
             _emit_damping(f, damping)
 
         # Elements (elasticBeamColumn2d, truss, zeroLength, zeroLengthSection, twoNodeLink, fourNodeQuad/bbarQuad, shell)
+        emitted_joint_damage = set()
         for elem in elements:
-            if (
+            if elem["type"] in ("elasticBeamColumn2d", "elasticBeamColumn3d") and (
+                params := sections[elem["section"]]["params"]
+            ).get("timoshenko"):
+                n1, n2 = elem["nodes"]
+                is_3d = elem["type"] == "elasticBeamColumn3d"
+                vecxz = _element_vecxz(elem, node_by_id) if is_3d else None
+                transf = transf_tags[(elem.get("geomTransf", "Linear"), vecxz)]
+                values = [params[key] for key in ("E", "G", "A")]
+                values.extend(
+                    params[key] for key in (("J", "Iy", "Iz") if is_3d else ("I",))
+                )
+                values.append(params["shear_rigidity_y"] / params["G"])
+                if is_3d:
+                    values.append(params["shear_rigidity_z"] / params["G"])
+                properties = " ".join(map(str, values))
+                nonlinear = (
+                    " -geomNonlinear" if params.get("timoshenko_geom_nonlinear") else ""
+                )
+                f.write(
+                    f"element ElasticTimoshenkoBeam {elem['id']} {n1} {n2} "
+                    f"{properties} {transf}{_element_mass_option(elem)}{nonlinear}\n"
+                )
+            elif (
                 elem["type"] == "forceBeamColumn2d"
                 and elem.get("integration") == "HingeRadau"
             ):
@@ -2449,11 +2512,27 @@ def main():
                     element_cmd = "dispBeamColumn"
                 if elem.get("thermal"):
                     element_cmd = "dispBeamColumnThermal"
+                if sec["params"].get("elastic_force"):
+                    element_cmd = "elasticForceBeamColumn"
+                if sec["params"].get("mixed_elastic") or sec["params"].get(
+                    "mixed_fiber"
+                ):
+                    element_cmd = "mixedBeamColumn"
                 if elem.get("cbdi"):
                     element_cmd = "forceBeamColumnCBDI"
+                geometry_option = (
+                    " -geomNonlinear"
+                    if sec["params"].get("mixed_geom_nonlinear")
+                    else ""
+                )
+                damping_option = ""
+                if element_cmd == "mixedBeamColumn" and not elem.get(
+                    "doRayleigh", True
+                ):
+                    damping_option = " -doRayleigh 0"
                 f.write(
                     f"element {element_cmd} {elem['id']} {n1} {n2} {transf_tag} {int_tag}"
-                    f"{_element_mass_option(elem)}\n"
+                    f"{_element_mass_option(elem)}{geometry_option}{damping_option}\n"
                 )
             elif elem["type"] == "elasticBeamColumn3d":
                 sec = sections[elem["section"]]
@@ -2498,6 +2577,53 @@ def main():
                 f.write(
                     "element CoupledZeroLength " + " ".join(map(str, values)) + "\n"
                 )
+            elif elem["type"] == "Joint2D":
+                tags = elem.get("joint_damage_tags", [])
+                for tag, args in elem.get("joint_damage_tcl", {}).items():
+                    if tag not in emitted_joint_damage:
+                        f.write("damageModel " + " ".join(args) + "\n")
+                        emitted_joint_damage.add(tag)
+                material_tags = elem["joint_materials"]
+                if len(tags) == 1:
+                    material_tags = material_tags[-1:]
+                values = [
+                    elem["id"],
+                    *elem["nodes"],
+                    elem["center_node"],
+                    *material_tags,
+                    elem.get("large_displacement", 0),
+                ]
+                if tags:
+                    values.extend(["-damage", *tags])
+                f.write("element Joint2D " + " ".join(map(str, values)) + "\n")
+                if any(elem.get("center_fix", ())):
+                    f.write(
+                        f"fix {elem['center_node']} "
+                        + " ".join(map(str, elem["center_fix"]))
+                        + "\n"
+                    )
+            elif elem["type"] == "beamColumnJoint":
+                values = [elem["id"], *elem["nodes"], *elem["joint_materials"]]
+                if "height_factor" in elem or "width_factor" in elem:
+                    values.extend(
+                        (elem.get("height_factor", 1), elem.get("width_factor", 1))
+                    )
+                f.write("element beamColumnJoint " + " ".join(map(str, values)) + "\n")
+            elif elem["type"] == "zeroLengthND":
+                n1, n2 = elem["nodes"]
+                values = [elem["id"], n1, n2, elem["material"]]
+                if "uniaxial_material" in elem:
+                    values.append(elem["uniaxial_material"])
+                orient = elem.get("orient")
+                if orient:
+                    values.extend(
+                        (
+                            "-orient",
+                            *orient.get("x", (1, 0, 0)),
+                            *orient.get("y", (0, 1, 0)),
+                        )
+                    )
+                f.write("element zeroLengthND " + " ".join(map(str, values)) + "\n")
             elif elem["type"] == "zeroLength":
                 n1, n2 = elem["nodes"]
                 mats = " ".join(str(mid) for mid in elem["materials"])

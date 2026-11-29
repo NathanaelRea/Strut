@@ -1,3 +1,7 @@
+from elements.joint_material_response import joint_uniaxial_response, joint_uniaxial_commit_energy
+from elements.joint2d import Joint2D
+from elements.beam_column_joint import BeamColumnJoint
+from materials import UniMaterialDef, UniMaterialState, uniaxial_commit, uniaxial_set_trial_strain
 from std.collections import Array, List
 from dense_linalg import lu_factorize_into, lu_solve_into
 from std.math import sqrt
@@ -140,6 +144,10 @@ comptime GAUSS_3 = 0.7745966692414834
 
 
 def continuum_nodes(kind: String) -> Int:
+    if kind == "zeroLengthND":
+        return 2
+    if kind == "beamColumnJoint" or kind == "Joint2D":
+        return 4
     if (
         kind == "quad8n"
         or kind == "stdBrick"
@@ -472,6 +480,14 @@ def continuum_plane_tangent(tangent: ContinuumTangent) -> ContinuumTangent:
 
 
 @fieldwise_init
+struct ContinuumPointSpring(Copyable, Movable):
+    var definition: UniMaterialDef
+    var state: UniMaterialState
+    var initial_stiffness: List[Float64]
+    var energy: Float64
+
+
+@fieldwise_init
 struct ContinuumElement(Copyable, Movable):
     var dofs: Int
     var components: Int
@@ -500,6 +516,9 @@ struct ContinuumElement(Copyable, Movable):
     var trial_force: List[Float64]
     var soil: Optional[ContinuumSoil]
     var stabilization: List[Float64]
+    var parallel_spring: Optional[ContinuumPointSpring]
+    var beam_column_joint: Optional[BeamColumnJoint]
+    var joint2d: Optional[Joint2D]
 
     def is_nonlinear(self) -> Bool:
         return (
@@ -508,6 +527,9 @@ struct ContinuumElement(Copyable, Movable):
             or Bool(self.j2)
             or Bool(self.drucker_prager)
             or Bool(self.soil)
+            or Bool(self.parallel_spring)
+            or Bool(self.beam_column_joint)
+            or Bool(self.joint2d)
         )
 
     def set_asd(mut self, var definition: ASDConcrete3D, length: Float64):
@@ -543,7 +565,20 @@ struct ContinuumElement(Copyable, Movable):
         self.drucker_prager = definition
         self.committed.resize(len(self.strains), DruckerPragerHistory())
 
+    def set_parallel_spring(mut self, definition: UniMaterialDef):
+        self.parallel_spring = ContinuumPointSpring(
+            definition.copy(), UniMaterialState(definition), self.stiffness.copy(), 0.0
+        )
+
     def commit(mut self):
+        if self.joint2d:
+            self.joint2d.value().commit()
+        if self.beam_column_joint:
+            self.beam_column_joint.value().commit()
+        if self.parallel_spring:
+            ref spring = self.parallel_spring.value()
+            spring.energy += joint_uniaxial_commit_energy(spring.definition, spring.state)
+            uniaxial_commit(spring.state)
         if self.soil:
             self.soil.value().commit()
         for p in range(len(self.asd_trials)):
@@ -565,6 +600,46 @@ struct ContinuumElement(Copyable, Movable):
                 self.j2_trials[p].strain[2] = self.j2_committed_thickness[p]
 
     def evaluate(mut self, u: List[Float64], tangent: Bool, dt: Float64 = 0.0) -> List[Float64]:
+        if self.joint2d:
+            var force = self.joint2d.value().evaluate(u, tangent, self.stiffness)
+            self.trial_force = force.copy()
+            return force^
+        if self.beam_column_joint:
+            var force = self.beam_column_joint.value().evaluate(u, tangent, self.stiffness)
+            self.trial_force = force.copy()
+            return force^
+        if not self.parallel_spring:
+            return self.evaluate_continuum(u, tangent, dt)
+        ref spring = self.parallel_spring.value()
+        var force: List[Float64]
+        if self.soil or self.drucker_prager or self.j2 or self.concrete_damage or self.asd:
+            force = self.evaluate_continuum(u, tangent, dt)
+        else:
+            force = _zeros(self.dofs)
+            for i in range(self.dofs):
+                for j in range(self.dofs):
+                    force[i] += spring.initial_stiffness[i * self.dofs + j] * u[j]
+            if tangent:
+                self.stiffness = spring.initial_stiffness.copy()
+        ref B = self.strains[0]
+        var offset = 2 * self.dofs
+        var deformation = 0.0
+        for i in range(self.dofs):
+            deformation += B[offset + i] * u[i]
+        uniaxial_set_trial_strain(spring.definition, spring.state, deformation)
+        for i in range(self.dofs):
+            force[i] += B[offset + i] * spring.state.sig_t
+            if tangent:
+                for j in range(self.dofs):
+                    self.stiffness[i * self.dofs + j] += (
+                        B[offset + i] * spring.state.tangent_t * B[offset + j]
+                    )
+        self.trial_force = force.copy()
+        return force^
+
+    def evaluate_continuum(
+        mut self, u: List[Float64], tangent: Bool, dt: Float64 = 0.0
+    ) -> List[Float64]:
         if self.soil:
             return self.evaluate_soil(u, tangent)
         if not self.drucker_prager and not self.j2 and not self.concrete_damage and not self.asd:
@@ -715,6 +790,41 @@ struct ContinuumElement(Copyable, Movable):
         if not self.asd or point < 0 or point >= len(self.asd_trials):
             abort("ASDConcrete3D recorder has no trial response")
         return asd_material_response(self.asd.value(), self.asd_trials[point], name, average, args)
+
+    def record_point_material(
+        mut self, response: String, component: Int, u: List[Float64]
+    ) -> List[Float64]:
+        if response == "stress" or response == "stresses":
+            var count = self.components
+            if self.soil:
+                count = component if component >= 3 and component <= 7 else 0
+            return self.response(u, 0, True, components=count)
+        if response == "strain" or response == "strains":
+            return self.response(u, 0, False)
+        if response == "tangent":
+            var constitutive = self.tangent.copy()
+            if self.drucker_prager:
+                constitutive = self.trial[0].tangent.copy()
+            elif self.soil:
+                ref soil = self.soil.value()
+                var dimensions = 2 if self.components == 3 else 3
+                constitutive = continuum_soil_tangent(
+                    soil.independent[0]
+                    .tangent(soil.pimy.value(), soil.stage) if soil.pimy else soil.dependent[0]
+                    .tangent(soil.pdmy.value(), soil.stage, dimensions),
+                    self.components,
+                )
+            var values: List[Float64] = []
+            for i in range(self.components):
+                for j in range(self.components):
+                    values.append(constitutive[i * 6 + j])
+            return values^
+        if response == "TempAndElong" and not self.soil:
+            return [0.0]
+        if self.parallel_spring:
+            ref spring = self.parallel_spring.value()
+            return joint_uniaxial_response(spring.definition, spring.state, response, spring.energy)
+        abort("unsupported zeroLengthND material recorder response " + response)
 
     def response(
         self, u: List[Float64], point: Int, stress: Bool, state: Bool = False, components: Int = 0
@@ -1156,4 +1266,128 @@ def prepare_continuum(
         [],
         soil^,
         stabilization^,
+        None,
+        None,
+        None,
+    )
+
+
+def prepare_constitutive_point(
+    dofs: Int,
+    components: Int,
+    var strain_operator: List[Float64],
+    tangent: ContinuumTangent,
+    var soil: Optional[ContinuumSoil],
+) -> ContinuumElement:
+    var stiffness = _zeros(dofs * dofs)
+    _add_energy(stiffness, strain_operator, tangent, dofs, components, 1.0)
+    if soil:
+        ref material = soil.value()
+        if material.pimy:
+            material.independent.append(PressureIndependMultiYieldState(material.pimy.value()))
+        else:
+            material.dependent.append(PressureDependMultiYieldState(material.pdmy.value()))
+    var strains: List[List[Float64]] = []
+    strains.append(strain_operator^)
+    return ContinuumElement(
+        dofs,
+        components,
+        stiffness^,
+        [],
+        _zeros(dofs),
+        _zeros(dofs),
+        strains^,
+        tangent.copy(),
+        [1.0],
+        None,
+        [],
+        [],
+        None,
+        False,
+        [],
+        [],
+        False,
+        None,
+        [],
+        [],
+        [],
+        None,
+        [],
+        [],
+        [],
+        soil^,
+        [],
+        None,
+        None,
+        None,
+    )
+
+
+def prepare_joint_element(dofs: Int, var joint: BeamColumnJoint) -> ContinuumElement:
+    return ContinuumElement(
+        dofs,
+        0,
+        _zeros(dofs * dofs),
+        [],
+        _zeros(dofs),
+        _zeros(dofs),
+        [],
+        ContinuumTangent(fill=0.0),
+        [],
+        None,
+        [],
+        [],
+        None,
+        False,
+        [],
+        [],
+        False,
+        None,
+        [],
+        [],
+        [],
+        None,
+        [],
+        [],
+        _zeros(dofs),
+        None,
+        [],
+        None,
+        joint^,
+        None,
+    )
+
+
+def prepare_joint2d_element(dofs: Int, var joint: Joint2D) -> ContinuumElement:
+    return ContinuumElement(
+        dofs,
+        0,
+        _zeros(dofs * dofs),
+        [],
+        _zeros(dofs),
+        _zeros(dofs),
+        [],
+        ContinuumTangent(fill=0.0),
+        [],
+        None,
+        [],
+        [],
+        None,
+        False,
+        [],
+        [],
+        False,
+        None,
+        [],
+        [],
+        [],
+        None,
+        [],
+        [],
+        _zeros(dofs),
+        None,
+        [],
+        None,
+        None,
+        joint^,
     )

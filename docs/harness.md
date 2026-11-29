@@ -235,6 +235,110 @@ Current limitation: `forceBeamColumn3d`/`dispBeamColumn3d` support is currently 
 - `FiberSection3d` runtime use requires positive `G` and `J` in section params.
 - 3D section recorders are available for `section_force` (`N`, `Mz`, `My`, `T`) and `section_deformation` (`eps0`, `kappa_z`, `kappa_y`, `twist`), matching OpenSees recorder ordering. For a 3D section with an additional elastic torsion response from `section Aggregator`, the final recorder column contains that response. Force-based elements add the two torsional flexibilities and displacement-based elements add the two stiffnesses.
 
+### ElasticTimoshenkoBeam
+
+Use an `elasticBeamColumn2d` or `elasticBeamColumn3d` element with the
+corresponding elastic section type. Set `timoshenko: true` in the section
+`params` and supply `G`, `shear_rigidity_y` (`G * Avy`), and in 3D
+`shear_rigidity_z` (`G * Avz`). Set `timoshenko_geom_nonlinear: true` for
+Tcl's `-geomNonlinear` option. The Tcl converter accepts explicit properties
+and references to elastic sections. The exporter emits explicit properties.
+The 3D explicit form uses the pinned Tcl binary's order
+`E G A J Iy Iz Avy Avz`.
+
+Nodal loads, `beamUniform` element loads, global and local end forces, and
+lumped or consistent mass (`rho` and `cMass` on the element) are supported.
+
+### elasticForceBeamColumn
+
+Use a `forceBeamColumn2d` or `forceBeamColumn3d` element with
+`elastic_force: true` in the section's `params`. The converter accepts
+a tagged beam integration rule, inline integration, and the legacy
+point-count syntax. A generated section can refer to elastic and fiber
+sections through `mixed_sections` in integration order. Elastic
+sections can include shear rigidity. OpenSees uses initial section
+flexibility for the element response and updates each actual section's
+material state for its recorder response. Element mass (`rho`) is
+lumped. OpenSees accepts `-cmass` and still returns lumped mass.
+
+### mixedBeamColumn
+
+Use a `forceBeamColumn2d` or `forceBeamColumn3d` element with
+`mixed_elastic: true` in the matching elastic section's `params`, or
+`mixed_fiber: true` in the matching fiber section's `params`.
+The Tcl form uses a tagged `beamIntegration` rule with sections without
+shear. A generated fiber section with `mixed_sections` lists the section
+tags for nonuniform rules, in integration order. Elastic and fiber
+sections may be mixed at different points. The Tcl spelling for the
+canonical `NewtonCotes` rule is `NewtoCotes`. `Trapezoidal`,
+`CompositeSimpson`, and the custom rules registered by the pinned
+OpenSees Tcl dispatcher are also supported. The converter stores custom
+rules as `integration: "Custom"` and places the locations, weights,
+length-dependent location terms, and original Tcl parameters in the
+generated section.
+
+External coordinate transformations support PDelta and Corotational
+response. Set `mixed_geom_nonlinear: true` for internal
+`-geomNonlinear`. Set `doRayleigh: false` on the element to exclude its
+mass and stiffness from Rayleigh damping.
+
+### zeroLengthND
+
+Use `{type: "zeroLengthND", id, nodes: [i, j], material}` with a compatible
+nD material. The element takes plane-strain material in 2D with three DOFs
+per node and three-dimensional material in 3D with six DOFs per node.
+Set `uniaxial_material` for Tcl's optional uniaxial tag. Set `orient.x`
+and `orient.y` for Tcl's six-value `-orient` option. The global force
+recorder reports both nodes' force vectors in DOF order. Tcl
+`recorder Element ... material stress|strain|tangent` records the nD
+material directly. If the nD material declines a response, OpenSees
+and Strut query the optional uniaxial spring. This includes
+`material stressStrain` and `material energy` for the elastic-perfectly
+plastic spring. Use `type: "continuum_response"`, `response: "material"`,
+and `material_response` for JSON recorders. Soil stress output can set
+`stress_components` for the optional Tcl stress width.
+
+### beamColumnJoint
+
+Use `{type: "beamColumnJoint", id, nodes: [n1, n2, n3, n4], joint_materials}`.
+Supply the 13 uniaxial material tags in Tcl command order. The node pairs
+`n1–n3` and `n2–n4` define the panel height and width. The optional
+`height_factor` and `width_factor` default to `1`. OpenSees applies them
+to the 2D kinematic interpolation and scales the corresponding bar-slip
+spring rows in 3D. The element condenses four internal displacement DOFs.
+Use nodal reaction recorders for the joint's global forces in the Tcl harness.
+Joint outputs include `externalDisplacement`, `internalDisplacement`,
+`deformation`, and the named spring responses. JSON uses
+`type: "continuum_response"` with `response` set to the Tcl response.
+For a named spring also supply its one-based `component` and
+`material_response`.
+
+### Joint2D
+
+Use `{type: "Joint2D", id, nodes: [n1, n2, n3, n4], center_node, joint_materials}`
+in a 2D model with three DOFs per exterior node. The opposing arms
+`n1–n3` and `n2–n4` must have the same midpoint. Use a fresh node tag for
+`center_node`. Supply four end spring tags followed by the panel spring
+tag. An end tag of `0` constrains its rotation. An optional four-entry
+`center_fix` array sets the fixities of the generated center's translations
+and two rotations in that order.
+
+Static analyses with Transformation support `large_displacement` modes
+`0`, `1`, and `2`. Modes `1` and `2` update the arm geometry from
+the previous step. Mode `2` also projects trial arm lengths. Record all
+four generated center DOFs with `internalNode`. Other joint outputs
+include `jointSize`, `moment`, `deformation`, `deformationANDforce`,
+`stiffness`, `plasticRotation`, `damage`, `energy`, and individual
+spring responses. Use `type: "continuum_response"` and a one-based
+`component` with `material_response` for a spring recorder.
+
+For full Tcl damage syntax, place five damage tags after `-damage`.
+The converted element's `joint_damage` contains five entries in spring
+order. Each entry is null or contains `model`, `parameters`, and (for
+NormalizedPeak) `measure`. Supported models are NormalizedPeak,
+ParkAng, HystereticEnergy, and Mehanny. The short syntax reproduces
+OpenSees' zero damage history.
+
 ## Harness Workflow
 
 1. JSON-authored cases use `scripts/json_to_tcl.py` to convert JSON models to deterministic Tcl when OpenSees reference generation is needed.
@@ -676,3 +780,13 @@ three-component `response_args` direction. The `crackStrain` and
 `crushStrain` responses take one reference length. The adjusted curve
 responses are `Te`, `Ts`, `Tq`, `Ce`, `Cs`, and `Cq`. Use
 `implexError` or `time` for the integration diagnostics.
+
+The `elem_beam_column_joint_recorders_2d` and
+`elem_beam_column_joint_recorders_3d` cases compare spring and joint recorder
+histories over cyclic loading. The `elem_beam_column_joint_fallback_3d` case
+exercises the local line search and substep cutback when the spring response
+changes rapidly.
+
+The Joint2D recorder cases cover the Transformation handler’s static
+displacement reset, both time-varying arm modes with a connected truss, and
+cyclic NormalizedPeak, ParkAng, Mehanny, and HystereticEnergy histories.
