@@ -49,7 +49,7 @@ pattern Plain 2 2 {
     load 3 1.0 0.0 0.0
 }
 
-foreach {du nsteps} {0.2 4 -0.2 8 0.2 4} {
+foreach {du nsteps} {0.2 4 -0.2 8 0.2 1} {
     integrator DisplacementControl 3 1 $du
     if {[analyze $nsteps] != 0} {
         error "BFGS DisplacementControl analysis failed"

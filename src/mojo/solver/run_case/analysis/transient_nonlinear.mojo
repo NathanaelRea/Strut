@@ -1129,7 +1129,9 @@ def _collect_transient_solver_chain(
         )
     if analysis.has_solver_chain_override or len(retry_algorithm_modes) != 1:
         return
-    if retry_algorithm_modes[0] == NonlinearAlgorithmMode.Newton:
+    if retry_algorithm_modes[0] == NonlinearAlgorithmMode.Newton or is_bfgs(
+        retry_algorithm_tags[0]
+    ):
         return
     _append_transient_solver_attempt(
         "Newton",

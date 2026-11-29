@@ -122,6 +122,7 @@ Open:
 | 2026-11-27 | SSPbrickUP tangent in reused storage, four columns at a time, same summation order. | `opensees_ssp_brick_up` 6.8 ms → 1.2 ms. | kept |
 | 2026-11-27 | PySimple1: cache the near-field reference power, simplify a drag exponent of one. | No measurable change in the kernel (1,238 → 1,250 samples). | kept, no gain |
 | 2026-11-27 | LU workspace as eager fields of the solver backend struct. | Slowed an unrelated 5 ms BandGeneral cantilever by 6%, from the changed field layout. Fixed by restoring the field offsets and creating the workspace on first use. | reverted |
+| 2026-11-28 | Reuse the factorized reference-load solution and Broyden history buffers during displacement control. Apply the projection once, after each secant correction. | `strut_parity_analysis_algo_broyden` 5.64 → 5.54 ms and `strut_parity_analysis_algo_broyden_count_one` 5.14 → 5.12 ms against `9b9fca6`. Median of 60 alternating 1t runs on one pinned CPU under load. All 12 recorder files are byte-identical. Timings overlap the BFGS build with the original Broyden loop (5.51 and 5.08 ms), so the gain from avoiding a triangular solve and allocations per correction is below measurement noise on these cases. | kept |
 
 Open:
 

@@ -683,7 +683,11 @@ def _collect_static_solver_chain(
             retry_line_search_etas,
             retry_krylov_max_dims,
         )
-    if analysis.has_solver_chain_override or len(retry_algorithm_modes) != 1:
+    if (
+        analysis.has_solver_chain_override
+        or len(retry_algorithm_modes) != 1
+        or is_bfgs(retry_algorithm_tags[0])
+    ):
         return
 
     var primary_algorithm_mode = retry_algorithm_modes[0]
@@ -2181,7 +2185,7 @@ def run_static_nonlinear_load_control(
                         )
                         if result != -1:
                             converged = result > 0
-                            step_converged_iters = result
+                            step_converged_iters = completed_updates
                             break
                 elif converged_iter and (not broyden or not refresh_tangent):
                     step_converged_iters = iter_idx + 1
@@ -4544,7 +4548,7 @@ def run_static_nonlinear_displacement_control(
                                 )
                                 if result != -1:
                                     converged = result > 0
-                                    converged_iters = result
+                                    converged_iters = iter_idx
                                     break
                         elif converged_iter and (not broyden or not refresh_tangent):
                             converged_iters = iter_idx
