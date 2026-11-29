@@ -29,8 +29,17 @@ from materials.uniaxial.py_simple1 import py_simple1_set_trial
 from materials.uniaxial.qz_simple1 import qz_simple1_set_trial
 from materials.uniaxial.hysteretic import hysteretic_asym_set_trial, hysteretic_smooth_set_trial
 from materials.uniaxial.concrete_cm import ConcreteCMTrial
+from materials.uniaxial.mod_imk_pinching import ModIMKPinchingParameters
+from materials.uniaxial.steel_brb import SteelBRBBranch
 from materials.uniaxial.steel_mpf import SteelMPFPoint
-from materials.uniaxial.steel02 import _steel02_set_trial
+from materials.uniaxial.additional_dampers import (
+    bilinear_oil_damper_set_trial,
+    coulomb_damper_set_trial,
+    hertzdamp_set_trial,
+    maxwell_set_trial,
+)
+from materials.uniaxial.confined_concrete01_trial import confined_concrete01_set_trial
+from materials.uniaxial.steel02 import _steel02_set_trial, steel02_set_trial_at_yield
 from materials.uniaxial.steel01_thermal import steel01_thermal_set_trial
 from materials.uniaxial.tz_simple1 import tz_simple1_set_trial
 from materials.uniaxial.viscous_damper import _viscous_damper_set_trial
@@ -234,6 +243,27 @@ def _set_trial_component(
     if mat_def.mat_type == UniMaterialTypeTag.Concrete01:
         uniaxial_set_trial_strain_concrete01(mat_def, state, eps)
         return
+    if mat_def.mat_type == UniMaterialTypeTag.Concrete07:
+        var committed = state.concrete07[0]
+        ref history = state.concrete07[1]
+        history.reset_from_commit(committed)
+        history.evaluate(
+            mat_def.concrete07_params(), eps, state.eps_c, state.sig_c, state.tangent_c
+        )
+        state.eps_t = history.strain
+        state.sig_t = history.stress
+        state.tangent_t = history.tangent
+        return
+    if mat_def.mat_type == UniMaterialTypeTag.ConfinedConcrete01:
+        confined_concrete01_set_trial(mat_def, state, eps)
+        return
+    if mat_def.mat_type == UniMaterialTypeTag.Steel02Fatigue:
+        var fatigue = state.steel02_fatigue[0]
+        steel02_set_trial_at_yield(mat_def, state, eps, mat_def.p0 * (1.0 - fatigue.reduction))
+        if fatigue.cycles.failed:
+            state.sig_t *= 1.0e-8
+            state.tangent_t *= 1.0e-8
+        return
     if mat_def.mat_type == UniMaterialTypeTag.Steel02:
         if not mat_def.fatigue.enabled:
             uniaxial_set_trial_strain_steel02(mat_def, state, eps)
@@ -280,6 +310,15 @@ def _set_trial_component(
         return
     if mat_def.mat_type == UniMaterialTypeTag.ENT:
         ent_set_trial(mat_def, state, eps)
+        return
+    if mat_def.mat_type == UniMaterialTypeTag.ModIMKPinching:
+        state.mod_imk_pinching[1] = state.mod_imk_pinching[0]
+        ref history = state.mod_imk_pinching[1]
+        var params = ModIMKPinchingParameters(mat_def.parameters.value()[])
+        history.evaluate(params, eps, state.mod_imk_pinching_has_commit)
+        state.eps_t = history.strain
+        state.sig_t = history.stress
+        state.tangent_t = history.tangent
         return
     if mat_def.mat_type == UniMaterialTypeTag.ModIMKPeakOriented:
         state.imk_peak_history[1] = state.imk_peak_history[0]
@@ -341,7 +380,10 @@ def _set_trial_component(
         state.sig_t = response[0]
         state.tangent_t = response[1]
         return
-    if mat_def.mat_type == UniMaterialTypeTag.Pinching4:
+    if (
+        mat_def.mat_type == UniMaterialTypeTag.Pinching4
+        or mat_def.mat_type == UniMaterialTypeTag.BarSlip
+    ):
         var response = state.pinching4[0].evaluate(eps, state.eps_c, state.sig_c)
         state.eps_t = eps
         state.sig_t = response[0]
@@ -364,6 +406,58 @@ def _set_trial_component(
         state.eps_t = response[0]
         state.sig_t = response[1]
         state.tangent_t = response[2]
+        return
+    if mat_def.mat_type == UniMaterialTypeTag.RambergOsgoodSteel:
+        state.ramberg_osgood[1] = state.ramberg_osgood[0]
+        var response = state.ramberg_osgood[1].evaluate(
+            mat_def.p0,
+            mat_def.p1,
+            mat_def.p2,
+            mat_def.p3,
+            eps,
+            state.eps_c,
+            state.sig_c,
+        )
+        state.eps_t = eps
+        state.sig_t = response[0]
+        state.tangent_t = response[1]
+        return
+    if mat_def.mat_type == UniMaterialTypeTag.SteelBRB:
+        state.steel_brb[1] = state.steel_brb[0]
+        var tensile = SteelBRBBranch(mat_def.p2, mat_def.p3, mat_def.p4, mat_def.p5)
+        var compressive = SteelBRBBranch(mat_def.p6, mat_def.p7, mat_def.p8, mat_def.p9)
+        var response = state.steel_brb[1].evaluate(
+            mat_def.p0,
+            mat_def.p1,
+            tensile,
+            compressive,
+            mat_def.p10,
+            eps - state.eps_c,
+            state.sig_c,
+        )
+        state.eps_t = eps
+        state.sig_t = response[0]
+        state.tangent_t = response[1]
+        return
+    if mat_def.mat_type == UniMaterialTypeTag.SteelMP:
+        state.steel_mp[1] = state.steel_mp[0]
+        state.eps_t = eps
+        if abs(eps - state.eps_c) > 2.220446049250313e-16:
+            var response = state.steel_mp[1].evaluate(
+                mat_def.p0,
+                mat_def.p1,
+                mat_def.p2,
+                mat_def.p3,
+                mat_def.p4,
+                mat_def.p5,
+                mat_def.p6,
+                mat_def.p7,
+                eps,
+                state.eps_c,
+                state.sig_c,
+            )
+            state.sig_t = response[0]
+            state.tangent_t = response[1]
         return
     if mat_def.mat_type == UniMaterialTypeTag.BoucWen:
         bouc_wen_set_trial(mat_def, state, eps)
@@ -438,6 +532,21 @@ def _set_trial_with_rate(
 ):
     if mat_def.mat_type == UniMaterialTypeTag.Elastic:
         uniaxial_set_trial_strain_elastic(mat_def, state, eps, strain_rate)
+    elif mat_def.mat_type == UniMaterialTypeTag.BilinearOilDamper:
+        bilinear_oil_damper_set_trial(mat_def, state, eps, strain_rate, dt)
+    elif mat_def.mat_type == UniMaterialTypeTag.Hertzdamp:
+        hertzdamp_set_trial(mat_def, state, eps, strain_rate)
+    elif mat_def.mat_type == UniMaterialTypeTag.Maxwell:
+        maxwell_set_trial(mat_def, state, eps, dt)
+    elif mat_def.mat_type == UniMaterialTypeTag.CoulombDamper:
+        coulomb_damper_set_trial(mat_def, state, eps, strain_rate)
+    elif mat_def.mat_type == UniMaterialTypeTag.ViscoelasticGap:
+        state.eps_t = eps
+        state.sig_t = 0.0
+        state.tangent_t = 0.0
+        if eps < mat_def.p2:
+            state.sig_t = mat_def.p0 * (eps - mat_def.p2) + mat_def.p1 * strain_rate
+            state.tangent_t = mat_def.p0
     elif mat_def.mat_type == UniMaterialTypeTag.ViscousDamper:
         uniaxial_set_trial_strain_viscous_damper(mat_def, state, eps, strain_rate, dt)
     elif mat_def.mat_type == UniMaterialTypeTag.ElasticMultiLinear:
@@ -484,6 +593,13 @@ def _set_composite_child(
     children[index].eps_t = response[0]
     children[index].sig_t = response[1]
     children[index].tangent_t = response[2]
+    children[index].damping_tangent = _composite_damping_tangent(
+        component.definition.mat_type,
+        definitions,
+        children,
+        index + 1,
+        index + 1 + component.descendants,
+    )
 
 
 def _series_flexibility(tangent: Float64) -> Float64:
@@ -544,6 +660,9 @@ def _composite_response(
 ) -> Tuple[Float64, Float64, Float64]:
     if material.mat_type == UniMaterialTypeTag.Series:
         return _series_response(material, definitions, children, start, end, previous, eps, dt)
+    if material.mat_type == UniMaterialTypeTag.Damper:
+        _set_composite_child(definitions, children, start, strain_rate, 0.0, dt)
+        return (eps, children[start].sig_t, 0.0)
     if material.mat_type == UniMaterialTypeTag.TensionOnly:
         _set_composite_child(definitions, children, start, eps, strain_rate, dt)
         return children[start].tension_only_response()
@@ -617,6 +736,25 @@ def initialize_composite_response(
     state.tangent_c = state.tangent_t
 
 
+def _composite_damping_tangent(
+    tag: Int,
+    definitions: List[ParallelComponent],
+    states: List[UniMaterialLeafState],
+    start: Int,
+    end: Int,
+) -> Float64:
+    if tag == UniMaterialTypeTag.Damper:
+        return states[start].tangent_t
+    if tag != UniMaterialTypeTag.Parallel:
+        return 0.0
+    var result = 0.0
+    var i = start
+    while i < end:
+        result += definitions[i].factor * states[i].damping_tangent
+        i += definitions[i].descendants + 1
+    return result
+
+
 def _set_trial_material(
     mat_def: UniMaterialDef,
     mut state: UniMaterialState,
@@ -645,9 +783,22 @@ def _set_trial_material(
     state.eps_t = response[0]
     state.sig_t = response[1]
     state.tangent_t = response[2]
+    state.damping_tangent = _composite_damping_tangent(
+        mat_def.mat_type, definitions, children, 0, len(definitions)
+    )
 
 
-def uniaxial_set_trial_strain(mat_def: UniMaterialDef, mut state: UniMaterialState, eps: Float64):
+def uniaxial_set_trial_strain[
+    combined_response: Bool = False
+](mat_def: UniMaterialDef, mut state: UniMaterialState, eps: Float64):
+    comptime if combined_response:
+        if (
+            mat_def.mat_type == UniMaterialTypeTag.Concrete07
+            and not state.min_max
+            and not state.fatigue.params.enabled
+        ):
+            var zero = state.concrete07[0].crack_closure_zero
+            state.concrete07[1].crack_closure_zero = zero
     uniaxial_set_trial_strain_rate(mat_def, state, eps, 0.0, 0.0)
 
 
@@ -672,13 +823,25 @@ def _commit_point[keep_fatigue_stress: Bool = False](mut state: UniMaterialPoint
                 state.sig_t *= 1.0e-8
             state.tangent_t = 1.0e-8 * state.fatigue.initial_tangent
             return
+    if len(state.steel02_fatigue) != 0:
+        ref fatigue = state.steel02_fatigue[0]
+        if fatigue.cycles.failed:
+            return
+        fatigue.commit(state.eps_t, state.sig_t)
+        if fatigue.cycles.failed:
+            state.sig_t *= 1.0e-8
+            state.tangent_t *= 1.0e-8
+            return
     if state.ratchet:
         state.ratchet.value().commit(state.eps_t, state.eps_c)
     if state.material_type == UniMaterialTypeTag.MultiLinear:
         state.multilinear.commit(state.eps_t, state.sig_t)
     if state.material_type == UniMaterialTypeTag.ElasticPPGap:
         state.gap_history[0].commit(state.eps_t, state.sig_t)
-    if state.material_type == UniMaterialTypeTag.Pinching4:
+    if (
+        state.material_type == UniMaterialTypeTag.Pinching4
+        or state.material_type == UniMaterialTypeTag.BarSlip
+    ):
         state.pinching4[0].commit()
     if state.material_type == UniMaterialTypeTag.ReinforcingSteel:
         state.reinforcing_steel[0].commit()
@@ -688,6 +851,14 @@ def _commit_point[keep_fatigue_stress: Bool = False](mut state: UniMaterialPoint
         state.concrete06[0] = state.concrete06[1]
     if state.material_type == UniMaterialTypeTag.Steel4:
         state.steel4[0].commit()
+    if state.material_type == UniMaterialTypeTag.RambergOsgoodSteel:
+        state.ramberg_osgood[0] = state.ramberg_osgood[1]
+    if state.material_type == UniMaterialTypeTag.Concrete07:
+        state.concrete07[0] = state.concrete07[1]
+    if state.material_type == UniMaterialTypeTag.SteelBRB:
+        state.steel_brb[0] = state.steel_brb[1]
+    if state.material_type == UniMaterialTypeTag.SteelMP:
+        state.steel_mp[0] = state.steel_mp[1]
     if state.material_type == UniMaterialTypeTag.BoucWen:
         state.bouc_wen[0] = state.bouc_wen[1]
     if state.material_type == UniMaterialTypeTag.SelfCentering:
@@ -700,6 +871,9 @@ def _commit_point[keep_fatigue_stress: Bool = False](mut state: UniMaterialPoint
     ):
         state.imk[0].commit()
     state.wall_history.commit()
+    if len(state.mod_imk_pinching) != 0:
+        state.mod_imk_pinching[0] = state.mod_imk_pinching[1]
+        state.mod_imk_pinching_has_commit = True
     if len(state.imk_peak_history) != 0:
         state.imk_peak_history[0] = state.imk_peak_history[1]
         state.imk_peak_has_commit = True
@@ -730,6 +904,7 @@ def _commit_point[keep_fatigue_stress: Bool = False](mut state: UniMaterialPoint
     if state.has_py_tz_qz:
         state.py_tz_qz.commit()
 
+    state.coulomb_flips = 0
     state.vd_vel_c = state.vd_vel_t
     state.vd_pugr_c = state.vd_pugr_t
     state.vd_nugr_c = state.vd_nugr_t
@@ -738,9 +913,20 @@ def _commit_point[keep_fatigue_stress: Bool = False](mut state: UniMaterialPoint
 def _revert_point(mut state: UniMaterialPointState):
     if state.fatigue.failed or state.retain_trial_response:
         return
+    if state.material_type == UniMaterialTypeTag.RambergOsgoodSteel:
+        state.ramberg_osgood[1] = state.ramberg_osgood[0]
+    if state.material_type == UniMaterialTypeTag.Concrete07:
+        state.concrete07[1] = state.concrete07[0]
+    if state.material_type == UniMaterialTypeTag.SteelMP:
+        state.steel_mp[1] = state.steel_mp[0]
+    if len(state.steel02_fatigue) != 0:
+        state.steel02_fatigue[0].revert()
     if state.ratchet:
         state.ratchet.value().revert()
-    if state.material_type == UniMaterialTypeTag.Pinching4:
+    if (
+        state.material_type == UniMaterialTypeTag.Pinching4
+        or state.material_type == UniMaterialTypeTag.BarSlip
+    ):
         state.pinching4[0].revert()
     if state.material_type == UniMaterialTypeTag.ReinforcingSteel:
         state.reinforcing_steel[0].revert()
@@ -758,6 +944,8 @@ def _revert_point(mut state: UniMaterialPointState):
     ):
         state.imk[0].revert()
     state.wall_history.revert()
+    if len(state.mod_imk_pinching) != 0:
+        state.mod_imk_pinching[1] = state.mod_imk_pinching[0]
     if len(state.imk_peak_history) != 0:
         state.imk_peak_history[1] = state.imk_peak_history[0]
     state.eps_t = state.eps_c
@@ -789,7 +977,10 @@ def _revert_point(mut state: UniMaterialPointState):
         state.py_tz_qz.revert_trial()
 
     state.vd_vel_t = state.vd_vel_c
-    state.vd_pugr_t = state.vd_pugr_c
+    if state.material_type != UniMaterialTypeTag.Hertzdamp:
+        state.vd_pugr_t = state.vd_pugr_c
+    state.coulomb_flips = 0
+    state.damping_tangent = 0.0
     state.vd_nugr_t = state.vd_nugr_c
 
 

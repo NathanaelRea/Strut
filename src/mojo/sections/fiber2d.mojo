@@ -1388,7 +1388,7 @@ def _fiber_section2d_apply_other_nonlinear_fallback_from_offset(
                 mat, state, strain, thermal.temperature_at(y_rel + sec_def.y_bar)
             )
         else:
-            uniaxial_set_trial_strain(mat, state, strain)
+            uniaxial_set_trial_strain[combined_response=True](mat, state, strain)
         var fs = state.sig_t * area
         var ks = state.tangent_t * area
         axial_force += fs

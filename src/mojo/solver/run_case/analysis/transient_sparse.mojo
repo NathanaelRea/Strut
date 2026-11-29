@@ -53,6 +53,7 @@ struct TransientSparseMatrices(Movable):
     var updating_shell_masses: List[ShellMass]
     var c_zero_length: List[Float64]
     var c_coupled: List[Float64]
+    var c_trial_material: List[Float64]
     var penalty: PenaltyConstraints
     var supports: SupportKinematics
     var support_k_current: List[Float64]
@@ -100,6 +101,7 @@ struct TransientSparseMatrices(Movable):
         self.updating_shell_masses = []
         self.c_zero_length = []
         self.c_coupled = []
+        self.c_trial_material = []
         self.penalty = PenaltyConstraints()
         self.supports = SupportKinematics([], [], [], 0, [])
         self.support_k_current = []
@@ -248,6 +250,8 @@ struct TransientSparseMatrices(Movable):
             value += stiffness_scale * self.k_zero_length_damp[s]
         if self.has_effective_damping:
             value += damping_scale * self.damping_value(s)
+        if damping_scale != 0.0 and len(self.c_trial_material) != 0:
+            value += damping_scale * self.c_trial_material[s]
         value += mass_scale * self.mass[s]
         if len(self.penalty.stiffness) > 0:
             value += self.penalty.stiffness[s]

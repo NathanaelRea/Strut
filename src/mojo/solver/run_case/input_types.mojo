@@ -32,8 +32,10 @@ from elements.multi_fp_2d import MultiFP2dParameters, MultiFPGeometry
 from elements.rubber_bearing import RubberBearingParameters
 from elements.mvlem import MVLEMFiber, MVLEMGeometry
 from json_native import JsonDocument, JsonValueTag
+from solver.run_case.confined_concrete_input import read_confined_concrete
 from materials.uniaxial.core import UniMaterialDef
 from materials.uniaxial.reinforcing_steel import ReinforcingSteelHistory
+from materials.uniaxial.bar_slip import bar_slip_backbone
 from materials.uniaxial.pinching4 import Pinching4History
 from materials.uniaxial.multilinear import StressStrainPoint, elastic_multilinear_response
 from strut_io import CaseSourceInfo, read_text_native
@@ -2324,6 +2326,233 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
         var definition = UniMaterialDef(UniMaterialTypeTag.Steel4, values[1], 0.0, 0.0, 0.0)
         definition.parameters = ArcPointer(values^)
         return definition^
+    if kind == "ModIMKPinching":
+        var values = _read_material_values(doc, params, kind, 26, 27)
+        if len(values) == 26:
+            values.append(0.0)
+        var stiffness = values[0] * (1.0 + values[26])
+        var definition = UniMaterialDef(UniMaterialTypeTag.ModIMKPinching, stiffness, 0.0, 0.0, 0.0)
+        definition.parameters = ArcPointer(values^)
+        return definition^
+    if kind == "Bilin02":
+        var values = _read_material_values(doc, params, kind, 23, 24)
+        var parameters = Array[Float64, 24](fill=0.0)
+        for i in range(len(values)):
+            parameters[i] = values[i]
+        var definition = UniMaterialDef(UniMaterialTypeTag.Bilin, parameters)
+        definition.bilin.update_capping_slope = False
+        return definition^
+    if kind == "RambergOsgoodSteel":
+        return UniMaterialDef(
+            UniMaterialTypeTag.RambergOsgoodSteel,
+            _required_material_param(doc, params, "Fy"),
+            _required_material_param(doc, params, "E0"),
+            _required_material_param(doc, params, "a"),
+            _required_material_param(doc, params, "n"),
+        )
+    if kind == "ViscousDamper":
+        var exponent = _required_material_param(doc, params, "alpha")
+        return UniMaterialDef(
+            UniMaterialTypeTag.ViscousDamper,
+            _required_material_param(doc, params, "K"),
+            _required_material_param(doc, params, "C"),
+            1.0 if exponent < 0.0 else exponent,
+            _json_get_float(doc, params, "LGap", 0.0),
+            _json_get_float(doc, params, "NM", 1.0),
+            _json_get_float(doc, params, "RelTol", 1.0e-6),
+            _json_get_float(doc, params, "AbsTol", 1.0e-10),
+            _json_get_float(doc, params, "MaxHalf", 15.0),
+            0.0,
+            0.0,
+            0.0,
+        )
+    if kind == "BilinearOilDamper":
+        return UniMaterialDef(
+            UniMaterialTypeTag.BilinearOilDamper,
+            _required_material_param(doc, params, "K"),
+            _required_material_param(doc, params, "C"),
+            _json_get_float(doc, params, "Fr", 1.0),
+            max(_json_get_float(doc, params, "p", 1.0), 0.0),
+            _json_get_float(doc, params, "LGap", 0.0),
+            _json_get_float(doc, params, "NM", 1.0),
+            _json_get_float(doc, params, "RelTol", 1.0e-6),
+            _json_get_float(doc, params, "AbsTol", 1.0e-10),
+            _json_get_float(doc, params, "MaxHalf", 15.0),
+            0.0,
+            0.0,
+        )
+    if kind == "Maxwell" or kind == "MaxwellMaterial":
+        var exponent = _required_material_param(doc, params, "alpha")
+        return UniMaterialDef(
+            UniMaterialTypeTag.Maxwell,
+            _required_material_param(doc, params, "K"),
+            _required_material_param(doc, params, "C"),
+            1.0 if exponent < 0.0 else exponent,
+            _required_material_param(doc, params, "L"),
+            1.0 if _json_get_bool(doc, params, "returnD", False) else 0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        )
+    if kind == "Hertzdamp" or kind == "HertzDamp":
+        return UniMaterialDef(
+            UniMaterialTypeTag.Hertzdamp,
+            _required_material_param(doc, params, "Kh"),
+            _required_material_param(doc, params, "xiNorm"),
+            -abs(_required_material_param(doc, params, "gap")),
+            _json_get_float(doc, params, "n", 1.5),
+        )
+    if kind == "CoulombDamper":
+        var method = _json_get_int(doc, params, "method", 1)
+        if method < 1 or method > 3:
+            raise Error("CoulombDamper method must be 1, 2, or 3")
+        return UniMaterialDef(
+            UniMaterialTypeTag.CoulombDamper,
+            _required_material_param(doc, params, "Tangent"),
+            _required_material_param(doc, params, "FrictionForce"),
+            _json_get_float(doc, params, "tol", 1.0e-6),
+            _json_get_float(doc, params, "dampOutTangent", 1.0),
+            Float64(method),
+            Float64(_json_get_int(doc, params, "numFlipped", 2)),
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        )
+    if kind == "ViscoelasticGap":
+        return UniMaterialDef(
+            UniMaterialTypeTag.ViscoelasticGap,
+            _required_material_param(doc, params, "K"),
+            _required_material_param(doc, params, "C"),
+            -abs(_required_material_param(doc, params, "gap")),
+            0.0,
+        )
+    if kind == "BarSlip":
+        var inputs = _read_material_values(doc, params, kind, 10)
+        var bond = _json_get_string(doc, params, "bond", "")
+        if bond != "strong" and bond != "weak":
+            raise Error("BarSlip bond must be strong or weak")
+        var location = _json_get_string(doc, params, "location", "")
+        if location != "beamtop" and location != "beambottom" and location != "column":
+            raise Error("BarSlip location must be beamtop, beambottom, or column")
+        var damage = _json_get_string(doc, params, "damage", "damage1")
+        var damage_mode = 1
+        if damage == "nodamage":
+            damage_mode = 0
+        elif damage == "damage2":
+            damage_mode = 2
+        elif damage != "damage1":
+            raise Error("Unknown BarSlip damage mode")
+        var unit = _json_get_string(doc, params, "unit", "")
+        var units: List[String] = ["", "mpa", "psi", "pa", "psf", "ksi", "ksf"]
+        var unit_code = -1
+        for i in range(len(units)):
+            if units[i] == unit:
+                unit_code = i
+                break
+        if unit_code < 0:
+            raise Error("Unknown BarSlip unit")
+        if unit_code == 0 and _json_has_key(doc, params, "damage"):
+            raise Error("BarSlip requires explicit units with a damage option")
+        var values = bar_slip_backbone(
+            inputs, bond == "weak", location == "column", damage_mode, unit_code
+        )
+        var history = Pinching4History(values, False, damage_mode)
+        var definition = UniMaterialDef(
+            UniMaterialTypeTag.BarSlip, history.initial_tangent, 0.0, Float64(damage_mode), 0.0
+        )
+        definition.parameters = ArcPointer(values^)
+        return definition^
+    if kind == "Concrete07":
+        return UniMaterialDef(
+            UniMaterialTypeTag.Concrete07,
+            _required_material_param(doc, params, "fpc"),
+            _required_material_param(doc, params, "epsc0"),
+            _required_material_param(doc, params, "Ec"),
+            _required_material_param(doc, params, "fpt"),
+            _required_material_param(doc, params, "epst0"),
+            _required_material_param(doc, params, "xcrp"),
+            _required_material_param(doc, params, "xcrn"),
+            _required_material_param(doc, params, "r"),
+            0.0,
+            0.0,
+            0.0,
+        )
+    if kind == "ConfinedConcrete01":
+        return read_confined_concrete(doc, params)
+    if kind == "Steel02Fatigue":
+        var node = _json_require_key(doc, params, "values")
+        var count = _json_expect_array_len(doc, node, "Steel02Fatigue values")
+        if count != 9 and count != 12 and count != 16 and count != 17:
+            raise Error("Steel02Fatigue expects 9, 12, 16 or 17 values")
+        var values = _read_material_values(doc, params, kind, count)
+        var steel: List[Float64] = [15.0, 0.925, 0.15, 0.0, 1.0, 0.0, 1.0]
+        var fatigue_start = 3
+        if count >= 12:
+            for i in range(3):
+                steel[i] = values[3 + i]
+            fatigue_start = 6
+        if count >= 16:
+            for i in range(4):
+                steel[3 + i] = values[6 + i]
+            fatigue_start = 10
+        var definition = UniMaterialDef(
+            UniMaterialTypeTag.Steel02Fatigue,
+            values[0],
+            values[1],
+            values[2],
+            steel[0],
+            steel[1],
+            steel[2],
+            steel[3],
+            steel[4],
+            steel[5],
+            steel[6],
+            values[16] if count == 17 else 0.0,
+        )
+        var fatigue_values: List[Float64] = [
+            values[fatigue_start],
+            values[fatigue_start + 1],
+            values[fatigue_start + 2],
+            values[fatigue_start + 4],
+            values[fatigue_start + 5],
+        ]
+        definition.parameters = ArcPointer(fatigue_values^)
+        return definition^
+    if kind == "SteelBRB":
+        return UniMaterialDef(
+            UniMaterialTypeTag.SteelBRB,
+            _required_material_param(doc, params, "E"),
+            _required_material_param(doc, params, "sigmaY0"),
+            _required_material_param(doc, params, "sigmaY_T"),
+            _required_material_param(doc, params, "alpha_T"),
+            _required_material_param(doc, params, "beta_T"),
+            _required_material_param(doc, params, "delta_T"),
+            _required_material_param(doc, params, "sigmaY_C"),
+            _required_material_param(doc, params, "alpha_C"),
+            _required_material_param(doc, params, "beta_C"),
+            _required_material_param(doc, params, "delta_C"),
+            _json_get_float(doc, params, "Tol", 1.0e-14),
+        )
+    if kind == "SteelMP":
+        return UniMaterialDef(
+            UniMaterialTypeTag.SteelMP,
+            _required_material_param(doc, params, "Fy"),
+            _required_material_param(doc, params, "E0"),
+            _required_material_param(doc, params, "b"),
+            _json_get_float(doc, params, "R0", 20.0),
+            _json_get_float(doc, params, "cR1", 18.5),
+            _json_get_float(doc, params, "cR2", 0.15),
+            _json_get_float(doc, params, "a1", 0.0),
+            _json_get_float(doc, params, "a2", 0.0),
+            0.0,
+            0.0,
+            0.0,
+        )
     if kind == "BoucWen":
         return UniMaterialDef(
             UniMaterialTypeTag.BoucWen,
@@ -4129,6 +4358,22 @@ def parse_case_input_native_from_source(
                 or parsed.type == "Concrete04"
                 or parsed.type == "Concrete06"
                 or parsed.type == "Steel4"
+                or parsed.type == "ModIMKPinching"
+                or parsed.type == "Bilin02"
+                or parsed.type == "RambergOsgoodSteel"
+                or parsed.type == "BilinearOilDamper"
+                or parsed.type == "CoulombDamper"
+                or parsed.type == "Hertzdamp"
+                or parsed.type == "Maxwell"
+                or parsed.type == "MaxwellMaterial"
+                or parsed.type == "HertzDamp"
+                or parsed.type == "ViscoelasticGap"
+                or parsed.type == "BarSlip"
+                or parsed.type == "Concrete07"
+                or parsed.type == "ConfinedConcrete01"
+                or parsed.type == "Steel02Fatigue"
+                or parsed.type == "SteelBRB"
+                or parsed.type == "SteelMP"
                 or parsed.type == "BoucWen"
                 or parsed.type == "SelfCentering"
                 or parsed.type == "HystereticSM"

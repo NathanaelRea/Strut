@@ -1225,7 +1225,10 @@ class TclStrutBuilder:
             )
         if mat_type in {"Steel01", "Steel02", "SteelMPF"}:
             return float(params["E0"])
-        if mat_type in {"Bilin", "ModIMKPeakOriented"}:
+        if mat_type == "ModIMKPinching":
+            values = params["values"]
+            return values[0] * (1.0 + (values[26] if len(values) == 27 else 0.0))
+        if mat_type in {"Bilin", "Bilin02", "ModIMKPeakOriented"}:
             values = params["values"]
             return values[0] * (1.0 + (values[23] if len(values) == 24 else 0.0))
         if mat_type == "Hysteretic":
@@ -1245,6 +1248,59 @@ class TclStrutBuilder:
             )
         if mat_type == "Steel4":
             return params["values"][1]
+        if mat_type == "RambergOsgoodSteel":
+            return params["E0"]
+        if mat_type == "ViscoelasticGap":
+            return 0.0
+        if mat_type == "BarSlip":
+            fc, fy, elastic, _, _, diameter, _, bars, width, depth = params["values"]
+            fc = abs(fc)
+            unit = params.get("unit", "psi" if fc >= 1000 else "mpa")
+            multipliers = {
+                "mpa": (1.8, 2.2, 145.0),
+                "psi": (10.0, 13.0, 1.0)
+                if params["bond"] == "weak"
+                else (21.0, 26.0, 1.0),
+                "pa": (56.92, 69.57, 0.000145),
+                "psf": (252.0, 312.0, 0.00694),
+                "ksi": (0.66, 0.82, 1000.0),
+                "ksf": (7.92, 9.84, 6.94),
+            }
+            tension, compression, to_psi = multipliers[unit]
+            area = math.pi * diameter**2 / 4.0
+            steel_area = area * int(bars)
+            lever_arm = 0.75 if params["location"] == "column" else 0.85
+            beta1 = 0.85 - min(max((to_psi * fc - 4000.0) * 0.05 / 1000.0, 0.0), 0.2)
+            factor = 1 + (0.85 * fc * depth * width * 2 * (1 - lever_arm)) / (
+                elastic
+                * steel_area
+                * 0.003
+                * beta1
+                * (1 - 0.1 * depth * beta1 / (2 * depth * (1 - lever_arm)))
+            )
+            return (
+                2
+                * elastic
+                * math.sqrt(fc)
+                / fy
+                * math.pi
+                * diameter
+                / area
+                * steel_area
+                * max(tension, compression * factor)
+            )
+        if mat_type == "Concrete07":
+            return params["Ec"]
+        if mat_type == "ConfinedConcrete01":
+            strength, elastic_modulus = params["args"][1:3]
+            factor = min(1.17, max(1.0, 1.17 - 0.17 * (abs(strength) - 20) / 80))
+            return factor * elastic_modulus
+        if mat_type == "Steel02Fatigue":
+            return params["values"][1]
+        if mat_type == "SteelBRB":
+            return params["E"]
+        if mat_type == "SteelMP":
+            return params["E0"]
         if mat_type == "BoucWen":
             alpha, stiffness = params["alpha"], params["k0"]
             return alpha * stiffness + (1.0 - alpha) * stiffness * params["A0"]
@@ -1269,8 +1325,12 @@ class TclStrutBuilder:
             epsc0 = float(params["epsc0"])
             if abs(epsc0) > 0.0:
                 return abs(2.0 * fpc / epsc0)
-        if mat_type == "ViscousDamper":
+        if mat_type in {"ViscousDamper", "BilinearOilDamper", "Hertzdamp", "Damper"}:
             return 0.0
+        if mat_type == "Maxwell":
+            return params["K"]
+        if mat_type == "CoulombDamper":
+            return params["Tangent"]
         if mat_type in {
             "Fatigue",
             "MinMax",
@@ -4001,7 +4061,15 @@ class TclStrutBuilder:
             params = dict(
                 zip(names[: len(args) - 2], map(float, args[2:]), strict=True)
             )
-        elif mat_type in {"Bilin", "Hysteretic", "ModIMKPeakOriented"}:
+        elif mat_type == "ModIMKPinching":
+            if len(args) - 2 not in (26, 27):
+                raise self._error(
+                    "ModIMKPinching expects 26 or 27 parameters",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = {"values": list(map(float, args[2:]))}
+        elif mat_type in {"Bilin", "Bilin02", "Hysteretic", "ModIMKPeakOriented"}:
             counts = (12, 13, 16, 17) if mat_type == "Hysteretic" else (23, 24)
             if len(args) - 2 not in counts:
                 raise self._error(
@@ -4037,6 +4105,64 @@ class TclStrutBuilder:
                         args,
                     )
                 params[option[1:]] = float(value)
+        elif mat_type == "BilinearOilDamper":
+            if len(args) - 2 not in (2, 4, 5, 9):
+                raise self._error(
+                    "BilinearOilDamper expects 2, 4, 5, or 9 numeric parameters",
+                    "uniaxialMaterial",
+                    args,
+                )
+            keys = ("K", "C", "Fr", "p", "LGap", "NM", "RelTol", "AbsTol", "MaxHalf")
+            params = dict(zip(keys, map(float, args[2:])))
+        elif mat_type in {"Maxwell", "MaxwellMaterial"}:
+            if len(args) not in (6, 7):
+                raise self._error(
+                    "Maxwell expects K C alpha L and an optional -returnD",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(
+                zip(("K", "C", "alpha", "L"), map(float, args[2:6]), strict=True)
+            )
+            if len(args) == 7 and args[-1] in {"-returnD", "-D"}:
+                params["returnD"] = True
+            mat_type = "Maxwell"
+        elif mat_type in {"Hertzdamp", "HertzDamp"}:
+            if len(args) < 5:
+                raise self._error(
+                    "Hertzdamp expects Kh xiNorm gap and optional n",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(zip(("Kh", "xiNorm", "gap", "n"), map(float, args[2:6])))
+            mat_type = "Hertzdamp"
+        elif mat_type == "CoulombDamper":
+            if len(args) < 4:
+                raise self._error(
+                    "CoulombDamper expects Tangent and FrictionForce",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = {"Tangent": float(args[2]), "FrictionForce": float(args[3])}
+            tokens = iter(args[4:])
+            for option in tokens:
+                if option == "-reduceFc":
+                    params["method"] = 2
+                elif option in {"-tol", "-numFlipped", "-dampOutTangent"}:
+                    value = next(tokens, None)
+                    if value is not None:
+                        params[option[1:]] = (
+                            int(value) if option == "-numFlipped" else float(value)
+                        )
+                        if option == "-dampOutTangent" and params["dampOutTangent"] > 0:
+                            params["method"] = 3
+        elif mat_type in {"Damper", "DamperMaterial"}:
+            if len(args) < 3:
+                raise self._error(
+                    "Damper expects tag and base material tag", "uniaxialMaterial", args
+                )
+            params = {"material": int(args[2])}
+            mat_type = "Damper"
         elif mat_type == "ViscousDamper":
             extra = args[2:]
             if len(extra) not in {3, 4, 8}:
@@ -4284,6 +4410,127 @@ class TclStrutBuilder:
                     initial_stress,
                 ]
             }
+        elif mat_type == "RambergOsgoodSteel":
+            if len(args) < 6:
+                raise self._error(
+                    "RambergOsgoodSteel expects tag Fy E0 a n",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(zip(("Fy", "E0", "a", "n"), map(float, args[2:6])))
+        elif mat_type == "ViscoelasticGap":
+            if len(args) < 5:
+                raise self._error(
+                    "ViscoelasticGap expects K C gap", "uniaxialMaterial", args
+                )
+            params = dict(zip(("K", "C", "gap"), map(float, args[2:5]), strict=True))
+        elif mat_type == "BarSlip":
+            if len(args) not in (14, 16):
+                raise self._error(
+                    "BarSlip expects 10 numeric parameters, bond and location, then optional damage and unit",
+                    "uniaxialMaterial",
+                    args,
+                )
+            bond = args[12].lower()
+            location = args[13].lower()
+            if location in ("beam", "beamtop"):
+                location = "beamtop"
+            elif location in ("beambot", "beambottom"):
+                location = "beambottom"
+            if bond not in ("strong", "weak") or location not in (
+                "beamtop",
+                "beambottom",
+                "column",
+            ):
+                raise self._error(
+                    "Invalid BarSlip bond or location", "uniaxialMaterial", args
+                )
+            params = {
+                "values": list(map(float, args[2:12])),
+                "bond": bond,
+                "location": location,
+            }
+            if len(args) == 16:
+                damage, unit = (token.lower() for token in args[14:])
+                if damage not in ("nodamage", "damage1", "damage2") or unit not in (
+                    "mpa",
+                    "psi",
+                    "pa",
+                    "psf",
+                    "ksi",
+                    "ksf",
+                ):
+                    raise self._error(
+                        "Invalid BarSlip damage or unit", "uniaxialMaterial", args
+                    )
+                params.update(damage=damage, unit=unit)
+        elif mat_type == "Concrete07":
+            if len(args) < 10:
+                raise self._error(
+                    "Concrete07 expects fpc epsc0 Ec fpt epst0 xcrp xcrn r",
+                    "uniaxialMaterial",
+                    args,
+                )
+            keys = ("fpc", "epsc0", "Ec", "fpt", "epst0", "xcrp", "xcrn", "r")
+            params = dict(zip(keys, map(float, args[2:10]), strict=True))
+        elif mat_type == "ConfinedConcrete01":
+            if len(args) < 13:
+                raise self._error(
+                    "ConfinedConcrete01 requires section, concrete, and reinforcement arguments",
+                    "uniaxialMaterial",
+                    args,
+                )
+            tokens = [args[2]]
+            for token in args[3:]:
+                if tokens[-1] == "-maxNumIter":
+                    tokens.append(int(token))
+                    continue
+                try:
+                    tokens.append(float(token))
+                except ValueError:
+                    tokens.append(token)
+            params = {"args": tokens}
+        elif mat_type == "Steel02Fatigue":
+            if len(args) - 2 not in (9, 12, 16, 17):
+                raise self._error(
+                    "Steel02Fatigue expects 9, 12, 16, or 17 numeric parameters",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = {"values": list(map(float, args[2:]))}
+        elif mat_type == "SteelBRB":
+            if len(args) not in (12, 13):
+                raise self._error(
+                    "SteelBRB expects tag E sigmaY0 sigmaY_T alpha_T beta_T delta_T sigmaY_C alpha_C beta_C delta_C and optional Tol",
+                    "uniaxialMaterial",
+                    args,
+                )
+            keys = (
+                "E",
+                "sigmaY0",
+                "sigmaY_T",
+                "alpha_T",
+                "beta_T",
+                "delta_T",
+                "sigmaY_C",
+                "alpha_C",
+                "beta_C",
+                "delta_C",
+                "Tol",
+            )
+            params = dict(zip(keys, map(float, args[2:])))
+        elif mat_type == "SteelMP":
+            count = len(args) - 2
+            if count < 3 or 6 <= count < 8:
+                raise self._error(
+                    "SteelMP expects tag Fy E0 b and optional R0 cR1 cR2 a1 a2",
+                    "uniaxialMaterial",
+                    args,
+                )
+            keys = ("Fy", "E0", "b", "R0", "cR1", "cR2", "a1", "a2")
+            params = dict(
+                zip(keys, map(float, args[2:10] if count >= 8 else args[2:5]))
+            )
         elif mat_type == "BoucWen":
             if not 9 <= len(args) - 2 <= 11:
                 raise self._error(

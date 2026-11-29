@@ -1,3 +1,4 @@
+from materials.uniaxial.core import uni_mat_needs_trial_rate, uni_mat_has_trial_damping
 from solver.run_case.nonlinear_acceleration import (
     AccelerationOptions,
     apply_tangent_weights,
@@ -186,7 +187,6 @@ from tag_types import (
     NonlinearTestTypeTag,
     PatternTypeTag,
     RecorderTypeTag,
-    UniMaterialTypeTag,
 )
 
 
@@ -1429,10 +1429,14 @@ def run_transient_nonlinear(
         abort("Penalty coefficients must be positive")
     var has_coupled_elements = shell_cache.has_coupled_elements()
     var has_soil_materials = shell_cache.has_soil_materials()
-    var has_viscous_damper = False
+    var has_rate_material = False
+    var has_trial_material_damping = False
     for i in range(len(uniaxial_defs)):
-        if uniaxial_defs[i].mat_type == UniMaterialTypeTag.ViscousDamper:
-            has_viscous_damper = True
+        has_rate_material = has_rate_material or uni_mat_needs_trial_rate(uniaxial_defs[i])
+        has_trial_material_damping = has_trial_material_damping or uni_mat_has_trial_damping(
+            uniaxial_defs[i]
+        )
+        if has_rate_material and has_trial_material_damping:
             break
 
     var has_bearings_using_trial_velocity = False
@@ -1440,7 +1444,7 @@ def run_transient_nonlinear(
         if element.friction.kind != 0 or len(element.rubber_bearing) != 0:
             has_bearings_using_trial_velocity = True
             break
-    var needs_trial_velocity = has_viscous_damper or has_bearings_using_trial_velocity
+    var needs_trial_velocity = has_rate_material or has_bearings_using_trial_velocity
     var incremental_newmark = not standard_newmark or (
         needs_trial_velocity or has_soil_materials or (ndm == 3 and ndf == 6)
     )
@@ -2903,6 +2907,13 @@ def run_transient_nonlinear(
                     copy_values(mats.k_current_damp, mats.assembler.values)
                 if rayleigh_beta_k != 0.0 and len(mats.assembler.support_values) > 0:
                     mats.support_k_current = mats.assembler.support_values.copy()
+                var refresh_material_damping = has_trial_material_damping and (
+                    (
+                        attempt_algorithm_mode == NonlinearAlgorithmMode.Newton
+                        and need_tangent_matrix
+                    )
+                    or not tangent_initialized
+                )
                 if attempt_algorithm_mode == NonlinearAlgorithmMode.Newton:
                     if need_tangent_matrix:
                         if acceleration_tangent == NewtonTangent.Initial:
@@ -2943,6 +2954,31 @@ def run_transient_nonlinear(
                                 copy_values(mats.k_damp, mats.k_init_damp)
                         tangent_initialized = True
                         k_eff_factored = False
+
+                if refresh_material_damping:
+                    var support_values = mats.assembler.support_values.copy()
+                    var capture_tangent = mats.assembler.capture_tangent_scratch
+                    mats.assembler.capture_tangent_scratch = False
+                    mats.c_trial_material.resize(mats.nnz(), 0.0)
+                    swap(mats.assembler.values, mats.c_trial_material)
+                    assemble_zero_length_damping_sparse[trial_materials=True](
+                        typed_nodes,
+                        typed_elements,
+                        typed_materials_by_id,
+                        ndf,
+                        ndm,
+                        elem_dof_offsets,
+                        elem_free_pool,
+                        k_flat_scratch,
+                        mats.assembler,
+                        uniaxial_states,
+                        elem_uniaxial_offsets,
+                        elem_uniaxial_state_ids,
+                        u,
+                    )
+                    swap(mats.assembler.values, mats.c_trial_material)
+                    mats.assembler.support_values = support_values^
+                    mats.assembler.capture_tangent_scratch = capture_tangent
 
                 if has_zero_length_dampers:
                     F_zero_length_damp.resize(total_dofs, 0.0)

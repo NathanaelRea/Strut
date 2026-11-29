@@ -37,17 +37,33 @@ Minimum required fields (v1.0):
   - `ElasticMultiLinear` takes equally sized `params.strains` and `params.stresses` lists with at least two points. `params.eta` defaults to zero.
   - `MultiLinear` takes `params.strains` in increasing positive order and the corresponding `params.stresses`. It uses the supplied points to form the symmetric initial backbone.
   - `ElasticPPGap` takes `params.E`, `params.Fy`, and `params.gap`. Optional `params.eta` sets the post-yield stiffness ratio and `params.damage` enables gap growth without recentering.
+  - `ViscoelasticGap` takes `K`, `C`, and `gap`. OpenSees converts a positive gap to a negative gap. The material applies its spring and rate-dependent forces while the gap is closed.
+  - `ViscousDamper` takes `K`, `C`, and `alpha`, with optional `LGap` and integration controls `NM`, `RelTol`, `AbsTol`, and `MaxHalf`.
+  - `BilinearOilDamper` takes `K` and `C`. Optional `Fr` and `p` default to one, and `LGap` defaults to zero. The optional integration controls `NM`, `RelTol`, `AbsTol`, and `MaxHalf` default to 1, 1e-6, 1e-10, and 15.
+  - `Maxwell` takes `K`, `C`, `alpha`, and `L`. Boolean `returnD` enables the OpenSees damping tangent option.
+  - `Hertzdamp` takes `Kh`, `xiNorm`, and `gap`. Its optional compression exponent `n` defaults to 1.5.
+  - `CoulombDamper` takes `Tangent` and `FrictionForce`. Optional `tol` and `numFlipped` default to 1e-6 and 2. The optional `method` is 1 by default, 2 for Tcl `-reduceFc`, or 3 for Tcl `-dampOutTangent` with the specified `dampOutTangent`.
+  - `Damper` takes the base material tag as `params.material`. It passes the current strain rate to that material as strain and uses its stress as the damping force.
   - `ElasticBilin` takes `E1P`, `E2P`, and `eps2P`, plus the optional group `E1N`, `E2N`, and `eps2N`. The Tcl alias `ElasticBilinear` uses the same schema.
   - `Pinching4` takes `params.values` in OpenSees argument order, with 27 values for symmetric or 38 values for asymmetric behavior. Set `params.damage` to `cycle` or `energy`.
+  - `BarSlip` takes `params.values` as ten numbers in OpenSees order, `fc fy Es fu Eh db ld nb width depth`. Set `params.bond` to `strong` or `weak`, and `params.location` to `beamtop`, `beambottom`, or `column`. The optional pair `params.damage` and `params.unit` selects one of `nodamage`, `damage1`, and `damage2`, with units `mpa`, `psi`, `pa`, `psf`, `ksi`, or `ksf`.
   - `ReinforcingSteel` takes the six base OpenSees numbers in `params.values`. When Tcl options are present the converter appends the buckling model (0, 1 for Gomes–Appleton, 2 for Dhakal–Maekawa), slenderness, buckling coefficient, reduction and residual fraction, the three fatigue numbers, the three Menegotto–Pinto numbers, and the two isotropic hardening numbers.
+  - `ConfinedConcrete01` takes `params.args` as an ordered list of section, options, and numeric values following the material tag. For example, `["S1", 35, 30000, "-epscu", 0.02, "-varub", 300, 10, 90, 420, 200000, 0.01, 12, 20]`. The section geometry controls the number of lengths. Optional transverse reinforcement, wrapping, and envelope settings follow the OpenSees order.
   - `Concrete04` takes `fpc`, `epsc0`, `epscu` and `Ec`, with optional `ft` and `etu` as a pair. The optional terminal tensile stress ratio `beta` defaults to `0.1`.
   - `Concrete06` takes `fc`, `eo`, `r`, `k`, `alphaC`, `fcr`, `ecr`, `b` and `alphaT`.
+  - `Concrete07` takes `fpc`, `epsc0`, `Ec`, `fpt`, `epst0`, `xcrp`, `xcrn`, and `r`. The compression peak stress and strain are treated as negative magnitudes.
   - `Steel4` uses 25 normalized `params.values` entries. They contain yield stress and elastic modulus, four kinematic numbers for each direction, five positive and four negative isotropic numbers, two ultimate-strength numbers for each direction, memory size, and initial stress.
+  - `RambergOsgoodSteel` takes `Fy`, `E0`, `a`, and `n`. The pinned OpenSees 3.8.0 factory rejects the command. Strut tests the cyclic response against hand-derived values.
+  - `SteelMP` takes `Fy`, `E0`, and `b`. The optional parameters `R0`, `cR1`, `cR2`, `a1`, and `a2` default to 20, 18.5, 0.15, 0, and 0. Tcl supplies these five as a group.
+  - `SteelBRB` takes `E`, `sigmaY0`, `sigmaY_T`, `alpha_T`, `beta_T`, `delta_T`, `sigmaY_C`, `alpha_C`, `beta_C`, and `delta_C`. The local Newton tolerance `Tol` defaults to `1e-14`.
+  - `Steel02Fatigue` takes 9, 12, 16, or 17 numbers in `params.values`. All forms start with `Fy E0 b`. The 12-, 16-, and 17-value forms then include `R0 cR1 cR2`. The 16- and 17-value forms next include `a1 a2 a3 a4`. The fatigue group `Cd Cf alpha beta minStrain maxStrain` follows. The 17-value form ends with initial stress. This is the order used by the OpenSees constructor.
   - `BoucWen` takes `alpha`, `k0`, `n`, `gamma`, `beta`, `A0`, `deltaA`, `deltaNu` and `deltaEta`. Optional `tolerance` and `maxIterations` default to `1e-8` and `20`.
   - `SelfCentering` takes `k1`, `k2`, `ActF` and `beta`. The optional slip deformation `SlipDef`, bearing deformation `BearDef`, and bearing stiffness ratio `rBear` default to zero.
   - `HystereticSM` uses normalized `params.values` with seven force-deformation pairs in each direction, oriented as magnitudes. The final nine entries are the two pinch ratios, the two damage coefficients, `beta`, the two envelope degradation coefficients, and the two yield rotations as magnitudes. The Tcl converter expands shorter envelopes using the OpenSees interpolation points and supports the symmetric, asymmetric, and XY-order forms. The limit-state recorder flags and input-printing flags produce unsupported-option errors.
+  - `Bilin02` takes 23 or 24 numeric arguments in OpenSees order in `params.values`. The optional final value is `nFactor`.
   - `IMKBilin` takes the 21 numeric parameters in OpenSees order in `params.values`.
   - `IMKPinching` takes the 25 numeric parameters in OpenSees order in `params.values`.
+  - `ModIMKPinching` takes 26 or 27 numeric arguments in OpenSees order in `params.values`. The optional final value is `nFactor`.
 - `friction_models`: optional list of definitions with `id`, `type`, and these type-specific fields.
   - `Coulomb`: `mu`.
   - `VelDependent`: `muSlow`, `muFast`, `transRate`.
@@ -530,3 +546,7 @@ displacement is checked in its original units and sign.
 - OpenSees reference outputs are cached by JSON content hash in `tests/validation/<case>/reference/.ref_hash`. Set `STRUT_REFRESH_REFERENCE=1` to regenerate.
 - Benchmarks use `scripts/run_benchmarks.py`. The latest run is written to `benchmark/results/` (`benchmark/results-profile/` when `--profile`), and summary snapshots are archived in `benchmark/archive/` (both ignored by git). Runs with `--profile` default to `--no-archive`.
 - `scripts/run_benchmarks.py` is compute-only and does not run parity comparisons; run `uv run run_tests.py` first when you need correctness gates.
+
+## Prescribed material paths
+
+The material path runner reads a single `material` definition and a `strain_history` array. For rate-dependent materials, supply a `strain_rate_history` array of the same length. The optional fixed step `dt` is used by materials that integrate their response in time.

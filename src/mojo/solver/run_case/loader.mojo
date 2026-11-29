@@ -975,6 +975,8 @@ def _resolve_composite_definition(
         material.type == "MinMax"
         or material.type == "TensionOnly"
         or material.type == "InitStrainMaterial"
+        or material.type == "Damper"
+        or material.type == "DamperMaterial"
         or material.type == "InitStressMaterial"
     ):
         if material.base_material < 0:
@@ -987,6 +989,8 @@ def _resolve_composite_definition(
             add_strain_limits(
                 definition.strain_limits, StrainLimits(material.strain_min, material.strain_max)
             )
+        elif material.type == "Damper" or material.type == "DamperMaterial":
+            definition = make_single_child_def(UniMaterialTypeTag.Damper, definition)
         elif material.type == "TensionOnly":
             definition = make_single_child_def(UniMaterialTypeTag.TensionOnly, definition)
         else:
@@ -1262,6 +1266,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "Series"
             or mat_type == "TensionOnly"
             or mat_type == "InitStrainMaterial"
+            or mat_type == "Damper"
+            or mat_type == "DamperMaterial"
             or mat_type == "InitStressMaterial"
         ):
             continue
@@ -1508,6 +1514,22 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "Concrete04"
             or mat_type == "Concrete06"
             or mat_type == "Steel4"
+            or mat_type == "ModIMKPinching"
+            or mat_type == "Bilin02"
+            or mat_type == "RambergOsgoodSteel"
+            or mat_type == "BilinearOilDamper"
+            or mat_type == "CoulombDamper"
+            or mat_type == "Hertzdamp"
+            or mat_type == "Maxwell"
+            or mat_type == "MaxwellMaterial"
+            or mat_type == "HertzDamp"
+            or mat_type == "ViscoelasticGap"
+            or mat_type == "BarSlip"
+            or mat_type == "Concrete07"
+            or mat_type == "ConfinedConcrete01"
+            or mat_type == "Steel02Fatigue"
+            or mat_type == "SteelBRB"
+            or mat_type == "SteelMP"
             or mat_type == "BoucWen"
             or mat_type == "SelfCentering"
             or mat_type == "HystereticSM"
@@ -1557,6 +1579,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or materials[i].type == "Series"
             or materials[i].type == "TensionOnly"
             or materials[i].type == "InitStrainMaterial"
+            or materials[i].type == "Damper"
+            or materials[i].type == "DamperMaterial"
             or materials[i].type == "InitStressMaterial"
         ):
             _ = _resolve_composite_definition(i, materials, uniaxial_defs, uniaxial_def_by_id)

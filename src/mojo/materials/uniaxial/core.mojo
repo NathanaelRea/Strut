@@ -1,6 +1,7 @@
 from elements.bearing_state import BearingHistory
 from std.collections import Array, List
 from materials.fsam import FSAMState
+from materials.uniaxial.mod_imk_pinching import ModIMKPinchingHistory, ModIMKPinchingParameters
 from materials.uniaxial.mod_imk_peak_oriented import IMKPeakHistory, IMKPeakParameters
 from materials.uniaxial.bilin import BilinHistory, BilinParameters
 from materials.uniaxial.hysteretic import HystereticHistory, HystereticParameters
@@ -19,9 +20,14 @@ from materials.uniaxial.reinforcing_steel import ReinforcingSteelHistory
 from materials.uniaxial.pinching4 import Pinching4History
 from materials.uniaxial.multilinear import MultilinearHistory, StressStrainPoint
 from materials.uniaxial.concrete04 import Concrete04History
+from materials.uniaxial.concrete07 import Concrete07History, Concrete07Parameters
 from materials.uniaxial.concrete06 import Concrete06History, concrete06_initial_tangent
 from materials.uniaxial.steel4 import Steel4History
 from materials.uniaxial.bouc_wen import BoucWenHistory, bouc_wen_initial_tangent
+from materials.uniaxial.ramberg_osgood_steel import RambergOsgoodHistory
+from materials.uniaxial.steel02_fatigue import Steel02FatigueHistory
+from materials.uniaxial.steel_brb import SteelBRBHistory
+from materials.uniaxial.steel_mp import SteelMPHistory
 from materials.uniaxial.self_centering import SelfCenteringHistory
 from materials.uniaxial.hysteretic_sm import HystereticSMHistory
 from materials.uniaxial.imk import IMKHistory
@@ -230,6 +236,11 @@ struct UniMaterialDefinition[Components: MaterialExtension](
         self.parameters = None
         self.components = Self.Components()
 
+    def concrete07_params(self) -> Concrete07Parameters:
+        return Concrete07Parameters(
+            self.p0, self.p1, self.p2, self.p3, self.p4, self.p5, self.p6, self.p7
+        )
+
     def elastic_pp_gap_params(self) -> ElasticPPGapParameters:
         return ElasticPPGapParameters(self.p0, self.p1, self.p2, self.p3, self.p4 != 0.0)
 
@@ -367,6 +378,8 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
     var fsam_components: Optional[ArcPointer[List[ParallelComponent]]]
 
     var bilin_history: List[BilinHistory]
+    var mod_imk_pinching: List[ModIMKPinchingHistory]
+    var mod_imk_pinching_has_commit: Bool
     var imk_peak_history: List[IMKPeakHistory]
     var imk_peak_has_commit: Bool
     var bilin_has_commit: Bool
@@ -376,6 +389,8 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
     var has_py_tz_qz: Bool
     var py_tz_qz: PyTzQzState
     # ViscousDamper history variables
+    var damping_tangent: Float64
+    var coulomb_flips: Int
     var vd_vel_c: Float64
     var vd_pugr_c: Float64
     var vd_nugr_c: Float64
@@ -393,6 +408,11 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
     var concrete04: List[Concrete04History]
     var concrete06: List[Concrete06History]
     var steel4: List[Steel4History]
+    var ramberg_osgood: List[RambergOsgoodHistory]
+    var steel02_fatigue: List[Steel02FatigueHistory]
+    var concrete07: List[Concrete07History]
+    var steel_brb: List[SteelBRBHistory]
+    var steel_mp: List[SteelMPHistory]
     var bouc_wen: List[BoucWenHistory]
     var self_centering: List[SelfCenteringHistory]
     var hysteretic_sm: List[HystereticSMHistory]
@@ -447,6 +467,8 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.fsam = []
         self.fsam_components = None
         self.bilin_history = []
+        self.mod_imk_pinching = []
+        self.mod_imk_pinching_has_commit = False
         self.imk_peak_history = []
         self.imk_peak_has_commit = False
         self.bilin_has_commit = False
@@ -454,6 +476,8 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.hysteretic_t = HystereticHistory()
         self.has_py_tz_qz = False
         self.py_tz_qz = PyTzQzState()
+        self.damping_tangent = 0.0
+        self.coulomb_flips = 0
         self.vd_vel_c = 0.0
         self.vd_pugr_c = 0.0
         self.vd_nugr_c = 0.0
@@ -471,6 +495,11 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.concrete04 = []
         self.concrete06 = []
         self.steel4 = []
+        self.ramberg_osgood = []
+        self.steel02_fatigue = []
+        self.concrete07 = []
+        self.steel_brb = []
+        self.steel_mp = []
         self.bouc_wen = []
         self.self_centering = []
         self.hysteretic_sm = []
@@ -523,6 +552,8 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.fsam = []
         self.fsam_components = None
         self.bilin_history = []
+        self.mod_imk_pinching = []
+        self.mod_imk_pinching_has_commit = False
         self.imk_peak_history = []
         self.imk_peak_has_commit = False
         self.bilin_has_commit = False
@@ -533,6 +564,11 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
             # Committed and trial histories are allocated only for Bilin.
             self.bilin_history.append(BilinHistory())
             self.bilin_history.append(BilinHistory())
+        if mat_def.mat_type == UniMaterialTypeTag.ModIMKPinching:
+            var history = ModIMKPinchingHistory(
+                ModIMKPinchingParameters(mat_def.parameters.value()[])
+            )
+            self.mod_imk_pinching = [history, history]
         if mat_def.mat_type == UniMaterialTypeTag.ModIMKPeakOriented:
             self.imk_peak_history = [
                 IMKPeakHistory(mat_def.imk_peak),
@@ -542,6 +578,8 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.has_py_tz_qz = False
         self.py_tz_qz = PyTzQzState()
 
+        self.damping_tangent = 0.0
+        self.coulomb_flips = 0
         self.vd_vel_c = 0.0
         self.vd_pugr_c = 0.0
         self.vd_nugr_c = 0.0
@@ -559,6 +597,11 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.concrete04 = []
         self.concrete06 = []
         self.steel4 = []
+        self.ramberg_osgood = []
+        self.steel02_fatigue = []
+        self.concrete07 = []
+        self.steel_brb = []
+        self.steel_mp = []
         self.bouc_wen = []
         self.self_centering = []
         self.hysteretic_sm = []
@@ -576,6 +619,29 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         if mat_def.mat_type == UniMaterialTypeTag.SelfCentering:
             var history = SelfCenteringHistory(mat_def.p0, mat_def.p2, mat_def.p3)
             self.self_centering = [history, history]
+        if mat_def.mat_type == UniMaterialTypeTag.RambergOsgoodSteel:
+            var history = RambergOsgoodHistory(0, 0.0, 0.0)
+            self.ramberg_osgood = [history, history]
+        if mat_def.mat_type == UniMaterialTypeTag.Steel02Fatigue:
+            ref fatigue_params = mat_def.parameters.value()[]
+            self.steel02_fatigue.append(
+                Steel02FatigueHistory(
+                    fatigue_params[0],
+                    fatigue_params[1],
+                    fatigue_params[2],
+                    fatigue_params[3],
+                    fatigue_params[4],
+                )
+            )
+        if mat_def.mat_type == UniMaterialTypeTag.Concrete07:
+            var history = Concrete07History(mat_def.p2)
+            self.concrete07 = [history, history]
+        if mat_def.mat_type == UniMaterialTypeTag.SteelBRB:
+            var history = SteelBRBHistory(0.0, 0.0)
+            self.steel_brb = [history, history]
+        if mat_def.mat_type == UniMaterialTypeTag.SteelMP:
+            var history = SteelMPHistory(mat_def.p0 / mat_def.p1)
+            self.steel_mp = [history, history]
         if mat_def.mat_type == UniMaterialTypeTag.BoucWen:
             var history = BoucWenHistory(0.0, 0.0)
             self.bouc_wen = [history, history]
@@ -594,6 +660,10 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
             self.concrete04 = [history, history]
         if mat_def.mat_type == UniMaterialTypeTag.ReinforcingSteel:
             self.reinforcing_steel.append(ReinforcingSteelHistory(mat_def.parameters.value()[]))
+        if mat_def.mat_type == UniMaterialTypeTag.BarSlip:
+            self.pinching4.append(
+                Pinching4History(mat_def.parameters.value()[], False, Int(mat_def.p2))
+            )
         if mat_def.mat_type == UniMaterialTypeTag.Pinching4:
             self.pinching4.append(Pinching4History(mat_def.parameters.value()[], mat_def.p1 != 0.0))
         if mat_def.mat_type == UniMaterialTypeTag.MultiLinear:
@@ -602,8 +672,8 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
             self.multilinear.trial_segment = Int(mat_def.p2)
 
         var tangent = (
-            0.0 if mat_def.mat_type
-            == UniMaterialTypeTag.Bilin else uni_mat_initial_tangent(mat_def)
+            0.0 if mat_def.mat_type == UniMaterialTypeTag.Bilin
+            or mat_def.mat_type == UniMaterialTypeTag.SteelBRB else uni_mat_initial_tangent(mat_def)
         )
         self.tangent_c = tangent
         self.tangent_t = tangent
@@ -615,9 +685,11 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
             or mat_def.mat_type == UniMaterialTypeTag.HystereticSM
             or mat_def.mat_type == UniMaterialTypeTag.ElasticPP
             or mat_def.mat_type == UniMaterialTypeTag.Pinching4
+            or mat_def.mat_type == UniMaterialTypeTag.BarSlip
         )
         self.retain_trial_response = (
             mat_def.mat_type == UniMaterialTypeTag.ElasticBilin
+            or mat_def.mat_type == UniMaterialTypeTag.SteelBRB
             or mat_def.mat_type == UniMaterialTypeTag.BoucWen
             or mat_def.mat_type == UniMaterialTypeTag.Hardening
             or mat_def.mat_type == UniMaterialTypeTag.InitStrain
@@ -647,12 +719,16 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
 
         if (
             mat_def.mat_type == UniMaterialTypeTag.Concrete01
+            or mat_def.mat_type == UniMaterialTypeTag.ConfinedConcrete01
             or mat_def.mat_type == UniMaterialTypeTag.Steel01Thermal
         ):
             self.unload_slope_c = tangent
             self.unload_slope_t = tangent
 
-        if mat_def.mat_type == UniMaterialTypeTag.Steel02:
+        if (
+            mat_def.mat_type == UniMaterialTypeTag.Steel02
+            or mat_def.mat_type == UniMaterialTypeTag.Steel02Fatigue
+        ):
             var Fy = mat_def.p0
             var E0 = mat_def.p1
             var epsy = Fy / E0
@@ -795,6 +871,12 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         else:
             for i in range(len(self.bilin_history)):
                 self.bilin_history[i] = existing.bilin_history[i]
+        if len(self.mod_imk_pinching) != len(existing.mod_imk_pinching):
+            self.mod_imk_pinching = existing.mod_imk_pinching.copy()
+        else:
+            for i in range(len(self.mod_imk_pinching)):
+                self.mod_imk_pinching[i] = existing.mod_imk_pinching[i]
+        self.mod_imk_pinching_has_commit = existing.mod_imk_pinching_has_commit
         if len(self.imk_peak_history) != len(existing.imk_peak_history):
             self.imk_peak_history = existing.imk_peak_history.copy()
         else:
@@ -806,6 +888,8 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.hysteretic_t = existing.hysteretic_t
         self.has_py_tz_qz = existing.has_py_tz_qz
         self.py_tz_qz = existing.py_tz_qz
+        self.damping_tangent = existing.damping_tangent
+        self.coulomb_flips = existing.coulomb_flips
         self.vd_vel_c = existing.vd_vel_c
         self.vd_pugr_c = existing.vd_pugr_c
         self.vd_nugr_c = existing.vd_nugr_c
@@ -834,6 +918,31 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         else:
             for i in range(len(self.self_centering)):
                 self.self_centering[i] = existing.self_centering[i]
+        if len(self.ramberg_osgood) != len(existing.ramberg_osgood):
+            self.ramberg_osgood = existing.ramberg_osgood.copy()
+        else:
+            for i in range(len(self.ramberg_osgood)):
+                self.ramberg_osgood[i] = existing.ramberg_osgood[i]
+        if len(self.steel02_fatigue) != len(existing.steel02_fatigue):
+            self.steel02_fatigue = existing.steel02_fatigue.copy()
+        else:
+            for i in range(len(self.steel02_fatigue)):
+                self.steel02_fatigue[i] = existing.steel02_fatigue[i]
+        if len(self.concrete07) != len(existing.concrete07):
+            self.concrete07 = existing.concrete07.copy()
+        else:
+            for i in range(len(self.concrete07)):
+                self.concrete07[i] = existing.concrete07[i]
+        if len(self.steel_brb) != len(existing.steel_brb):
+            self.steel_brb = existing.steel_brb.copy()
+        else:
+            for i in range(len(self.steel_brb)):
+                self.steel_brb[i] = existing.steel_brb[i]
+        if len(self.steel_mp) != len(existing.steel_mp):
+            self.steel_mp = existing.steel_mp.copy()
+        else:
+            for i in range(len(self.steel_mp)):
+                self.steel_mp[i] = existing.steel_mp[i]
         if len(self.bouc_wen) != len(existing.bouc_wen):
             self.bouc_wen = existing.bouc_wen.copy()
         else:
@@ -896,6 +1005,48 @@ def uni_mat_is_elastic(mat_def: UniMaterialDef) -> Bool:
     )
 
 
+def _uniaxial_tag_needs_rate(tag: Int) -> Bool:
+    return (
+        tag == UniMaterialTypeTag.ViscousDamper
+        or tag == UniMaterialTypeTag.ViscoelasticGap
+        or tag == UniMaterialTypeTag.BilinearOilDamper
+        or tag == UniMaterialTypeTag.Maxwell
+        or tag == UniMaterialTypeTag.Hertzdamp
+        or tag == UniMaterialTypeTag.CoulombDamper
+        or tag == UniMaterialTypeTag.Damper
+    )
+
+
+def uni_mat_needs_trial_rate(mat_def: UniMaterialDef) -> Bool:
+    if _uniaxial_tag_needs_rate(mat_def.mat_type):
+        return True
+    if mat_def.components:
+        ref definitions = mat_def.components.value()[]
+        for i in range(len(definitions)):
+            if _uniaxial_tag_needs_rate(definitions[i].definition.mat_type):
+                return True
+    return False
+
+
+def _has_trial_damping(mat_def: UniMaterialDefinition) -> Bool:
+    return (
+        mat_def.mat_type == UniMaterialTypeTag.CoulombDamper
+        or mat_def.mat_type == UniMaterialTypeTag.Damper
+        or (mat_def.mat_type == UniMaterialTypeTag.Maxwell and mat_def.p4 != 0.0)
+    )
+
+
+def uni_mat_has_trial_damping(mat_def: UniMaterialDef) -> Bool:
+    if _has_trial_damping(mat_def):
+        return True
+    if mat_def.components:
+        ref definitions = mat_def.components.value()[]
+        for i in range(len(definitions)):
+            if _has_trial_damping(definitions[i].definition):
+                return True
+    return False
+
+
 def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
     if (
         mat_def.mat_type == UniMaterialTypeTag.IMKBilin
@@ -904,6 +1055,28 @@ def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
         return mat_def.p0
     if mat_def.mat_type == UniMaterialTypeTag.HystereticSM:
         return mat_def.p0
+    if mat_def.mat_type == UniMaterialTypeTag.RambergOsgoodSteel:
+        return mat_def.p1
+    if (
+        mat_def.mat_type == UniMaterialTypeTag.ViscoelasticGap
+        or mat_def.mat_type == UniMaterialTypeTag.Hertzdamp
+        or mat_def.mat_type == UniMaterialTypeTag.BilinearOilDamper
+        or mat_def.mat_type == UniMaterialTypeTag.Damper
+    ):
+        return 0.0
+    if (
+        mat_def.mat_type == UniMaterialTypeTag.Maxwell
+        or mat_def.mat_type == UniMaterialTypeTag.CoulombDamper
+    ):
+        return mat_def.p0
+    if mat_def.mat_type == UniMaterialTypeTag.Concrete07:
+        return mat_def.p2
+    if mat_def.mat_type == UniMaterialTypeTag.ConfinedConcrete01:
+        return mat_def.p0
+    if mat_def.mat_type == UniMaterialTypeTag.SteelBRB:
+        return mat_def.p0
+    if mat_def.mat_type == UniMaterialTypeTag.SteelMP:
+        return mat_def.p1
     if mat_def.mat_type == UniMaterialTypeTag.SelfCentering:
         return mat_def.p0
     if mat_def.mat_type == UniMaterialTypeTag.BoucWen:
@@ -928,6 +1101,7 @@ def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
         or mat_def.mat_type == UniMaterialTypeTag.ElasticMultiLinear
         or mat_def.mat_type == UniMaterialTypeTag.MultiLinear
         or mat_def.mat_type == UniMaterialTypeTag.Pinching4
+        or mat_def.mat_type == UniMaterialTypeTag.BarSlip
         or mat_def.mat_type == UniMaterialTypeTag.ReinforcingSteel
     ):
         return mat_def.p0
@@ -938,10 +1112,15 @@ def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
         return mat_def.p1
     if mat_def.mat_type == UniMaterialTypeTag.Concrete01:
         return (2.0 * mat_def.p0) / mat_def.p1
-    if mat_def.mat_type == UniMaterialTypeTag.Steel02:
+    if (
+        mat_def.mat_type == UniMaterialTypeTag.Steel02
+        or mat_def.mat_type == UniMaterialTypeTag.Steel02Fatigue
+    ):
         return mat_def.p1
     if mat_def.mat_type == UniMaterialTypeTag.Concrete02:
         return (2.0 * mat_def.p0) / mat_def.p1
+    if mat_def.mat_type == UniMaterialTypeTag.ModIMKPinching:
+        return mat_def.p0
     if mat_def.mat_type == UniMaterialTypeTag.ModIMKPeakOriented:
         return mat_def.imk_peak.initial_tangent()
     if mat_def.mat_type == UniMaterialTypeTag.Bilin:

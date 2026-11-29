@@ -231,7 +231,21 @@ struct UniMaterialTypeTag:
     comptime SelfCentering = 37
     comptime HystereticSM = 38
     comptime IMKBilin = 39
+    comptime SteelMP = 41
     comptime IMKPinching = 40
+    comptime RambergOsgoodSteel = 42
+    comptime ModIMKPinching = 43
+    comptime SteelBRB = 44
+    comptime Steel02Fatigue = 45
+    comptime ConfinedConcrete01 = 46
+    comptime Concrete07 = 47
+    comptime BarSlip = 48
+    comptime ViscoelasticGap = 49
+    comptime BilinearOilDamper = 50
+    comptime Maxwell = 51
+    comptime Hertzdamp = 52
+    comptime CoulombDamper = 53
+    comptime Damper = 54
 
 
 struct NonlinearAlgorithmMode:
