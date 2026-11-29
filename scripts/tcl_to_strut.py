@@ -1365,15 +1365,22 @@ class TclStrutBuilder:
         for token in tokens:
             if token in {"-initial", "-secant"}:
                 options["tangent"] = token[1:]
-            else:
+            elif token == "-count":
                 value = next(tokens, None)
-                if token == "-count" and value is not None:
-                    try:
-                        options["max_iters"] = self.interp.tk.getint(value)
-                    except (ValueError, tkinter.TclError):
-                        raise self._error(
-                            "BFGS -count expects an integer", "algorithm", args
-                        )
+                if value is None:
+                    raise self._error(
+                        "BFGS -count expects an integer", "algorithm", args
+                    )
+                try:
+                    options["max_iters"] = self.interp.tk.getint(value)
+                except (ValueError, tkinter.TclError):
+                    raise self._error(
+                        "BFGS -count expects an integer", "algorithm", args
+                    ) from None
+            else:
+                raise self._error(
+                    f"unsupported BFGS option `{token}`", "algorithm", args
+                )
         return options
 
     def _acceleration_options(self, name: str, args: tuple[str, ...]) -> dict[str, Any]:

@@ -141,6 +141,7 @@ def _static_nonlinear_algorithm_mode(algorithm_tag: Int, algorithm: String, labe
     if (
         algorithm_tag == AnalysisAlgorithmTag.Broyden
         or algorithm_tag == AnalysisAlgorithmTag.BFGS
+        or algorithm_tag == AnalysisAlgorithmTag.BFGSSecant
         or algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
         or algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
         or algorithm_tag == AnalysisAlgorithmTag.SecantNewton
@@ -148,8 +149,6 @@ def _static_nonlinear_algorithm_mode(algorithm_tag: Int, algorithm: String, labe
         # These algorithms still use Newton tangents, but add their own
         # per-iteration correction logic below.
         return NonlinearAlgorithmMode.Newton
-    if algorithm_tag == AnalysisAlgorithmTag.BFGSSecant:
-        abort("static BFGS -secant is unsupported: OpenSees reuses shared element scratch tangents")
     abort("unsupported " + label + " algorithm: " + algorithm)
 
 
@@ -1419,6 +1418,8 @@ def run_static_nonlinear_load_control(
             var checks_residual = attempt_test_mode == NonlinearTestTypeTag.NormUnbalance
             completed_updates = 0
             var broyden = attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden
+            if attempt_algorithm_tag == AnalysisAlgorithmTag.BFGSSecant:
+                abort("static BFGS -secant requires DisplacementControl")
             var bfgs = is_bfgs(attempt_algorithm_tag)
             var bfgs_count = bfgs_update_count(attempt_broyden_count) if bfgs else 0
             if bfgs:
@@ -3076,8 +3077,18 @@ def run_static_nonlinear_displacement_control(
     )
     # Global tangent over the shared reduced sparse pattern (MPC-expanded) for
     # every path that does not assemble straight into the backend.
+    var chain_uses_tangent_scratch = False
+    for i in range(retry_attempt_count):
+        if (
+            retry_algorithm_tags[i] == AnalysisAlgorithmTag.BFGSSecant
+            or retry_acceleration_options[i].increment == NewtonTangent.NoTangent
+        ):
+            chain_uses_tangent_scratch = True
+            break
     var needs_sparse_global_matrix = (
-        not native_direct_backend_available or chain_has_modified_newton_initial
+        not native_direct_backend_available
+        or chain_has_modified_newton_initial
+        or chain_uses_tangent_scratch
     )
     var free_index_native: List[Int] = []
     free_index_native.resize(total_dofs, -1)
@@ -3120,6 +3131,11 @@ def run_static_nonlinear_displacement_control(
                 penalty_sp_values,
             )
         elem_free_pool_sparse = build_elem_free_pool(elem_dof_pool, free_index_native)
+        if chain_uses_tangent_scratch:
+            var elem_ids: List[Int] = []
+            for e in range(len(typed_elements)):
+                elem_ids.append(typed_elements[e].id)
+            sparse_assembler.prepare_tangent_scratch(elem_dof_offsets, elem_ids)
     var elem_free_pool_native: List[Int] = []
     if native_direct_backend_available:
         elem_free_pool_native = build_elem_free_pool(elem_dof_pool, free_index_native)
@@ -3594,6 +3610,10 @@ def run_static_nonlinear_displacement_control(
                     var checks_residual = attempt_test_mode == NonlinearTestTypeTag.NormUnbalance
                     var broyden = attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden
                     var bfgs = is_bfgs(attempt_algorithm_tag)
+                    var bfgs_secant = attempt_algorithm_tag == AnalysisAlgorithmTag.BFGSSecant
+                    var uses_tangent_scratch = (
+                        bfgs_secant or acceleration_options.increment == NewtonTangent.NoTangent
+                    )
                     var bfgs_count = bfgs_update_count(attempt_broyden_count) if bfgs else 0
                     if bfgs:
                         bfgs_history.reset_attempt()
@@ -3634,10 +3654,7 @@ def run_static_nonlinear_displacement_control(
                         )
                         var refresh_tangent: Bool
                         if secant:
-                            refresh_tangent = (
-                                acceleration_tangent == NewtonTangent.Current
-                                or initial_acceleration_tangent
-                            )
+                            refresh_tangent = acceleration_tangent != NewtonTangent.Reuse
                         elif bfgs and not is_predictor:
                             refresh_tangent = bfgs_history.refresh
                         elif iteration_algorithm_mode == NonlinearAlgorithmMode.Newton:
@@ -3664,6 +3681,7 @@ def run_static_nonlinear_displacement_control(
                         var use_native_direct_solve = (
                             native_direct_backend_available
                             and not acceleration_options.uses_initial()
+                            and not uses_tangent_scratch
                         )
                         var use_native_tangent_assembly = (
                             use_native_direct_solve
@@ -3730,6 +3748,9 @@ def run_static_nonlinear_displacement_control(
                             )
                             force_beam_column2d_scratch.reuse_trial_state = reuse_trial_state
                             force_beam_column3d_scratch.set_reuse_trial_state(reuse_trial_state)
+                        sparse_assembler.capture_tangent_scratch = (
+                            uses_tangent_scratch and is_predictor
+                        )
                         if use_native_tangent_assembly:
                             assemble_global_stiffness_and_internal_native_soa(
                                 typed_nodes,
@@ -3969,6 +3990,12 @@ def run_static_nonlinear_displacement_control(
                             if iter_idx <= 1:
                                 failure_status = -2
                             break
+                        if (
+                            bfgs_secant and not is_predictor and refresh_tangent
+                        ) or acceleration_tangent == NewtonTangent.NoTangent:
+                            sparse_assembler.assemble_tangent_scratch(
+                                elem_dof_offsets, elem_free_pool_sparse
+                            )
                         if use_penalty and refresh_tangent:
                             for slot in range(len(penalty.stiffness)):
                                 sparse_assembler.values[slot] += penalty.stiffness[slot]
@@ -4578,10 +4605,7 @@ def run_static_nonlinear_displacement_control(
                             )
                         if is_predictor:
                             tangent_initialized = False
-                            tangent_factored = (
-                                attempt_algorithm_tag == AnalysisAlgorithmTag.SecantNewton
-                                and acceleration_options.increment == NewtonTangent.NoTangent
-                            )
+                            tangent_factored = False
                             continue
                         if bfgs:
                             if not refresh_tangent:

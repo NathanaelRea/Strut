@@ -3539,3 +3539,13 @@ def test_convert_rejects_bad_secant_newton_arguments(tmp_path, options, message)
     )
     with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
         tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+def test_convert_static_bfgs_secant():
+    case = _convert_direct_tcl_manifest("strut_parity_analysis_bfgs_secant_static")
+    analysis = case["analysis"]["stages"][0]["analysis"]
+    assert analysis["integrator"]["type"] == "DisplacementControl"
+    assert analysis["algorithm"] == "BFGS"
+    options = analysis["algorithm_options"]
+    assert options["tangent"] == "secant"
+    assert options["max_iters"] == 4
