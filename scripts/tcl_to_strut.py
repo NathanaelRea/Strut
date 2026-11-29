@@ -10,7 +10,35 @@ from pathlib import Path
 from time import time
 from typing import Any, Optional
 
+_BATCH_CONTINUATION_INTEGRATORS = {
+    "ArcLength",
+    "ArcLength1",
+    "MinUnbalDispNorm",
+    "EQPath",
+}
+_STATIC_PATH_INTEGRATORS = {
+    "DisplacementControl",
+    "HSConstraint",
+    "ArcLength",
+    "ArcLength1",
+    "MinUnbalDispNorm",
+    "EQPath",
+}
+
 _BRICK_TYPES = {"stdBrick", "bbarBrick", "SSPbrick", "Brick8N", "Brick27N"}
+_BEARING_TYPES = {
+    "elastomericBearingPlasticity",
+    "elastomericBearingBoucWen",
+    "flatSliderBearing",
+    "singleFPBearing",
+    "RJWatsonEqsBearing",
+    "TripleFrictionPendulum",
+    "ElastomericX",
+    "LeadRubberX",
+    "HDR",
+    "MultiFP2d",
+    "MultiFPB2d",
+}
 _SOLID_NODE_COUNTS = {
     "stdBrick": 8,
     "bbarBrick": 8,
@@ -184,6 +212,41 @@ OPEN_SEES_COMMAND_ALIASES = {
 }
 
 
+_TRANSIENT_INTEGRATOR_ARGUMENTS = {
+    "HHT": (("alpha_f",), ("alpha_f", "gamma", "beta")),
+    # OpenSees passes the last two Tcl arguments straight to its beta, gamma constructor.
+    "GeneralizedAlpha": (
+        ("alpha_m", "alpha_f"),
+        ("alpha_m", "alpha_f", "beta", "gamma"),
+    ),
+    "TRBDF2": ((),),
+    "Bathe": ((),),
+    "BackwardEuler": ((), ("option",)),
+    "Houbolt": ((),),
+    "WilsonTheta": (("theta",),),
+    "Collocation": (("theta",), ("theta", "beta", "gamma")),
+    "CentralDifference": ((),),
+    "ExplicitDifference": ((),),
+    "Explicitdifference": ((),),
+    "NewmarkExplicit": (("gamma",),),
+    "HHTExplicit": (("alpha_f",), ("alpha_f", "gamma")),
+    "KRAlphaExplicit": (("rho_inf",),),
+    "AlphaOS": (("alpha_f",), ("alpha_f", "beta", "gamma")),
+    "AlphaOSGeneralized": (("rho_inf",), ("alpha_m", "alpha_f", "beta", "gamma")),
+}
+
+
+_STAGED_EXPLICIT_INTEGRATORS = frozenset(
+    {"HHTExplicit", "KRAlphaExplicit", "AlphaOS", "AlphaOSGeneralized"}
+)
+
+_SINGLE_UPDATE_INTEGRATORS = _STAGED_EXPLICIT_INTEGRATORS | {
+    "CentralDifference",
+    "ExplicitDifference",
+    "Explicitdifference",
+    "NewmarkExplicit",
+}
+
 _SUPPORTED_SYSTEM_NAMES = frozenset(
     {
         "BandGeneral",
@@ -193,6 +256,7 @@ _SUPPORTED_SYSTEM_NAMES = frozenset(
         "UmfPack",
         "FullGeneral",
         "SparseSYM",
+        "Diagonal",
     }
 )
 
@@ -455,6 +519,7 @@ class TclStrutBuilder:
         self.nodes: dict[int, dict[str, Any]] = {}
         self.node_ndfs: dict[int, int] = {}
         self.geom_transforms: dict[int, GeomTransformDef] = {}
+        self.friction_models: dict[int, dict[str, Any]] = {}
         self.materials: list[dict[str, Any]] = []
         self.materials_by_id: dict[int, dict[str, Any]] = {}
         self.material_ids_by_e: dict[float, int] = {}
@@ -502,6 +567,7 @@ class TclStrutBuilder:
         self.analysis_type: Optional[str] = None
         self.current_time = 0.0
         self.load_control_has_run = False
+        self.static_path_has_run = False
         self.pending_time_reset = False
         self.initial_state_analysis = False
         self.pending_initial_state_reset: bool | None = None
@@ -568,6 +634,9 @@ class TclStrutBuilder:
         self.interp.createcommand("equalDOF", self._wrap_command(self._cmd_equal_dof))
         self.interp.createcommand(
             "rigidDiaphragm", self._wrap_command(self._cmd_rigid_diaphragm)
+        )
+        self.interp.createcommand(
+            "frictionModel", self._wrap_command(self._cmd_friction_model)
         )
         self.interp.createcommand(
             "uniaxialMaterial", self._wrap_command(self._cmd_uniaxial_material)
@@ -795,6 +864,7 @@ class TclStrutBuilder:
                 )
                 for node_id in sorted(self.nodes)
             ],
+            friction_models=list(self.friction_models.values()),
             materials=[Material(material) for material in self.materials],
             sections=[Section(section) for section in self.sections],
             elements=[Element(element) for element in self.elements],
@@ -943,6 +1013,7 @@ class TclStrutBuilder:
             "system",
             "test",
             "timeSeries",
+            "frictionModel",
             "uniaxialMaterial",
             "updateMaterialStage",
             "updateParameter",
@@ -1005,7 +1076,11 @@ class TclStrutBuilder:
     def _upsert_material(self, entry: dict[str, Any]) -> None:
         if entry.get("type") == "Elastic":
             params = entry.get("params", {})
-            if "E" in params:
+            if (
+                "E" in params
+                and not params.get("eta", 0.0)
+                and params.get("Eneg", params["E"]) == params["E"]
+            ):
                 self.material_ids_by_e[float(params["E"])] = int(entry["id"])
         self.materials_by_id[int(entry["id"])] = entry
         self._sync_materials()
@@ -1129,6 +1204,19 @@ class TclStrutBuilder:
             return float(params["E"])
         if mat_type == "ElasticBilin":
             return float(params["E1P"])
+        if mat_type == "ElasticPPGap":
+            fy, gap = params["Fy"], params["gap"]
+            if (fy >= 0.0 and gap > 0.0) or (fy < 0.0 and gap < 0.0):
+                return 0.0
+            return params["E"] or abs(fy) / 0.002
+        if mat_type == "ElasticMultiLinear":
+            strains, stresses = params["strains"], params["stresses"]
+            i = 0
+            while i < len(strains) - 2 and strains[i + 1] <= 0:
+                i += 1
+            return (stresses[i + 1] - stresses[i]) / (strains[i + 1] - strains[i])
+        if mat_type == "MultiLinear":
+            return params["stresses"][0] / params["strains"][0]
         if mat_type == "Ratchet":
             return (
                 0.0
@@ -1142,6 +1230,38 @@ class TclStrutBuilder:
             return values[0] * (1.0 + (values[23] if len(values) == 24 else 0.0))
         if mat_type == "Hysteretic":
             return params["values"][0] / params["values"][1]
+        if mat_type == "ReinforcingSteel":
+            fy, _, modulus = params["values"][:3]
+            stretch = 1 + fy / modulus
+            return fy * stretch / math.log(stretch)
+        if mat_type == "Concrete04":
+            return params["Ec"]
+        if mat_type == "Concrete06":
+            return (
+                abs(params["fc"])
+                / abs(params["eo"])
+                * params["r"]
+                / (params["r"] - 1.0)
+            )
+        if mat_type == "Steel4":
+            return params["values"][1]
+        if mat_type == "BoucWen":
+            alpha, stiffness = params["alpha"], params["k0"]
+            return alpha * stiffness + (1.0 - alpha) * stiffness * params["A0"]
+        if mat_type == "SelfCentering":
+            return params["k1"]
+        if mat_type == "HystereticSM":
+            return params["values"][0] / params["values"][1]
+        if mat_type == "IMKBilin":
+            return params["values"][0]
+        if mat_type == "IMKPinching":
+            return params["values"][0]
+        if mat_type == "Pinching4":
+            values = params["values"]
+            positive = values[0] / values[1]
+            return (
+                max(positive, values[8] / values[9]) if len(values) == 38 else positive
+            )
         if mat_type == "ConcreteCM":
             return float(params["Ec"])
         if mat_type in {"Concrete01", "Concrete02"}:
@@ -1151,8 +1271,22 @@ class TclStrutBuilder:
                 return abs(2.0 * fpc / epsc0)
         if mat_type == "ViscousDamper":
             return 0.0
-        if mat_type in {"Fatigue", "MinMax"}:
+        if mat_type in {
+            "Fatigue",
+            "MinMax",
+            "TensionOnly",
+            "InitStrainMaterial",
+            "InitStressMaterial",
+        }:
             return self._material_modulus(int(params["material"]))
+        if mat_type == "Series":
+            children = iter(params["materials"])
+            stiffness = self._material_modulus(next(children))
+            for child in children:
+                child_stiffness = self._material_modulus(child)
+                total = stiffness + child_stiffness
+                stiffness = stiffness * child_stiffness / total if total else 0.0
+            return stiffness
         raise self._error(
             f"material `{mat_type}` does not expose an initial modulus",
             "material",
@@ -1344,6 +1478,8 @@ class TclStrutBuilder:
         if not args:
             raise self._error("algorithm type is required", "algorithm", args)
         name = args[0]
+        if name == "NewtonHall":
+            return "NewtonHallM"
         if name == "ModifiedNewton" and len(args) > 1 and args[1] == "-initial":
             return "ModifiedNewtonInitial"
         if name == "Newton" and len(args) > 1 and args[1] == "-initial":
@@ -1365,15 +1501,183 @@ class TclStrutBuilder:
         for token in tokens:
             if token in {"-initial", "-secant"}:
                 options["tangent"] = token[1:]
-            else:
+            elif token == "-count":
                 value = next(tokens, None)
-                if token == "-count" and value is not None:
-                    try:
-                        options["max_iters"] = self.interp.tk.getint(value)
-                    except (ValueError, tkinter.TclError):
+                if value is None:
+                    raise self._error(
+                        "BFGS -count expects an integer", "algorithm", args
+                    )
+                try:
+                    options["max_iters"] = self.interp.tk.getint(value)
+                except (ValueError, tkinter.TclError):
+                    raise self._error(
+                        "BFGS -count expects an integer", "algorithm", args
+                    ) from None
+            else:
+                raise self._error(
+                    f"unsupported BFGS option `{token}`", "algorithm", args
+                )
+        return options
+
+    def _newton_hall_options(self, args: tuple[str, ...]) -> dict[str, Any]:
+        if not args:
+            raise self._error(
+                "NewtonHallM requires an initial factor", "algorithm", args
+            )
+        try:
+            options: dict[str, Any] = {
+                "initialFactor": self.interp.tk.getdouble(args[0])
+            }
+        except (ValueError, tkinter.TclError):
+            raise self._error(
+                "invalid NewtonHallM initial factor", "algorithm", args
+            ) from None
+        tokens = iter(args[1:])
+        for flag in tokens:
+            method = flag.lower()
+            if method not in {"-exp", "-sigmoid", "-constant"}:
+                raise self._error(
+                    f"unsupported NewtonHallM option `{flag}`", "algorithm", args
+                )
+            try:
+                first = self.interp.tk.getdouble(next(tokens))
+                if method == "-exp":
+                    options["alpha"] = first
+                elif method == "-sigmoid":
+                    options.update(
+                        method="sigmoid",
+                        alpha=first,
+                        c=self.interp.tk.getdouble(next(tokens)),
+                    )
+                else:
+                    options.update(method="constant", c=first)
+            except (ValueError, tkinter.TclError, StopIteration):
+                raise self._error(
+                    f"invalid NewtonHallM {flag} arguments", "algorithm", args
+                ) from None
+        return options
+
+    def _express_newton_options(self, args: tuple[str, ...]) -> dict[str, Any]:
+        options: dict[str, Any] = {}
+        try:
+            if args:
+                options["nIter"] = self.interp.tk.getint(args[0])
+            if len(args) > 1:
+                options["kMultiplier"] = self.interp.tk.getdouble(args[1])
+        except (ValueError, tkinter.TclError):
+            raise self._error(
+                "ExpressNewton expects an iteration count followed by a stiffness multiplier",
+                "algorithm",
+                args,
+            ) from None
+        for flag in args[2:]:
+            if flag in {"-initialTangent", "-InitialTangent"}:
+                options["tangent"] = "initial"
+            elif flag in {"-currentTangent", "-CurrentTangent"}:
+                options["tangent"] = "current"
+            elif flag in {"-factorOnce", "-FactorOnce"}:
+                options["factorOnce"] = True
+            else:
+                raise self._error(
+                    f"unsupported ExpressNewton option `{flag}`", "algorithm", args
+                )
+        return options
+
+    def _acceleration_options(self, name: str, args: tuple[str, ...]) -> dict[str, Any]:
+        options: dict[str, Any] = {}
+        tokens = iter(args)
+        supported = {"-iterate", "-increment"}
+        if name == "SecantNewton":
+            supported.update({"-maxDim", "-numTerms", "-cutOut", "-cutout"})
+        elif name == "PeriodicNewton":
+            supported.add("-maxDim")
+        for flag in tokens:
+            if name == "SecantNewton" and flag == "-initial":
+                # OpenSees 3.8.0 accepts this bare flag without changing either tangent.
+                continue
+            if flag not in supported:
+                raise self._error(
+                    f"unsupported {name} option `{flag}`", "algorithm", args
+                )
+            value = next(tokens, None)
+            if value is None:
+                raise self._error(f"{name} {flag} requires a value", "algorithm", args)
+            try:
+                if flag in {"-iterate", "-increment"}:
+                    if value not in {"current", "initial", "noTangent"}:
+                        raise ValueError
+                    options[flag[1:]] = value
+                elif flag in {"-maxDim", "-numTerms"}:
+                    options[flag[1:]] = self.interp.tk.getint(value)
+                else:
+                    second = next(tokens, None)
+                    if second is None:
                         raise self._error(
-                            "BFGS -count expects an integer", "algorithm", args
+                            f"{name} {flag} requires R1 and R2", "algorithm", args
                         )
+                    options["cutOut"] = [
+                        self.interp.tk.getdouble(value),
+                        self.interp.tk.getdouble(second),
+                    ]
+            except (ValueError, tkinter.TclError):
+                raise self._error(
+                    f"invalid {name} {flag} value", "algorithm", args
+                ) from None
+        return options
+
+    def _line_search_options(self, args: tuple[str, ...]) -> dict[str, Any]:
+        options: dict[str, Any] = {}
+        # Keep the legacy one-number form used in older Strut inputs.
+        if len(args) == 1 and not args[0].startswith("-"):
+            try:
+                return {"alpha": float(args[0])}
+            except ValueError:
+                pass
+        tokens = iter(args)
+        types = {
+            "InitialInterpolated",
+            "Bisection",
+            "Secant",
+            "RegulaFalsi",
+            "LinearInterpolated",
+        }
+        for flag in tokens:
+            if flag not in {
+                "-type",
+                "-tol",
+                "-maxIter",
+                "-minEta",
+                "-maxEta",
+                "-pFlag",
+            }:
+                raise self._error(
+                    f"unsupported NewtonLineSearch option `{flag}`", "algorithm", args
+                )
+            value = next(tokens, None)
+            if value is None:
+                raise self._error(
+                    f"NewtonLineSearch {flag} requires a value", "algorithm", args
+                )
+            if flag == "-type":
+                if value not in types:
+                    raise self._error(
+                        f"unsupported NewtonLineSearch type `{value}`",
+                        "algorithm",
+                        args,
+                    )
+                options["type"] = value
+                continue
+            try:
+                if flag in {"-maxIter", "-pFlag"}:
+                    options[flag[1:]] = self.interp.tk.getint(value)
+                else:
+                    options[flag[1:]] = self.interp.tk.getdouble(value)
+            except (ValueError, tkinter.TclError):
+                raise self._error(
+                    f"invalid NewtonLineSearch {flag} value `{value}`",
+                    "algorithm",
+                    args,
+                )
         return options
 
     def _parse_inline_series_spec(self, spec: str) -> dict[str, Any]:
@@ -1559,6 +1863,8 @@ class TclStrutBuilder:
             width = 6 if ndm == 2 else 12
         elif elem_type == "truss":
             width = 2 if ndm == 2 else 3
+        elif elem_type in _BEARING_TYPES:
+            width = 2 * ndf
         elif elem_type in {
             "corotTruss",
             "zeroLength",
@@ -1588,7 +1894,13 @@ class TclStrutBuilder:
         )
 
     def _can_merge_stage(self, stage: dict[str, Any]) -> bool:
-        if self.last_stage is None or stage.get("sample_before"):
+        if (
+            self.last_stage is None
+            or stage.get("sample_before")
+            or stage.get("resume_static_path") is False
+            or stage.get("refresh_static_reference")
+            or ("resume_static_path" in stage and "start_time" in stage["analysis"])
+        ):
             return False
         if self.recorders and self.recorders[-1].get("start_stage") == len(
             self.analysis_stages
@@ -1953,28 +2265,23 @@ class TclStrutBuilder:
     def _parse_test_settings(
         self, command_words: tuple[str, ...]
     ) -> Optional[dict[str, Any]]:
-        if not command_words or command_words[0] != "test" or len(command_words) < 4:
+        if not command_words or command_words[0] != "test" or len(command_words) < 3:
             return None
-        try:
-            settings: dict[str, Any] = {
-                "fallback_test_type": command_words[1],
-                "fallback_tol": self._resolve_numeric_token(command_words[2]),
-                "fallback_max_iters": int(
-                    self._resolve_numeric_token(command_words[3])
-                ),
-            }
-        except (ValueError, tkinter.TclError):
+        args = tuple(self._resolve_variable_token(token) for token in command_words[1:])
+        # Static inspection of retry bodies can precede their variable assignments.
+        if any("$" in arg or arg.startswith("[") for arg in args):
             return None
-        if len(command_words) >= 5:
-            try:
-                settings["fallback_test_print_flag"] = int(
-                    self._resolve_numeric_token(command_words[4])
-                )
-            except (ValueError, tkinter.TclError):
-                return None
-        if len(command_words) > 5:
-            settings["fallback_test_extra_args"] = list(command_words[5:])
-        return settings
+        test = self._convergence_test(args)
+        return {
+            (
+                "fallback_test_type"
+                if key == "type"
+                else f"fallback_{key}"
+                if key in {"tol", "max_iters"}
+                else f"fallback_test_{key}"
+            ): value
+            for key, value in test.items()
+        }
 
     def _parse_algorithm_settings(
         self, command_words: tuple[str, ...]
@@ -1996,12 +2303,23 @@ class TclStrutBuilder:
         if algorithm_args[0] == "BFGS":
             settings["fallback_bfgs_options"] = self._bfgs_options(algorithm_args[1:])
         if algorithm_args[0] == "NewtonLineSearch" and len(algorithm_args) >= 2:
-            try:
-                settings["fallback_line_search_eta"] = self._resolve_numeric_token(
-                    algorithm_args[1]
-                )
-            except (ValueError, tkinter.TclError):
-                pass
+            options = self._line_search_options(algorithm_args[1:])
+            if "alpha" in options:
+                settings["fallback_line_search_eta"] = options["alpha"]
+            else:
+                settings["fallback_line_search_options"] = options
+        if algorithm_args[0] in {"SecantNewton", "RaphsonNewton", "PeriodicNewton"}:
+            settings["fallback_acceleration_options"] = self._acceleration_options(
+                algorithm_args[0], algorithm_args[1:]
+            )
+        if algorithm_args[0] == "ExpressNewton":
+            settings["fallback_acceleration_options"] = self._express_newton_options(
+                algorithm_args[1:]
+            )
+        if settings["fallback_algorithm"] == "NewtonHallM":
+            settings["fallback_acceleration_options"] = self._newton_hall_options(
+                algorithm_args[1:]
+            )
         if algorithm_args[0] == "KrylovNewton":
             for i, token in enumerate(algorithm_args[1:], start=1):
                 if token == "-maxDim" and i + 1 < len(algorithm_args):
@@ -2561,6 +2879,7 @@ class TclStrutBuilder:
         self.nodes.clear()
         self.node_ndfs.clear()
         self.geom_transforms.clear()
+        self.friction_models.clear()
         self.materials.clear()
         self.materials_by_id.clear()
         self.material_ids_by_e.clear()
@@ -2594,6 +2913,7 @@ class TclStrutBuilder:
         self.algorithm_options = None
         self.integrator = None
         self.load_control_has_run = False
+        self.static_path_has_run = False
         self.analysis_type = None
         self.transient_eigen_initialized = False
         self.current_time = 0.0
@@ -3205,6 +3525,231 @@ class TclStrutBuilder:
             args,
         )
 
+    def _cmd_friction_model(self, *args: str) -> str:
+        command = "frictionModel"
+        if len(args) < 2:
+            raise self._error("frictionModel expects type and tag", command, args)
+        kind = {
+            "Constant": "Coulomb",
+            "VDependent": "VelDependent",
+            "VPDependent": "VelPressureDep",
+            "VNDependent": "VelNormalFrcDep",
+            "VDependentMultiLinear": "VelDepMultiLinear",
+        }.get(args[0], args[0])
+        tag = int(args[1])
+        if tag in self.friction_models:
+            raise self._error(f"duplicate frictionModel tag {tag}", command, args)
+        entry: dict[str, Any] = {"id": tag, "type": kind}
+        names = {
+            "Coulomb": ("mu",),
+            "VelDependent": ("muSlow", "muFast", "transRate"),
+            "VelPressureDep": (
+                "muSlow",
+                "muFast0",
+                "A",
+                "deltaMu",
+                "alpha",
+                "transRate",
+            ),
+            "VelNormalFrcDep": (
+                "aSlow",
+                "nSlow",
+                "aFast",
+                "nFast",
+                "alpha0",
+                "alpha1",
+                "alpha2",
+                "maxMuFact",
+            ),
+        }
+        if kind == "VelDepMultiLinear":
+            count = (len(args) - 4) // 2
+            if (
+                not 2 <= count <= 64
+                or len(args) != 4 + 2 * count
+                or args[2] != "-vel"
+                or args[3 + count] != "-frn"
+            ):
+                raise self._error(
+                    "VelDepMultiLinear expects -vel velocities -frn coefficients with 2 to 64 pairs",
+                    command,
+                    args,
+                )
+            velocities = list(map(float, args[3 : 3 + count]))
+            coefficients = list(map(float, args[4 + count :]))
+            if min(velocities + coefficients) < 0 or any(
+                left >= right for left, right in zip(velocities, velocities[1:])
+            ):
+                raise self._error(
+                    "VelDepMultiLinear requires nonnegative coefficients and strictly increasing nonnegative velocities",
+                    command,
+                    args,
+                )
+            entry.update(velocities=velocities, coefficients=coefficients)
+        elif kind in names:
+            names_for_kind = names[kind]
+            if len(args) != len(names_for_kind) + 2:
+                raise self._error(
+                    f"{kind} expects {' '.join(names_for_kind)}", command, args
+                )
+            values = dict(zip(names_for_kind, map(float, args[2:])))
+            if any(
+                values.get(name, 1) <= 0
+                for name in ("mu", "muSlow", "muFast", "muFast0", "A", "aSlow", "aFast")
+            ):
+                raise self._error(
+                    f"{kind} requires positive coefficients and area", command, args
+                )
+            if values.get("transRate", 0) < 0 or any(
+                values.get(name, 1) > 1 for name in ("nSlow", "nFast")
+            ):
+                raise self._error(
+                    f"invalid {kind} transition rate or normal-force exponent",
+                    command,
+                    args,
+                )
+            entry.update(values)
+        else:
+            raise self._error(f"unsupported frictionModel type `{kind}`", command, args)
+        self.friction_models[tag] = entry
+        return ""
+
+    def _parse_hysteretic_sm(self, args: tuple[str, ...]) -> dict[str, Any]:
+        options = {
+            "posEnv": "positive",
+            "Env": "positive",
+            "env": "positive",
+            "posEnvXY": "positive_xy",
+            "EnvXY": "positive_xy",
+            "envXY": "positive_xy",
+            "negEnv": "negative",
+            "negEnvXY": "negative",
+            "pinch": "pinch",
+            "damage": "damage",
+            "degEnv": "degradation",
+            "rotY": "yield_rotation",
+            "beta": "beta",
+            "XYorder": "xy",
+            "xyOrder": "xy",
+        }
+        values: dict[str, list[float]] = {}
+        i = 2
+        positional = []
+        while i < len(args):
+            try:
+                positional.append(float(args[i]))
+            except ValueError:
+                break
+            i += 1
+        xy_order = False
+        while i < len(args):
+            flag = options.get(args[i].removeprefix("-"))
+            if flag is None:
+                raise self._error(
+                    f"unsupported HystereticSM option `{args[i]}`",
+                    "uniaxialMaterial",
+                    args,
+                )
+            i += 1
+            if flag == "xy":
+                xy_order = True
+                continue
+            if flag == "positive_xy":
+                flag = "positive"
+                xy_order = True
+            numbers = []
+            while i < len(args):
+                try:
+                    numbers.append(float(args[i]))
+                except ValueError:
+                    break
+                i += 1
+            if not numbers or (flag == "beta" and len(numbers) != 1):
+                raise self._error(
+                    f"HystereticSM invalid {flag} arguments", "uniaxialMaterial", args
+                )
+            if flag == "beta":
+                values[flag] = numbers
+            else:
+                values.setdefault(flag, []).extend(numbers)
+
+        if positional:
+            beta = positional.pop() if len(positional) % 2 else None
+            points_per_side, remainder = divmod(len(positional) - 4, 2)
+            if remainder or points_per_side not in {4, 6, 8, 10, 12, 14}:
+                raise self._error(
+                    "HystereticSM positional form expects equal envelopes, pinch, damage, and optional beta",
+                    "uniaxialMaterial",
+                    args,
+                )
+            values.setdefault("positive", []).extend(positional[:points_per_side])
+            values.setdefault("negative", []).extend(positional[points_per_side:-4])
+            values.setdefault("pinch", []).extend(positional[-4:-2])
+            values.setdefault("damage", []).extend(positional[-2:])
+            if beta is not None:
+                values["beta"] = [beta]
+
+        def expand_envelope(raw: list[float], direction: float) -> list[float]:
+            if len(raw) not in {4, 6, 8, 10, 12, 14}:
+                raise self._error(
+                    "HystereticSM envelopes require two to seven force-deformation pairs",
+                    "uniaxialMaterial",
+                    args,
+                )
+            if xy_order:
+                strain, stress = raw[::2], raw[1::2]
+            else:
+                strain, stress = raw[1::2], raw[::2]
+            strains = [direction * value for value in strain]
+            stresses = [direction * value for value in stress]
+            if (
+                strains[0] <= 0
+                or stresses[0] <= 0
+                or any(a >= b for a, b in zip(strains, strains[1:]))
+            ):
+                raise self._error(
+                    "HystereticSM envelopes need increasing deformation magnitudes and positive initial slopes",
+                    "uniaxialMaterial",
+                    args,
+                )
+            left_x, right_x = strains[-2:]
+            left_y, right_y = stresses[-2:]
+            slope = (right_y - left_y) / (right_x - left_x)
+            points = list(zip(stresses[:-1], strains[:-1]))
+            for i in range(len(points), 6):
+                rotation = left_x + 0.1 * (i + 1) * (right_x - left_x)
+                points.append((left_y + (rotation - left_x) * slope, rotation))
+            points.append((right_y, right_x))
+            return [component for point in points for component in point]
+
+        def pair(key: str, default: float) -> list[float]:
+            numbers = values.get(key, [default])
+            if len(numbers) > 2:
+                raise self._error(
+                    f"HystereticSM {key} expects one or two numbers",
+                    "uniaxialMaterial",
+                    args,
+                )
+            return numbers * 2 if len(numbers) == 1 else numbers
+
+        positive = expand_envelope(values.get("positive", []), 1.0)
+        negative = (
+            expand_envelope(values["negative"], -1.0)
+            if "negative" in values
+            else positive.copy()
+        )
+        rotation = [abs(value) for value in pair("yield_rotation", 0.0)]
+        normalized = (
+            positive
+            + negative
+            + pair("pinch", 1.0)
+            + pair("damage", 0.0)
+            + values.get("beta", [0.0])
+            + pair("degradation", 0.0)
+            + rotation
+        )
+        return {"values": normalized}
+
     def _cmd_uniaxial_material(self, *args: str) -> str:
         if len(args) < 2:
             raise self._error(
@@ -3213,7 +3758,11 @@ class TclStrutBuilder:
         mat_type = args[0]
         tag = int(args[1])
         if mat_type == "Elastic":
-            params = {"E": float(args[2])}
+            if not 3 <= len(args) <= 5:
+                raise self._error(
+                    "Elastic expects tag E ?eta? ?Eneg?", "uniaxialMaterial", args
+                )
+            params = dict(zip(("E", "eta", "Eneg"), map(float, args[2:])))
         elif mat_type == "ENT":
             if not 3 <= len(args) <= 5:
                 raise self._error("ENT expects tag E ?a? ?b?", "uniaxialMaterial", args)
@@ -3227,7 +3776,70 @@ class TclStrutBuilder:
                     args,
                 )
             params = dict(zip(("E", "epsyP", "epsyN", "eps0"), map(float, args[2:])))
-        elif mat_type == "ElasticBilin":
+        elif mat_type == "ElasticMultiLinear":
+            values = args[2:]
+            if "-strain" not in values or "-stress" not in values:
+                raise self._error(
+                    "ElasticMultiLinear expects tag ?eta? -strain strains -stress stresses",
+                    "uniaxialMaterial",
+                    args,
+                )
+            strain_index = values.index("-strain")
+            stress_index = values.index("-stress")
+            npoints = stress_index - strain_index - 1
+            if (
+                strain_index > 1
+                or npoints < 2
+                or len(values) != stress_index + npoints + 1
+            ):
+                raise self._error(
+                    "ElasticMultiLinear requires equal strain and stress lists with at least two points",
+                    "uniaxialMaterial",
+                    args,
+                )
+            strains = list(map(float, values[strain_index + 1 : stress_index]))
+            stresses = list(map(float, values[stress_index + 1 :]))
+            if any(a >= b for a, b in zip(strains, strains[1:])):
+                raise self._error(
+                    "ElasticMultiLinear requires strictly increasing strain points",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = {"strains": strains, "stresses": stresses}
+            if strain_index == 1:
+                params["eta"] = float(values[0])
+        elif mat_type == "MultiLinear":
+            if len(args) < 6 or len(args) % 2 != 0:
+                raise self._error(
+                    "MultiLinear expects tag strain1 stress1 strain2 stress2 ...",
+                    "uniaxialMaterial",
+                    args,
+                )
+            strains = list(map(float, args[2::2]))
+            if strains[0] <= 0 or any(a >= b for a, b in zip(strains, strains[1:])):
+                raise self._error(
+                    "MultiLinear requires positive, strictly increasing strain points",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = {"strains": strains, "stresses": list(map(float, args[3::2]))}
+        elif mat_type == "ElasticPPGap":
+            if not 5 <= len(args) <= 7:
+                raise self._error(
+                    "ElasticPPGap expects tag E Fy gap ?eta? ?damage?",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(zip(("E", "Fy", "gap", "eta"), map(float, args[2:6])))
+            if len(args) == 7:
+                if args[6] not in {"damage", "Damage", "noDamage", "NoDamage"}:
+                    raise self._error(
+                        "ElasticPPGap expects damage or noDamage",
+                        "uniaxialMaterial",
+                        args,
+                    )
+                params["damage"] = args[6] in {"damage", "Damage"}
+        elif mat_type in {"ElasticBilin", "ElasticBilinear"}:
             if len(args) not in {5, 8}:
                 raise self._error(
                     "ElasticBilin expects tag E1P E2P eps2P ?E1N E2N eps2N?",
@@ -3239,6 +3851,7 @@ class TclStrutBuilder:
                     ("E1P", "E2P", "eps2P", "E1N", "E2N", "eps2N"), map(float, args[2:])
                 )
             )
+            mat_type = "ElasticBilin"
         elif mat_type == "Ratchet":
             if len(args) != 6:
                 raise self._error(
@@ -3478,6 +4091,289 @@ class TclStrutBuilder:
             )
             if len(args) > 6:
                 params["eta"] = float(args[6])
+        elif mat_type == "Series":
+            component_args = args[2:]
+            params = {}
+            if "-iter" in component_args:
+                index = component_args.index("-iter")
+                if len(component_args) != index + 3:
+                    raise self._error(
+                        "Series -iter expects maxIterations and tolerance",
+                        "uniaxialMaterial",
+                        args,
+                    )
+                params["maxIterations"] = int(component_args[index + 1])
+                params["tolerance"] = float(component_args[index + 2])
+                component_args = component_args[:index]
+            children = [int(raw) for raw in component_args]
+            if not children or any(
+                child not in self.materials_by_id for child in children
+            ):
+                raise self._error(
+                    "Series requires existing child materials", "uniaxialMaterial", args
+                )
+            params["materials"] = children
+        elif mat_type == "TensionOnly":
+            if len(args) != 3 or int(args[2]) not in self.materials_by_id:
+                raise self._error(
+                    "TensionOnly expects tag existingMaterial", "uniaxialMaterial", args
+                )
+            params = {"material": int(args[2])}
+        elif mat_type in {"InitStrain", "InitStrainMaterial"}:
+            if len(args) != 4 or int(args[2]) not in self.materials_by_id:
+                raise self._error(
+                    "InitStrainMaterial expects tag existingMaterial epsInit",
+                    "uniaxialMaterial",
+                    args,
+                )
+            mat_type = "InitStrainMaterial"
+            params = {"material": int(args[2]), "epsInit": float(args[3])}
+        elif mat_type == "ReinforcingSteel":
+            if len(args) < 8:
+                raise self._error(
+                    "ReinforcingSteel expects tag fy fu Es Esh esh eult",
+                    "uniaxialMaterial",
+                    args,
+                )
+            values = list(map(float, args[2:8]))
+            if len(args) > 8:
+                values.extend(
+                    [
+                        0.0,
+                        0.0,
+                        1.0,
+                        1.0,
+                        0.5,
+                        0.0,
+                        -4.46,
+                        0.0,
+                        1 / 3,
+                        18.0,
+                        4.0,
+                        0.0,
+                        0.01,
+                    ]
+                )
+                option_slices = {
+                    "-GABuck": (7, 4),
+                    "-DMBuck": (7, 2),
+                    "-CMFatigue": (11, 3),
+                    "-MPCurveParams": (14, 3),
+                    "-IsoHard": (17, 2),
+                }
+                i = 8
+                while i < len(args):
+                    option = args[i]
+                    if option not in option_slices:
+                        raise self._error(
+                            f"unsupported ReinforcingSteel option `{option}`",
+                            "uniaxialMaterial",
+                            args,
+                        )
+                    start, count = option_slices[option]
+                    if i + count >= len(args):
+                        raise self._error(
+                            f"ReinforcingSteel {option} expects {count} numbers",
+                            "uniaxialMaterial",
+                            args,
+                        )
+                    values[start : start + count] = map(
+                        float, args[i + 1 : i + 1 + count]
+                    )
+                    if option == "-GABuck":
+                        values[6] = 1
+                    elif option == "-DMBuck":
+                        values[6] = 2
+                        if not 0.75 <= values[8] <= 1.0:
+                            raise self._error(
+                                "ReinforcingSteel -DMBuck alpha must be between 0.75 and 1.0",
+                                "uniaxialMaterial",
+                                args,
+                            )
+                    i += 1 + count
+            params = {"values": values}
+        elif mat_type == "Concrete04":
+            if len(args) - 2 not in {4, 6, 7}:
+                raise self._error(
+                    "Concrete04 expects tag fpc epsc0 epscu Ec ft etu beta",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(
+                zip(
+                    ("fpc", "epsc0", "epscu", "Ec", "ft", "etu", "beta"),
+                    map(float, args[2:]),
+                )
+            )
+        elif mat_type == "Concrete06":
+            if len(args) - 2 not in {9}:
+                raise self._error(
+                    "Concrete06 expects tag fc eo r k alphaC fcr ecr b alphaT",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(
+                zip(
+                    ("fc", "eo", "r", "k", "alphaC", "fcr", "ecr", "b", "alphaT"),
+                    map(float, args[2:]),
+                )
+            )
+        elif mat_type == "Steel4":
+            if len(args) < 4:
+                raise self._error("Steel4 expects tag Fy E0", "uniaxialMaterial", args)
+            fy, stiffness = map(float, args[2:4])
+            kinematic = [0.0, 50.0, 0.1, 0.15] * 2
+            isotropic = [0.0, 1.0, 0.0, 50.0, 0.0, 0.0, 1.0, 0.0, 50.0]
+            ultimate = [1.0e8 * fy, 50.0] * 2
+            memory = 50
+            initial_stress = 0.0
+            options = {
+                "-kin": (4, kinematic),
+                "-iso": (5, isotropic),
+                "-ult": (2, ultimate),
+            }
+            asymmetric = False
+            i = 4
+            while i < len(args):
+                option = args[i]
+                i += 1
+                if option == "-asym":
+                    asymmetric = True
+                elif option in options:
+                    size, target = options[option]
+                    count = len(target) if asymmetric else size
+                    if i + count > len(args):
+                        raise self._error(
+                            f"Steel4 {option} expects {count} numbers",
+                            "uniaxialMaterial",
+                            args,
+                        )
+                    new_values = list(map(float, args[i : i + count]))
+                    target[:] = (
+                        new_values
+                        if asymmetric
+                        else new_values + new_values[: len(target) - size]
+                    )
+                    i += count
+                elif option in {"-mem", "-init"} and i < len(args):
+                    if option == "-mem":
+                        memory = int(args[i])
+                        if memory < 0:
+                            raise self._error(
+                                "Steel4 -mem expects a nonnegative size",
+                                "uniaxialMaterial",
+                                args,
+                            )
+                    else:
+                        initial_stress = float(args[i])
+                    i += 1
+                else:
+                    raise self._error(
+                        f"unsupported or incomplete Steel4 option `{option}`",
+                        "uniaxialMaterial",
+                        args,
+                    )
+            params = {
+                "values": [
+                    fy,
+                    stiffness,
+                    *kinematic,
+                    *isotropic,
+                    *ultimate,
+                    memory,
+                    initial_stress,
+                ]
+            }
+        elif mat_type == "BoucWen":
+            if not 9 <= len(args) - 2 <= 11:
+                raise self._error(
+                    "BoucWen expects tag alpha k0 n gamma beta A0 deltaA deltaNu deltaEta tolerance maxIterations",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(
+                zip(
+                    (
+                        "alpha",
+                        "k0",
+                        "n",
+                        "gamma",
+                        "beta",
+                        "A0",
+                        "deltaA",
+                        "deltaNu",
+                        "deltaEta",
+                        "tolerance",
+                        "maxIterations",
+                    ),
+                    map(float, args[2:]),
+                )
+            )
+            if len(args) == 13:
+                params["maxIterations"] = int(args[-1])
+        elif mat_type == "SelfCentering":
+            if not 4 <= len(args) - 2 <= 7:
+                raise self._error(
+                    "SelfCentering expects tag k1 k2 ActF beta SlipDef BearDef rBear",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(
+                zip(
+                    ("k1", "k2", "ActF", "beta", "SlipDef", "BearDef", "rBear"),
+                    map(float, args[2:]),
+                )
+            )
+        elif mat_type == "HystereticSM":
+            params = self._parse_hysteretic_sm(args)
+        elif mat_type == "IMKBilin":
+            if len(args) != 23:
+                raise self._error(
+                    "IMKBilin expects tag and 21 parameters", "uniaxialMaterial", args
+                )
+            params = {"values": list(map(float, args[2:]))}
+        elif mat_type == "IMKPinching":
+            if len(args) != 27:
+                raise self._error(
+                    "IMKPinching expects tag and 25 parameters",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = {"values": list(map(float, args[2:]))}
+        elif mat_type == "Pinching4":
+            if len(args) not in {30, 41}:
+                raise self._error(
+                    "Pinching4 expects 27 symmetric or 38 asymmetric numbers and damage mode",
+                    "uniaxialMaterial",
+                    args,
+                )
+            if args[-1] in {"cycle", "Cycle", "DamageCycle", "damageCycle"}:
+                mode = "cycle"
+            elif args[-1] in {"energy", "Energy", "DamageEnergy", "damageEnergy"}:
+                mode = "energy"
+            else:
+                raise self._error(
+                    "Pinching4 expects cycle or energy damage", "uniaxialMaterial", args
+                )
+            values = list(map(float, args[2:-1]))
+            if any(v <= 0.0 for v in values[1:8:2]) or (
+                len(values) == 38 and any(v >= 0.0 for v in values[9:16:2])
+            ):
+                raise self._error(
+                    "Pinching4 expects positive strains on the positive envelope and negative strains on the negative envelope",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = {"values": values, "damage": mode}
+        elif mat_type in {"InitStress", "InitStressMaterial"}:
+            if len(args) != 4 or int(args[2]) not in self.materials_by_id:
+                raise self._error(
+                    "InitStressMaterial expects tag existingMaterial sigInit",
+                    "uniaxialMaterial",
+                    args,
+                )
+            mat_type = "InitStressMaterial"
+            params = {"material": int(args[2]), "sigInit": float(args[3])}
         else:
             raise self._error(
                 f"unsupported uniaxial material `{mat_type}`",
@@ -4513,6 +5409,8 @@ class TclStrutBuilder:
             return ""
         if element_type == "zeroLength":
             return self._cmd_zero_length(args)
+        if element_type in _BEARING_TYPES:
+            return self._cmd_bearing(element_type, args)
         if element_type == "CatenaryCable":
             if len(args) != 14:
                 raise self._error(
@@ -5075,6 +5973,307 @@ class TclStrutBuilder:
             (element_type, *args[1:]),
         )
 
+    def _cmd_bearing(self, kind: str, args: tuple[str, ...]) -> str:
+        model = self._require_model("element", args)
+        ndm, ndf = int(model["ndm"]), int(model["ndf"])
+        if kind == "TripleFrictionPendulum":
+            return self._cmd_triple_friction_pendulum(args, ndm, ndf)
+        if kind in {"MultiFP2d", "MultiFPB2d"}:
+            return self._cmd_multi_fp_2d(args, ndm, ndf)
+        if kind in {"ElastomericX", "LeadRubberX", "HDR"}:
+            return self._cmd_rubber_bearing(kind, args, ndm, ndf)
+        if (ndm, ndf) not in {(2, 3), (3, 6)}:
+            raise self._error(
+                f"{kind} requires 2D/3-DOF or 3D/6-DOF nodes", "element", args
+            )
+        parameters = {
+            "elastomericBearingPlasticity": ("kInit", "qd", "alpha1", "alpha2", "mu"),
+            "elastomericBearingBoucWen": (
+                "kInit",
+                "qd",
+                "alpha1",
+                "alpha2",
+                "mu",
+                "eta",
+                "beta",
+                "gamma",
+            ),
+            "flatSliderBearing": ("friction_model", "kInit"),
+            "singleFPBearing": ("friction_model", "Reff", "kInit"),
+            "RJWatsonEqsBearing": ("friction_model", "kInit"),
+        }[kind]
+        end = 4 + len(parameters)
+        required = ("-P", "-Mz") if ndm == 2 else ("-P", "-T", "-My", "-Mz")
+        if kind == "RJWatsonEqsBearing":
+            shear = ("-Vy",) if ndm == 2 else ("-Vy", "-Vz")
+            required = ("-P", *shear, *required[1:])
+        if len(args) < end + 2 * len(required):
+            raise self._error(
+                f"{kind} expects tag iNode jNode {' '.join(parameters)} and materials {' '.join(required)}",
+                "element",
+                args,
+            )
+        element: dict[str, Any] = {
+            "id": int(args[1]),
+            "type": kind,
+            "nodes": [int(args[2]), int(args[3])],
+        }
+        for name, value in zip(parameters, args[4:end]):
+            element[name] = int(value) if name == "friction_model" else float(value)
+        if (
+            "friction_model" in element
+            and element["friction_model"] not in self.friction_models
+        ):
+            raise self._error(
+                f"frictionModel {element['friction_model']} not found", "element", args
+            )
+        materials: dict[str, int] = {}
+        iterate = kind != "elastomericBearingPlasticity"
+        uplift = kind in {"singleFPBearing", "RJWatsonEqsBearing"}
+        seen: set[str] = set()
+        idx = end
+        while idx < len(args):
+            flag = args[idx]
+            idx += 1
+            if flag in seen:
+                raise self._error(f"duplicate {kind} option `{flag}`", "element", args)
+            seen.add(flag)
+            if flag in required:
+                if idx == len(args):
+                    raise self._error(
+                        f"{kind} {flag} expects a material tag", "element", args
+                    )
+                tag = int(args[idx])
+                if tag not in self.materials_by_id:
+                    raise self._error(
+                        f"{kind} {flag} material {tag} not found", "element", args
+                    )
+                materials[flag] = tag
+                idx += 1
+            elif flag == "-orient":
+                values: list[float] = []
+                while idx < len(args) and len(values) < 6:
+                    try:
+                        values.append(float(args[idx]))
+                    except ValueError:
+                        break
+                    idx += 1
+                if len(values) == 6:
+                    element["orient"] = {"x": values[:3], "y": values[3:]}
+                elif ndm == 3 and len(values) == 3:
+                    element["orient"] = {"y": values}
+                else:
+                    raise self._error(
+                        f"invalid {kind} -orient vector count", "element", args
+                    )
+                if idx < len(args) and args[idx] in required:
+                    raise self._error(
+                        f"{kind} material flags must precede -orient", "element", args
+                    )
+            elif flag == "-shearDist" and kind == "singleFPBearing" and ndm == 2:
+                raise self._error(
+                    "unsupported 2D singleFPBearing option `-shearDist`: "
+                    "OpenSees 3.8.0 uses the default shear distance",
+                    "element",
+                    args,
+                )
+            elif flag in {"-shearDist", "-mass"} or (flag == "-kFactUplift" and uplift):
+                if idx == len(args):
+                    raise self._error(f"{kind} {flag} expects a value", "element", args)
+                value = float(args[idx])
+                element[flag[1:]] = [value] if flag == "-shearDist" else value
+                idx += 1
+            elif flag == "-doRayleigh" or (
+                flag == "-inclVertDisp" and kind == "singleFPBearing"
+            ):
+                element[flag[1:]] = True
+            elif flag == "-iter" and iterate:
+                try:
+                    element["maxIter"] = int(args[idx])
+                    element["tol"] = float(args[idx + 1])
+                except (IndexError, ValueError):
+                    raise self._error(
+                        f"{kind} -iter expects maxIter and tol", "element", args
+                    ) from None
+                idx += 2
+            else:
+                raise self._error(
+                    f"unsupported {kind} option `{flag}`", "element", args
+                )
+        if missing := [flag for flag in required if flag not in materials]:
+            raise self._error(f"{kind} requires {' '.join(missing)}", "element", args)
+        if args[end : end + 2 * len(required) : 2] != required:
+            raise self._error(
+                f"{kind} requires material flags in order {' '.join(required)}",
+                "element",
+                args,
+            )
+        element["materials"] = [materials[flag] for flag in required]
+        self.elements.append(element)
+        return ""
+
+    def _cmd_triple_friction_pendulum(
+        self, args: tuple[str, ...], ndm: int, ndf: int
+    ) -> str:
+        kind = args[0]
+        if (ndm, ndf) != (3, 6):
+            raise self._error(f"{kind} requires 3D/6-DOF nodes", "element", args)
+        if len(args) != 22:
+            raise self._error(
+                f"{kind} expects tag iNode jNode frn1 frn2 frn3 matP matMz matMx matMy "
+                "L1 L2 L3 d1 d2 d3 W uy kvt minFv tol",
+                "element",
+                args,
+            )
+        try:
+            tag, first, last, *ids = map(int, args[1:11])
+            l1, l2, l3, d1, d2, d3, weight, uy, kvt, min_fv, tol = map(float, args[11:])
+        except ValueError:
+            raise self._error(
+                f"invalid {kind} positional argument", "element", args
+            ) from None
+        for friction in ids[:3]:
+            if friction not in self.friction_models:
+                raise self._error(
+                    f"frictionModel {friction} not found", "element", args
+                )
+        for material in ids[3:]:
+            if material not in self.materials_by_id:
+                raise self._error(f"material {material} not found", "element", args)
+        self.elements.append(
+            {
+                "id": tag,
+                "type": kind,
+                "nodes": [first, last],
+                "friction_models": ids[:3],
+                "materials": ids[3:],
+                "effective_lengths": [l1, l2, l3],
+                "displacement_limits": [d1, d2, d3],
+                "weight": weight,
+                "uy": uy,
+                "kvt": kvt,
+                "minFv": min_fv,
+                "tol": tol,
+            }
+        )
+        return ""
+
+    def _cmd_multi_fp_2d(self, args: tuple[str, ...], ndm: int, ndf: int) -> str:
+        if ndm != 2 or ndf not in {2, 3}:
+            raise self._error(
+                "MultiFP2d requires 2D nodes with two or three DOFs", "element", args
+            )
+        try:
+            tag, first, last = map(int, args[1:4])
+            option = args[4]
+            element = {"id": tag, "type": "MultiFP2d", "nodes": [first, last]}
+            if option == "-material" and len(args) == 8:
+                materials = list(map(int, args[5:7]))
+                for material in materials:
+                    if material not in self.materials_by_id:
+                        raise self._error(
+                            f"MultiFP2d material {material} not found", "element", args
+                        )
+                element.update(materials=materials, weight=float(args[7]))
+            elif option == "-triple" and len(args) == 22:
+                data = tuple(map(float, args[5:]))
+                fields = (
+                    "radii",
+                    "heights",
+                    "outside_diameters",
+                    "inside_diameters",
+                    "friction_coefficients",
+                )
+                for i, field in enumerate(fields):
+                    element[field] = list(data[3 * i : 3 * (i + 1)])
+                element.update(vertical_stiffness=data[15], weight=data[16])
+            else:
+                raise ValueError
+        except (IndexError, ValueError):
+            raise self._error(
+                "MultiFP2d expects tag iNode jNode followed by -material frictionMat verticalMat W0 "
+                "or -triple R1 R2 R3 h1 h2 h3 D1 D2 D3 d1 d2 d3 mu1 mu2 mu3 Kv W0",
+                "element",
+                args,
+            ) from None
+        self.elements.append(element)
+        return ""
+
+    def _cmd_rubber_bearing(
+        self, kind: str, args: tuple[str, ...], ndm: int, ndf: int
+    ) -> str:
+        if (ndm, ndf) != (3, 6):
+            raise self._error(f"{kind} requires 3D/6-DOF nodes", "element", args)
+        geometry = ("Gr", "Kbulk", "D1", "D2", "ts", "tr", "n")
+        options = ("kc", "PhiM", "ac", "shearDist", "mass")
+        if kind == "HDR":
+            required = (
+                *geometry,
+                "a1",
+                "a2",
+                "a3",
+                "b1",
+                "b2",
+                "b3",
+                "c1",
+                "c2",
+                "c3",
+                "c4",
+            )
+            options += ("tc",)
+            tags = ()
+        else:
+            required = ("qd", "alpha", *geometry)
+            options += ("cd", "tc")
+            tags = (
+                "cavitation",
+                "buckling",
+                "shear_stiffness_variation",
+                "vertical_stiffness_variation",
+            )
+            if kind == "LeadRubberX":
+                options += (
+                    "lead_density",
+                    "lead_specific_heat",
+                    "steel_conductivity",
+                    "steel_diffusivity",
+                )
+                tags += ("lead_heating",)
+        required_end = 4 + len(required)
+        orientation_end = required_end + 6
+        numeric_end = orientation_end + len(options)
+        if len(args) != required_end and not orientation_end <= len(
+            args
+        ) <= numeric_end + len(tags):
+            raise self._error(
+                f"{kind} expects {' '.join(required)} after its nodes, optionally followed by six orientation components and positional options",
+                "element",
+                args,
+            )
+        try:
+            tag, first, last = map(int, args[1:4])
+            element: dict[str, Any] = {
+                "id": tag,
+                "type": kind,
+                "nodes": [first, last],
+                **dict(zip(required, map(float, args[4:required_end]))),
+            }
+            if len(args) >= orientation_end:
+                orientation = list(map(float, args[required_end:orientation_end]))
+                element["orient"] = {"x": orientation[:3], "y": orientation[3:]}
+                for key, value in zip(
+                    options, map(float, args[orientation_end:numeric_end])
+                ):
+                    element[key] = [value] if key == "shearDist" else value
+                for key, value in zip(tags, map(int, args[numeric_end:])):
+                    element[key] = value == 1
+        except ValueError:
+            raise self._error(
+                f"invalid {kind} positional argument", "element", args
+            ) from None
+        self.elements.append(element)
+        return ""
+
     def _cmd_zero_length(self, args: tuple[str, ...]) -> str:
         model = self._require_model("element", args)
         if len(args) < 8 or args[4] != "-mat":
@@ -5554,9 +6753,22 @@ class TclStrutBuilder:
                     "masterforce": "contact_primary_force",
                     "primaryforce": "contact_primary_force",
                 }[kind.removesuffix("s")]
+            elif any(
+                element_by_id[tag]["type"] == "MultiFP2d" for tag in elements
+            ) and kind not in {
+                "force",
+                "forces",
+                "globalForce",
+                "globalForces",
+            }:
+                raise self._error(
+                    f"unsupported MultiFP2d recorder response `{kind}`",
+                    "recorder",
+                    args,
+                )
             elif kind in {"force", "forces", "globalForce", "globalForces"}:
                 rec_type = "element_force"
-            elif kind == "localForce":
+            elif kind in {"localForce", "localForces"}:
                 rec_type = "element_local_force"
             elif (
                 kind == "axialForce" or tuple(remainder) == ("material", "stress")
@@ -5576,6 +6788,8 @@ class TclStrutBuilder:
                 "deformations",
                 "basicDeformation",
                 "basicDeformations",
+                "basicDisplacement",
+                "basicDisplacements",
                 "chordRotation",
                 "chordDeformation",
             }:
@@ -5885,10 +7099,9 @@ class TclStrutBuilder:
             for tag, pattern in self.plain_patterns.items()
             if pattern is primary or tag not in self.constant_patterns
         ]
-        displacement_control = stage["analysis"]["integrator"]["type"] in {
-            "DisplacementControl",
-            "HSConstraint",
-        }
+        displacement_control = (
+            stage["analysis"]["integrator"]["type"] in _STATIC_PATH_INTEGRATORS
+        )
         if len(active) > 1:
             primary = next(
                 (pattern for pattern in active if pattern.get("sp_constraints")),
@@ -6423,29 +7636,100 @@ class TclStrutBuilder:
                 "system",
                 args,
             )
+        if solver == "Diagonal" and len(args) > 1:
+            raise self._error("system Diagonal expects no options", "system", args)
         self.system_handler = solver
         self.system_options = list(args[1:])
         return ""
 
+    def _convergence_test(self, args: tuple[str, ...]) -> dict[str, Any]:
+        if not args:
+            raise self._error("test type is required", "test", args)
+        name, *values = args
+        combined = name in {"NormDispAndUnbalance", "NormDispOrUnbalance"}
+        absolute = name in {"NormDispIncr", "NormUnbalance", "EnergyIncr"}
+        fixed = name == "FixedNumIter"
+        if not (
+            combined
+            or absolute
+            or fixed
+            or name
+            in {
+                "RelativeNormDispIncr",
+                "RelativeNormUnbalance",
+                "RelativeEnergyIncr",
+                "RelativeTotalNormDispIncr",
+            }
+        ):
+            raise self._error(f"unsupported convergence test `{name}`", "test", args)
+        required = 3 if combined else 1 if fixed else 2
+        optional = 3
+        if not required <= len(values) <= required + optional:
+            signature = (
+                "dispTol unbalanceTol maxIters ?printFlag? ?normType? ?maxIncr?"
+                if combined
+                else "maxIters ?printFlag? ?normType? ?maxTol?"
+                if fixed
+                else "tol maxIters ?printFlag? ?normType? ?maxTol?"
+            )
+            raise self._error(f"test {name} expects {signature}", "test", args)
+        try:
+            test: dict[str, Any] = {
+                "type": name,
+                "tol": 0.0 if fixed else self.interp.tk.getdouble(values[0]),
+                "max_iters": self.interp.tk.getint(values[required - 1]),
+            }
+            if combined:
+                test["unbalance_tol"] = self.interp.tk.getdouble(values[1])
+            if len(values) > required:
+                test["print_flag"] = self.interp.tk.getint(values[required])
+            if len(values) > required + 1:
+                self.interp.tk.getint(values[required + 1])
+                test["extra_args"] = [values[required + 1]]
+            if len(values) > required + 2:
+                last = values[required + 2]
+                if combined:
+                    test["max_incr"] = self.interp.tk.getint(last)
+                else:
+                    self.interp.tk.getdouble(last)
+                    # In Tcl, only the absolute tests pass maxTol to the test object.
+                    if absolute:
+                        test["extra_args"].append(last)
+        except (ValueError, tkinter.TclError):
+            raise self._error(f"invalid numeric argument for test {name}", "test", args)
+        if test["max_iters"] <= 0 or (not fixed and test["tol"] == 0.0):
+            raise self._error(
+                f"test {name} requires positive maxIters and nonzero tolerance",
+                "test",
+                args,
+            )
+        return test
+
     def _cmd_test(self, *args: str) -> str:
-        if len(args) < 3:
-            raise self._error("test expects type tol maxIters", "test", args)
-        self.current_test = {
-            "type": args[0],
-            "tol": float(args[1]),
-            "max_iters": int(float(args[2])),
-        }
-        if len(args) >= 4:
-            self.current_test["print_flag"] = int(float(args[3]))
-        if len(args) > 4:
-            self.current_test["extra_args"] = list(args[4:])
+        self.current_test = self._convergence_test(args)
         return ""
+
+    def _apply_convergence_test(self, analysis: dict[str, Any]) -> None:
+        if self.current_test is None:
+            return
+        for key, value in self.current_test.items():
+            field = (
+                "test_type"
+                if key == "type"
+                else key
+                if key in {"tol", "max_iters"}
+                else f"test_{key}"
+            )
+            analysis[field] = value.copy() if isinstance(value, list) else value
 
     def _cmd_algorithm(self, *args: str) -> str:
         if not args:
             raise self._error("algorithm type is required", "algorithm", args)
         self.algorithm_name = self._normalize_algorithm_name(args)
         self.algorithm_options = None
+        if self.algorithm_name == "NewtonHallM":
+            self.algorithm_options = self._newton_hall_options(args[1:])
+            return ""
         if len(args) > 1:
             options: dict[str, Any] = {"raw_args": list(args[1:])}
             if args[0] in {"ModifiedNewton", "Newton"} and "-initial" in args[1:]:
@@ -6457,10 +7741,11 @@ class TclStrutBuilder:
             if args[0] == "BFGS":
                 options.update(self._bfgs_options(args[1:]))
             if args[0] == "NewtonLineSearch":
-                try:
-                    options["alpha"] = float(args[1])
-                except (ValueError, IndexError):
-                    pass
+                options.update(self._line_search_options(args[1:]))
+            if args[0] in {"SecantNewton", "RaphsonNewton", "PeriodicNewton"}:
+                options.update(self._acceleration_options(args[0], args[1:]))
+            if args[0] == "ExpressNewton":
+                options.update(self._express_newton_options(args[1:]))
             if args[0] == "KrylovNewton":
                 for i, token in enumerate(args[1:], start=1):
                     if token == "-maxDim" and i + 1 < len(args):
@@ -6472,36 +7757,93 @@ class TclStrutBuilder:
             self.algorithm_options = options
         return ""
 
+    def _check_static_integrator_options(self, args: tuple[str, ...], start: int):
+        for token in args[start:]:
+            if re.match(r"-[a-zA-Z]", token):
+                raise self._error(
+                    f"unsupported {args[0]} option `{token}`; adaptive arguments are positional",
+                    "integrator",
+                    args,
+                )
+
     def _cmd_integrator(self, *args: str) -> str:
         if not args:
             raise self._error("integrator type is required", "integrator", args)
         self.load_control_has_run = False
+        self.static_path_has_run = False
         if args[0] == "LoadControl":
             if len(args) < 2:
                 raise self._error(
-                    "LoadControl expects one step size", "integrator", args
+                    "LoadControl expects dLambda ?Jd minLambda maxLambda?",
+                    "integrator",
+                    args,
                 )
-            integrator = {"type": "LoadControl", "step": float(args[1])}
-            if len(args) >= 3:
-                integrator["num_iter"] = int(float(args[2]))
-            if len(args) >= 4:
-                integrator["min_step"] = float(args[3])
-            if len(args) >= 5:
-                integrator["max_step"] = float(args[4])
-            if len(args) > 5:
-                integrator["extra_args"] = list(args[5:])
+            self._check_static_integrator_options(args, 2)
+            try:
+                integrator = {"type": "LoadControl", "step": float(args[1])}
+                if len(args) >= 5:
+                    integrator.update(
+                        num_iter=int(args[2]),
+                        min_step=float(args[3]),
+                        max_step=float(args[4]),
+                    )
+                if len(args) > 5:
+                    integrator["extra_args"] = list(args[5:])
+            except ValueError as exc:
+                raise self._error(
+                    "invalid LoadControl integrator arguments", "integrator", args
+                ) from exc
             self.integrator = integrator
             return ""
         if args[0] == "Newmark":
-            if len(args) != 3:
-                raise self._error("Newmark expects gamma and beta", "integrator", args)
-            self.integrator = {
+            if len(args) not in {3, 5}:
+                raise self._error(
+                    "Newmark expects gamma beta ?-form D|V|A?", "integrator", args
+                )
+            integrator = {
                 "type": "Newmark",
                 "gamma": float(args[1]),
                 "beta": float(args[2]),
             }
+            if len(args) == 5:
+                if args[3] != "-form" or args[4][:1].upper() not in {"D", "V", "A"}:
+                    raise self._error("Newmark expects -form D|V|A", "integrator", args)
+                form = args[4][0].upper()
+                if form != "D":
+                    integrator["form"] = form
+            self.integrator = integrator
             self.transient_eigen_initialized = False
             return ""
+        if args[0] in _TRANSIENT_INTEGRATOR_ARGUMENTS:
+            variants = _TRANSIENT_INTEGRATOR_ARGUMENTS[args[0]]
+            values = args[1:]
+            update_element_disp = args[0] in _STAGED_EXPLICIT_INTEGRATORS and values[
+                -1:
+            ] == ("-updateElemDisp",)
+            if update_element_disp:
+                values = values[:-1]
+            for keys in variants:
+                if len(keys) == len(values):
+                    try:
+                        params = {
+                            key: int(value) if key == "option" else float(value)
+                            for key, value in zip(keys, values, strict=True)
+                        }
+                    except ValueError as exc:
+                        raise self._error(
+                            f"invalid {args[0]} integrator arguments",
+                            "integrator",
+                            args,
+                        ) from exc
+                    if update_element_disp:
+                        params["update_element_disp"] = True
+                    self.integrator = {"type": args[0], **params}
+                    self.transient_eigen_initialized = False
+                    return ""
+            expected = " or ".join(
+                " ".join(keys) or "no arguments" for keys in variants
+            )
+            raise self._error(f"{args[0]} expects {expected}", "integrator", args)
         if args[0] == "HSConstraint":
             if not 2 <= len(args) <= 5:
                 raise self._error(
@@ -6517,25 +7859,100 @@ class TclStrutBuilder:
             }
             return ""
         if args[0] == "DisplacementControl":
-            if len(args) < 4:
+            initial_tangent = len(args) in {5, 8} and args[-1] == "-initial"
+            values = args[:-1] if initial_tangent else args
+            self._check_static_integrator_options(values, 4)
+            if len(values) < 4 or len(values) == 6:
                 raise self._error(
-                    "DisplacementControl expects node dof du", "integrator", args
+                    "DisplacementControl expects node dof dU ?Jd dUmin dUmax? ?-initial?",
+                    "integrator",
+                    args,
                 )
-            integrator = {
-                "type": "DisplacementControl",
-                "node": int(args[1]),
-                "dof": int(args[2]),
-                "du": float(args[3]),
-            }
-            if len(args) >= 5:
-                integrator["num_iter"] = int(float(args[4]))
-            if len(args) >= 6:
-                integrator["min_du"] = float(args[5])
-            if len(args) >= 7:
-                integrator["max_du"] = float(args[6])
-            if len(args) > 7:
-                integrator["extra_args"] = list(args[7:])
+            try:
+                integrator = {
+                    "type": "DisplacementControl",
+                    "node": int(values[1]),
+                    "dof": int(values[2]),
+                    "du": float(values[3]),
+                }
+                if len(values) >= 7:
+                    integrator.update(
+                        num_iter=int(values[4]),
+                        min_du=float(values[5]),
+                        max_du=float(values[6]),
+                        signed_bounds=True,
+                    )
+                if initial_tangent:
+                    integrator["initial_tangent"] = True
+                if len(values) > 7:
+                    integrator["extra_args"] = list(values[7:])
+            except ValueError as exc:
+                raise self._error(
+                    "invalid DisplacementControl integrator arguments",
+                    "integrator",
+                    args,
+                ) from exc
             self.integrator = integrator
+            return ""
+        if args[0] in {"ArcLength", "ArcLength1"}:
+            if len(args) != 3:
+                raise self._error(
+                    f"{args[0]} expects arcLength alpha", "integrator", args
+                )
+            try:
+                length, alpha = map(float, args[1:])
+            except ValueError as exc:
+                raise self._error(
+                    f"{args[0]} expects numeric arcLength and alpha", "integrator", args
+                ) from exc
+            self.integrator = {"type": args[0], "arc_length": length, "alpha": alpha}
+            return ""
+        if args[0] == "MinUnbalDispNorm":
+            use_determinant = args[-1] in {"-det", "-determinant"}
+            values = args[1:-1] if use_determinant else args[1:]
+            if use_determinant and len(values) != 4:
+                raise self._error(
+                    "MinUnbalDispNorm requires Jd minLambda maxLambda before -det",
+                    "integrator",
+                    args,
+                )
+            if len(values) not in {1, 4}:
+                raise self._error(
+                    "MinUnbalDispNorm expects dlambda1 ?Jd minLambda maxLambda? ?-det?",
+                    "integrator",
+                    args,
+                )
+            try:
+                integrator = {"type": args[0], "step": float(values[0])}
+                if len(values) == 4:
+                    integrator.update(
+                        num_iter=int(values[1]),
+                        min_step=float(values[2]),
+                        max_step=float(values[3]),
+                    )
+                if use_determinant:
+                    integrator["use_determinant"] = True
+            except ValueError as exc:
+                raise self._error(
+                    "invalid MinUnbalDispNorm integrator arguments", "integrator", args
+                ) from exc
+            self.integrator = integrator
+            return ""
+        if args[0] == "EQPath":
+            if len(args) != 3:
+                raise self._error("EQPath expects arcLength method", "integrator", args)
+            try:
+                length = float(args[1])
+                method = int(args[2])
+            except ValueError as exc:
+                raise self._error(
+                    "invalid EQPath integrator arguments", "integrator", args
+                ) from exc
+            if not 1 <= method <= 9:
+                raise self._error(
+                    "EQPath method must be between 1 and 9", "integrator", args
+                )
+            self.integrator = {"type": "EQPath", "arc_length": length, "method": method}
             return ""
         raise self._error(f"unsupported integrator `{args[0]}`", "integrator", args)
 
@@ -6563,7 +7980,7 @@ class TclStrutBuilder:
     def _solver_chain_primary_attempt(self, analysis: dict[str, Any]) -> dict[str, Any]:
         attempt: dict[str, Any] = {
             "algorithm": analysis.get("algorithm", "Newton"),
-            "test_type": analysis.get("test_type", "MaxDispIncr"),
+            "test_type": analysis.get("test_type", "NormUnbalance"),
             "max_iters": analysis.get("max_iters", 20),
             "tol": analysis.get("tol", 1.0e-10),
         }
@@ -6579,23 +7996,40 @@ class TclStrutBuilder:
                 "fallback_algorithm", analysis.get("algorithm", "Newton")
             ),
             "test_type": attempt.get(
-                "fallback_test_type", analysis.get("test_type", "MaxDispIncr")
+                "fallback_test_type", analysis.get("test_type", "NormUnbalance")
             ),
             "max_iters": attempt.get(
                 "fallback_max_iters", analysis.get("max_iters", 20)
             ),
             "tol": attempt.get("fallback_tol", analysis.get("tol", 1.0e-10)),
         }
+        for field in (
+            "test_print_flag",
+            "test_extra_args",
+            "test_unbalance_tol",
+            "test_max_incr",
+        ):
+            value = attempt.get(f"fallback_{field}")
+            if value is not None and (field != "test_print_flag" or value != 0):
+                retry_attempt[field] = value
         if "fallback_broyden_count" in attempt:
             retry_attempt["algorithm_options"] = {
                 "max_iters": attempt["fallback_broyden_count"]
             }
         elif "fallback_bfgs_options" in attempt:
             retry_attempt["algorithm_options"] = dict(attempt["fallback_bfgs_options"])
+        elif "fallback_line_search_options" in attempt:
+            retry_attempt["algorithm_options"] = dict(
+                attempt["fallback_line_search_options"]
+            )
         elif "fallback_line_search_eta" in attempt:
             retry_attempt["algorithm_options"] = {
                 "alpha": attempt["fallback_line_search_eta"]
             }
+        elif "fallback_acceleration_options" in attempt:
+            retry_attempt["algorithm_options"] = dict(
+                attempt["fallback_acceleration_options"]
+            )
         elif "fallback_krylov_max_dim" in attempt:
             retry_attempt["algorithm_options"] = {
                 "maxDim": attempt["fallback_krylov_max_dim"]
@@ -6699,6 +8133,12 @@ class TclStrutBuilder:
             }
         step_retry = self._active_step_retry_policy(tuple(args))
         if self.analysis_type == "Static":
+            if self.system_handler == "Diagonal":
+                raise self._error(
+                    "Diagonal system requires a single-update transient integrator",
+                    "analyze",
+                    args,
+                )
             if len(args) != 1:
                 raise self._error(
                     "static analyze expects `analyze steps`", "analyze", args
@@ -6747,18 +8187,17 @@ class TclStrutBuilder:
                 analysis["algorithm"] = self.algorithm_name
             if self.algorithm_options is not None:
                 analysis["algorithm_options"] = dict(self.algorithm_options)
-            if self.current_test is not None:
-                analysis["test_type"] = self.current_test["type"]
-                analysis["tol"] = self.current_test["tol"]
-                analysis["max_iters"] = self.current_test["max_iters"]
-                if "print_flag" in self.current_test:
-                    analysis["test_print_flag"] = self.current_test["print_flag"]
-                if "extra_args" in self.current_test:
-                    analysis["test_extra_args"] = list(self.current_test["extra_args"])
+            self._apply_convergence_test(analysis)
             if self.system_handler is not None:
                 analysis["system"] = self.system_handler
                 if self.system_options:
                     analysis["system_options"] = list(self.system_options)
+            if (
+                self.system_handler is None
+                and self.integrator["type"] == "MinUnbalDispNorm"
+                and self.integrator.get("use_determinant")
+            ):
+                analysis["system"] = "ProfileSPD"
             if self.numberer_handler is not None:
                 analysis["numberer"] = self.numberer_handler
             if step_retry is not None and step_retry.attempts:
@@ -6846,6 +8285,27 @@ class TclStrutBuilder:
                 # A zero reference displacement cannot produce a predictor.
                 self.pattern_removed = False
                 return "-2"
+            if (
+                self.integrator["type"] in _BATCH_CONTINUATION_INTEGRATORS
+                or self.integrator.get("signed_bounds")
+                or self.integrator.get("initial_tangent")
+            ):
+                stage["resume_static_path"] = self.static_path_has_run
+                if self.static_path_has_run and self.last_stage is not None:
+                    if "load_const" in self.last_stage or any(
+                        stage.get(key) != self.last_stage.get(key)
+                        for key in (
+                            "pattern",
+                            "loads",
+                            "element_loads",
+                            "additional_plain_patterns",
+                        )
+                    ):
+                        stage["refresh_static_reference"] = True
+                self.static_path_has_run = True
+                if self.pending_time_reset:
+                    analysis["start_time"] = self.current_time
+                self.pending_time_reset = False
             if self.current_rayleigh is not None:
                 stage["rayleigh"] = dict(self.current_rayleigh)
             if self.pending_initialize:
@@ -6863,10 +8323,36 @@ class TclStrutBuilder:
                 raise self._error(
                     "transient analyze expects `analyze steps dt`", "analyze", args
                 )
-            if self.integrator is None or self.integrator.get("type") != "Newmark":
+            if self.integrator is None or self.integrator["type"] not in {
+                "Newmark",
+                *_TRANSIENT_INTEGRATOR_ARGUMENTS,
+            }:
                 raise self._error(
-                    "transient analysis requires Newmark", "analyze", args
+                    "transient analysis requires a transient integrator",
+                    "analyze",
+                    args,
                 )
+            if (
+                self.integrator["type"] in _SINGLE_UPDATE_INTEGRATORS
+                and self.algorithm_name != "Linear"
+            ):
+                raise self._error(
+                    f"{self.integrator['type']} requires algorithm Linear",
+                    "analyze",
+                    args,
+                )
+            if (
+                self.system_handler == "Diagonal"
+                and self.integrator["type"] not in _SINGLE_UPDATE_INTEGRATORS
+            ):
+                raise self._error(
+                    "Diagonal system requires a single-update transient integrator",
+                    "analyze",
+                    args,
+                )
+            standard_newmark = (
+                self.integrator["type"] == "Newmark" and "form" not in self.integrator
+            )
             stage = {
                 "analysis": {
                     "type": "transient_linear"
@@ -6914,22 +8400,13 @@ class TclStrutBuilder:
                 stage["pattern"] = {"type": "None"}
                 stage["loads"] = []
                 stage["element_loads"] = []
-            if self.algorithm_name and self.algorithm_name != "Linear":
+            if self.algorithm_name and (
+                self.algorithm_name != "Linear" or not standard_newmark
+            ):
                 stage["analysis"]["algorithm"] = self.algorithm_name
             if self.algorithm_options is not None:
                 stage["analysis"]["algorithm_options"] = dict(self.algorithm_options)
-            if self.current_test is not None:
-                stage["analysis"]["test_type"] = self.current_test["type"]
-                stage["analysis"]["tol"] = self.current_test["tol"]
-                stage["analysis"]["max_iters"] = self.current_test["max_iters"]
-                if "print_flag" in self.current_test:
-                    stage["analysis"]["test_print_flag"] = self.current_test[
-                        "print_flag"
-                    ]
-                if "extra_args" in self.current_test:
-                    stage["analysis"]["test_extra_args"] = list(
-                        self.current_test["extra_args"]
-                    )
+            self._apply_convergence_test(stage["analysis"])
             if step_retry is not None and step_retry.attempts:
                 stage["analysis"]["solver_chain"] = [
                     self._solver_chain_primary_attempt(stage["analysis"]),
@@ -7308,6 +8785,7 @@ class TclStrutBuilder:
         self.algorithm_name = None
         self.integrator = None
         self.load_control_has_run = False
+        self.static_path_has_run = False
         self.analysis_type = None
         self.transient_eigen_initialized = False
         self.pending_initialize = False

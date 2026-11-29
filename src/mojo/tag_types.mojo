@@ -20,6 +20,7 @@ struct ElementTypeTag:
     comptime QuadUP = 26
     comptime SSPBrickUP = 27
     comptime Continuum = 15
+    comptime Bearing = 31
 
 
 struct ElementLoadTypeTag:
@@ -59,6 +60,7 @@ struct AnalysisSystemTag:
     comptime UmfPack = 5
     comptime FullGeneral = 6
     comptime SparseSYM = 7
+    comptime Diagonal = 8
 
 
 struct AnalysisTypeTag:
@@ -92,6 +94,24 @@ struct IntegratorTypeTag:
     comptime DisplacementControl = 2
     comptime Newmark = 3
     comptime HSConstraint = 4
+    comptime HHT = 5
+    comptime GeneralizedAlpha = 6
+    comptime TRBDF2 = 7
+    comptime BackwardEuler = 8
+    comptime Houbolt = 9
+    comptime WilsonTheta = 10
+    comptime Collocation = 11
+    comptime CentralDifference = 12
+    comptime ExplicitDifference = 13
+    comptime NewmarkExplicit = 14
+    comptime HHTExplicit = 15
+    comptime KRAlphaExplicit = 16
+    comptime AlphaOS = 17
+    comptime AlphaOSGeneralized = 18
+    comptime ArcLength = 19
+    comptime ArcLength1 = 20
+    comptime MinUnbalDispNorm = 21
+    comptime EQPath = 22
 
 
 struct PatternTypeTag:
@@ -112,6 +132,11 @@ struct AnalysisAlgorithmTag:
     comptime BFGS = 7
     comptime BFGSInitial = 8
     comptime BFGSSecant = 9
+    comptime SecantNewton = 10
+    comptime RaphsonNewton = 11
+    comptime PeriodicNewton = 12
+    comptime ExpressNewton = 13
+    comptime NewtonHallM = 14
 
 
 struct NonlinearTestTypeTag:
@@ -121,6 +146,12 @@ struct NonlinearTestTypeTag:
     comptime NormUnbalance = 3
     comptime EnergyIncr = 4
     comptime RelativeNormDispIncr = 5
+    comptime RelativeNormUnbalance = 6
+    comptime RelativeEnergyIncr = 7
+    comptime RelativeTotalNormDispIncr = 8
+    comptime FixedNumIter = 9
+    comptime NormDispAndUnbalance = 10
+    comptime NormDispOrUnbalance = 11
 
 
 struct RecorderTypeTag:
@@ -184,6 +215,23 @@ struct UniMaterialTypeTag:
     comptime ElasticBilin = 16
     comptime Ratchet = 17
     comptime Steel01Thermal = 19
+    comptime Series = 24
+    comptime TensionOnly = 25
+    comptime InitStrain = 26
+    comptime InitStress = 27
+    comptime ElasticMultiLinear = 28
+    comptime MultiLinear = 29
+    comptime ElasticPPGap = 30
+    comptime Pinching4 = 31
+    comptime ReinforcingSteel = 32
+    comptime Concrete04 = 33
+    comptime Concrete06 = 34
+    comptime Steel4 = 35
+    comptime BoucWen = 36
+    comptime SelfCentering = 37
+    comptime HystereticSM = 38
+    comptime IMKBilin = 39
+    comptime IMKPinching = 40
 
 
 struct NonlinearAlgorithmMode:

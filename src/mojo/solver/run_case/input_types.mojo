@@ -1,5 +1,16 @@
-from solver.run_case.nonlinear_convergence import RelativeNormDispIncrOptions
+from solver.run_case.nonlinear_acceleration import (
+    AccelerationOptions,
+    HallMethod,
+    is_accelerated_newton,
+    is_weighted_newton,
+    NewtonTangent,
+)
+from solver.run_case.nonlinear_line_search import LineSearchKind, LineSearchOptions
+from solver.run_case.nonlinear_convergence import ConvergenceTestOptions
+from solver.run_case.analysis.arc_length import ArcLength
+from solver.run_case.analysis.eq_path import EQPath
 from solver.run_case.analysis.hs_constraint import HSConstraint
+from solver.run_case.analysis.min_unbal_disp_norm import MinUnbalDispNorm
 from materials.pressure_depend_multi_yield import PressureDependMultiYieldDef
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
 from materials.pressure_independ_multi_yield import PressureIndependMultiYieldDef
@@ -7,6 +18,7 @@ from elements.continuum import continuum_nodes
 from materials.drucker_prager import DruckerPragerDefinition
 from std.collections import Array, List
 from std.pathlib import Path
+from std.memory import ArcPointer
 from std.os import abort
 from elements.hinge_radau2d import HingeRadau2d
 from elements.force_beam_column_cbdi import CbdiSettings
@@ -14,9 +26,16 @@ from sections.thermal_profile2d import ThermalProfile2d
 
 from materials.fsam import FSAMInput
 from elements.catenary_cable import CatenaryCable
+from elements.bearing_state import BearingLaw, TriplePendulumParameters
+from elements.friction_model import FrictionModel, FrictionModelTag
+from elements.multi_fp_2d import MultiFP2dParameters, MultiFPGeometry
+from elements.rubber_bearing import RubberBearingParameters
 from elements.mvlem import MVLEMFiber, MVLEMGeometry
 from json_native import JsonDocument, JsonValueTag
 from materials.uniaxial.core import UniMaterialDef
+from materials.uniaxial.reinforcing_steel import ReinforcingSteelHistory
+from materials.uniaxial.pinching4 import Pinching4History
+from materials.uniaxial.multilinear import StressStrainPoint, elastic_multilinear_response
 from strut_io import CaseSourceInfo, read_text_native
 from solver.time_series import TimeSeriesInput, find_time_series_input
 from tag_types import (
@@ -349,6 +368,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var drucker_prager: Optional[DruckerPragerDefinition]
     var cross_anisotropic: Array[Float64, 5]
     var viscous_coefficient: Float64
+    var elastic_negative_modulus: Optional[Float64]
     var viscous_exponent: Float64
     var pimy_index: Int
     var pdmy_index: Int
@@ -385,6 +405,9 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var ent_a: Float64
     var ent_b: Float64
     var parallel_components: Optional[List[ParallelComponentInput]]
+    var series_iterations: Int
+    var series_tolerance: Float64
+    var initial_offset: Float64
     var direct_uniaxial_def: UniMaterialDef
     var fsam: Optional[FSAMInput]
 
@@ -429,6 +452,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.drucker_prager = None
         self.cross_anisotropic = Array[Float64, 5](fill=0.0)
         self.viscous_coefficient = 0.0
+        self.elastic_negative_modulus = None
         self.viscous_exponent = 1.0
         self.pimy_index = -1
         self.pdmy_index = -1
@@ -464,6 +488,9 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.ent_a = 0.0
         self.ent_b = 1.0
         self.parallel_components = None
+        self.series_iterations = 1
+        self.series_tolerance = 1.0e-10
+        self.initial_offset = 0.0
         self.direct_uniaxial_def = UniMaterialDef()
         self.fsam = None
         self.has_r0 = False
@@ -507,6 +534,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.drucker_prager = copy.drucker_prager
         self.cross_anisotropic = copy.cross_anisotropic.copy()
         self.viscous_coefficient = copy.viscous_coefficient
+        self.elastic_negative_modulus = copy.elastic_negative_modulus
         self.viscous_exponent = copy.viscous_exponent
         self.pimy_index = copy.pimy_index
         self.pdmy_index = copy.pdmy_index
@@ -542,6 +570,9 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.ent_a = copy.ent_a
         self.ent_b = copy.ent_b
         self.parallel_components = copy.parallel_components.copy()
+        self.series_iterations = copy.series_iterations
+        self.series_tolerance = copy.series_tolerance
+        self.initial_offset = copy.initial_offset
         self.direct_uniaxial_def = copy.direct_uniaxial_def
         self.fsam = copy.fsam
         self.has_r0 = copy.has_r0
@@ -646,6 +677,12 @@ struct ElementInput(Copyable, Movable):
     var pdelta_3: Float64
     var pdelta_4: Float64
     var cable: CatenaryCable
+    var bearing: BearingLaw
+    var friction: FrictionModel
+    var triple_pendulum: TriplePendulumParameters
+    var pendulum_friction: List[FrictionModel]
+    var rubber_bearing: List[RubberBearingParameters]
+    var multi_fp: List[MultiFP2dParameters]
     var wall: MVLEMGeometry
     var wall_internal_node_start: Int
     var has_shear_dist: Bool
@@ -769,6 +806,12 @@ struct ElementInput(Copyable, Movable):
         self.pdelta_3 = 0.0
         self.pdelta_4 = 0.0
         self.cable = CatenaryCable()
+        self.bearing = BearingLaw()
+        self.friction = FrictionModel()
+        self.triple_pendulum = TriplePendulumParameters()
+        self.pendulum_friction = []
+        self.rubber_bearing = []
+        self.multi_fp = []
         self.wall = MVLEMGeometry()
         self.wall_internal_node_start = -1
         self.has_shear_dist = False
@@ -928,7 +971,7 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
     var tol: Float64
     var test_type: String
     var test_type_tag: Int
-    var relative_disp_test: RelativeNormDispIncrOptions
+    var test_options: ConvergenceTestOptions
     var step_retry_enabled: Bool
     var step_retry_restore_primary_after_success: Bool
     var step_retry_continue_after_failure: Bool
@@ -942,6 +985,14 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
     var displacement_limit: Optional[Float64]
     var integrator_gamma: Float64
     var integrator_beta: Float64
+    var integrator_form: String
+    var integrator_alpha_f: Float64
+    var integrator_alpha_m: Float64
+    var integrator_theta: Float64
+    var integrator_euler_option: Int
+    var integrator_update_element_disp: Bool
+    var integrator_initial_tangent: Bool
+    var integrator_signed_bounds: Bool
     var integrator_num_iter: Int
     var has_integrator_num_iter: Bool
     var integrator_step: Float64
@@ -961,6 +1012,9 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
     var has_integrator_du: Bool
     var integrator_du: Float64
     var hs_constraint: HSConstraint
+    var arc_length: ArcLength
+    var min_unbal_disp_norm: MinUnbalDispNorm
+    var eq_path: EQPath
     var integrator_targets_offset: Int
     var integrator_targets_count: Int
 
@@ -1001,7 +1055,7 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
         self.tol = 1.0e-10
         self.test_type = "NormUnbalance"
         self.test_type_tag = NonlinearTestTypeTag.NormUnbalance
-        self.relative_disp_test = RelativeNormDispIncrOptions(2, 0)
+        self.test_options = ConvergenceTestOptions(2, 0)
         self.step_retry_enabled = False
         self.step_retry_restore_primary_after_success = True
         self.step_retry_continue_after_failure = False
@@ -1015,6 +1069,14 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
         self.displacement_limit = None
         self.integrator_gamma = 0.5
         self.integrator_beta = 0.25
+        self.integrator_form = "D"
+        self.integrator_alpha_f = 1.0
+        self.integrator_alpha_m = 1.0
+        self.integrator_theta = 1.0
+        self.integrator_euler_option = 0
+        self.integrator_update_element_disp = False
+        self.integrator_initial_tangent = False
+        self.integrator_signed_bounds = False
         self.integrator_num_iter = 1
         self.has_integrator_num_iter = False
         self.integrator_step = 1.0
@@ -1034,6 +1096,9 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
         self.has_integrator_du = False
         self.integrator_du = 0.0
         self.hs_constraint = HSConstraint()
+        self.arc_length = ArcLength()
+        self.min_unbal_disp_norm = MinUnbalDispNorm()
+        self.eq_path = EQPath()
         self.integrator_targets_offset = 0
         self.integrator_targets_count = 0
 
@@ -1042,11 +1107,12 @@ struct SolverAttemptInput(ImplicitlyCopyable, Movable):
     var algorithm: String
     var algorithm_tag: Int
     var broyden_count: Int
-    var line_search_eta: Float64
+    var line_search: LineSearchOptions
+    var acceleration: AccelerationOptions
     var krylov_max_dim: Int
     var test_type: String
     var test_type_tag: Int
-    var relative_disp_test: RelativeNormDispIncrOptions
+    var test_options: ConvergenceTestOptions
     var max_iters: Int
     var tol: Float64
 
@@ -1054,11 +1120,14 @@ struct SolverAttemptInput(ImplicitlyCopyable, Movable):
         self.algorithm = ""
         self.algorithm_tag = AnalysisAlgorithmTag.Unknown
         self.broyden_count = 0
-        self.line_search_eta = 1.0
+        self.line_search = LineSearchOptions(
+            LineSearchKind.InitialInterpolated, 0.8, 10, 0.1, 10.0, 1
+        )
+        self.acceleration = AccelerationOptions()
         self.krylov_max_dim = 0
         self.test_type = "NormUnbalance"
         self.test_type_tag = NonlinearTestTypeTag.NormUnbalance
-        self.relative_disp_test = RelativeNormDispIncrOptions(2, 0)
+        self.test_options = ConvergenceTestOptions(2, 0)
         self.max_iters = 20
         self.tol = 1.0e-10
 
@@ -1296,6 +1365,9 @@ struct StageInput(ImplicitlyCopyable, Movable):
     var constant_element_loads: List[ElementLoadInput]
     var sample_before: List[Int]
     var resume_load_control: Bool
+    var has_resume_static_path: Bool
+    var resume_static_path: Bool
+    var refresh_static_reference: Bool
     var material_stages: List[MaterialStageInput]
     var has_initial_state_reset: Bool
     var contact_friction: Optional[Bool]
@@ -1323,6 +1395,9 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.constant_element_loads = []
         self.sample_before = []
         self.resume_load_control = False
+        self.has_resume_static_path = False
+        self.resume_static_path = False
+        self.refresh_static_reference = False
         self.material_stages = []
         self.has_initial_state_reset = False
         self.contact_friction = None
@@ -1350,6 +1425,9 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.constant_element_loads = copy.constant_element_loads.copy()
         self.sample_before = copy.sample_before.copy()
         self.resume_load_control = copy.resume_load_control
+        self.has_resume_static_path = copy.has_resume_static_path
+        self.resume_static_path = copy.resume_static_path
+        self.refresh_static_reference = copy.refresh_static_reference
         self.material_stages = copy.material_stages.copy()
         self.has_initial_state_reset = copy.has_initial_state_reset
         self.contact_friction = copy.contact_friction
@@ -1493,6 +1571,10 @@ struct CaseInput(Movable):
         self.recorders = []
 
 
+def is_rubber_bearing(type_name: String) -> Bool:
+    return type_name == "ElastomericX" or type_name == "LeadRubberX" or type_name == "HDR"
+
+
 def element_type_tag(type_name: String) -> Int:
     if type_name == "elasticBeamColumn2d":
         return ElementTypeTag.ElasticBeamColumn2d
@@ -1516,6 +1598,17 @@ def element_type_tag(type_name: String) -> Int:
         return ElementTypeTag.CatenaryCable
     if type_name == "SFI_MVLEM":
         return ElementTypeTag.SFIMVLEM
+    if (
+        type_name == "elastomericBearingPlasticity"
+        or type_name == "elastomericBearingBoucWen"
+        or type_name == "flatSliderBearing"
+        or type_name == "singleFPBearing"
+        or type_name == "RJWatsonEqsBearing"
+        or type_name == "TripleFrictionPendulum"
+        or is_rubber_bearing(type_name)
+        or type_name == "MultiFP2d"
+    ):
+        return ElementTypeTag.Bearing
     if type_name == "twoNodeLink":
         return ElementTypeTag.TwoNodeLink
     if type_name == "zeroLengthSection":
@@ -1590,6 +1683,8 @@ def analysis_system_tag(system_name: String) -> Int:
         return AnalysisSystemTag.FullGeneral
     if system_name == "SparseSYM":
         return AnalysisSystemTag.SparseSYM
+    if system_name == "Diagonal":
+        return AnalysisSystemTag.Diagonal
     return AnalysisSystemTag.Unknown
 
 
@@ -1624,6 +1719,7 @@ def _validate_analysis_system_options(
         or system_tag == AnalysisSystemTag.BandSPD
         or system_tag == AnalysisSystemTag.ProfileSPD
         or system_tag == AnalysisSystemTag.FullGeneral
+        or system_tag == AnalysisSystemTag.Diagonal
     ):
         abort("analysis system `" + system_name + "` does not accept system_options")
 
@@ -1846,6 +1942,16 @@ def analysis_algorithm_tag(algorithm_name: String) -> Int:
         return AnalysisAlgorithmTag.NewtonLineSearch
     if algorithm_name == "KrylovNewton":
         return AnalysisAlgorithmTag.KrylovNewton
+    if algorithm_name == "SecantNewton":
+        return AnalysisAlgorithmTag.SecantNewton
+    if algorithm_name == "RaphsonNewton":
+        return AnalysisAlgorithmTag.RaphsonNewton
+    if algorithm_name == "PeriodicNewton":
+        return AnalysisAlgorithmTag.PeriodicNewton
+    if algorithm_name == "ExpressNewton":
+        return AnalysisAlgorithmTag.ExpressNewton
+    if algorithm_name == "NewtonHallM" or algorithm_name == "NewtonHall":
+        return AnalysisAlgorithmTag.NewtonHallM
     return AnalysisAlgorithmTag.Unknown
 
 
@@ -1858,6 +1964,20 @@ def nonlinear_test_type_tag(test_type_name: String) -> Int:
         return NonlinearTestTypeTag.RelativeNormDispIncr
     if test_type_name == "EnergyIncr":
         return NonlinearTestTypeTag.EnergyIncr
+    if test_type_name == "MaxDispIncr":
+        return NonlinearTestTypeTag.MaxDispIncr
+    if test_type_name == "RelativeNormUnbalance":
+        return NonlinearTestTypeTag.RelativeNormUnbalance
+    if test_type_name == "RelativeEnergyIncr":
+        return NonlinearTestTypeTag.RelativeEnergyIncr
+    if test_type_name == "RelativeTotalNormDispIncr":
+        return NonlinearTestTypeTag.RelativeTotalNormDispIncr
+    if test_type_name == "FixedNumIter":
+        return NonlinearTestTypeTag.FixedNumIter
+    if test_type_name == "NormDispAndUnbalance":
+        return NonlinearTestTypeTag.NormDispAndUnbalance
+    if test_type_name == "NormDispOrUnbalance":
+        return NonlinearTestTypeTag.NormDispOrUnbalance
     return NonlinearTestTypeTag.Unknown
 
 
@@ -1872,7 +1992,66 @@ def integrator_type_tag(integrator_name: String) -> Int:
         return IntegratorTypeTag.HSConstraint
     if integrator_name == "Newmark":
         return IntegratorTypeTag.Newmark
+    if integrator_name == "HHT":
+        return IntegratorTypeTag.HHT
+    if integrator_name == "GeneralizedAlpha":
+        return IntegratorTypeTag.GeneralizedAlpha
+    if integrator_name == "TRBDF2" or integrator_name == "Bathe":
+        return IntegratorTypeTag.TRBDF2
+    if integrator_name == "BackwardEuler":
+        return IntegratorTypeTag.BackwardEuler
+    if integrator_name == "Houbolt":
+        return IntegratorTypeTag.Houbolt
+    if integrator_name == "WilsonTheta":
+        return IntegratorTypeTag.WilsonTheta
+    if integrator_name == "Collocation":
+        return IntegratorTypeTag.Collocation
+    if integrator_name == "CentralDifference":
+        return IntegratorTypeTag.CentralDifference
+    if integrator_name == "ExplicitDifference" or integrator_name == "Explicitdifference":
+        return IntegratorTypeTag.ExplicitDifference
+    if integrator_name == "NewmarkExplicit":
+        return IntegratorTypeTag.NewmarkExplicit
+    if integrator_name == "HHTExplicit":
+        return IntegratorTypeTag.HHTExplicit
+    if integrator_name == "KRAlphaExplicit":
+        return IntegratorTypeTag.KRAlphaExplicit
+    if integrator_name == "AlphaOS":
+        return IntegratorTypeTag.AlphaOS
+    if integrator_name == "AlphaOSGeneralized":
+        return IntegratorTypeTag.AlphaOSGeneralized
+    if integrator_name == "ArcLength":
+        return IntegratorTypeTag.ArcLength
+    if integrator_name == "ArcLength1":
+        return IntegratorTypeTag.ArcLength1
+    if integrator_name == "MinUnbalDispNorm":
+        return IntegratorTypeTag.MinUnbalDispNorm
+    if integrator_name == "EQPath":
+        return IntegratorTypeTag.EQPath
     return IntegratorTypeTag.Unknown
+
+
+def is_arc_length_integrator(tag: Int) -> Bool:
+    return tag == IntegratorTypeTag.ArcLength or tag == IntegratorTypeTag.ArcLength1
+
+
+def is_single_update_integrator(tag: Int) -> Bool:
+    return (
+        tag == IntegratorTypeTag.CentralDifference
+        or tag == IntegratorTypeTag.ExplicitDifference
+        or tag == IntegratorTypeTag.NewmarkExplicit
+        or tag == IntegratorTypeTag.HHTExplicit
+        or tag == IntegratorTypeTag.KRAlphaExplicit
+        or tag == IntegratorTypeTag.AlphaOS
+        or tag == IntegratorTypeTag.AlphaOSGeneralized
+    )
+
+
+def uses_default_newmark(analysis: AnalysisInput) -> Bool:
+    return (
+        analysis.integrator_tag == IntegratorTypeTag.Unknown
+        or analysis.integrator_tag == IntegratorTypeTag.Newmark
+    ) and analysis.integrator_form == "D"
 
 
 def pattern_type_tag(type_name: String) -> Int:
@@ -1993,7 +2172,205 @@ def _required_material_param(doc: JsonDocument, params: Int, key: StringSpan) ra
     return _json_number_value(doc, _json_require_key(doc, params, key), String(key))
 
 
+def _read_material_values(
+    doc: JsonDocument, params: Int, kind: String, expected: Int, alternate: Int = -1
+) raises -> List[Float64]:
+    var values_node = _json_key(doc, params, "values")
+    var count = _json_expect_array_len(doc, values_node, kind + " values")
+    if count != expected and count != alternate:
+        if alternate >= 0:
+            raise Error(
+                kind + " expects " + String(expected) + " or " + String(alternate) + " values"
+            )
+        raise Error(kind + " expects " + String(expected) + " values")
+    var values = List[Float64](capacity=count)
+    for i in range(count):
+        values.append(_json_number_value(doc, doc.array_item(values_node, i), kind))
+    return values^
+
+
 def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises -> UniMaterialDef:
+    if kind == "ElasticMultiLinear" or kind == "MultiLinear":
+        var strains = _json_key(doc, params, "strains")
+        var stresses = _json_key(doc, params, "stresses")
+        var count = _json_expect_array_len(doc, strains, kind + " strains")
+        if count < 2 or _json_expect_array_len(doc, stresses, kind + " stresses") != count:
+            raise Error(kind + " requires equal strain and stress arrays with at least two points")
+        var points = List[StressStrainPoint](capacity=count)
+        for i in range(count):
+            var strain = _json_number_value(doc, doc.array_item(strains, i), kind + " strain")
+            var stress = _json_number_value(doc, doc.array_item(stresses, i), kind + " stress")
+            if i > 0 and strain <= points[i - 1].strain:
+                raise Error(kind + " requires strictly increasing strain points")
+            points.append(StressStrainPoint(strain, stress))
+        var definition: UniMaterialDef
+        if kind == "ElasticMultiLinear":
+            var segment = 0
+            var response = elastic_multilinear_response(points, segment, 0.0, 0.0)
+            definition = UniMaterialDef(
+                UniMaterialTypeTag.ElasticMultiLinear,
+                response[1],
+                _json_get_float(doc, params, "eta", 0.0),
+                Float64(segment),
+                0.0,
+            )
+        else:
+            if points[0].strain <= 0.0:
+                raise Error("MultiLinear requires a positive first strain point")
+            definition = UniMaterialDef(
+                UniMaterialTypeTag.MultiLinear,
+                points[0].stress / points[0].strain,
+                0.0,
+                0.0,
+                0.0,
+            )
+        definition.points = ArcPointer(points^)
+        return definition^
+    if kind == "ElasticPPGap":
+        var modulus = _required_material_param(doc, params, "E")
+        var yield_stress = _required_material_param(doc, params, "Fy")
+        var gap = _required_material_param(doc, params, "gap")
+        var hardening = _json_get_float(doc, params, "eta", 0.0)
+        if modulus == 0.0:
+            if yield_stress == 0.0:
+                raise Error("ElasticPPGap requires nonzero E or Fy")
+            modulus = abs(yield_stress) / 0.002
+        if hardening >= 1.0:
+            hardening = 0.0
+        var definition = UniMaterialDef(
+            UniMaterialTypeTag.ElasticPPGap, modulus, yield_stress, gap, hardening
+        )
+        if _json_get_bool(doc, params, "damage", False):
+            definition.p4 = 1.0
+        return definition^
+    if kind == "Pinching4":
+        var values = _read_material_values(doc, params, kind, 27, 38)
+        var mode = _json_get_string(doc, params, "damage", "")
+        if mode != "cycle" and mode != "energy":
+            raise Error("Pinching4 damage must be cycle or energy")
+        var history = Pinching4History(values, mode == "cycle")
+        var definition = UniMaterialDef(
+            UniMaterialTypeTag.Pinching4,
+            history.initial_tangent,
+            1.0 if mode == "cycle" else 0.0,
+            0.0,
+            0.0,
+        )
+        definition.parameters = ArcPointer(values^)
+        return definition^
+    if kind == "ReinforcingSteel":
+        var values = _read_material_values(doc, params, kind, 6, 19)
+        if len(values) == 6:
+            var defaults: List[Float64] = [
+                0.0,
+                0.0,
+                1.0,
+                1.0,
+                0.5,
+                0.0,
+                -4.46,
+                0.0,
+                1.0 / 3.0,
+                18.0,
+                4.0,
+                0.0,
+                0.01,
+            ]
+            for i in range(len(defaults)):
+                values.append(defaults[i])
+        if values[6] != 0.0 and values[6] != 1.0 and values[6] != 2.0:
+            raise Error("ReinforcingSteel buckling model must be 0, 1 or 2")
+        if values[6] == 2.0 and (values[8] < 0.75 or values[8] > 1.0):
+            raise Error("ReinforcingSteel -DMBuck alpha must be between 0.75 and 1.0")
+        var history = ReinforcingSteelHistory(values)
+        var definition = UniMaterialDef(
+            UniMaterialTypeTag.ReinforcingSteel,
+            history.natural_modulus,
+            0.0,
+            0.0,
+            0.0,
+        )
+        definition.parameters = ArcPointer(values^)
+        return definition^
+    if kind == "Concrete04":
+        var definition = UniMaterialDef(
+            UniMaterialTypeTag.Concrete04,
+            -abs(_required_material_param(doc, params, "fpc")),
+            -abs(_required_material_param(doc, params, "epsc0")),
+            -abs(_required_material_param(doc, params, "epscu")),
+            _required_material_param(doc, params, "Ec"),
+        )
+        definition.p4 = max(_json_get_float(doc, params, "ft", 0.0), 0.0)
+        definition.p5 = _json_get_float(doc, params, "etu", 0.0)
+        definition.p6 = _json_get_float(doc, params, "beta", 0.1)
+        return definition^
+    if kind == "Concrete06":
+        return UniMaterialDef(
+            UniMaterialTypeTag.Concrete06,
+            -abs(_required_material_param(doc, params, "fc")),
+            -abs(_required_material_param(doc, params, "eo")),
+            _required_material_param(doc, params, "r"),
+            _required_material_param(doc, params, "k"),
+            _required_material_param(doc, params, "alphaC"),
+            _required_material_param(doc, params, "fcr"),
+            _required_material_param(doc, params, "ecr"),
+            _required_material_param(doc, params, "b"),
+            _required_material_param(doc, params, "alphaT"),
+            0.0,
+            0.0,
+        )
+    if kind == "Steel4":
+        var values = _read_material_values(doc, params, kind, 25)
+        var definition = UniMaterialDef(UniMaterialTypeTag.Steel4, values[1], 0.0, 0.0, 0.0)
+        definition.parameters = ArcPointer(values^)
+        return definition^
+    if kind == "BoucWen":
+        return UniMaterialDef(
+            UniMaterialTypeTag.BoucWen,
+            _required_material_param(doc, params, "alpha"),
+            _required_material_param(doc, params, "k0"),
+            _required_material_param(doc, params, "n"),
+            _required_material_param(doc, params, "gamma"),
+            _required_material_param(doc, params, "beta"),
+            _required_material_param(doc, params, "A0"),
+            _required_material_param(doc, params, "deltaA"),
+            _required_material_param(doc, params, "deltaNu"),
+            _required_material_param(doc, params, "deltaEta"),
+            _json_get_float(doc, params, "tolerance", 1.0e-8),
+            Float64(_json_get_int(doc, params, "maxIterations", 20)),
+        )
+    if kind == "SelfCentering":
+        return UniMaterialDef(
+            UniMaterialTypeTag.SelfCentering,
+            _required_material_param(doc, params, "k1"),
+            _required_material_param(doc, params, "k2"),
+            _required_material_param(doc, params, "ActF"),
+            _required_material_param(doc, params, "beta"),
+            _json_get_float(doc, params, "SlipDef", 0.0),
+            _json_get_float(doc, params, "BearDef", 0.0),
+            _json_get_float(doc, params, "rBear", 0.0),
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        )
+    if kind == "HystereticSM":
+        var values = _read_material_values(doc, params, kind, 37)
+        var definition = UniMaterialDef(
+            UniMaterialTypeTag.HystereticSM, values[0] / values[1], 0.0, 0.0, 0.0
+        )
+        definition.parameters = ArcPointer(values^)
+        return definition^
+    if kind == "IMKBilin":
+        var values = _read_material_values(doc, params, kind, 21)
+        var definition = UniMaterialDef(UniMaterialTypeTag.IMKBilin, values[0], 0.0, 0.0, 0.0)
+        definition.parameters = ArcPointer(values^)
+        return definition^
+    if kind == "IMKPinching":
+        var values = _read_material_values(doc, params, kind, 25)
+        var definition = UniMaterialDef(UniMaterialTypeTag.IMKPinching, values[0], 0.0, 0.0, 0.0)
+        definition.parameters = ArcPointer(values^)
+        return definition^
     if kind == "Hardening":
         var modulus = _required_material_param(doc, params, "E")
         var yield_stress = _required_material_param(doc, params, "sigmaY")
@@ -2166,21 +2543,122 @@ def _algorithm_options_tag(doc: JsonDocument, tag: Int, options_index: Int) rais
     return tag
 
 
-def _relative_disp_test_options(
-    doc: JsonDocument, index: Int, defaults: RelativeNormDispIncrOptions
-) raises -> RelativeNormDispIncrOptions:
+def _acceleration_tangent(value: String) raises -> Int:
+    if value == "current":
+        return NewtonTangent.Current
+    if value == "initial":
+        return NewtonTangent.Initial
+    if value == "noTangent":
+        return NewtonTangent.NoTangent
+    abort("unsupported Newton acceleration tangent: " + value)
+
+
+def _acceleration_options(doc: JsonDocument, tag: Int, index: Int) raises -> AccelerationOptions:
+    var options = AccelerationOptions()
+    if tag == AnalysisAlgorithmTag.ExpressNewton:
+        options.fixed_iterations = max(0, _json_get_int(doc, index, "nIter", 2))
+        options.factor_once = _json_get_bool(doc, index, "factorOnce", False)
+        var multiplier = _json_get_float(doc, index, "kMultiplier", 1.0)
+        var tangent = _acceleration_tangent(_json_get_string(doc, index, "tangent", "current"))
+        if tangent == NewtonTangent.Initial:
+            options.initial_weight = multiplier
+            options.current_weight = 0.0
+        elif tangent == NewtonTangent.Current:
+            options.current_weight = multiplier
+        else:
+            abort("ExpressNewton tangent must be initial or current")
+        return options
+    if tag == AnalysisAlgorithmTag.NewtonHallM:
+        var initial = _json_key(doc, index, "initialFactor")
+        if initial < 0:
+            abort("NewtonHallM requires algorithm_options.initialFactor")
+        options.initial_weight = _json_number_value(doc, initial, "initialFactor")
+        var method = _json_get_string(doc, index, "method", "exp")
+        options.hall_alpha = _json_get_float(doc, index, "alpha", 0.01)
+        if method == "exp":
+            options.hall_method = HallMethod.Exponential
+        elif method == "sigmoid":
+            options.hall_method = HallMethod.Sigmoid
+            options.hall_midpoint = _json_get_float(doc, index, "c", 100.0)
+        elif method == "constant":
+            options.current_weight = _json_get_float(doc, index, "c", 100.0)
+        else:
+            abort("unsupported NewtonHallM method: " + method)
+        return options
+    options.increment = _acceleration_tangent(_json_get_string(doc, index, "increment", "current"))
+    options.iterate = _acceleration_tangent(_json_get_string(doc, index, "iterate", "current"))
+    options.max_dim = _json_get_int(doc, index, "maxDim", 3)
+    options.terms = _json_get_int(doc, index, "numTerms", 2)
+    var cutout = _json_key(doc, index, "cutOut")
+    if cutout >= 0:
+        if _json_expect_array_len(doc, cutout, "cutOut") != 2:
+            abort("SecantNewton cutOut must contain R1 and R2")
+        options.cut_out = True
+        options.r1 = _json_number_value(doc, doc.array_item(cutout, 0), "cutOut R1")
+        options.r2 = _json_number_value(doc, doc.array_item(cutout, 1), "cutOut R2")
+    return options
+
+
+def _line_search_options(doc: JsonDocument, index: Int, options: Int) raises -> LineSearchOptions:
+    var name = _json_get_string(doc, options, "type", "InitialInterpolated")
+    var kind = LineSearchKind.InitialInterpolated
+    if name == "Bisection":
+        kind = LineSearchKind.Bisection
+    elif name == "Secant":
+        kind = LineSearchKind.Secant
+    elif name == "RegulaFalsi" or name == "LinearInterpolated":
+        kind = LineSearchKind.RegulaFalsi
+    elif name != "InitialInterpolated":
+        abort("unsupported NewtonLineSearch type: " + name)
+    var legacy_tol = _json_get_float(
+        doc, index, "line_search_eta", _json_get_float(doc, options, "alpha", 0.8)
+    )
+    if legacy_tol <= 0.0:
+        legacy_tol = 0.8
+    return LineSearchOptions(
+        kind,
+        _json_get_float(doc, options, "tol", legacy_tol),
+        _json_get_int(doc, options, "maxIter", 10),
+        _json_get_float(doc, options, "minEta", 0.1),
+        _json_get_float(doc, options, "maxEta", 10.0),
+        _json_get_int(doc, options, "pFlag", 1),
+    )
+
+
+def _test_options(
+    doc: JsonDocument, index: Int, tag: Int, defaults: ConvergenceTestOptions
+) raises -> ConvergenceTestOptions:
     var print_flag = _json_get_int(doc, index, "test_print_flag", defaults.print_flag)
     var norm_type = defaults.norm_type
+    var max_incr = _json_get_int(doc, index, "test_max_incr", defaults.max_incr)
+    var max_tol = defaults.max_tol
     var extra_args = _json_key(doc, index, "test_extra_args")
     if extra_args >= 0:
+        var length = _json_expect_array_len(doc, extra_args, "test_extra_args")
         norm_type = 2
-        if _json_expect_array_len(doc, extra_args, "test_extra_args") > 0:
+        if length > 0:
             var arg = doc.array_item(extra_args, 0)
             if doc.node_tag(arg) == JsonValueTag.String:
                 norm_type = atol(StringSpan(doc.node_text(arg)))
             else:
                 norm_type = _json_int_value(doc, arg, "test_extra_args[0]")
-    return RelativeNormDispIncrOptions(norm_type, print_flag)
+        if length > 1 and (
+            tag == NonlinearTestTypeTag.NormDispIncr
+            or tag == NonlinearTestTypeTag.NormUnbalance
+            or tag == NonlinearTestTypeTag.EnergyIncr
+        ):
+            var arg = doc.array_item(extra_args, 1)
+            if doc.node_tag(arg) == JsonValueTag.String:
+                max_tol = atof(StringSpan(doc.node_text(arg)))
+            else:
+                max_tol = _json_number_value(doc, arg, "test_extra_args[1]")
+    return ConvergenceTestOptions(
+        norm_type,
+        print_flag,
+        _json_get_float(doc, index, "test_unbalance_tol", defaults.unbalance_tol),
+        max_incr,
+        max_tol,
+    )
 
 
 def _json_get_float_alias2(
@@ -2484,13 +2962,9 @@ def parse_analysis_input_from_native(
         abort("analysis rel_tol is unsupported")
     analysis.test_type = _json_get_string(doc, analysis_index, "test_type", "NormUnbalance")
     analysis.test_type_tag = nonlinear_test_type_tag(analysis.test_type)
-    if (
-        analysis.test_type_tag == NonlinearTestTypeTag.RelativeNormDispIncr
-        or analysis.algorithm == "BFGS"
-    ):
-        analysis.relative_disp_test = _relative_disp_test_options(
-            doc, analysis_index, analysis.relative_disp_test
-        )
+    analysis.test_options = _test_options(
+        doc, analysis_index, analysis.test_type_tag, analysis.test_options
+    )
 
     var step_retry_index = _json_key(doc, analysis_index, "step_retry")
     analysis.step_retry_restore_primary_after_success = _json_get_bool(
@@ -2554,8 +3028,60 @@ def parse_analysis_input_from_native(
         doc, integrator_index, "type", default_integrator_type
     )
     analysis.integrator_tag = integrator_type_tag(analysis.integrator_type)
-    analysis.integrator_gamma = _json_get_float(doc, integrator_index, "gamma", 0.5)
-    analysis.integrator_beta = _json_get_float(doc, integrator_index, "beta", 0.25)
+    if analysis.system == "Diagonal" and not is_single_update_integrator(analysis.integrator_tag):
+        abort("Diagonal system requires a single-update transient integrator")
+    analysis.integrator_form = _json_get_string(doc, integrator_index, "form", "D")
+    analysis.integrator_alpha_f = _json_get_float(doc, integrator_index, "alpha_f", 1.0)
+    analysis.integrator_alpha_m = _json_get_float(doc, integrator_index, "alpha_m", 1.0)
+    analysis.integrator_theta = _json_get_float(doc, integrator_index, "theta", 1.0)
+    analysis.integrator_euler_option = _json_get_int(doc, integrator_index, "option", 0)
+    analysis.integrator_update_element_disp = _json_get_bool(
+        doc, integrator_index, "update_element_disp", False
+    )
+    var default_gamma = 0.5
+    var default_beta = 0.25
+    if (
+        analysis.integrator_tag == IntegratorTypeTag.HHT
+        or analysis.integrator_tag == IntegratorTypeTag.GeneralizedAlpha
+        or analysis.integrator_tag == IntegratorTypeTag.AlphaOS
+    ):
+        var alpha_difference = analysis.integrator_alpha_m - analysis.integrator_alpha_f
+        default_gamma = 0.5 + alpha_difference
+        var beta_base = 1.0 + alpha_difference
+        default_beta = 0.25 * beta_base * beta_base
+    elif analysis.integrator_tag == IntegratorTypeTag.KRAlphaExplicit or (
+        analysis.integrator_tag == IntegratorTypeTag.AlphaOSGeneralized
+        and _json_has_key(doc, integrator_index, "rho_inf")
+    ):
+        var rho = _json_get_float(doc, integrator_index, "rho_inf", 1.0)
+        if rho == -1.0:
+            abort("transient integrator rho_inf must differ from -1")
+        analysis.integrator_alpha_m = (2.0 - rho) / (1.0 + rho)
+        analysis.integrator_alpha_f = 1.0 / (1.0 + rho)
+        default_gamma = 0.5 * (3.0 - rho) / (1.0 + rho)
+        default_beta = 1.0 / (1.0 + rho) / (1.0 + rho)
+    elif analysis.integrator_tag == IntegratorTypeTag.Collocation:
+        var theta = analysis.integrator_theta
+        default_beta = (
+            -6.018722044382699e2 * theta**9.0
+            + 6.618777151634235e3 * theta**8.0
+            - 3.231561059595987e4 * theta**7.0
+            + 9.195359004558867e4 * theta**6.0
+            - 1.680788908312227e5 * theta**5.0
+            + 2.047005794710718e5 * theta**4.0
+            - 1.661421563528177e5 * theta**3.0
+            + 8.667950092619179e4 * theta**2.0
+            - 2.638652989051994e4 * theta
+            + 3.572862280471971e3
+        )
+    analysis.integrator_gamma = _json_get_float(doc, integrator_index, "gamma", default_gamma)
+    analysis.integrator_beta = _json_get_float(doc, integrator_index, "beta", default_beta)
+    analysis.integrator_initial_tangent = _json_get_bool(
+        doc, integrator_index, "initial_tangent", False
+    )
+    analysis.integrator_signed_bounds = _json_get_bool(
+        doc, integrator_index, "signed_bounds", False
+    )
     analysis.has_integrator_num_iter = _json_has_key(
         doc, integrator_index, "num_iter"
     ) or _json_has_key(doc, integrator_index, "numIter")
@@ -2624,6 +3150,29 @@ def parse_analysis_input_from_native(
             _json_get_float(doc, integrator_index, "psi_f", 1.0),
             _json_get_float(doc, integrator_index, "u_ref", 1.0),
         )
+    if is_arc_length_integrator(analysis.integrator_tag):
+        var length = _json_get_float(doc, integrator_index, "arc_length", 0.0)
+        var alpha = _json_get_float(doc, integrator_index, "alpha", 1.0)
+        analysis.arc_length = ArcLength(
+            length * length, alpha * alpha, analysis.integrator_tag == IntegratorTypeTag.ArcLength1
+        )
+    if analysis.integrator_tag == IntegratorTypeTag.MinUnbalDispNorm:
+        var num_iter = analysis.integrator_num_iter
+        analysis.min_unbal_disp_norm = MinUnbalDispNorm(
+            analysis.integrator_step,
+            1 if num_iter == 0 else num_iter,
+            analysis.integrator_min_step,
+            analysis.integrator_max_step,
+            _json_get_bool(doc, integrator_index, "use_determinant", False),
+        )
+    if analysis.integrator_tag == IntegratorTypeTag.EQPath:
+        var method = _json_get_int(doc, integrator_index, "method", 0)
+        if method < 1 or method > 9:
+            abort("EQPath method must be between 1 and 9")
+        analysis.eq_path = EQPath(
+            _json_get_float(doc, integrator_index, "arc_length", 0.0),
+            method,
+        )
     var targets_index = _json_key(doc, integrator_index, "targets")
     if _json_has_value(doc, targets_index):
         analysis.integrator_targets_offset = len(integrator_targets_pool)
@@ -2666,12 +3215,16 @@ def parse_analysis_input_from_native(
                     "bfgs_count",
                     _json_get_int(doc, attempt_algorithm_options_index, "max_iters", -1),
                 )
-            attempt.line_search_eta = _json_get_float(
-                doc,
-                attempt_index,
-                "line_search_eta",
-                _json_get_float(doc, attempt_algorithm_options_index, "alpha", 1.0),
-            )
+            if attempt.algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch:
+                attempt.line_search = _line_search_options(
+                    doc, attempt_index, attempt_algorithm_options_index
+                )
+            if is_accelerated_newton(attempt.algorithm_tag) or is_weighted_newton(
+                attempt.algorithm_tag
+            ):
+                attempt.acceleration = _acceleration_options(
+                    doc, attempt.algorithm_tag, attempt_algorithm_options_index
+                )
             attempt.krylov_max_dim = _json_get_int(
                 doc,
                 attempt_index,
@@ -2682,20 +3235,21 @@ def parse_analysis_input_from_native(
                 doc, attempt_index, "test_type", analysis.test_type
             )
             attempt.test_type_tag = nonlinear_test_type_tag(attempt.test_type)
-            if (
-                attempt.test_type_tag == NonlinearTestTypeTag.RelativeNormDispIncr
-                or attempt.algorithm == "BFGS"
-            ):
-                attempt.relative_disp_test = _relative_disp_test_options(
-                    doc, attempt_index, analysis.relative_disp_test
-                )
+            var test_defaults = (
+                analysis.test_options if attempt.test_type_tag
+                == analysis.test_type_tag else ConvergenceTestOptions()
+            )
+            attempt.test_options = _test_options(
+                doc, attempt_index, attempt.test_type_tag, test_defaults
+            )
             attempt.max_iters = _json_get_int(doc, attempt_index, "max_iters", analysis.max_iters)
             attempt.tol = _json_get_float(doc, attempt_index, "tol", analysis.tol)
             if _json_has_key(doc, attempt_index, "rel_tol"):
                 abort("solver_chain rel_tol is unsupported")
             solver_chain_pool.append(attempt^)
             analysis.solver_chain_count += 1
-        return analysis^
+        if analysis.solver_chain_count > 0:
+            return analysis^
 
     var primary_attempt = SolverAttemptInput()
     primary_attempt.algorithm = analysis.algorithm
@@ -2710,15 +3264,22 @@ def parse_analysis_input_from_native(
             "bfgs_count",
             _json_get_int(doc, primary_algorithm_options_index, "max_iters", -1),
         )
-    primary_attempt.line_search_eta = _json_get_float(
-        doc, primary_algorithm_options_index, "alpha", 1.0
-    )
+    if primary_attempt.algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch:
+        primary_attempt.line_search = _line_search_options(
+            doc, analysis_index, primary_algorithm_options_index
+        )
+    if is_accelerated_newton(primary_attempt.algorithm_tag) or is_weighted_newton(
+        primary_attempt.algorithm_tag
+    ):
+        primary_attempt.acceleration = _acceleration_options(
+            doc, primary_attempt.algorithm_tag, primary_algorithm_options_index
+        )
     primary_attempt.krylov_max_dim = _json_get_int(
         doc, primary_algorithm_options_index, "maxDim", 0
     )
     primary_attempt.test_type = analysis.test_type
     primary_attempt.test_type_tag = analysis.test_type_tag
-    primary_attempt.relative_disp_test = analysis.relative_disp_test
+    primary_attempt.test_options = analysis.test_options
     primary_attempt.max_iters = analysis.max_iters
     primary_attempt.tol = analysis.tol
     solver_chain_pool.append(primary_attempt^)
@@ -2954,6 +3515,11 @@ def parse_stage_input_from_native(
         stage.analysis_solver_chain_pool,
     )
     stage.resume_load_control = _json_get_bool(doc, stage_index, "resume_load_control", False)
+    stage.has_resume_static_path = _json_has_key(doc, stage_index, "resume_static_path")
+    stage.resume_static_path = _json_get_bool(doc, stage_index, "resume_static_path", False)
+    stage.refresh_static_reference = _json_get_bool(
+        doc, stage_index, "refresh_static_reference", False
+    )
     var samples = _json_key(doc, stage_index, "sample_before")
     if _json_has_value(doc, samples):
         for i in range(_json_expect_array_len(doc, samples, "explicit recorder samples")):
@@ -3055,6 +3621,127 @@ def parse_stage_input_from_native(
         stage.time_series_times,
     )
     return stage^
+
+
+def _parse_multi_fp_geometry(doc: JsonDocument, elem: Int, key: String) raises -> MultiFPGeometry:
+    var items = _json_require_key(doc, elem, key)
+    if _json_expect_array_len(doc, items, key) != 3:
+        abort("MultiFP2d requires three entries in " + key)
+    var geometry = MultiFPGeometry(fill=0)
+    for i in range(3):
+        geometry[i] = _json_number_value(doc, doc.array_item(items, i), key)
+    return geometry^
+
+
+def _parse_rubber_bearing(
+    doc: JsonDocument, elem: Int, element_type: String
+) raises -> RubberBearingParameters:
+    var p = RubberBearingParameters()
+    p.hdr = element_type == "HDR"
+    p.lead_core = element_type == "LeadRubberX"
+    p.shear_modulus = _required_material_param(doc, elem, "Gr")
+    p.bulk_modulus = _required_material_param(doc, elem, "Kbulk")
+    p.inner_diameter = _required_material_param(doc, elem, "D1")
+    p.outer_diameter = _required_material_param(doc, elem, "D2")
+    p.shim_thickness = _required_material_param(doc, elem, "ts")
+    p.rubber_thickness = _required_material_param(doc, elem, "tr")
+    p.layers = _required_material_param(doc, elem, "n")
+    p.cover = _json_get_float(doc, elem, "tc", p.cover)
+    p.cavitation_parameter = _json_get_float(doc, elem, "kc", p.cavitation_parameter)
+    p.damage_index = _json_get_float(doc, elem, "PhiM", p.damage_index)
+    p.strength_degradation = _json_get_float(doc, elem, "ac", p.strength_degradation)
+    if p.hdr:
+        p.layers = Float64(Int(p.layers))
+        p.cavitation = True
+        p.buckling = True
+        p.axial_variation = True
+        var names = ["a1", "a2", "a3", "b1", "b2", "b3", "c1", "c2", "c3", "c4"]
+        for i in range(10):
+            p.hdr_coefficients[i] = _required_material_param(doc, elem, names[i])
+    else:
+        p.yield_force = _required_material_param(doc, elem, "qd")
+        p.post_yield_ratio = _required_material_param(doc, elem, "alpha")
+        p.damping = _json_get_float(doc, elem, "cd", p.damping)
+        p.cavitation = _json_get_bool(doc, elem, "cavitation", False)
+        p.buckling = _json_get_bool(doc, elem, "buckling", False)
+        p.shear_variation = _json_get_bool(doc, elem, "shear_stiffness_variation", False)
+        p.axial_variation = _json_get_bool(doc, elem, "vertical_stiffness_variation", False)
+        if p.lead_core:
+            p.heating = _json_get_bool(doc, elem, "lead_heating", False)
+            p.lead_density = _json_get_float(doc, elem, "lead_density", p.lead_density)
+            p.lead_specific_heat = _json_get_float(
+                doc, elem, "lead_specific_heat", p.lead_specific_heat
+            )
+            p.steel_conductivity = _json_get_float(
+                doc, elem, "steel_conductivity", p.steel_conductivity
+            )
+            p.steel_diffusivity = _json_get_float(
+                doc, elem, "steel_diffusivity", p.steel_diffusivity
+            )
+    return p^
+
+
+def _parse_friction_model(doc: JsonDocument, model: Int) raises -> FrictionModel:
+    var kind = _json_get_string(doc, model, "type", "")
+    var tag = 0
+    var params: List[String] = []
+    if kind == "Coulomb":
+        tag = FrictionModelTag.Coulomb
+        params = ["mu"]
+    elif kind == "VelDependent":
+        tag = FrictionModelTag.VelDependent
+        params = ["muSlow", "muFast", "transRate"]
+    elif kind == "VelPressureDep":
+        tag = FrictionModelTag.VelPressureDep
+        params = ["muSlow", "muFast0", "A", "deltaMu", "alpha", "transRate"]
+    elif kind == "VelNormalFrcDep":
+        tag = FrictionModelTag.VelNormalFrcDep
+        params = ["aSlow", "nSlow", "aFast", "nFast", "alpha0", "alpha1", "alpha2", "maxMuFact"]
+    elif kind == "VelDepMultiLinear":
+        var result = FrictionModel(FrictionModelTag.VelDepMultiLinear)
+        var velocities = _json_require_key(doc, model, "velocities")
+        var coefficients = _json_require_key(doc, model, "coefficients")
+        var count = _json_expect_array_len(doc, velocities, "friction model velocities")
+        if (
+            count < 2
+            or count > 64
+            or count != _json_expect_array_len(doc, coefficients, "friction model coefficients")
+        ):
+            abort("VelDepMultiLinear requires 2 to 64 velocity/coefficient pairs")
+        for i in range(count):
+            var velocity = _json_number_value(
+                doc, doc.array_item(velocities, i), "friction model velocity"
+            )
+            var coefficient = _json_number_value(
+                doc, doc.array_item(coefficients, i), "friction model coefficient"
+            )
+            if (
+                velocity < 0.0
+                or coefficient < 0.0
+                or (i > 0 and velocity <= result.velocities[i - 1])
+            ):
+                abort(
+                    "VelDepMultiLinear requires nonnegative coefficients and strictly increasing"
+                    " nonnegative velocities"
+                )
+            result.velocities.append(velocity)
+            result.coefficients.append(coefficient)
+        return result^
+    else:
+        abort("unsupported friction model type: " + kind)
+    var result = FrictionModel(tag)
+    for i in range(len(params)):
+        result.parameters[i] = _required_material_param(doc, model, params[i])
+    ref p = result.parameters
+    if p[0] <= 0.0:
+        abort("friction model requires a positive coefficient")
+    if tag == FrictionModelTag.VelDependent and (p[1] <= 0.0 or p[2] < 0.0):
+        abort("invalid VelDependent coefficients or transition rate")
+    if tag == FrictionModelTag.VelPressureDep and (p[1] <= 0.0 or p[2] <= 0.0 or p[5] < 0.0):
+        abort("invalid VelPressureDep coefficients, area, or transition rate")
+    if tag == FrictionModelTag.VelNormalFrcDep and (p[2] <= 0.0 or p[1] > 1.0 or p[3] > 1.0):
+        abort("invalid VelNormalFrcDep coefficients or exponents")
+    return result^
 
 
 def parse_case_input_native(doc: JsonDocument) raises -> CaseInput:
@@ -3434,8 +4121,23 @@ def parse_case_input_native_from_source(
                 or parsed.type == "ElasticBilin"
                 or parsed.type == "Ratchet"
                 or parsed.type == "Hardening"
+                or parsed.type == "ElasticMultiLinear"
+                or parsed.type == "MultiLinear"
+                or parsed.type == "ElasticPPGap"
+                or parsed.type == "Pinching4"
+                or parsed.type == "ReinforcingSteel"
+                or parsed.type == "Concrete04"
+                or parsed.type == "Concrete06"
+                or parsed.type == "Steel4"
+                or parsed.type == "BoucWen"
+                or parsed.type == "SelfCentering"
+                or parsed.type == "HystereticSM"
+                or parsed.type == "IMKBilin"
+                or parsed.type == "IMKPinching"
             ):
                 parsed.direct_uniaxial_def = read_small_material_def(doc, params, parsed.type)
+                if parsed.type == "ElasticMultiLinear":
+                    parsed.viscous_coefficient = parsed.direct_uniaxial_def.p1
             if parsed.type == "FSAM":
                 parsed.fsam = FSAMInput(
                     _required_material_param(doc, params, "rho"),
@@ -3485,6 +4187,10 @@ def parse_case_input_native_from_source(
                 continue
             if _json_has_key(doc, params, "E"):
                 parsed.E = _json_get_float(doc, params, "E", 0.0)
+            if parsed.type == "Elastic":
+                parsed.viscous_coefficient = _json_get_float(doc, params, "eta", 0.0)
+                if _json_has_key(doc, params, "Eneg"):
+                    parsed.elastic_negative_modulus = _json_get_float(doc, params, "Eneg", parsed.E)
             if parsed.type == "DruckerPrager":
                 parsed.drucker_prager = DruckerPragerDefinition(
                     _json_get_float(doc, params, "bulk", 0.0),
@@ -3611,11 +4317,14 @@ def parse_case_input_native_from_source(
             if parsed.type == "ENT":
                 parsed.ent_a = _json_get_float(doc, params, "a", 0.0)
                 parsed.ent_b = _json_get_float(doc, params, "b", 1.0)
-            elif parsed.type == "Parallel":
+            elif parsed.type == "Parallel" or parsed.type == "Series":
                 var children = _json_key(doc, params, "materials")
-                var child_count = _json_expect_array_len(doc, children, "Parallel materials")
+                var child_count = _json_expect_array_len(doc, children, parsed.type + " materials")
                 if child_count == 0:
-                    abort("Parallel requires at least one child material")
+                    abort(parsed.type + " requires at least one child material")
+                if parsed.type == "Series":
+                    parsed.series_iterations = _json_get_int(doc, params, "maxIterations", 1)
+                    parsed.series_tolerance = _json_get_float(doc, params, "tolerance", 1.0e-10)
                 var factors = _json_key(doc, params, "factors")
                 var factor_count = _json_expect_array_len(doc, factors, "Parallel factors")
                 if factors >= 0 and factor_count != child_count:
@@ -3623,7 +4332,7 @@ def parse_case_input_native_from_source(
                 var components = List[ParallelComponentInput](capacity=child_count)
                 for j in range(child_count):
                     var child_id = _json_int_value(
-                        doc, doc.array_item(children, j), "Parallel child material"
+                        doc, doc.array_item(children, j), parsed.type + " child material"
                     )
                     var factor = 1.0
                     if factor_count > 0:
@@ -3632,7 +4341,24 @@ def parse_case_input_native_from_source(
                         )
                     components.append(ParallelComponentInput(child_id, factor))
                 parsed.parallel_components = components^
+            elif parsed.type == "InitStrainMaterial":
+                parsed.initial_offset = _required_material_param(doc, params, "epsInit")
+            elif parsed.type == "InitStressMaterial":
+                parsed.initial_offset = _required_material_param(doc, params, "sigInit")
             case_input.materials.append(parsed^)
+
+    var friction_models = List[FrictionModel]()
+    var friction_ids = List[Int]()
+    var friction_raw = _json_key(doc, root, "friction_models")
+    if _json_has_value(doc, friction_raw):
+        for i in range(_json_expect_array_len(doc, friction_raw, "friction_models")):
+            var model = doc.array_item(friction_raw, i)
+            var id = _json_int_value(doc, _json_require_key(doc, model, "id"), "friction model id")
+            for known in friction_ids:
+                if known == id:
+                    abort("duplicate friction model id")
+            friction_ids.append(id)
+            friction_models.append(_parse_friction_model(doc, model))
 
     var elements_raw = _json_require_key(doc, root, "elements")
     for i in range(_json_expect_array_len(doc, elements_raw, "elements")):
@@ -3952,6 +4678,96 @@ def parse_case_input_native_from_source(
                 )
             parsed.has_shear_dist = shear_dist_count > 0
         parsed.type_tag = element_type_tag(parsed.type)
+        if parsed.type == "TripleFrictionPendulum":
+            var lengths = _json_require_key(doc, elem, "effective_lengths")
+            var limits = _json_require_key(doc, elem, "displacement_limits")
+            var ids = _json_require_key(doc, elem, "friction_models")
+            if (
+                _json_expect_array_len(doc, lengths, "effective_lengths") != 3
+                or _json_expect_array_len(doc, limits, "displacement_limits") != 3
+                or _json_expect_array_len(doc, ids, "friction_models") != 3
+            ):
+                abort("TripleFrictionPendulum requires three lengths, limits, and friction models")
+            for i in range(3):
+                parsed.triple_pendulum.lengths[i] = _json_number_value(
+                    doc, doc.array_item(lengths, i), "effective length"
+                )
+                parsed.triple_pendulum.limits[i] = _json_number_value(
+                    doc, doc.array_item(limits, i), "displacement limit"
+                )
+                var id = _json_int_value(doc, doc.array_item(ids, i), "friction model")
+                var found = False
+                for j in range(len(friction_ids)):
+                    if friction_ids[j] == id:
+                        parsed.pendulum_friction.append(friction_models[j].copy())
+                        found = True
+                        break
+                if not found:
+                    abort("TripleFrictionPendulum friction model not found: " + String(id))
+            parsed.triple_pendulum.weight = _required_material_param(doc, elem, "weight")
+            parsed.triple_pendulum.yield_displacement = _required_material_param(doc, elem, "uy")
+            parsed.triple_pendulum.tension_stiffness = _required_material_param(doc, elem, "kvt")
+            parsed.triple_pendulum.minimum_vertical_force = _required_material_param(
+                doc, elem, "minFv"
+            )
+            parsed.triple_pendulum.tolerance = _required_material_param(doc, elem, "tol")
+        elif parsed.type == "MultiFP2d":
+            var weight = _required_material_param(doc, elem, "weight")
+            parsed.do_rayleigh = True
+            if parsed.material_count == 0:
+                parsed.multi_fp.append(
+                    MultiFP2dParameters(
+                        _parse_multi_fp_geometry(doc, elem, "radii"),
+                        _parse_multi_fp_geometry(doc, elem, "heights"),
+                        _parse_multi_fp_geometry(doc, elem, "outside_diameters"),
+                        _parse_multi_fp_geometry(doc, elem, "inside_diameters"),
+                        _parse_multi_fp_geometry(doc, elem, "friction_coefficients"),
+                        _required_material_param(doc, elem, "vertical_stiffness"),
+                        weight,
+                    )
+                )
+            else:
+                parsed.multi_fp.append(MultiFP2dParameters(weight))
+        elif is_rubber_bearing(parsed.type):
+            parsed.rubber_bearing.append(_parse_rubber_bearing(doc, elem, parsed.type))
+        elif parsed.type_tag == ElementTypeTag.Bearing:
+            parsed.bearing.stiffness = _required_material_param(doc, elem, "kInit")
+            parsed.bearing.iterations = _json_get_int(doc, elem, "maxIter", 25)
+            parsed.bearing.tolerance = _json_get_float(doc, elem, "tol", 1e-12)
+            if (
+                parsed.type == "flatSliderBearing"
+                or parsed.type == "singleFPBearing"
+                or parsed.type == "RJWatsonEqsBearing"
+            ):
+                var id = _json_int_value(
+                    doc, _json_require_key(doc, elem, "friction_model"), "bearing friction model"
+                )
+                for j in range(len(friction_ids)):
+                    if friction_ids[j] == id:
+                        parsed.friction = friction_models[j].copy()
+                        break
+                if parsed.friction.kind == 0:
+                    abort("bearing friction model not found")
+                if not parsed.has_shear_dist:
+                    parsed.shear_dist_1 = 0.0
+                var uplift_default = 1e-6 if parsed.type == "singleFPBearing" else 1e-12
+                parsed.bearing.uplift_factor = _json_get_float(
+                    doc, elem, "kFactUplift", uplift_default
+                )
+                if parsed.type == "singleFPBearing":
+                    parsed.bearing.radius = _required_material_param(doc, elem, "Reff")
+                    parsed.bearing.include_vertical = _json_get_bool(
+                        doc, elem, "inclVertDisp", False
+                    )
+            else:
+                parsed.bearing.yield_force = _required_material_param(doc, elem, "qd")
+                parsed.bearing.alpha1 = _required_material_param(doc, elem, "alpha1")
+                parsed.bearing.alpha2 = _required_material_param(doc, elem, "alpha2")
+                parsed.bearing.exponent = _required_material_param(doc, elem, "mu")
+                if parsed.type == "elastomericBearingBoucWen":
+                    parsed.bearing.eta = _required_material_param(doc, elem, "eta")
+                    parsed.bearing.beta = _required_material_param(doc, elem, "beta")
+                    parsed.bearing.gamma = _required_material_param(doc, elem, "gamma")
         parsed.geom_tag = geom_transf_tag(parsed.geom_transf)
         case_input.elements.append(parsed^)
 

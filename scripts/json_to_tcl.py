@@ -217,13 +217,32 @@ def _load_control_integrator_line(integrator, default_step):
     step = float(integrator.get("step", default_step))
     words = ["integrator", "LoadControl", str(step)]
     if any(key in integrator for key in ("num_iter", "min_step", "max_step")):
-        num_iter = int(integrator.get("num_iter", 1))
-        words.append(str(num_iter))
-        if "min_step" in integrator or "max_step" in integrator:
-            min_step = integrator.get("min_step", step)
-            words.append(str(float(min_step)))
-            if "max_step" in integrator:
-                words.append(str(float(integrator["max_step"])))
+        words.extend(
+            (
+                str(int(integrator.get("num_iter", 1))),
+                str(float(integrator.get("min_step", step))),
+                str(float(integrator.get("max_step", step))),
+            )
+        )
+    return " ".join(words)
+
+
+def _min_unbal_disp_norm_integrator_line(integrator):
+    step = float(integrator["step"])
+    use_determinant = integrator.get("use_determinant", False)
+    words = ["integrator", "MinUnbalDispNorm", str(step)]
+    if use_determinant or any(
+        key in integrator for key in ("num_iter", "min_step", "max_step")
+    ):
+        words.extend(
+            (
+                str(int(integrator.get("num_iter", 1))),
+                str(float(integrator.get("min_step", step))),
+                str(float(integrator.get("max_step", step))),
+            )
+        )
+    if use_determinant:
+        words.append("-det")
     return " ".join(words)
 
 
@@ -236,12 +255,18 @@ def _displacement_control_integrator_line(integrator, node, dof, du_token):
         du_token,
     ]
     if any(key in integrator for key in ("num_iter", "min_du", "max_du")):
-        words.append(str(int(integrator.get("num_iter", 1))))
-        if "min_du" in integrator or "max_du" in integrator:
-            min_du = integrator.get("min_du", du_token)
-            words.append(str(min_du))
-            if "max_du" in integrator:
-                words.append(str(float(integrator["max_du"])))
+        min_du = integrator.get("min_du", du_token)
+        max_du = integrator.get("max_du", du_token)
+        if not integrator.get("signed_bounds") and float(integrator.get("du", 0.0)) < 0:
+            magnitude = abs(float(integrator["du"]))
+            lower = abs(float(integrator.get("min_du", magnitude)))
+            upper = abs(float(integrator.get("max_du", magnitude)))
+            min_du, max_du = -max(lower, upper), -lower
+        words.extend(
+            (str(int(integrator.get("num_iter", 1))), str(min_du), str(max_du))
+        )
+    if integrator.get("initial_tangent"):
+        words.append("-initial")
     return " ".join(words)
 
 
@@ -345,11 +370,14 @@ def _load_path_time_series_values(ts, case_dir: Path, case_data: dict):
 def _material_dependency_ids(material):
     mat_type = material.get("type")
     params = material.get("params", {})
-    if mat_type == "Parallel":
+    if mat_type in {"Parallel", "Series"}:
         return params["materials"]
     if mat_type in {
         "Fatigue",
         "MinMax",
+        "TensionOnly",
+        "InitStrainMaterial",
+        "InitStressMaterial",
         "PlateFiber",
         "PlateFromPlaneStress",
         "PlateRebar",
@@ -594,6 +622,50 @@ def _algorithm_cmd(algorithm_name, cfg):
         if max_dim is None:
             return "KrylovNewton"
         return f"KrylovNewton -maxDim {int(max_dim)}"
+    if algorithm_name in {"SecantNewton", "RaphsonNewton", "PeriodicNewton"}:
+        for field in ("increment", "iterate"):
+            if field in algorithm_options and algorithm_options[field] not in {
+                "current",
+                "initial",
+                "noTangent",
+            }:
+                raise ValueError(f"unsupported {algorithm_name} {field} tangent")
+        flags = "".join(
+            f" -{field} {algorithm_options[field]}"
+            for field in ("increment", "iterate")
+            if field in algorithm_options
+        )
+        for field in ("maxDim", "numTerms"):
+            if field in algorithm_options:
+                flags += f" -{field} {int(algorithm_options[field])}"
+        if "cutOut" in algorithm_options:
+            r1, r2 = algorithm_options["cutOut"]
+            flags += f" -cutOut {float(r1)} {float(r2)}"
+        return algorithm_name + flags
+    if algorithm_name == "ExpressNewton":
+        iterations = int(algorithm_options.get("nIter", 2))
+        multiplier = float(algorithm_options.get("kMultiplier", 1.0))
+        tangent = algorithm_options.get("tangent", "current")
+        if tangent not in {"current", "initial"}:
+            raise ValueError(f"unsupported ExpressNewton tangent: {tangent}")
+        factor_once = (
+            " -factorOnce" if algorithm_options.get("factorOnce", False) else ""
+        )
+        return f"ExpressNewton {iterations} {multiplier} -{tangent}Tangent{factor_once}"
+    if algorithm_name in {"NewtonHallM", "NewtonHall"}:
+        if "initialFactor" not in algorithm_options:
+            raise ValueError("NewtonHallM requires algorithm_options.initialFactor")
+        initial = float(algorithm_options["initialFactor"])
+        method = algorithm_options.get("method", "exp")
+        alpha = float(algorithm_options.get("alpha", 0.01))
+        c = float(algorithm_options.get("c", 100.0))
+        if method == "exp":
+            return f"NewtonHallM {initial} -exp {alpha}"
+        if method == "sigmoid":
+            return f"NewtonHallM {initial} -sigmoid {alpha} {c}"
+        if method == "constant":
+            return f"NewtonHallM {initial} -constant {c}"
+        raise ValueError(f"unsupported NewtonHallM method: {method}")
     return algorithm_name
 
 
@@ -605,6 +677,12 @@ _NONLINEAR_ALGORITHMS = (
     "Broyden",
     "BFGS",
     "NewtonLineSearch",
+    "SecantNewton",
+    "RaphsonNewton",
+    "PeriodicNewton",
+    "ExpressNewton",
+    "NewtonHallM",
+    "NewtonHall",
 )
 
 
@@ -617,29 +695,34 @@ def _validate_static_nonlinear_algorithm(algorithm_name, label):
     _validate_nonlinear_algorithm(algorithm_name, label)
 
 
-def _validate_static_nonlinear_test_type(test_type, label):
-    if test_type not in ("NormDispIncr", "NormUnbalance", "EnergyIncr"):
-        raise ValueError(
-            f"{label} test_type must be NormDispIncr, NormUnbalance, or EnergyIncr"
-        )
+_NONLINEAR_TESTS = {
+    "NormDispIncr",
+    "NormUnbalance",
+    "EnergyIncr",
+    "RelativeNormDispIncr",
+    "RelativeNormUnbalance",
+    "RelativeEnergyIncr",
+    "RelativeTotalNormDispIncr",
+    "FixedNumIter",
+    "NormDispAndUnbalance",
+    "NormDispOrUnbalance",
+    "MaxDispIncr",
+}
 
 
-def _validate_transient_nonlinear_test_type(test_type, label):
-    if test_type not in (
-        "NormUnbalance",
-        "NormDispIncr",
-        "EnergyIncr",
-        "RelativeNormDispIncr",
-    ):
-        raise ValueError(
-            f"{label} test_type must be NormUnbalance, NormDispIncr, EnergyIncr, or RelativeNormDispIncr"
-        )
+def _validate_nonlinear_test_type(test_type, label):
+    if test_type not in _NONLINEAR_TESTS:
+        raise ValueError(f"unsupported {label} test_type: {test_type}")
 
 
 def _validate_displacement_control_cutback(integrator, label):
     cutback = float(integrator.get("cutback", 0.5))
     max_cutbacks = int(integrator.get("max_cutbacks", 8))
-    min_du = float(integrator.get("min_du", 1.0e-10))
+    min_du = (
+        1.0e-10
+        if integrator.get("signed_bounds")
+        else float(integrator.get("min_du", 1.0e-10))
+    )
     if not (0.0 < cutback < 1.0):
         raise ValueError(f"{label} cutback must be in (0, 1)")
     if max_cutbacks < 0:
@@ -649,16 +732,32 @@ def _validate_displacement_control_cutback(integrator, label):
     return cutback, max_cutbacks, min_du
 
 
-def _tcl_static_nonlinear_test_type(test_type):
-    return test_type
-
-
-def _test_command_line(test_type, tol, max_iters, print_flag=None, extra_args=None):
-    words = ["test", str(test_type), str(tol), str(int(max_iters))]
-    if print_flag is not None:
-        words.append(str(int(print_flag)))
-    if extra_args:
-        words.extend(str(arg) for arg in extra_args)
+def _test_command_line(
+    test_type,
+    tol,
+    max_iters,
+    print_flag=None,
+    extra_args=None,
+    unbalance_tol=None,
+    max_incr=None,
+):
+    extras = list(extra_args or [])
+    if test_type == "MaxDispIncr":
+        test_type = "NormDispIncr"
+        extras = [0, *extras[1:]]
+    words = ["test", test_type]
+    if test_type != "FixedNumIter":
+        words.append(str(tol))
+    if test_type in {"NormDispAndUnbalance", "NormDispOrUnbalance"}:
+        words.append(str(tol if unbalance_tol is None else unbalance_tol))
+        if max_incr is not None:
+            if not extras:
+                extras = [2]
+            extras.append(max_incr)
+    words.append(str(int(max_iters)))
+    if print_flag is not None or extras:
+        words.append(str(int(print_flag or 0)))
+    words.extend(str(arg) for arg in extras)
     return " ".join(words)
 
 
@@ -670,8 +769,6 @@ def _normalize_nonlinear_solver_chain(
     default_test_type,
     default_tol,
     default_max_iters,
-    validate_test_type,
-    tcl_test_type,
 ):
     base_algorithm = analysis.get("algorithm", default_algorithm)
     base_test_type = analysis.get("test_type", default_test_type)
@@ -683,6 +780,8 @@ def _normalize_nonlinear_solver_chain(
         )
     base_print_flag = analysis.get("test_print_flag")
     base_extra_args = analysis.get("test_extra_args")
+    base_unbalance_tol = analysis.get("test_unbalance_tol")
+    base_max_incr = analysis.get("test_max_incr")
     solver_chain = analysis.get("solver_chain")
     attempts = []
 
@@ -699,7 +798,9 @@ def _normalize_nonlinear_solver_chain(
                 algorithm, f"{analysis_label} solver_chain[{index}]"
             )
             test_type = attempt.get("test_type", base_test_type)
-            validate_test_type(test_type, f"{analysis_label} solver_chain[{index}]")
+            _validate_nonlinear_test_type(
+                test_type, f"{analysis_label} solver_chain[{index}]"
+            )
             tol = attempt.get("tol", base_tol)
             max_iters = attempt.get("max_iters", base_max_iters)
             if "rel_tol" in attempt:
@@ -713,27 +814,33 @@ def _normalize_nonlinear_solver_chain(
                     "algorithm": algorithm,
                     "algorithm_cmd": _algorithm_cmd(algorithm, attempt),
                     "test_type": test_type,
-                    "tcl_test_type": tcl_test_type(test_type),
+                    "tcl_test_type": test_type,
                     "tol": tol,
                     "max_iters": max_iters,
                     "test_print_flag": print_flag,
                     "test_extra_args": extra_args,
+                    "test_unbalance_tol": attempt.get(
+                        "test_unbalance_tol", base_unbalance_tol
+                    ),
+                    "test_max_incr": attempt.get("test_max_incr", base_max_incr),
                 }
             )
         return attempts
 
     _validate_nonlinear_algorithm(base_algorithm, analysis_label)
-    validate_test_type(base_test_type, analysis_label)
+    _validate_nonlinear_test_type(base_test_type, analysis_label)
     attempts.append(
         {
             "algorithm": base_algorithm,
             "algorithm_cmd": _algorithm_cmd(base_algorithm, analysis),
             "test_type": base_test_type,
-            "tcl_test_type": tcl_test_type(base_test_type),
+            "tcl_test_type": base_test_type,
             "tol": base_tol,
             "max_iters": base_max_iters,
             "test_print_flag": base_print_flag,
             "test_extra_args": base_extra_args,
+            "test_unbalance_tol": base_unbalance_tol,
+            "test_max_incr": base_max_incr,
         }
     )
     return attempts
@@ -761,6 +868,8 @@ def _append_solver_chain_retry_lines(
                 attempt["max_iters"],
                 attempt.get("test_print_flag"),
                 attempt.get("test_extra_args"),
+                attempt.get("test_unbalance_tol"),
+                attempt.get("test_max_incr"),
             )
         )
         lines.append(f"{indent}  algorithm {attempt['algorithm_cmd']}")
@@ -776,6 +885,8 @@ def _append_solver_chain_retry_lines(
             primary_attempt["max_iters"],
             primary_attempt.get("test_print_flag"),
             primary_attempt.get("test_extra_args"),
+            primary_attempt.get("test_unbalance_tol"),
+            primary_attempt.get("test_max_incr"),
         )
     )
     lines.append(f"{indent}algorithm {primary_attempt['algorithm_cmd']}")
@@ -1152,8 +1263,14 @@ def main():
         for mat in _ordered_materials(materials):
             params = mat["params"]
             if mat["type"] == "Elastic":
-                E = params["E"]
-                f.write(f"uniaxialMaterial Elastic {mat['id']} {E}\n")
+                values = [params["E"]]
+                if "eta" in params or "Eneg" in params:
+                    values.append(params.get("eta", 0.0))
+                if "Eneg" in params:
+                    values.append(params["Eneg"])
+                f.write(
+                    f"uniaxialMaterial Elastic {mat['id']} {' '.join(map(str, values))}\n"
+                )
             elif mat["type"] in {"HystereticSmooth", "HystereticAsym"}:
                 keys = (
                     ("ka", "kb", "fbar", "beta")
@@ -1178,6 +1295,29 @@ def main():
                 f.write(
                     f"uniaxialMaterial ElasticPP {mat['id']} {E} {positive} {negative} {offset}\n"
                 )
+            elif mat["type"] == "ElasticMultiLinear":
+                damping = f" {params['eta']}" if "eta" in params else ""
+                strains = " ".join(map(str, params["strains"]))
+                stresses = " ".join(map(str, params["stresses"]))
+                f.write(
+                    f"uniaxialMaterial ElasticMultiLinear {mat['id']}{damping} "
+                    f"-strain {strains} -stress {stresses}\n"
+                )
+            elif mat["type"] == "MultiLinear":
+                pairs = zip(params["strains"], params["stresses"], strict=True)
+                points = " ".join(f"{strain} {stress}" for strain, stress in pairs)
+                f.write(f"uniaxialMaterial MultiLinear {mat['id']} {points}\n")
+            elif mat["type"] == "ElasticPPGap":
+                options = []
+                if "eta" in params or "damage" in params:
+                    options.append(str(params.get("eta", 0.0)))
+                if "damage" in params:
+                    options.append("damage" if params["damage"] else "noDamage")
+                suffix = " " + " ".join(options) if options else ""
+                f.write(
+                    f"uniaxialMaterial ElasticPPGap {mat['id']} {params['E']} "
+                    f"{params['Fy']} {params['gap']}{suffix}\n"
+                )
             elif mat["type"] == "ElasticBilin":
                 positive = [params[key] for key in ("E1P", "E2P", "eps2P")]
                 keys = ("E1N", "E2N", "eps2N")
@@ -1197,6 +1337,10 @@ def main():
                     f"uniaxialMaterial Ratchet {mat['id']} "
                     + " ".join(map(str, values))
                     + "\n"
+                )
+            elif mat["type"] == "TensionOnly":
+                f.write(
+                    f"uniaxialMaterial TensionOnly {mat['id']} {params['material']}\n"
                 )
             elif mat["type"] == "MinMax":
                 flags = "".join(
@@ -1220,6 +1364,147 @@ def main():
                     + " ".join(map(str, children))
                     + suffix
                     + "\n"
+                )
+            elif mat["type"] == "Series":
+                children = params["materials"]
+                if not children or any(child not in materials for child in children):
+                    raise ValueError("Series requires existing child materials")
+                suffix = ""
+                if "maxIterations" in params or "tolerance" in params:
+                    suffix = (
+                        f" -iter {params.get('maxIterations', 1)} "
+                        f"{params.get('tolerance', 1e-10)}"
+                    )
+                f.write(
+                    f"uniaxialMaterial Series {mat['id']} "
+                    + " ".join(map(str, children))
+                    + suffix
+                    + "\n"
+                )
+            elif mat["type"] == "ReinforcingSteel":
+                values = params["values"]
+                tokens = list(map(str, values[:6]))
+                if len(values) == 19:
+                    if values[6] == 1:
+                        tokens += ["-GABuck", *map(str, values[7:11])]
+                    elif values[6] == 2:
+                        tokens += ["-DMBuck", *map(str, values[7:9])]
+                    elif values[6] != 0:
+                        raise ValueError(
+                            "ReinforcingSteel buckling model must be 0, 1 or 2"
+                        )
+                    tokens += ["-CMFatigue", *map(str, values[11:14])]
+                    tokens += ["-MPCurveParams", *map(str, values[14:17])]
+                    tokens += ["-IsoHard", *map(str, values[17:19])]
+                elif len(values) != 6:
+                    raise ValueError(
+                        "ReinforcingSteel expects six base values or 19 normalized values"
+                    )
+                f.write(
+                    f"uniaxialMaterial ReinforcingSteel {mat['id']} {' '.join(tokens)}\n"
+                )
+            elif mat["type"] == "Concrete04":
+                values = [params[key] for key in ("fpc", "epsc0", "epscu", "Ec")]
+                if any(key in params for key in ("ft", "etu", "beta")):
+                    values.extend((params["ft"], params["etu"]))
+                    if "beta" in params:
+                        values.append(params["beta"])
+                f.write(
+                    f"uniaxialMaterial Concrete04 {mat['id']} {' '.join(map(str, values))}\n"
+                )
+            elif mat["type"] == "Concrete06":
+                keys = ("fc", "eo", "r", "k", "alphaC", "fcr", "ecr", "b", "alphaT")
+                values = [params[key] for key in keys if key in params]
+                f.write(
+                    f"uniaxialMaterial Concrete06 {mat['id']} {' '.join(map(str, values))}\n"
+                )
+            elif mat["type"] == "Steel4":
+                values = params["values"]
+                if len(values) != 25:
+                    raise ValueError("Steel4 expects 25 normalized parameters")
+                tokens = [
+                    *map(str, values[:2]),
+                    "-asym",
+                    "-kin",
+                    *map(str, values[2:10]),
+                    "-iso",
+                    *map(str, values[10:19]),
+                    "-ult",
+                    *map(str, values[19:23]),
+                    "-mem",
+                    str(int(values[23])),
+                    "-init",
+                    str(values[24]),
+                ]
+                f.write(f"uniaxialMaterial Steel4 {mat['id']} {' '.join(tokens)}\n")
+            elif mat["type"] == "BoucWen":
+                keys = (
+                    "alpha",
+                    "k0",
+                    "n",
+                    "gamma",
+                    "beta",
+                    "A0",
+                    "deltaA",
+                    "deltaNu",
+                    "deltaEta",
+                )
+                values = [params[key] for key in keys]
+                if "tolerance" in params or "maxIterations" in params:
+                    values.append(params.get("tolerance", 1e-8))
+                if "maxIterations" in params:
+                    values.append(params["maxIterations"])
+                f.write(
+                    f"uniaxialMaterial BoucWen {mat['id']} {' '.join(map(str, values))}\n"
+                )
+            elif mat["type"] == "SelfCentering":
+                values = [params[key] for key in ("k1", "k2", "ActF", "beta")]
+                values.extend(
+                    params.get(key, 0.0) for key in ("SlipDef", "BearDef", "rBear")
+                )
+                f.write(
+                    f"uniaxialMaterial SelfCentering {mat['id']} {' '.join(map(str, values))}\n"
+                )
+            elif mat["type"] == "HystereticSM":
+                values = params["values"]
+                if len(values) != 37:
+                    raise ValueError("HystereticSM expects 37 normalized parameters")
+                tokens = [
+                    "-posEnv",
+                    *map(str, values[:14]),
+                    "-negEnv",
+                    *(str(-value) for value in values[14:28]),
+                    "-pinch",
+                    *map(str, values[28:30]),
+                    "-damage",
+                    *map(str, values[30:32]),
+                    "-beta",
+                    str(values[32]),
+                    "-degEnv",
+                    *map(str, values[33:35]),
+                    "-rotY",
+                    str(values[35]),
+                    str(-values[36]),
+                ]
+                f.write(
+                    f"uniaxialMaterial HystereticSM {mat['id']} {' '.join(tokens)}\n"
+                )
+            elif mat["type"] == "IMKBilin":
+                values = " ".join(map(str, params["values"]))
+                f.write(f"uniaxialMaterial IMKBilin {mat['id']} {values}\n")
+            elif mat["type"] == "IMKPinching":
+                values = " ".join(map(str, params["values"]))
+                f.write(f"uniaxialMaterial IMKPinching {mat['id']} {values}\n")
+            elif mat["type"] == "Pinching4":
+                values = " ".join(map(str, params["values"]))
+                f.write(
+                    f"uniaxialMaterial Pinching4 {mat['id']} {values} {params['damage']}\n"
+                )
+            elif mat["type"] in {"InitStrainMaterial", "InitStressMaterial"}:
+                key = "epsInit" if mat["type"] == "InitStrainMaterial" else "sigInit"
+                f.write(
+                    f"uniaxialMaterial {mat['type']} {mat['id']} "
+                    f"{params['material']} {params[key]}\n"
                 )
             elif mat["type"] in {"Steel01", "Steel01Thermal"}:
                 fy = params["Fy"]
@@ -2417,8 +2702,6 @@ def main():
                         default_test_type="NormUnbalance",
                         default_tol=1.0e-10,
                         default_max_iters=20,
-                        validate_test_type=_validate_static_nonlinear_test_type,
-                        tcl_test_type=_tcl_static_nonlinear_test_type,
                     )
                     primary_attempt = solver_chain[0]
                     f.write(
@@ -2428,6 +2711,8 @@ def main():
                             primary_attempt["max_iters"],
                             primary_attempt.get("test_print_flag"),
                             primary_attempt.get("test_extra_args"),
+                            primary_attempt.get("test_unbalance_tol"),
+                            primary_attempt.get("test_max_incr"),
                         )
                         + "\n"
                     )
@@ -2436,7 +2721,9 @@ def main():
                         "integrator", {"type": "LoadControl"}
                     )
                     integrator_type = integrator.get("type", "LoadControl")
-                    if integrator_type == "LoadControl":
+                    if stage.get("resume_static_path"):
+                        pass
+                    elif integrator_type == "LoadControl":
                         if not stage.get("resume_load_control", False):
                             f.write(
                                 _load_control_integrator_line(
@@ -2466,6 +2753,19 @@ def main():
                                     "}",
                                 ]
                             )
+                    elif integrator_type == "EQPath":
+                        f.write(
+                            f"integrator EQPath {integrator['arc_length']} {integrator['method']}\n"
+                        )
+                        f.write("analysis Static\n")
+                    elif integrator_type == "MinUnbalDispNorm":
+                        f.write(_min_unbal_disp_norm_integrator_line(integrator) + "\n")
+                        f.write("analysis Static\n")
+                    elif integrator_type in {"ArcLength", "ArcLength1"}:
+                        arc = integrator["arc_length"]
+                        alpha = integrator.get("alpha", 1.0)
+                        f.write(f"integrator {integrator_type} {arc} {alpha}\n")
+                        f.write("analysis Static\n")
                     elif integrator_type == "HSConstraint":
                         arc = integrator["arc_length"]
                         psi_u = integrator.get("psi_u", 1.0)
@@ -2568,8 +2868,6 @@ def main():
                         default_test_type="NormUnbalance",
                         default_tol=1.0e-10,
                         default_max_iters=20,
-                        validate_test_type=_validate_transient_nonlinear_test_type,
-                        tcl_test_type=lambda test_type: test_type,
                     )
                     integrator = stage_analysis.get("integrator", {"type": "Newmark"})
                     if integrator.get("type", "Newmark") != "Newmark":
@@ -2586,6 +2884,8 @@ def main():
                             primary_attempt["max_iters"],
                             primary_attempt.get("test_print_flag"),
                             primary_attempt.get("test_extra_args"),
+                            primary_attempt.get("test_unbalance_tol"),
+                            primary_attempt.get("test_max_incr"),
                         )
                         + "\n"
                     )
@@ -2697,8 +2997,6 @@ def main():
                 default_test_type="NormUnbalance",
                 default_tol=1.0e-10,
                 default_max_iters=20,
-                validate_test_type=_validate_static_nonlinear_test_type,
-                tcl_test_type=_tcl_static_nonlinear_test_type,
             )
             primary_attempt = solver_chain[0]
             f.write(
@@ -2708,6 +3006,8 @@ def main():
                     primary_attempt["max_iters"],
                     primary_attempt.get("test_print_flag"),
                     primary_attempt.get("test_extra_args"),
+                    primary_attempt.get("test_unbalance_tol"),
+                    primary_attempt.get("test_max_incr"),
                 )
                 + "\n"
             )
@@ -2738,6 +3038,19 @@ def main():
                             "}",
                         ]
                     )
+            elif integrator_type == "EQPath":
+                f.write(
+                    f"integrator EQPath {integrator['arc_length']} {integrator['method']}\n"
+                )
+                f.write("analysis Static\n")
+            elif integrator_type == "MinUnbalDispNorm":
+                f.write(_min_unbal_disp_norm_integrator_line(integrator) + "\n")
+                f.write("analysis Static\n")
+            elif integrator_type in {"ArcLength", "ArcLength1"}:
+                arc = integrator["arc_length"]
+                alpha = integrator.get("alpha", 1.0)
+                f.write(f"integrator {integrator_type} {arc} {alpha}\n")
+                f.write("analysis Static\n")
             elif integrator_type == "HSConstraint":
                 arc = integrator["arc_length"]
                 psi_u = integrator.get("psi_u", 1.0)
@@ -2827,8 +3140,6 @@ def main():
                 default_test_type="NormUnbalance",
                 default_tol=1.0e-10,
                 default_max_iters=20,
-                validate_test_type=_validate_transient_nonlinear_test_type,
-                tcl_test_type=lambda test_type: test_type,
             )
             integrator = analysis.get("integrator", {"type": "Newmark"})
             if integrator.get("type", "Newmark") != "Newmark":
@@ -2843,6 +3154,8 @@ def main():
                     primary_attempt["max_iters"],
                     primary_attempt.get("test_print_flag"),
                     primary_attempt.get("test_extra_args"),
+                    primary_attempt.get("test_unbalance_tol"),
+                    primary_attempt.get("test_max_incr"),
                 )
                 + "\n"
             )

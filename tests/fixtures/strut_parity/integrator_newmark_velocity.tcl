@@ -1,0 +1,26 @@
+wipe
+model BasicBuilder -ndm 2 -ndf 2
+node 1 0.0 0.0
+node 2 0.0 0.0
+fix 1 1 1
+fix 2 0 1
+mass 2 2.0 0.0
+uniaxialMaterial Elastic 1 40.0
+element zeroLength 1 1 2 -mat 1 -dir 1 -doRayleigh 1
+rayleigh 0.14 0.001 0.002 0.003
+
+timeSeries Trig 1 0.0 3.0 1.4 -factor 6.0
+pattern UniformExcitation 1 1 -accel 1
+recorder Node -precision 16 -time -file disp.out -node 2 -dof 1 disp
+recorder Node -precision 16 -time -file vel.out -node 2 -dof 1 vel
+recorder Node -precision 16 -time -file accel.out -node 2 -dof 1 accel
+recorder Element -precision 16 -time -file force.out -ele 1 force
+
+constraints Plain
+numberer Plain
+system BandGeneral
+test NormDispIncr 1.0e-12 50
+algorithm Linear
+integrator Newmark 0.5 0.25 -form V
+analysis Transient
+analyze 100 0.01

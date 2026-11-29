@@ -877,6 +877,21 @@ def _factorize_profile_spd_loaded(mut backend: LinearSolverBackend):
         values[diagonal] = pivot
 
 
+def static_determinant_sign(backend: LinearSolverBackend) -> Float64:
+    # OpenSees' other supported static solvers inherit getDeterminant() = 1.
+    if backend.system_tag != AnalysisSystemTag.ProfileSPD:
+        return 1.0
+    var inverse_determinant = 1.0
+    for col in range(backend.free_count):
+        var inverse_pivot: Float64
+        if backend.profile_uses_ldlt:
+            inverse_pivot = backend.profile_inverse_diagonal[col]
+        else:
+            inverse_pivot = 1.0 / backend.profile_values[backend.profile_col_start[col + 1] - 1]
+        inverse_determinant *= inverse_pivot
+    return -1.0 if 1.0 / inverse_determinant < 0.0 else 1.0
+
+
 def _factorize_profile_spd(mut backend: LinearSolverBackend, A: List[List[Float64]]):
     _ensure_profile_symbolic(backend, A)
     _update_profile_values_from_dense(backend, A)

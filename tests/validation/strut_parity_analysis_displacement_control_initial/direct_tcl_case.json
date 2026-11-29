@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_analysis_displacement_control_initial",
+  "entry_tcl": "tests/fixtures/strut_parity/analysis_adaptive_static_controls.tcl",
+  "tcl_source_version": "3.8.0",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "replay_tcl": "live",
+  "tcl_prelude": [
+    "set integratorSpec {DisplacementControl 3 2 -0.007 2 -0.010 -0.002 -initial}"
+  ]
+}

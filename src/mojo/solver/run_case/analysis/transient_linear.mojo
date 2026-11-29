@@ -120,18 +120,17 @@ def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Boo
         if (
             elem.type_tag == ElementTypeTag.ZeroLength
             or elem.type_tag == ElementTypeTag.TwoNodeLink
+            or elem.type_tag == ElementTypeTag.Bearing
             or elem.type_tag == ElementTypeTag.Truss
         ) and not elem.do_rayleigh:
             return True
     return False
 
 
-def _has_zero_length_damp_mats(elements: List[ElementInput]) -> Bool:
+def _has_linear_material_damping(elements: List[ElementInput]) -> Bool:
     for i in range(len(elements)):
         var elem = elements[i].copy()
-        if elem.type_tag == ElementTypeTag.ZeroLength and (
-            elem.damp_material_count > 0 or elem.has_viscous_material
-        ):
+        if elem.damp_material_count > 0 or elem.has_viscous_material:
             return True
     return False
 
@@ -654,7 +653,7 @@ def run_transient_linear(
     var need_link_rayleigh_filter = beta_sum != 0.0 and _has_nonparticipating_link_for_rayleigh(
         typed_elements
     )
-    var has_zero_length_damp_mats = _has_zero_length_damp_mats(typed_elements)
+    var has_linear_material_damping = _has_linear_material_damping(typed_elements)
     var has_zero_length_dampers = _has_zero_length_dampers(typed_elements)
     if need_link_rayleigh_filter:
         var F_link_scratch: List[Float64] = []
@@ -712,9 +711,9 @@ def run_transient_linear(
     # formed slot-wise by TransientSparseMatrices.damping_value.
     mats.alpha_m = rayleigh_alpha_m
     mats.beta_k = beta_sum
-    mats.has_c_zero_length = has_zero_length_damp_mats
+    mats.has_c_zero_length = has_linear_material_damping
     mats.has_effective_damping = True
-    if has_zero_length_damp_mats:
+    if has_linear_material_damping:
         zero_values(mats.c_zero_length, mats.nnz())
         swap(mats.assembler.values, mats.c_zero_length)
         assemble_zero_length_damping_sparse(
@@ -1403,6 +1402,7 @@ def run_transient_linear(
                             shell_cache,
                             layered_shell_section_defs,
                             force_beam_column3d_scratch,
+                            velocity=v,
                         )
                         elem_force_cached[elem_index] = True
                     var line = _format_values_line(elem_force_values[elem_index])
@@ -1441,6 +1441,7 @@ def run_transient_linear(
                         force_basic_counts,
                         force_basic_q,
                         force_beam_column3d_scratch,
+                        velocity=v,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     _append_output(
@@ -1469,6 +1470,7 @@ def run_transient_linear(
                         elem_uniaxial_counts,
                         elem_uniaxial_state_ids,
                         rec.material_stress,
+                        velocity=v,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     _append_output(
@@ -1567,6 +1569,7 @@ def run_transient_linear(
                             shell_cache,
                             layered_shell_section_defs,
                             force_beam_column3d_scratch,
+                            velocity=v,
                         )
                         elem_force_cached[elem_index] = True
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
@@ -1611,6 +1614,7 @@ def run_transient_linear(
                         force_basic_counts,
                         force_basic_q,
                         force_beam_column3d_scratch,
+                        velocity=v,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     _update_envelope(

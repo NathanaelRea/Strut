@@ -1,8 +1,8 @@
 from std.collections import List
 from std.ffi import external_call
 
-from solver.run_case.nonlinear_convergence import RelativeNormDispIncrOptions
-from tag_types import AnalysisAlgorithmTag, NonlinearTestTypeTag
+from solver.run_case.nonlinear_convergence import ConvergenceTestOptions, ConvergenceTestState
+from tag_types import AnalysisAlgorithmTag
 
 
 def is_bfgs(tag: Int) -> Bool:
@@ -55,8 +55,8 @@ struct BFGSHistory(Movable):
     var refresh: Bool
     var updates: Int
     var cycles: Int
-    var local_first_norm: Float64
-    var outer_first_norm: Float64
+    var local_test: ConvergenceTestState
+    var outer_test: ConvergenceTestState
 
     def __init__(out self):
         self.steps = []
@@ -68,21 +68,21 @@ struct BFGSHistory(Movable):
         self.current_secant = []
         self.refresh = True
         self.cycles = 0
-        self.outer_first_norm = 0.0
+        self.outer_test = ConvergenceTestState()
         self.updates = 0
-        self.local_first_norm = 0.0
+        self.local_test = ConvergenceTestState()
 
     def reset_attempt(mut self):
         self.refresh = True
         self.cycles = 0
-        self.outer_first_norm = 0.0
+        self.outer_test = ConvergenceTestState()
         self.updates = 0
-        self.local_first_norm = 0.0
+        self.local_test = ConvergenceTestState()
 
     def begin_cycle(mut self):
         self.refresh = False
         self.updates = 0
-        self.local_first_norm = 0.0
+        self.local_test = ConvergenceTestState()
 
     def record(
         mut self, direction: List[Float64], residual: List[Float64], count: Int, sign: Float64 = 1.0
@@ -149,7 +149,7 @@ struct BFGSHistory(Movable):
     def test(
         mut self,
         test_mode: Int,
-        options: RelativeNormDispIncrOptions,
+        options: ConvergenceTestOptions,
         correction: List[Float64],
         residual: List[Float64],
         count: Int,
@@ -159,35 +159,18 @@ struct BFGSHistory(Movable):
     ) -> Int:
         # OpenSees tests locally after each secant correction. The outer test
         # sees the same SOE vectors only when the local test ends the cycle.
-        var metric: Float64
-        if test_mode == 2:
-            metric = options.norm(residual, count)
-        elif test_mode == 3:
-            metric = 0.5 * abs(_dot(correction, residual, count))
-        elif test_mode == 0:
-            metric = RelativeNormDispIncrOptions(0, 0).norm(correction, count)
-        else:
-            metric = options.norm(correction, count)
-        var relative = test_mode == NonlinearTestTypeTag.RelativeNormDispIncr
-        var local_passed = metric <= tol
-        if relative:
-            local_passed = options.accepts(
-                metric, self.local_first_norm, self.updates, max_updates, tol
-            )
-        if not local_passed and self.updates < max_updates:
+        var local_options = options
+        local_options.print_flag = 0
+        var local_result = self.local_test.evaluate(
+            test_mode, local_options, correction, residual, count, self.updates, max_updates, tol
+        )
+        if local_result == -1:
             return -1
 
         self.cycles += 1
-        var result = -1
-        if relative:
-            if options.accepts(metric, self.outer_first_norm, self.cycles, max_cycles, tol):
-                result = self.cycles
-        elif local_passed or (
-            self.cycles >= max_cycles and (options.print_flag == 5 or options.print_flag == 6)
-        ):
-            result = self.cycles
-        if result == -1 and self.cycles >= max_cycles:
-            result = -2
+        var result = self.outer_test.evaluate(
+            test_mode, options, correction, residual, count, self.cycles, max_cycles, tol
+        )
         if (
             options.print_flag == 1
             or options.print_flag == 4
@@ -198,7 +181,7 @@ struct BFGSHistory(Movable):
                 "BFGS convergence test - iteration: "
                 + String(self.cycles)
                 + " current Norm: "
-                + String(metric)
+                + String(self.outer_test.metric)
                 + " (max: "
                 + String(tol)
                 + ")\n"

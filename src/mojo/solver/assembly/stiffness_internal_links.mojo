@@ -1,3 +1,4 @@
+from solver.assembly.stiffness_internal_bearings import bearing_response
 from elements.coupled_zero_length import evaluate_coupled_zero_length
 from std.collections import List
 from std.math import sqrt
@@ -12,6 +13,7 @@ from tag_types import ElementTypeTag
 from materials import (
     UniMaterialDef,
     UniMaterialState,
+    uni_mat_initial_tangent,
     uniaxial_set_trial_strain,
     uniaxial_set_trial_strain_rate,
 )
@@ -296,6 +298,7 @@ def _coupled_zero_length_system(
     u: List[Float64],
     material: UniMaterialDef,
     mut state: UniMaterialState,
+    initial_tangent: Bool = False,
 ) -> Tuple[_LinkVector, _LinkFlatMatrix]:
     var first = _elem_dir(element, 0) - 1
     var second = _elem_dir(element, 1) - 1
@@ -305,16 +308,17 @@ def _coupled_zero_length_system(
     var residual = _LinkVector(fill=0.0)
     var stiffness = _LinkFlatMatrix(fill=0.0)
     var count = element.dof_count
+    var tangent = uni_mat_initial_tangent(material) if initial_tangent else state.tangent_t
     for axis in range(2):
         var i = first if axis == 0 else second
         var j = i + ndf
         var component = force[0] if axis == 0 else force[1]
         residual[i] = -component
         residual[j] = component
-        stiffness[i * count + i] = state.tangent_t
-        stiffness[j * count + j] = state.tangent_t
-        stiffness[i * count + j] = -state.tangent_t
-        stiffness[j * count + i] = -state.tangent_t
+        stiffness[i * count + i] = tangent
+        stiffness[j * count + j] = tangent
+        stiffness[i * count + j] = -tangent
+        stiffness[j * count + i] = -tangent
     return (residual^, stiffness^)
 
 
@@ -420,6 +424,7 @@ def _assemble_zero_length_element_native[
     elem_free_pool: List[Int],
     mut backend: S,
     mut F_int: List[Float64],
+    initial_tangent: Bool = False,
 ):
     if elem.type == "CoupledZeroLength":
         var index = elem_uniaxial_state_ids[elem_uniaxial_offsets[e]]
@@ -429,6 +434,7 @@ def _assemble_zero_length_element_native[
             u,
             uniaxial_defs[uniaxial_state_defs[index]],
             uniaxial_states[index],
+            initial_tangent,
         )
         ref residual = system[0]
         ref tangent = system[1]
@@ -483,7 +489,7 @@ def _assemble_zero_length_element_native[
         ref state = uniaxial_states[state_index]
         uniaxial_set_trial_strain(mat_def, state, strain)
         var force = state.sig_t
-        var tangent = state.tangent_t
+        var tangent = uni_mat_initial_tangent(mat_def) if initial_tangent else state.tangent_t
         for i in range(elem.dof_count):
             var ri = row[i]
             if ri == 0.0:
@@ -554,7 +560,32 @@ def _assemble_two_node_link_element(
     elem_load_offsets: List[Int] = List[Int](),
     elem_load_pool: List[Int] = List[Int](),
     load_scale: Float64 = 1.0,
+    update_bearing: Bool = True,
 ):
+    if elem.type_tag == ElementTypeTag.Bearing:
+        var response = bearing_response(
+            elem,
+            nodes,
+            ndf,
+            u,
+            v,
+            dt,
+            elem_uniaxial_state_ids,
+            elem_uniaxial_offsets[e],
+            uniaxial_defs,
+            uniaxial_state_defs,
+            uniaxial_states,
+            True,
+            False,
+            update_bearing,
+            load_scale,
+        )
+        for i in range(elem.dof_count):
+            var row = _elem_dof(elem, i)
+            F_int[row] += response[0][i]
+            for j in range(elem.dof_count):
+                K[row][_elem_dof(elem, j)] += response[1][i * elem.dof_count + j]
+        return
     if elem.type_tag == ElementTypeTag.CatenaryCable:
         var response = _catenary_response(
             e,
@@ -743,7 +774,40 @@ def _assemble_two_node_link_element_native[
     elem_load_offsets: List[Int] = List[Int](),
     elem_load_pool: List[Int] = List[Int](),
     load_scale: Float64 = 1.0,
+    update_bearing: Bool = True,
+    initial_tangent: Bool = False,
+    domain_time: Optional[Float64] = None,
 ):
+    if elem.type_tag == ElementTypeTag.Bearing:
+        var response = bearing_response(
+            elem,
+            nodes,
+            ndf,
+            u,
+            v,
+            dt,
+            elem_uniaxial_state_ids,
+            elem_uniaxial_offsets[e],
+            uniaxial_defs,
+            uniaxial_state_defs,
+            uniaxial_states,
+            backend.accepts_element_matrices(),
+            initial_wall_tangent,
+            update_bearing,
+            domain_time.value() if domain_time else load_scale,
+        )
+        for i in range(elem.dof_count):
+            F_int[_elem_dof(elem, i)] += response[0][i]
+        if backend.accepts_element_matrices():
+            backend.add_element_matrix_borrowed(
+                e,
+                elem_free_pool,
+                elem_free_offsets[e],
+                elem.dof_count,
+                Pointer(to=response[1][0]),
+                len(response[1]),
+            )
+        return
     if elem.type_tag == ElementTypeTag.CatenaryCable:
         var response = _catenary_response(
             e,
@@ -890,7 +954,7 @@ def _assemble_two_node_link_element_native[
         else:
             uniaxial_set_trial_strain(mat_def, state, ub)
             q_basic[m] = state.sig_t
-            k_basic[m] = state.tangent_t
+            k_basic[m] = uni_mat_initial_tangent(mat_def) if initial_tangent else state.tangent_t
     var k_local = _LinkMatrix(fill=_LinkVector(fill=0.0))
     for m in range(count):
         for i in range(elem.dof_count):
@@ -906,7 +970,8 @@ def _assemble_two_node_link_element_native[
         for m in range(count):
             p_local[i] += tlb[m][i] * q_basic[m]
     _two_node_link_add_pdelta_forces(ndm, ndf, elem, length, ul, q_basic, p_local)
-    _two_node_link_add_pdelta_stiff(ndm, ndf, elem, length, q_basic, k_local)
+    if not initial_tangent:
+        _two_node_link_add_pdelta_stiff(ndm, ndf, elem, length, q_basic, k_local)
     var p_global = _LinkVector(fill=0.0)
     var assemble_tangent = backend.accepts_element_matrices()
     var k_global = _LinkFlatMatrix(fill=0.0)

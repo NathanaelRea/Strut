@@ -1,3 +1,6 @@
+from elements.bearing_state import BearingHistory, BEARING_EPSILON, TriplePendulumHistory
+from elements.multi_fp_2d import MultiFP2dHistory
+from elements.rubber_bearing import RubberBearingHistory
 from solver.run_case.analysis.penalty import PenaltyMPRows
 from sections.beam_aggregator import (
     axial_bending_components,
@@ -30,7 +33,12 @@ from materials import (
 from materials.fsam import FSAMParameters, FSAMState
 from materials.uniaxial.core import UniMaterialLeafState
 from materials.uniaxial.fatigue import FatigueParameters
-from materials.uniaxial.parallel import add_strain_limits, make_parallel_def
+from materials.uniaxial.parallel import (
+    add_strain_limits,
+    make_parallel_def,
+    make_series_def,
+    make_single_child_def,
+)
 from materials.uniaxial.min_max import StrainLimits
 from solver.assembly.surface_cache import SurfaceAssemblyCache
 from solver.dof import node_dof_index, require_dof_in_range
@@ -963,16 +971,30 @@ def _resolve_composite_definition(
 
     ref material = materials[material_id]
     index_by_id[material_id] = -2
-    if material.type == "MinMax":
+    if (
+        material.type == "MinMax"
+        or material.type == "TensionOnly"
+        or material.type == "InitStrainMaterial"
+        or material.type == "InitStressMaterial"
+    ):
         if material.base_material < 0:
-            abort("MinMax requires a base material")
+            abort(material.type + " requires a base material")
         var child_index = _resolve_composite_definition(
             material.base_material, materials, definitions, index_by_id
         )
         var definition = definitions[child_index]
-        add_strain_limits(
-            definition.strain_limits, StrainLimits(material.strain_min, material.strain_max)
-        )
+        if material.type == "MinMax":
+            add_strain_limits(
+                definition.strain_limits, StrainLimits(material.strain_min, material.strain_max)
+            )
+        elif material.type == "TensionOnly":
+            definition = make_single_child_def(UniMaterialTypeTag.TensionOnly, definition)
+        else:
+            var wrapper_type = (
+                UniMaterialTypeTag.InitStrain if material.type
+                == "InitStrainMaterial" else UniMaterialTypeTag.InitStress
+            )
+            definition = make_single_child_def(wrapper_type, definition, material.initial_offset)
         var index = len(definitions)
         definitions.append(definition)
         index_by_id[material_id] = index
@@ -990,7 +1012,12 @@ def _resolve_composite_definition(
         children.append(definitions[child_index])
         factors.append(component.factor)
     var index = len(definitions)
-    definitions.append(make_parallel_def(children, factors))
+    if material.type == "Series":
+        definitions.append(
+            make_series_def(children, material.series_iterations, material.series_tolerance)
+        )
+    else:
+        definitions.append(make_parallel_def(children, factors))
     index_by_id[material_id] = index
     return index
 
@@ -1070,7 +1097,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             ref components = mat.parallel_components.value()
             for j in range(len(components)):
                 components[j].material = _remap_compact_index_or_abort(
-                    components[j].material, material_index_by_raw_id, "Parallel child material"
+                    components[j].material, material_index_by_raw_id, mat.type + " child material"
                 )
         mat.id = i
         materials[i] = mat
@@ -1186,8 +1213,16 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         _ensure_id_slot(uniaxial_def_by_id, mid)
         var mat_type = mat.type
         if mat_type == "Elastic":
-            var E = mat.E
-            var mat_def = UniMaterialDef(UniMaterialTypeTag.Elastic, E, 0.0, 0.0, 0.0)
+            var negative_modulus = mat.E
+            if mat.elastic_negative_modulus:
+                negative_modulus = mat.elastic_negative_modulus.value()
+            var mat_def = UniMaterialDef(
+                UniMaterialTypeTag.Elastic,
+                mat.E,
+                mat.viscous_coefficient,
+                negative_modulus,
+                1.0 if negative_modulus != mat.E else 0.0,
+            )
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
             uniaxial_defs.append(mat_def)
         elif mat_type == "PySimple1" or mat_type == "TzSimple1" or mat_type == "QzSimple1":
@@ -1221,7 +1256,14 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             var mat_def = UniMaterialDef(UniMaterialTypeTag.ENT, mat.E, mat.ent_a, mat.ent_b, 0.0)
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
             uniaxial_defs.append(mat_def)
-        elif mat_type == "Parallel" or mat_type == "MinMax":
+        elif (
+            mat_type == "Parallel"
+            or mat_type == "MinMax"
+            or mat_type == "Series"
+            or mat_type == "TensionOnly"
+            or mat_type == "InitStrainMaterial"
+            or mat_type == "InitStressMaterial"
+        ):
             continue
         elif mat_type == "Viscous":
             if mat.viscous_exponent != 1.0:
@@ -1458,6 +1500,19 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "ElasticBilin"
             or mat_type == "Ratchet"
             or mat_type == "Hardening"
+            or mat_type == "ElasticMultiLinear"
+            or mat_type == "MultiLinear"
+            or mat_type == "ElasticPPGap"
+            or mat_type == "Pinching4"
+            or mat_type == "ReinforcingSteel"
+            or mat_type == "Concrete04"
+            or mat_type == "Concrete06"
+            or mat_type == "Steel4"
+            or mat_type == "BoucWen"
+            or mat_type == "SelfCentering"
+            or mat_type == "HystereticSM"
+            or mat_type == "IMKBilin"
+            or mat_type == "IMKPinching"
         ):
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
             uniaxial_defs.append(mat.direct_uniaxial_def)
@@ -1496,7 +1551,14 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         uniaxial_defs.append(mat_def)
 
     for i in range(len(materials)):
-        if materials[i].type == "Parallel" or materials[i].type == "MinMax":
+        if (
+            materials[i].type == "Parallel"
+            or materials[i].type == "MinMax"
+            or materials[i].type == "Series"
+            or materials[i].type == "TensionOnly"
+            or materials[i].type == "InitStrainMaterial"
+            or materials[i].type == "InitStressMaterial"
+        ):
             _ = _resolve_composite_definition(i, materials, uniaxial_defs, uniaxial_def_by_id)
 
     _write_run_progress(progress_path, "loading", "case", 0, 0, 2, load_step_count)
@@ -1917,6 +1979,11 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 abort("truss requires ndf=2, ndf=3, or ndf=6")
             if elem.area <= 0.0:
                 abort("truss requires area > 0")
+            if elem.type != "corotTruss" and elem.material >= 0:
+                ref material = typed_materials_by_id[elem.material]
+                elem.has_viscous_material = (
+                    material.type != "Viscous" and material.viscous_coefficient != 0.0
+                )
             if ndf == 2:
                 elem.dof_count = 4
                 _set_elem_dof(elem, 0, node_dof_index(elem.node_index_1, 1, ndf))
@@ -1946,7 +2013,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             for j in range(elem.material_count):
                 var id = _elem_material(elem, j)
                 if id >= 0 and id < len(typed_materials_by_id):
-                    if typed_materials_by_id[id].type == "Viscous":
+                    if typed_materials_by_id[id].viscous_coefficient != 0.0:
                         elem.has_viscous_material = True
             if elem.damp_material_count > 0 and elem.damp_material_count != elem.material_count:
                 abort("zeroLength dampMats/materials mismatch")
@@ -1959,6 +2026,11 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     abort("zeroLength damp material not found")
                 if damp_mat.type != "Elastic":
                     abort("zeroLength dampMats currently require Elastic materials")
+                if (
+                    damp_mat.elastic_negative_modulus
+                    and damp_mat.elastic_negative_modulus.value() != damp_mat.E
+                ):
+                    abort("zeroLength dampMats currently require symmetric Elastic stiffness")
             if elem.damping_tag >= 0:
                 if elem.damp_material_count > 0:
                     abort("zeroLength does not support both damp and dampMats")
@@ -2026,6 +2098,53 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             for d in range(3):
                 _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
                 _set_elem_dof(elem, d + 3, node_dof_index(elem.node_index_2, d + 1, ndf))
+        elif elem.type == "MultiFP2d":
+            if ndm != 2 or (ndf != 2 and ndf != 3) or elem.node_count != 2:
+                abort("MultiFP2d requires two 2D nodes with two or three DOFs each")
+            if elem.material_count != 0 and elem.material_count != 2:
+                abort("MultiFP2d requires two materials in its -material form")
+            elem.dof_count = 2 * ndf
+            for d in range(ndf):
+                _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
+                _set_elem_dof(elem, d + ndf, node_dof_index(elem.node_index_2, d + 1, ndf))
+        elif elem.type_tag == ElementTypeTag.Bearing:
+            if not ((ndm == 2 and ndf == 3) or (ndm == 3 and ndf == 6)) or elem.node_count != 2:
+                abort("bearing requires two 2D/3-DOF or 3D/6-DOF nodes")
+            if elem.type == "TripleFrictionPendulum":
+                if ndm != 3 or elem.material_count != 4:
+                    abort("TripleFrictionPendulum requires 3D/6-DOF nodes and four materials")
+            else:
+                var rubber = len(elem.rubber_bearing) != 0
+                if rubber:
+                    if ndm != 3 or elem.material_count != 0:
+                        abort(
+                            elem.type
+                            + " requires 3D/6-DOF nodes and defines its own material response"
+                        )
+                elif elem.type == "RJWatsonEqsBearing":
+                    if elem.material_count != ndf:
+                        abort("RJWatsonEqsBearing requires axial, shear, and rotational materials")
+                elif elem.material_count != (2 if ndm == 2 else 4):
+                    abort("bearing requires axial and rotational materials")
+                if elem.has_orient_x != elem.has_orient_y and (ndm == 2 or elem.has_orient_x):
+                    abort("invalid bearing orientation")
+                if not elem.has_orient_x:
+                    ref first = typed_nodes[elem.node_index_1]
+                    ref last = typed_nodes[elem.node_index_2]
+                    var dx = last.x - first.x
+                    var dy = last.y - first.y
+                    var dz = last.z - first.z
+                    if sqrt(dx * dx + dy * dy + dz * dz) <= BEARING_EPSILON:
+                        abort("coincident bearing nodes require both orientation vectors")
+                    if ndm == 3 and not elem.has_orient_y:
+                        elem.has_orient_y = True
+                        elem.orient_y_1 = -1.0 if rubber else 0.0
+                        elem.orient_y_2 = 0.0 if rubber else 1.0
+                        elem.orient_y_3 = 0.0
+            elem.dof_count = 2 * ndf
+            for d in range(ndf):
+                _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
+                _set_elem_dof(elem, d + ndf, node_dof_index(elem.node_index_2, d + 1, ndf))
         elif elem.type_tag == ElementTypeTag.TwoNodeLink:
             if elem.node_count != 2:
                 abort("twoNodeLink requires 2 nodes")
@@ -2035,6 +2154,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 abort("twoNodeLink does not support dampMats")
             if elem.damping_tag >= 0:
                 abort("twoNodeLink does not support damp")
+            for j in range(elem.material_count):
+                var id = _elem_material(elem, j)
+                if id >= 0 and typed_materials_by_id[id].viscous_coefficient != 0.0:
+                    elem.has_viscous_material = True
             elem.dof_count = link_element_dof_count(ndm, ndf)
             for d in range(elem.dir_count):
                 _set_elem_dir(
@@ -2425,6 +2548,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or elem.type_tag == ElementTypeTag.MVLEM
             or elem.type_tag == ElementTypeTag.SFIMVLEM
             or elem.type_tag == ElementTypeTag.CatenaryCable
+            or elem.type_tag == ElementTypeTag.Bearing
         ):
             two_node_link_elem_indices.append(e)
         elif elem.type_tag == ElementTypeTag.ZeroLengthSection:
@@ -2515,6 +2639,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     if (
                         mat_def.mat_type == UniMaterialTypeTag.Viscous
                         or mat_def.mat_type == UniMaterialTypeTag.ViscousDamper
+                        or typed_materials_by_id[mat_id].viscous_coefficient != 0.0
                     ):
                         abort("CoupledZeroLength requires a rate-independent material")
                     point.coupled_force = CoupledForceHistory()
@@ -2566,7 +2691,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     if definition_index < 0:
                         abort("FSAM constituents must be uniaxial materials")
                     var definition = uniaxial_defs[definition_index]
-                    if definition.mat_type == UniMaterialTypeTag.Parallel:
+                    if definition.components:
                         abort("FSAM requires individual uniaxial constituent materials")
                     constituents.append(definition)
                 var concrete = constituents[2]
@@ -2605,6 +2730,61 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 elem_uniaxial_state_ids.append(len(uniaxial_states))
                 uniaxial_states.append(panel_state^)
                 uniaxial_state_defs.append(-1)
+            used_nonelastic_uniaxial = True
+        elif len(elem.rubber_bearing) != 0:
+            elem_uniaxial_offsets[e] = len(elem_uniaxial_state_ids)
+            elem_uniaxial_counts[e] = 1
+            var rubber = RubberBearingHistory(elem.rubber_bearing[0])
+            var history = BearingHistory(rubber.initial_tangent[1])
+            history.rubber.append(rubber^)
+            var state = UniMaterialState()
+            state.bearing_history.append(history^)
+            elem_uniaxial_state_ids.append(len(uniaxial_states))
+            uniaxial_states.append(state^)
+            uniaxial_state_defs.append(-1)
+            used_nonelastic_uniaxial = True
+        elif elem.type == "MultiFP2d" and elem.material_count == 0:
+            elem_uniaxial_offsets[e] = len(elem_uniaxial_state_ids)
+            elem_uniaxial_counts[e] = 2
+            var history = BearingHistory()
+            history.multi_fp.append(MultiFP2dHistory(elem.multi_fp[0]))
+            var lateral = UniMaterialState()
+            lateral.bearing_history.append(history^)
+            elem_uniaxial_state_ids.append(len(uniaxial_states))
+            uniaxial_states.append(lateral^)
+            uniaxial_state_defs.append(-1)
+            var stiffness = elem.multi_fp[0].vertical_stiffness
+            var vertical = UniMaterialDef(UniMaterialTypeTag.ENT, stiffness, 0.0, 0.0, 0.0)
+            elem_uniaxial_state_ids.append(len(uniaxial_states))
+            uniaxial_states.append(UniMaterialState(vertical))
+            uniaxial_state_defs.append(len(uniaxial_defs))
+            uniaxial_defs.append(vertical^)
+            used_nonelastic_uniaxial = True
+        elif elem.type_tag == ElementTypeTag.Bearing:
+            elem_uniaxial_offsets[e] = len(elem_uniaxial_state_ids)
+            elem_uniaxial_counts[e] = elem.material_count
+            for m in range(elem.material_count):
+                var mat_id = _elem_material(elem, m)
+                if (
+                    mat_id < 0
+                    or mat_id >= len(uniaxial_def_by_id)
+                    or uniaxial_def_by_id[mat_id] < 0
+                ):
+                    abort("bearing requires a uniaxial material")
+                var def_index = uniaxial_def_by_id[mat_id]
+                var state = UniMaterialState(uniaxial_defs[def_index])
+                if m == 0:
+                    var history = BearingHistory(elem.bearing.stiffness)
+                    if elem.type == "TripleFrictionPendulum":
+                        history.triple.append(
+                            TriplePendulumHistory(elem.triple_pendulum, elem.pendulum_friction)
+                        )
+                    if elem.type == "MultiFP2d":
+                        history.multi_fp.append(MultiFP2dHistory(elem.multi_fp[0]))
+                    state.bearing_history.append(history^)
+                elem_uniaxial_state_ids.append(len(uniaxial_states))
+                uniaxial_states.append(state^)
+                uniaxial_state_defs.append(def_index)
             used_nonelastic_uniaxial = True
         elif elem.type_tag == ElementTypeTag.TwoNodeLink:
             elem_uniaxial_offsets[e] = len(elem_uniaxial_state_ids)
@@ -2936,7 +3116,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             ndf,
             M_rayleigh_total,
         )
-        if typed_elements[e].type_tag == ElementTypeTag.TwoNodeLink:
+        if (
+            typed_elements[e].type_tag == ElementTypeTag.TwoNodeLink
+            or typed_elements[e].type_tag == ElementTypeTag.Bearing
+        ):
             _accumulate_two_node_link_lumped_mass(typed_elements[e], ndm, ndf, M_total)
             if typed_elements[e].do_rayleigh:
                 _accumulate_two_node_link_lumped_mass(typed_elements[e], ndm, ndf, M_rayleigh_total)

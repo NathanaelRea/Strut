@@ -28,7 +28,32 @@ Minimum required fields (v1.0):
   - `z` is required when `ndm=3`.
   - `constraints` DOF indices must be in `1..ndf`.
 - `materials`: list of `{ id, type, params }` (`Elastic`, `ElasticIsotropic`, `Steel01`, `Steel02`, `Concrete01`, `Concrete02`, `ENT`, `Parallel`)
+  - `Elastic` takes `params.E` and optional `params.eta` and `params.Eneg`. The compression modulus defaults to `E`, and the viscous coefficient defaults to zero.
   - `HystereticSmooth` takes `ka`, `kb`, `fbar`, and `beta`. `HystereticAsym` takes `ka`, `kb`, `fbar`, `beta1`, `beta2`, and `gamma`.
+  - `TensionOnly` takes the child material tag in `params.material`. The pinned OpenSees 3.8.0 Tcl executable rejects this command, so its unit and Mojo material-path tests use hand-derived responses.
+  - `Series` takes a list of material tags in `params.materials`. The optional `params.maxIterations` and `params.tolerance` fields default to `1` and `1e-10`.
+  - `InitStrainMaterial` takes the base material tag in `params.material` and the initial strain in `params.epsInit`.
+  - `InitStressMaterial` takes the base material tag in `params.material` and the target initial stress in `params.sigInit`.
+  - `ElasticMultiLinear` takes equally sized `params.strains` and `params.stresses` lists with at least two points. `params.eta` defaults to zero.
+  - `MultiLinear` takes `params.strains` in increasing positive order and the corresponding `params.stresses`. It uses the supplied points to form the symmetric initial backbone.
+  - `ElasticPPGap` takes `params.E`, `params.Fy`, and `params.gap`. Optional `params.eta` sets the post-yield stiffness ratio and `params.damage` enables gap growth without recentering.
+  - `ElasticBilin` takes `E1P`, `E2P`, and `eps2P`, plus the optional group `E1N`, `E2N`, and `eps2N`. The Tcl alias `ElasticBilinear` uses the same schema.
+  - `Pinching4` takes `params.values` in OpenSees argument order, with 27 values for symmetric or 38 values for asymmetric behavior. Set `params.damage` to `cycle` or `energy`.
+  - `ReinforcingSteel` takes the six base OpenSees numbers in `params.values`. When Tcl options are present the converter appends the buckling model (0, 1 for Gomes–Appleton, 2 for Dhakal–Maekawa), slenderness, buckling coefficient, reduction and residual fraction, the three fatigue numbers, the three Menegotto–Pinto numbers, and the two isotropic hardening numbers.
+  - `Concrete04` takes `fpc`, `epsc0`, `epscu` and `Ec`, with optional `ft` and `etu` as a pair. The optional terminal tensile stress ratio `beta` defaults to `0.1`.
+  - `Concrete06` takes `fc`, `eo`, `r`, `k`, `alphaC`, `fcr`, `ecr`, `b` and `alphaT`.
+  - `Steel4` uses 25 normalized `params.values` entries. They contain yield stress and elastic modulus, four kinematic numbers for each direction, five positive and four negative isotropic numbers, two ultimate-strength numbers for each direction, memory size, and initial stress.
+  - `BoucWen` takes `alpha`, `k0`, `n`, `gamma`, `beta`, `A0`, `deltaA`, `deltaNu` and `deltaEta`. Optional `tolerance` and `maxIterations` default to `1e-8` and `20`.
+  - `SelfCentering` takes `k1`, `k2`, `ActF` and `beta`. The optional slip deformation `SlipDef`, bearing deformation `BearDef`, and bearing stiffness ratio `rBear` default to zero.
+  - `HystereticSM` uses normalized `params.values` with seven force-deformation pairs in each direction, oriented as magnitudes. The final nine entries are the two pinch ratios, the two damage coefficients, `beta`, the two envelope degradation coefficients, and the two yield rotations as magnitudes. The Tcl converter expands shorter envelopes using the OpenSees interpolation points and supports the symmetric, asymmetric, and XY-order forms. The limit-state recorder flags and input-printing flags produce unsupported-option errors.
+  - `IMKBilin` takes the 21 numeric parameters in OpenSees order in `params.values`.
+  - `IMKPinching` takes the 25 numeric parameters in OpenSees order in `params.values`.
+- `friction_models`: optional list of definitions with `id`, `type`, and these type-specific fields.
+  - `Coulomb`: `mu`.
+  - `VelDependent`: `muSlow`, `muFast`, `transRate`.
+  - `VelPressureDep`: `muSlow`, `muFast0`, `A`, `deltaMu`, `alpha`, `transRate`.
+  - `VelNormalFrcDep`: `aSlow`, `nSlow`, `aFast`, `nFast`, `alpha0`, `alpha1`, `alpha2`, `maxMuFact`.
+  - `VelDepMultiLinear`: `velocities` and `coefficients` arrays containing 2 to 64 pairs in increasing velocity order.
 - `sections`: list of `{ id, type, params }`
   - Elastic: `ElasticSection2d`, `ElasticSection3d`, `ElasticMembranePlateSection`
   - Fiber (infrastructure): `FiberSection2d`, `FiberSection3d`
@@ -39,6 +64,23 @@ Minimum required fields (v1.0):
     - `params.layers`: list of `straight` layers:
       - `{ type: "straight", material, num_bars, bar_area, y_start, z_start, y_end, z_end }`
 - `elements`: list of `{ id, type, nodes, section, geomTransf }`
+  - The elastomeric plasticity, elastomeric Bouc-Wen, flat-slider, single-FP, and RJWatson bearings connect two 2D/3-DOF or 3D/6-DOF nodes. They take `kInit` and a `materials` array. The first four types use material order `P, Mz` (2D) or `P, T, My, Mz` (3D). Optional fields are `orient: {x?, y}`, `shearDist: [ratio]`, `doRayleigh`, and `mass`. The 2D orientation requires both axes when supplied. Coincident end nodes require both axes in either dimension.
+    - `elastomericBearingPlasticity` requires `qd`, `alpha1`, `alpha2`, and `mu`.
+    - `elastomericBearingBoucWen` also requires `eta`, `beta`, and `gamma`. Its local Newton iteration uses `maxIter` and `tol` (Tcl `-iter maxIter tol`), which default to 25 and `1e-12`. OpenSees rejects an update that reaches the iteration cap, even when the final correction is below tolerance.
+    - `flatSliderBearing` and `singleFPBearing` require a `friction_model` ID. Their local shear-force iteration uses `maxIter` and `tol` (Tcl `-iter maxIter tol`), which default to 25 and `1e-12`. Both use a default `shearDist` ratio of zero.
+    - `singleFPBearing` requires `Reff` and accepts `inclVertDisp` and `kFactUplift` (default `1e-6`). The 2D Tcl form uses the default shear distance because the OpenSees 3.8.0 factory ignores `-shearDist`.
+    - `RJWatsonEqsBearing` uses materials in the order `P, Vy, Mz` (2D) or `P, Vy, Vz, T, My, Mz` (3D). It requires a `friction_model` ID and accepts `maxIter`, `tol`, and `kFactUplift`. The `Vy` and `Vz` springs act in parallel with the sliding interface.
+    - `TripleFrictionPendulum` uses two 3D/6-DOF nodes with axial response along global Z. It takes three `friction_models` IDs and four `materials` IDs in the order `P, Mz, Mx, My`. The `effective_lengths` and `displacement_limits` arrays contain three values each. The remaining fields are `weight`, `uy`, `kvt`, `minFv`, and `tol` in Tcl positional order.
+    - `ElastomericX` connects two 3D/6-DOF nodes. It takes `qd`, `alpha`, `Gr`, `Kbulk`, `D1`, `D2`, `ts`, `tr`, and `n`. Optional fields are `orient: {x, y}`, `kc` (10), `PhiM` (0.5), `ac` (1), `shearDist: [ratio]` (0.5), `mass` (0), `cd` (0), and `tc` (0). Tcl takes six orientation components before the other optional values.
+    - The `ElastomericX` Boolean fields `cavitation`, `buckling`, `shear_stiffness_variation`, and `vertical_stiffness_variation` default to false. Their positional Tcl tags enable the feature when equal to 1. Shear damping uses the trial velocity and the elapsed domain time since the last commit.
+    - `LeadRubberX` shares the `ElastomericX` inputs. Its optional thermal parameters are `lead_density` (11200), `lead_specific_heat` (130), `steel_conductivity` (50), and `steel_diffusivity` (1.41e-5). Tcl specifies those parameters before the Boolean tags and appends the `lead_heating` tag after them. Heating defaults to false.
+    - `HDR` connects two 3D/6-DOF nodes. It takes `Gr`, `Kbulk`, `D1`, `D2`, `ts`, `tr`, `n`, `a1`, `a2`, `a3`, `b1`, `b2`, `b3`, `c1`, `c2`, `c3`, and `c4` in positional Tcl order. It accepts the same optional orientation, cavitation and geometry values as `ElastomericX`. Cavitation, buckling, and vertical stiffness variation are built into the element.
+    - In live Tcl, a local bearing iteration failure returns a failed `analyze` step and restores the committed state so the script can reduce its increment and retry. The displacement-control predictor returns `-2` on a failed update. Failures within the equilibrium algorithm return `-3`.
+    - Tcl bearing recorders accept `force`, `localForce`, `basicForce`, and `basicDisplacement`.
+  - `MultiFP2d` connects two 2D nodes with two or three DOFs each and uses global X for slip and global Y for axial response. Tcl also accepts `MultiFPB2d`. Both forms require `weight` for initial stiffness and use the negative of the last committed axial force to scale the trial shear response.
+    - The Tcl `-material frictionMat verticalMat W0` form takes `materials: [frictionMat, verticalMat]` and `weight`.
+    - The Tcl `-triple` form takes five three-entry arrays in positional order, represented as `radii`, `heights`, `outside_diameters`, `inside_diameters`, and `friction_coefficients`. The final Tcl arguments are `vertical_stiffness` and `weight`. The resulting lateral envelope displacements must be strictly increasing.
+    - Use a global `force` recorder for this element.
   - `MVLEM`: `{ id, type, nodes, density, c, shear_material, fibers }`.
     Each fiber contains `width`, `thickness`, `rho`, `concrete`, and `steel`.
     The element connects two 2D, 3-DOF nodes ordered vertically from bottom to top.
@@ -89,24 +131,49 @@ Minimum required fields (v1.0):
   - Nonlinear uniaxial materials require `static_nonlinear` or `transient_nonlinear`.
   - `modal_eigen` requires `num_modes >= 1` and positive nodal masses on free DOFs.
   - `static_nonlinear` integrator options:
-    - Load control: `{ type: "LoadControl" }` (default)
-    - Displacement control: `{ type: "DisplacementControl", node, dof, du? | targets?, cutback?, max_cutbacks?, min_du? }`
-    - `algorithm`: `"Newton"` (default), `"ModifiedNewton"`, `"ModifiedNewtonInitial"`, `"Broyden"`, `"BFGS"`, `"KrylovNewton"`, or `"NewtonLineSearch"`
-    - `test_type`: `"NormUnbalance"` (default), `"NormDispIncr"`, `"NormUnbalance"`, or `"EnergyIncr"`
+    - Load control: `{ type: "LoadControl", step?, num_iter?, min_step?, max_step? }` (default). Adaptive bounds are signed.
+    - Displacement control: `{ type: "DisplacementControl", node, dof, du? | targets?, num_iter?, min_du?, max_du?, initial_tangent?, signed_bounds?, cutback?, max_cutbacks? }`. `initial_tangent` uses the initial stiffness for the predictor. With `signed_bounds`, the adaptive displacement increment is clamped to the signed interval `[min_du, max_du]`. The Tcl converter sets this when it reads the positional adaptive arguments.
+    - Minimum unbalanced displacement norm: `{ type: "MinUnbalDispNorm", step, num_iter?, min_step?, max_step?, use_determinant? }`. The bounds default to `step` and `num_iter` defaults to 1. Tcl requires all three adaptive arguments before `-det` or `-determinant`.
+    - Equilibrium path: `{ type: "EQPath", arc_length, method }`. Tcl takes `EQPath arcLength method` with methods 1 through 9.
+    - Arc-length control: `{ type: "ArcLength" | "ArcLength1", arc_length, alpha? }`. Use proportional Plain nodal loads with a Linear time series.
+    - `algorithm`: `"Newton"` (default), `"ModifiedNewton"`, `"ModifiedNewtonInitial"`, `"Broyden"`, `"BFGS"`, `"KrylovNewton"`, `"NewtonLineSearch"`, `"SecantNewton"`, `"RaphsonNewton"`, `"PeriodicNewton"`, `"ExpressNewton"`, or `"NewtonHallM"`
+    - `test_type` selects a nonlinear convergence test from the list below.
     - optional fallback controls:
       - `fallback_algorithm: "Newton" | "ModifiedNewton" | "ModifiedNewtonInitial"`
       - `fallback_test_type`, `fallback_tol`, `fallback_rel_tol`, `fallback_max_iters`
-  - `transient_linear` requires `dt > 0` and supports `integrator: { type: "Newmark", gamma?, beta? }`
+  - Both transient analysis types require `dt > 0`. `transient_linear` applies one correction per step.
+  - Transient integrator options
+    - `{ type: "Newmark", gamma?, beta?, form?: "D" | "V" | "A" }`. The default is displacement form.
+    - `{ type: "HHT", alpha_f, gamma?, beta? }` and `{ type: "GeneralizedAlpha", alpha_m, alpha_f, gamma?, beta? }`. Canonical JSON names the coefficients. The OpenSees 3.8.0 Tcl parser passes GeneralizedAlpha's optional coefficients in beta, gamma order.
+    - `{ type: "TRBDF2" | "Bathe" | "Houbolt" }` and `{ type: "BackwardEuler", option?: 0 | 1 }`. Bathe is a Tcl alias for TRBDF2. BackwardEuler option 1 uses two-point acceleration.
+    - `{ type: "WilsonTheta", theta }` and `{ type: "Collocation", theta, beta?, gamma? }`.
+    - `{ type: "CentralDifference" | "ExplicitDifference" }` and `{ type: "NewmarkExplicit", gamma }`. `Explicitdifference` is also accepted.
+    - `{ type: "HHTExplicit", alpha_f, gamma?, update_element_disp? }` uses `gamma = 0.5` by default.
+    - `{ type: "KRAlphaExplicit", rho_inf, update_element_disp? }`.
+    - `{ type: "AlphaOS", alpha_f, beta?, gamma?, update_element_disp? }` derives omitted coefficients from `alpha_f`.
+    - `{ type: "AlphaOSGeneralized", rho_inf, update_element_disp? }` or `{ type: "AlphaOSGeneralized", alpha_m, alpha_f, beta, gamma, update_element_disp? }`.
+    - The single-update methods use `algorithm: "Linear"`. They also accept `system: "Diagonal"`, which discards off-diagonal entries. The optional boolean `update_element_disp` defaults to `false`. Setting it to `true` makes the elements update with the full displacement at commit, matching Tcl's `-updateElemDisp`.
   - `transient_nonlinear` requires `dt > 0` and supports:
-    - `integrator: { type: "Newmark", gamma?, beta? }`
     - `algorithm`: accepts the same algorithms as `static_nonlinear`
-    - `test_type: "NormUnbalance"` (default), `"NormDispIncr"`, `"NormUnbalance"`, or `"EnergyIncr"`
+    - `test_type` selects a nonlinear convergence test from the list below.
     - optional fallback controls:
       - `fallback_algorithm: "Newton" | "ModifiedNewton" | "ModifiedNewtonInitial" | "Broyden" | "NewtonLineSearch"`
       - `fallback_test_type`, `fallback_tol`, `fallback_rel_tol`, `fallback_max_iters`
+  - Both nonlinear analyses accept `NormUnbalance` (default), `NormDispIncr`, `EnergyIncr`, `RelativeNormDispIncr`, `RelativeNormUnbalance`, `RelativeEnergyIncr`, `RelativeTotalNormDispIncr`, `FixedNumIter`, `NormDispAndUnbalance`, and `NormDispOrUnbalance`.
+    - Set `test_extra_args` to `[normType]` to choose the norm order (default 2). A nonpositive order selects the infinity norm. The three absolute tests also accept `[normType, maxTol]`.
+    - Set `test_unbalance_tol` for the second tolerance in a combined test. Its optional `test_max_incr` defaults to `max_iters`.
+    - `FixedNumIter` uses `max_iters` as its target. Print flags 5 and 6 allow other tests to accept a step when the iteration or increase limit is reached.
+    - JSON also accepts `MaxDispIncr`, equivalent to `NormDispIncr` with the infinity norm. The corresponding OpenSees Tcl syntax is `test NormDispIncr tol maxIters printFlag 0`.
+  - `NewtonLineSearch` accepts `algorithm_options.type` (`InitialInterpolated`, `Bisection`, `Secant`, or `RegulaFalsi`), `tol` (default 0.8), `maxIter` (10), `minEta` (0.1), `maxEta` (10), and `pFlag` (1). `LinearInterpolated` is a Tcl alias for `RegulaFalsi`.
   - Both nonlinear analyses accept BFGS in `analysis.algorithm` or a `solver_chain` attempt. Set `algorithm_options.max_iters` to the maximum number of secant corrections per tangent cycle (default 10). The convergence test's `max_iters` limits tangent cycles.
-  - BFGS accepts `algorithm_options.tangent` values `"current"` (default) and `"initial"`. Newmark also accepts `"secant"`, which uses the nodal mass and damping contributions to the tangent, plus constraint terms.
-    - OpenSees static `-secant` reads the shared FE tangent scratch matrices (OpenSees `StaticIntegrator.cpp:69` and `FE_Element.cpp:120`). On a single elastic zero-length spring under LoadControl, OpenSees 3.8.0 reports a zero pivot and returns success with BandGeneral, while ProfileSPD returns `-3`.
+  - BFGS accepts `algorithm_options.tangent` values `"current"` (default) and `"initial"`. With Newmark, `"secant"` uses the nodal mass and damping contributions to the tangent plus constraint terms. With DisplacementControl, `"secant"` uses the element tangent scratch matrices populated by the predictor. OpenSees shares these matrices among elements of the same local DOF count up to 64.
+    - On a single elastic zero-length spring under LoadControl, OpenSees 3.8.0 reports a zero pivot and returns success with BandGeneral, while ProfileSPD returns `-3`. Strut supports static `BFGS -secant` with DisplacementControl.
+  - `SecantNewton`, `RaphsonNewton`, and `PeriodicNewton` accept `algorithm_options.increment` for the first tangent of each step and `iterate` for later tangent updates. Both default to `"current"` and also accept `"initial"` and `"noTangent"`. A static `"noTangent"` increment requires DisplacementControl's predictor.
+    - `SecantNewton` and `PeriodicNewton` accept `maxDim` (default 3) to control the interval between tangent updates. `SecantNewton` also accepts `numTerms` (default 2) and `cutOut: [R1, R2]`. The bare Tcl `SecantNewton -initial` flag leaves the tangent settings at their existing values in OpenSees 3.8.0.
+    - With a current correction tangent, `PeriodicNewton` refreshes after the first correction and then after each interval.
+  - `ExpressNewton` takes `algorithm_options.nIter` (default 2), `kMultiplier` (default 1), `tangent` (`"current"` or `"initial"`), and `factorOnce` (default false). It performs a fixed number of corrections, independent of the convergence test. The stiffness multiplier applies to element stiffness, with mass, damping, and constraint terms added at their usual scale.
+  - `NewtonHallM` requires `algorithm_options.initialFactor`. Set `method` to `"exp"` (default), `"sigmoid"`, or `"constant"`. The exponential and sigmoid methods use `alpha` (default 0.01). In sigmoid mode `c` is the midpoint. In constant mode `c` is the current tangent multiplier. Its default is 100. OpenSees accepts `NewtonHall` as an alias.
+  - OpenSees 3.8.0 has no Tcl `AcceleratedNewton` algorithm.
   - `staged` analysis:
     - `analysis.stages`: non-empty list of stage objects
     - stage fields: `analysis` (required), optional `pattern`, `time_series`, `loads`, `element_loads`, `rayleigh`, `load_const`
@@ -303,8 +370,14 @@ recorder set starts a new driver on the committed domain. Tcl controls
 convergence fallbacks one call at a time, including when it switches back to
 the starting algorithm and test.
 
-HSConstraint retains its reference load and last load increment when Tcl changes
-the solution algorithm. Adaptive DisplacementControl retains its step size
+HSConstraint, ArcLength, and ArcLength1 retain their reference load and last
+load increment when Tcl changes the solution algorithm. MinUnbalDispNorm also
+retains its predictor size, update count, and determinant sign. In a
+Tcl-converted batch, a stage carries `resume_static_path: true` when it uses
+the same integrator object as the previous stage, and `false` when Tcl
+replaced it. Both start at the preceding stage's committed time unless
+`start_time` is provided. `refresh_static_reference: true` recomputes the
+reference load after a pattern change. Adaptive DisplacementControl retains its step size
 and iteration count until Tcl replaces the integrator.
 
 Unsupported operations, including prescribed support motions, switch the

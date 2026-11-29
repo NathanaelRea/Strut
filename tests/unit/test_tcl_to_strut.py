@@ -2,6 +2,7 @@ import importlib.util
 import json
 import shutil
 import subprocess
+import tempfile
 import sys
 from pathlib import Path
 
@@ -88,10 +89,19 @@ def _convert_direct_tcl_manifest(case_name: str) -> dict:
     manifest = REPO_ROOT / "tests" / "validation" / case_name / "direct_tcl_case.json"
     entry = run_case._resolve_entry_tcl_from_manifest(manifest, REPO_ROOT)
     source_files = run_case._resolve_direct_tcl_source_files(entry, manifest)
-    runtime_entry, _ = run_case._prepare_direct_tcl_entry(
-        entry, manifest.parent, source_files
-    )
-    return tcl_to_strut.convert_tcl_to_case(runtime_entry, REPO_ROOT)
+    # A private context directory keeps parallel tests that convert the same
+    # case from overwriting each other's generated Tcl.
+    context_dir = Path(tempfile.mkdtemp(prefix=f"{case_name}_"))
+    try:
+        runtime_entry, _ = run_case.direct_tcl_support.prepare_direct_tcl_entry(
+            entry,
+            source_files or [entry],
+            context_dir / "_direct_tcl_context",
+            excluded_roots=[manifest.parent],
+        )
+        return tcl_to_strut.convert_tcl_to_case(runtime_entry, REPO_ROOT)
+    finally:
+        shutil.rmtree(context_dir, ignore_errors=True)
 
 
 def test_prepare_direct_tcl_entry_upgrades_versioned_sourced_series(tmp_path: Path):
@@ -636,6 +646,399 @@ def test_convert_multiple_support_pattern_downgrades_to_none_with_parity_disable
     stage = case["analysis"]["stages"][0]
     assert stage["pattern"] == {"type": "None"}
     assert all(recorder.get("parity") is False for recorder in case["recorders"])
+
+
+@pytest.mark.parametrize(
+    "arguments, expected",
+    [
+        ("1 2", {"materials": [1, 2]}),
+        (
+            "1 2 -iter 25 1e-15",
+            {"materials": [1, 2], "maxIterations": 25, "tolerance": 1e-15},
+        ),
+    ],
+)
+def test_convert_series_material(tmp_path: Path, arguments, expected):
+    builder = tcl_to_strut.TclStrutBuilder(tmp_path / "series.tcl", REPO_ROOT)
+    builder._cmd_uniaxial_material("Steel02", "1", "10", "1000", "0.04")
+    builder._cmd_uniaxial_material("Elastic", "2", "2000")
+    builder._cmd_uniaxial_material("Series", "3", *arguments.split())
+    assert builder.materials_by_id[3]["params"] == expected
+
+
+@pytest.mark.parametrize(
+    "arguments, message",
+    [
+        ("8", "Series requires existing child materials"),
+        ("1 -iter 2", "Series -iter expects maxIterations and tolerance"),
+    ],
+)
+def test_convert_series_rejects_invalid_arguments(tmp_path: Path, arguments, message):
+    builder = tcl_to_strut.TclStrutBuilder(tmp_path / "series.tcl", REPO_ROOT)
+    builder._cmd_uniaxial_material("Elastic", "1", "1000")
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        builder._cmd_uniaxial_material("Series", "3", *arguments.split())
+
+
+@pytest.mark.parametrize("material_type", ["InitStrain", "InitStrainMaterial"])
+def test_convert_init_strain_material(tmp_path: Path, material_type):
+    builder = tcl_to_strut.TclStrutBuilder(tmp_path / "init-strain.tcl", REPO_ROOT)
+    builder._cmd_uniaxial_material("Steel02", "1", "10", "1000", "0.04")
+    builder._cmd_uniaxial_material(material_type, "3", "1", "0.013")
+    assert builder.materials_by_id[3] == {
+        "id": 3,
+        "type": "InitStrainMaterial",
+        "params": {"material": 1, "epsInit": 0.013},
+    }
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match="expects tag existingMaterial epsInit"
+    ):
+        builder._cmd_uniaxial_material(material_type, "4", "8", "0.01")
+
+
+@pytest.mark.parametrize(
+    "arguments, expected",
+    [
+        (("1000",), {"E": 1000.0}),
+        (("1000", "4.5"), {"E": 1000.0, "eta": 4.5}),
+        (("1000", "0", "0"), {"E": 1000.0, "eta": 0.0, "Eneg": 0.0}),
+        (("1000", "4.5", "640"), {"E": 1000.0, "eta": 4.5, "Eneg": 640.0}),
+    ],
+)
+def test_convert_elastic_optional_parameters(tmp_path: Path, arguments, expected):
+    builder = tcl_to_strut.TclStrutBuilder(tmp_path / "elastic.tcl", REPO_ROOT)
+    builder._cmd_uniaxial_material("Elastic", "1", *arguments)
+    assert builder.materials_by_id[1]["params"] == expected
+    with pytest.raises(tcl_to_strut.TclToStrutError, match="Elastic expects tag E"):
+        builder._cmd_uniaxial_material("Elastic", "2", "1000", "0", "640", "extra")
+
+
+@pytest.mark.parametrize(
+    "material_type, arguments, expected",
+    [
+        (
+            "ElasticMultiLinear",
+            "1.3 -strain -0.04 0.02 -stress -9 7",
+            {"eta": 1.3, "strains": [-0.04, 0.02], "stresses": [-9.0, 7.0]},
+        ),
+        (
+            "MultiLinear",
+            "0.02 8 0.04 9",
+            {"strains": [0.02, 0.04], "stresses": [8.0, 9.0]},
+        ),
+        (
+            "ElasticPPGap",
+            "900 15 0.003",
+            {"E": 900.0, "Fy": 15.0, "gap": 0.003},
+        ),
+        (
+            "ElasticPPGap",
+            "900 -15 -0.003 0.1 Damage",
+            {"E": 900.0, "Fy": -15.0, "gap": -0.003, "eta": 0.1, "damage": True},
+        ),
+        (
+            "ElasticBilinear",
+            "900 50 -0.012 800 40 0.015",
+            {
+                "E1P": 900.0,
+                "E2P": 50.0,
+                "eps2P": -0.012,
+                "E1N": 800.0,
+                "E2N": 40.0,
+                "eps2N": 0.015,
+            },
+        ),
+    ],
+)
+def test_convert_piecewise_uniaxial_material(
+    tmp_path: Path, material_type, arguments, expected
+):
+    builder = tcl_to_strut.TclStrutBuilder(tmp_path / "piecewise.tcl", REPO_ROOT)
+    builder._cmd_uniaxial_material(material_type, "1", *arguments.split())
+    definition = builder.materials_by_id[1]
+    assert definition["params"] == expected
+    assert definition["type"] == (
+        "ElasticBilin" if material_type == "ElasticBilinear" else material_type
+    )
+
+
+@pytest.mark.parametrize(
+    "material_type, arguments, message",
+    [
+        ("ElasticMultiLinear", "-strain 0.02 0.01 -stress 1 2", "strictly increasing"),
+        (
+            "ElasticMultiLinear",
+            "-strain 0.01 0.02 -stress 1",
+            "equal strain and stress",
+        ),
+        ("MultiLinear", "0.01 5 0.02", "expects tag strain1 stress1"),
+        ("ElasticPPGap", "900 15 0.003 0.1 unknown", "expects damage or noDamage"),
+        ("ElasticBilin", "900 50 0.012 800", "expects tag E1P E2P"),
+    ],
+)
+def test_convert_piecewise_uniaxial_material_rejects_invalid_arguments(
+    tmp_path: Path, material_type, arguments, message
+):
+    builder = tcl_to_strut.TclStrutBuilder(tmp_path / "piecewise.tcl", REPO_ROOT)
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        builder._cmd_uniaxial_material(material_type, "1", *arguments.split())
+
+
+@pytest.mark.parametrize(
+    "mode, expected", [("Cycle", "cycle"), ("DamageEnergy", "energy")]
+)
+def test_convert_pinching4_damage_modes(tmp_path: Path, mode, expected):
+    builder = tcl_to_strut.TclStrutBuilder(tmp_path / "pinching4.tcl", REPO_ROOT)
+    values = "10 .007 14 .02 13 .04 7 .08 .45 .35 .1 .15 .13 1 1.1 .5 .08 .10 1 .9 .3 .1 .25 1.1 1 .45 10"
+    builder._cmd_uniaxial_material("Pinching4", "1", *values.split(), mode)
+    assert builder.materials_by_id[1]["params"] == {
+        "damage": expected,
+        "values": list(map(float, values.split())),
+    }
+    with pytest.raises(tcl_to_strut.TclToStrutError, match="expects cycle or energy"):
+        builder._cmd_uniaxial_material("Pinching4", "2", *values.split(), "other")
+
+
+@pytest.mark.parametrize(
+    "material, arguments, key, expected",
+    [
+        (
+            "ReinforcingSteel",
+            "60 95 29000 600 .012 .12 -DMBuck 8 .9 -IsoHard 2 .1",
+            "values",
+            [
+                60,
+                95,
+                29000,
+                600,
+                0.012,
+                0.12,
+                2,
+                8,
+                0.9,
+                1,
+                0.5,
+                0,
+                -4.46,
+                0,
+                1 / 3,
+                18,
+                4,
+                2,
+                0.1,
+            ],
+        ),
+        ("Concrete04", "5 .002 .006 4200 .55 .004 .15", "beta", 0.15),
+        ("Concrete06", "5 .002 2 1.2 .55 .44 .00015 .45 .65", "alphaT", 0.65),
+        (
+            "Steel4",
+            "60 29000 -kin .02 21 .17 .13 -mem 0 -init 7",
+            "values",
+            [
+                60,
+                29000,
+                0.02,
+                21,
+                0.17,
+                0.13,
+                0.02,
+                21,
+                0.17,
+                0.13,
+                0,
+                1,
+                0,
+                50,
+                0,
+                0,
+                1,
+                0,
+                50,
+                6e9,
+                50,
+                6e9,
+                50,
+                0,
+                7,
+            ],
+        ),
+        (
+            "BoucWen",
+            ".11 1500 1.7 32 51 .93 .021 .085 .13 1e-10 35",
+            "maxIterations",
+            35,
+        ),
+        ("SelfCentering", "1000 160 8 .65 .023 .038 2.8", "BearDef", 0.038),
+        (
+            "IMKBilin",
+            "1000 .012 .04 .13 10 1.25 .27 -.013 -.035 -.112 -8.5 1.18 .22 .95 .75 1.15 1 1 1 1 .8",
+            "values",
+            [
+                1000,
+                0.012,
+                0.04,
+                0.13,
+                10,
+                1.25,
+                0.27,
+                -0.013,
+                -0.035,
+                -0.112,
+                -8.5,
+                1.18,
+                0.22,
+                0.95,
+                0.75,
+                1.15,
+                1,
+                1,
+                1,
+                1,
+                0.8,
+            ],
+        ),
+        (
+            "IMKPinching",
+            "1000 .012 .04 .13 10 1.25 .27 -.013 -.035 -.112 -8.5 1.18 .22 .95 .75 1.05 1.15 1 1 1 1 1 .8 .38 .45",
+            "values",
+            [
+                1000,
+                0.012,
+                0.04,
+                0.13,
+                10,
+                1.25,
+                0.27,
+                -0.013,
+                -0.035,
+                -0.112,
+                -8.5,
+                1.18,
+                0.22,
+                0.95,
+                0.75,
+                1.05,
+                1.15,
+                1,
+                1,
+                1,
+                1,
+                1,
+                0.8,
+                0.38,
+                0.45,
+            ],
+        ),
+    ],
+)
+def test_convert_advanced_uniaxial_material(
+    tmp_path, material, arguments, key, expected
+):
+    builder = tcl_to_strut.TclStrutBuilder(tmp_path / "material.tcl", REPO_ROOT)
+    builder._cmd_uniaxial_material(material, "1", *arguments.split())
+    assert builder.materials_by_id[1]["params"][key] == expected
+
+
+def test_convert_hysteretic_sm_xy_envelope_and_options(tmp_path):
+    builder = tcl_to_strut.TclStrutBuilder(tmp_path / "material.tcl", REPO_ROOT)
+    args = "-posEnvXY .01 10 .06 20 -pinch .4 -damage -.03 .001 -rotY .004"
+    builder._cmd_uniaxial_material("HystereticSM", "1", *args.split())
+    values = builder.materials_by_id[1]["params"]["values"]
+    assert values[:4] == pytest.approx([10, 0.01, 12, 0.02])
+    assert values[:14] == values[14:28]
+    assert values[28:] == [0.4, 0.4, -0.03, 0.001, 0, 0, 0, 0.004, 0.004]
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match="unsupported HystereticSM option"
+    ):
+        builder._cmd_uniaxial_material("HystereticSM", "2", *args.split(), "-unknown")
+
+
+@pytest.mark.parametrize(
+    "material, arguments, message",
+    [
+        ("ReinforcingSteel", "60 95 29000 600 .012 .12 -DMBuck 8 1.2", "alpha must be"),
+        ("Concrete04", "5 .002 .006 4200 .55", "Concrete04 expects"),
+        ("Concrete06", "5 .002 2 1.2 .55 .44 .00015 .45", "Concrete06 expects"),
+        ("Steel4", "60 29000 -asym -kin .02 21 .1 .2", "expects 8 numbers"),
+        ("BoucWen", ".11 1500 1.7 32 51 .93 .021 .085", "BoucWen expects"),
+        ("SelfCentering", "1000 160 8", "SelfCentering expects"),
+        ("IMKBilin", "1000", "21 parameters"),
+        ("IMKPinching", "1000", "25 parameters"),
+    ],
+)
+def test_convert_advanced_uniaxial_material_rejects_invalid_arguments(
+    tmp_path, material, arguments, message
+):
+    builder = tcl_to_strut.TclStrutBuilder(tmp_path / "material.tcl", REPO_ROOT)
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        builder._cmd_uniaxial_material(material, "1", *arguments.split())
+
+
+@pytest.mark.parametrize(
+    "fixture",
+    [
+        "elastic_damped",
+        "elastic_multilinear",
+        "multilinear",
+        "elastic_pp_gap",
+        "init_stress",
+        "pinching4_cycle",
+        "reinforcing_steel_buckling",
+        "concrete04",
+        "concrete06",
+        "steel4",
+        "bouc_wen",
+        "self_centering",
+        "hysteretic_sm",
+        "imk_bilin",
+        "imk_pinching",
+    ],
+)
+def test_uniaxial_material_tcl_json_round_trip(tmp_path: Path, fixture):
+    source = (
+        REPO_ROOT / "tests" / "fixtures" / "strut_parity" / f"material_{fixture}.tcl"
+    )
+    materials = tcl_to_strut.convert_tcl_to_case(source, REPO_ROOT)["materials"]
+    case = {
+        "model": {"ndm": 2, "ndf": 2},
+        "nodes": [],
+        "elements": [],
+        "materials": materials,
+        "analysis": {"type": "static_linear", "steps": 1},
+    }
+    case_path = tmp_path / "input.json"
+    case_path.write_text(json.dumps(case), encoding="utf-8")
+    output_path = tmp_path / "round_trip.tcl"
+    subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts/json_to_tcl.py"),
+            case_path,
+            output_path,
+        ],
+        check=True,
+    )
+    builder = tcl_to_strut.TclStrutBuilder(output_path, REPO_ROOT)
+    for line in output_path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("uniaxialMaterial "):
+            builder._cmd_uniaxial_material(*line.split()[1:])
+    assert builder.materials == materials
+
+
+@pytest.mark.parametrize("material_type", ["InitStress", "InitStressMaterial"])
+def test_convert_init_stress_material(tmp_path: Path, material_type):
+    builder = tcl_to_strut.TclStrutBuilder(tmp_path / "init-stress.tcl", REPO_ROOT)
+    builder._cmd_uniaxial_material("Steel02", "1", "10", "1000", "0.04")
+    builder._cmd_uniaxial_material(material_type, "3", "1", "10.8")
+    assert builder.materials_by_id[3] == {
+        "id": 3,
+        "type": "InitStressMaterial",
+        "params": {"material": 1, "sigInit": 10.8},
+    }
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match="expects tag existingMaterial sigInit"
+    ):
+        builder._cmd_uniaxial_material(material_type, "4", "8", "0.01")
 
 
 def test_convert_hardening_uniaxial_material_preserves_parameters(tmp_path: Path):
@@ -2707,7 +3110,7 @@ def test_convert_preserves_algorithm_integrator_test_and_system_options(tmp_path
                 "constraints Plain",
                 "numberer Plain",
                 "system SparseGeneral -piv",
-                "test NormDispIncr 1.0e-12 10 3 7 extraA extraB",
+                "test NormDispIncr 1.0e-12 10 3 7 1.0e6",
                 "algorithm Broyden 8",
                 "integrator LoadControl 0.1 5 0.01 0.2 extraLC",
                 "analysis Static",
@@ -2736,7 +3139,7 @@ def test_convert_preserves_algorithm_integrator_test_and_system_options(tmp_path
     assert first["integrator"]["extra_args"] == ["extraLC"]
     assert first["test_type"] == "NormDispIncr"
     assert first["test_print_flag"] == 3
-    assert first["test_extra_args"] == ["7", "extraA", "extraB"]
+    assert first["test_extra_args"] == ["7", "1.0e6"]
     assert first["numberer"] == "Plain"
     assert first["system"] == "SuperLU"
     assert first["system_options"] == ["-piv"]
@@ -3410,3 +3813,486 @@ analyze 1 0.25
     assert [
         float(value) for value in (output / "accel_node1.out").read_text().split()
     ] == [32.0, 600.0, 14.0]
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        (
+            "Newmark 0.5 0 -form acceleration",
+            {"type": "Newmark", "gamma": 0.5, "beta": 0.0, "form": "A"},
+        ),
+        (
+            "Newmark 0.6 0.3 -form V",
+            {"type": "Newmark", "gamma": 0.6, "beta": 0.3, "form": "V"},
+        ),
+        ("HHT 0.8", {"type": "HHT", "alpha_f": 0.8}),
+        ("HHT 0.8 0.7 0.3", {"type": "HHT", "alpha_f": 0.8, "gamma": 0.7, "beta": 0.3}),
+        (
+            "GeneralizedAlpha 0.9 0.8 0.3 0.6",
+            {
+                "type": "GeneralizedAlpha",
+                "alpha_m": 0.9,
+                "alpha_f": 0.8,
+                "beta": 0.3,
+                "gamma": 0.6,
+            },
+        ),
+        ("TRBDF2", {"type": "TRBDF2"}),
+        ("Bathe", {"type": "Bathe"}),
+        ("BackwardEuler 1", {"type": "BackwardEuler", "option": 1}),
+        ("Houbolt", {"type": "Houbolt"}),
+        ("WilsonTheta 1.4", {"type": "WilsonTheta", "theta": 1.4}),
+        (
+            "Collocation 1.1 0.32 0.6",
+            {"type": "Collocation", "theta": 1.1, "beta": 0.32, "gamma": 0.6},
+        ),
+        ("CentralDifference", {"type": "CentralDifference"}),
+        ("ExplicitDifference", {"type": "ExplicitDifference"}),
+        ("Explicitdifference", {"type": "Explicitdifference"}),
+        ("NewmarkExplicit 0.6", {"type": "NewmarkExplicit", "gamma": 0.6}),
+        ("HHTExplicit 0.85", {"type": "HHTExplicit", "alpha_f": 0.85}),
+        (
+            "HHTExplicit 0.85 0.6 -updateElemDisp",
+            {
+                "type": "HHTExplicit",
+                "alpha_f": 0.85,
+                "gamma": 0.6,
+                "update_element_disp": True,
+            },
+        ),
+        (
+            "KRAlphaExplicit 0.65 -updateElemDisp",
+            {
+                "type": "KRAlphaExplicit",
+                "rho_inf": 0.65,
+                "update_element_disp": True,
+            },
+        ),
+        (
+            "AlphaOS 0.85 0.33 0.65 -updateElemDisp",
+            {
+                "type": "AlphaOS",
+                "alpha_f": 0.85,
+                "beta": 0.33,
+                "gamma": 0.65,
+                "update_element_disp": True,
+            },
+        ),
+        ("AlphaOSGeneralized 0.65", {"type": "AlphaOSGeneralized", "rho_inf": 0.65}),
+        (
+            "AlphaOSGeneralized 0.8 0.6 0.36 0.7 -updateElemDisp",
+            {
+                "type": "AlphaOSGeneralized",
+                "alpha_m": 0.8,
+                "alpha_f": 0.6,
+                "beta": 0.36,
+                "gamma": 0.7,
+                "update_element_disp": True,
+            },
+        ),
+    ],
+)
+def test_convert_transient_integrator(tmp_path: Path, command: str, expected: dict):
+    script = tmp_path / "integrator.tcl"
+    script.write_text(
+        f"""model BasicBuilder -ndm 2 -ndf 2
+node 1 0 0
+timeSeries Linear 1
+pattern Plain 1 1 {{ load 1 1 0 }}
+algorithm Linear
+integrator {command}
+analysis Transient
+analyze 2 0.01
+""",
+        encoding="utf-8",
+    )
+    case = tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+    analysis = case["analysis"]["stages"][0]["analysis"]
+    assert analysis["type"] == "transient_linear"
+    assert analysis["algorithm"] == "Linear"
+    assert analysis["integrator"] == expected
+
+
+@pytest.mark.parametrize(
+    ("command", "message"),
+    [
+        ("Newmark 0.5 0.25 -form x", "Newmark expects -form"),
+        ("HHT 0.8 0.6", "HHT expects"),
+        ("GeneralizedAlpha x 0.8", "invalid GeneralizedAlpha integrator arguments"),
+        ("BackwardEuler 0.5", "invalid BackwardEuler integrator arguments"),
+        ("Bathe 0.01", "Bathe expects no arguments"),
+        ("CentralDifference 0.01", "CentralDifference expects no arguments"),
+        (
+            "ExplicitDifference -updateElemDisp",
+            "ExplicitDifference expects no arguments",
+        ),
+        ("NewmarkExplicit", "NewmarkExplicit expects"),
+        ("HHTExplicit 0.85 -unknown", "invalid HHTExplicit integrator arguments"),
+        ("KRAlphaExplicit x", "invalid KRAlphaExplicit integrator arguments"),
+        ("AlphaOS 0.85 0.6 0.3 -unknown", "AlphaOS expects"),
+        ("AlphaOSGeneralized 0.8 0.6 0.36", "AlphaOSGeneralized expects"),
+    ],
+)
+def test_reject_invalid_transient_integrator(
+    tmp_path: Path, command: str, message: str
+):
+    script = tmp_path / "integrator.tcl"
+    script.write_text(f"integrator {command}\n", encoding="utf-8")
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+@pytest.mark.parametrize("mode", ["static", "transient"])
+def test_convert_newton_line_search_options(mode):
+    case = _convert_direct_tcl_manifest(f"strut_parity_analysis_line_search_{mode}")
+    options = [
+        stage["analysis"]["algorithm_options"] for stage in case["analysis"]["stages"]
+    ]
+    assert [item["type"] for item in options] == [
+        "Bisection",
+        "Secant",
+        "RegulaFalsi",
+        "InitialInterpolated",
+    ]
+    for item in options:
+        assert item["tol"] == 0.3
+        assert item["maxIter"] == 4
+        assert item["minEta"] == 0.2
+        assert item["maxEta"] == 6.0
+
+
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        ("-type GoldenSection", "unsupported NewtonLineSearch type"),
+        ("-maxIter 2.5", "invalid NewtonLineSearch -maxIter value"),
+        ("-minEta", "NewtonLineSearch -minEta requires a value"),
+        ("-unknown 1", "unsupported NewtonLineSearch option"),
+    ],
+)
+def test_convert_rejects_bad_newton_line_search_options(tmp_path, options, message):
+    script = tmp_path / "case.tcl"
+    script.write_text(
+        f"wipe\nmodel basic -ndm 1 -ndf 1\nalgorithm NewtonLineSearch {options}\n"
+    )
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+@pytest.mark.parametrize("mode", ["static", "transient"])
+def test_convert_cutoffs_and_norm_types(mode):
+    case = _convert_direct_tcl_manifest(f"strut_parity_analysis_convergence_{mode}")
+    analyses = {
+        stage["analysis"]["test_type"]: stage["analysis"]
+        for stage in case["analysis"]["stages"]
+    }
+    assert analyses["RelativeNormDispIncr"]["test_extra_args"] == ["1"]
+    assert analyses["RelativeNormUnbalance"]["test_extra_args"] == ["3"]
+    assert analyses["RelativeTotalNormDispIncr"]["test_extra_args"] == ["0"]
+    assert analyses["FixedNumIter"]["max_iters"] == 2
+    assert analyses["FixedNumIter"]["test_extra_args"] == ["1"]
+    assert analyses["NormDispAndUnbalance"]["tol"] == 0.008
+    assert analyses["NormDispAndUnbalance"]["test_unbalance_tol"] == 0.03
+    assert analyses["NormDispAndUnbalance"]["test_max_incr"] == 20
+    assert analyses["NormDispOrUnbalance"]["test_extra_args"] == ["0"]
+
+
+@pytest.mark.parametrize(
+    "command, message",
+    [
+        ("test FixedNumIter 2.5", "invalid numeric argument for test FixedNumIter"),
+        ("test NormDispAndUnbalance 0.01 20", "NormDispAndUnbalance expects"),
+        ("test RelativeEnergyIncr 1e-4 10 0 bad", "invalid numeric argument"),
+        ("test MaxDispIncr 1e-4 10", "unsupported convergence test `MaxDispIncr`"),
+    ],
+)
+def test_convert_rejects_bad_test_arguments(tmp_path, command, message):
+    script = tmp_path / "case.tcl"
+    script.write_text(f"wipe\nmodel basic -ndm 1 -ndf 1\n{command}\n")
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+@pytest.mark.parametrize("mode", ["static", "transient"])
+def test_max_disp_incr_matches_open_sees_infinity_norm(tmp_path, mode):
+    case = _convert_direct_tcl_manifest(f"strut_parity_analysis_convergence_{mode}")
+    analysis = case["analysis"]["stages"][-2]["analysis"]
+    assert analysis["test_extra_args"] == ["0"]
+    outputs = []
+    for test_name in ("NormDispIncr", "MaxDispIncr"):
+        analysis["test_type"] = test_name
+        case_path = tmp_path / f"{test_name}.json"
+        case_path.write_text(json.dumps(case))
+        out = tmp_path / test_name
+        subprocess.check_call(
+            [
+                sys.executable,
+                str(REPO_ROOT / "scripts" / "run_strut_case.py"),
+                "--input",
+                str(case_path),
+                "--output",
+                str(out),
+            ]
+        )
+        outputs.append((out / "disp_node2.out").read_text())
+    assert outputs[0]
+    assert outputs[0] == outputs[1]
+
+
+def test_convert_secant_newton_options():
+    case = _convert_direct_tcl_manifest("strut_parity_analysis_secant_newton_transient")
+    stages = case["analysis"]["stages"]
+    assert stages[0]["analysis"]["algorithm"] == "SecantNewton"
+    assert stages[0]["analysis"]["algorithm_options"]["increment"] == "current"
+    assert stages[1]["analysis"]["algorithm_options"]["maxDim"] == 2
+    assert stages[1]["analysis"]["algorithm_options"]["numTerms"] == 1
+    options = stages[2]["analysis"]["algorithm_options"]
+    assert options["iterate"] == "current"
+    assert options["increment"] == "initial"
+    assert options["cutOut"] == [1.15, 0.15]
+
+
+@pytest.mark.parametrize(
+    "options, message",
+    [
+        ("-iterate secant", "invalid SecantNewton -iterate value"),
+        ("-increment", "SecantNewton -increment requires a value"),
+        ("-maxDim 2.5", "invalid SecantNewton -maxDim value"),
+        ("-cutOut 3.5", "SecantNewton -cutOut requires R1 and R2"),
+        ("-unknown 1", "unsupported SecantNewton option"),
+    ],
+)
+def test_convert_rejects_bad_secant_newton_arguments(tmp_path, options, message):
+    script = tmp_path / "case.tcl"
+    script.write_text(
+        f"wipe\nmodel basic -ndm 1 -ndf 1\nalgorithm SecantNewton {options}\n"
+    )
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+def test_convert_static_bfgs_secant():
+    case = _convert_direct_tcl_manifest("strut_parity_analysis_bfgs_secant_static")
+    analysis = case["analysis"]["stages"][0]["analysis"]
+    assert analysis["integrator"]["type"] == "DisplacementControl"
+    assert analysis["algorithm"] == "BFGS"
+    options = analysis["algorithm_options"]
+    assert options["tangent"] == "secant"
+    assert options["max_iters"] == 4
+
+
+def test_convert_raphson_newton_options(tmp_path):
+    case = _convert_direct_tcl_manifest("strut_parity_analysis_raphson_newton_static")
+    analyses = [stage["analysis"] for stage in case["analysis"]["stages"]]
+    assert analyses[0]["algorithm"] == "RaphsonNewton"
+    assert analyses[0]["algorithm_options"]["increment"] == "initial"
+    assert analyses[1]["algorithm_options"]["iterate"] == "noTangent"
+    script = tmp_path / "case.tcl"
+    script.write_text(
+        "wipe\nmodel basic -ndm 1 -ndf 1\nalgorithm RaphsonNewton -maxDim 3\n"
+    )
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match="unsupported RaphsonNewton option"
+    ):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+def test_convert_periodic_newton_options(tmp_path):
+    case = _convert_direct_tcl_manifest(
+        "strut_parity_analysis_periodic_newton_transient"
+    )
+    analyses = [stage["analysis"] for stage in case["analysis"]["stages"]]
+    assert analyses[0]["algorithm"] == "PeriodicNewton"
+    assert analyses[0]["algorithm_options"]["maxDim"] == 3
+    assert analyses[0]["algorithm_options"]["increment"] == "initial"
+    assert analyses[1]["algorithm_options"]["iterate"] == "initial"
+    script = tmp_path / "case.tcl"
+    script.write_text(
+        "wipe\nmodel basic -ndm 1 -ndf 1\nalgorithm PeriodicNewton -maxDim bad\n"
+    )
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match="invalid PeriodicNewton -maxDim value"
+    ):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+def test_convert_express_newton_options(tmp_path):
+    case = _convert_direct_tcl_manifest(
+        "strut_parity_analysis_express_newton_transient"
+    )
+    analyses = [stage["analysis"] for stage in case["analysis"]["stages"]]
+    assert analyses[0]["algorithm"] == "ExpressNewton"
+    options = analyses[0]["algorithm_options"]
+    assert options["nIter"] == 2
+    assert options["kMultiplier"] == 1.15
+    assert options["tangent"] == "current"
+    assert options["factorOnce"] is True
+    assert analyses[1]["algorithm_options"]["tangent"] == "initial"
+    script = tmp_path / "case.tcl"
+    script.write_text(
+        "wipe\nmodel basic -ndm 1 -ndf 1\nalgorithm ExpressNewton 2 1 -unknown\n"
+    )
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match="unsupported ExpressNewton option"
+    ):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+def test_convert_newton_hall_options(tmp_path):
+    case = _convert_direct_tcl_manifest("strut_parity_analysis_newton_hall_m_static")
+    analyses = [stage["analysis"] for stage in case["analysis"]["stages"]]
+    assert [analysis["algorithm"] for analysis in analyses] == ["NewtonHallM"] * 3
+    assert analyses[0]["algorithm_options"]["initialFactor"] == 0.15
+    assert analyses[0]["algorithm_options"]["alpha"] == 0.25
+    assert analyses[1]["algorithm_options"]["method"] == "sigmoid"
+    assert analyses[1]["algorithm_options"]["c"] == 2.5
+    assert analyses[2]["algorithm_options"]["method"] == "constant"
+    script = tmp_path / "case.tcl"
+    script.write_text("wipe\nmodel basic -ndm 1 -ndf 1\nalgorithm NewtonHallM\n")
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match="NewtonHallM requires an initial factor"
+    ):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+@pytest.mark.parametrize("integrator", ["ArcLength", "ArcLength1"])
+def test_convert_arc_length(integrator, tmp_path):
+    script = tmp_path / "arc.tcl"
+    script.write_text(
+        "model basic -ndm 2 -ndf 2\n"
+        "node 1 0 0\nnode 2 0 1\nfix 1 1 1\n"
+        "uniaxialMaterial Elastic 1 100.0\n"
+        "element corotTruss 1 1 2 1.0 1\n"
+        "timeSeries Linear 1\npattern Plain 1 1 { load 2 0.0 1.0 }\n"
+        f"integrator {integrator} 0.125 0.5\nanalysis Static\nanalyze 4\n",
+        encoding="utf-8",
+    )
+
+    case = tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+    assert case["analysis"]["stages"][0]["analysis"]["integrator"] == {
+        "type": integrator,
+        "arc_length": 0.125,
+        "alpha": 0.5,
+    }
+
+
+@pytest.mark.parametrize("integrator", ["ArcLength", "ArcLength1"])
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ("0.125", "expects arcLength alpha"),
+        ("0.125 x", "expects numeric arcLength and alpha"),
+        ("0.125 0.5 -det", "expects arcLength alpha"),
+        ("0.125 0.5 -numIter 4", "expects arcLength alpha"),
+        ("0.125 0.5 -expon 0.5", "expects arcLength alpha"),
+        ("0.125 0.5 -minLambda 0.1", "expects arcLength alpha"),
+        ("0.125 0.5 -maxLambda 0.3", "expects arcLength alpha"),
+    ],
+)
+def test_reject_invalid_arc_length_arguments(integrator, args, expected, tmp_path):
+    script = tmp_path / "arc.tcl"
+    script.write_text(f"integrator {integrator} {args}\n", encoding="utf-8")
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=expected):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+@pytest.mark.parametrize("flag", ["-det", "-determinant"])
+def test_convert_min_unbal_disp_norm(flag, tmp_path):
+    script = tmp_path / "min.tcl"
+    script.write_text(
+        "model basic -ndm 2 -ndf 2\n"
+        "node 1 0 0\nnode 2 0 1\nfix 1 1 1\n"
+        "uniaxialMaterial Elastic 1 100.0\n"
+        "element corotTruss 1 1 2 1.0 1\n"
+        "timeSeries Linear 1\npattern Plain 1 1 { load 2 0.0 1.0 }\n"
+        f"integrator MinUnbalDispNorm 0.2 4 0.1 0.5 {flag}\n"
+        "analysis Static\nanalyze 2\n",
+        encoding="utf-8",
+    )
+
+    case = tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+    analysis = case["analysis"]["stages"][0]["analysis"]
+    assert analysis["system"] == "ProfileSPD"
+    assert analysis["integrator"] == {
+        "type": "MinUnbalDispNorm",
+        "step": 0.2,
+        "num_iter": 4,
+        "min_step": 0.1,
+        "max_step": 0.5,
+        "use_determinant": True,
+    }
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        ("0.125 -det", "requires Jd minLambda maxLambda before -det"),
+        ("0.125 3 0.1", "expects dlambda1"),
+        ("0.125 1.5 0.1 0.2", "invalid MinUnbalDispNorm integrator arguments"),
+        ("0.125 3 0.1 0.2 -unknown", "expects dlambda1"),
+    ],
+)
+def test_reject_invalid_min_unbal_disp_norm_arguments(args, message, tmp_path):
+    script = tmp_path / "min.tcl"
+    script.write_text(f"integrator MinUnbalDispNorm {args}\n", encoding="utf-8")
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+@pytest.mark.parametrize("parameters", ["", " 4 -0.05 -0.005"])
+def test_convert_displacement_control_initial_tangent(parameters, tmp_path):
+    script = tmp_path / "control.tcl"
+    script.write_text(
+        "model basic -ndm 2 -ndf 2\n"
+        "node 1 0 0\nnode 2 0 1\nfix 1 1 1\n"
+        "uniaxialMaterial Elastic 1 100.0\n"
+        "element corotTruss 1 1 2 1.0 1\n"
+        "timeSeries Linear 1\npattern Plain 1 1 { load 2 0.0 1.0 }\n"
+        f"integrator DisplacementControl 2 2 -0.01{parameters} -initial\n"
+        "analysis Static\nanalyze 2\n",
+        encoding="utf-8",
+    )
+
+    case = tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+    integrator = case["analysis"]["stages"][0]["analysis"]["integrator"]
+    assert integrator["initial_tangent"] is True
+    if parameters:
+        assert integrator["signed_bounds"] is True
+        assert integrator["num_iter"] == 4
+        assert integrator["min_du"] == -0.05
+        assert integrator["max_du"] == -0.005
+
+
+@pytest.mark.parametrize(
+    ("integrator", "args"),
+    [
+        ("LoadControl", "0.1 -numIter 3"),
+        ("DisplacementControl", "2 2 0.1 -numIter 3 -dUmin 0.05 -dUmax 0.2"),
+        ("DisplacementControl", "2 2 0.1 -dUmin 0.05"),
+        ("DisplacementControl", "2 2 0.1 -dUmax 0.2"),
+    ],
+)
+def test_reject_named_adaptive_control_arguments(integrator, args, tmp_path):
+    script = tmp_path / "control.tcl"
+    script.write_text(f"integrator {integrator} {args}\n", encoding="utf-8")
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match=f"unsupported {integrator} option"
+    ):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ("0.125", "expects arcLength method"),
+        ("0.125 2.5", "invalid EQPath integrator arguments"),
+        ("0.125 10", "method must be between 1 and 9"),
+        ("0.125 1 -det", "expects arcLength method"),
+    ],
+)
+def test_reject_invalid_eq_path_arguments(args, expected, tmp_path):
+    script = tmp_path / "eq.tcl"
+    script.write_text(f"integrator EQPath {args}\n", encoding="utf-8")
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=expected):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)

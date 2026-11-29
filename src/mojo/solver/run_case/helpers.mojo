@@ -11,6 +11,10 @@ from solver.assembly.frame3d_scratch import Frame3dAssemblyScratch
 from elements.force_beam_column_cbdi import cbdi_elastic_curvature
 from solver.assembly.surface_cache import SurfaceAssemblyCache
 from elements.coupled_zero_length import evaluate_coupled_zero_length
+from solver.assembly.stiffness_internal_bearings import (
+    bearing_force_for_recorder,
+    bearing_vector_to_list,
+)
 from solver.assembly.stiffness_internal_links import _catenary_response
 from elements.sfi_mvlem import (
     sfi_mvlem_panel_response,
@@ -59,7 +63,12 @@ from elements.utils import (
     _beam2d_transform_u_global_to_local,
     _ensure_zero_vector,
 )
-from materials import UniMaterialDef, UniMaterialState, uniaxial_set_trial_strain
+from materials import (
+    UniMaterialDef,
+    UniMaterialState,
+    uniaxial_set_trial_strain,
+    uniaxial_set_trial_strain_rate,
+)
 from solver.dof import node_dof_index, require_dof_in_range
 from solver.run_case.input_types import (
     ElementLoadInput,
@@ -1170,6 +1179,7 @@ def _truss_element_force_global(
     elem_uniaxial_state_ids: List[Int],
     axial_response: Bool = False,
     material_stress: Bool = False,
+    velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
     if ndf != 2 and ndf != 3 and ndf != 6:
         abort("truss element_force requires ndf=2, ndf=3, or ndf=6")
@@ -1192,11 +1202,18 @@ def _truss_element_force_global(
         var ndm = 3 if node1.has_z else 2
         var reference = TrussVector(node2.x - node1.x, node2.y - node1.y, node2.z - node1.z, 0.0)
         var relative_disp = TrussVector(0.0)
+        var relative_velocity = TrussVector(0.0)
         for i in range(ndm):
-            relative_disp[i] = u[node_dof_index(i2, i + 1, ndf)] - u[node_dof_index(i1, i + 1, ndf)]
+            var j = node_dof_index(i2, i + 1, ndf)
+            var k = node_dof_index(i1, i + 1, ndf)
+            relative_disp[i] = u[j] - u[k]
+            if len(velocity) == len(u):
+                relative_velocity[i] = velocity[j] - velocity[k]
         var chord = CorotTrussChord(reference, relative_disp)
         if mat_def.mat_type != UniMaterialTypeTag.ViscousDamper:
-            uniaxial_set_trial_strain(mat_def, state, chord.strain())
+            uniaxial_set_trial_strain_rate(
+                mat_def, state, chord.strain(), chord.strain_rate(relative_velocity), 0.0
+            )
         var force = A * state.sig_t
         if axial_response:
             return [state.sig_t if material_stress else force]
@@ -1223,7 +1240,13 @@ def _truss_element_force_global(
         ]
         var du = (u[dof_map[2]] - u[dof_map[0]]) * c + (u[dof_map[3]] - u[dof_map[1]]) * s
         var eps = du / L
-        uniaxial_set_trial_strain(mat_def, state, eps)
+        var rate = 0.0
+        if len(velocity) == len(u):
+            rate = (
+                (velocity[dof_map[2]] - velocity[dof_map[0]]) * c
+                + (velocity[dof_map[3]] - velocity[dof_map[1]]) * s
+            ) / L
+        uniaxial_set_trial_strain_rate(mat_def, state, eps, rate, 0.0)
         var N = state.sig_t * A
         if axial_response:
             return [state.sig_t if material_stress else N]
@@ -1252,7 +1275,14 @@ def _truss_element_force_global(
         + (u[dof_map[5]] - u[dof_map[2]]) * n
     )
     var eps = du / L
-    uniaxial_set_trial_strain(mat_def, state, eps)
+    var rate = 0.0
+    if len(velocity) == len(u):
+        rate = (
+            (velocity[dof_map[3]] - velocity[dof_map[0]]) * l
+            + (velocity[dof_map[4]] - velocity[dof_map[1]]) * m
+            + (velocity[dof_map[5]] - velocity[dof_map[2]]) * n
+        ) / L
+    uniaxial_set_trial_strain_rate(mat_def, state, eps, rate, 0.0)
     var N = state.sig_t * A
     if axial_response:
         return [state.sig_t if material_stress else N]
@@ -1272,6 +1302,7 @@ def _zero_length_element_force_global(
     elem_uniaxial_offsets: List[Int],
     elem_uniaxial_counts: List[Int],
     elem_uniaxial_state_ids: List[Int],
+    velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
     var node1 = nodes[elem.node_index_1]
     var node2 = nodes[elem.node_index_2]
@@ -1317,13 +1348,16 @@ def _zero_length_element_force_global(
     for m in range(count):
         var row = _zero_length_row(_elem_dir(elem, m), ndm, ndf, trans)
         var strain = 0.0
+        var rate = 0.0
         for i in range(elem.dof_count):
             strain += row[i] * ug[i]
+            if len(velocity) == len(u):
+                rate += row[i] * velocity[dof_map[i]]
         var state_index = elem_uniaxial_state_ids[offset + m]
         var def_index = uniaxial_state_defs[state_index]
         var mat_def = uniaxial_defs[def_index]
         ref state = uniaxial_states[state_index]
-        uniaxial_set_trial_strain(mat_def, state, strain)
+        uniaxial_set_trial_strain_rate(mat_def, state, strain, rate, 0.0)
         for i in range(elem.dof_count):
             f_elem[i] += row[i] * state.sig_t
     return f_elem^
@@ -1342,6 +1376,7 @@ def _zero_length_basic_force_for_recorder(
     elem_uniaxial_offsets: List[Int],
     elem_uniaxial_counts: List[Int],
     elem_uniaxial_state_ids: List[Int],
+    velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
     var node1 = nodes[elem.node_index_1]
     var node2 = nodes[elem.node_index_2]
@@ -1372,13 +1407,16 @@ def _zero_length_basic_force_for_recorder(
     for m in range(count):
         var row = _zero_length_row(_elem_dir(elem, m), ndm, ndf, trans)
         var strain = 0.0
+        var rate = 0.0
         for i in range(elem.dof_count):
             strain += row[i] * ug[i]
+            if len(velocity) == len(u):
+                rate += row[i] * velocity[dof_map[i]]
         var state_index = elem_uniaxial_state_ids[offset + m]
         var def_index = uniaxial_state_defs[state_index]
         var mat_def = uniaxial_defs[def_index]
         ref state = uniaxial_states[state_index]
-        uniaxial_set_trial_strain(mat_def, state, strain)
+        uniaxial_set_trial_strain_rate(mat_def, state, strain, rate, 0.0)
         q_basic[m] = state.sig_t
     return q_basic^
 
@@ -1449,6 +1487,7 @@ def _two_node_link_element_force_global(
     elem_uniaxial_offsets: List[Int],
     elem_uniaxial_counts: List[Int],
     elem_uniaxial_state_ids: List[Int],
+    velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
     var node1 = nodes[elem.node_index_1]
     var node2 = nodes[elem.node_index_2]
@@ -1482,6 +1521,11 @@ def _two_node_link_element_force_global(
     var tlb = _two_node_link_tlb(ndm, ndf, elem, length)
     var dof_map = _elem_dof_map(elem)
     var ug = _gather_element_u(dof_map, u)
+    var vl = Array[Float64, 12](fill=0.0)
+    if len(velocity) == len(u):
+        for i in range(elem.dof_count):
+            for j in range(elem.dof_count):
+                vl[i] += tgl[i][j] * velocity[dof_map[j]]
     var ul: List[Float64] = []
     ul.resize(elem.dof_count, 0.0)
     for i in range(elem.dof_count):
@@ -1501,7 +1545,10 @@ def _two_node_link_element_force_global(
         if mat_def.mat_type == UniMaterialTypeTag.ViscousDamper:
             q_basic[m] = state.sig_c
         else:
-            uniaxial_set_trial_strain(mat_def, state, ub)
+            var rate = 0.0
+            for j in range(elem.dof_count):
+                rate += tlb[m][j] * vl[j]
+            uniaxial_set_trial_strain_rate(mat_def, state, ub, rate, 0.0)
             q_basic[m] = state.sig_t
     var p_local: List[Float64] = []
     p_local.resize(elem.dof_count, 0.0)
@@ -1530,6 +1577,7 @@ def _two_node_link_local_force_for_recorder(
     elem_uniaxial_offsets: List[Int],
     elem_uniaxial_counts: List[Int],
     elem_uniaxial_state_ids: List[Int],
+    velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
     var node1 = nodes[elem.node_index_1]
     var node2 = nodes[elem.node_index_2]
@@ -1563,6 +1611,11 @@ def _two_node_link_local_force_for_recorder(
     var tlb = _two_node_link_tlb(ndm, ndf, elem, length)
     var dof_map = _elem_dof_map(elem)
     var ug = _gather_element_u(dof_map, u)
+    var vl = Array[Float64, 12](fill=0.0)
+    if len(velocity) == len(u):
+        for i in range(elem.dof_count):
+            for j in range(elem.dof_count):
+                vl[i] += tgl[i][j] * velocity[dof_map[j]]
     var ul: List[Float64] = []
     ul.resize(elem.dof_count, 0.0)
     for i in range(elem.dof_count):
@@ -1582,7 +1635,10 @@ def _two_node_link_local_force_for_recorder(
         if mat_def.mat_type == UniMaterialTypeTag.ViscousDamper:
             q_basic[m] = state.sig_c
         else:
-            uniaxial_set_trial_strain(mat_def, state, ub)
+            var rate = 0.0
+            for j in range(elem.dof_count):
+                rate += tlb[m][j] * vl[j]
+            uniaxial_set_trial_strain_rate(mat_def, state, ub, rate, 0.0)
             q_basic[m] = state.sig_t
     var p_local: List[Float64] = []
     p_local.resize(elem.dof_count, 0.0)
@@ -1606,6 +1662,7 @@ def _two_node_link_basic_force_for_recorder(
     elem_uniaxial_offsets: List[Int],
     elem_uniaxial_counts: List[Int],
     elem_uniaxial_state_ids: List[Int],
+    velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
     var node1 = nodes[elem.node_index_1]
     var node2 = nodes[elem.node_index_2]
@@ -1639,6 +1696,11 @@ def _two_node_link_basic_force_for_recorder(
     var tlb = _two_node_link_tlb(ndm, ndf, elem, length)
     var dof_map = _elem_dof_map(elem)
     var ug = _gather_element_u(dof_map, u)
+    var vl = Array[Float64, 12](fill=0.0)
+    if len(velocity) == len(u):
+        for i in range(elem.dof_count):
+            for j in range(elem.dof_count):
+                vl[i] += tgl[i][j] * velocity[dof_map[j]]
     var ul: List[Float64] = []
     ul.resize(elem.dof_count, 0.0)
     for i in range(elem.dof_count):
@@ -1658,7 +1720,10 @@ def _two_node_link_basic_force_for_recorder(
         if mat_def.mat_type == UniMaterialTypeTag.ViscousDamper:
             q_basic[m] = state.sig_c
         else:
-            uniaxial_set_trial_strain(mat_def, state, ub)
+            var rate = 0.0
+            for j in range(elem.dof_count):
+                rate += tlb[m][j] * vl[j]
+            uniaxial_set_trial_strain_rate(mat_def, state, ub, rate, 0.0)
             q_basic[m] = state.sig_t
     return q_basic^
 
@@ -3410,6 +3475,7 @@ def _element_force_global_for_recorder(
     mut surface: SurfaceAssemblyCache,
     layered_shell_sections: List[LayeredShellSectionDef],
     mut frame3d: Frame3dAssemblyScratch,
+    velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
     if elem.type_tag == ElementTypeTag.Continuum:
         return surface.continuum.resisting_force(elem_index, u)
@@ -3541,7 +3607,12 @@ def _element_force_global_for_recorder(
             elem_uniaxial_offsets,
             elem_uniaxial_counts,
             elem_uniaxial_state_ids,
+            velocity=velocity,
         )
+    if elem.type_tag == ElementTypeTag.Bearing:
+        var id = elem_uniaxial_state_ids[elem_uniaxial_offsets[elem_index]]
+        ref history = uniaxial_states[id].bearing_history[0]
+        return bearing_force_for_recorder(elem, nodes, ndf, u, history, False)
     if elem.type_tag == ElementTypeTag.CatenaryCable:
         return _catenary_response(
             elem_index,
@@ -3592,6 +3663,7 @@ def _element_force_global_for_recorder(
             elem_uniaxial_offsets,
             elem_uniaxial_counts,
             elem_uniaxial_state_ids,
+            velocity=velocity,
         )
     if elem.type_tag == ElementTypeTag.TwoNodeLink:
         return _two_node_link_element_force_global(
@@ -3607,6 +3679,7 @@ def _element_force_global_for_recorder(
             elem_uniaxial_offsets,
             elem_uniaxial_counts,
             elem_uniaxial_state_ids,
+            velocity=velocity,
         )
     abort(
         "element_force recorder supports truss, zeroLength, twoNodeLink, "
@@ -3640,7 +3713,12 @@ def _element_local_force_for_recorder(
     force_basic_counts: List[Int],
     mut force_basic_q: List[Float64],
     mut frame3d: Frame3dAssemblyScratch,
+    velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
+    if elem.type_tag == ElementTypeTag.Bearing:
+        var id = elem_uniaxial_state_ids[elem_uniaxial_offsets[elem_index]]
+        ref history = uniaxial_states[id].bearing_history[0]
+        return bearing_force_for_recorder(elem, nodes, ndf, u, history, True)
     var elem_ndm = 2
     if ndf >= 6 or nodes[elem.node_index_1].has_z or nodes[elem.node_index_2].has_z:
         elem_ndm = 3
@@ -3658,6 +3736,7 @@ def _element_local_force_for_recorder(
             elem_uniaxial_offsets,
             elem_uniaxial_counts,
             elem_uniaxial_state_ids,
+            velocity=velocity,
         )
     if elem.type_tag == ElementTypeTag.TwoNodeLink:
         return _two_node_link_local_force_for_recorder(
@@ -3673,6 +3752,7 @@ def _element_local_force_for_recorder(
             elem_uniaxial_offsets,
             elem_uniaxial_counts,
             elem_uniaxial_state_ids,
+            velocity=velocity,
         )
     if (
         elem.type_tag == ElementTypeTag.ElasticBeamColumn2d
@@ -3821,7 +3901,12 @@ def _element_basic_force_for_recorder(
     elem_uniaxial_counts: List[Int],
     elem_uniaxial_state_ids: List[Int],
     material_stress: Bool,
+    velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
+    if elem.type_tag == ElementTypeTag.Bearing:
+        var id = elem_uniaxial_state_ids[elem_uniaxial_offsets[elem_index]]
+        ref history = uniaxial_states[id].bearing_history[0]
+        return bearing_vector_to_list(history.force, ndf)
     if elem.type_tag == ElementTypeTag.Truss:
         return _truss_element_force_global(
             elem_index,
@@ -3837,6 +3922,7 @@ def _element_basic_force_for_recorder(
             elem_uniaxial_state_ids,
             axial_response=True,
             material_stress=material_stress,
+            velocity=velocity,
         )
     var elem_ndm = 2
     if ndf >= 6 or nodes[elem.node_index_1].has_z or nodes[elem.node_index_2].has_z:
@@ -3855,6 +3941,7 @@ def _element_basic_force_for_recorder(
             elem_uniaxial_offsets,
             elem_uniaxial_counts,
             elem_uniaxial_state_ids,
+            velocity=velocity,
         )
     if elem.type_tag == ElementTypeTag.TwoNodeLink:
         return _two_node_link_basic_force_for_recorder(
@@ -3870,6 +3957,7 @@ def _element_basic_force_for_recorder(
             elem_uniaxial_offsets,
             elem_uniaxial_counts,
             elem_uniaxial_state_ids,
+            velocity=velocity,
         )
     abort("element_basic_force recorder supports zeroLength and twoNodeLink only")
 
@@ -3935,6 +4023,10 @@ def _element_deformation_for_recorder(
     elem_uniaxial_offsets: List[Int],
     elem_uniaxial_state_ids: List[Int],
 ) raises -> List[Float64]:
+    if elem.type_tag == ElementTypeTag.Bearing:
+        var id = elem_uniaxial_state_ids[elem_uniaxial_offsets[elem_index]]
+        ref history = uniaxial_states[id].bearing_history[0]
+        return bearing_vector_to_list(history.displacement, ndf)
     var elem_ndm = 2
     if ndf >= 6 or nodes[elem.node_index_1].has_z or nodes[elem.node_index_2].has_z:
         elem_ndm = 3
