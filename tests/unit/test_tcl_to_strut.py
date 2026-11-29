@@ -3444,6 +3444,28 @@ analyze 1 0.25
             "Collocation 1.1 0.32 0.6",
             {"type": "Collocation", "theta": 1.1, "beta": 0.32, "gamma": 0.6},
         ),
+        ("CentralDifference", {"type": "CentralDifference"}),
+        ("ExplicitDifference", {"type": "ExplicitDifference"}),
+        ("Explicitdifference", {"type": "Explicitdifference"}),
+        ("NewmarkExplicit 0.6", {"type": "NewmarkExplicit", "gamma": 0.6}),
+        ("HHTExplicit 0.85", {"type": "HHTExplicit", "alpha_f": 0.85}),
+        (
+            "HHTExplicit 0.85 0.6 -updateElemDisp",
+            {
+                "type": "HHTExplicit",
+                "alpha_f": 0.85,
+                "gamma": 0.6,
+                "update_element_disp": True,
+            },
+        ),
+        (
+            "KRAlphaExplicit 0.65 -updateElemDisp",
+            {
+                "type": "KRAlphaExplicit",
+                "rho_inf": 0.65,
+                "update_element_disp": True,
+            },
+        ),
     ],
 )
 def test_convert_transient_integrator(tmp_path: Path, command: str, expected: dict):
@@ -3475,6 +3497,14 @@ analyze 2 0.01
         ("GeneralizedAlpha x 0.8", "invalid GeneralizedAlpha integrator arguments"),
         ("BackwardEuler 0.5", "invalid BackwardEuler integrator arguments"),
         ("Bathe 0.01", "Bathe expects no arguments"),
+        ("CentralDifference 0.01", "CentralDifference expects no arguments"),
+        (
+            "ExplicitDifference -updateElemDisp",
+            "ExplicitDifference expects no arguments",
+        ),
+        ("NewmarkExplicit", "NewmarkExplicit expects"),
+        ("HHTExplicit 0.85 -unknown", "invalid HHTExplicit integrator arguments"),
+        ("KRAlphaExplicit x", "invalid KRAlphaExplicit integrator arguments"),
     ],
 )
 def test_reject_invalid_transient_integrator(

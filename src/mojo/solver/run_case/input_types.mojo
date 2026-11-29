@@ -947,6 +947,7 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
     var integrator_alpha_m: Float64
     var integrator_theta: Float64
     var integrator_euler_option: Int
+    var integrator_update_element_disp: Bool
     var integrator_num_iter: Int
     var has_integrator_num_iter: Bool
     var integrator_step: Float64
@@ -1025,6 +1026,7 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
         self.integrator_alpha_m = 1.0
         self.integrator_theta = 1.0
         self.integrator_euler_option = 0
+        self.integrator_update_element_disp = False
         self.integrator_num_iter = 1
         self.has_integrator_num_iter = False
         self.integrator_step = 1.0
@@ -1600,6 +1602,8 @@ def analysis_system_tag(system_name: String) -> Int:
         return AnalysisSystemTag.FullGeneral
     if system_name == "SparseSYM":
         return AnalysisSystemTag.SparseSYM
+    if system_name == "Diagonal":
+        return AnalysisSystemTag.Diagonal
     return AnalysisSystemTag.Unknown
 
 
@@ -1634,6 +1638,7 @@ def _validate_analysis_system_options(
         or system_tag == AnalysisSystemTag.BandSPD
         or system_tag == AnalysisSystemTag.ProfileSPD
         or system_tag == AnalysisSystemTag.FullGeneral
+        or system_tag == AnalysisSystemTag.Diagonal
     ):
         abort("analysis system `" + system_name + "` does not accept system_options")
 
@@ -1896,7 +1901,27 @@ def integrator_type_tag(integrator_name: String) -> Int:
         return IntegratorTypeTag.WilsonTheta
     if integrator_name == "Collocation":
         return IntegratorTypeTag.Collocation
+    if integrator_name == "CentralDifference":
+        return IntegratorTypeTag.CentralDifference
+    if integrator_name == "ExplicitDifference" or integrator_name == "Explicitdifference":
+        return IntegratorTypeTag.ExplicitDifference
+    if integrator_name == "NewmarkExplicit":
+        return IntegratorTypeTag.NewmarkExplicit
+    if integrator_name == "HHTExplicit":
+        return IntegratorTypeTag.HHTExplicit
+    if integrator_name == "KRAlphaExplicit":
+        return IntegratorTypeTag.KRAlphaExplicit
     return IntegratorTypeTag.Unknown
+
+
+def is_single_update_integrator(tag: Int) -> Bool:
+    return (
+        tag == IntegratorTypeTag.CentralDifference
+        or tag == IntegratorTypeTag.ExplicitDifference
+        or tag == IntegratorTypeTag.NewmarkExplicit
+        or tag == IntegratorTypeTag.HHTExplicit
+        or tag == IntegratorTypeTag.KRAlphaExplicit
+    )
 
 
 def uses_default_newmark(analysis: AnalysisInput) -> Bool:
@@ -2585,11 +2610,16 @@ def parse_analysis_input_from_native(
         doc, integrator_index, "type", default_integrator_type
     )
     analysis.integrator_tag = integrator_type_tag(analysis.integrator_type)
+    if analysis.system == "Diagonal" and not is_single_update_integrator(analysis.integrator_tag):
+        abort("Diagonal system requires a single-update transient integrator")
     analysis.integrator_form = _json_get_string(doc, integrator_index, "form", "D")
     analysis.integrator_alpha_f = _json_get_float(doc, integrator_index, "alpha_f", 1.0)
     analysis.integrator_alpha_m = _json_get_float(doc, integrator_index, "alpha_m", 1.0)
     analysis.integrator_theta = _json_get_float(doc, integrator_index, "theta", 1.0)
     analysis.integrator_euler_option = _json_get_int(doc, integrator_index, "option", 0)
+    analysis.integrator_update_element_disp = _json_get_bool(
+        doc, integrator_index, "update_element_disp", False
+    )
     var default_gamma = 0.5
     var default_beta = 0.25
     if (
@@ -2600,6 +2630,14 @@ def parse_analysis_input_from_native(
         default_gamma = 0.5 + alpha_difference
         var beta_base = 1.0 + alpha_difference
         default_beta = 0.25 * beta_base * beta_base
+    elif analysis.integrator_tag == IntegratorTypeTag.KRAlphaExplicit:
+        var rho = _json_get_float(doc, integrator_index, "rho_inf", 1.0)
+        if rho == -1.0:
+            abort("transient integrator rho_inf must differ from -1")
+        analysis.integrator_alpha_m = (2.0 - rho) / (1.0 + rho)
+        analysis.integrator_alpha_f = 1.0 / (1.0 + rho)
+        default_gamma = 0.5 * (3.0 - rho) / (1.0 + rho)
+        default_beta = 1.0 / (1.0 + rho) / (1.0 + rho)
     elif analysis.integrator_tag == IntegratorTypeTag.Collocation:
         var theta = analysis.integrator_theta
         default_beta = (

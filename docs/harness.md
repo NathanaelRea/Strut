@@ -102,6 +102,10 @@ Minimum required fields (v1.0):
     - `{ type: "HHT", alpha_f, gamma?, beta? }` and `{ type: "GeneralizedAlpha", alpha_m, alpha_f, gamma?, beta? }`. Canonical JSON names the coefficients. The OpenSees 3.8.0 Tcl parser passes GeneralizedAlpha's optional coefficients in beta, gamma order.
     - `{ type: "TRBDF2" | "Bathe" | "Houbolt" }` and `{ type: "BackwardEuler", option?: 0 | 1 }`. Bathe is a Tcl alias for TRBDF2. BackwardEuler option 1 uses two-point acceleration.
     - `{ type: "WilsonTheta", theta }` and `{ type: "Collocation", theta, beta?, gamma? }`.
+    - `{ type: "CentralDifference" | "ExplicitDifference" }` and `{ type: "NewmarkExplicit", gamma }`. `Explicitdifference` is also accepted.
+    - `{ type: "HHTExplicit", alpha_f, gamma?, update_element_disp? }` uses `gamma = 0.5` by default.
+    - `{ type: "KRAlphaExplicit", rho_inf, update_element_disp? }`.
+    - The single-update methods use `algorithm: "Linear"`. They also accept `system: "Diagonal"`, which discards off-diagonal entries. The optional boolean `update_element_disp` defaults to `false`. Setting it to `true` makes the elements update with the full displacement at commit, matching Tcl's `-updateElemDisp`.
   - `transient_nonlinear` requires `dt > 0` and supports:
     - `algorithm`: accepts the same algorithms as `static_nonlinear`
     - `test_type: "NormUnbalance"` (default), `"NormDispIncr"`, `"NormUnbalance"`, or `"EnergyIncr"`

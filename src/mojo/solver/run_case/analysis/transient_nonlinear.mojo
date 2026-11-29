@@ -12,7 +12,7 @@ from solver.assembly.shell_mass import (
     shell_excitation_mass,
 )
 from solver.run_case.analysis.transient_state import TransientState
-from solver.run_case.analysis.transient_integrator import TransientIntegrator
+from solver.run_case.analysis.transient_integrator import KRAlphaOperators, TransientIntegrator
 from std.algorithm import vectorize
 from std.collections import Dict, List
 from elements import (
@@ -158,11 +158,13 @@ from solver.run_case.helpers import (
     _update_envelope,
 )
 from tag_types import (
+    AnalysisSystemTag,
     AnalysisAlgorithmTag,
     ConstraintHandlerTag,
     NumbererTag,
     ElementTypeTag,
     AnalysisTypeTag,
+    IntegratorTypeTag,
     NonlinearAlgorithmMode,
     NonlinearTestTypeTag,
     PatternTypeTag,
@@ -1704,6 +1706,15 @@ def run_transient_nonlinear(
     var a2 = 1.0 / (beta * dt)
     var a3 = 1.0 / (2.0 * beta) - 1.0
     var integration = TransientIntegrator(analysis, free_count)
+    if integration.single_update and not one_correction:
+        abort(analysis.integrator_type + " requires algorithm Linear")
+    var uses_diagonal_system = analysis.system_tag == AnalysisSystemTag.Diagonal
+    var is_kr_alpha = integration.tag == IntegratorTypeTag.KRAlphaExplicit
+    var kr_alpha = KRAlphaOperators()
+    var keep_element_displacement = integration.keeps_element_displacement()
+    var node_displacement: List[Float64] = []
+    if keep_element_displacement:
+        node_displacement.resize(total_dofs, 0.0)
     var tangent_u = 1.0
     var tangent_v = a1
     var tangent_a = a0
@@ -1725,9 +1736,9 @@ def run_transient_nonlinear(
         or has_modal_damping
     )
     var need_current_damp_tangent = (
-        has_coupled_elements or need_link_rayleigh_filter
+        has_coupled_elements or need_link_rayleigh_filter or not standard_newmark
     ) and rayleigh_beta_k != 0.0
-    var need_initial_tangent = rayleigh_beta_k_init != 0.0
+    var need_initial_tangent = rayleigh_beta_k_init != 0.0 or is_kr_alpha
     for i in range(retry_attempt_count):
         if retry_algorithm_modes[i] == NonlinearAlgorithmMode.ModifiedNewtonInitial:
             need_initial_tangent = True
@@ -1737,11 +1748,12 @@ def run_transient_nonlinear(
     )
     var need_comm_damp_tangent = need_link_rayleigh_filter and rayleigh_beta_k_comm != 0.0
     var backend = LinearSolverBackend()
-    initialize_structure(backend, analysis, free_count)
-    # OpenSees' profile LDLᵀ factorization accepts negative pivots beyond the
-    # first equation. The coupled pressure mass and permeability are negative.
-    backend.profile_uses_ldlt = has_coupled_elements or has_soil_materials
-    initialize_symbolic_from_pattern(backend, mats.pattern)
+    if not uses_diagonal_system:
+        initialize_structure(backend, analysis, free_count)
+        # OpenSees' profile LDLᵀ factorization accepts negative pivots beyond the
+        # first equation. The coupled pressure mass and permeability are negative.
+        backend.profile_uses_ldlt = has_coupled_elements or has_soil_materials
+        initialize_symbolic_from_pattern(backend, mats.pattern)
 
     var F_int: List[Float64] = []
     F_int.resize(total_dofs, 0.0)
@@ -1750,7 +1762,9 @@ def run_transient_nonlinear(
     mats.beta_k_init = rayleigh_beta_k_init
     mats.beta_k_comm = rayleigh_beta_k_comm
     mats.use_k_damp = need_current_damp_tangent
-    mats.use_current_k_damp = has_coupled_elements and need_current_damp_tangent
+    mats.use_current_k_damp = (
+        has_coupled_elements or not standard_newmark
+    ) and need_current_damp_tangent
     mats.use_k_init_damp = need_initial_damp_tangent
     mats.use_k_comm_damp = need_comm_damp_tangent
     mats.has_c_zero_length = has_zero_length_damp_mats
@@ -2002,6 +2016,20 @@ def run_transient_nonlinear(
             )
     if need_initial_damp_tangent:
         link_filtered_values(mats.k_init_damp, mats.k_init, mats.k_link_all, mats.k_link_rayleigh)
+    if is_kr_alpha:
+        if need_current_damp_tangent:
+            if need_link_rayleigh_filter:
+                link_filtered_values(
+                    mats.k_current_damp,
+                    mats.assembler.values,
+                    mats.k_link_all,
+                    mats.k_link_rayleigh,
+                )
+            else:
+                copy_values(mats.k_current_damp, mats.assembler.values)
+        kr_alpha.initialize(analysis, mats, integration, runtime_metrics)
+        if not uses_diagonal_system:
+            kr_alpha.load_effective_mass(backend, mats)
     if do_profile:
         var t_revert_start = Int(perf_counter_ns())
         var revert_start_us = (t_revert_start - t0) // 1000
@@ -2342,6 +2370,8 @@ def run_transient_nonlinear(
         if standard_newmark:
             copy_float64_contiguous(u_f, u_n, free_count)
         else:
+            if is_kr_alpha:
+                kr_alpha.predict(a_n, integration)
             integration.predict(u_n, v_n, a_n, u_f, v_trial, a_trial)
             var coefficients = integration.tangent()
             tangent_u = coefficients[0]
@@ -2574,7 +2604,10 @@ def run_transient_nonlinear(
                 * (1 + bfgs_count) if bfgs else attempt_max_iters
                 * (1 + broyden_count) if broyden else attempt_max_iters
             )
-            for iteration in range(max_updates + Int(broyden and attempt_test_mode == 2)):
+            var iterations = 1 if one_correction else (
+                max_updates + Int(broyden and attempt_test_mode == 2)
+            )
+            for iteration in range(iterations):
                 var iter_closed = False
                 var use_imposed_predictor = (
                     iteration == 0 and use_penalty and len(mats.supports.dofs) > 0
@@ -2930,7 +2963,23 @@ def run_transient_nonlinear(
                     and attempt_algorithm_tag != AnalysisAlgorithmTag.Broyden
                     and attempt_algorithm_tag != AnalysisAlgorithmTag.KrylovNewton
                 )
-                if direct_newton_solve:
+                if uses_diagonal_system:
+                    var singular = False
+                    for i in range(free_count):
+                        var diagonal = kr_alpha.mass[i][i] if is_kr_alpha else mats.effective_value(
+                            mats.pattern.diag_slot[i],
+                            tangent_a,
+                            tangent_v,
+                            has_zero_length_dampers,
+                            tangent_u,
+                        )
+                        if abs(diagonal) <= 1.0e-18:
+                            singular = True
+                            break
+                        du_f[i] = (1.0 / diagonal) * R_f[i]
+                    if singular:
+                        break
+                elif direct_newton_solve:
                     if do_profile:
                         var t_solve_start = Int(perf_counter_ns())
                         var solve_start_us = (t_solve_start - t0) // 1000
@@ -2948,10 +2997,13 @@ def run_transient_nonlinear(
                             frame_factorize,
                             solve_start_us,
                         )
-                    mats.load_effective(
-                        backend, tangent_a, tangent_v, has_zero_length_dampers, tangent_u
-                    )
-                    if not try_factorize_loaded(backend, runtime_metrics):
+                    if not is_kr_alpha:
+                        mats.load_effective(
+                            backend, tangent_a, tangent_v, has_zero_length_dampers, tangent_u
+                        )
+                    if not backend.factorized and not try_factorize_loaded(
+                        backend, runtime_metrics
+                    ):
                         break
                     k_eff_initialized = True
                     k_eff_factored = True
@@ -3127,6 +3179,8 @@ def run_transient_nonlinear(
                         if incremental_newmark:
                             v_trial[i] += a1 * du_f[i]
                             a_trial[i] += a0 * du_f[i]
+                elif integration.single_update:
+                    integration.correct_single_update(du_f, u_n, v_n, a_n, u_f, v_trial, a_trial)
                 else:
                     integration.apply_correction(du_f, 1.0, u_f, v_trial, a_trial)
                 if one_correction:
@@ -3797,6 +3851,18 @@ def run_transient_nonlinear(
             var t_rec_start = Int(perf_counter_ns())
             var rec_start_us = (t_rec_start - t0) // 1000
             _append_event(events, events_need_comma, "O", frame_recorders, rec_start_us)
+        if keep_element_displacement:
+            copy_float64_contiguous(node_displacement, u, total_dofs)
+            _scatter_free_vector_to_full(free, integration.full_u, node_displacement)
+            if has_transformation_mpc:
+                _enforce_mpc_values(
+                    node_displacement,
+                    constrained,
+                    mpc_slave_dof,
+                    mpc_row_offsets,
+                    mpc_dof_pool,
+                    mpc_coeff_pool,
+                )
         var F_int_reaction: List[Float64] = []
         var use_solver_internal_for_reaction = False
         if record_reactions:
@@ -3885,7 +3951,9 @@ def run_transient_nonlinear(
                     var dof_index_base = node_dof_index_offset + nidx * rec.dof_count
                     for j in range(rec.dof_count):
                         var dof_index = recorder_node_dof_indices[dof_index_base + j]
-                        var value = u[dof_index]
+                        var value = node_displacement[
+                            dof_index
+                        ] if keep_element_displacement else u[dof_index]
                         if rec.type_tag == RecorderTypeTag.NodeVelocity:
                             value = v[dof_index]
                         if (
@@ -4148,8 +4216,10 @@ def run_transient_nonlinear(
                         _format_values_line(values),
                     )
             elif rec.type_tag == RecorderTypeTag.Drift:
+                ref displacement = node_displacement if keep_element_displacement else u
                 var value = (
-                    u[recorder_drift_j_dof_index[r]] - u[recorder_drift_i_dof_index[r]]
+                    displacement[recorder_drift_j_dof_index[r]]
+                    - displacement[recorder_drift_i_dof_index[r]]
                 ) / recorder_drift_denominator[r]
                 _append_output_at_index(
                     transient_output_buffers,
@@ -4349,6 +4419,9 @@ def run_transient_nonlinear(
             _append_event(events, events_need_comma, "C", frame_recorders, rec_end_us)
             _append_event(events, events_need_comma, "C", frame_nonlinear_step, rec_end_us)
             _append_event(events, events_need_comma, "C", frame_transient_step, rec_end_us)
+        if keep_element_displacement:
+            copy_float64_contiguous(u_f, integration.full_u, free_count)
+            copy_float64_contiguous(u, node_displacement, total_dofs)
         step += 1
         if session.enabled and step == step_limit:
             var more_steps = session.continue_steps(

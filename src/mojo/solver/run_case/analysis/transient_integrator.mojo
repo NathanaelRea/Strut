@@ -3,8 +3,18 @@
 from std.collections import List
 from std.os import abort
 
-from solver.run_case.input_types import AnalysisInput
-from tag_types import IntegratorTypeTag
+from solver.run_case.input_types import AnalysisInput, is_single_update_integrator
+from solver.run_case.analysis.transient_sparse import TransientSparseMatrices
+from solver.run_case.linear_solver_backend import (
+    LinearSolverBackend,
+    factorize,
+    initialize_structure,
+    load_pattern_values,
+    load_reduced_matrix,
+    solve,
+)
+from solver.profile import RuntimeProfileMetrics
+from tag_types import AnalysisSystemTag, IntegratorTypeTag
 
 
 struct TransientIntegrator(Movable):
@@ -21,7 +31,10 @@ struct TransientIntegrator(Movable):
     var du: Float64
     var dv: Float64
     var da: Float64
-    var updates: Int
+    var single_update: Bool
+    var update_element_disp: Bool
+    var kr_velocity_correction: List[Float64]
+    var kr_predictor_acceleration: List[Float64]
     var same_dt_steps: Int
     var u_previous: List[Float64]
     var u_older: List[Float64]
@@ -44,7 +57,13 @@ struct TransientIntegrator(Movable):
         self.du = 1.0
         self.dv = 0.0
         self.da = 0.0
-        self.updates = 0
+        self.single_update = is_single_update_integrator(self.tag)
+        self.update_element_disp = analysis.integrator_update_element_disp
+        self.kr_velocity_correction = []
+        self.kr_predictor_acceleration = []
+        if self.tag == IntegratorTypeTag.KRAlphaExplicit:
+            self.kr_velocity_correction.resize(size, 0.0)
+            self.kr_predictor_acceleration.resize(size, 0.0)
         self.same_dt_steps = 0
         self.u_previous = []
         self.u_older = []
@@ -52,20 +71,31 @@ struct TransientIntegrator(Movable):
         self.full_u = []
         self.full_v = []
         self.full_a = []
-        if self.is_multistep():
+        if (
+            self.is_multistep()
+            or self.tag == IntegratorTypeTag.CentralDifference
+            or self.tag == IntegratorTypeTag.ExplicitDifference
+        ):
             self.u_previous.resize(size, 0.0)
             self.u_older.resize(size, 0.0)
             self.v_previous.resize(size, 0.0)
-        if self.tag == IntegratorTypeTag.HHT or self.tag == IntegratorTypeTag.GeneralizedAlpha:
+        if (
+            self.tag == IntegratorTypeTag.HHT
+            or self.tag == IntegratorTypeTag.GeneralizedAlpha
+            or self.tag == IntegratorTypeTag.HHTExplicit
+            or self.tag == IntegratorTypeTag.KRAlphaExplicit
+        ):
             self.displacement_weight = analysis.integrator_alpha_f
-            self.mass_weight = (
-                analysis.integrator_alpha_m if self.tag
-                == IntegratorTypeTag.GeneralizedAlpha else 1.0
-            )
+            self.mass_weight = analysis.integrator_alpha_m if (
+                self.tag == IntegratorTypeTag.GeneralizedAlpha
+                or self.tag == IntegratorTypeTag.KRAlphaExplicit
+            ) else 1.0
             self.time_fraction = self.displacement_weight
             self.full_u.resize(size, 0.0)
             self.full_v.resize(size, 0.0)
             self.full_a.resize(size, 0.0)
+        elif self.tag == IntegratorTypeTag.CentralDifference:
+            self.time_fraction = 0.0
         elif self.tag == IntegratorTypeTag.WilsonTheta or self.tag == IntegratorTypeTag.Collocation:
             if self.theta == 0.0:
                 abort("transient integrator theta must be nonzero")
@@ -81,7 +111,12 @@ struct TransientIntegrator(Movable):
             or self.tag == IntegratorTypeTag.Houbolt
         )
 
+    def keeps_element_displacement(self) -> Bool:
+        return self.single_update and len(self.full_u) > 0 and not self.update_element_disp
+
     def tangent(self) -> Tuple[Float64, Float64, Float64]:
+        if self.tag == IntegratorTypeTag.CentralDifference:
+            return (0.0, self.dv, self.da)
         return (
             self.displacement_weight * self.du,
             self.displacement_weight * self.dv,
@@ -97,12 +132,13 @@ struct TransientIntegrator(Movable):
         mut v: List[Float64],
         mut a: List[Float64],
     ):
-        self.updates = 0
         var n = len(u)
         var dt = self.dt * self.theta
         var gamma = self.gamma
         var beta = self.beta
-        if self.is_multistep():
+        if self.single_update:
+            self.predict_single_update(u_n, v_n, a_n, u, v, a)
+        elif self.is_multistep():
             self.predict_multistep(u_n, v_n, a_n, u, v, a)
         elif self.tag == IntegratorTypeTag.Newmark and self.form == "A":
             self.du = beta * dt * dt
@@ -140,6 +176,105 @@ struct TransientIntegrator(Movable):
                         i
                     ]
                     a[i] = (1.0 - self.mass_weight) * a_n[i] + self.mass_weight * a[i]
+
+    def predict_single_update(
+        mut self,
+        u_n: List[Float64],
+        v_n: List[Float64],
+        a_n: List[Float64],
+        mut u: List[Float64],
+        mut v: List[Float64],
+        mut a: List[Float64],
+    ):
+        var dt = self.dt
+        var gamma = self.gamma
+        if (
+            self.tag == IntegratorTypeTag.NewmarkExplicit
+            or self.tag == IntegratorTypeTag.HHTExplicit
+        ) and gamma == 0.0:
+            abort("transient integrator gamma must be nonzero")
+        self.du = 0.0
+        self.dv = 0.0
+        self.da = 1.0
+        if self.tag == IntegratorTypeTag.CentralDifference:
+            self.dv = 0.5 / dt
+            self.da = 1.0 / (dt * dt)
+            for i in range(len(u)):
+                if self.same_dt_steps == 0:
+                    self.u_previous[i] = u_n[i]
+                u[i] = u_n[i]
+                v[i] = -self.dv * self.u_previous[i]
+                a[i] = (-2.0 * self.da) * u_n[i] + self.da * self.u_previous[i]
+        elif self.tag == IntegratorTypeTag.ExplicitDifference:
+            for i in range(len(u)):
+                var v_half = v_n[i] if self.same_dt_steps == 0 else self.v_previous[i]
+                v[i] = v_half + dt * a_n[i]
+                u[i] = u_n[i] + dt * v[i]
+                a[i] = 0.0
+        elif self.tag == IntegratorTypeTag.KRAlphaExplicit:
+            for i in range(len(u)):
+                self.full_u[i] = (
+                    u_n[i] + dt * v_n[i] + ((0.5 + gamma) * dt) * self.kr_velocity_correction[i]
+                )
+                self.full_v[i] = v_n[i] + self.kr_velocity_correction[i]
+                u[i] = (1.0 - self.displacement_weight) * u_n[
+                    i
+                ] + self.displacement_weight * self.full_u[i]
+                v[i] = (1.0 - self.displacement_weight) * v_n[
+                    i
+                ] + self.displacement_weight * self.full_v[i]
+                a[i] = self.kr_predictor_acceleration[i]
+        else:
+            self.dv = gamma * dt
+            for i in range(len(u)):
+                var u_predicted = u_n[i] + dt * v_n[i] + (0.5 * dt * dt) * a_n[i]
+                var v_predicted = v_n[i] + (dt * (1.0 - gamma)) * a_n[i]
+                u[i] = u_predicted
+                v[i] = v_predicted
+                a[i] = 0.0
+                if len(self.full_u) > 0:
+                    self.full_u[i] = u_predicted
+                    self.full_v[i] = v_predicted
+                    u[i] = (1.0 - self.displacement_weight) * u_n[i]
+                    u[i] += self.displacement_weight * u_predicted
+                    v[i] = (1.0 - self.displacement_weight) * v_n[
+                        i
+                    ] + self.displacement_weight * v_predicted
+
+    def correct_single_update(
+        mut self,
+        correction: List[Float64],
+        u_n: List[Float64],
+        v_n: List[Float64],
+        a_n: List[Float64],
+        mut u: List[Float64],
+        mut v: List[Float64],
+        mut a: List[Float64],
+    ):
+        if self.tag == IntegratorTypeTag.CentralDifference:
+            for i in range(len(u)):
+                u[i] = correction[i]
+                v[i] = self.dv * (3.0 * u[i] - 4.0 * u_n[i] + self.u_previous[i])
+                a[i] = (v[i] - v_n[i]) / self.dt
+                self.u_previous[i] = u_n[i]
+        elif self.tag == IntegratorTypeTag.ExplicitDifference:
+            for i in range(len(u)):
+                self.v_previous[i] = v[i]
+                a[i] = correction[i]
+                v[i] += (self.dt * 0.125) * (3.0 * a[i] + a_n[i])
+        elif len(self.full_u) > 0:
+            for i in range(len(u)):
+                self.full_u[i] += self.du * correction[i]
+                self.full_v[i] += self.dv * correction[i]
+                self.full_a[i] = self.da * correction[i]
+                # OpenSees updates the elements with the stage displacement and
+                # the full velocity and acceleration before moving the nodes.
+                v[i] = self.full_v[i]
+                a[i] = self.full_a[i]
+        else:
+            for i in range(len(u)):
+                v[i] += self.dv * correction[i]
+                a[i] = correction[i]
 
     def predict_multistep(
         mut self,
@@ -214,7 +349,6 @@ struct TransientIntegrator(Movable):
                 v[i] += (self.displacement_weight * self.dv) * delta
                 # GeneralizedAlpha::update sets the full acceleration at the DOFs.
                 a[i] = self.full_a[i]
-        self.updates += 1
 
     def commit(
         mut self,
@@ -225,7 +359,12 @@ struct TransientIntegrator(Movable):
         mut v: List[Float64],
         mut a: List[Float64],
     ):
-        if self.is_multistep():
+        if self.single_update:
+            self.same_dt_steps += 1
+            if len(self.full_u) > 0 and not self.keeps_element_displacement():
+                for i in range(len(u)):
+                    u[i] = self.full_u[i]
+        elif self.is_multistep():
             for i in range(len(u)):
                 self.u_older[i] = self.u_previous[i]
                 self.u_previous[i] = u_n[i]
@@ -248,3 +387,105 @@ struct TransientIntegrator(Movable):
                     + dt * dt * (0.5 - self.beta) * a_n[i]
                     + dt * dt * self.beta * a[i]
                 )
+
+
+struct KRAlphaOperators(Movable):
+    var alpha_1: List[List[Float64]]
+    var alpha_3: List[List[Float64]]
+    var mass: List[List[Float64]]
+
+    def __init__(out self):
+        self.alpha_1 = []
+        self.alpha_3 = []
+        self.mass = []
+
+    def initialize(
+        mut self,
+        analysis: AnalysisInput,
+        mats: TransientSparseMatrices,
+        integration: TransientIntegrator,
+        mut metrics: RuntimeProfileMetrics,
+    ):
+        var n = mats.pattern.n
+        var lhs: List[List[Float64]] = []
+        var mass: List[List[Float64]] = []
+        var rhs_3: List[List[Float64]] = []
+        var zeros: List[Float64] = []
+        zeros.resize(n, 0.0)
+        var k_scale = integration.beta * integration.dt * integration.dt
+        var c_scale = integration.gamma * integration.dt
+        var force_weight = 1.0 - integration.displacement_weight
+        var mass_weight = 1.0 - integration.mass_weight
+        for i in range(n):
+            var lhs_row = zeros.copy()
+            var rhs_3_row = zeros.copy()
+            var mass_row = zeros.copy()
+            for slot in range(mats.pattern.row_start[i], mats.pattern.row_start[i + 1]):
+                var j = mats.pattern.col_index[slot]
+                var k = k_scale * mats.k_init[slot]
+                var c = c_scale * mats.damping_value(slot, True)
+                var m = mats.mass[slot]
+                var penalty = 0.0
+                if len(mats.penalty.stiffness) > 0:
+                    penalty = mats.penalty.stiffness[slot]
+                lhs_row[j] = k + c + m + penalty
+                rhs_3_row[j] = force_weight * k + force_weight * c + mass_weight * m + penalty
+                mass_row[j] = m + penalty
+            lhs.append(lhs_row^)
+            rhs_3.append(rhs_3_row^)
+            mass.append(mass_row^)
+            self.alpha_1.append(zeros.copy())
+            self.alpha_3.append(zeros.copy())
+            self.mass.append(zeros.copy())
+
+        var dense = LinearSolverBackend()
+        var dense_analysis = analysis
+        dense_analysis.system = "FullGeneral"
+        dense_analysis.system_tag = AnalysisSystemTag.FullGeneral
+        dense_analysis.gpu_requested = False
+        initialize_structure(dense, dense_analysis, n)
+        factorize(dense, lhs, metrics)
+        var rhs = zeros.copy()
+        var solution = zeros.copy()
+        for j in range(n):
+            for i in range(n):
+                rhs[i] = mass[i][j]
+            solve(dense, rhs, solution)
+            for i in range(n):
+                self.alpha_1[i][j] = solution[i]
+                rhs[i] = rhs_3[i][j]
+            solve(dense, rhs, solution)
+            for i in range(n):
+                self.alpha_3[i][j] = solution[i]
+        for i in range(n):
+            for j in range(n):
+                var product = 0.0
+                for slot in range(mats.pattern.row_start[i], mats.pattern.row_start[i + 1]):
+                    var k = mats.pattern.col_index[slot]
+                    product += mass[i][k] * self.alpha_3[k][j]
+                self.mass[i][j] = mass[i][j] - product
+
+    def predict(self, acceleration: List[Float64], mut integration: TransientIntegrator):
+        for i in range(len(acceleration)):
+            var velocity = 0.0
+            var inertia = 0.0
+            for j in range(len(acceleration)):
+                velocity += self.alpha_1[i][j] * acceleration[j]
+                inertia += self.alpha_3[i][j] * acceleration[j]
+            integration.kr_velocity_correction[i] = integration.dt * velocity
+            integration.kr_predictor_acceleration[i] = inertia
+
+    def load_effective_mass(self, mut backend: LinearSolverBackend, mats: TransientSparseMatrices):
+        if (
+            backend.system_tag == AnalysisSystemTag.SuperLU
+            or backend.system_tag == AnalysisSystemTag.UmfPack
+            or backend.system_tag == AnalysisSystemTag.SparseSYM
+        ):
+            # OpenSees assembles Mhat into the existing equation graph.
+            var values = List[Float64]()
+            for i in range(mats.pattern.n):
+                for slot in range(mats.pattern.row_start[i], mats.pattern.row_start[i + 1]):
+                    values.append(self.mass[i][mats.pattern.col_index[slot]])
+            load_pattern_values(backend, mats.pattern, values)
+        else:
+            load_reduced_matrix(backend, self.mass)

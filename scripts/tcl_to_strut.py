@@ -197,8 +197,23 @@ _TRANSIENT_INTEGRATOR_ARGUMENTS = {
     "Houbolt": ((),),
     "WilsonTheta": (("theta",),),
     "Collocation": (("theta",), ("theta", "beta", "gamma")),
+    "CentralDifference": ((),),
+    "ExplicitDifference": ((),),
+    "Explicitdifference": ((),),
+    "NewmarkExplicit": (("gamma",),),
+    "HHTExplicit": (("alpha_f",), ("alpha_f", "gamma")),
+    "KRAlphaExplicit": (("rho_inf",),),
 }
 
+
+_STAGED_EXPLICIT_INTEGRATORS = frozenset({"HHTExplicit", "KRAlphaExplicit"})
+
+_SINGLE_UPDATE_INTEGRATORS = _STAGED_EXPLICIT_INTEGRATORS | {
+    "CentralDifference",
+    "ExplicitDifference",
+    "Explicitdifference",
+    "NewmarkExplicit",
+}
 
 _SUPPORTED_SYSTEM_NAMES = frozenset(
     {
@@ -209,6 +224,7 @@ _SUPPORTED_SYSTEM_NAMES = frozenset(
         "UmfPack",
         "FullGeneral",
         "SparseSYM",
+        "Diagonal",
     }
 )
 
@@ -6439,6 +6455,8 @@ class TclStrutBuilder:
                 "system",
                 args,
             )
+        if solver == "Diagonal" and len(args) > 1:
+            raise self._error("system Diagonal expects no options", "system", args)
         self.system_handler = solver
         self.system_options = list(args[1:])
         return ""
@@ -6530,6 +6548,11 @@ class TclStrutBuilder:
         if args[0] in _TRANSIENT_INTEGRATOR_ARGUMENTS:
             variants = _TRANSIENT_INTEGRATOR_ARGUMENTS[args[0]]
             values = args[1:]
+            update_element_disp = args[0] in _STAGED_EXPLICIT_INTEGRATORS and values[
+                -1:
+            ] == ("-updateElemDisp",)
+            if update_element_disp:
+                values = values[:-1]
             for keys in variants:
                 if len(keys) == len(values):
                     try:
@@ -6543,6 +6566,8 @@ class TclStrutBuilder:
                             "integrator",
                             args,
                         ) from exc
+                    if update_element_disp:
+                        params["update_element_disp"] = True
                     self.integrator = {"type": args[0], **params}
                     self.transient_eigen_initialized = False
                     return ""
@@ -6747,6 +6772,12 @@ class TclStrutBuilder:
             }
         step_retry = self._active_step_retry_policy(tuple(args))
         if self.analysis_type == "Static":
+            if self.system_handler == "Diagonal":
+                raise self._error(
+                    "Diagonal system requires a single-update transient integrator",
+                    "analyze",
+                    args,
+                )
             if len(args) != 1:
                 raise self._error(
                     "static analyze expects `analyze steps`", "analyze", args
@@ -6917,6 +6948,24 @@ class TclStrutBuilder:
             }:
                 raise self._error(
                     "transient analysis requires a transient integrator",
+                    "analyze",
+                    args,
+                )
+            if (
+                self.integrator["type"] in _SINGLE_UPDATE_INTEGRATORS
+                and self.algorithm_name != "Linear"
+            ):
+                raise self._error(
+                    f"{self.integrator['type']} requires algorithm Linear",
+                    "analyze",
+                    args,
+                )
+            if (
+                self.system_handler == "Diagonal"
+                and self.integrator["type"] not in _SINGLE_UPDATE_INTEGRATORS
+            ):
+                raise self._error(
+                    "Diagonal system requires a single-update transient integrator",
                     "analyze",
                     args,
                 )

@@ -220,6 +220,25 @@ struct TransientSparseMatrices(Movable):
                 sum += self.mass[s] * a[self.pattern.col_index[s]]
             self.inertia_force[i] = sum
 
+    @always_inline
+    def effective_value(
+        self,
+        s: Int,
+        mass_scale: Float64,
+        damping_scale: Float64,
+        include_zero_length_damp: Bool,
+        stiffness_scale: Float64,
+    ) -> Float64:
+        var value = stiffness_scale * self.k_tangent[s]
+        if include_zero_length_damp:
+            value += stiffness_scale * self.k_zero_length_damp[s]
+        if self.has_effective_damping:
+            value += damping_scale * self.damping_value(s)
+        value += mass_scale * self.mass[s]
+        if len(self.penalty.stiffness) > 0:
+            value += self.penalty.stiffness[s]
+        return value
+
     def load_effective(
         mut self,
         mut backend: LinearSolverBackend,
@@ -235,15 +254,7 @@ struct TransientSparseMatrices(Movable):
         if len(self.k_tangent) != nnz or len(self.mass) != nnz:
             abort("transient sparse matrices not initialized")
         for s in range(nnz):
-            var value = stiffness_scale * self.k_tangent[s]
-            if include_zero_length_damp:
-                value += stiffness_scale * self.k_zero_length_damp[s]
-            if self.has_effective_damping:
-                value += a1 * self.damping_value(s)
-            value += a0 * self.mass[s]
-            # Newmark forms each physical element tangent before the handler's
-            # penalty elements are assembled into the system.
-            if len(self.penalty.stiffness) > 0:
-                value += self.penalty.stiffness[s]
-            self.k_effective[s] = value
+            self.k_effective[s] = self.effective_value(
+                s, a0, a1, include_zero_length_damp, stiffness_scale
+            )
         load_pattern_values(backend, self.pattern, self.k_effective)

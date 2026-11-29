@@ -59,6 +59,7 @@ struct AnalysisSystemTag:
     comptime UmfPack = 5
     comptime FullGeneral = 6
     comptime SparseSYM = 7
+    comptime Diagonal = 8
 
 
 struct AnalysisTypeTag:
@@ -99,6 +100,11 @@ struct IntegratorTypeTag:
     comptime Houbolt = 9
     comptime WilsonTheta = 10
     comptime Collocation = 11
+    comptime CentralDifference = 12
+    comptime ExplicitDifference = 13
+    comptime NewmarkExplicit = 14
+    comptime HHTExplicit = 15
+    comptime KRAlphaExplicit = 16
 
 
 struct PatternTypeTag:

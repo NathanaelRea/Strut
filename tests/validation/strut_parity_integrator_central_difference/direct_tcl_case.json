@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_integrator_central_difference",
+  "entry_tcl": "tests/fixtures/strut_parity/integrator_central_difference.tcl",
+  "tcl_source_version": "3.8.0",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "replay_tcl": "live"
+}
