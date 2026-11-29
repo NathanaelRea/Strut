@@ -78,6 +78,7 @@ _SOLID_INTEGRATION_POINTS = {
     "SSPquadUP": 1,
     "9_4_QuadUP": 9,
     "SSPbrickUP": 1,
+    "brickUP": 8,
 }
 _BLOCK3D_COORDS = (
     (-1, -1, -1),
@@ -1901,7 +1902,8 @@ class TclStrutBuilder:
 
     def _has_coupled_soil(self) -> bool:
         return any(
-            element["type"] in {"quadUP", "9_4_QuadUP", "SSPbrickUP", "SSPquadUP"}
+            element["type"]
+            in {"quadUP", "9_4_QuadUP", "SSPbrickUP", "SSPquadUP", "brickUP"}
             for element in self.elements
         )
 
@@ -5770,6 +5772,30 @@ class TclStrutBuilder:
                 }
             )
             return ""
+        if element_type == "brickUP":
+            if len(args) < 16:
+                raise self._error(
+                    "brickUP expects id, eight nodes, material, fluid bulk, fluid density, "
+                    "three permeabilities, optional body accelerations and -lumped",
+                    "element",
+                    args,
+                )
+            fields = ("fluid_bulk", "fluid_density", "perm_x", "perm_y", "perm_z")
+            factors = [value for value in args[16:] if value != "-lumped"]
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": element_type,
+                    "nodes": list(map(int, args[2:10])),
+                    "material": int(args[10]),
+                    **dict(zip(fields, map(float, args[11:16]))),
+                    **dict(
+                        zip(("body_x", "body_y", "body_z"), map(float, factors[:3]))
+                    ),
+                    "lumped_mass": "-lumped" in args[16:],
+                }
+            )
+            return ""
         if element_type == "SSPbrickUP":
             if len(args) not in {18, 21}:
                 raise self._error(
@@ -8634,7 +8660,9 @@ class TclStrutBuilder:
         if (
             len(args) != 4
             or args[1] != "element"
-            or args[3] not in {"hPerm", "vPerm"} | _SSP_QUAD_UP_PARAMETERS
+            or args[3]
+            not in {"hPerm", "vPerm", "xPerm", "yPerm", "zPerm"}
+            | _SSP_QUAD_UP_PARAMETERS
         ):
             raise self._error(
                 "parameter expects tag element elementTag followed by a supported element parameter",
@@ -8647,7 +8675,7 @@ class TclStrutBuilder:
         elem_type = next(
             (elem["type"] for elem in self.elements if elem["id"] == element), None
         )
-        if elem_type not in {"quadUP", "9_4_QuadUP", "SSPquadUP"}:
+        if elem_type not in {"quadUP", "9_4_QuadUP", "SSPquadUP", "brickUP"}:
             raise self._error(
                 f"element {element} has no permeability parameter", "parameter", args
             )
@@ -8656,10 +8684,20 @@ class TclStrutBuilder:
             raise self._error(
                 f"element {element} has no {name} parameter", "parameter", args
             )
-        self.element_parameters[tag] = (
-            element,
-            {"hPerm": "x", "vPerm": "y"}.get(name, name),
-        )
+        if name in {"xPerm", "yPerm", "zPerm"} and elem_type != "brickUP":
+            raise self._error(
+                f"element {element} has no {name} parameter", "parameter", args
+            )
+        axis = {"hPerm": "x", "vPerm": "y"}.get(name, name)
+        if elem_type == "brickUP":
+            axis = {
+                "hPerm": "x",
+                "vPerm": "yz",
+                "xPerm": "x",
+                "yPerm": "y",
+                "zPerm": "y",
+            }[name]
+        self.element_parameters[tag] = element, axis
         return str(tag)
 
     def _cmd_update_parameter(self, *args: str) -> str:
@@ -8716,15 +8754,22 @@ class TclStrutBuilder:
             return "0"
         if not math.isfinite(value) or value < 0.0:
             raise self._error("permeability must be nonnegative", "setParameter", args)
-        brick_ids = {
-            elem["id"] for elem in self.elements if elem["type"] == "SSPbrickUP"
+        brick_types = {
+            elem["id"]: elem["type"]
+            for elem in self.elements
+            if elem["type"] in {"SSPbrickUP", "brickUP"}
         }
-        if not ids or not ids <= brick_ids:
+        if not ids or not ids <= brick_types.keys():
             raise self._error(
-                "setParameter requires SSPbrickUP elements", "setParameter", args
+                "setParameter requires brickUP or SSPbrickUP elements",
+                "setParameter",
+                args,
             )
         for element in sorted(ids):
-            self.permeability_updates[element, args[-1][0]] = value
+            axis = args[-1][0]
+            if axis == "z" and brick_types[element] == "brickUP":
+                axis = "y"
+            self.permeability_updates[element, axis] = value
         return "0"
 
     def _cmd_remove(self, *args: str) -> str:

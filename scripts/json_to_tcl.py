@@ -1203,6 +1203,9 @@ def main():
     ssp_quad_up_tags = {
         element["id"] for element in elements if element["type"] == "SSPquadUP"
     }
+    brick_up_tags = {
+        element["id"] for element in elements if element["type"] == "brickUP"
+    }
     sections = {sec["id"]: sec for sec in data.get("sections", [])}
     materials = {mat["id"]: mat for mat in data.get("materials", [])}
     node_by_id = {node["id"]: node for node in nodes}
@@ -2376,6 +2379,17 @@ def main():
                 if mass != 0.0:
                     line += f" -mass {mass}"
                 f.write(line + "\n")
+            elif elem["type"] == "brickUP":
+                fields = ("fluid_bulk", "fluid_density", "perm_x", "perm_y", "perm_z")
+                values = [elem[key] for key in fields]
+                values.extend(
+                    elem.get(key, 0.0) for key in ("body_x", "body_y", "body_z")
+                )
+                lumped = " -lumped" if elem.get("lumped_mass") else ""
+                f.write(
+                    f"element brickUP {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{elem['material']} {_format_list(values)}{lumped}\n"
+                )
             elif elem["type"] == "SSPquadUP":
                 fields = (
                     "thickness",
@@ -2610,8 +2624,11 @@ def main():
                         material_stages[material] = value
                 for update in stage.get("permeability_updates", []):
                     element = update["element"]
-                    if element in ssp_quad_up_tags:
-                        axis = {"x": "hPerm", "y": "vPerm"}[update["axis"]]
+                    if element in ssp_quad_up_tags or element in brick_up_tags:
+                        params = {"x": "hPerm", "y": "vPerm"}
+                        if element in brick_up_tags:
+                            params = {"x": "xPerm", "y": "yPerm", "yz": "vPerm"}
+                        axis = params[update["axis"]]
                         f.write(
                             f"parameter {next_parameter_tag} element {element} {axis}\n"
                         )

@@ -1,0 +1,121 @@
+from std.collections import Array, List
+
+from elements.continuum import (
+    ContinuumElement,
+    ContinuumPoint,
+    ContinuumSoil,
+    ContinuumVector,
+    _add_energy,
+    _points,
+    continuum_soil_tangent,
+    isotropic_continuum_tangent,
+    prepare_continuum,
+)
+from elements.ssp_brick_up import BrickCoordinates, BrickUPVector
+from materials.pressure_depend_multi_yield import (
+    PressureDependMultiYieldDef,
+    PressureDependMultiYieldState,
+)
+from materials.pressure_independ_multi_yield import (
+    PressureIndependMultiYieldDef,
+    PressureIndependMultiYieldState,
+)
+from solver.run_case.input_types import ElementInput, MaterialInput
+
+
+def brick_up_displacements(u: BrickUPVector) -> List[Float64]:
+    var result: List[Float64] = []
+    for i in range(8):
+        for d in range(3):
+            result.append(u[4 * i + d])
+    return result^
+
+
+struct BrickUPSolid(Copyable, Movable):
+    var points: List[ContinuumPoint]
+    var solid: ContinuumElement
+    var initial: List[Float64]
+
+    def __init__(
+        out self,
+        elem: ElementInput,
+        material: MaterialInput,
+        coordinates: BrickCoordinates,
+        pimy: List[PressureIndependMultiYieldDef],
+        pdmy: List[PressureDependMultiYieldDef],
+    ):
+        var coords: List[ContinuumVector] = []
+        for i in range(8):
+            var x = coordinates[i]
+            coords.append(ContinuumVector(x[0], x[1], x[2], 0.0))
+        var axes: Array[Int, 3] = [0, 1, 2]
+        self.points = _points("brickUP", coords, axes, 3, 1.0)
+        var tangent = isotropic_continuum_tangent(material.E, material.nu, 6, False)
+        var soil: Optional[ContinuumSoil] = None
+        if material.pimy_index >= 0:
+            ref definition = pimy[material.pimy_index]
+            tangent = continuum_soil_tangent(
+                PressureIndependMultiYieldState(definition).initial_tangent(), 6
+            )
+            soil = ContinuumSoil(elem.material, 0, definition.copy(), None, [], [])
+        elif material.pdmy_index >= 0:
+            ref definition = pdmy[material.pdmy_index]
+            var state = PressureDependMultiYieldState(definition)
+            tangent = continuum_soil_tangent(state.tangent(definition, 0, 3, True), 6)
+            soil = ContinuumSoil(elem.material, 0, None, definition.copy(), [], [])
+        elif material.drucker_prager:
+            tangent = material.drucker_prager.value().elastic_tangent()
+        self.solid = prepare_continuum(
+            "brickUP", coords, 1.0, 0.0, ContinuumVector(0.0), 0.0, tangent, soil^
+        )
+        if material.drucker_prager:
+            self.solid.set_drucker_prager(material.drucker_prager.value())
+        self.initial = []
+
+    def add_response(
+        mut self,
+        stage: Int,
+        u: BrickUPVector,
+        form_tangent: Bool,
+        mut force: BrickUPVector,
+        mut matrix: List[Float64],
+    ):
+        if self.solid.soil:
+            self.solid.soil.value().stage = stage
+        var solid_force = self.solid.evaluate(brick_up_displacements(u), form_tangent)
+        for i in range(8):
+            for d in range(3):
+                force[4 * i + d] += solid_force[3 * i + d]
+        if form_tangent:
+            self.embed_stiffness(self.solid.stiffness, matrix)
+
+    def embed_stiffness(self, stiffness: List[Float64], mut matrix: List[Float64]):
+        matrix.resize(1024, 0.0)
+        for i in range(len(matrix)):
+            matrix[i] = 0.0
+        for i in range(8):
+            for j in range(8):
+                for d in range(3):
+                    for k in range(3):
+                        matrix[(4 * i + d) * 32 + 4 * j + k] = stiffness[
+                            (3 * i + d) * 24 + 3 * j + k
+                        ]
+
+    def initial_stiffness_difference(mut self, mut difference: List[Float64]):
+        if len(self.initial) == 0:
+            self.initial.resize(576, 0.0)
+            for p in range(len(self.solid.strains)):
+                var tangent = self.solid.tangent.copy()
+                if self.solid.soil and self.solid.soil.value().pdmy:
+                    ref soil = self.solid.soil.value()
+                    ref material = soil.pdmy.value()
+                    tangent = continuum_soil_tangent(
+                        soil.dependent[p].tangent(material, soil.stage, 3, True), 6
+                    )
+                _add_energy(
+                    self.initial, self.solid.strains[p], tangent, 24, 6, self.solid.weights[p]
+                )
+        var delta = self.initial.copy()
+        for i in range(len(delta)):
+            delta[i] -= self.solid.stiffness[i]
+        self.embed_stiffness(delta, difference)

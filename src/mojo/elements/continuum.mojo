@@ -142,6 +142,7 @@ def continuum_dimension(kind: String) -> Int:
         or kind == "Brick8N"
         or kind == "Brick27N"
         or kind == "quad3d"
+        or kind == "brickUP"
     ):
         return 3
     return 2
@@ -296,17 +297,13 @@ def _points(
         for i in range(order):
             for j in range(order):
                 for k in range(order):
-                    points.append(
-                        _point(
-                            coords,
-                            axes,
-                            dim,
-                            gauss[i],
-                            gauss[j],
-                            gauss[k],
-                            weights[i] * weights[j] * weights[k],
-                        )
+                    var quadrature_weight = weights[i] * weights[j] * weights[k]
+                    var point = _point(
+                        coords, axes, dim, gauss[i], gauss[j], gauss[k], quadrature_weight
                     )
+                    if kind == "brickUP":
+                        point.weight = quadrature_weight * point.determinant
+                    points.append(point^)
     return points^
 
 

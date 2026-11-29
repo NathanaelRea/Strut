@@ -792,8 +792,8 @@ def _validate_element_load_for_element(
     load: ElementLoadInput, elem: ElementInput, ndm: Int, ndf: Int
 ):
     if load.type_tag == ElementLoadTypeTag.SelfWeight:
-        if elem.type != "SSPquadUP":
-            abort("selfWeight requires an SSPquadUP element")
+        if elem.type != "SSPquadUP" and elem.type != "brickUP":
+            abort("selfWeight requires an SSPquadUP or brickUP element")
         return
     if load.type_tag == ElementLoadTypeTag.BeamThermal:
         if (
@@ -2218,26 +2218,34 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     _set_elem_dof(elem, d + 6, node_dof_index(elem.node_index_2, d + 1, ndf))
         elif elem.type_tag == ElementTypeTag.SSPBrickUP:
             if ndm != 3 or ndf != 4:
-                abort("SSPbrickUP requires ndm=3, ndf=4")
+                abort(elem.type + " requires ndm=3, ndf=4")
             if elem.material < 0 or elem.material >= len(typed_materials_by_id):
-                abort("SSPbrickUP material not found")
+                abort(elem.type + " material not found")
             ref mat = typed_materials_by_id[elem.material]
-            if mat.type != "ElasticIsotropic" and not (
+            var supported_material = mat.type == "ElasticIsotropic" or (
                 mat.pdmy_index >= 0 and mat.soil_dimensions == 3
-            ):
-                abort("SSPbrickUP requires a supported three-dimensional soil material")
+            )
+            if elem.type == "brickUP":
+                supported_material = (
+                    supported_material
+                    or Bool(mat.drucker_prager)
+                    or (mat.pimy_index >= 0 and mat.soil_dimensions == 3)
+                )
+            if not supported_material:
+                abort(elem.type + " requires a supported three-dimensional material")
             if elem.up_bulk <= 0.0 or elem.up_void_ratio < 0.0 or elem.up_stabilization < 0.0:
                 abort(
-                    "SSPbrickUP requires positive fluid bulk modulus and nonnegative void ratio and"
+                    elem.type
+                    + " requires positive fluid bulk modulus and nonnegative void ratio and"
                     " stabilization"
                 )
             if elem.quad_density < 0.0 or min(elem.up_perm_x, elem.up_perm_y, elem.up_perm_z) < 0.0:
-                abort("SSPbrickUP requires nonnegative fluid density and permeabilities")
+                abort(elem.type + " requires nonnegative fluid density and permeabilities")
             elem.dof_count = 32
             for j in range(8):
                 var node = _elem_node(elem, j)
                 if typed_nodes[node].ndf != 4:
-                    abort("SSPbrickUP requires four DOFs at each node")
+                    abort(elem.type + " requires four DOFs at each node")
                 for d in range(4):
                     _set_elem_dof(elem, 4 * j + d, node_dof_index(node, d + 1, ndf))
         elif elem.type_tag == ElementTypeTag.QuadUP:

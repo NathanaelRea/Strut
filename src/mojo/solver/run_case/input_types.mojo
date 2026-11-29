@@ -653,6 +653,7 @@ struct ElementInput(Copyable, Movable):
     var quad_body_y: Float64
     var up_side_pressure: StaticTuple[Float64, 4]
     var up_bulk: Float64
+    var up_lumped_mass: Bool
     var up_perm_x: Float64
     var up_perm_y: Float64
     var up_perm_z: Float64
@@ -783,6 +784,7 @@ struct ElementInput(Copyable, Movable):
         self.quad_body_y = 0.0
         self.up_side_pressure = StaticTuple[Float64, 4](fill=0.0)
         self.up_bulk = 0.0
+        self.up_lumped_mass = False
         self.up_perm_x = 0.0
         self.up_perm_y = 0.0
         self.up_perm_z = 0.0
@@ -1626,7 +1628,7 @@ def element_type_tag(type_name: String) -> Int:
         return ElementTypeTag.TwoNodeLink
     if type_name == "zeroLengthSection":
         return ElementTypeTag.ZeroLengthSection
-    if type_name == "SSPbrickUP":
+    if type_name == "SSPbrickUP" or type_name == "brickUP":
         return ElementTypeTag.SSPBrickUP
     if type_name == "quadUP" or type_name == "9_4_QuadUP" or type_name == "SSPquadUP":
         return ElementTypeTag.QuadUP
@@ -4458,12 +4460,13 @@ def parse_case_input_native_from_source(
             parsed.type == "9_4_QuadUP"
             or parsed.type == "quadUP"
             or parsed.type == "SSPbrickUP"
+            or parsed.type == "brickUP"
             or parsed.type == "SSPquadUP"
         ):
             var expected = 4
             if parsed.type == "9_4_QuadUP":
                 expected = 9
-            elif parsed.type == "SSPbrickUP":
+            elif parsed.type == "SSPbrickUP" or parsed.type == "brickUP":
                 expected = 8
             if node_count != expected:
                 abort(parsed.type + " has an invalid node count")
@@ -4622,7 +4625,9 @@ def parse_case_input_native_from_source(
             parsed.up_side_pressure[1] = _json_get_float(doc, elem, "pressure_right", 0.0)
             parsed.up_side_pressure[2] = _json_get_float(doc, elem, "pressure_upper", 0.0)
             parsed.up_side_pressure[3] = _json_get_float(doc, elem, "pressure_left", 0.0)
-        if parsed.type == "SSPbrickUP":
+        if parsed.type == "brickUP":
+            parsed.up_lumped_mass = _json_get_bool(doc, elem, "lumped_mass", False)
+        if parsed.type == "SSPbrickUP" or parsed.type == "brickUP":
             parsed.up_perm_z = _json_get_float(doc, elem, "perm_z", 0.0)
             parsed.up_void_ratio = _json_get_float(doc, elem, "void_ratio", 0.0)
             parsed.up_stabilization = _json_get_float(doc, elem, "stabilization", 0.0)
@@ -4631,6 +4636,7 @@ def parse_case_input_native_from_source(
             parsed.type == "quadUP"
             or parsed.type == "9_4_QuadUP"
             or parsed.type == "SSPbrickUP"
+            or parsed.type == "brickUP"
             or parsed.type == "SSPquadUP"
         ):
             parsed.up_bulk = _json_get_float(doc, elem, "fluid_bulk", 0.0)
@@ -4644,6 +4650,7 @@ def parse_case_input_native_from_source(
             or parsed.type == "quadUP"
             or parsed.type == "9_4_QuadUP"
             or parsed.type == "SSPbrickUP"
+            or parsed.type == "brickUP"
             or parsed.type == "SSPquadUP"
             or solid_nodes > 0
         ):

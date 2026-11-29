@@ -24,7 +24,7 @@ from materials.pressure_independ_multi_yield import (
     PressureIndependMultiYieldState,
 )
 from elements.quad_up import QuadUPVector
-from elements.ssp_brick_up import BrickUPVector
+from elements.ssp_brick_up import BrickUPVector, SpatialVector
 from solver.assembly.ssp_brick_up_cache import SSPBrickUPAssemblyEntry
 from solver.assembly.quad_up_cache import QuadUPAssemblyEntry
 from solver.assembly.shell_cache import ShellAssemblyCache
@@ -269,6 +269,7 @@ struct SurfaceAssemblyCache(Movable):
                         node_offsets[e],
                         materials[elem.material],
                         self.pdmy_definitions,
+                        self.pimy_definitions,
                     )
                 )
                 continue
@@ -348,7 +349,7 @@ struct SurfaceAssemblyCache(Movable):
                 work += 256 * len(self.up_bricks[self.up_brick_index[e]].pdmy)
             self.quad_work.plan.append(work)
 
-    def apply_ssp_quad_up_self_weight(
+    def apply_up_self_weight(
         mut self,
         loads: List[ElementLoadInput],
         load_offsets: List[Int],
@@ -372,6 +373,24 @@ struct SurfaceAssemblyCache(Movable):
                         x_factor += load.wx
                         y_factor += load.wy
             entry.apply_body_factors(x_factor, y_factor)
+
+        for i in range(len(self.up_bricks)):
+            ref entry = self.up_bricks[i]
+            if not entry.standard:
+                continue
+            var factors = SpatialVector(fill=1.0)
+            var e = entry.element
+            if len(load_offsets) > e + 1:
+                var first = load_offsets[e]
+                var last = load_offsets[e + 1]
+                if first < last:
+                    factors = SpatialVector(fill=0.0)
+                    for j in range(first, last):
+                        ref load = loads[load_pool[j]]
+                        factors[0] += load.wx
+                        factors[1] += load.wy
+                        factors[2] += load.wz
+            entry.apply_body_factors(factors)
 
     def evaluate_contact(
         mut self, element: Int, u: List[Float64], form_tangent: Bool, mut tangent: List[Float64]
@@ -472,7 +491,7 @@ struct SurfaceAssemblyCache(Movable):
 
         for brick in self.up_bricks:
             for i in range(32):
-                mass[dof_pool[dof_offsets[brick.element] + i]] += brick.solid_mass[32 * i + i]
+                mass[dof_pool[dof_offsets[brick.element] + i]] += brick.row_mass[i]
 
     def replace_quad_up_stiffness_with_initial(
         mut self,
@@ -489,6 +508,14 @@ struct SurfaceAssemblyCache(Movable):
             assembler.add_element_matrix_flat(
                 entry.element, free_dof_pool, dof_offsets[entry.element], entry.dofs, difference
             )
+
+        for i in range(len(self.up_bricks)):
+            ref brick = self.up_bricks[i]
+            if brick.standard:
+                brick.standard.value().initial_stiffness_difference(difference)
+                assembler.add_element_matrix_flat(
+                    brick.element, free_dof_pool, dof_offsets[brick.element], 32, difference
+                )
 
     def add_up_prescribed_pressure_load(
         self,
@@ -525,6 +552,9 @@ struct SurfaceAssemblyCache(Movable):
         return len(self.up_quads) > 0 or len(self.up_bricks) > 0
 
     def has_soil_materials(self) -> Bool:
+        for brick in self.up_bricks:
+            if brick.standard and brick.standard.value().solid.is_nonlinear():
+                return True
         return len(self.pimy_definitions) > 0 or len(self.pdmy_definitions) > 0
 
     def capture_initial_state(mut self):
@@ -569,7 +599,7 @@ struct SurfaceAssemblyCache(Movable):
             for i in range(32):
                 local_u[i] = u[elem_dof_pool[dof_offset + i]]
             return self.up_bricks[self.up_brick_index[element]].record(
-                want_stress, stress_components, local_u, self.pdmy_definitions
+                point, want_stress, want_state, stress_components, local_u, self.pdmy_definitions
             )
         if element < len(self.up_quad_index) and self.up_quad_index[element] >= 0:
             ref entry = self.up_quads[self.up_quad_index[element]]

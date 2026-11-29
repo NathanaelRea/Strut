@@ -74,6 +74,20 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** the initial stiffness query uses the current element tangent. The global transient Rayleigh assembly corrects both stored stiffness contributions to use the current solid tangent for this element.
 - **Tests:** `strut_parity_geo_sspquadup_cyclic` applies both stiffness coefficients while the PIMY tangent changes.
 
+## brickUP maps zPerm to the Y permeability
+
+- **Source:** `element/UP-ucsd/BrickUP.cpp:1694–1757`.
+- **Effect:** both `zPerm` and `yPerm` register parameter ID 102, which updates Y alone. The legacy `hPerm` and `vPerm` names update X alone and Y plus Z, respectively.
+- **Strut:** reproduced. Stage JSON stores the affected axis, so a converted `zPerm` update appears as `axis: "y"`.
+- **Tests:** `strut_parity_geo_brickup_drucker_prager_cyclic` and `strut_parity_geo_brickup_lumped_cyclic` update `zPerm` with unequal initial permeabilities and lateral pore flow.
+
+## brickUP does not serialize the lumped-mass setting
+
+- **Source:** `element/UP-ucsd/BrickUP.cpp:140–150,1267–1282,1355–1369`.
+- **Effect:** `sendSelf()` omits `massType`, and the receiver's default constructor leaves the field uninitialized.
+- **Strut:** retains `lumped_mass` from the case input. There is no OpenSees channel serialization path.
+- **Tests:** the cyclic fixtures cover both mass formulations in the serial executable.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.
