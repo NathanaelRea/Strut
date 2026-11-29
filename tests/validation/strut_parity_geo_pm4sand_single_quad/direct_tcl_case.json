@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_geo_pm4sand_single_quad",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/pm4sand_single_quad.tcl",
+  "enabled": false,
+  "disabled_reason": "Strut does not yet implement PM4Sand. The pinned OpenSees binary completes all 108 steps.",
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Plane strain quad with elastic confinement, stage update and FirstCall initialization, further confinement, and cyclic displacement-controlled shear."
+}

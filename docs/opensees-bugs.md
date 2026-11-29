@@ -53,3 +53,17 @@ Strut does not implement these. The converter reports them as unsupported.
 ## Adding an entry
 
 When parity work turns up OpenSees behavior that looks wrong, match it in Strut anyway unless it crashes or cannot be matched. Then add an entry here with the source location, the effect, what Strut does, and the affected cases. Keep the full measurements in the case's `disabled_reason` and refer to the case from here.
+
+## PM4Sand's elastic-strain accessor returns total strain
+
+- **Source:** `material/nD/UWmaterials/PM4Sand.cpp:1041–1045`. The comment describes returning `-mEpsilonE`, but the function assigns `mEpsilon` to the return buffer and negates it.
+- **Effect:** Direct callers receive total strain even after plastic strain accumulates.
+- **Strut:** PM4Sand's elastic-strain accessor is pending.
+- **Tests:** No parity recorder exercises this accessor. `strut_parity_geo_pm4sand_single_quad` records the ordinary `strain` response.
+
+## PM4Sand shares the material stage across tags
+
+- **Source:** `material/nD/UWmaterials/PM4Sand.cpp:56` and `:769–778`.
+- **Effect:** An update to either `updateMaterialStage` or `materialState` writes the class-wide `me2p` variable after a matching tag accepts the parameter. Other PM4Sand tags then use the same stage. `wipe` destroys material objects but leaves the static flag in that OpenSees process.
+- **Strut:** PM4Sand stage handling is pending.
+- **Tests:** `strut_parity_geo_pm4sand_single_quad` switches a single tag. It does not cover cross-tag or post-`wipe` effects.
