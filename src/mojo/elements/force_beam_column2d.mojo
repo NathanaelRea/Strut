@@ -41,6 +41,7 @@ from sections import (
 
 struct ForceBeamColumn2dScratch(Copyable, Movable):
     var reuse_trial_state: Bool
+    var compatibility_failed: Bool
     var integration_cache: BeamIntegrationCache
     var section_load_axial: List[Float64]
     var section_load_moment: List[Float64]
@@ -75,6 +76,7 @@ struct ForceBeamColumn2dScratch(Copyable, Movable):
 
     def __init__(out self):
         self.reuse_trial_state = False
+        self.compatibility_failed = False
         self.integration_cache = BeamIntegrationCache()
         self.section_load_axial = []
         self.section_load_moment = []
@@ -1804,6 +1806,7 @@ def force_beam_column2d_global_tangent_and_internal(
                 runtime_metrics.subdivision_fallback_iterations += 1
 
     if not converged:
+        scratch.compatibility_failed = True
         var t_revert_start = 0
         if runtime_metrics.enabled:
             t_revert_start = Int(perf_counter_ns())

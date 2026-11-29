@@ -277,6 +277,7 @@ def _assemble_frame2d_native_soa_indices[
                 sweep.workers[
                     worker
                 ].kernel.reuse_trial_state = force_beam_column2d_scratch.reuse_trial_state
+                sweep.workers[worker].kernel.compatibility_failed = False
     var tangent = backend.accepts_element_matrices()
     var ctx = _Frame2dComputeContext(
         unsafe_untrack(Pointer(to=frame2d_elem_indices)),
@@ -612,6 +613,12 @@ def _assemble_frame2d_native_soa_indices[
                 elem_type,
                 Int(perf_counter_ns()) - t_elem_start,
             )
+
+    if workers > 1:
+        for worker in range(len(sweep.workers)):
+            if sweep.workers[worker].kernel.compatibility_failed:
+                force_beam_column2d_scratch.compatibility_failed = True
+                break
 
 
 def _assemble_frame2d_soa_indices(

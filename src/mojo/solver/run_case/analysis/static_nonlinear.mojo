@@ -1232,7 +1232,6 @@ def run_static_nonlinear_load_control(
     if analysis.has_integrator_max_step:
         max_step_size = analysis.integrator_max_step
     var current_step_size = previous_step_size if previous_iterations > 0 else base_step_size
-    var reuse_loaded_beam_state = len(const_element_loads) > 0 or len(pattern_element_loads) > 0
     var load_control_time = analysis.start_time
     var next_recorder_time: List[Float64] = []
     next_recorder_time.resize(len(recorders), 0.0)
@@ -1244,6 +1243,7 @@ def run_static_nonlinear_load_control(
     var has_pattern_element_loads = len(
         pattern_element_loads
     ) > 0 or has_plain_pattern_element_loads(additional_plain_loads)
+    var reuse_loaded_beam_state = len(const_element_loads) > 0 or has_pattern_element_loads
     var F_step = List[Float64]()
     var mpc_force_work = List[Float64]()
     var u_base = List[Float64]()
@@ -3181,7 +3181,6 @@ def run_static_nonlinear_displacement_control(
             current_du_step = session.displacement_increment
             du_last_iters = session.displacement_iterations
 
-    var reuse_loaded_beam_state = len(const_element_loads) > 0 or len(pattern_element_loads) > 0
     var load_factor = analysis.start_time
     var hs_previous_increment = session.hs_increment
     var has_pattern_reference_load = False
@@ -3380,6 +3379,7 @@ def run_static_nonlinear_displacement_control(
     reset_force_beam_column2d_scratch(force_beam_column2d_scratch)
     reset_frame3d_assembly_scratch(force_beam_column3d_scratch)
     var has_pattern_element_loads = len(pattern_element_loads) > 0
+    var reuse_loaded_beam_state = len(const_element_loads) > 0 or has_pattern_element_loads
     var F_step = List[Float64]()
     var mpc_force_work = List[Float64]()
     var u_base = List[Float64]()
@@ -3627,6 +3627,7 @@ def run_static_nonlinear_displacement_control(
                                 PROFILE_FRAME_UNIAXIAL_COPY_RESET,
                                 (t_reset_end - t0) // 1000,
                             )
+                        force_beam_column2d_scratch.compatibility_failed = False
                         if reuse_loaded_beam_state:
                             # The predictor takes the committed tangent. EnergyIncr
                             # and line search have already evaluated the last correction.
@@ -3874,6 +3875,11 @@ def run_static_nonlinear_displacement_control(
                         if reuse_loaded_beam_state:
                             force_beam_column2d_scratch.reuse_trial_state = False
                             force_beam_column3d_scratch.set_reuse_trial_state(False)
+                        # An incompatible element fails the integrator update.
+                        if force_beam_column2d_scratch.compatibility_failed:
+                            if iter_idx <= 1:
+                                failure_status = -2
+                            break
                         if use_penalty and refresh_tangent:
                             for slot in range(len(penalty.stiffness)):
                                 sparse_assembler.values[slot] += penalty.stiffness[slot]
@@ -4274,6 +4280,8 @@ def run_static_nonlinear_displacement_control(
                                 control_idx,
                                 updated_rhs_aug,
                             )
+                            if force_beam_column2d_scratch.compatibility_failed:
+                                break
                             if use_penalty:
                                 penalty.update_targets(
                                     load_factor,
@@ -4408,6 +4416,8 @@ def run_static_nonlinear_displacement_control(
                                     eta_prev = eta
                                 for i in range(free_count + 1):
                                     sol_aug[i] *= eta_prev
+                        if force_beam_column2d_scratch.compatibility_failed:
+                            break
                         if iteration_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
                             krylov_history.push(krylov_base_sol_aug, sol_aug, free_count + 1)
                         var disp_incr_norm = sqrt(sum_sq_float64_contiguous(sol_aug, free_count))
