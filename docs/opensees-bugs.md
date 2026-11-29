@@ -67,3 +67,17 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect:** The iteration that reaches the limit writes and reads `trialSig[1000]` in a 1000-entry array before checking the limit.
 - **Strut:** computes the same 999 scalar Newton updates without array indexing.
 - **Tests:** `tests/mojo/ramberg_osgood_steel_path.mojo` exercises convergent cyclic loading. The pinned Tcl factory rejects the command before parsing parameters at lines 51–61, so the test uses hand-derived stresses and tangents.
+
+## ModIMKPinching treats zero capping capacity as exhausted
+
+- **Source:** `material/uniaxial/ModIMKPinching.cpp:660–665`.
+- **Effect:** At a deterioration event it sets capping damage to one when the capping energy capacity is zero and the previous capacity checks did not trigger.
+- **Strut:** reproduces the capacity check in the original order.
+- **Tests:** `strut_parity_material_mod_imk_pinching` covers nonzero capacities and cyclic deterioration.
+
+## ModIMKPinching initializes legacy capping history inconsistently
+
+- **Source:** `material/uniaxial/ModIMKPinching.cpp:144–158` and `:1102–1108`.
+- **Effect:** The short constructor runs the reset before assigning the default spring factor. The reset also swaps the initial committed positive and negative capping displacements. The first non-repeated trial reinitializes the stiffness and both capping points.
+- **Strut:** uses a deterministic zero spring factor for the short form and initializes the capping points on the first trial.
+- **Tests:** `strut_parity_material_mod_imk_pinching` supplies the spring factor and exercises the first-trial initialization and subsequent reversals.

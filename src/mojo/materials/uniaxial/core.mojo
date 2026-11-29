@@ -1,6 +1,7 @@
 from elements.bearing_state import BearingHistory
 from std.collections import Array, List
 from materials.fsam import FSAMState
+from materials.uniaxial.mod_imk_pinching import ModIMKPinchingHistory, ModIMKPinchingParameters
 from materials.uniaxial.mod_imk_peak_oriented import IMKPeakHistory, IMKPeakParameters
 from materials.uniaxial.bilin import BilinHistory, BilinParameters
 from materials.uniaxial.hysteretic import HystereticHistory, HystereticParameters
@@ -369,6 +370,8 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
     var fsam_components: Optional[ArcPointer[List[ParallelComponent]]]
 
     var bilin_history: List[BilinHistory]
+    var mod_imk_pinching: List[ModIMKPinchingHistory]
+    var mod_imk_pinching_has_commit: Bool
     var imk_peak_history: List[IMKPeakHistory]
     var imk_peak_has_commit: Bool
     var bilin_has_commit: Bool
@@ -451,6 +454,8 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.fsam = []
         self.fsam_components = None
         self.bilin_history = []
+        self.mod_imk_pinching = []
+        self.mod_imk_pinching_has_commit = False
         self.imk_peak_history = []
         self.imk_peak_has_commit = False
         self.bilin_has_commit = False
@@ -529,6 +534,8 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.fsam = []
         self.fsam_components = None
         self.bilin_history = []
+        self.mod_imk_pinching = []
+        self.mod_imk_pinching_has_commit = False
         self.imk_peak_history = []
         self.imk_peak_has_commit = False
         self.bilin_has_commit = False
@@ -539,6 +546,11 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
             # Committed and trial histories are allocated only for Bilin.
             self.bilin_history.append(BilinHistory())
             self.bilin_history.append(BilinHistory())
+        if mat_def.mat_type == UniMaterialTypeTag.ModIMKPinching:
+            var history = ModIMKPinchingHistory(
+                ModIMKPinchingParameters(mat_def.parameters.value()[])
+            )
+            self.mod_imk_pinching = [history, history]
         if mat_def.mat_type == UniMaterialTypeTag.ModIMKPeakOriented:
             self.imk_peak_history = [
                 IMKPeakHistory(mat_def.imk_peak),
@@ -809,6 +821,12 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         else:
             for i in range(len(self.bilin_history)):
                 self.bilin_history[i] = existing.bilin_history[i]
+        if len(self.mod_imk_pinching) != len(existing.mod_imk_pinching):
+            self.mod_imk_pinching = existing.mod_imk_pinching.copy()
+        else:
+            for i in range(len(self.mod_imk_pinching)):
+                self.mod_imk_pinching[i] = existing.mod_imk_pinching[i]
+        self.mod_imk_pinching_has_commit = existing.mod_imk_pinching_has_commit
         if len(self.imk_peak_history) != len(existing.imk_peak_history):
             self.imk_peak_history = existing.imk_peak_history.copy()
         else:
@@ -970,6 +988,8 @@ def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
         return mat_def.p1
     if mat_def.mat_type == UniMaterialTypeTag.Concrete02:
         return (2.0 * mat_def.p0) / mat_def.p1
+    if mat_def.mat_type == UniMaterialTypeTag.ModIMKPinching:
+        return mat_def.p0
     if mat_def.mat_type == UniMaterialTypeTag.ModIMKPeakOriented:
         return mat_def.imk_peak.initial_tangent()
     if mat_def.mat_type == UniMaterialTypeTag.Bilin:

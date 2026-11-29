@@ -2324,6 +2324,14 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
         var definition = UniMaterialDef(UniMaterialTypeTag.Steel4, values[1], 0.0, 0.0, 0.0)
         definition.parameters = ArcPointer(values^)
         return definition^
+    if kind == "ModIMKPinching":
+        var values = _read_material_values(doc, params, kind, 26, 27)
+        if len(values) == 26:
+            values.append(0.0)
+        var stiffness = values[0] * (1.0 + values[26])
+        var definition = UniMaterialDef(UniMaterialTypeTag.ModIMKPinching, stiffness, 0.0, 0.0, 0.0)
+        definition.parameters = ArcPointer(values^)
+        return definition^
     if kind == "Bilin02":
         var values = _read_material_values(doc, params, kind, 23, 24)
         var parameters = Array[Float64, 24](fill=0.0)
@@ -4160,6 +4168,7 @@ def parse_case_input_native_from_source(
                 or parsed.type == "Concrete04"
                 or parsed.type == "Concrete06"
                 or parsed.type == "Steel4"
+                or parsed.type == "ModIMKPinching"
                 or parsed.type == "Bilin02"
                 or parsed.type == "RambergOsgoodSteel"
                 or parsed.type == "SteelMP"

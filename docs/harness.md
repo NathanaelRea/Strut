@@ -51,6 +51,7 @@ Minimum required fields (v1.0):
   - `Bilin02` takes 23 or 24 numeric arguments in OpenSees order in `params.values`. The optional final value is `nFactor`.
   - `IMKBilin` takes the 21 numeric parameters in OpenSees order in `params.values`.
   - `IMKPinching` takes the 25 numeric parameters in OpenSees order in `params.values`.
+  - `ModIMKPinching` takes 26 or 27 numeric arguments in OpenSees order in `params.values`. The optional final value is `nFactor`.
 - `friction_models`: optional list of definitions with `id`, `type`, and these type-specific fields.
   - `Coulomb`: `mu`.
   - `VelDependent`: `muSlow`, `muFast`, `transRate`.

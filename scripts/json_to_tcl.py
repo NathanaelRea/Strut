@@ -1666,6 +1666,7 @@ def main():
                 "Bilin",
                 "Bilin02",
                 "Hysteretic",
+                "ModIMKPinching",
                 "ModIMKPeakOriented",
             }:
                 values = " ".join(map(str, params["values"]))

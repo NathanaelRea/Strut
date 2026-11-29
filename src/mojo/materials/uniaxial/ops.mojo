@@ -29,6 +29,7 @@ from materials.uniaxial.py_simple1 import py_simple1_set_trial
 from materials.uniaxial.qz_simple1 import qz_simple1_set_trial
 from materials.uniaxial.hysteretic import hysteretic_asym_set_trial, hysteretic_smooth_set_trial
 from materials.uniaxial.concrete_cm import ConcreteCMTrial
+from materials.uniaxial.mod_imk_pinching import ModIMKPinchingParameters
 from materials.uniaxial.steel_mpf import SteelMPFPoint
 from materials.uniaxial.steel02 import _steel02_set_trial
 from materials.uniaxial.steel01_thermal import steel01_thermal_set_trial
@@ -280,6 +281,15 @@ def _set_trial_component(
         return
     if mat_def.mat_type == UniMaterialTypeTag.ENT:
         ent_set_trial(mat_def, state, eps)
+        return
+    if mat_def.mat_type == UniMaterialTypeTag.ModIMKPinching:
+        state.mod_imk_pinching[1] = state.mod_imk_pinching[0]
+        ref history = state.mod_imk_pinching[1]
+        var params = ModIMKPinchingParameters(mat_def.parameters.value()[])
+        history.evaluate(params, eps, state.mod_imk_pinching_has_commit)
+        state.eps_t = history.strain
+        state.sig_t = history.stress
+        state.tangent_t = history.tangent
         return
     if mat_def.mat_type == UniMaterialTypeTag.ModIMKPeakOriented:
         state.imk_peak_history[1] = state.imk_peak_history[0]
@@ -739,6 +749,9 @@ def _commit_point[keep_fatigue_stress: Bool = False](mut state: UniMaterialPoint
     ):
         state.imk[0].commit()
     state.wall_history.commit()
+    if len(state.mod_imk_pinching) != 0:
+        state.mod_imk_pinching[0] = state.mod_imk_pinching[1]
+        state.mod_imk_pinching_has_commit = True
     if len(state.imk_peak_history) != 0:
         state.imk_peak_history[0] = state.imk_peak_history[1]
         state.imk_peak_has_commit = True
@@ -801,6 +814,8 @@ def _revert_point(mut state: UniMaterialPointState):
     ):
         state.imk[0].revert()
     state.wall_history.revert()
+    if len(state.mod_imk_pinching) != 0:
+        state.mod_imk_pinching[1] = state.mod_imk_pinching[0]
     if len(state.imk_peak_history) != 0:
         state.imk_peak_history[1] = state.imk_peak_history[0]
     state.eps_t = state.eps_c

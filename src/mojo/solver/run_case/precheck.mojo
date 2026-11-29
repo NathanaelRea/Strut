@@ -132,6 +132,7 @@ def _is_supported_uniaxial_material(type_name: String) -> Bool:
         or type_name == "Concrete04"
         or type_name == "Concrete06"
         or type_name == "Steel4"
+        or type_name == "ModIMKPinching"
         or type_name == "Bilin02"
         or type_name == "RambergOsgoodSteel"
         or type_name == "SteelMP"

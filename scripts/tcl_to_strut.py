@@ -1225,6 +1225,9 @@ class TclStrutBuilder:
             )
         if mat_type in {"Steel01", "Steel02", "SteelMPF"}:
             return float(params["E0"])
+        if mat_type == "ModIMKPinching":
+            values = params["values"]
+            return values[0] * (1.0 + (values[26] if len(values) == 27 else 0.0))
         if mat_type in {"Bilin", "Bilin02", "ModIMKPeakOriented"}:
             values = params["values"]
             return values[0] * (1.0 + (values[23] if len(values) == 24 else 0.0))
@@ -4005,6 +4008,14 @@ class TclStrutBuilder:
             params = dict(
                 zip(names[: len(args) - 2], map(float, args[2:]), strict=True)
             )
+        elif mat_type == "ModIMKPinching":
+            if len(args) - 2 not in (26, 27):
+                raise self._error(
+                    "ModIMKPinching expects 26 or 27 parameters",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = {"values": list(map(float, args[2:]))}
         elif mat_type in {"Bilin", "Bilin02", "Hysteretic", "ModIMKPeakOriented"}:
             counts = (12, 13, 16, 17) if mat_type == "Hysteretic" else (23, 24)
             if len(args) - 2 not in counts:
