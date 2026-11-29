@@ -2,6 +2,13 @@ from std.collections import List
 from std.os import abort
 from std.utils import StaticTuple
 
+from elements.bbar_quad_up import (
+    BbarQuadUPAverage,
+    BbarQuadUPPoint,
+    bbar_quad_up_average,
+    bbar_quad_up_elastic_tangent,
+    bbar_quad_up_soil_tangent,
+)
 from elements.quad4 import PlaneMatrix, quad4_elastic_tangent, quad4_plane_tangent
 from elements.quad_up import (
     QuadUPPoint,
@@ -11,7 +18,7 @@ from elements.quad_up import (
     quad_up_points,
 )
 from elements.ssp_quad_up import ssp_quad_up_lumped_weights, ssp_quad_up_stabilization
-from materials.multi_yield import SoilVector
+from materials.multi_yield import SoilTangent, SoilVector
 from materials.pressure_depend_multi_yield import (
     PressureDependMultiYieldDef,
     PressureDependMultiYieldState,
@@ -27,6 +34,8 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
     var element: Int
     var material: Int
     var stabilized: Bool
+    var mixed: Bool
+    var mixed_points: List[BbarQuadUPPoint]
     var stabilization: List[Float64]
     var stage: Int
     var nodes: Int
@@ -45,9 +54,9 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
     var pimy: List[PressureIndependMultiYieldState]
     var pdmy: List[PressureDependMultiYieldState]
     var elastic_tangent: PlaneMatrix
-    var ssp_edge_x: StaticTuple[Float64, 4]
-    var ssp_edge_y: StaticTuple[Float64, 4]
-    var ssp_pressure: StaticTuple[Float64, 4]
+    var edge_x: StaticTuple[Float64, 4]
+    var edge_y: StaticTuple[Float64, 4]
+    var edge_pressure: StaticTuple[Float64, 4]
     var side_force: QuadUPVector
     var external_force: QuadUPVector
     var mass: List[Float64]
@@ -71,6 +80,8 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         self.material = elem.material
         self.stage = 0
         self.stabilized = elem.type == "SSPquadUP"
+        self.mixed = elem.type == "bbarQuadUP"
+        self.mixed_points = []
         self.stabilization = []
         self.nodes = elem.node_count
         self.dofs = elem.dof_count
@@ -87,6 +98,12 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         else:
             self.solid_points = quad_up_points(self.nodes, self.nodes, elem.thickness, x, y)
             self.pressure_points = quad_up_points(4, 4, elem.thickness, x, y)
+        var average = BbarQuadUPAverage(QuadUPShape(fill=0.0), QuadUPShape(fill=0.0))
+        if self.mixed:
+            average = bbar_quad_up_average(self.solid_points)
+            for i in range(len(self.solid_points)):
+                self.mixed_points.append(BbarQuadUPPoint(self.solid_points[i], average))
+                self.pressure_points[i] = average.fluid_gradient(self.pressure_points[i])
         self.fluid_density = elem.quad_density
         self.body_x = elem.quad_body_x
         self.body_y = elem.quad_body_y
@@ -113,9 +130,11 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         else:
             self.elastic_tangent = quad4_elastic_tangent(material.E, material.nu, True)
 
-        self.ssp_edge_x = StaticTuple[Float64, 4](fill=0.0)
-        self.ssp_edge_y = StaticTuple[Float64, 4](fill=0.0)
-        self.ssp_pressure = elem.up_side_pressure
+        self.edge_x = StaticTuple[Float64, 4](fill=0.0)
+        self.edge_y = StaticTuple[Float64, 4](fill=0.0)
+        self.edge_pressure = elem.up_side_pressure
+        if self.mixed:
+            self.edge_pressure = StaticTuple[Float64, 4](fill=elem.quad_pressure)
         self.side_force = QuadUPVector(fill=0.0)
         self.external_force = QuadUPVector(fill=0.0)
         self.solid_mass = []
@@ -187,21 +206,23 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                         )
                     for j in range(self.nodes):
                         var col = quad_up_displacement_dof(j)
-                        var dx = -coupling.weight * coupling.dx[j] * p.shape[i]
-                        var dy = -coupling.weight * coupling.dy[j] * p.shape[i]
+                        var gradient_x = average.dx[j] if self.mixed else coupling.dx[j]
+                        var gradient_y = average.dy[j] if self.mixed else coupling.dy[j]
+                        var dx = -coupling.weight * gradient_x * p.shape[i]
+                        var dy = -coupling.weight * gradient_y * p.shape[i]
                         self.damping[row * self.dofs + col] += dx
                         self.damping[col * self.dofs + row] += dx
                         self.damping[row * self.dofs + col + 1] += dy
                         self.damping[(col + 1) * self.dofs + row] += dy
 
         self._form_fluid_terms()
-        if self.stabilized:
+        if self.stabilized or self.mixed:
             for i in range(4):
                 var j = (i + 1) % 4
-                self.ssp_edge_x[i] = 0.5 * elem.thickness * (y[j] - y[i])
-                self.ssp_edge_y[i] = -0.5 * elem.thickness * (x[j] - x[i])
-            self._form_ssp_side_force()
-            self._form_ssp_body_force()
+                self.edge_x[i] = 0.5 * elem.thickness * (y[j] - y[i])
+                self.edge_y[i] = -0.5 * elem.thickness * (x[j] - x[i])
+            self._form_edge_force()
+            self._form_body_force()
         elif elem.quad_pressure != 0.0:
             # OpenSees integrates the constant edge traction using the edge length.
             for i in range(4):
@@ -213,26 +234,26 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                 self.external_force[3 * i + 1] += fy
                 self.external_force[3 * j + 1] += fy
 
-    def _form_ssp_side_force(mut self):
+    def _form_edge_force(mut self):
         self.side_force = QuadUPVector(fill=0.0)
         for i in range(4):
             var j = (i + 1) % 4
-            var fx = self.ssp_pressure[i] * self.ssp_edge_x[i]
-            var fy = self.ssp_pressure[i] * self.ssp_edge_y[i]
+            var fx = self.edge_pressure[i] * self.edge_x[i]
+            var fy = self.edge_pressure[i] * self.edge_y[i]
             self.side_force[3 * i] += fx
             self.side_force[3 * j] += fx
             self.side_force[3 * i + 1] += fy
             # SSPquadUP assigns this lower-side term to the pressure DOF.
-            self.side_force[2 if i == 0 else 3 * j + 1] += fy
+            self.side_force[2 if self.stabilized and i == 0 else 3 * j + 1] += fy
 
     def apply_body_factors(mut self, x_factor: Float64, y_factor: Float64):
         if self.body_x_factor != x_factor or self.body_y_factor != y_factor:
             self.body_x_factor = x_factor
             self.body_y_factor = y_factor
-            self._form_ssp_body_force()
+            self._form_body_force()
             self._form_fluid_terms()
 
-    def _form_ssp_body_force(mut self):
+    def _form_body_force(mut self):
         for i in range(4):
             self.external_force[3 * i] = (
                 self.solid_row_mass[3 * i] * self.body_x * self.body_x_factor
@@ -241,26 +262,32 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                 self.solid_row_mass[3 * i + 1] * self.body_y * self.body_y_factor
             )
 
-    def update_ssp_parameter(mut self, parameter: String, value: Float64):
-        if parameter == "b1":
+    def update_quad_up_parameter(mut self, parameter: String, value: Float64):
+        if parameter == "rho":
+            self.fluid_density = value
+            self._form_fluid_terms()
+            return
+        if parameter == "pressure":
+            self.edge_pressure = StaticTuple[Float64, 4](fill=value)
+        elif parameter == "b1":
             self.body_x = value
         elif parameter == "b2":
             self.body_y = value
         elif parameter == "pressureLowerSide":
-            self.ssp_pressure[0] = value
+            self.edge_pressure[0] = value
         elif parameter == "pressureRightSide":
-            self.ssp_pressure[1] = value
+            self.edge_pressure[1] = value
         elif parameter == "pressureUpperSide":
-            self.ssp_pressure[2] = value
+            self.edge_pressure[2] = value
         elif parameter == "pressureLeftSide":
-            self.ssp_pressure[3] = value
+            self.edge_pressure[3] = value
         else:
-            abort("unsupported SSPquadUP parameter: " + parameter)
+            abort("unsupported u-p quadrilateral parameter: " + parameter)
         if parameter == "b1" or parameter == "b2":
-            self._form_ssp_body_force()
+            self._form_body_force()
             self._form_fluid_terms()
         else:
-            self._form_ssp_side_force()
+            self._form_edge_force()
 
     def _form_fluid_terms(mut self):
         for i in range(4):
@@ -321,32 +348,53 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         var tangent = self.elastic_tangent
         for i in range(len(self.solid_points)):
             var point = self.solid_points[i]
-            var strain = point.strain(self.nodes, u)
+            var strain = self.point_strain(i, u)
             var stress = SoilVector(fill=0.0)
+            var soil_tangent = SoilTangent(fill=0.0)
             if self.pimy_definition >= 0:
                 ref definition = pimy_definitions[self.pimy_definition]
                 ref state = self.pimy[i]
                 state.set_trial_strain(definition, self.stage, strain)
                 stress = state.stress_t.vector()
                 if form_tangent:
-                    tangent = quad4_plane_tangent(state.tangent(definition, self.stage))
+                    soil_tangent = state.tangent(definition, self.stage)
+                    tangent = quad4_plane_tangent(soil_tangent)
             elif self.pdmy_definition >= 0:
                 ref definition = pdmy_definitions[self.pdmy_definition]
                 ref state = self.pdmy[i]
                 state.set_trial_strain(definition, self.stage, strain)
                 stress = state.stress_t.vector()
                 if form_tangent:
-                    tangent = quad4_plane_tangent(state.tangent(definition, self.stage, 2))
+                    soil_tangent = state.tangent(definition, self.stage, 3 if self.mixed else 2)
+                    tangent = quad4_plane_tangent(soil_tangent)
             else:
                 stress[0] = tangent[0] * strain[0] + tangent[1] * strain[1]
                 stress[1] = tangent[3] * strain[0] + tangent[4] * strain[1]
                 stress[3] = tangent[8] * strain[3]
+            if self.mixed:
+                var elastic = self.pimy_definition < 0 and self.pdmy_definition < 0
+                if elastic:
+                    # The elastic material retains its three-component response.
+                    stress[2] = stress[3]
+                    stress[3] = 0.0
+                self.mixed_points[i].add_force(stress, force)
+                if form_tangent:
+                    var mixed_tangent = bbar_quad_up_elastic_tangent(
+                        tangent
+                    ) if elastic else bbar_quad_up_soil_tangent(soil_tangent)
+                    self.mixed_points[i].add_stiffness(mixed_tangent, matrix)
+                continue
             for j in range(self.nodes):
                 var row = quad_up_displacement_dof(j)
                 force[row] += point.weight * (point.dx[j] * stress[0] + point.dy[j] * stress[3])
                 force[row + 1] += point.weight * (point.dy[j] * stress[1] + point.dx[j] * stress[3])
             if form_tangent:
                 point.add_stiffness(self.nodes, self.dofs, tangent, matrix)
+
+    def point_strain(self, point: Int, u: QuadUPVector) -> SoilVector:
+        if self.mixed:
+            return self.mixed_points[point].strain(u)
+        return self.solid_points[point].strain(self.nodes, u)
 
     def stabilized_stiffness(
         mut self,
@@ -388,6 +436,11 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
             difference[i] = 0.0
         if self.stabilized:
             return
+        if self.mixed:
+            self._mixed_initial_difference(
+                pimy_definitions, pdmy_definitions, initialize, difference
+            )
+            return
         for i in range(len(self.solid_points)):
             var point = self.solid_points[i]
             var current = self.elastic_tangent
@@ -408,6 +461,36 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
             if initialize:
                 point.add_stiffness(self.nodes, self.dofs, initial, self.initial_stiffness)
         for i in range(entries):
+            difference[i] = self.initial_stiffness[i] - difference[i]
+
+    def _mixed_initial_difference(
+        mut self,
+        pimy_definitions: List[PressureIndependMultiYieldDef],
+        pdmy_definitions: List[PressureDependMultiYieldDef],
+        initialize: Bool,
+        mut difference: List[Float64],
+    ):
+        for i in range(len(self.mixed_points)):
+            var current = bbar_quad_up_elastic_tangent(self.elastic_tangent)
+            var initial = current
+            if self.pimy_definition >= 0:
+                ref material = pimy_definitions[self.pimy_definition]
+                ref state = self.pimy[i]
+                current = bbar_quad_up_soil_tangent(state.tangent(material, self.stage))
+                if initialize:
+                    initial = bbar_quad_up_soil_tangent(state.initial_tangent())
+            elif self.pdmy_definition >= 0:
+                ref material = pdmy_definitions[self.pdmy_definition]
+                ref state = self.pdmy[i]
+                current = bbar_quad_up_soil_tangent(state.tangent(material, self.stage, 3))
+                if initialize:
+                    initial = bbar_quad_up_soil_tangent(
+                        state.tangent(material, self.stage, 3, True)
+                    )
+            self.mixed_points[i].add_stiffness(current, difference)
+            if initialize:
+                self.mixed_points[i].add_stiffness(initial, self.initial_stiffness)
+        for i in range(len(difference)):
             difference[i] = self.initial_stiffness[i] - difference[i]
 
     def record(
@@ -453,7 +536,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                 ]
             var strain = state.strain_c.vector()
             return [strain[0], strain[1], 2.0 * strain[3]]
-        var strain = self.solid_points[point].strain(self.nodes, u)
+        var strain = self.point_strain(point, u)
         if not want_stress:
             return [strain[0], strain[1], strain[3]]
         var tangent = self.elastic_tangent

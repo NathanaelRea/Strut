@@ -88,6 +88,20 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** retains `lumped_mass` from the case input. There is no OpenSees channel serialization path.
 - **Tests:** the cyclic fixtures cover both mass formulations in the serial executable.
 
+## bbarQuadUP indexes ElasticIsotropic plane-strain responses as four-component arrays
+
+- **Source:** `element/UP-ucsd/BBarFourNodeQuadUP.cpp:152–166,408–438,478–504,722–738`. The constructor asks the material for full stress and tangent output via parameter 20. The multi-yield materials implement that request, while ElasticIsotropic keeps its 3-vector and 3-by-3 matrix.
+- **Effect:** the element applies the reported elastic shear stress to the out-of-plane normal row of B. It reads past the elastic stress and tangent dimensions when forming the shear terms. In the pinned elastic probe, the out-of-bounds terms were numerically zero, while the in-range, column-major tangent alias was significant. A direct stiffness query matched the explicitly padded tangent to 1.5e-11, and resisting-force queries matched the padded stress calculation to 1.1e-11.
+- **Strut:** reproduces the observed pinned response by applying the in-range aliases and using zero for the out-of-bounds terms.
+- **Tests:** `strut_parity_geo_bbarquadup_elastic_cyclic` exercises the elastic behavior. `strut_parity_geo_bbarquadup_pimy_cyclic` uses the full multi-yield response.
+
+## bbarQuadUP changes the response width of other elements sharing a soil material
+
+- **Source:** `element/UP-ucsd/BBarFourNodeQuadUP.cpp:152–166` and `material/nD/soil/PressureIndependMultiYield.cpp:674–676`. The same parameter 20 handling is in `PressureDependMultiYield.cpp:951–952` and `PressureDependMultiYield02.cpp:1053–1054`.
+- **Effect:** the mode enabling full trial stress and tangent output is stored per material definition and shared among its copies. A mixed model that reuses the same material tag for another element can change that other element's interpretation of its material output.
+- **Strut:** matches the full output inside bbarQuadUP and preserves the normal output for other element types.
+- **Tests:** the PIMY cyclic specimen has a single bbarQuadUP and exercises the full response.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

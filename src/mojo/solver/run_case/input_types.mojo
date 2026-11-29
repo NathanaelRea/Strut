@@ -1350,7 +1350,7 @@ struct PermeabilityUpdate(ImplicitlyCopyable, Movable):
 
 
 @fieldwise_init
-struct SSPQuadUPParameterUpdate(ImplicitlyCopyable, Movable):
+struct QuadUPParameterUpdate(ImplicitlyCopyable, Movable):
     var element: Int
     var parameter: String
     var value: Float64
@@ -1387,7 +1387,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
     var removed_nodes: List[Int]
     var removed_elements: List[Int]
     var permeability_updates: List[PermeabilityUpdate]
-    var ssp_quad_up_updates: List[SSPQuadUPParameterUpdate]
+    var quad_up_parameter_updates: List[QuadUPParameterUpdate]
     var prescribed_pressures: List[PrescribedPressureInput]
     var analysis: AnalysisInput
     var analysis_integrator_targets_pool: List[Float64]
@@ -1418,7 +1418,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.removed_nodes = []
         self.removed_elements = []
         self.permeability_updates = []
-        self.ssp_quad_up_updates = []
+        self.quad_up_parameter_updates = []
         self.prescribed_pressures = []
         self.analysis = AnalysisInput()
         self.analysis_integrator_targets_pool = []
@@ -1449,7 +1449,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.removed_nodes = copy.removed_nodes.copy()
         self.removed_elements = copy.removed_elements.copy()
         self.permeability_updates = copy.permeability_updates.copy()
-        self.ssp_quad_up_updates = copy.ssp_quad_up_updates.copy()
+        self.quad_up_parameter_updates = copy.quad_up_parameter_updates.copy()
         self.prescribed_pressures = copy.prescribed_pressures.copy()
         self.analysis = copy.analysis
         self.analysis_integrator_targets_pool = copy.analysis_integrator_targets_pool.copy()
@@ -1630,7 +1630,12 @@ def element_type_tag(type_name: String) -> Int:
         return ElementTypeTag.ZeroLengthSection
     if type_name == "SSPbrickUP" or type_name == "brickUP":
         return ElementTypeTag.SSPBrickUP
-    if type_name == "quadUP" or type_name == "9_4_QuadUP" or type_name == "SSPquadUP":
+    if (
+        type_name == "quadUP"
+        or type_name == "9_4_QuadUP"
+        or type_name == "SSPquadUP"
+        or type_name == "bbarQuadUP"
+    ):
         return ElementTypeTag.QuadUP
     if continuum_nodes(type_name) > 0:
         return ElementTypeTag.Continuum
@@ -3568,12 +3573,16 @@ def parse_stage_input_from_native(
                     _json_get_float(doc, update, "value", -1.0),
                 )
             )
-    var ssp_quad_up_updates = _json_key(doc, stage_index, "ssp_quad_up_updates")
-    if _json_has_value(doc, ssp_quad_up_updates):
-        for i in range(_json_expect_array_len(doc, ssp_quad_up_updates, "SSPquadUP updates")):
-            var update = doc.array_item(ssp_quad_up_updates, i)
-            stage.ssp_quad_up_updates.append(
-                SSPQuadUPParameterUpdate(
+    var quad_up_parameter_updates = _json_key(doc, stage_index, "quad_up_parameter_updates")
+    if not _json_has_value(doc, quad_up_parameter_updates):
+        quad_up_parameter_updates = _json_key(doc, stage_index, "ssp_quad_up_updates")
+    if _json_has_value(doc, quad_up_parameter_updates):
+        for i in range(
+            _json_expect_array_len(doc, quad_up_parameter_updates, "u-p quadrilateral updates")
+        ):
+            var update = doc.array_item(quad_up_parameter_updates, i)
+            stage.quad_up_parameter_updates.append(
+                QuadUPParameterUpdate(
                     _json_get_int(doc, update, "element", -1),
                     _json_get_string(doc, update, "parameter", ""),
                     _json_get_float(doc, update, "value", 0.0),
@@ -4462,6 +4471,7 @@ def parse_case_input_native_from_source(
             or parsed.type == "SSPbrickUP"
             or parsed.type == "brickUP"
             or parsed.type == "SSPquadUP"
+            or parsed.type == "bbarQuadUP"
         ):
             var expected = 4
             if parsed.type == "9_4_QuadUP":
@@ -4638,6 +4648,7 @@ def parse_case_input_native_from_source(
             or parsed.type == "SSPbrickUP"
             or parsed.type == "brickUP"
             or parsed.type == "SSPquadUP"
+            or parsed.type == "bbarQuadUP"
         ):
             parsed.up_bulk = _json_get_float(doc, elem, "fluid_bulk", 0.0)
             parsed.up_perm_x = _json_get_float(doc, elem, "perm_x", 0.0)
@@ -4652,6 +4663,7 @@ def parse_case_input_native_from_source(
             or parsed.type == "SSPbrickUP"
             or parsed.type == "brickUP"
             or parsed.type == "SSPquadUP"
+            or parsed.type == "bbarQuadUP"
             or solid_nodes > 0
         ):
             parsed.quad_pressure = _json_get_float(doc, elem, "pressure", 0.0)

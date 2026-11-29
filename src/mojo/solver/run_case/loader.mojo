@@ -792,8 +792,8 @@ def _validate_element_load_for_element(
     load: ElementLoadInput, elem: ElementInput, ndm: Int, ndf: Int
 ):
     if load.type_tag == ElementLoadTypeTag.SelfWeight:
-        if elem.type != "SSPquadUP" and elem.type != "brickUP":
-            abort("selfWeight requires an SSPquadUP or brickUP element")
+        if elem.type != "SSPquadUP" and elem.type != "bbarQuadUP" and elem.type != "brickUP":
+            abort("selfWeight requires an SSPquadUP, bbarQuadUP, or brickUP element")
         return
     if load.type_tag == ElementLoadTypeTag.BeamThermal:
         if (

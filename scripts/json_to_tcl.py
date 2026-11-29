@@ -1200,8 +1200,10 @@ def main():
         for element in elements
         if element["type"] in {"SSPquad", "SSPquadUP"}
     }
-    ssp_quad_up_tags = {
-        element["id"] for element in elements if element["type"] == "SSPquadUP"
+    parameterized_quad_up_tags = {
+        element["id"]
+        for element in elements
+        if element["type"] in {"SSPquadUP", "bbarQuadUP"}
     }
     brick_up_tags = {
         element["id"] for element in elements if element["type"] == "brickUP"
@@ -2390,6 +2392,16 @@ def main():
                     f"element brickUP {elem['id']} {_format_list(elem['nodes'])} "
                     f"{elem['material']} {_format_list(values)}{lumped}\n"
                 )
+            elif elem["type"] == "bbarQuadUP":
+                fields = ("fluid_bulk", "fluid_density", "perm_x", "perm_y")
+                values = [elem[key] for key in fields]
+                values.extend(
+                    elem.get(key, 0.0) for key in ("body_x", "body_y", "pressure")
+                )
+                f.write(
+                    f"element bbarQuadUP {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{elem['thickness']} {elem['material']} {_format_list(values)}\n"
+                )
             elif elem["type"] == "SSPquadUP":
                 fields = (
                     "thickness",
@@ -2624,7 +2636,10 @@ def main():
                         material_stages[material] = value
                 for update in stage.get("permeability_updates", []):
                     element = update["element"]
-                    if element in ssp_quad_up_tags or element in brick_up_tags:
+                    if (
+                        element in parameterized_quad_up_tags
+                        or element in brick_up_tags
+                    ):
                         params = {"x": "hPerm", "y": "vPerm"}
                         if element in brick_up_tags:
                             params = {"x": "xPerm", "y": "yPerm", "yz": "vPerm"}
@@ -2636,7 +2651,9 @@ def main():
                             f"updateParameter {next_parameter_tag} {update['value']}\n"
                         )
                         next_parameter_tag += 1
-                for update in stage.get("ssp_quad_up_updates", []):
+                for update in stage.get(
+                    "quad_up_parameter_updates", stage.get("ssp_quad_up_updates", [])
+                ):
                     element = update["element"]
                     name = update["parameter"]
                     f.write(

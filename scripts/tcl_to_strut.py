@@ -34,6 +34,8 @@ _SSP_QUAD_UP_PARAMETERS = {
     "b2",
 }
 
+_BBAR_QUAD_UP_PARAMETERS = {"rho", "pressure"}
+
 _BRICK_TYPES = {"stdBrick", "bbarBrick", "SSPbrick", "Brick8N", "Brick27N"}
 _BEARING_TYPES = {
     "elastomericBearingPlasticity",
@@ -75,6 +77,7 @@ _SOLID_INTEGRATION_POINTS = {
     "quad3d": 4,
     "fourNodeQuad": 4,
     "quadUP": 4,
+    "bbarQuadUP": 4,
     "SSPquadUP": 1,
     "9_4_QuadUP": 9,
     "SSPbrickUP": 1,
@@ -591,7 +594,7 @@ class TclStrutBuilder:
         self.material_stages: dict[int, int] = {}
         self.element_parameters: dict[int, tuple[int, str]] = {}
         self.permeability_updates: dict[tuple[int, str], float] = {}
-        self.ssp_quad_up_updates: dict[tuple[int, str], float] = {}
+        self.quad_up_parameter_updates: dict[tuple[int, str], float] = {}
         self.active_pressure_motions: dict[int, dict[str, float]] | None = None
         self.prescribed_pressures: dict[tuple[int, int], dict[str, float]] = {}
         self.pending_recorders: list[int] = []
@@ -1903,7 +1906,14 @@ class TclStrutBuilder:
     def _has_coupled_soil(self) -> bool:
         return any(
             element["type"]
-            in {"quadUP", "9_4_QuadUP", "SSPbrickUP", "SSPquadUP", "brickUP"}
+            in {
+                "quadUP",
+                "9_4_QuadUP",
+                "SSPbrickUP",
+                "SSPquadUP",
+                "brickUP",
+                "bbarQuadUP",
+            }
             for element in self.elements
         )
 
@@ -1927,7 +1937,7 @@ class TclStrutBuilder:
             or "contact_friction" in stage
         ):
             return False
-        if stage.get("permeability_updates") or stage.get("ssp_quad_up_updates"):
+        if stage.get("permeability_updates") or stage.get("quad_up_parameter_updates"):
             return False
         if "initial_state_reset" in stage:
             return False
@@ -2942,7 +2952,7 @@ class TclStrutBuilder:
         self.material_stages.clear()
         self.element_parameters.clear()
         self.permeability_updates.clear()
-        self.ssp_quad_up_updates.clear()
+        self.quad_up_parameter_updates.clear()
         self.prescribed_pressures.clear()
         self.imposed_motion_patterns.clear()
         self.last_eigenvalues.clear()
@@ -5826,7 +5836,7 @@ class TclStrutBuilder:
                 }
             )
             return ""
-        if element_type in {"quadUP", "9_4_QuadUP"}:
+        if element_type in {"quadUP", "9_4_QuadUP", "bbarQuadUP"}:
             node_count = 9 if element_type == "9_4_QuadUP" else 4
             required = node_count + 8
             options = ("body_x", "body_y")
@@ -8580,12 +8590,12 @@ class TclStrutBuilder:
                 for (elem, axis), value in self.permeability_updates.items()
             ]
             self.permeability_updates.clear()
-        if self.ssp_quad_up_updates:
-            stage["ssp_quad_up_updates"] = [
+        if self.quad_up_parameter_updates:
+            stage["quad_up_parameter_updates"] = [
                 {"element": elem, "parameter": name, "value": value}
-                for (elem, name), value in self.ssp_quad_up_updates.items()
+                for (elem, name), value in self.quad_up_parameter_updates.items()
             ]
-            self.ssp_quad_up_updates.clear()
+            self.quad_up_parameter_updates.clear()
         if self.pending_recorders:
             stage["sample_before"] = self.pending_recorders
             self.pending_recorders = []
@@ -8663,6 +8673,7 @@ class TclStrutBuilder:
             or args[3]
             not in {"hPerm", "vPerm", "xPerm", "yPerm", "zPerm"}
             | _SSP_QUAD_UP_PARAMETERS
+            | _BBAR_QUAD_UP_PARAMETERS
         ):
             raise self._error(
                 "parameter expects tag element elementTag followed by a supported element parameter",
@@ -8675,12 +8686,22 @@ class TclStrutBuilder:
         elem_type = next(
             (elem["type"] for elem in self.elements if elem["id"] == element), None
         )
-        if elem_type not in {"quadUP", "9_4_QuadUP", "SSPquadUP", "brickUP"}:
+        if elem_type not in {
+            "quadUP",
+            "9_4_QuadUP",
+            "SSPquadUP",
+            "brickUP",
+            "bbarQuadUP",
+        }:
             raise self._error(
                 f"element {element} has no permeability parameter", "parameter", args
             )
         name = args[3]
         if name in _SSP_QUAD_UP_PARAMETERS and elem_type != "SSPquadUP":
+            raise self._error(
+                f"element {element} has no {name} parameter", "parameter", args
+            )
+        if name in _BBAR_QUAD_UP_PARAMETERS and elem_type != "bbarQuadUP":
             raise self._error(
                 f"element {element} has no {name} parameter", "parameter", args
             )
@@ -8709,12 +8730,14 @@ class TclStrutBuilder:
             )
         value = float(args[1])
         element, name = self.element_parameters[int(args[0])]
-        if name in _SSP_QUAD_UP_PARAMETERS:
+        if name in _SSP_QUAD_UP_PARAMETERS | _BBAR_QUAD_UP_PARAMETERS:
             if not math.isfinite(value):
                 raise self._error(
-                    "SSPquadUP parameter must be finite", "updateParameter", args
+                    "u-p quadrilateral parameter must be finite",
+                    "updateParameter",
+                    args,
                 )
-            self.ssp_quad_up_updates[element, name] = value
+            self.quad_up_parameter_updates[element, name] = value
         else:
             if not math.isfinite(value) or value < 0.0:
                 raise self._error(

@@ -357,7 +357,7 @@ struct SurfaceAssemblyCache(Movable):
     ):
         for i in range(len(self.up_quads)):
             ref entry = self.up_quads[i]
-            if not entry.stabilized:
+            if not (entry.stabilized or entry.mixed):
                 continue
             var x_factor = 1.0
             var y_factor = 1.0
