@@ -120,6 +120,7 @@ def _is_supported_uniaxial_material(type_name: String) -> Bool:
         or type_name == "Parallel"
         or type_name == "ConcreteCM"
         or type_name == "SteelMPF"
+        or type_name == "Series"
     )
 
 

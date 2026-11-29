@@ -257,10 +257,15 @@ struct UniMaterialDefinition[Components: MaterialExtension](
 comptime UniMaterialLeafDef = UniMaterialDefinition[Bool]
 
 
-@fieldwise_init
 struct ParallelComponent(ImplicitlyCopyable, Movable):
     var definition: UniMaterialLeafDef
     var factor: Float64
+    var descendants: Int
+
+    def __init__(out self, definition: UniMaterialLeafDef, factor: Float64, descendants: Int = 0):
+        self.definition = definition
+        self.factor = factor
+        self.descendants = descendants
 
 
 comptime UniMaterialDef = UniMaterialDefinition[Optional[ArcPointer[List[ParallelComponent]]]]
@@ -273,6 +278,13 @@ struct CoupledForceHistory(ImplicitlyCopyable, Movable):
     def __init__(out self):
         self.committed = (0.0, 0.0)
         self.trial = (0.0, 0.0)
+
+
+@fieldwise_init
+struct SeriesComponentHistory(ImplicitlyCopyable, Movable):
+    var strain: Float64
+    var stress: Float64
+    var flexibility: Float64
 
 
 struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
@@ -347,6 +359,9 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
     var vd_nugr_t: Float64
     var fatigue: FatigueHistory
     var components: Self.Components
+    var material_type: Int
+    var descendants: Int
+    var series_input: SeriesComponentHistory
 
     def __init__(out self):
         self.eps_c = 0.0
@@ -409,6 +424,9 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.vd_nugr_t = 0.0
         self.fatigue = FatigueHistory()
         self.components = Self.Components()
+        self.material_type = UniMaterialTypeTag.Elastic
+        self.descendants = 0
+        self.series_input = SeriesComponentHistory(0.0, 0.0, 0.0)
 
     def __init__(out self, mat_def: UniMaterialDefinition):
         self.eps_c = 0.0
@@ -481,6 +499,9 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.vd_nugr_t = 0.0
         self.fatigue = FatigueHistory()
         self.components = Self.Components()
+        self.material_type = mat_def.mat_type
+        self.descendants = 0
+        self.series_input = SeriesComponentHistory(0.0, 0.0, 0.0)
         self.fatigue.params = mat_def.fatigue
 
         var tangent = (
@@ -558,18 +579,42 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
             self.tangent_t = t0
 
         comptime if Self.Components != Bool:
-            if mat_def.mat_type == UniMaterialTypeTag.Parallel:
-                var components = rebind[Optional[ArcPointer[List[ParallelComponent]]]](
-                    mat_def.components
-                )
+            var components = rebind[Optional[ArcPointer[List[ParallelComponent]]]](
+                mat_def.components
+            )
+            if components:
                 ref definitions = components.value()[]
                 var states = List[UniMaterialLeafState](capacity=len(definitions))
                 for i in range(len(definitions)):
                     var child = UniMaterialLeafState(definitions[i].definition)
-                    self.sig_t += definitions[i].factor * child.sig_t
+                    child.descendants = definitions[i].descendants
                     states.append(child^)
-                self.sig_c = self.sig_t
+                # Component definitions are stored in preorder. Initialize the
+                # response of each parent after its children.
+                for i in range(len(definitions) - 1, -1, -1):
+                    var end = i + 1 + definitions[i].descendants
+                    if end > i + 1:
+                        var parent = states[i]
+                        parent.initialize_composite_response(definitions, states, i + 1, end)
+                        states[i] = parent^
+                self.initialize_composite_response(definitions, states, 0, len(definitions))
                 self.components = rebind_var[Self.Components](Optional(states^))
+
+    def initialize_composite_response(
+        mut self,
+        definitions: List[ParallelComponent],
+        states: List[UniMaterialPointState[Bool]],
+        start: Int,
+        end: Int,
+    ):
+        if self.material_type == UniMaterialTypeTag.Parallel:
+            var i = start
+            while i < end:
+                self.sig_t += definitions[i].factor * states[i].sig_t
+                i += definitions[i].descendants + 1
+        self.sig_c = self.sig_t
+        self.eps_c = self.eps_t
+        self.tangent_c = self.tangent_t
 
     def __init__(out self, *, copy: Self):
         self = Self()
@@ -637,6 +682,9 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.vd_nugr_t = existing.vd_nugr_t
         self.fatigue = existing.fatigue
         self.components = existing.components.copy()
+        self.material_type = existing.material_type
+        self.descendants = existing.descendants
+        self.series_input = existing.series_input
         self.wall_history = existing.wall_history
         self.min_max = existing.min_max
         self.coupled_force = existing.coupled_force
@@ -667,6 +715,7 @@ def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
         or mat_def.mat_type == UniMaterialTypeTag.ElasticPP
         or mat_def.mat_type == UniMaterialTypeTag.ElasticBilin
         or mat_def.mat_type == UniMaterialTypeTag.Parallel
+        or mat_def.mat_type == UniMaterialTypeTag.Series
     ):
         return mat_def.p0
     if (

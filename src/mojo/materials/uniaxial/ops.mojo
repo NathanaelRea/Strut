@@ -7,8 +7,12 @@ from materials.uniaxial.concrete02 import _concrete02_set_trial
 from materials.uniaxial.core import (
     _abs,
     _sign,
+    ParallelComponent,
+    SeriesComponentHistory,
     UniMaterialDef,
     UniMaterialDefinition,
+    UniMaterialLeafState,
+    UniMaterialParams,
     UniMaterialPointState,
     UniMaterialState,
 )
@@ -356,27 +360,142 @@ def _accept_trial(mut state: UniMaterialPointState, eps: Float64) -> Bool:
     return True
 
 
-def _set_trial_material(mat_def: UniMaterialDef, mut state: UniMaterialState, eps: Float64):
-    if mat_def.mat_type != UniMaterialTypeTag.Parallel:
+def _set_trial_with_rate(
+    mat_def: UniMaterialDefinition,
+    mut state: UniMaterialPointState,
+    eps: Float64,
+    strain_rate: Float64,
+    dt: Float64,
+):
+    if mat_def.mat_type == UniMaterialTypeTag.ViscousDamper:
+        uniaxial_set_trial_strain_viscous_damper(mat_def, state, eps, strain_rate, dt)
+    else:
         _set_trial_component(mat_def, state, eps)
+
+
+def _set_composite_child(
+    definitions: List[ParallelComponent],
+    mut children: List[UniMaterialLeafState],
+    index: Int,
+    eps: Float64,
+    strain_rate: Float64,
+    dt: Float64,
+):
+    if not _accept_trial(children[index], eps):
+        return
+    ref component = definitions[index]
+    if component.descendants == 0:
+        _set_trial_with_rate(component.definition, children[index], eps, strain_rate, dt)
+        return
+    var previous = (children[index].eps_t, children[index].sig_t, children[index].tangent_t)
+    var response = _composite_response(
+        component.definition.params(),
+        definitions,
+        children,
+        index + 1,
+        index + 1 + component.descendants,
+        previous,
+        eps,
+        strain_rate,
+        dt,
+    )
+    children[index].eps_t = response[0]
+    children[index].sig_t = response[1]
+    children[index].tangent_t = response[2]
+
+
+def _series_flexibility(tangent: Float64) -> Float64:
+    if abs(tangent) > 1.0e-12:
+        return 1.0 / tangent
+    return -1.0e12 if tangent < 0.0 else 1.0e12
+
+
+def _series_response(
+    material: UniMaterialParams,
+    definitions: List[ParallelComponent],
+    mut children: List[UniMaterialLeafState],
+    start: Int,
+    end: Int,
+    previous: Tuple[Float64, Float64, Float64],
+    eps: Float64,
+    dt: Float64,
+) -> Tuple[Float64, Float64, Float64]:
+    var delta = eps - previous[0]
+    if abs(delta) < 2.220446049250313e-16:
+        return previous
+    var tangent = previous[2]
+    var increment = tangent * delta
+    var stress = previous[1] + increment
+    for _ in range(Int(material.p1)):
+        var flexibility = 0.0
+        var predicted_strain = 0.0
+        var i = start
+        while i < end:
+            var input = children[i].series_input
+            input.strain += input.flexibility * (stress - input.stress)
+            _set_composite_child(definitions, children, i, input.strain, 0.0, dt)
+            input.stress = children[i].sig_t
+            input.flexibility = _series_flexibility(children[i].tangent_t)
+            flexibility += input.flexibility
+            predicted_strain += input.strain + input.flexibility * (stress - input.stress)
+            children[i].series_input = input
+            i += definitions[i].descendants + 1
+        tangent = _series_flexibility(flexibility)
+        delta = eps - predicted_strain
+        increment = tangent * delta
+        if abs(increment * delta) < material.p2:
+            break
+    return (eps, stress + increment, tangent)
+
+
+def _composite_response(
+    material: UniMaterialParams,
+    definitions: List[ParallelComponent],
+    mut children: List[UniMaterialLeafState],
+    start: Int,
+    end: Int,
+    previous: Tuple[Float64, Float64, Float64],
+    eps: Float64,
+    strain_rate: Float64,
+    dt: Float64,
+) -> Tuple[Float64, Float64, Float64]:
+    if material.mat_type == UniMaterialTypeTag.Series:
+        return _series_response(material, definitions, children, start, end, previous, eps, dt)
+    var stress = 0.0
+    var tangent = 0.0
+    var i = start
+    while i < end:
+        ref component = definitions[i]
+        _set_composite_child(definitions, children, i, eps, strain_rate, dt)
+        stress += component.factor * children[i].sig_t
+        tangent += component.factor * children[i].tangent_t
+        i += component.descendants + 1
+    return (eps, stress, tangent)
+
+
+def _set_trial_material(
+    mat_def: UniMaterialDef,
+    mut state: UniMaterialState,
+    eps: Float64,
+    strain_rate: Float64,
+    dt: Float64,
+):
+    if not mat_def.components:
+        _set_trial_with_rate(mat_def, state, eps, strain_rate, dt)
         return
     ref definitions = mat_def.components.value()[]
     ref children = state.components.value()
-    state.eps_t = eps
-    state.sig_t = 0.0
-    state.tangent_t = 0.0
-    for i in range(len(definitions)):
-        ref component = definitions[i]
-        ref child = children[i]
-        if _accept_trial(child, eps):
-            _set_trial_component(component.definition, child, eps)
-        state.sig_t += component.factor * child.sig_t
-        state.tangent_t += component.factor * child.tangent_t
+    var previous = (state.eps_t, state.sig_t, state.tangent_t)
+    var response = _composite_response(
+        mat_def.params(), definitions, children, 0, len(definitions), previous, eps, strain_rate, dt
+    )
+    state.eps_t = response[0]
+    state.sig_t = response[1]
+    state.tangent_t = response[2]
 
 
 def uniaxial_set_trial_strain(mat_def: UniMaterialDef, mut state: UniMaterialState, eps: Float64):
-    if _accept_trial(state, eps):
-        _set_trial_material(mat_def, state, eps)
+    uniaxial_set_trial_strain_rate(mat_def, state, eps, 0.0, 0.0)
 
 
 def uniaxial_set_trial_strain_rate(
@@ -386,11 +505,8 @@ def uniaxial_set_trial_strain_rate(
     strain_rate: Float64,
     dt: Float64,
 ):
-    if mat_def.mat_type == UniMaterialTypeTag.ViscousDamper:
-        if _accept_trial(state, eps):
-            uniaxial_set_trial_strain_viscous_damper(mat_def, state, eps, strain_rate, dt)
-        return
-    uniaxial_set_trial_strain(mat_def, state, eps)
+    if _accept_trial(state, eps):
+        _set_trial_material(mat_def, state, eps, strain_rate, dt)
 
 
 def _commit_point[keep_fatigue_stress: Bool = False](mut state: UniMaterialPointState):
@@ -558,8 +674,33 @@ def uniaxial_commit[keep_fatigue_stress: Bool = False](mut state: UniMaterialSta
         force.committed = force.trial
     if _commit_material_point[keep_fatigue_stress](state) and state.components:
         ref children = state.components.value()
-        for i in range(len(children)):
-            _ = _commit_material_point(children[i])
+        _commit_composite_children(children, 0, len(children))
+
+
+def _commit_composite_children(mut children: List[UniMaterialLeafState], start: Int, end: Int):
+    var i = start
+    while i < end:
+        var next = i + 1 + children[i].descendants
+        if _commit_material_point(children[i]) and next > i + 1:
+            _commit_composite_children(children, i + 1, next)
+        i = next
+
+
+def _revert_composite_children(
+    mut children: List[UniMaterialLeafState], start: Int, end: Int, material_type: Int
+):
+    var i = start
+    while i < end:
+        var next = i + 1 + children[i].descendants
+        if _revert_material_point(children[i]) and next > i + 1:
+            var child_type = children[i].material_type
+            _revert_composite_children(children, i + 1, next, child_type)
+        if material_type == UniMaterialTypeTag.Series:
+            ref child = children[i]
+            child.series_input = SeriesComponentHistory(
+                child.eps_t, child.sig_t, _series_flexibility(child.tangent_t)
+            )
+        i = next
 
 
 def uniaxial_revert_trial(mut state: UniMaterialState):
@@ -567,8 +708,7 @@ def uniaxial_revert_trial(mut state: UniMaterialState):
         state.fsam[0].revert()
     if _revert_material_point(state) and state.components:
         ref children = state.components.value()
-        for i in range(len(children)):
-            _ = _revert_material_point(children[i])
+        _revert_composite_children(children, 0, len(children), state.material_type)
 
 
 def uniaxial_commit_all(mut states: List[UniMaterialState]):

@@ -345,7 +345,7 @@ def _load_path_time_series_values(ts, case_dir: Path, case_data: dict):
 def _material_dependency_ids(material):
     mat_type = material.get("type")
     params = material.get("params", {})
-    if mat_type == "Parallel":
+    if mat_type in {"Parallel", "Series"}:
         return params["materials"]
     if mat_type in {
         "Fatigue",
@@ -1217,6 +1217,22 @@ def main():
                     suffix = " -factors " + " ".join(map(str, factors))
                 f.write(
                     f"uniaxialMaterial Parallel {mat['id']} "
+                    + " ".join(map(str, children))
+                    + suffix
+                    + "\n"
+                )
+            elif mat["type"] == "Series":
+                children = params["materials"]
+                if not children or any(child not in materials for child in children):
+                    raise ValueError("Series requires existing child materials")
+                suffix = ""
+                if "maxIterations" in params or "tolerance" in params:
+                    suffix = (
+                        f" -iter {params.get('maxIterations', 1)} "
+                        f"{params.get('tolerance', 1e-10)}"
+                    )
+                f.write(
+                    f"uniaxialMaterial Series {mat['id']} "
                     + " ".join(map(str, children))
                     + suffix
                     + "\n"

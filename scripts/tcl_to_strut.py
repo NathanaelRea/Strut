@@ -1153,6 +1153,14 @@ class TclStrutBuilder:
             return 0.0
         if mat_type in {"Fatigue", "MinMax"}:
             return self._material_modulus(int(params["material"]))
+        if mat_type == "Series":
+            children = iter(params["materials"])
+            stiffness = self._material_modulus(next(children))
+            for child in children:
+                child_stiffness = self._material_modulus(child)
+                total = stiffness + child_stiffness
+                stiffness = stiffness * child_stiffness / total if total else 0.0
+            return stiffness
         raise self._error(
             f"material `{mat_type}` does not expose an initial modulus",
             "material",
@@ -3478,6 +3486,28 @@ class TclStrutBuilder:
             )
             if len(args) > 6:
                 params["eta"] = float(args[6])
+        elif mat_type == "Series":
+            component_args = args[2:]
+            params = {}
+            if "-iter" in component_args:
+                index = component_args.index("-iter")
+                if len(component_args) != index + 3:
+                    raise self._error(
+                        "Series -iter expects maxIterations and tolerance",
+                        "uniaxialMaterial",
+                        args,
+                    )
+                params["maxIterations"] = int(component_args[index + 1])
+                params["tolerance"] = float(component_args[index + 2])
+                component_args = component_args[:index]
+            children = [int(raw) for raw in component_args]
+            if not children or any(
+                child not in self.materials_by_id for child in children
+            ):
+                raise self._error(
+                    "Series requires existing child materials", "uniaxialMaterial", args
+                )
+            params["materials"] = children
         else:
             raise self._error(
                 f"unsupported uniaxial material `{mat_type}`",

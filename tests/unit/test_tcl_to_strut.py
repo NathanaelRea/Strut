@@ -638,6 +638,38 @@ def test_convert_multiple_support_pattern_downgrades_to_none_with_parity_disable
     assert all(recorder.get("parity") is False for recorder in case["recorders"])
 
 
+@pytest.mark.parametrize(
+    "arguments, expected",
+    [
+        ("1 2", {"materials": [1, 2]}),
+        (
+            "1 2 -iter 25 1e-15",
+            {"materials": [1, 2], "maxIterations": 25, "tolerance": 1e-15},
+        ),
+    ],
+)
+def test_convert_series_material(tmp_path: Path, arguments, expected):
+    builder = tcl_to_strut.TclStrutBuilder(tmp_path / "series.tcl", REPO_ROOT)
+    builder._cmd_uniaxial_material("Steel02", "1", "10", "1000", "0.04")
+    builder._cmd_uniaxial_material("Elastic", "2", "2000")
+    builder._cmd_uniaxial_material("Series", "3", *arguments.split())
+    assert builder.materials_by_id[3]["params"] == expected
+
+
+@pytest.mark.parametrize(
+    "arguments, message",
+    [
+        ("8", "Series requires existing child materials"),
+        ("1 -iter 2", "Series -iter expects maxIterations and tolerance"),
+    ],
+)
+def test_convert_series_rejects_invalid_arguments(tmp_path: Path, arguments, message):
+    builder = tcl_to_strut.TclStrutBuilder(tmp_path / "series.tcl", REPO_ROOT)
+    builder._cmd_uniaxial_material("Elastic", "1", "1000")
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        builder._cmd_uniaxial_material("Series", "3", *arguments.split())
+
+
 def test_convert_hardening_uniaxial_material_preserves_parameters(tmp_path: Path):
     script = tmp_path / "hardening_material.tcl"
     script.write_text(

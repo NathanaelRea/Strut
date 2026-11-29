@@ -385,6 +385,8 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var ent_a: Float64
     var ent_b: Float64
     var parallel_components: Optional[List[ParallelComponentInput]]
+    var series_iterations: Int
+    var series_tolerance: Float64
     var direct_uniaxial_def: UniMaterialDef
     var fsam: Optional[FSAMInput]
 
@@ -464,6 +466,8 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.ent_a = 0.0
         self.ent_b = 1.0
         self.parallel_components = None
+        self.series_iterations = 1
+        self.series_tolerance = 1.0e-10
         self.direct_uniaxial_def = UniMaterialDef()
         self.fsam = None
         self.has_r0 = False
@@ -542,6 +546,8 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.ent_a = copy.ent_a
         self.ent_b = copy.ent_b
         self.parallel_components = copy.parallel_components.copy()
+        self.series_iterations = copy.series_iterations
+        self.series_tolerance = copy.series_tolerance
         self.direct_uniaxial_def = copy.direct_uniaxial_def
         self.fsam = copy.fsam
         self.has_r0 = copy.has_r0
@@ -3611,11 +3617,14 @@ def parse_case_input_native_from_source(
             if parsed.type == "ENT":
                 parsed.ent_a = _json_get_float(doc, params, "a", 0.0)
                 parsed.ent_b = _json_get_float(doc, params, "b", 1.0)
-            elif parsed.type == "Parallel":
+            elif parsed.type == "Parallel" or parsed.type == "Series":
                 var children = _json_key(doc, params, "materials")
-                var child_count = _json_expect_array_len(doc, children, "Parallel materials")
+                var child_count = _json_expect_array_len(doc, children, parsed.type + " materials")
                 if child_count == 0:
-                    abort("Parallel requires at least one child material")
+                    abort(parsed.type + " requires at least one child material")
+                if parsed.type == "Series":
+                    parsed.series_iterations = _json_get_int(doc, params, "maxIterations", 1)
+                    parsed.series_tolerance = _json_get_float(doc, params, "tolerance", 1.0e-10)
                 var factors = _json_key(doc, params, "factors")
                 var factor_count = _json_expect_array_len(doc, factors, "Parallel factors")
                 if factors >= 0 and factor_count != child_count:
@@ -3623,7 +3632,7 @@ def parse_case_input_native_from_source(
                 var components = List[ParallelComponentInput](capacity=child_count)
                 for j in range(child_count):
                     var child_id = _json_int_value(
-                        doc, doc.array_item(children, j), "Parallel child material"
+                        doc, doc.array_item(children, j), parsed.type + " child material"
                     )
                     var factor = 1.0
                     if factor_count > 0:
