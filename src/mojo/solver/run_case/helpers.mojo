@@ -3499,6 +3499,8 @@ def _element_force_global_for_recorder(
     mut frame3d: Frame3dAssemblyScratch,
     velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
+    if elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex:
+        return surface.committed_asd_contact_force(elem_index)
     if elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D:
         var scratch: List[Float64] = []
         return surface.evaluate_segment_contact(elem_index, u, False, scratch)
@@ -3748,8 +3750,12 @@ def _element_local_force_for_recorder(
     force_basic_counts: List[Int],
     mut force_basic_q: List[Float64],
     mut frame3d: Frame3dAssemblyScratch,
+    surface: SurfaceAssemblyCache,
+    response: String = "",
     velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
+    if elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex:
+        return surface.asd_contact_response(elem_index, response)
     if elem.type_tag == ElementTypeTag.Bearing:
         var id = elem_uniaxial_state_ids[elem_uniaxial_offsets[elem_index]]
         ref history = uniaxial_states[id].bearing_history[0]

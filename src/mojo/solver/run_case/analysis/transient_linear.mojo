@@ -1441,6 +1441,8 @@ def run_transient_linear(
                         force_basic_counts,
                         force_basic_q,
                         force_beam_column3d_scratch,
+                        shell_cache,
+                        rec.local_element_response,
                         velocity=v,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
@@ -1614,6 +1616,8 @@ def run_transient_linear(
                         force_basic_counts,
                         force_basic_q,
                         force_beam_column3d_scratch,
+                        shell_cache,
+                        rec.local_element_response,
                         velocity=v,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"

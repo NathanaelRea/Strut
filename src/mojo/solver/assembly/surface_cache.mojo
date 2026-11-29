@@ -6,6 +6,7 @@ from elements.zero_length_contact import (
     ZeroLengthContactVector,
 )
 from std.math import sqrt, tan
+from elements.asd_zero_length_contact import ASDZeroLengthContact
 from elements.segment_contact2d import SegmentContact2D, SegmentContactPoint
 from elements.beam_contact2d import BeamContact2D, ContactDofs, ContactVector, Point2d
 from tag_types import ElementTypeTag
@@ -316,6 +317,8 @@ struct SurfaceAssemblyCache(Movable):
     var spatial_contact_index: List[Int]
     var segment_contacts: List[SegmentContact2D]
     var segment_contact_index: List[Int]
+    var asd_contacts: List[ASDZeroLengthContact]
+    var asd_contact_index: List[Int]
     var contact_friction: Bool
     var quad_index: List[Int]
     var up_quads: List[QuadUPAssemblyEntry]
@@ -347,6 +350,8 @@ struct SurfaceAssemblyCache(Movable):
         self.spatial_contact_index = []
         self.segment_contacts = []
         self.segment_contact_index = []
+        self.asd_contacts = []
+        self.asd_contact_index = []
         self.contact_friction = True
         self.quad_index = []
         self.up_quads = []
@@ -371,6 +376,7 @@ struct SurfaceAssemblyCache(Movable):
         materials: List[MaterialInput],
         node_offsets: List[Int],
         node_pool: List[Int],
+        ndm: Int,
     ):
         if len(indices) == 0:
             return
@@ -379,6 +385,7 @@ struct SurfaceAssemblyCache(Movable):
         self.zero_length_contact_index.resize(len(elements), -1)
         self.spatial_contact_index.resize(len(elements), -1)
         self.segment_contact_index.resize(len(elements), -1)
+        self.asd_contact_index.resize(len(elements), -1)
         self.up_quad_index.resize(len(elements), -1)
         self.up_brick_index.resize(len(elements), -1)
         for e in indices:
@@ -409,6 +416,44 @@ struct SurfaceAssemblyCache(Movable):
                         materials[elem.material],
                         self.pimy_definitions,
                         self.pdmy_definitions,
+                    )
+                )
+                continue
+            if elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex:
+                ref first = nodes[elem.node_index_1]
+                ref second = nodes[elem.node_index_2]
+                var dimension = ndm
+                var dofs = ContactNodeDofs(fill=0)
+                for i in range(elem.dof_count):
+                    dofs[i] = _elem_dof(elem, i)
+                var normal = ContactPoint3D(
+                    elem.contact_normal_x, elem.contact_normal_y, elem.contact_normal_z, 0.0
+                )
+                if (
+                    sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2])
+                    < 1.0e-6
+                ):
+                    abort("zeroLengthContactASDimplex orientation vector is too small")
+                var gap = ContactPoint3D(
+                    second.x - first.x,
+                    second.y - first.y,
+                    second.z - first.z if dimension == 3 else 0.0,
+                    0.0,
+                )
+                self.zero_length_contact_elements.append(e)
+                self.asd_contact_index[e] = len(self.asd_contacts)
+                self.asd_contacts.append(
+                    ASDZeroLengthContact(
+                        dofs^,
+                        dimension,
+                        first.ndf,
+                        elem.dof_count,
+                        normal,
+                        gap,
+                        elem.contact_normal_stiffness,
+                        elem.contact_tangential_stiffness,
+                        elem.contact_friction_ratio,
+                        elem.contact_implex,
                     )
                 )
                 continue
@@ -578,8 +623,17 @@ struct SurfaceAssemblyCache(Movable):
             entry.apply_body_factors(x_factor, y_factor)
 
     def evaluate_zero_length_contact(
-        mut self, element: Int, u: List[Float64], tangent: Bool, mut matrix: List[Float64]
+        mut self,
+        element: Int,
+        u: List[Float64],
+        tangent: Bool,
+        mut matrix: List[Float64],
+        initial: Bool = False,
     ) -> ZeroLengthContactVector:
+        if self.asd_contact_index[element] >= 0:
+            return self.asd_contacts[self.asd_contact_index[element]].evaluate(
+                u, tangent, matrix, initial
+            )
         if self.spatial_contact_index[element] >= 0:
             return self.spatial_contacts[self.spatial_contact_index[element]].evaluate(
                 u, tangent, matrix
@@ -595,7 +649,15 @@ struct SurfaceAssemblyCache(Movable):
             u, tangent, matrix
         )
 
+    def asd_contact_response(self, element: Int, kind: String) -> List[Float64]:
+        return self.asd_contacts[self.asd_contact_index[element]].response(kind)
+
+    def committed_asd_contact_force(self, element: Int) -> List[Float64]:
+        return self.asd_contacts[self.asd_contact_index[element]].global_force_response()
+
     def commit_zero_length_contacts(mut self, u: List[Float64]):
+        for i in range(len(self.asd_contacts)):
+            self.asd_contacts[i].commit(u)
         for i in range(len(self.segment_contacts)):
             self.segment_contacts[i].commit(u)
         for i in range(len(self.zero_length_contacts)):

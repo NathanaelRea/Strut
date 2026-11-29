@@ -2588,6 +2588,8 @@ def run_case_input(
                         force_basic_counts,
                         force_basic_q,
                         frame3d_scratch,
+                        shell_cache,
+                        rec.local_element_response,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     var file_path = output_file_path(out_dir, filename)
@@ -2738,6 +2740,8 @@ def run_case_input(
                         force_basic_counts,
                         force_basic_q,
                         frame3d_scratch,
+                        shell_cache,
+                        rec.local_element_response,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     _update_envelope(

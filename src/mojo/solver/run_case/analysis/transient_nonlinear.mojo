@@ -199,6 +199,7 @@ def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Boo
             elem.type_tag == ElementTypeTag.ZeroLengthContact2D
             or elem.type_tag == ElementTypeTag.ZeroLengthContact3D
             or elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex
         ):
             return True
         if (
@@ -4279,6 +4280,8 @@ def run_transient_nonlinear(
                         force_basic_counts,
                         force_basic_q,
                         force_beam_column3d_scratch,
+                        shell_cache,
+                        rec.local_element_response,
                         velocity=v,
                     )
                     var out_values = _select_element_recorder_dofs(values, rec, recorder_dofs_pool)
@@ -4491,6 +4494,8 @@ def run_transient_nonlinear(
                         force_basic_counts,
                         force_basic_q,
                         force_beam_column3d_scratch,
+                        shell_cache,
+                        rec.local_element_response,
                         velocity=v,
                     )
                     var file_index = recorder_element_file_indices[elem_file_index_offset + eidx]

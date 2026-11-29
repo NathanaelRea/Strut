@@ -391,6 +391,7 @@ struct _SurfaceComputeContext(ImplicitlyCopyable):
     var materials: Pointer[MaterialInput, ImmUntrackedOrigin]
     var displacements: Pointer[List[Float64], ImmUntrackedOrigin]
     var tangent: Bool
+    var initial: Bool
 
 
 def _compute_surface_element(
@@ -435,8 +436,9 @@ def _compute_surface_element(
     elif (
         elem.type_tag == ElementTypeTag.ZeroLengthContact2D
         or elem.type_tag == ElementTypeTag.ZeroLengthContact3D
+        or elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex
     ):
-        var local_force = cache.evaluate_zero_length_contact(e, u, tangent, flat)
+        var local_force = cache.evaluate_zero_length_contact(e, u, tangent, flat, ctx.initial)
         for a in range(elem.dof_count):
             force[unsafe_offset=a] = local_force[a]
     elif elem.type_tag == ElementTypeTag.BeamContact2D:
@@ -501,6 +503,7 @@ def _assemble_quad_family[
     mut K: List[List[Float64]],
     mut F_int: List[Float64],
     mut runtime_metrics: RuntimeProfileMetrics,
+    initial: Bool = False,
 ):
     var length = len(indices)
     if length == 0:
@@ -521,6 +524,7 @@ def _assemble_quad_family[
         unsafe_untrack(materials_by_id.unsafe_ptr()),
         unsafe_untrack(Pointer(to=u)),
         tangent,
+        initial,
     )
     ref work = cache.quad_work
     var batch_size = work.capacity
@@ -590,6 +594,7 @@ def _assemble_surface_native_soa_indices[
     mut backend: S,
     mut F_int: List[Float64],
     mut runtime_metrics: RuntimeProfileMetrics,
+    initial: Bool = False,
 ) raises:
     var K: List[List[Float64]] = []
     _assemble_quad_family[S, False](
@@ -612,6 +617,7 @@ def _assemble_surface_native_soa_indices[
         K,
         F_int,
         runtime_metrics,
+        initial,
     )
 
     shell_cache.continuum.assemble_native[S](elem_free_offsets, elem_free_pool, u, backend, F_int)
@@ -747,6 +753,7 @@ def _assemble_surface_element(
     if (
         elem.type_tag == ElementTypeTag.ZeroLengthContact2D
         or elem.type_tag == ElementTypeTag.ZeroLengthContact3D
+        or elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex
     ):
         var flat: List[Float64] = []
         var force = shell_cache.evaluate_zero_length_contact(e, u, True, flat)

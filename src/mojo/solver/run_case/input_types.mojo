@@ -675,6 +675,8 @@ struct ElementInput(Copyable, Movable):
     var contact_friction_ratio: Float64
     var contact_normal_x: Float64
     var contact_normal_y: Float64
+    var contact_normal_z: Float64
+    var contact_implex: Bool
     var contact_secondary_count: Int
     var contact_direction: Int
     var contact_cohesion: Float64
@@ -816,6 +818,8 @@ struct ElementInput(Copyable, Movable):
         self.contact_friction_ratio = 0.0
         self.contact_normal_x = 0.0
         self.contact_normal_y = 0.0
+        self.contact_normal_z = 0.0
+        self.contact_implex = False
         self.contact_secondary_count = 0
         self.contact_direction = 0
         self.contact_cohesion = 0.0
@@ -1498,6 +1502,7 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
     var integration_point: Int
     var stress_components: Int
     var wall_response: String
+    var local_element_response: String
     var type_tag: Int
     var output: String
     var start_stage: Int
@@ -1524,6 +1529,7 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
         self.integration_point = 0
         self.stress_components = 0
         self.wall_response = ""
+        self.local_element_response = ""
         self.type_tag = RecorderTypeTag.Unknown
         self.output = ""
         self.start_stage = 0
@@ -1661,6 +1667,8 @@ def element_type_tag(type_name: String) -> Int:
         return ElementTypeTag.QuadUP
     if continuum_nodes(type_name) > 0:
         return ElementTypeTag.Continuum
+    if type_name == "zeroLengthContactASDimplex":
+        return ElementTypeTag.ZeroLengthContactASDimplex
     if type_name == "zeroLengthContactNTS2D":
         return ElementTypeTag.ZeroLengthContactNTS2D
     if type_name == "zeroLengthContact3D":
@@ -4500,6 +4508,27 @@ def parse_case_input_native_from_source(
         parsed.id = _json_get_int(doc, elem, "id", 0)
         parsed.type = _json_get_string(doc, elem, "type", "")
         var nodes = _json_require_key(doc, elem, "nodes")
+        if parsed.type == "zeroLengthContactASDimplex":
+            if _json_expect_array_len(doc, nodes, "zeroLengthContactASDimplex nodes") != 2:
+                abort("zeroLengthContactASDimplex requires two nodes")
+            parsed.contact_normal_stiffness = _required_material_param(doc, elem, "Kn")
+            parsed.contact_tangential_stiffness = _required_material_param(doc, elem, "Kt")
+            parsed.contact_friction_ratio = _required_material_param(doc, elem, "mu")
+            parsed.contact_implex = _json_get_int(doc, elem, "intType", 0) == 1
+            parsed.contact_normal_x = 1.0
+            var normal = _json_key(doc, elem, "orient")
+            if _json_has_value(doc, normal):
+                if _json_expect_array_len(doc, normal, "zeroLengthContactASDimplex orient") != 3:
+                    abort("zeroLengthContactASDimplex requires a three-component orientation")
+                parsed.contact_normal_x = _json_number_value(
+                    doc, doc.array_item(normal, 0), "contact orientation"
+                )
+                parsed.contact_normal_y = _json_number_value(
+                    doc, doc.array_item(normal, 1), "contact orientation"
+                )
+                parsed.contact_normal_z = _json_number_value(
+                    doc, doc.array_item(normal, 2), "contact orientation"
+                )
         if parsed.type == "zeroLengthContact3D":
             if _json_expect_array_len(doc, nodes, "zeroLengthContact3D nodes") != 2:
                 abort("zeroLengthContact3D requires two nodes")
@@ -4814,7 +4843,7 @@ def parse_case_input_native_from_source(
         if parsed.type == "SFI_MVLEM":
             parsed.do_rayleigh = True
         var orient = _json_key(doc, elem, "orient")
-        if _json_has_value(doc, orient):
+        if parsed.type != "zeroLengthContactASDimplex" and _json_has_value(doc, orient):
             var x_vals = _json_key(doc, orient, "x")
             if _json_has_value(doc, x_vals):
                 var x_count = _json_expect_array_len(doc, x_vals, "element orient x")
@@ -5287,6 +5316,7 @@ def parse_case_input_native_from_source(
                 parsed.integration_point = _json_get_int(doc, rec, "panel", 1) - 1
             elif parsed.type_tag == RecorderTypeTag.ElementLocalForce:
                 parsed.output = _json_get_string(doc, rec, "output", "element_local_force")
+                parsed.local_element_response = _json_get_string(doc, rec, "response", "")
             elif parsed.type_tag == RecorderTypeTag.ElementBasicForce:
                 parsed.material_stress = (
                     _json_get_string(doc, rec, "truss_response", "") == "material"

@@ -5393,6 +5393,43 @@ class TclStrutBuilder:
         if not args:
             raise self._error("element type is required", "element", args)
         element_type = self._normalize_alias("element", args[0])
+        if element_type == "zeroLengthContactASDimplex":
+            if len(args) < 7:
+                raise self._error(
+                    "zeroLengthContactASDimplex expects tag i j Kn Kt mu ?-orient x y z? ?-intType mode?",
+                    "element",
+                    args,
+                )
+            element = {
+                "id": int(args[1]),
+                "type": element_type,
+                "nodes": list(map(int, args[2:4])),
+                "Kn": float(args[4]),
+                "Kt": float(args[5]),
+                "mu": float(args[6]),
+            }
+            index = 7
+            while index < len(args):
+                option = args[index]
+                index += 1
+                if option == "-orient":
+                    if index + 3 > len(args):
+                        raise self._error(
+                            "contact orientation requires three components",
+                            "element",
+                            args,
+                        )
+                    element["orient"] = list(map(float, args[index : index + 3]))
+                    index += 3
+                elif option == "-intType":
+                    if index == len(args):
+                        raise self._error(
+                            "missing contact integration type", "element", args
+                        )
+                    element["intType"] = int(args[index])
+                    index += 1
+            self.elements.append(element)
+            return ""
         if element_type == "zeroLengthContactNTS2D":
             if (
                 len(args) < 12
@@ -6966,6 +7003,25 @@ class TclStrutBuilder:
                 rec_type = "element_force"
             elif kind in {"localForce", "localForces"}:
                 rec_type = "element_local_force"
+            elif kind in {
+                "localForceImplex",
+                "localForcesImplex",
+                "localDisplacement",
+                "localDispJump",
+                "displacement",
+                "dispJump",
+                "slip",
+                "slipMultiplier",
+                "normalContactForce",
+                "NormalContactForce",
+                "tangentialContactForce",
+                "TangentialContactForce",
+                "cres",
+            } and all(
+                element_by_id[tag]["type"] == "zeroLengthContactASDimplex"
+                for tag in elements
+            ):
+                rec_type = "element_local_force"
             elif (
                 kind == "axialForce" or tuple(remainder) == ("material", "stress")
             ) and all(
@@ -7058,6 +7114,11 @@ class TclStrutBuilder:
                     "material",
                 }:
                     recorder["truss_response"] = kind
+                if (
+                    rec_type == "element_local_force"
+                    and element_by_id[elem_id]["type"] == "zeroLengthContactASDimplex"
+                ):
+                    recorder["response"] = kind
                 if elem_dofs:
                     recorder["dofs"] = list(elem_dofs)
                 if "precision" in options:

@@ -1066,9 +1066,14 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
                 dof_flag = f"-dof {' '.join(str(d) for d in rec['dofs'])} "
             for elem_id in rec["elements"]:
                 filename = f"{output}_ele{elem_id}.out"
-                f.write(
-                    f"recorder Element -file {filename} -ele {elem_id} {dof_flag}localForce\n"
-                )
+                if "response" in rec:
+                    f.write(
+                        f"recorder Element {precision_flag}-file {filename} {sampling}-ele {elem_id} {dof_flag}{rec['response']}\n"
+                    )
+                else:
+                    f.write(
+                        f"recorder Element -file {filename} -ele {elem_id} {dof_flag}localForce\n"
+                    )
         elif rec_type == "element_basic_force":
             output = rec.get("output", "element_basic_force")
             dof_flag = ""
@@ -2208,6 +2213,17 @@ def main():
 
         # Elements (elasticBeamColumn2d, truss, zeroLength, zeroLengthSection, twoNodeLink, fourNodeQuad/bbarQuad, shell)
         for elem in elements:
+            if elem["type"] == "zeroLengthContactASDimplex":
+                cmd = (
+                    f"element zeroLengthContactASDimplex {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{elem['Kn']} {elem['Kt']} {elem['mu']}"
+                )
+                if "orient" in elem:
+                    cmd += f" -orient {_format_list(elem['orient'])}"
+                if "intType" in elem:
+                    cmd += f" -intType {elem['intType']}"
+                f.write(cmd + "\n")
+                continue
             if elem["type"] == "zeroLengthContactNTS2D":
                 secondary = elem["secondary_count"]
                 primary = len(elem["nodes"]) - secondary
@@ -2603,10 +2619,13 @@ def main():
                     load_map = {}
                     for load in loads:
                         node_id = load["node"]
-                        vec = load_map.setdefault(node_id, [0.0] * ndf)
+                        node_ndf = node_by_id.get(node_id, {}).get("ndf", ndf)
+                        vec = load_map.setdefault(node_id, [0.0] * node_ndf)
                         dof = load["dof"]
-                        if dof < 1 or dof > ndf:
-                            raise ValueError(f"load dof {dof} out of range 1..{ndf}")
+                        if dof < 1 or dof > node_ndf:
+                            raise ValueError(
+                                f"load dof {dof} out of range 1..{node_ndf}"
+                            )
                         vec[dof - 1] += load["value"]
                     for node_id, vec in load_map.items():
                         f.write(f"  load {node_id} {' '.join(str(v) for v in vec)}\n")
@@ -2768,11 +2787,12 @@ def main():
                             load_map = {}
                             for load in stage_loads:
                                 node_id = load["node"]
-                                vec = load_map.setdefault(node_id, [0.0] * ndf)
+                                node_ndf = node_by_id.get(node_id, {}).get("ndf", ndf)
+                                vec = load_map.setdefault(node_id, [0.0] * node_ndf)
                                 dof = load["dof"]
-                                if dof < 1 or dof > ndf:
+                                if dof < 1 or dof > node_ndf:
                                     raise ValueError(
-                                        f"load dof {dof} out of range 1..{ndf}"
+                                        f"load dof {dof} out of range 1..{node_ndf}"
                                     )
                                 vec[dof - 1] += load["value"]
                             for node_id, vec in load_map.items():
@@ -2817,13 +2837,15 @@ def main():
                         f.write(f"pattern Plain {active_constant_tag} Constant {{\n")
                         constant_nodes = {}
                         for load in stage_constants[0]:
+                            node_id = load["node"]
+                            node_ndf = node_by_id.get(node_id, {}).get("ndf", ndf)
                             dof = int(load["dof"])
-                            if not 1 <= dof <= ndf:
+                            if not 1 <= dof <= node_ndf:
                                 raise ValueError(
-                                    f"load dof {dof} out of range 1..{ndf}"
+                                    f"load dof {dof} out of range 1..{node_ndf}"
                                 )
                             values = constant_nodes.setdefault(
-                                load["node"], [0.0] * ndf
+                                node_id, [0.0] * node_ndf
                             )
                             values[dof - 1] += load["value"]
                         for node_id, values in constant_nodes.items():

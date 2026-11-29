@@ -2997,6 +2997,7 @@ def assemble_global_stiffness_and_internal_native_soa[
         backend,
         F_int,
         runtime_metrics,
+        initial_element_tangent,
     )
 
 
@@ -3762,6 +3763,7 @@ def _assemble_global_stiffness_and_internal_filtered[
             or elem_type == ElementTypeTag.ZeroLengthContact2D
             or elem_type == ElementTypeTag.ZeroLengthContact3D
             or elem_type == ElementTypeTag.ZeroLengthContactNTS2D
+            or elem_type == ElementTypeTag.ZeroLengthContactASDimplex
             or elem_type == ElementTypeTag.QuadUP
             or elem_type == ElementTypeTag.SSPBrickUP
             or elem_type == ElementTypeTag.Tri31

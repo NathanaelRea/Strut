@@ -137,6 +137,27 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** Reproduces the last-pair rule for the committed shear history.
 - **Tests:** `strut_parity_elem_zero_length_contact_nts2d_short` has one segment, so sliding is committed. `strut_parity_elem_zero_length_contact_nts2d_long` slides against an interior segment, so the final inactive pair prevents that update. Both compare the assembled global force.
 
+## zeroLengthContactASDimplex reads three orientation components in 2D
+
+- **Source:** `element/zeroLength/ZeroLengthContactASDimplex.cpp:140–149`.
+- **Effect:** The 2D option checks for at least two remaining arguments, then requests three floating-point values. The pinned executable rejects a two-component orientation.
+- **Strut:** Requires a three-component vector for explicit orientation in both dimensions.
+- **Tests:** The implicit and IMPL-EX cyclic fixtures use the accepted three-component planar input.
+
+## zeroLengthContactASDimplex returns a padded planar IMPL-EX force
+
+- **Source:** `element/zeroLength/ZeroLengthContactASDimplex.cpp:690–698,817–824`.
+- **Effect:** The planar `localForceImplex` response allocates a three-entry vector and fills the first two entries.
+- **Strut:** Emits the two planar components followed by zero.
+- **Tests:** `strut_parity_elem_zero_length_contact_asdimplex_implex` compares the padded predictor and the corrected local force.
+
+## zeroLengthContactASDimplex uses unit-step extrapolation in IMPL-EX
+
+- **Source:** `element/zeroLength/ZeroLengthContactASDimplex.cpp:989–996,1008–1018,1026–1027`.
+- **Effect:** The calculated time-step ratio is overwritten with one. The last compressive residual shear strength is retained when opening unless the near-zero-gap implicit fallback applies.
+- **Strut:** Extrapolates with a unit ratio and keeps the same residual-strength history.
+- **Tests:** The cyclic IMPL-EX and implicit fixtures drive plastic shear during reversals. The mixed-DOF case cycles through a geometric gap.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

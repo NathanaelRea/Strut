@@ -2645,6 +2645,8 @@ def run_static_nonlinear_load_control(
                             force_basic_counts,
                             force_basic_q,
                             force_beam_column3d_scratch,
+                            shell_cache,
+                            rec.local_element_response,
                         )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     if rec.type_tag == RecorderTypeTag.ElementLocalForce:
@@ -5455,6 +5457,8 @@ def run_static_nonlinear_displacement_control(
                             force_basic_counts,
                             force_basic_q,
                             force_beam_column3d_scratch,
+                            shell_cache,
+                            rec.local_element_response,
                         )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     if rec.type_tag == RecorderTypeTag.ElementLocalForce:

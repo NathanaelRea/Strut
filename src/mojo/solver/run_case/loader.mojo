@@ -2346,6 +2346,25 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 elem.solid_extra_nodes = nodes^
             elem.dof_count = ndf * elem.node_count
             continuum_indices.append(i)
+        elif elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex:
+            var count = 0
+            for node in [elem.node_index_1, elem.node_index_2]:
+                var dofs = typed_nodes[node].ndf
+                if ndm == 2:
+                    if dofs != 2 and dofs != 3:
+                        abort("planar zeroLengthContactASDimplex nodes require two or three DOFs")
+                elif ndm == 3:
+                    if dofs != 3 and dofs != 4 and dofs != 6:
+                        abort(
+                            "spatial zeroLengthContactASDimplex nodes require three, four, or six"
+                            " DOFs"
+                        )
+                else:
+                    abort("zeroLengthContactASDimplex requires two or three dimensions")
+                for d in range(dofs):
+                    _set_elem_dof(elem, count, node_dof_index(node, d + 1, ndf))
+                    count += 1
+            elem.dof_count = count
         elif elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D:
             if ndm != 2:
                 abort("zeroLengthContactNTS2D requires a planar model")
@@ -2645,6 +2664,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or elem.type_tag == ElementTypeTag.ZeroLengthContact2D
             or elem.type_tag == ElementTypeTag.ZeroLengthContact3D
             or elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex
         ):
             quad_elem_indices.append(e)
         elif elem.type_tag == ElementTypeTag.Shell:
@@ -3143,6 +3163,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         typed_materials_by_id,
         elem_node_offsets,
         elem_node_pool,
+        ndm,
     )
     shell_cache.continuum.prepare(
         continuum_indices,
@@ -3251,6 +3272,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or elem.type_tag == ElementTypeTag.ZeroLengthContact2D
             or elem.type_tag == ElementTypeTag.ZeroLengthContact3D
             or elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex
         ):
             continue
         if elem.type_tag == ElementTypeTag.Tri31:
