@@ -35,10 +35,11 @@ struct IMKSide(ImplicitlyCopyable, Movable):
     var deterioration: Float64
 
     def __init__(out self, values: List[Float64], start: Int, stiffness: Float64, damage: Float64):
-        var pre_cap = abs(values[start])
-        var post_cap = abs(values[start + 1])
-        self.ultimate_strain = abs(values[start + 2])
-        var force = abs(values[start + 3])
+        var negative = start == 7
+        var pre_cap = abs(values[start]) if negative else values[start]
+        var post_cap = abs(values[start + 1]) if negative else values[start + 1]
+        self.ultimate_strain = abs(values[start + 2]) if negative else values[start + 2]
+        var force = abs(values[start + 3]) if negative else values[start + 3]
         self.initial_yield_force = force
         self.yield_point = IMKPoint(force / stiffness, force)
         var cap_force = force * values[start + 4]
@@ -229,9 +230,9 @@ struct IMKHistory(ImplicitlyCopyable, Movable):
                 return self.stiffness * strain
         if self.trial.branch == 1:
             if previous.stress > 0.0 and strain > self.trial.positive.local_peak.strain:
-                self._resume_reloading(self.trial.positive, 1.0, 0)
+                self._resume_reloading(True)
             elif previous.stress < 0.0 and strain < -self.trial.negative.local_peak.strain:
-                self._resume_reloading(self.trial.negative, -1.0, 10)
+                self._resume_reloading(False)
             else:
                 return elastic_force
         var positive = self.trial.branch < 10
@@ -277,7 +278,10 @@ struct IMKHistory(ImplicitlyCopyable, Movable):
         )
         return direction * (anchor.stress + self.trial.reload * (x - anchor.strain))
 
-    def _resume_reloading(mut self, side: IMKSide, direction: Float64, offset: Int):
+    def _resume_reloading(mut self, positive: Bool):
+        var side = self.trial.positive if positive else self.trial.negative
+        var direction = 1.0 if positive else -1.0
+        var offset = 0 if positive else 10
         var pinch = IMKPoint(
             direction * self.trial.pinch.strain, direction * self.trial.pinch.stress
         )

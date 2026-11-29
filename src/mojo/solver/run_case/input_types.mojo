@@ -2009,6 +2009,23 @@ def _required_material_param(doc: JsonDocument, params: Int, key: StringSpan) ra
     return _json_number_value(doc, _json_require_key(doc, params, key), String(key))
 
 
+def _read_material_values(
+    doc: JsonDocument, params: Int, kind: String, expected: Int, alternate: Int = -1
+) raises -> List[Float64]:
+    var values_node = _json_key(doc, params, "values")
+    var count = _json_expect_array_len(doc, values_node, kind + " values")
+    if count != expected and count != alternate:
+        if alternate >= 0:
+            raise Error(
+                kind + " expects " + String(expected) + " or " + String(alternate) + " values"
+            )
+        raise Error(kind + " expects " + String(expected) + " values")
+    var values = List[Float64](capacity=count)
+    for i in range(count):
+        values.append(_json_number_value(doc, doc.array_item(values_node, i), kind))
+    return values^
+
+
 def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises -> UniMaterialDef:
     if kind == "ElasticMultiLinear" or kind == "MultiLinear":
         var strains = _json_key(doc, params, "strains")
@@ -2064,13 +2081,7 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
             definition.p4 = 1.0
         return definition^
     if kind == "Pinching4":
-        var values_node = _json_key(doc, params, "values")
-        var count = _json_expect_array_len(doc, values_node, "Pinching4 values")
-        if count != 27 and count != 38:
-            raise Error("Pinching4 expects 27 symmetric or 38 asymmetric numeric parameters")
-        var values = List[Float64](capacity=count)
-        for i in range(count):
-            values.append(_json_number_value(doc, doc.array_item(values_node, i), "Pinching4"))
+        var values = _read_material_values(doc, params, kind, 27, 38)
         var mode = _json_get_string(doc, params, "damage", "")
         if mode != "cycle" and mode != "energy":
             raise Error("Pinching4 damage must be cycle or energy")
@@ -2085,16 +2096,8 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
         definition.parameters = ArcPointer(values^)
         return definition^
     if kind == "ReinforcingSteel":
-        var values_node = _json_key(doc, params, "values")
-        var count = _json_expect_array_len(doc, values_node, "ReinforcingSteel values")
-        if count != 6 and count != 19:
-            raise Error("ReinforcingSteel expects six base values or 19 normalized values")
-        var values = List[Float64](capacity=19)
-        for i in range(count):
-            values.append(
-                _json_number_value(doc, doc.array_item(values_node, i), "ReinforcingSteel")
-            )
-        if count == 6:
+        var values = _read_material_values(doc, params, kind, 6, 19)
+        if len(values) == 6:
             var defaults: List[Float64] = [
                 0.0,
                 0.0,
@@ -2154,13 +2157,7 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
             0.0,
         )
     if kind == "Steel4":
-        var values_node = _json_key(doc, params, "values")
-        var count = _json_expect_array_len(doc, values_node, "Steel4 values")
-        if count != 25:
-            raise Error("Steel4 expects 25 parameters")
-        var values = List[Float64](capacity=count)
-        for i in range(count):
-            values.append(_json_number_value(doc, doc.array_item(values_node, i), "Steel4"))
+        var values = _read_material_values(doc, params, kind, 25)
         var definition = UniMaterialDef(UniMaterialTypeTag.Steel4, values[1], 0.0, 0.0, 0.0)
         definition.parameters = ArcPointer(values^)
         return definition^
@@ -2195,37 +2192,19 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
             0.0,
         )
     if kind == "HystereticSM":
-        var values_node = _json_key(doc, params, "values")
-        var count = _json_expect_array_len(doc, values_node, "HystereticSM values")
-        if count != 37:
-            raise Error("HystereticSM expects 37 parameters")
-        var values = List[Float64](capacity=count)
-        for i in range(count):
-            values.append(_json_number_value(doc, doc.array_item(values_node, i), "HystereticSM"))
+        var values = _read_material_values(doc, params, kind, 37)
         var definition = UniMaterialDef(
             UniMaterialTypeTag.HystereticSM, values[0] / values[1], 0.0, 0.0, 0.0
         )
         definition.parameters = ArcPointer(values^)
         return definition^
     if kind == "IMKBilin":
-        var values_node = _json_key(doc, params, "values")
-        var count = _json_expect_array_len(doc, values_node, "IMKBilin values")
-        if count != 21:
-            raise Error("IMKBilin expects 21 parameters")
-        var values = List[Float64](capacity=count)
-        for i in range(count):
-            values.append(_json_number_value(doc, doc.array_item(values_node, i), "IMKBilin"))
+        var values = _read_material_values(doc, params, kind, 21)
         var definition = UniMaterialDef(UniMaterialTypeTag.IMKBilin, values[0], 0.0, 0.0, 0.0)
         definition.parameters = ArcPointer(values^)
         return definition^
     if kind == "IMKPinching":
-        var values_node = _json_key(doc, params, "values")
-        var count = _json_expect_array_len(doc, values_node, "IMKPinching values")
-        if count != 25:
-            raise Error("IMKPinching expects 25 parameters")
-        var values = List[Float64](capacity=count)
-        for i in range(count):
-            values.append(_json_number_value(doc, doc.array_item(values_node, i), "IMKPinching"))
+        var values = _read_material_values(doc, params, kind, 25)
         var definition = UniMaterialDef(UniMaterialTypeTag.IMKPinching, values[0], 0.0, 0.0, 0.0)
         definition.parameters = ArcPointer(values^)
         return definition^

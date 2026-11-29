@@ -823,7 +823,7 @@ struct ReinforcingSteelHistory(ImplicitlyCopyable, Movable):
                 result += self.solve_mp_curve()
                 self.trial_plastic_strains[2] = 0.0
                 self.trial_branch = 3
-                self.rule_3(result)
+                _ = self.rule_3(result)
             elif strain - self.natural_yield_strain > -self.zero_tolerance:
                 var minimum: Float64
                 self.curve.start_strain = self.committed_strain
@@ -868,13 +868,13 @@ struct ReinforcingSteelHistory(ImplicitlyCopyable, Movable):
                 result += self.solve_mp_curve()
                 self.trial_plastic_strains[2] = 0.0
                 self.trial_branch = 3
-                self.rule_3(result)
+                _ = self.rule_3(result)
             elif strain > -self.zero_tolerance:
                 self.trial_stress = self.backbone_stress(strain)
                 self.trial_tangent = self.backbone_tangent(strain)
             else:
                 self.trial_branch = 2
-                self.rule_2(result)
+                _ = self.rule_2(result)
         else:
             self.trial_stress = self.backbone_stress(strain)
             self.trial_tangent = self.backbone_tangent(strain)
@@ -939,7 +939,7 @@ struct ReinforcingSteelHistory(ImplicitlyCopyable, Movable):
                 result += self.solve_mp_curve()
                 self.trial_plastic_strains[2] = 0.0
                 self.trial_branch = 4
-                self.rule_4(result)
+                _ = self.rule_4(result)
             elif strain + self.natural_yield_strain < self.zero_tolerance:
                 var maximum: Float64
                 self.curve.start_strain = self.committed_strain
@@ -983,13 +983,13 @@ struct ReinforcingSteelHistory(ImplicitlyCopyable, Movable):
                 result += self.solve_mp_curve()
                 self.trial_plastic_strains[2] = 0.0
                 self.trial_branch = 4
-                self.rule_4(result)
+                _ = self.rule_4(result)
             elif strain < self.zero_tolerance:
                 self.trial_stress = self.backbone_stress(strain)
                 self.trial_tangent = self.backbone_tangent(strain)
             else:
                 self.trial_branch = 1
-                self.rule_1(result)
+                _ = self.rule_1(result)
         else:
             self.trial_stress = self.backbone_stress(strain)
             self.trial_tangent = self.backbone_tangent(strain)
@@ -1047,12 +1047,12 @@ struct ReinforcingSteelHistory(ImplicitlyCopyable, Movable):
             result += self.solve_mp_curve()
             self.trial_plastic_strains[3] = 0.0
             self.trial_branch = 5
-            self.rule_5(result)
+            _ = self.rule_5(result)
         else:
             if self.trial_strain - self.curve.end_strain <= self.zero_tolerance:
                 self.trial_plastic_strains[1] = self.trial_plastic_strains[2]
                 self.trial_branch = 2
-                self.rule_2(result)
+                _ = self.rule_2(result)
             else:
                 self.trial_stress = self.mp_stress(self.trial_strain)
                 self.trial_tangent = self.mp_tangent(self.trial_strain)
@@ -1110,12 +1110,12 @@ struct ReinforcingSteelHistory(ImplicitlyCopyable, Movable):
             result += self.solve_mp_curve()
             self.trial_plastic_strains[3] = 0.0
             self.trial_branch = 6
-            self.rule_6(result)
+            _ = self.rule_6(result)
         else:
             if self.trial_strain - self.curve.end_strain >= -self.zero_tolerance:
                 self.trial_plastic_strains[0] = self.trial_plastic_strains[2]
                 self.trial_branch = 1
-                self.rule_1(result)
+                _ = self.rule_1(result)
             else:
                 self.trial_stress = self.mp_stress(self.trial_strain)
                 self.trial_tangent = self.mp_tangent(self.trial_strain)
@@ -1195,7 +1195,7 @@ struct ReinforcingSteelHistory(ImplicitlyCopyable, Movable):
             result += self.solve_mp_curve()
             self.trial_plastic_strains[4] = 0.0
             self.trial_branch = 7
-            self.rule_7(result)
+            _ = self.rule_7(result)
         else:
             if self.trial_strain - self.curve.end_strain >= -self.zero_tolerance:
                 self.trial_fatigue -= self.fatigue_damage(self.trial_plastic_strains[3])
@@ -1207,7 +1207,7 @@ struct ReinforcingSteelHistory(ImplicitlyCopyable, Movable):
                 self.trial_fatigue += self.fatigue_damage(plastic)
                 self.cumulative_plastic_strain += plastic
                 self.trial_branch = 1
-                self.rule_1(result)
+                _ = self.rule_1(result)
             else:
                 self.trial_stress = self.mp_stress(self.trial_strain)
                 self.trial_tangent = self.mp_tangent(self.trial_strain)
@@ -1287,7 +1287,7 @@ struct ReinforcingSteelHistory(ImplicitlyCopyable, Movable):
             result += self.solve_mp_curve()
             self.trial_plastic_strains[4] = 0.0
             self.trial_branch = 8
-            self.rule_8(result)
+            _ = self.rule_8(result)
         else:
             if self.trial_strain - self.curve.end_strain <= self.zero_tolerance:
                 self.trial_fatigue -= self.fatigue_damage(self.trial_plastic_strains[3])
@@ -1299,7 +1299,7 @@ struct ReinforcingSteelHistory(ImplicitlyCopyable, Movable):
                 self.trial_fatigue += self.fatigue_damage(plastic)
                 self.cumulative_plastic_strain += plastic
                 self.trial_branch = 2
-                self.rule_2(result)
+                _ = self.rule_2(result)
             else:
                 self.trial_stress = self.mp_stress(self.trial_strain)
                 self.trial_tangent = self.mp_tangent(self.trial_strain)
@@ -1336,7 +1336,7 @@ struct ReinforcingSteelHistory(ImplicitlyCopyable, Movable):
             self.reversal_strain = self.curve.start_strain
             self.trial_plastic_strains[5] = 0.0
             self.trial_branch = 9
-            self.rule_9(result)
+            _ = self.rule_9(result)
         else:
             if self.trial_strain - self.curve.end_strain <= self.zero_tolerance:
                 self.trial_fatigue -= self.fatigue_damage(self.trial_plastic_strains[4])
@@ -1394,7 +1394,7 @@ struct ReinforcingSteelHistory(ImplicitlyCopyable, Movable):
                 )
                 result += self.solve_mp_curve()
                 self.trial_branch = 3
-                self.rule_3(result)
+                _ = self.rule_3(result)
             else:
                 self.trial_stress = self.mp_stress(self.trial_strain)
                 self.trial_tangent = self.mp_tangent(self.trial_strain)
@@ -1431,7 +1431,7 @@ struct ReinforcingSteelHistory(ImplicitlyCopyable, Movable):
             self.reversal_strain = self.curve.start_strain
             self.trial_plastic_strains[5] = 0.0
             self.trial_branch = 10
-            self.rule_10(result)
+            _ = self.rule_10(result)
         else:
             if self.trial_strain - self.curve.end_strain >= -self.zero_tolerance:
                 self.trial_fatigue -= self.fatigue_damage(self.trial_plastic_strains[4])
@@ -1489,7 +1489,7 @@ struct ReinforcingSteelHistory(ImplicitlyCopyable, Movable):
                 )
                 result += self.solve_mp_curve()
                 self.trial_branch = 4
-                self.rule_4(result)
+                _ = self.rule_4(result)
             else:
                 self.trial_stress = self.mp_stress(self.trial_strain)
                 self.trial_tangent = self.mp_tangent(self.trial_strain)
@@ -1529,7 +1529,7 @@ struct ReinforcingSteelHistory(ImplicitlyCopyable, Movable):
             self.trial_branch += 2
             self.branch_memory = (self.trial_branch + 1) // 2
             self.trial_plastic_strains[self.branch_memory] = 0.0
-            self.rule_11(result)
+            _ = self.rule_11(result)
         else:
             if self.trial_strain - self.curve.end_strain >= -self.zero_tolerance:
                 self.branch_memory = (self.trial_branch + 1) // 2
@@ -1546,9 +1546,9 @@ struct ReinforcingSteelHistory(ImplicitlyCopyable, Movable):
                 self.trial_branch -= 4
                 self.load_curve(self.trial_branch)
                 if self.trial_branch == 5:
-                    self.rule_5(result)
+                    _ = self.rule_5(result)
                 else:
-                    self.rule_9(result)
+                    _ = self.rule_9(result)
             else:
                 self.trial_stress = self.mp_stress(self.trial_strain)
                 self.trial_tangent = self.mp_tangent(self.trial_strain)
@@ -1593,7 +1593,7 @@ struct ReinforcingSteelHistory(ImplicitlyCopyable, Movable):
             self.trial_branch += 2
             self.branch_memory = (self.trial_branch + 1) // 2
             self.trial_plastic_strains[self.branch_memory] = 0.0
-            self.rule_12(result)
+            _ = self.rule_12(result)
         else:
             if self.trial_strain - self.curve.end_strain <= self.zero_tolerance:
                 self.branch_memory = (self.trial_branch + 1) // 2
@@ -1610,9 +1610,9 @@ struct ReinforcingSteelHistory(ImplicitlyCopyable, Movable):
                 self.trial_branch -= 4
                 self.load_curve(self.trial_branch)
                 if self.trial_branch == 6:
-                    self.rule_6(result)
+                    _ = self.rule_6(result)
                 else:
-                    self.rule_10(result)
+                    _ = self.rule_10(result)
             else:
                 self.trial_stress = self.mp_stress(self.trial_strain)
                 self.trial_tangent = self.mp_tangent(self.trial_strain)
@@ -1663,7 +1663,7 @@ struct ReinforcingSteelHistory(ImplicitlyCopyable, Movable):
                 self.trial_branch += 2
             self.branch_memory = (self.trial_branch + 1) // 2
             self.trial_plastic_strains[self.branch_memory] = 0.0
-            self.rule_9(result)
+            _ = self.rule_9(result)
         else:
             if self.trial_strain - self.curve.end_strain <= self.zero_tolerance:
                 self.branch_memory = (self.trial_branch + 1) // 2
@@ -1680,9 +1680,9 @@ struct ReinforcingSteelHistory(ImplicitlyCopyable, Movable):
                 self.trial_branch -= 4
                 self.load_curve(self.trial_branch)
                 if self.trial_branch == 7:
-                    self.rule_7(result)
+                    _ = self.rule_7(result)
                 else:
-                    self.rule_11(result)
+                    _ = self.rule_11(result)
             else:
                 self.trial_stress = self.mp_stress(self.trial_strain)
                 self.trial_tangent = self.mp_tangent(self.trial_strain)
@@ -1733,7 +1733,7 @@ struct ReinforcingSteelHistory(ImplicitlyCopyable, Movable):
                 self.trial_branch += 2
             self.branch_memory = (self.trial_branch + 1) // 2
             self.trial_plastic_strains[self.branch_memory] = 0.0
-            self.rule_10(result)
+            _ = self.rule_10(result)
         else:
             if self.trial_strain - self.curve.end_strain >= -self.zero_tolerance:
                 self.branch_memory = (self.trial_branch + 1) // 2
@@ -1750,9 +1750,9 @@ struct ReinforcingSteelHistory(ImplicitlyCopyable, Movable):
                 self.trial_branch -= 4
                 self.load_curve(self.trial_branch)
                 if self.trial_branch == 8:
-                    self.rule_8(result)
+                    _ = self.rule_8(result)
                 else:
-                    self.rule_12(result)
+                    _ = self.rule_12(result)
             else:
                 self.trial_stress = self.mp_stress(self.trial_strain)
                 self.trial_tangent = self.mp_tangent(self.trial_strain)
