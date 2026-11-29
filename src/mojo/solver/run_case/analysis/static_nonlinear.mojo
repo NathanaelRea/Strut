@@ -5321,11 +5321,11 @@ def run_static_nonlinear_displacement_control(
                         values = contact.contact_force()
                     else:
                         values = contact.primary_force()
-                    _append_output(
+                    _append_recorder_row(
                         static_output_files,
                         static_output_buffers,
                         rec.output + "_ele" + String(elem_id) + ".out",
-                        _format_values_line(values),
+                        values,
                     )
             elif rec.type_tag == RecorderTypeTag.ElementForce:
                 for eidx in range(rec.element_count):
