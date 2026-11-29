@@ -55,7 +55,7 @@ uv run scripts/run_tcl.py Example_1.tcl
 | nD materials | `ElasticIsotropic`, `ElasticCrossAnisotropic`, `DruckerPrager`, `PressureIndependMultiYield`, `PressureDependMultiYield`, `PressureDependMultiYield02`, `InitialStateAnalysisWrapper`, `ConcreteS`, `FSAM`, `ContactMaterial2D`, `PlateFiber`, `PlateFromPlaneStress`, `PlateRebar` |
 | Geometric transformations | `Linear`, `PDelta`, `Corotational` |
 | Analyses | static and transient, linear and nonlinear; staged; modal eigen; Rayleigh and modal damping; uniform and multiple-support excitation |
-| Integrators | `LoadControl`, `DisplacementControl`, `HSConstraint`, `Newmark` (D, V, A), `HHT`, `GeneralizedAlpha`, `TRBDF2` / `Bathe`, `BackwardEuler`, `Houbolt`, `WilsonTheta`, `Collocation`, `CentralDifference`, `ExplicitDifference`, `NewmarkExplicit`, `HHTExplicit`, `KRAlphaExplicit`, `AlphaOS`, `AlphaOSGeneralized` |
+| Integrators | `LoadControl`, `DisplacementControl`, `HSConstraint`, `ArcLength`, `ArcLength1`, `MinUnbalDispNorm`, `EQPath`, `Newmark` (D, V, A), `HHT`, `GeneralizedAlpha`, `TRBDF2` / `Bathe`, `BackwardEuler`, `Houbolt`, `WilsonTheta`, `Collocation`, `CentralDifference`, `ExplicitDifference`, `NewmarkExplicit`, `HHTExplicit`, `KRAlphaExplicit`, `AlphaOS`, `AlphaOSGeneralized` |
 | Algorithms | `Linear`, `Newton`, `ModifiedNewton` (also `-initial`), `NewtonLineSearch` (InitialInterpolated, Bisection, Secant, RegulaFalsi), `Broyden`, `BFGS` (also `-initial`, `-count`, and `-secant` with DisplacementControl or transient integrators), `KrylovNewton`, `SecantNewton`, `RaphsonNewton`, `PeriodicNewton`, `ExpressNewton`, `NewtonHallM` |
 | Convergence tests | `NormDispIncr`, `NormUnbalance`, `EnergyIncr`, `RelativeNormDispIncr`, `RelativeNormUnbalance`, `RelativeEnergyIncr`, `RelativeTotalNormDispIncr`, `FixedNumIter`, `NormDispAndUnbalance`, `NormDispOrUnbalance`, `MaxDispIncr` (JSON) |
 | Linear systems | `BandGeneral`, `BandSPD`, `ProfileSPD`, `SuperLU`, `UmfPack`, `FullGeneral`, `SparseSYM`, `Diagonal` (single-update transient analyses) |
@@ -64,7 +64,7 @@ uv run scripts/run_tcl.py Example_1.tcl
 
 Hand-derived strain histories verify `TensionOnly` because the pinned OpenSees 3.8.0 Tcl executable rejects the command.
 
-Not yet: `BFGS -secant` with LoadControl, `TripleFrictionPendulumX` (the pinned OpenSees 3.8.0 binary crashes), `elastomericBearingUFRP` (the 3.8.0 factory rejects its documented arguments), `FPBearingPTV`, arc-length integrators, variants such as `CentralDifferenceAlternative`, `CentralDifferenceNoDamping`, `AlphaOS_TP`, and `AlphaOSGeneralized_TP`, and `HystereticSM` limit-state recorders. OpenSees has many more element and material types than this list. Strut reports an unsupported command with a clear error instead of skipping it.
+Not yet: `BFGS -secant` with LoadControl, `TripleFrictionPendulumX` (the pinned OpenSees 3.8.0 binary crashes), `elastomericBearingUFRP` (the 3.8.0 factory rejects its documented arguments), `FPBearingPTV`, `DistributedDisplacementControl` and `LoadPath` (the 3.8.0 Tcl parser rejects them), variants such as `CentralDifferenceAlternative`, `CentralDifferenceNoDamping`, `AlphaOS_TP`, and `AlphaOSGeneralized_TP`, and `HystereticSM` limit-state recorders. OpenSees has many more element and material types than this list. Strut reports an unsupported command with a clear error instead of skipping it.
 
 ## Choosing a backend
 

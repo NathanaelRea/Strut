@@ -1,3 +1,4 @@
+from solver.run_case.analysis.min_unbal_disp_norm import MinUnbalDispNormState
 from solver.assembly.frame3d_scratch import Frame3dAssemblyScratch
 from json_native import JsonDocument, parse_json_native
 from sections import FiberSection2dDef, FiberSection3dDef
@@ -129,11 +130,14 @@ struct SessionProgress(Movable):
     var time: Float64
     var increment: Float64
     var iterations: Int
-    var displacement_increment: Float64
+    var displacement_increment: Optional[Float64]
     var displacement_iterations: Int
     var displacement_reference: List[Float64]
-    var hs_increment: Float64
-    var hs_reference: List[Float64]
+    var path_increment: Float64
+    var min_unbal_state: Optional[MinUnbalDispNormState]
+    var eq_path_step: List[Float64]
+    var eq_path_predictor: List[Float64]
+    var path_reference: List[Float64]
 
     # The staged dispatcher binds these borrows only for the duration of a
     # command. These fields are dereferenced only once bound. Model fields the drivers mutate are supplied by the caller.
@@ -162,11 +166,14 @@ struct SessionProgress(Movable):
         self.time = 0.0
         self.increment = 0.0
         self.iterations = 0
-        self.displacement_increment = 0.0
+        self.displacement_increment = None
         self.displacement_iterations = 0
         self.displacement_reference = []
-        self.hs_increment = 0.0
-        self.hs_reference = []
+        self.path_increment = 0.0
+        self.min_unbal_state = None
+        self.eq_path_step = []
+        self.eq_path_predictor = []
+        self.path_reference = []
         self.model = SessionBorrow[RunCaseState].unsafe_dangling()
         self.const_F = SessionBorrow[List[Float64]].unsafe_dangling()
         self.pattern_F = SessionBorrow[List[Float64]].unsafe_dangling()
@@ -176,11 +183,14 @@ struct SessionProgress(Movable):
         self.pattern_type_tag = PatternTypeTag.Plain
 
     def reset_static_integrator(mut self):
-        self.displacement_increment = 0.0
+        self.displacement_increment = None
         self.displacement_iterations = 0
         self.displacement_reference.clear()
-        self.hs_increment = 0.0
-        self.hs_reference.clear()
+        self.path_increment = 0.0
+        self.min_unbal_state = None
+        self.eq_path_step.clear()
+        self.eq_path_predictor.clear()
+        self.path_reference.clear()
 
     def bind_loads(
         mut self,

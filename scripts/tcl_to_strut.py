@@ -10,6 +10,21 @@ from pathlib import Path
 from time import time
 from typing import Any, Optional
 
+_BATCH_CONTINUATION_INTEGRATORS = {
+    "ArcLength",
+    "ArcLength1",
+    "MinUnbalDispNorm",
+    "EQPath",
+}
+_STATIC_PATH_INTEGRATORS = {
+    "DisplacementControl",
+    "HSConstraint",
+    "ArcLength",
+    "ArcLength1",
+    "MinUnbalDispNorm",
+    "EQPath",
+}
+
 _BRICK_TYPES = {"stdBrick", "bbarBrick", "SSPbrick", "Brick8N", "Brick27N"}
 _BEARING_TYPES = {
     "elastomericBearingPlasticity",
@@ -552,6 +567,7 @@ class TclStrutBuilder:
         self.analysis_type: Optional[str] = None
         self.current_time = 0.0
         self.load_control_has_run = False
+        self.static_path_has_run = False
         self.pending_time_reset = False
         self.initial_state_analysis = False
         self.pending_initial_state_reset: bool | None = None
@@ -1878,7 +1894,13 @@ class TclStrutBuilder:
         )
 
     def _can_merge_stage(self, stage: dict[str, Any]) -> bool:
-        if self.last_stage is None or stage.get("sample_before"):
+        if (
+            self.last_stage is None
+            or stage.get("sample_before")
+            or stage.get("resume_static_path") is False
+            or stage.get("refresh_static_reference")
+            or ("resume_static_path" in stage and "start_time" in stage["analysis"])
+        ):
             return False
         if self.recorders and self.recorders[-1].get("start_stage") == len(
             self.analysis_stages
@@ -2891,6 +2913,7 @@ class TclStrutBuilder:
         self.algorithm_options = None
         self.integrator = None
         self.load_control_has_run = False
+        self.static_path_has_run = False
         self.analysis_type = None
         self.transient_eigen_initialized = False
         self.current_time = 0.0
@@ -7076,10 +7099,9 @@ class TclStrutBuilder:
             for tag, pattern in self.plain_patterns.items()
             if pattern is primary or tag not in self.constant_patterns
         ]
-        displacement_control = stage["analysis"]["integrator"]["type"] in {
-            "DisplacementControl",
-            "HSConstraint",
-        }
+        displacement_control = (
+            stage["analysis"]["integrator"]["type"] in _STATIC_PATH_INTEGRATORS
+        )
         if len(active) > 1:
             primary = next(
                 (pattern for pattern in active if pattern.get("sp_constraints")),
@@ -7735,24 +7757,42 @@ class TclStrutBuilder:
             self.algorithm_options = options
         return ""
 
+    def _check_static_integrator_options(self, args: tuple[str, ...], start: int):
+        for token in args[start:]:
+            if re.match(r"-[a-zA-Z]", token):
+                raise self._error(
+                    f"unsupported {args[0]} option `{token}`; adaptive arguments are positional",
+                    "integrator",
+                    args,
+                )
+
     def _cmd_integrator(self, *args: str) -> str:
         if not args:
             raise self._error("integrator type is required", "integrator", args)
         self.load_control_has_run = False
+        self.static_path_has_run = False
         if args[0] == "LoadControl":
             if len(args) < 2:
                 raise self._error(
-                    "LoadControl expects one step size", "integrator", args
+                    "LoadControl expects dLambda ?Jd minLambda maxLambda?",
+                    "integrator",
+                    args,
                 )
-            integrator = {"type": "LoadControl", "step": float(args[1])}
-            if len(args) >= 3:
-                integrator["num_iter"] = int(float(args[2]))
-            if len(args) >= 4:
-                integrator["min_step"] = float(args[3])
-            if len(args) >= 5:
-                integrator["max_step"] = float(args[4])
-            if len(args) > 5:
-                integrator["extra_args"] = list(args[5:])
+            self._check_static_integrator_options(args, 2)
+            try:
+                integrator = {"type": "LoadControl", "step": float(args[1])}
+                if len(args) >= 5:
+                    integrator.update(
+                        num_iter=int(args[2]),
+                        min_step=float(args[3]),
+                        max_step=float(args[4]),
+                    )
+                if len(args) > 5:
+                    integrator["extra_args"] = list(args[5:])
+            except ValueError as exc:
+                raise self._error(
+                    "invalid LoadControl integrator arguments", "integrator", args
+                ) from exc
             self.integrator = integrator
             return ""
         if args[0] == "Newmark":
@@ -7819,25 +7859,100 @@ class TclStrutBuilder:
             }
             return ""
         if args[0] == "DisplacementControl":
-            if len(args) < 4:
+            initial_tangent = len(args) in {5, 8} and args[-1] == "-initial"
+            values = args[:-1] if initial_tangent else args
+            self._check_static_integrator_options(values, 4)
+            if len(values) < 4 or len(values) == 6:
                 raise self._error(
-                    "DisplacementControl expects node dof du", "integrator", args
+                    "DisplacementControl expects node dof dU ?Jd dUmin dUmax? ?-initial?",
+                    "integrator",
+                    args,
                 )
-            integrator = {
-                "type": "DisplacementControl",
-                "node": int(args[1]),
-                "dof": int(args[2]),
-                "du": float(args[3]),
-            }
-            if len(args) >= 5:
-                integrator["num_iter"] = int(float(args[4]))
-            if len(args) >= 6:
-                integrator["min_du"] = float(args[5])
-            if len(args) >= 7:
-                integrator["max_du"] = float(args[6])
-            if len(args) > 7:
-                integrator["extra_args"] = list(args[7:])
+            try:
+                integrator = {
+                    "type": "DisplacementControl",
+                    "node": int(values[1]),
+                    "dof": int(values[2]),
+                    "du": float(values[3]),
+                }
+                if len(values) >= 7:
+                    integrator.update(
+                        num_iter=int(values[4]),
+                        min_du=float(values[5]),
+                        max_du=float(values[6]),
+                        signed_bounds=True,
+                    )
+                if initial_tangent:
+                    integrator["initial_tangent"] = True
+                if len(values) > 7:
+                    integrator["extra_args"] = list(values[7:])
+            except ValueError as exc:
+                raise self._error(
+                    "invalid DisplacementControl integrator arguments",
+                    "integrator",
+                    args,
+                ) from exc
             self.integrator = integrator
+            return ""
+        if args[0] in {"ArcLength", "ArcLength1"}:
+            if len(args) != 3:
+                raise self._error(
+                    f"{args[0]} expects arcLength alpha", "integrator", args
+                )
+            try:
+                length, alpha = map(float, args[1:])
+            except ValueError as exc:
+                raise self._error(
+                    f"{args[0]} expects numeric arcLength and alpha", "integrator", args
+                ) from exc
+            self.integrator = {"type": args[0], "arc_length": length, "alpha": alpha}
+            return ""
+        if args[0] == "MinUnbalDispNorm":
+            use_determinant = args[-1] in {"-det", "-determinant"}
+            values = args[1:-1] if use_determinant else args[1:]
+            if use_determinant and len(values) != 4:
+                raise self._error(
+                    "MinUnbalDispNorm requires Jd minLambda maxLambda before -det",
+                    "integrator",
+                    args,
+                )
+            if len(values) not in {1, 4}:
+                raise self._error(
+                    "MinUnbalDispNorm expects dlambda1 ?Jd minLambda maxLambda? ?-det?",
+                    "integrator",
+                    args,
+                )
+            try:
+                integrator = {"type": args[0], "step": float(values[0])}
+                if len(values) == 4:
+                    integrator.update(
+                        num_iter=int(values[1]),
+                        min_step=float(values[2]),
+                        max_step=float(values[3]),
+                    )
+                if use_determinant:
+                    integrator["use_determinant"] = True
+            except ValueError as exc:
+                raise self._error(
+                    "invalid MinUnbalDispNorm integrator arguments", "integrator", args
+                ) from exc
+            self.integrator = integrator
+            return ""
+        if args[0] == "EQPath":
+            if len(args) != 3:
+                raise self._error("EQPath expects arcLength method", "integrator", args)
+            try:
+                length = float(args[1])
+                method = int(args[2])
+            except ValueError as exc:
+                raise self._error(
+                    "invalid EQPath integrator arguments", "integrator", args
+                ) from exc
+            if not 1 <= method <= 9:
+                raise self._error(
+                    "EQPath method must be between 1 and 9", "integrator", args
+                )
+            self.integrator = {"type": "EQPath", "arc_length": length, "method": method}
             return ""
         raise self._error(f"unsupported integrator `{args[0]}`", "integrator", args)
 
@@ -8077,6 +8192,12 @@ class TclStrutBuilder:
                 analysis["system"] = self.system_handler
                 if self.system_options:
                     analysis["system_options"] = list(self.system_options)
+            if (
+                self.system_handler is None
+                and self.integrator["type"] == "MinUnbalDispNorm"
+                and self.integrator.get("use_determinant")
+            ):
+                analysis["system"] = "ProfileSPD"
             if self.numberer_handler is not None:
                 analysis["numberer"] = self.numberer_handler
             if step_retry is not None and step_retry.attempts:
@@ -8164,6 +8285,27 @@ class TclStrutBuilder:
                 # A zero reference displacement cannot produce a predictor.
                 self.pattern_removed = False
                 return "-2"
+            if (
+                self.integrator["type"] in _BATCH_CONTINUATION_INTEGRATORS
+                or self.integrator.get("signed_bounds")
+                or self.integrator.get("initial_tangent")
+            ):
+                stage["resume_static_path"] = self.static_path_has_run
+                if self.static_path_has_run and self.last_stage is not None:
+                    if "load_const" in self.last_stage or any(
+                        stage.get(key) != self.last_stage.get(key)
+                        for key in (
+                            "pattern",
+                            "loads",
+                            "element_loads",
+                            "additional_plain_patterns",
+                        )
+                    ):
+                        stage["refresh_static_reference"] = True
+                self.static_path_has_run = True
+                if self.pending_time_reset:
+                    analysis["start_time"] = self.current_time
+                self.pending_time_reset = False
             if self.current_rayleigh is not None:
                 stage["rayleigh"] = dict(self.current_rayleigh)
             if self.pending_initialize:
@@ -8643,6 +8785,7 @@ class TclStrutBuilder:
         self.algorithm_name = None
         self.integrator = None
         self.load_control_has_run = False
+        self.static_path_has_run = False
         self.analysis_type = None
         self.transient_eigen_initialized = False
         self.pending_initialize = False

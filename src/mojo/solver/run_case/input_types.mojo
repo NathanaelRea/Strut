@@ -7,7 +7,10 @@ from solver.run_case.nonlinear_acceleration import (
 )
 from solver.run_case.nonlinear_line_search import LineSearchKind, LineSearchOptions
 from solver.run_case.nonlinear_convergence import ConvergenceTestOptions
+from solver.run_case.analysis.arc_length import ArcLength
+from solver.run_case.analysis.eq_path import EQPath
 from solver.run_case.analysis.hs_constraint import HSConstraint
+from solver.run_case.analysis.min_unbal_disp_norm import MinUnbalDispNorm
 from materials.pressure_depend_multi_yield import PressureDependMultiYieldDef
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
 from materials.pressure_independ_multi_yield import PressureIndependMultiYieldDef
@@ -988,6 +991,8 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
     var integrator_theta: Float64
     var integrator_euler_option: Int
     var integrator_update_element_disp: Bool
+    var integrator_initial_tangent: Bool
+    var integrator_signed_bounds: Bool
     var integrator_num_iter: Int
     var has_integrator_num_iter: Bool
     var integrator_step: Float64
@@ -1007,6 +1012,9 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
     var has_integrator_du: Bool
     var integrator_du: Float64
     var hs_constraint: HSConstraint
+    var arc_length: ArcLength
+    var min_unbal_disp_norm: MinUnbalDispNorm
+    var eq_path: EQPath
     var integrator_targets_offset: Int
     var integrator_targets_count: Int
 
@@ -1067,6 +1075,8 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
         self.integrator_theta = 1.0
         self.integrator_euler_option = 0
         self.integrator_update_element_disp = False
+        self.integrator_initial_tangent = False
+        self.integrator_signed_bounds = False
         self.integrator_num_iter = 1
         self.has_integrator_num_iter = False
         self.integrator_step = 1.0
@@ -1086,6 +1096,9 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
         self.has_integrator_du = False
         self.integrator_du = 0.0
         self.hs_constraint = HSConstraint()
+        self.arc_length = ArcLength()
+        self.min_unbal_disp_norm = MinUnbalDispNorm()
+        self.eq_path = EQPath()
         self.integrator_targets_offset = 0
         self.integrator_targets_count = 0
 
@@ -1352,6 +1365,9 @@ struct StageInput(ImplicitlyCopyable, Movable):
     var constant_element_loads: List[ElementLoadInput]
     var sample_before: List[Int]
     var resume_load_control: Bool
+    var has_resume_static_path: Bool
+    var resume_static_path: Bool
+    var refresh_static_reference: Bool
     var material_stages: List[MaterialStageInput]
     var has_initial_state_reset: Bool
     var contact_friction: Optional[Bool]
@@ -1379,6 +1395,9 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.constant_element_loads = []
         self.sample_before = []
         self.resume_load_control = False
+        self.has_resume_static_path = False
+        self.resume_static_path = False
+        self.refresh_static_reference = False
         self.material_stages = []
         self.has_initial_state_reset = False
         self.contact_friction = None
@@ -1406,6 +1425,9 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.constant_element_loads = copy.constant_element_loads.copy()
         self.sample_before = copy.sample_before.copy()
         self.resume_load_control = copy.resume_load_control
+        self.has_resume_static_path = copy.has_resume_static_path
+        self.resume_static_path = copy.resume_static_path
+        self.refresh_static_reference = copy.refresh_static_reference
         self.material_stages = copy.material_stages.copy()
         self.has_initial_state_reset = copy.has_initial_state_reset
         self.contact_friction = copy.contact_friction
@@ -1998,7 +2020,19 @@ def integrator_type_tag(integrator_name: String) -> Int:
         return IntegratorTypeTag.AlphaOS
     if integrator_name == "AlphaOSGeneralized":
         return IntegratorTypeTag.AlphaOSGeneralized
+    if integrator_name == "ArcLength":
+        return IntegratorTypeTag.ArcLength
+    if integrator_name == "ArcLength1":
+        return IntegratorTypeTag.ArcLength1
+    if integrator_name == "MinUnbalDispNorm":
+        return IntegratorTypeTag.MinUnbalDispNorm
+    if integrator_name == "EQPath":
+        return IntegratorTypeTag.EQPath
     return IntegratorTypeTag.Unknown
+
+
+def is_arc_length_integrator(tag: Int) -> Bool:
+    return tag == IntegratorTypeTag.ArcLength or tag == IntegratorTypeTag.ArcLength1
 
 
 def is_single_update_integrator(tag: Int) -> Bool:
@@ -3042,6 +3076,12 @@ def parse_analysis_input_from_native(
         )
     analysis.integrator_gamma = _json_get_float(doc, integrator_index, "gamma", default_gamma)
     analysis.integrator_beta = _json_get_float(doc, integrator_index, "beta", default_beta)
+    analysis.integrator_initial_tangent = _json_get_bool(
+        doc, integrator_index, "initial_tangent", False
+    )
+    analysis.integrator_signed_bounds = _json_get_bool(
+        doc, integrator_index, "signed_bounds", False
+    )
     analysis.has_integrator_num_iter = _json_has_key(
         doc, integrator_index, "num_iter"
     ) or _json_has_key(doc, integrator_index, "numIter")
@@ -3109,6 +3149,29 @@ def parse_analysis_input_from_native(
             _json_get_float(doc, integrator_index, "psi_u", 1.0),
             _json_get_float(doc, integrator_index, "psi_f", 1.0),
             _json_get_float(doc, integrator_index, "u_ref", 1.0),
+        )
+    if is_arc_length_integrator(analysis.integrator_tag):
+        var length = _json_get_float(doc, integrator_index, "arc_length", 0.0)
+        var alpha = _json_get_float(doc, integrator_index, "alpha", 1.0)
+        analysis.arc_length = ArcLength(
+            length * length, alpha * alpha, analysis.integrator_tag == IntegratorTypeTag.ArcLength1
+        )
+    if analysis.integrator_tag == IntegratorTypeTag.MinUnbalDispNorm:
+        var num_iter = analysis.integrator_num_iter
+        analysis.min_unbal_disp_norm = MinUnbalDispNorm(
+            analysis.integrator_step,
+            1 if num_iter == 0 else num_iter,
+            analysis.integrator_min_step,
+            analysis.integrator_max_step,
+            _json_get_bool(doc, integrator_index, "use_determinant", False),
+        )
+    if analysis.integrator_tag == IntegratorTypeTag.EQPath:
+        var method = _json_get_int(doc, integrator_index, "method", 0)
+        if method < 1 or method > 9:
+            abort("EQPath method must be between 1 and 9")
+        analysis.eq_path = EQPath(
+            _json_get_float(doc, integrator_index, "arc_length", 0.0),
+            method,
         )
     var targets_index = _json_key(doc, integrator_index, "targets")
     if _json_has_value(doc, targets_index):
@@ -3185,7 +3248,8 @@ def parse_analysis_input_from_native(
                 abort("solver_chain rel_tol is unsupported")
             solver_chain_pool.append(attempt^)
             analysis.solver_chain_count += 1
-        return analysis^
+        if analysis.solver_chain_count > 0:
+            return analysis^
 
     var primary_attempt = SolverAttemptInput()
     primary_attempt.algorithm = analysis.algorithm
@@ -3451,6 +3515,11 @@ def parse_stage_input_from_native(
         stage.analysis_solver_chain_pool,
     )
     stage.resume_load_control = _json_get_bool(doc, stage_index, "resume_load_control", False)
+    stage.has_resume_static_path = _json_has_key(doc, stage_index, "resume_static_path")
+    stage.resume_static_path = _json_get_bool(doc, stage_index, "resume_static_path", False)
+    stage.refresh_static_reference = _json_get_bool(
+        doc, stage_index, "refresh_static_reference", False
+    )
     var samples = _json_key(doc, stage_index, "sample_before")
     if _json_has_value(doc, samples):
         for i in range(_json_expect_array_len(doc, samples, "explicit recorder samples")):
