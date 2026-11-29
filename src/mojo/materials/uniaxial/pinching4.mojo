@@ -466,7 +466,7 @@ struct Pinching4History(ImplicitlyCopyable, Movable):
         if abs(self.trial_increment) < 1.0e-12:
             self.trial_increment = 0.0
         self._select_branch(strain, PinchingPoint(committed_strain, committed_stress))
-        var stress = 0.0
+        var stress: Float64
         var tangent = self.initial_tangent
         if self.trial.branch == 0:
             stress = tangent * strain
