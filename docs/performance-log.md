@@ -108,6 +108,8 @@ Open:
 | 2026-11-28 | Skip SIMD Steel02 reversal powers with zero isotropic hardening and the second power when its base is one and the exponent is finite. | Byte-identical Ex5 in the combined build and full bounds-checked suite passed. Isolated timing unmeasured. | kept |
 | 2026-11-28 | ConcreteS reuses principal stresses when there is no compressive correction and skips the damage exponential when it cannot change the stress. | Full bounds-checked suite passed, including the ConcreteS material paths and mega-tall slices. Isolated timing unmeasured. | kept |
 
+Against `64cc5a7`, the combined November 28 build reduced one-thread analysis time by 1.63x on Ex5, 1.42x on the synthetic 3D RC frame, and 1.62x on Ex8 (median of two pairs each). The completed soil pair was 1.46x faster. Recorder files matched in every pair. One-minute loads across these runs ranged from 0.81 to 9.22. On the 40-step mega-tall, the instrumented sweep phases took 16.17 s → 14.62 s (median of two pairs, load 1.13–3.33). Both builds made 81 tangent sweeps and 10 residual sweeps and produced the same 371 recorder files. Frame tangent work took 5.12 s → 3.94 s. Shell tangent work still took 6.57 s on the candidate.
+
 The November 27 3D fiber sweep stopped scaling at 4 threads. On the 768-element synthetic frame, tangent compute took 1024 / 576 / 400 / 386 ms at 1 / 2 / 4 / 8 threads. The fiber state it touched was 183 MB against 96 MB of L3. Using a quarter of the concrete fibers gave 4.8x scaling on 8 threads. Workers were busy (83% of region wall time) and dispatch took microseconds, which pointed to memory traffic.
 
 Open:
