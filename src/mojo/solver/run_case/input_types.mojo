@@ -23,6 +23,11 @@ from materials.j2_plasticity import J2Definition
 from materials.plastic_damage_concrete import PlasticDamageConcrete
 from materials.asd_concrete_3d import ASDConcrete3D, asd_crack_normals
 from materials.asd_concrete_hardening import ASDHardeningLaw, asd_strength_laws
+from materials.bounding_cam_clay import BoundingCamClayDef
+from materials.cyc_liq_cp import CycLiqCPDef
+from materials.cyc_liq_cpsp import CycLiqCPSPDef
+from materials.pressure_dependent_elastic import PressureDependentElasticDef
+from materials.j2_cyclic_bounding_surface import J2CyclicBoundingSurfaceDef
 from materials.drucker_prager import DruckerPragerDefinition
 from std.collections import Array, List
 from std.pathlib import Path
@@ -428,6 +433,11 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var asd_concrete: Optional[ASDConcrete3D]
     var concrete_damage: Optional[PlasticDamageConcrete]
     var j2: Optional[J2Definition]
+    var bounding_cam_clay: Optional[BoundingCamClayDef]
+    var cyc_liq_cp: Optional[CycLiqCPDef]
+    var cyc_liq_cpsp: Optional[CycLiqCPSPDef]
+    var pressure_dependent_elastic: Optional[PressureDependentElasticDef]
+    var j2_cyclic_bounding_surface: Optional[J2CyclicBoundingSurfaceDef]
     var drucker_prager: Optional[DruckerPragerDefinition]
     var orthotropic: OrthotropicProperties
     var cross_anisotropic: Array[Float64, 5]
@@ -438,6 +448,8 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var pdmy_index: Int
     var soil_dimensions: Int
     var base_material: Int
+    var porous_bulk: Float64
+    var porous_atmospheric: Float64
     var angle: Float64
     var gmod: Float64
     var contact_parameters: Array[Float64, 4]
@@ -516,6 +528,11 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.asd_concrete = None
         self.concrete_damage = None
         self.j2 = None
+        self.bounding_cam_clay = None
+        self.cyc_liq_cp = None
+        self.cyc_liq_cpsp = None
+        self.pressure_dependent_elastic = None
+        self.j2_cyclic_bounding_surface = None
         self.drucker_prager = None
         self.orthotropic = OrthotropicProperties(fill=0.0)
         self.cross_anisotropic = Array[Float64, 5](fill=0.0)
@@ -526,6 +543,8 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.pdmy_index = -1
         self.soil_dimensions = 0
         self.base_material = -1
+        self.porous_bulk = 0.0
+        self.porous_atmospheric = 101.0
         self.angle = 0.0
         self.gmod = 0.0
         self.contact_parameters = Array[Float64, 4](fill=0.0)
@@ -602,6 +621,11 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.asd_concrete = copy.asd_concrete
         self.concrete_damage = copy.concrete_damage
         self.j2 = copy.j2
+        self.bounding_cam_clay = copy.bounding_cam_clay
+        self.cyc_liq_cp = copy.cyc_liq_cp
+        self.cyc_liq_cpsp = copy.cyc_liq_cpsp
+        self.pressure_dependent_elastic = copy.pressure_dependent_elastic
+        self.j2_cyclic_bounding_surface = copy.j2_cyclic_bounding_surface
         self.drucker_prager = copy.drucker_prager
         self.orthotropic = copy.orthotropic.copy()
         self.cross_anisotropic = copy.cross_anisotropic.copy()
@@ -612,6 +636,8 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.pdmy_index = copy.pdmy_index
         self.soil_dimensions = copy.soil_dimensions
         self.base_material = copy.base_material
+        self.porous_bulk = copy.porous_bulk
+        self.porous_atmospheric = copy.porous_atmospheric
         self.angle = copy.angle
         self.gmod = copy.gmod
         self.contact_parameters = copy.contact_parameters.copy()
@@ -1439,6 +1465,14 @@ struct DampingInput(ImplicitlyCopyable, Movable):
 
 
 @fieldwise_init
+struct SoilParameterUpdate(ImplicitlyCopyable, Movable):
+    var element: Int
+    var point: Int
+    var name: String
+    var value: Float64
+
+
+@fieldwise_init
 struct MaterialStageInput(ImplicitlyCopyable, Movable):
     var material: Int
     var stage: Int
@@ -1476,6 +1510,11 @@ struct StageInput(ImplicitlyCopyable, Movable):
     var resume_static_path: Bool
     var refresh_static_reference: Bool
     var material_stages: List[MaterialStageInput]
+    var bounding_cam_clay_stage: Optional[Int]
+    var cyc_liq_cp_stage: Optional[Int]
+    var cyc_liq_cpsp_stage: Optional[Int]
+    var j2_cyclic_bounding_surface_stage: Optional[Int]
+    var soil_parameter_updates: List[SoilParameterUpdate]
     var has_initial_state_reset: Bool
     var contact_friction: Optional[Bool]
     var capture_initial_state: Bool
@@ -1506,6 +1545,11 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.resume_static_path = False
         self.refresh_static_reference = False
         self.material_stages = []
+        self.bounding_cam_clay_stage = None
+        self.cyc_liq_cp_stage = None
+        self.cyc_liq_cpsp_stage = None
+        self.j2_cyclic_bounding_surface_stage = None
+        self.soil_parameter_updates = []
         self.has_initial_state_reset = False
         self.contact_friction = None
         self.capture_initial_state = False
@@ -1536,6 +1580,11 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.resume_static_path = copy.resume_static_path
         self.refresh_static_reference = copy.refresh_static_reference
         self.material_stages = copy.material_stages.copy()
+        self.bounding_cam_clay_stage = copy.bounding_cam_clay_stage
+        self.cyc_liq_cp_stage = copy.cyc_liq_cp_stage
+        self.cyc_liq_cpsp_stage = copy.cyc_liq_cpsp_stage
+        self.j2_cyclic_bounding_surface_stage = copy.j2_cyclic_bounding_surface_stage
+        self.soil_parameter_updates = copy.soil_parameter_updates.copy()
         self.has_initial_state_reset = copy.has_initial_state_reset
         self.contact_friction = copy.contact_friction
         self.capture_initial_state = copy.capture_initial_state
@@ -2211,7 +2260,7 @@ def recorder_type_tag(type_name: String) -> Int:
         return RecorderTypeTag.QuadStress
     if type_name == "quad_strain":
         return RecorderTypeTag.QuadStrain
-    if type_name == "quad_state":
+    if type_name == "quad_state" or type_name == "quad_pressure":
         return RecorderTypeTag.QuadState
     if type_name == "continuum_response":
         return RecorderTypeTag.ContinuumResponse
@@ -3993,6 +4042,30 @@ def parse_stage_input_from_native(
                     _json_get_int(doc, update, "stage", 0),
                 )
             )
+    if _json_has_key(doc, stage_index, "bounding_cam_clay_stage"):
+        stage.bounding_cam_clay_stage = _json_get_int(
+            doc, stage_index, "bounding_cam_clay_stage", 1
+        )
+    if _json_has_key(doc, stage_index, "j2_cyclic_bounding_surface_stage"):
+        stage.j2_cyclic_bounding_surface_stage = _json_get_int(
+            doc, stage_index, "j2_cyclic_bounding_surface_stage", 1
+        )
+    if _json_has_key(doc, stage_index, "cyc_liq_cp_stage"):
+        stage.cyc_liq_cp_stage = _json_get_int(doc, stage_index, "cyc_liq_cp_stage", 0)
+    if _json_has_key(doc, stage_index, "cyc_liq_cpsp_stage"):
+        stage.cyc_liq_cpsp_stage = _json_get_int(doc, stage_index, "cyc_liq_cpsp_stage", 0)
+    var soil_updates = _json_key(doc, stage_index, "soil_parameter_updates")
+    if _json_has_value(doc, soil_updates):
+        for i in range(_json_expect_array_len(doc, soil_updates, "soil parameter updates")):
+            var update = doc.array_item(soil_updates, i)
+            stage.soil_parameter_updates.append(
+                SoilParameterUpdate(
+                    _json_get_int(doc, update, "element", -1),
+                    _json_get_int(doc, update, "point", 0),
+                    _json_get_string(doc, update, "name", ""),
+                    _json_get_float(doc, update, "value", 0.0),
+                )
+            )
     var permeability = _json_key(doc, stage_index, "permeability_updates")
     if _json_has_value(doc, permeability):
         for i in range(_json_expect_array_len(doc, permeability, "permeability updates")):
@@ -4579,6 +4652,13 @@ def parse_case_input_native_from_source(
                     )
                 if parsed.contact_parameters[1] <= 0.0:
                     abort("ContactMaterial2D requires positive tangential stiffness")
+            if parsed.type == "FluidSolidPorous":
+                parsed.base_material = _json_get_int(doc, params, "material", -1)
+                parsed.soil_dimensions = _json_get_int(doc, params, "nd", 0)
+                parsed.porous_bulk = max(0.0, _required_material_param(doc, params, "bulkModulus"))
+                parsed.porous_atmospheric = _json_get_float(doc, params, "atmPressure", 101.0)
+                case_input.materials.append(parsed^)
+                continue
             if parsed.type == "InitialStateAnalysisWrapper":
                 parsed.base_material = _json_get_int(doc, params, "material", -1)
                 parsed.soil_dimensions = _json_get_int(doc, params, "nd", 2)
@@ -4586,11 +4666,18 @@ def parse_case_input_native_from_source(
                 continue
             if (
                 parsed.type == "PressureIndependMultiYield"
+                or parsed.type == "MultiYieldSurfaceClay"
                 or parsed.type == "PressureDependMultiYield"
                 or parsed.type == "PressureDependMultiYield02"
             ):
                 var variant_02 = parsed.type == "PressureDependMultiYield02"
                 parsed.soil_dimensions = _json_get_int(doc, params, "nd", 2)
+                if (
+                    parsed.type == "MultiYieldSurfaceClay"
+                    and parsed.soil_dimensions != 2
+                    and parsed.soil_dimensions != 3
+                ):
+                    abort("MultiYieldSurfaceClay requires nd=2 or nd=3")
                 var curve_data = _json_key(doc, params, "reduction_curve")
                 var curve: List[Float64] = []
                 if _json_has_value(doc, curve_data):
@@ -4601,7 +4688,9 @@ def parse_case_input_native_from_source(
                             )
                         )
                 parsed.rho = _json_get_float(doc, params, "rho", 0.0)
-                if parsed.rho < 0.0:
+                if parsed.type == "MultiYieldSurfaceClay":
+                    parsed.rho = max(0.0, parsed.rho)
+                elif parsed.rho < 0.0:
                     abort("soil material requires nonnegative density")
                 var shear = _json_get_float(doc, params, "G", 0.0)
                 var bulk = _json_get_float(doc, params, "K", 0.0)
@@ -4610,7 +4699,10 @@ def parse_case_input_native_from_source(
                 var ref_pressure = _json_get_float(doc, params, "reference_pressure", 100.0)
                 var exponent = _json_get_float(doc, params, "pressure_exponent", 0.0)
                 var surfaces = _json_get_int(doc, params, "yield_surfaces", 20)
-                if parsed.type == "PressureIndependMultiYield":
+                if (
+                    parsed.type == "PressureIndependMultiYield"
+                    or parsed.type == "MultiYieldSurfaceClay"
+                ):
                     parsed.pimy_index = len(case_input.pimy_definitions)
                     case_input.pimy_definitions.append(
                         PressureIndependMultiYieldDef(
@@ -4624,6 +4716,7 @@ def parse_case_input_native_from_source(
                             exponent,
                             surfaces,
                             curve,
+                            parsed.type == "MultiYieldSurfaceClay",
                         )
                     )
                 else:
@@ -4811,6 +4904,80 @@ def parse_case_input_native_from_source(
                     _json_get_float(doc, params, "delta", 0.0),
                     _json_get_float(doc, params, "H", 0.0),
                     _json_get_float(doc, params, "eta", 0.0),
+                )
+            if parsed.type == "CycLiqCP":
+                parsed.rho = _json_get_float(doc, params, "rho", 0.0)
+                parsed.cyc_liq_cp = CycLiqCPDef(
+                    _json_get_float(doc, params, "G0", 0.0),
+                    _json_get_float(doc, params, "kappa", 0.0),
+                    _json_get_float(doc, params, "h", 0.0),
+                    _json_get_float(doc, params, "Mfc", 0.0),
+                    _json_get_float(doc, params, "dre1", 0.0),
+                    _json_get_float(doc, params, "Mdc", 0.0),
+                    _json_get_float(doc, params, "dre2", 0.0),
+                    _json_get_float(doc, params, "rdr", 0.0),
+                    _json_get_float(doc, params, "eta", 0.0),
+                    _json_get_float(doc, params, "dir", 0.0),
+                    _json_get_float(doc, params, "ein", 0.0),
+                    parsed.rho,
+                )
+            if parsed.type == "CycLiqCPSP":
+                parsed.rho = _json_get_float(doc, params, "rho", 0.0)
+                parsed.cyc_liq_cpsp = CycLiqCPSPDef(
+                    _json_get_float(doc, params, "G0", 0.0),
+                    _json_get_float(doc, params, "kappa", 0.0),
+                    _json_get_float(doc, params, "h", 0.0),
+                    _json_get_float(doc, params, "Mfc", 0.0),
+                    _json_get_float(doc, params, "dre1", 0.0),
+                    _json_get_float(doc, params, "dre2", 0.0),
+                    _json_get_float(doc, params, "rdr", 0.0),
+                    _json_get_float(doc, params, "eta", 0.0),
+                    _json_get_float(doc, params, "dir", 0.0),
+                    _json_get_float(doc, params, "lamdac", 0.0),
+                    _json_get_float(doc, params, "ksi", 0.0),
+                    _json_get_float(doc, params, "e0", 0.0),
+                    _json_get_float(doc, params, "nb", 0.0),
+                    _json_get_float(doc, params, "nd", 0.0),
+                    _json_get_float(doc, params, "ein", 0.0),
+                    parsed.rho,
+                )
+            if parsed.type == "PressureDependentElastic3D":
+                parsed.E = _json_get_float(doc, params, "E", 0.0)
+                parsed.nu = _json_get_float(doc, params, "nu", 0.0)
+                parsed.rho = _json_get_float(doc, params, "rho", 0.0)
+                parsed.pressure_dependent_elastic = PressureDependentElasticDef(
+                    parsed.E,
+                    parsed.nu,
+                    parsed.rho,
+                    _json_get_float(doc, params, "pressure_exponent", 0.6),
+                    _json_get_float(doc, params, "reference_pressure", 100.0),
+                    _json_get_float(doc, params, "cutoff_pressure", 0.5),
+                )
+            if parsed.type == "J2CyclicBoundingSurface":
+                parsed.rho = _json_get_float(doc, params, "rho", 0.0)
+                parsed.j2_cyclic_bounding_surface = J2CyclicBoundingSurfaceDef(
+                    _json_get_float(doc, params, "G", 0.0),
+                    _json_get_float(doc, params, "K", 0.0),
+                    _json_get_float(doc, params, "su", 0.0),
+                    parsed.rho,
+                    _json_get_float(doc, params, "h", 0.0),
+                    _json_get_float(doc, params, "m", 0.0),
+                    _json_get_float(doc, params, "h0", 0.0),
+                    _json_get_float(doc, params, "chi", 0.0),
+                    _json_get_float(doc, params, "beta", 0.0),
+                )
+            if parsed.type == "BoundingCamClay":
+                parsed.rho = _json_get_float(doc, params, "rho", 0.0)
+                parsed.bounding_cam_clay = BoundingCamClayDef(
+                    parsed.rho,
+                    _json_get_float(doc, params, "C", 0.0),
+                    _json_get_float(doc, params, "bulk", 0.0),
+                    _json_get_float(doc, params, "OCR", 0.0),
+                    _json_get_float(doc, params, "mu_o", 0.0),
+                    _json_get_float(doc, params, "alpha", 0.0),
+                    _json_get_float(doc, params, "lambda", 0.0),
+                    _json_get_float(doc, params, "h", 0.0),
+                    _json_get_float(doc, params, "m", 0.0),
                 )
             if parsed.type == "DruckerPrager":
                 parsed.drucker_prager = DruckerPragerDefinition(

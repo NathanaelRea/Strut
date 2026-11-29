@@ -7,6 +7,7 @@ from std.collections import Array, List
 from elements.continuum import (
     ContinuumElement,
     ContinuumSoil,
+    ContinuumTangent,
     continuum_soil_tangent,
     continuum_plane_tangent,
     ContinuumVector,
@@ -20,6 +21,8 @@ from materials.asd_concrete_3d import asd_characteristic_length
 from materials.j2_plasticity import J2History, J2Vector, j2_trial
 from materials.plastic_damage_plane_stress import plane_damage_initial_tangent
 from materials.elastic_cross_anisotropic import cross_anisotropic_tangent
+from materials.fluid_solid_porous import FluidSolidPorousPoints
+from materials.soil_material_points import SoilMaterialPoints
 from materials.pressure_depend_multi_yield import (
     PressureDependMultiYieldDef,
     PressureDependMultiYieldState,
@@ -255,18 +258,83 @@ struct ContinuumAssemblyCache(Movable):
             if mat.drucker_prager:
                 tangent = mat.drucker_prager.value().elastic_tangent()
             var soil: Optional[ContinuumSoil] = None
-            if mat.pimy_index >= 0:
+            if (
+                mat.bounding_cam_clay
+                or mat.j2_cyclic_bounding_surface
+                or mat.pressure_dependent_elastic
+                or mat.cyc_liq_cp
+                or mat.cyc_liq_cpsp
+            ):
+                tangent = ContinuumTangent(fill=0.0)
+                if mat.j2_cyclic_bounding_surface:
+                    tangent = continuum_soil_tangent(
+                        mat.j2_cyclic_bounding_surface.value().initial_tangent(), components
+                    )
+                if mat.pressure_dependent_elastic:
+                    ref definition = mat.pressure_dependent_elastic.value()
+                    tangent = continuum_soil_tangent(
+                        definition.tangent(definition.modulus), components
+                    )
+                if mat.cyc_liq_cp:
+                    tangent = continuum_soil_tangent(
+                        mat.cyc_liq_cp.value().initial_tangent(), components
+                    )
+                if mat.cyc_liq_cpsp:
+                    tangent = continuum_soil_tangent(
+                        mat.cyc_liq_cpsp.value().initial_tangent(), components
+                    )
+                soil = ContinuumSoil(
+                    elem.material,
+                    0,
+                    SoilMaterialPoints(
+                        mat.bounding_cam_clay,
+                        mat.j2_cyclic_bounding_surface,
+                        pressure_elastic_definition=mat.pressure_dependent_elastic,
+                        cyc_liq_cp_definition=mat.cyc_liq_cp,
+                        cyc_liq_cpsp_definition=mat.cyc_liq_cpsp,
+                        plane_strain=components == 3,
+                    ),
+                    FluidSolidPorousPoints(),
+                    None,
+                    None,
+                    [],
+                    [],
+                )
+            elif mat.pimy_index >= 0:
                 ref definition = pimy[mat.pimy_index]
                 var initial = PressureIndependMultiYieldState(definition).initial_tangent()
                 tangent = continuum_soil_tangent(initial, components)
-                soil = ContinuumSoil(elem.material, 0, definition.copy(), None, [], [])
+                soil = ContinuumSoil(
+                    elem.material,
+                    0,
+                    SoilMaterialPoints(),
+                    FluidSolidPorousPoints(),
+                    definition.copy(),
+                    None,
+                    [],
+                    [],
+                )
             elif mat.pdmy_index >= 0:
                 ref definition = pdmy[mat.pdmy_index]
                 var initial = PressureDependMultiYieldState(definition)
                 tangent = continuum_soil_tangent(
                     initial.tangent(definition, 0, 3, initial=True), components
                 )
-                soil = ContinuumSoil(elem.material, 0, None, definition.copy(), [], [])
+                soil = ContinuumSoil(
+                    elem.material,
+                    0,
+                    SoilMaterialPoints(),
+                    FluidSolidPorousPoints(),
+                    None,
+                    definition.copy(),
+                    [],
+                    [],
+                )
+            if mat.type == "FluidSolidPorous" and soil:
+                soil.value().material = mat.base_material
+                soil.value().porous = FluidSolidPorousPoints(
+                    elem.material, mat.soil_dimensions, mat.porous_bulk, mat.porous_atmospheric
+                )
             var density = elem.quad_density if elem.quad_density != 0.0 else mat.rho
             var body = ContinuumVector(
                 elem.quad_body_x, elem.quad_body_y, elem.continuum_body_z, 0.0
@@ -343,6 +411,8 @@ struct ContinuumAssemblyCache(Movable):
             ref soil = self.entries[i].element.soil
             if soil and soil.value().material == material:
                 soil.value().stage = stage
+            if soil and soil.value().porous.tag == material:
+                soil.value().porous.stage = stage
 
     def contains(self, index: Int) -> Bool:
         return (

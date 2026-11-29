@@ -30,6 +30,8 @@ from materials.j2_plasticity import (
     j2_plane_stress_trial,
     j2_trial,
 )
+from materials.fluid_solid_porous import FluidSolidPorousPoints
+from materials.soil_material_points import SoilMaterialPoints
 from materials.drucker_prager import (
     DruckerPragerDefinition,
     DruckerPragerHistory,
@@ -471,12 +473,16 @@ def _condensation(K: List[Float64], retained: Int, internal: Int) -> List[Float6
 struct ContinuumSoil(Copyable, Movable):
     var material: Int
     var stage: Int
+    var soil_points: SoilMaterialPoints
+    var porous: FluidSolidPorousPoints
     var pimy: Optional[PressureIndependMultiYieldDef]
     var pdmy: Optional[PressureDependMultiYieldDef]
     var independent: List[PressureIndependMultiYieldState]
     var dependent: List[PressureDependMultiYieldState]
 
     def commit(mut self):
+        self.porous.commit()
+        self.soil_points.commit()
         for i in range(len(self.independent)):
             self.independent[i].commit(self.stage)
         for i in range(len(self.dependent)):
@@ -499,7 +505,12 @@ struct ContinuumSoil(Copyable, Movable):
                 for j in range(3, 6):
                     value[j] *= 2.0
         if dimensions == 2:
-            if not stress or components == 3:
+            if (
+                not stress
+                or components == 3
+                or self.porous.tag >= 0
+                or (self.pimy and self.pimy.value().clay)
+            ):
                 return [value[0], value[1], value[3]]
             if components == 4:
                 return [value[0], value[1], value[2], value[3]]
@@ -507,7 +518,7 @@ struct ContinuumSoil(Copyable, Movable):
         var result: List[Float64] = []
         for j in range(6):
             result.append(value[j])
-        if stress and components != 6:
+        if stress and components != 6 and self.porous.tag < 0:
             result.append(ratio)
         return result^
 
@@ -573,6 +584,7 @@ struct ContinuumElement(Copyable, Movable):
     var parallel_spring: Optional[ContinuumPointSpring]
     var beam_column_joint: Optional[BeamColumnJoint]
     var joint2d: Optional[Joint2D]
+    var density_shapes: List[List[Float64]]
 
     def is_nonlinear(self) -> Bool:
         return (
@@ -623,6 +635,26 @@ struct ContinuumElement(Copyable, Movable):
         self.parallel_spring = ContinuumPointSpring(
             definition.copy(), UniMaterialState(definition), self.stiffness.copy(), 0.0
         )
+
+    def update_pressure_elastic_parameter(mut self, point: Int, name: String, value: Float64):
+        ref points = self.soil.value().soil_points.pressure_elastic_points
+        if point < 0 or point > len(points):
+            abort("invalid PressureDependentElastic3D parameter point")
+        var start = 0 if point == 0 else point - 1
+        var stop = len(points) if point == 0 else point
+        for p in range(start, stop):
+            var previous_density = points[p].definition.density
+            points[p].update_parameter(name, value)
+            if name == "rho":
+                if len(self.mass) == 0:
+                    self.mass.resize(self.dofs * self.dofs, 0.0)
+                ref shape = self.density_shapes[p]
+                var delta = (value - previous_density) * self.weights[p]
+                for a in range(len(shape)):
+                    for b in range(len(shape)):
+                        var entry = delta * shape[a] * shape[b]
+                        for d in range(3):
+                            self.mass[(3 * a + d) * self.dofs + 3 * b + d] += entry
 
     def commit(mut self):
         if self.joint2d:
@@ -799,7 +831,11 @@ struct ContinuumElement(Copyable, Movable):
                     strain[component] += B[j * self.dofs + a] * u[a]
             var stress: SoilVector
             var tangent = SoilTangent(fill=0.0)
-            if soil.pimy:
+            if soil.soil_points.active():
+                soil.soil_points.step(p, strain)
+                stress = soil.soil_points.stress(p)
+                tangent = soil.soil_points.tangent(p)
+            elif soil.pimy:
                 ref definition = soil.pimy.value()
                 ref state = soil.independent[p]
                 state.set_trial_strain(definition, soil.stage, strain)
@@ -813,6 +849,10 @@ struct ContinuumElement(Copyable, Movable):
                 stress = state.stress_t.vector()
                 if form_tangent:
                     tangent = state.tangent(definition, soil.stage, dimensions)
+            var pressure = soil.porous.trial_pressure(p, strain, stress)
+            for i in range(dimensions):
+                stress[i] += pressure
+            soil.porous.add_tangent(tangent)
             var weight = self.weights[p]
             for j in range(self.components):
                 var component = 3 if plane and j == 2 else j
@@ -925,8 +965,14 @@ struct ContinuumElement(Copyable, Movable):
             for i in range(6):
                 result.append(trial.stress[i] if stress else trial.strain[i])
             return result^
+        if state and self.soil and self.soil.value().porous.tag >= 0:
+            return self.soil.value().porous.record(point)
+        if self.soil and self.soil.value().soil_points.active():
+            return self.soil.value().soil_points.record(
+                point, stress, 2 if self.components == 3 else 3, state
+            )
         if state:
-            abort("material state recorder requires DruckerPrager")
+            abort("material state recorder requires DruckerPrager or BoundingCamClay")
         if self.soil:
             return self.soil.value().record(
                 point, stress, 2 if self.components == 3 else 3, components
@@ -1294,11 +1340,23 @@ def prepare_continuum(
             _add_brick_stabilization(K, coords, points, center, average, tangent)
     if soil:
         ref material = soil.value()
-        for _ in range(len(strains)):
-            if material.pimy:
+        if material.porous.tag >= 0:
+            material.porous.add_points(len(strains))
+        if material.soil_points.active():
+            material.soil_points.add_points(len(strains))
+        elif material.pimy:
+            for _ in range(len(strains)):
                 material.independent.append(PressureIndependMultiYieldState(material.pimy.value()))
-            else:
+        else:
+            for _ in range(len(strains)):
                 material.dependent.append(PressureDependMultiYieldState(material.pdmy.value()))
+    var density_shapes: List[List[Float64]] = []
+    if soil and soil.value().soil_points.pressure_elastic_definition:
+        for i in range(len(points)):
+            var shape: List[Float64] = []
+            for a in range(count):
+                shape.append(points[i].shape[a][0])
+            density_shapes.append(shape^)
     return ContinuumElement(
         dofs,
         components,
@@ -1330,6 +1388,7 @@ def prepare_continuum(
         None,
         None,
         None,
+        density_shapes^,
     )
 
 
@@ -1381,6 +1440,7 @@ def prepare_constitutive_point(
         None,
         None,
         None,
+        [],
     )
 
 
@@ -1416,6 +1476,7 @@ def prepare_joint_element(dofs: Int, var joint: BeamColumnJoint) -> ContinuumEle
         None,
         joint^,
         None,
+        [],
     )
 
 
@@ -1451,4 +1512,5 @@ def prepare_joint2d_element(dofs: Int, var joint: Joint2D) -> ContinuumElement:
         None,
         None,
         joint^,
+        [],
     )

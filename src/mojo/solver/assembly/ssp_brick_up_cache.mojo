@@ -7,10 +7,16 @@ from elements.ssp_brick_up import (
     SpatialVector,
     SSPBrickUPGeometry,
 )
+from materials.fluid_solid_porous import FluidSolidPorousPoints
+from materials.soil_material_points import SoilMaterialPoints
 from materials.multi_yield import SoilTangent, SoilVector
 from materials.pressure_depend_multi_yield import (
     PressureDependMultiYieldDef,
     PressureDependMultiYieldState,
+)
+from materials.pressure_independ_multi_yield import (
+    PressureIndependMultiYieldDef,
+    PressureIndependMultiYieldState,
 )
 from solver.run_case.input_types import ElementInput, MaterialInput, NodeInput
 
@@ -38,6 +44,10 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
     var element: Int
     var material: Int
     var stage: Int
+    var soil_points: SoilMaterialPoints
+    var porous: FluidSolidPorousPoints
+    var pimy_definition: Int
+    var pimy: List[PressureIndependMultiYieldState]
     var pdmy_definition: Int
     var pdmy: List[PressureDependMultiYieldState]
     var geometry: SSPBrickUPGeometry
@@ -58,20 +68,51 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         node_pool: List[Int],
         node_offset: Int,
         material: MaterialInput,
+        pimy_definitions: List[PressureIndependMultiYieldDef],
         definitions: List[PressureDependMultiYieldDef],
     ):
         self.element = element
-        self.material = elem.material
+        var wraps_porous = material.type == "FluidSolidPorous"
+        self.material = material.base_material if wraps_porous else elem.material
+        self.porous = FluidSolidPorousPoints(
+            elem.material if wraps_porous else -1,
+            3,
+            material.porous_bulk,
+            material.porous_atmospheric,
+            1,
+        )
         self.stage = 0
+        self.soil_points = SoilMaterialPoints(
+            material.bounding_cam_clay,
+            material.j2_cyclic_bounding_surface,
+            1,
+            material.pressure_dependent_elastic,
+            material.cyc_liq_cp,
+            material.cyc_liq_cpsp,
+        )
+        self.pimy_definition = material.pimy_index
+        self.pimy = []
         self.pdmy_definition = material.pdmy_index
         self.pdmy = []
         self.elastic_tangent = SoilTangent(fill=0.0)
-        if self.pdmy_definition >= 0:
+        if self.pimy_definition >= 0:
+            self.pimy.append(
+                PressureIndependMultiYieldState(pimy_definitions[self.pimy_definition])
+            )
+            self.elastic_tangent = self.pimy[0].initial_tangent()
+        elif self.pdmy_definition >= 0:
             self.pdmy.append(PressureDependMultiYieldState(definitions[self.pdmy_definition]))
             self.elastic_tangent = self.pdmy[0].tangent(
                 definitions[self.pdmy_definition], 0, 3, True
             )
-        else:
+        elif (
+            material.j2_cyclic_bounding_surface
+            or material.pressure_dependent_elastic
+            or material.cyc_liq_cp
+            or material.cyc_liq_cpsp
+        ):
+            self.elastic_tangent = self.soil_points.initial_tangent(0)
+        elif not self.soil_points.active():
             self.elastic_tangent = _elastic_solid_tangent(material.E, material.nu)
 
         var coordinates = BrickCoordinates(fill=SpatialVector(fill=0.0))
@@ -156,6 +197,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
 
     def evaluate(
         mut self,
+        pimy_definitions: List[PressureIndependMultiYieldDef],
         definitions: List[PressureDependMultiYieldDef],
         u: BrickUPVector,
         form_tangent: Bool,
@@ -165,14 +207,29 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         var strain = self.geometry.strain(u)
         var tangent = self.elastic_tangent
         var stress: SoilVector
-        if self.pdmy_definition >= 0:
+        if self.pimy_definition >= 0:
+            ref definition = pimy_definitions[self.pimy_definition]
+            self.pimy[0].set_trial_strain(definition, self.stage, strain)
+            stress = self.pimy[0].stress_t.vector()
+            if form_tangent:
+                tangent = self.pimy[0].tangent(definition, self.stage)
+        elif self.pdmy_definition >= 0:
             ref definition = definitions[self.pdmy_definition]
             self.pdmy[0].set_trial_strain(definition, self.stage, strain)
             stress = self.pdmy[0].stress_t.vector()
             if form_tangent:
                 tangent = self.pdmy[0].tangent(definition, self.stage, 3)
+        elif self.soil_points.active():
+            self.soil_points.step(0, strain)
+            stress = self.soil_points.stress(0)
+            if form_tangent:
+                tangent = self.soil_points.tangent(0)
         else:
             stress = _solid_stress(tangent, strain)
+        var pressure = self.porous.trial_pressure(0, strain, stress)
+        for i in range(3):
+            stress[i] += pressure
+        self.porous.add_tangent(tangent)
         for i in range(32):
             force[i] = -self.external_force[i]
         self.geometry.add_solid_response(stress, tangent, u, form_tangent, force, matrix)
@@ -184,9 +241,14 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         u: BrickUPVector,
         definitions: List[PressureDependMultiYieldDef],
     ) -> List[Float64]:
+        if self.soil_points.active():
+            return self.soil_points.record(0, want_stress, 3)
         var result: List[Float64] = []
         var response: SoilVector
-        if self.pdmy_definition >= 0:
+        if self.pimy_definition >= 0:
+            ref state = self.pimy[0]
+            response = state.stress_c.vector() if want_stress else state.strain_c
+        elif self.pdmy_definition >= 0:
             ref state = self.pdmy[0]
             response = state.stress_c.vector() if want_stress else state.strain_c.vector()
             if not want_stress:
@@ -197,12 +259,28 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
             response = _solid_stress(self.elastic_tangent, strain) if want_stress else strain
         for i in range(6):
             result.append(response[i])
-        if self.pdmy_definition >= 0 and want_stress and components != 6:
+        if self.pimy_definition >= 0 and want_stress and components != 6 and self.porous.tag < 0:
+            result.append(self.pimy[0].committed_stress_ratio(self.stage))
+        if self.pdmy_definition >= 0 and want_stress and components != 6 and self.porous.tag < 0:
             result.append(
                 self.pdmy[0].committed_stress_ratio(definitions[self.pdmy_definition], self.stage)
             )
         return result^
 
+    def update_pressure_elastic_parameter(mut self, name: String, value: Float64):
+        self.soil_points.pressure_elastic_points[0].update_parameter(name, value)
+        if name == "rho":
+            # SSPbrickUP caches the solid mass on setDomain but reads density for body forces.
+            for i in range(8):
+                for axis in range(3):
+                    self.external_force[4 * i + axis] = (
+                        value * self.geometry.body_weights[i] * self.body[axis]
+                    )
+
     def commit(mut self):
+        self.porous.commit()
+        self.soil_points.commit()
+        if self.pimy_definition >= 0:
+            self.pimy[0].commit(self.stage)
         if self.pdmy_definition >= 0:
             self.pdmy[0].commit(self.stage)

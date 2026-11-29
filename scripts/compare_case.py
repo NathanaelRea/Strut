@@ -606,6 +606,7 @@ _ELEMENT_OUTPUTS = {
     "quad_stress",
     "quad_strain",
     "quad_state",
+    "quad_pressure",
     "sfi_wall_response",
     "continuum_response",
     "mvlem_wall_response",

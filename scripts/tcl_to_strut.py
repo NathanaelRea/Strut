@@ -645,6 +645,11 @@ class TclStrutBuilder:
         self.removed_nodes: set[int] = set()
         self.removed_elements: set[int] = set()
         self.material_stages: dict[int, int] = {}
+        self.bounding_cam_clay_stage: int | None = None
+        self.cyc_liq_cp_stage: int | None = None
+        self.cyc_liq_cpsp_stage: int | None = None
+        self.j2_cyclic_bounding_surface_stage: int | None = None
+        self.soil_parameter_updates: list[dict] = []
         self.permeability_parameters: dict[int, tuple[int, str]] = {}
         self.permeability_updates: dict[tuple[int, str], float] = {}
         self.active_pressure_motions: dict[int, dict[str, float]] | None = None
@@ -2057,10 +2062,17 @@ class TclStrutBuilder:
             return False
         if (
             self.last_stage.get("material_stages") != stage.get("material_stages")
+            or self.last_stage.get("bounding_cam_clay_stage")
+            != stage.get("bounding_cam_clay_stage")
+            or self.last_stage.get("cyc_liq_cp_stage") != stage.get("cyc_liq_cp_stage")
+            or self.last_stage.get("cyc_liq_cpsp_stage")
+            != stage.get("cyc_liq_cpsp_stage")
+            or self.last_stage.get("j2_cyclic_bounding_surface_stage")
+            != stage.get("j2_cyclic_bounding_surface_stage")
             or "contact_friction" in stage
         ):
             return False
-        if stage.get("permeability_updates"):
+        if stage.get("permeability_updates") or stage.get("soil_parameter_updates"):
             return False
         if "initial_state_reset" in stage:
             return False
@@ -3082,6 +3094,7 @@ class TclStrutBuilder:
         self.removed_nodes.clear()
         self.removed_elements.clear()
         self.material_stages.clear()
+        self.soil_parameter_updates.clear()
         self.permeability_parameters.clear()
         self.permeability_updates.clear()
         self.prescribed_pressures.clear()
@@ -3446,10 +3459,127 @@ class TclStrutBuilder:
                 {"id": tag, "type": "ElasticIsotropic", "params": params}
             )
             return ""
-        if material_type == "PressureIndependMultiYield":
+        if material_type == "CycLiqCP":
+            keys = (
+                "G0",
+                "kappa",
+                "h",
+                "Mfc",
+                "dre1",
+                "Mdc",
+                "dre2",
+                "rdr",
+                "eta",
+                "dir",
+                "ein",
+                "rho",
+            )
+            if len(args) < 13:
+                raise self._error(
+                    "CycLiqCP requires tag, G0, kappa, h, Mfc, dre1, Mdc, dre2, rdr, eta, dir and ein",
+                    "nDMaterial",
+                    args,
+                )
+            self._upsert_material(
+                {
+                    "id": tag,
+                    "type": material_type,
+                    "params": dict(zip(keys, map(float, args[2:]))),
+                }
+            )
+            return ""
+        if material_type == "CycLiqCPSP":
+            keys = (
+                "G0",
+                "kappa",
+                "h",
+                "Mfc",
+                "dre1",
+                "dre2",
+                "rdr",
+                "eta",
+                "dir",
+                "lamdac",
+                "ksi",
+                "e0",
+                "nb",
+                "nd",
+                "ein",
+                "rho",
+            )
+            if len(args) < 17:
+                raise self._error(
+                    "CycLiqCPSP requires tag, G0, kappa, h, Mfc, dre1, dre2, rdr, eta, dir, lamdac, ksi, e0, nb, nd and ein",
+                    "nDMaterial",
+                    args,
+                )
+            self._upsert_material(
+                {
+                    "id": tag,
+                    "type": material_type,
+                    "params": dict(zip(keys, map(float, args[2:18]))),
+                }
+            )
+            return ""
+        if material_type == "PressureDependentElastic3D":
+            keys = (
+                "E",
+                "nu",
+                "rho",
+                "pressure_exponent",
+                "reference_pressure",
+                "cutoff_pressure",
+            )
+            if len(args) < 5:
+                raise self._error(
+                    "PressureDependentElastic3D expects tag, E, nu, rho and optional pressure parameters",
+                    "nDMaterial",
+                    args,
+                )
+            self._upsert_material(
+                {
+                    "id": tag,
+                    "type": material_type,
+                    "params": dict(zip(keys, map(float, args[2:]))),
+                }
+            )
+            return ""
+        if material_type == "J2CyclicBoundingSurface":
+            keys = ("G", "K", "su", "rho", "h", "m", "h0", "chi", "beta")
+            if len(args) != 11:
+                raise self._error(
+                    "J2CyclicBoundingSurface requires tag, G, K, su, rho, h, m, h0, chi and beta",
+                    "nDMaterial",
+                    args,
+                )
+            self._upsert_material(
+                {
+                    "id": tag,
+                    "type": material_type,
+                    "params": dict(zip(keys, map(float, args[2:]))),
+                }
+            )
+            return ""
+        if material_type == "BoundingCamClay":
+            keys = ("rho", "C", "bulk", "OCR", "mu_o", "alpha", "lambda", "h", "m")
+            if len(args) != 11:
+                raise self._error(
+                    "BoundingCamClay requires tag, rho, C, bulk, OCR, mu_o, alpha, lambda, h and m",
+                    "nDMaterial",
+                    args,
+                )
+            self._upsert_material(
+                {
+                    "id": tag,
+                    "type": material_type,
+                    "params": dict(zip(keys, map(float, args[2:]))),
+                }
+            )
+            return ""
+        if material_type in {"PressureIndependMultiYield", "MultiYieldSurfaceClay"}:
             if len(args) < 8:
                 raise self._error(
-                    "PressureIndependMultiYield requires tag, nd, rho, G, K, cohesion and peak strain",
+                    f"{material_type} requires tag, nd, rho, G, K, cohesion and peak strain",
                     "nDMaterial",
                     args,
                 )
@@ -3477,6 +3607,26 @@ class TclStrutBuilder:
                 if n_curve:
                     params["reduction_curve"] = [float(value) for value in curve]
             self._upsert_material({"id": tag, "type": material_type, "params": params})
+            return ""
+        if material_type == "FluidSolidPorous":
+            if not 5 <= len(args) <= 6:
+                raise self._error(
+                    "FluidSolidPorous expects tag nd soilMaterial bulkModulus atmPressure?",
+                    "nDMaterial",
+                    args,
+                )
+            params = {
+                "nd": int(args[2]),
+                "material": int(args[3]),
+                "bulkModulus": float(args[4]),
+            }
+            atmospheric = float(args[5]) if len(args) == 6 else 101.0
+            params["atmPressure"] = atmospheric
+            self._upsert_material({"id": tag, "type": material_type, "params": params})
+            # The OpenSees wrapper stores the most recently declared pressure globally.
+            for material in self.materials_by_id.values():
+                if material["type"] == "FluidSolidPorous":
+                    material["params"]["atmPressure"] = atmospheric
             return ""
         if material_type == "InitialStateAnalysisWrapper":
             if len(args) != 4:
@@ -7886,7 +8036,7 @@ class TclStrutBuilder:
                             }
                         )
                     return ""
-            if kind in {"stress", "stresses", "strain", "strains"} and all(
+            if kind in {"stress", "stresses", "strain", "strains", "pressure"} and all(
                 element_by_id[elem]["type"] in {"SSPbrickUP", "SSPquad"}
                 for elem in elements
             ):
@@ -7933,6 +8083,7 @@ class TclStrutBuilder:
                             "strain",
                             "strains",
                             "state",
+                            "pressure",
                         }
                     )
                 ):
@@ -7944,6 +8095,8 @@ class TclStrutBuilder:
                     if response in {"stress", "stresses"}
                     else "quad_state"
                     if response == "state" or asd_response
+                    else "quad_pressure"
+                    if response == "pressure"
                     else "quad_strain"
                 )
                 for elem_id in elements:
@@ -9646,6 +9799,13 @@ class TclStrutBuilder:
                 return "-2"
             if (
                 self.integrator["type"] in _BATCH_CONTINUATION_INTEGRATORS
+                or (
+                    self.integrator["type"] == "DisplacementControl"
+                    and any(
+                        material["type"] in {"CycLiqCP", "CycLiqCPSP"}
+                        for material in self.materials_by_id.values()
+                    )
+                )
                 or self.integrator.get("signed_bounds")
                 or self.integrator.get("initial_tangent")
             ):
@@ -9837,6 +9997,19 @@ class TclStrutBuilder:
                 {"node": node, "dof": dof, **response}
                 for (node, dof), response in self.prescribed_pressures.items()
             ]
+        if self.bounding_cam_clay_stage is not None:
+            stage["bounding_cam_clay_stage"] = self.bounding_cam_clay_stage
+        if self.cyc_liq_cp_stage is not None:
+            stage["cyc_liq_cp_stage"] = self.cyc_liq_cp_stage
+        if self.cyc_liq_cpsp_stage is not None:
+            stage["cyc_liq_cpsp_stage"] = self.cyc_liq_cpsp_stage
+        if self.j2_cyclic_bounding_surface_stage is not None:
+            stage["j2_cyclic_bounding_surface_stage"] = (
+                self.j2_cyclic_bounding_surface_stage
+            )
+        if self.soil_parameter_updates:
+            stage["soil_parameter_updates"] = self.soil_parameter_updates
+            self.soil_parameter_updates = []
         if self.permeability_updates:
             stage["permeability_updates"] = [
                 {"element": elem, "axis": axis, "value": value}
@@ -9948,7 +10121,118 @@ class TclStrutBuilder:
         self.permeability_updates[self.permeability_parameters[int(args[0])]] = value
         return "0"
 
+    def _set_soil_parameter(
+        self, args: tuple[str, ...], material_tag: int | None = None
+    ) -> str:
+        value = float(args[1])
+        arguments = args[3:]
+        point = 0
+        if len(arguments) >= 4 and arguments[-3] == "material":
+            point = int(arguments[-2])
+            if point <= 0:
+                return ""
+            arguments = (*arguments[:-3], arguments[-1])
+        if args[2] == "-eleRange" and len(arguments) == 3:
+            first, last = sorted(map(int, arguments[:2]))
+            targets = {
+                elem["id"] for elem in self.elements if first <= elem["id"] <= last
+            }
+        elif args[2] in {"-ele", "-eles", "-element"}:
+            targets = set(map(int, arguments[:-1]))
+        else:
+            raise self._error(
+                "setParameter requires -ele or -eleRange", "setParameter", args
+            )
+        for elem in self.elements:
+            if elem["id"] not in targets:
+                continue
+            material = self.materials_by_id.get(elem.get("material"))
+            if material is None:
+                continue
+            points = {
+                "quad": 4,
+                "fourNodeQuad": 4,
+                "quadUP": 4,
+                "9_4_QuadUP": 9,
+                "stdBrick": 8,
+                "SSPbrickUP": 1,
+                "SSPquad": 1,
+            }.get(elem["type"], 0)
+            if not points or point < 0 or point > points:
+                continue
+            if point and elem["type"] in {"SSPbrickUP", "SSPquad"}:
+                continue
+            if arguments[-1] == "updateMaterialStage":
+                if material["id"] != material_tag:
+                    continue
+                # setParameter updates Information::theDouble. The pinned
+                # cyclic material updates read the integer slot, which is zero.
+                if material["type"] == "CycLiqCP":
+                    self.cyc_liq_cp_stage = 0
+                elif material["type"] == "CycLiqCPSP":
+                    self.cyc_liq_cpsp_stage = 0
+                continue
+            if arguments[-1] == "combinedBulkModulus":
+                if (
+                    material["type"] == "FluidSolidPorous"
+                    and material["id"] == material_tag
+                ):
+                    self.soil_parameter_updates.append(
+                        {
+                            "element": elem["id"],
+                            "point": point,
+                            "name": arguments[-1],
+                            "value": value,
+                        }
+                    )
+                continue
+            if material["type"] == "FluidSolidPorous":
+                material = self.materials_by_id[material["params"]["material"]]
+            if arguments[-1] == "materialState":
+                if material["type"] == "BoundingCamClay" and (
+                    point or elem["type"] not in {"fourNodeQuad", "stdBrick"}
+                ):
+                    self.bounding_cam_clay_stage = int(value)
+                if (
+                    material["type"] == "J2CyclicBoundingSurface"
+                    and material_tag == material["id"]
+                    and (point or elem["type"] not in {"fourNodeQuad", "stdBrick"})
+                ):
+                    self.j2_cyclic_bounding_surface_stage = int(value)
+                continue
+            if material["type"] == "MultiYieldSurfaceClay":
+                if arguments[-1] not in {"G", "K", "cohesion"}:
+                    continue
+            elif material["type"] == "PressureDependentElastic3D":
+                if arguments[-1] not in {"E", "nu", "v", "rho"}:
+                    continue
+            else:
+                continue
+            self.soil_parameter_updates.append(
+                {
+                    "element": elem["id"],
+                    "point": point,
+                    "name": arguments[-1],
+                    "value": value,
+                }
+            )
+        return ""
+
     def _cmd_set_parameter(self, *args: str) -> str:
+        if (
+            len(args) >= 6
+            and args[0] in {"-val", "-value"}
+            and args[-2]
+            in {"materialState", "combinedBulkModulus", "updateMaterialStage"}
+        ):
+            return self._set_soil_parameter(args[:-1], int(args[-1]))
+        if (
+            len(args) >= 5
+            and args[0] == "-value"
+            and args[-1]
+            in {"G", "K", "cohesion", "E", "nu", "v", "rho", "materialState"}
+        ):
+            return self._set_soil_parameter(args)
         if (
             len(args) < 5
             or args[0] != "-value"
@@ -10112,11 +10396,38 @@ class TclStrutBuilder:
         if material is None:
             # OpenSees registers a domain parameter even when no element matches the tag.
             return ""
+        if material["type"] == "CycLiqCP":
+            if any(
+                elem.get("material") == tag
+                and elem["type"] in _SOLID_INTEGRATION_POINTS
+                for elem in self.elements
+            ):
+                self.cyc_liq_cp_stage = stage
+            return ""
+        if material["type"] == "CycLiqCPSP":
+            if any(
+                elem.get("material") == tag
+                and elem["type"] in _SOLID_INTEGRATION_POINTS
+                for elem in self.elements
+            ):
+                self.cyc_liq_cpsp_stage = stage
+            return ""
+        if material["type"] == "J2CyclicBoundingSurface":
+            if any(
+                elem.get("material") == tag
+                and elem["type"] in _SOLID_INTEGRATION_POINTS
+                for elem in self.elements
+            ):
+                self.j2_cyclic_bounding_surface_stage = stage
+            return ""
+        if material["type"] in {"MultiYieldSurfaceClay", "BoundingCamClay"}:
+            return ""
         if material["type"] not in {
             "PressureIndependMultiYield",
             "PressureDependMultiYield",
             "PressureDependMultiYield02",
             "InitialStateAnalysisWrapper",
+            "FluidSolidPorous",
         }:
             raise self._error(
                 "unsupported material for updateMaterialStage",

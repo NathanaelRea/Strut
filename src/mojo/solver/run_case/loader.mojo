@@ -1192,6 +1192,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
     typed_materials_by_id.resize(len(materials), MaterialInput())
     for i in range(len(materials)):
         typed_materials_by_id[i] = materials[i]
+    var porous_atmospheric = 101.0
+    for material in materials:
+        if material.type == "FluidSolidPorous":
+            porous_atmospheric = material.porous_atmospheric
     for i in range(len(materials)):
         ref wrapper = typed_materials_by_id[i]
         if wrapper.type == "InitialStateAnalysisWrapper":
@@ -1203,6 +1207,26 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             wrapper.pimy_index = base.pimy_index
             wrapper.pdmy_index = base.pdmy_index
             wrapper.rho = base.rho
+        elif wrapper.type == "FluidSolidPorous":
+            if wrapper.base_material < 0 or (
+                wrapper.soil_dimensions != 2 and wrapper.soil_dimensions != 3
+            ):
+                abort("FluidSolidPorous requires a soil material and nd=2 or nd=3")
+            ref base = materials[wrapper.base_material]
+            if base.pressure_dependent_elastic:
+                if wrapper.soil_dimensions != 3:
+                    abort("FluidSolidPorous requires a 3D wrapper for PressureDependentElastic3D")
+                wrapper.pressure_dependent_elastic = base.pressure_dependent_elastic
+                wrapper.E = base.E
+                wrapper.nu = base.nu
+            elif base.soil_dimensions != wrapper.soil_dimensions or (
+                base.pimy_index < 0 and base.pdmy_index < 0
+            ):
+                abort("FluidSolidPorous requires a matching multi-yield soil material")
+            wrapper.rho = base.rho
+            wrapper.pimy_index = base.pimy_index
+            wrapper.pdmy_index = base.pdmy_index
+            wrapper.porous_atmospheric = porous_atmospheric
 
     var section_index_by_raw_id: List[Int] = []
     section_index_by_raw_id.resize(10000, -1)
@@ -1631,6 +1655,13 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "PlasticDamageConcretePlaneStress"
             or mat_type == "DruckerPrager"
             or mat_type == "PressureIndependMultiYield"
+            or mat_type == "MultiYieldSurfaceClay"
+            or mat_type == "BoundingCamClay"
+            or mat_type == "J2CyclicBoundingSurface"
+            or mat_type == "PressureDependentElastic3D"
+            or mat_type == "CycLiqCP"
+            or mat_type == "CycLiqCPSP"
+            or mat_type == "FluidSolidPorous"
             or mat_type == "PressureDependMultiYield"
             or mat_type == "PressureDependMultiYield02"
             or mat_type == "InitialStateAnalysisWrapper"
@@ -2553,8 +2584,21 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             if elem.material < 0 or elem.material >= len(typed_materials_by_id):
                 abort("SSPbrickUP material not found")
             ref mat = typed_materials_by_id[elem.material]
-            if mat.type != "ElasticIsotropic" and not (
-                mat.pdmy_index >= 0 and mat.soil_dimensions == 3
+            if (
+                mat.type != "ElasticIsotropic"
+                and not mat.bounding_cam_clay
+                and not mat.j2_cyclic_bounding_surface
+                and not mat.cyc_liq_cp
+                and not mat.cyc_liq_cpsp
+                and not mat.pressure_dependent_elastic
+                and not (
+                    (
+                        mat.pdmy_index >= 0
+                        or mat.type == "MultiYieldSurfaceClay"
+                        or mat.type == "FluidSolidPorous"
+                    )
+                    and mat.soil_dimensions == 3
+                )
             ):
                 abort("SSPbrickUP requires a supported three-dimensional soil material")
             if elem.up_bulk <= 0.0 or elem.up_void_ratio < 0.0 or elem.up_stabilization < 0.0:
@@ -2579,9 +2623,24 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             ref mat = typed_materials_by_id[elem.material]
             if mat.type == "InitialStateAnalysisWrapper":
                 abort("InitialStateAnalysisWrapper requires a fourNodeQuad")
-            if mat.type != "ElasticIsotropic" and mat.pimy_index < 0 and mat.pdmy_index < 0:
+            if (
+                mat.type != "ElasticIsotropic"
+                and not mat.bounding_cam_clay
+                and not mat.j2_cyclic_bounding_surface
+                and not mat.cyc_liq_cp
+                and not mat.cyc_liq_cpsp
+                and mat.pimy_index < 0
+                and mat.pdmy_index < 0
+            ):
                 abort("u-p quadrilateral requires ElasticIsotropic or a supported soil material")
-            if mat.type != "ElasticIsotropic" and mat.soil_dimensions != 2:
+            if (
+                mat.type != "ElasticIsotropic"
+                and not mat.bounding_cam_clay
+                and not mat.j2_cyclic_bounding_surface
+                and not mat.cyc_liq_cp
+                and not mat.cyc_liq_cpsp
+                and mat.soil_dimensions != 2
+            ):
                 abort("u-p quadrilateral requires plane strain soil material")
             if elem.thickness <= 0.0 or elem.up_bulk <= 0.0:
                 abort("u-p quadrilateral requires positive thickness and fluid bulk modulus")
@@ -2684,6 +2743,19 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                         "DruckerPrager requires a supported 3D continuum and positive elastic"
                         " moduli"
                     )
+            elif material.pressure_dependent_elastic:
+                if elem.type != "stdBrick":
+                    abort("PressureDependentElastic3D requires stdBrick")
+            elif (
+                material.bounding_cam_clay
+                or material.j2_cyclic_bounding_surface
+                or material.cyc_liq_cp
+                or material.cyc_liq_cpsp
+            ):
+                if elem.type != "stdBrick" and not (
+                    elem.type == "SSPquad" and elem.formulation == "PlaneStrain"
+                ):
+                    abort("soil material requires PlaneStrain SSPquad or stdBrick")
             elif material.pimy_index >= 0 or material.pdmy_index >= 0:
                 if material.type == "InitialStateAnalysisWrapper" or not (
                     (
@@ -2765,7 +2837,15 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             var mat = typed_materials_by_id[elem.material]
             if mat.id < 0:
                 abort("material not found")
-            if mat.pimy_index >= 0 or mat.pdmy_index >= 0:
+            if (
+                mat.bounding_cam_clay
+                or mat.j2_cyclic_bounding_surface
+                or mat.cyc_liq_cp
+                or mat.cyc_liq_cpsp
+            ):
+                if is_triangle or elem.formulation != "PlaneStrain":
+                    abort("soil material requires PlaneStrain quad")
+            elif mat.pimy_index >= 0 or mat.pdmy_index >= 0:
                 if is_triangle or elem.formulation != "PlaneStrain" or mat.soil_dimensions != 2:
                     abort("fourNodeQuad soil material requires 2D PlaneStrain")
             elif mat.type != "ElasticIsotropic":

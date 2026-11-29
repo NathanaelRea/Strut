@@ -452,6 +452,65 @@ upgrade under `3.7.1` so both existing dialects pick it up automatically.
   parser requires friction angle, reference pressure, and pressure exponent.
   The legacy Tcl parser defaults them to 0, 100, and 0. [Quad parameter routing](https://github.com/OpenSees/OpenSees/blob/v3.8.0/SRC/element/fourNodeQuad/FourNodeQuad.cpp) · [KrylovNewton](https://github.com/OpenSees/OpenSees/blob/v3.8.0/SRC/analysis/algorithm/equiSolnAlgo/KrylovNewton.cpp) · [Tcl material parser](https://github.com/OpenSees/OpenSees/blob/v3.8.0/SRC/material/nD/TclModelBuilderNDMaterialCommand.cpp)
 
+- `MultiYieldSurfaceClay` accepts `nd`, `rho`, `G`, `K`, `cohesion`,
+  `peak_shear_strain`, `friction_angle`, `reference_pressure`, `pressure_exponent`,
+  and `yield_surfaces`. Use `reduction_curve` for a flat list of strain and
+  modulus-ratio pairs. OpenSees creates this material in plastic mode.
+  A staged analysis can supply `soil_parameter_updates` entries with `element`,
+  `name` (`G`, `K`, or `cohesion`), `value`, and optional one-based
+  `point`. Omit `point` to update all integration points of the element.
+  The Tcl equivalent is `setParameter -value value -ele tag ?material point? name`.
+
+- `BoundingCamClay` takes `rho`, `C`, `bulk`, `OCR`, `mu_o`, `alpha`,
+  `lambda`, `h`, and `m` in Tcl argument order. A staged analysis can set
+  `bounding_cam_clay_stage` to 0 for elastic initialization or 1 for plastic
+  response. In Tcl this uses `setParameter -value stage -ele tag materialState`.
+  For `quad` and `stdBrick`, route the command through an integration point
+  with `material point materialState`. The stage is shared across all
+  BoundingCamClay instances. The material `state` recorder returns mean
+  stress, deviatoric stress invariant, plastic volumetric strain, plastic
+  deviatoric strain norm, plastic strain norm, loading radius, and bounding
+  radius.
+
+- `J2CyclicBoundingSurface` takes `G`, `K`, `su`, `rho`, `h`, `m`, `h0`,
+  `chi`, and `beta` in Tcl argument order. A staged analysis can specify
+  `j2_cyclic_bounding_surface_stage` as 0 (elastic), 1 (elastoplastic), or 2
+  (viscoelastic). Tcl uses `updateMaterialStage -material tag -stage stage`
+  or `setParameter -value stage -ele tag materialState materialTag`.
+  Route the latter through `material point` for `quad` and `stdBrick`.
+
+- `PressureDependentElastic3D` takes `E`, `nu`, and `rho`. Optional
+  `pressure_exponent`, `reference_pressure`, and `cutoff_pressure` default to
+  0.6, 100, and 0.5. It provides three-dimensional copies for `stdBrick` and
+  `SSPbrickUP`. The same `soil_parameter_updates` entries support `E`, `nu`
+  (or `v`), and `rho`. Use a one-based integration point for a targeted
+  `stdBrick` update or omit the point to update the element's copies.
+
+- `CycLiqCP` takes `G0`, `kappa`, `h`, `Mfc`, `dre1`, `Mdc`, `dre2`,
+  `rdr`, `eta`, `dir`, and `ein`, with optional `rho` defaulting to 0.
+  The default elastic initialization uses `cyc_liq_cp_stage` 0. Use stage 1
+  for the plastic response. Tcl sets the shared stage with
+  `updateMaterialStage -material tag -stage stage`.
+
+- `CycLiqCPSP` takes `G0`, `kappa`, `h`, `Mfc`, `dre1`, `dre2`,
+  `rdr`, `eta`, `dir`, `lamdac`, `ksi`, `e0`, `nb`, `nd`, and
+  `ein`, with optional `rho` defaulting to 0. Use `cyc_liq_cpsp_stage` 0
+  for pressure-dependent elastic initialization, 1 for plastic response, and
+  2 for constant elastic initialization. Tcl sets the shared stage with
+  `updateMaterialStage -material tag -stage stage`.
+
+- `FluidSolidPorous` takes `nd`, the underlying `material` tag,
+  `bulkModulus`, and optional `atmPressure` (default 101). The wrapper works
+  with multi-yield soils of the same dimension and with
+  `PressureDependentElastic3D` in three dimensions. It has its own
+  `updateMaterialStage` tag. A `combinedBulkModulus` entry in
+  `soil_parameter_updates` changes the bulk modulus of all copies of the
+  selected wrapper. Tcl uses
+  `setParameter -value value -ele elementTag combinedBulkModulus materialTag`.
+  A `quad_pressure` recorder returns the committed excess pressure and the
+  ratio to the initial minimum normal stress. Regular material stress
+  recorders return the effective stress from the underlying soil.
+
 ### Multi-domain and live Tcl
 
 Replay keeps a single Tcl interpreter, so script variables and procedures

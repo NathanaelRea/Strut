@@ -6,6 +6,8 @@ from solver.assembly.continuum_cache import ContinuumAssemblyCache
 from solver.assembly.parallel_elements import ParallelElementWork
 from std.collections import List
 from std.os import abort
+from materials.fluid_solid_porous import FluidSolidPorousPoints
+from materials.soil_material_points import SoilMaterialPoints
 from materials.initial_state_analysis import InitialStateAnalysisPoint
 
 from elements.quad4 import (
@@ -45,6 +47,8 @@ struct QuadAssemblyEntry(Copyable, Movable):
     var soil_definition: Int
     var pressure_dependent_definition: Int
     var stage: Int
+    var soil_points: SoilMaterialPoints
+    var porous: FluidSolidPorousPoints
     var body_x: Float64
     var body_y: Float64
     var pressure_force: QuadVector
@@ -72,10 +76,28 @@ struct QuadAssemblyEntry(Copyable, Movable):
         ]
         self.points = quad4_points(x, y, elem.thickness)
         var wraps_initial_state = material.type == "InitialStateAnalysisWrapper"
-        self.material = material.base_material if wraps_initial_state else elem.material
+        var wraps_porous = material.type == "FluidSolidPorous"
+        self.material = (
+            material.base_material if wraps_initial_state or wraps_porous else elem.material
+        )
+        self.porous = FluidSolidPorousPoints(
+            elem.material if wraps_porous else -1,
+            2,
+            material.porous_bulk,
+            material.porous_atmospheric,
+            4,
+        )
         self.soil_definition = material.pimy_index
         self.pressure_dependent_definition = material.pdmy_index
         self.stage = 0
+        self.soil_points = SoilMaterialPoints(
+            material.bounding_cam_clay,
+            material.j2_cyclic_bounding_surface,
+            4,
+            cyc_liq_cp_definition=material.cyc_liq_cp,
+            cyc_liq_cpsp_definition=material.cyc_liq_cpsp,
+            plane_strain=True,
+        )
         self.body_x = elem.quad_body_x
         self.body_y = elem.quad_body_y
         self.pressure_force = QuadVector(fill=0.0)
@@ -94,7 +116,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
             ref definition = pressure_dependent_definitions[self.pressure_dependent_definition]
             for _ in range(4):
                 self.pressure_dependent_soil.append(PressureDependMultiYieldState(definition))
-        else:
+        elif not self.soil_points.active():
             self.elastic_tangent = quad4_elastic_tangent(
                 material.E, material.nu, elem.formulation == "PlaneStrain"
             )
@@ -147,10 +169,23 @@ struct QuadAssemblyEntry(Copyable, Movable):
                 stress = state.stress_t.vector()
                 if form_tangent:
                     tangent = quad4_plane_tangent(state.tangent(definition, self.stage, 2))
+            elif self.soil_points.active():
+                self.soil_points.step(i, strain)
+                stress = self.soil_points.stress(i)
+                if form_tangent:
+                    tangent = quad4_plane_tangent(self.soil_points.tangent(i))
             else:
                 stress[0] = tangent[0] * strain[0] + tangent[1] * strain[1]
                 stress[1] = tangent[3] * strain[0] + tangent[4] * strain[1]
                 stress[3] = tangent[8] * strain[3]
+            var pressure = self.porous.trial_pressure(i, strain, stress)
+            stress[0] += pressure
+            stress[1] += pressure
+            if self.porous.stage != 0:
+                tangent[0] += self.porous.bulk
+                tangent[1] += self.porous.bulk
+                tangent[3] += self.porous.bulk
+                tangent[4] += self.porous.bulk
             point.add_force(stress, self.body_x, self.body_y, force)
             if form_tangent:
                 point.add_stiffness(tangent, matrix)
@@ -163,11 +198,13 @@ struct QuadAssemblyEntry(Copyable, Movable):
         u: QuadVector,
         pressure_dependent_definitions: List[PressureDependMultiYieldDef],
     ) -> List[Float64]:
+        if self.soil_points.active():
+            return self.soil_points.record(point, want_stress, 2)
         if self.soil_definition >= 0:
             ref state = self.soil[point]
             if want_stress:
                 var s = state.stress_c.vector()
-                if stress_components == 3:
+                if self.porous.tag >= 0 or state.clay or stress_components == 3:
                     return [s[0], s[1], s[3]]
                 if stress_components == 4:
                     return [s[0], s[1], s[2], s[3]]
@@ -178,7 +215,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
             ref state = self.pressure_dependent_soil[point]
             if want_stress:
                 var s = state.stress_c.vector()
-                if stress_components == 3:
+                if self.porous.tag >= 0 or stress_components == 3:
                     return [s[0], s[1], s[3]]
                 if stress_components == 4:
                     return [s[0], s[1], s[2], s[3]]
@@ -203,6 +240,8 @@ struct QuadAssemblyEntry(Copyable, Movable):
         ]
 
     def commit(mut self):
+        self.porous.commit()
+        self.soil_points.commit()
         for i in range(len(self.soil)):
             self.soil[i].commit(self.stage)
         for i in range(len(self.pressure_dependent_soil)):
@@ -227,6 +266,11 @@ struct SurfaceAssemblyCache(Movable):
     var up_quad_index: List[Int]
     var up_bricks: List[SSPBrickUPAssemblyEntry]
     var up_brick_index: List[Int]
+    var has_soil_points: Bool
+    var has_cyclic_soil: Bool
+    var has_viscous_j2: Bool
+    var j2_time: Float64
+    var j2_committed_time: Float64
     var pimy_definitions: List[PressureIndependMultiYieldDef]
     var pdmy_definitions: List[PressureDependMultiYieldDef]
 
@@ -248,6 +292,11 @@ struct SurfaceAssemblyCache(Movable):
         self.up_quad_index = []
         self.up_bricks = []
         self.up_brick_index = []
+        self.has_soil_points = False
+        self.has_cyclic_soil = False
+        self.has_viscous_j2 = False
+        self.j2_time = 0.0
+        self.j2_committed_time = 0.0
         self.pimy_definitions = []
         self.pdmy_definitions = []
 
@@ -260,6 +309,25 @@ struct SurfaceAssemblyCache(Movable):
         node_offsets: List[Int],
         node_pool: List[Int],
     ):
+        for material in materials:
+            self.has_soil_points = (
+                self.has_soil_points
+                or Bool(material.bounding_cam_clay)
+                or Bool(material.j2_cyclic_bounding_surface)
+            )
+            self.has_cyclic_soil = (
+                self.has_cyclic_soil or Bool(material.cyc_liq_cp) or Bool(material.cyc_liq_cpsp)
+            )
+            self.has_soil_points = (
+                self.has_soil_points
+                or Bool(material.pressure_dependent_elastic)
+                or self.has_cyclic_soil
+            )
+            if (
+                material.j2_cyclic_bounding_surface
+                and material.j2_cyclic_bounding_surface.value().viscosity != 0.0
+            ):
+                self.has_viscous_j2 = True
         if len(indices) == 0:
             return
         self.quad_index.resize(len(elements), -1)
@@ -278,6 +346,7 @@ struct SurfaceAssemblyCache(Movable):
                         node_pool,
                         node_offsets[e],
                         materials[elem.material],
+                        self.pimy_definitions,
                         self.pdmy_definitions,
                     )
                 )
@@ -397,7 +466,9 @@ struct SurfaceAssemblyCache(Movable):
         var local_u = BrickUPVector(fill=0.0)
         for i in range(32):
             local_u[i] = u[dof_pool[dof_offset + i]]
-        entry.evaluate(self.pdmy_definitions, local_u, tangent, force, matrix)
+        entry.evaluate(
+            self.pimy_definitions, self.pdmy_definitions, local_u, tangent, force, matrix
+        )
 
     def add_up_transient_matrices(
         self,
@@ -510,7 +581,9 @@ struct SurfaceAssemblyCache(Movable):
         return len(self.up_quads) > 0 or len(self.up_bricks) > 0
 
     def has_soil_materials(self) -> Bool:
-        return len(self.pimy_definitions) > 0 or len(self.pdmy_definitions) > 0
+        return (
+            self.has_soil_points or len(self.pimy_definitions) > 0 or len(self.pdmy_definitions) > 0
+        )
 
     def revert_trial(mut self):
         self.shell.revert_trial()
@@ -569,6 +642,11 @@ struct SurfaceAssemblyCache(Movable):
         want_state: Bool = False,
     ) -> List[Float64]:
         if element < len(self.up_brick_index) and self.up_brick_index[element] >= 0:
+            if want_state:
+                ref entry = self.up_bricks[self.up_brick_index[element]]
+                if entry.porous.tag >= 0:
+                    return entry.porous.record(0)
+                return entry.soil_points.record(0, False, 3, True)
             var local_u = BrickUPVector(fill=0.0)
             for i in range(32):
                 local_u[i] = u[elem_dof_pool[dof_offset + i]]
@@ -577,6 +655,10 @@ struct SurfaceAssemblyCache(Movable):
             )
         if element < len(self.up_quad_index) and self.up_quad_index[element] >= 0:
             ref entry = self.up_quads[self.up_quad_index[element]]
+            if want_state:
+                if entry.porous.tag >= 0:
+                    return entry.porous.record(point)
+                return entry.soil_points.record(point, False, 2, True)
             var local_u = QuadUPVector(fill=0.0)
             for i in range(entry.dofs):
                 local_u[i] = u[elem_dof_pool[dof_offset + i]]
@@ -587,10 +669,13 @@ struct SurfaceAssemblyCache(Movable):
             return self.continuum.response(
                 element, point, want_stress, stress_components, u, want_state
             )
-        if want_state:
-            abort("material state recorder requires DruckerPrager")
         if element >= len(self.quad_index) or self.quad_index[element] < 0:
             abort("material recorder requires a supported solid element")
+        if want_state:
+            ref entry = self.quads[self.quad_index[element]]
+            if entry.porous.tag >= 0:
+                return entry.porous.record(point)
+            return entry.soil_points.record(point, False, 2, True)
         if point < 0 or point >= 4:
             abort("fourNodeQuad material recorder integration point out of range")
         var local_u = QuadVector(fill=0.0)
@@ -600,17 +685,207 @@ struct SurfaceAssemblyCache(Movable):
             point, want_stress, stress_components, local_u, self.pdmy_definitions
         )
 
+    def reset_j2_time(mut self, time: Float64):
+        self.j2_time = time
+        self.j2_committed_time = time
+
+    def update_j2_time(mut self, time: Float64, dt: Float64):
+        self.j2_time = time
+        var increment = dt if dt > 0.0 else time - self.j2_committed_time
+        for i in range(len(self.quads)):
+            self.quads[i].soil_points.dt = increment
+        for i in range(len(self.up_quads)):
+            self.up_quads[i].soil_points.dt = increment
+        for i in range(len(self.up_bricks)):
+            self.up_bricks[i].soil_points.dt = increment
+        for i in self.continuum.nonlinear:
+            ref soil = self.continuum.entries[i].element.soil
+            if soil:
+                soil.value().soil_points.dt = increment
+
+    def update_bounding_surface_stage(mut self, stage: Int, cam_clay: Bool):
+        for i in range(len(self.quads)):
+            _update_bounding_surface_stage(self.quads[i].soil_points, stage, cam_clay)
+        for i in range(len(self.up_quads)):
+            _update_bounding_surface_stage(self.up_quads[i].soil_points, stage, cam_clay)
+        for i in range(len(self.up_bricks)):
+            _update_bounding_surface_stage(self.up_bricks[i].soil_points, stage, cam_clay)
+        for i in self.continuum.nonlinear:
+            ref soil = self.continuum.entries[i].element.soil
+            if soil:
+                _update_bounding_surface_stage(soil.value().soil_points, stage, cam_clay)
+
+    def configure_cpsp_transformation(
+        mut self,
+        transformation: Bool,
+        offsets: List[Int],
+        dofs: List[Int],
+        constrained: List[Bool],
+        slave: List[Bool],
+    ):
+        if not self.has_cyclic_soil:
+            return
+        for e in range(len(self.quad_index)):
+            if self.quad_index[e] >= 0:
+                ref soil = self.quads[self.quad_index[e]].soil_points
+                if soil.cyc_liq_cpsp_definition:
+                    soil.cpsp_transformed = transformation and _has_constrained_dof(
+                        e, offsets, dofs, constrained, slave
+                    )
+        for i in range(len(self.up_quads)):
+            ref entry = self.up_quads[i]
+            if entry.soil_points.cyc_liq_cpsp_definition:
+                entry.soil_points.cpsp_transformed = transformation and _has_constrained_dof(
+                    entry.element, offsets, dofs, constrained, slave
+                )
+        for i in range(len(self.up_bricks)):
+            ref entry = self.up_bricks[i]
+            if entry.soil_points.cyc_liq_cpsp_definition:
+                entry.soil_points.cpsp_transformed = transformation and _has_constrained_dof(
+                    entry.element, offsets, dofs, constrained, slave
+                )
+        for i in self.continuum.nonlinear:
+            ref entry = self.continuum.entries[i]
+            ref soil = entry.element.soil
+            if soil and soil.value().soil_points.cyc_liq_cpsp_definition:
+                soil.value().soil_points.cpsp_transformed = transformation and _has_constrained_dof(
+                    entry.index, offsets, dofs, constrained, slave
+                )
+
+    def set_cyclic_soil_trial_mode(mut self, reuse: Bool, reference: Bool):
+        if not self.has_cyclic_soil:
+            return
+        for i in range(len(self.quads)):
+            _set_cyclic_trial_mode(self.quads[i].soil_points, reuse, reference)
+        for i in range(len(self.up_quads)):
+            _set_cyclic_trial_mode(self.up_quads[i].soil_points, reuse, reference)
+        for i in range(len(self.up_bricks)):
+            _set_cyclic_trial_mode(self.up_bricks[i].soil_points, reuse, reference)
+        for i in self.continuum.nonlinear:
+            ref soil = self.continuum.entries[i].element.soil
+            if soil:
+                _set_cyclic_trial_mode(soil.value().soil_points, reuse, reference)
+
+    def update_cyclic_soil_stage(mut self, stage: Int, use_cpsp: Bool):
+        for i in range(len(self.quads)):
+            self.quads[i].soil_points.update_cyclic_soil_stage(stage, use_cpsp)
+        for i in range(len(self.up_quads)):
+            self.up_quads[i].soil_points.update_cyclic_soil_stage(stage, use_cpsp)
+        for i in range(len(self.up_bricks)):
+            self.up_bricks[i].soil_points.update_cyclic_soil_stage(stage, use_cpsp)
+        for i in self.continuum.nonlinear:
+            ref soil = self.continuum.entries[i].element.soil
+            if soil:
+                soil.value().soil_points.update_cyclic_soil_stage(stage, use_cpsp)
+
+    def update_soil_parameter(mut self, element: Int, point: Int, name: String, value: Float64):
+        if name == "combinedBulkModulus":
+            self.update_porous_bulk(self.porous_tag(element), value)
+            return
+        if element < len(self.quad_index) and self.quad_index[element] >= 0:
+            ref entry = self.quads[self.quad_index[element]]
+            if entry.soil_definition < 0:
+                abort("soil parameter update does not match the element material")
+            ref definition = self.pimy_definitions[entry.soil_definition]
+            _update_clay_points(entry.soil, definition, point, name, value)
+        elif element < len(self.up_quad_index) and self.up_quad_index[element] >= 0:
+            ref entry = self.up_quads[self.up_quad_index[element]]
+            if entry.pimy_definition < 0:
+                abort("soil parameter update does not match the element material")
+            ref definition = self.pimy_definitions[entry.pimy_definition]
+            _update_clay_points(entry.pimy, definition, point, name, value)
+        elif element < len(self.up_brick_index) and self.up_brick_index[element] >= 0:
+            ref entry = self.up_bricks[self.up_brick_index[element]]
+            if entry.soil_points.pressure_elastic_definition:
+                if point < 0 or point > 1:
+                    abort("invalid PressureDependentElastic3D parameter point")
+                entry.update_pressure_elastic_parameter(name, value)
+                return
+            if entry.pimy_definition < 0:
+                abort("soil parameter update does not match the element material")
+            ref definition = self.pimy_definitions[entry.pimy_definition]
+            _update_clay_points(entry.pimy, definition, point, name, value)
+        elif self.continuum.contains(element):
+            ref solid = self.continuum.entries[self.continuum.index_by_element[element]].element
+            ref soil = solid.soil
+            if soil and soil.value().soil_points.pressure_elastic_definition:
+                solid.update_pressure_elastic_parameter(point, name, value)
+                return
+            if not soil or not soil.value().pimy:
+                abort("clay parameter update requires MultiYieldSurfaceClay")
+            ref material = soil.value()
+            _update_clay_points(material.independent, material.pimy.value(), point, name, value)
+        else:
+            abort("clay parameter update requires a soil element")
+
+    def porous_tag(self, element: Int) -> Int:
+        if element < len(self.quad_index) and self.quad_index[element] >= 0:
+            return self.quads[self.quad_index[element]].porous.tag
+        if element < len(self.up_quad_index) and self.up_quad_index[element] >= 0:
+            return self.up_quads[self.up_quad_index[element]].porous.tag
+        if element < len(self.up_brick_index) and self.up_brick_index[element] >= 0:
+            return self.up_bricks[self.up_brick_index[element]].porous.tag
+        if self.continuum.contains(element):
+            ref solid = self.continuum.entries[self.continuum.index_by_element[element]].element
+            if solid.soil:
+                return solid.soil.value().porous.tag
+        return -1
+
+    def update_porous_bulk(mut self, tag: Int, value: Float64):
+        if tag < 0:
+            abort("combinedBulkModulus requires FluidSolidPorous")
+        for i in range(len(self.quads)):
+            if self.quads[i].porous.tag == tag:
+                self.quads[i].porous.bulk = value
+        for i in range(len(self.up_quads)):
+            if self.up_quads[i].porous.tag == tag:
+                self.up_quads[i].porous.bulk = value
+        for i in range(len(self.up_bricks)):
+            if self.up_bricks[i].porous.tag == tag:
+                self.up_bricks[i].porous.bulk = value
+        for i in self.continuum.nonlinear:
+            ref soil = self.continuum.entries[i].element.soil
+            if soil and soil.value().porous.tag == tag:
+                soil.value().porous.bulk = value
+
     def update_material_stage(mut self, material: Int, stage: Int):
         self.continuum.update_material_stage(material, stage)
         for i in range(len(self.quads)):
             if self.quads[i].material == material:
                 self.quads[i].stage = stage
+            if self.quads[i].porous.tag == material:
+                self.quads[i].porous.stage = stage
         for i in range(len(self.up_quads)):
             if self.up_quads[i].material == material:
                 self.up_quads[i].stage = stage
+            if self.up_quads[i].porous.tag == material:
+                self.up_quads[i].porous.stage = stage
         for i in range(len(self.up_bricks)):
             if self.up_bricks[i].material == material:
                 self.up_bricks[i].stage = stage
+            if self.up_bricks[i].porous.tag == material:
+                self.up_bricks[i].porous.stage = stage
+
+
+def _update_bounding_surface_stage(mut points: SoilMaterialPoints, stage: Int, cam_clay: Bool):
+    if cam_clay and points.cam_definition or not cam_clay and points.j2_definition:
+        points.stage = stage
+
+
+def _update_clay_points(
+    mut states: List[PressureIndependMultiYieldState],
+    mut definition: PressureIndependMultiYieldDef,
+    point: Int,
+    name: String,
+    value: Float64,
+):
+    if not definition.clay or point < 0 or point > len(states):
+        abort("invalid MultiYieldSurfaceClay parameter target")
+    if point == 0:
+        for i in range(len(states)):
+            states[i].update_clay_parameter(definition, name, value)
+    else:
+        states[point - 1].update_clay_parameter(definition, name, value)
 
 
 def _subtract_prescribed_pressure_force(
@@ -631,3 +906,18 @@ def _subtract_prescribed_pressure_force(
             for i in range(dof_count):
                 var slot = dof_count * i + j
                 force[dof_pool[offset + i]] -= damping[slot] * v + mass[slot] * a
+
+
+def _has_constrained_dof(
+    element: Int, offsets: List[Int], dofs: List[Int], constrained: List[Bool], slave: List[Bool]
+) -> Bool:
+    for i in range(offsets[element], offsets[element + 1]):
+        var dof = dofs[i]
+        if constrained[dof] or slave[dof]:
+            return True
+    return False
+
+
+def _set_cyclic_trial_mode(mut soil: SoilMaterialPoints, reuse: Bool, reference: Bool):
+    soil.reuse_cyclic_trial = reuse
+    soil.cyclic_reference_trial = reference

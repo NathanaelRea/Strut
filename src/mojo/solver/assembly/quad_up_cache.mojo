@@ -9,6 +9,8 @@ from elements.quad_up import (
     quad_up_displacement_dof,
     quad_up_points,
 )
+from materials.fluid_solid_porous import FluidSolidPorousPoints
+from materials.soil_material_points import SoilMaterialPoints
 from materials.multi_yield import SoilVector
 from materials.pressure_depend_multi_yield import (
     PressureDependMultiYieldDef,
@@ -25,6 +27,8 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
     var element: Int
     var material: Int
     var stage: Int
+    var soil_points: SoilMaterialPoints
+    var porous: FluidSolidPorousPoints
     var nodes: Int
     var dofs: Int
     var solid_points: List[QuadUPPoint]
@@ -58,10 +62,26 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         pdmy_definitions: List[PressureDependMultiYieldDef],
     ):
         self.element = element
-        self.material = elem.material
+        var wraps_porous = material.type == "FluidSolidPorous"
+        self.material = material.base_material if wraps_porous else elem.material
+        self.porous = FluidSolidPorousPoints(
+            elem.material if wraps_porous else -1,
+            2,
+            material.porous_bulk,
+            material.porous_atmospheric,
+            elem.node_count,
+        )
         self.stage = 0
         self.nodes = elem.node_count
         self.dofs = elem.dof_count
+        self.soil_points = SoilMaterialPoints(
+            material.bounding_cam_clay,
+            material.j2_cyclic_bounding_surface,
+            self.nodes,
+            cyc_liq_cp_definition=material.cyc_liq_cp,
+            cyc_liq_cpsp_definition=material.cyc_liq_cpsp,
+            plane_strain=True,
+        )
         var x = QuadUPShape(fill=0.0)
         var y = QuadUPShape(fill=0.0)
         for i in range(self.nodes):
@@ -91,7 +111,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                 self.pdmy.append(
                     PressureDependMultiYieldState(pdmy_definitions[self.pdmy_definition])
                 )
-        else:
+        elif not self.soil_points.active():
             self.elastic_tangent = quad4_elastic_tangent(material.E, material.nu, True)
 
         self.external_force = QuadUPVector(fill=0.0)
@@ -214,10 +234,23 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                 stress = state.stress_t.vector()
                 if form_tangent:
                     tangent = quad4_plane_tangent(state.tangent(definition, self.stage, 2))
+            elif self.soil_points.active():
+                self.soil_points.step(i, strain)
+                stress = self.soil_points.stress(i)
+                if form_tangent:
+                    tangent = quad4_plane_tangent(self.soil_points.tangent(i))
             else:
                 stress[0] = tangent[0] * strain[0] + tangent[1] * strain[1]
                 stress[1] = tangent[3] * strain[0] + tangent[4] * strain[1]
                 stress[3] = tangent[8] * strain[3]
+            var pressure = self.porous.trial_pressure(i, strain, stress)
+            stress[0] += pressure
+            stress[1] += pressure
+            if self.porous.stage != 0:
+                tangent[0] += self.porous.bulk
+                tangent[1] += self.porous.bulk
+                tangent[3] += self.porous.bulk
+                tangent[4] += self.porous.bulk
             for j in range(self.nodes):
                 var row = quad_up_displacement_dof(j)
                 force[row] += point.weight * (point.dx[j] * stress[0] + point.dy[j] * stress[3])
@@ -226,6 +259,8 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                 point.add_stiffness(self.nodes, self.dofs, tangent, matrix)
 
     def commit(mut self):
+        self.porous.commit()
+        self.soil_points.commit()
         for i in range(len(self.pimy)):
             self.pimy[i].commit(self.stage)
         for i in range(len(self.pdmy)):
@@ -261,6 +296,14 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                 current = quad4_plane_tangent(state.tangent(material, self.stage, 2))
                 if initialize:
                     initial = quad4_plane_tangent(state.tangent(material, self.stage, 2, True))
+            elif self.soil_points.active():
+                current = quad4_plane_tangent(self.soil_points.tangent(i))
+                initial = quad4_plane_tangent(self.soil_points.initial_tangent(i))
+            if self.porous.stage != 0:
+                current[0] += self.porous.bulk
+                current[1] += self.porous.bulk
+                current[3] += self.porous.bulk
+                current[4] += self.porous.bulk
             point.add_stiffness(self.nodes, self.dofs, current, difference)
             if initialize:
                 point.add_stiffness(self.nodes, self.dofs, initial, self.initial_stiffness)
@@ -277,10 +320,14 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
     ) -> List[Float64]:
         if point < 0 or point >= len(self.solid_points):
             abort("u-p material recorder integration point out of range")
+        if self.soil_points.active():
+            return self.soil_points.record(point, want_stress, 2)
         if self.pimy_definition >= 0:
             ref state = self.pimy[point]
             if want_stress:
                 var stress = state.stress_c.vector()
+                if self.porous.tag >= 0 or state.clay:
+                    return [stress[0], stress[1], stress[3]]
                 return [
                     stress[0],
                     stress[1],
@@ -294,7 +341,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
             ref state = self.pdmy[point]
             if want_stress:
                 var stress = state.stress_c.vector()
-                if components == 3:
+                if self.porous.tag >= 0 or components == 3:
                     return [stress[0], stress[1], stress[3]]
                 if components == 4:
                     return [stress[0], stress[1], stress[2], stress[3]]
