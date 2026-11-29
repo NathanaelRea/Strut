@@ -16,6 +16,7 @@ _BEARING_TYPES = {
     "elastomericBearingBoucWen",
     "flatSliderBearing",
     "singleFPBearing",
+    "RJWatsonEqsBearing",
 }
 _SOLID_NODE_COUNTS = {
     "stdBrick": 8,
@@ -5202,9 +5203,13 @@ class TclStrutBuilder:
             ),
             "flatSliderBearing": ("friction_model", "kInit"),
             "singleFPBearing": ("friction_model", "Reff", "kInit"),
+            "RJWatsonEqsBearing": ("friction_model", "kInit"),
         }[kind]
         end = 4 + len(parameters)
         required = ("-P", "-Mz") if ndm == 2 else ("-P", "-T", "-My", "-Mz")
+        if kind == "RJWatsonEqsBearing":
+            shear = ("-Vy",) if ndm == 2 else ("-Vy", "-Vz")
+            required = ("-P", *shear, *required[1:])
         if len(args) < end + 2 * len(required):
             raise self._error(
                 f"{kind} expects tag iNode jNode {' '.join(parameters)} and materials {' '.join(required)}",
@@ -5227,7 +5232,9 @@ class TclStrutBuilder:
             )
         materials: dict[str, int] = {}
         iterate = kind != "elastomericBearingPlasticity"
-        uplift = kind == "singleFPBearing" or (kind == "flatSliderBearing" and ndm == 3)
+        uplift = kind in {"singleFPBearing", "RJWatsonEqsBearing"} or (
+            kind == "flatSliderBearing" and ndm == 3
+        )
         seen: set[str] = set()
         idx = end
         while idx < len(args):

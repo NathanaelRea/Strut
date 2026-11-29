@@ -78,6 +78,24 @@ def test_single_fp_bearing_material_and_orientation_order():
 
 
 @pytest.mark.parametrize(
+    ("ndm", "materials"), [(2, [1, 6, 2]), (3, [1, 6, 7, 3, 4, 2])]
+)
+def test_rj_watson_bearing_shear_materials(ndm, materials, tmp_path):
+    source = FIXTURES / f"elem_rj_watson_{ndm}d.tcl"
+    bearing = tcl_to_strut.convert_tcl_to_case(source, REPO_ROOT)["elements"][0]
+    assert bearing["materials"] == materials
+    assert bearing["friction_model"] == 1
+    assert bearing["kFactUplift"] == 1.0e-10
+
+    invalid = tmp_path / "rj_watson.tcl"
+    invalid.write_text(source.read_text().replace("-Vy 6", "-bad 6"))
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match="unsupported RJWatsonEqsBearing option"
+    ):
+        tcl_to_strut.convert_tcl_to_case(invalid, REPO_ROOT)
+
+
+@pytest.mark.parametrize(
     ("old", "new", "message"),
     [
         (

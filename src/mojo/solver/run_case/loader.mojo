@@ -2030,7 +2030,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         elif elem.type_tag == ElementTypeTag.Bearing:
             if not ((ndm == 2 and ndf == 3) or (ndm == 3 and ndf == 6)) or elem.node_count != 2:
                 abort("bearing requires two 2D/3-DOF or 3D/6-DOF nodes")
-            if elem.material_count != (2 if ndm == 2 else 4):
+            if elem.type == "RJWatsonEqsBearing":
+                if elem.material_count != ndf:
+                    abort("RJWatsonEqsBearing requires axial, shear, and rotational materials")
+            elif elem.material_count != (2 if ndm == 2 else 4):
                 abort("bearing requires axial and rotational materials")
             if elem.has_orient_x != elem.has_orient_y and (ndm == 2 or elem.has_orient_x):
                 abort("invalid bearing orientation")

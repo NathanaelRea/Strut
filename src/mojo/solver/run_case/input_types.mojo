@@ -1527,6 +1527,7 @@ def element_type_tag(type_name: String) -> Int:
         or type_name == "elastomericBearingBoucWen"
         or type_name == "flatSliderBearing"
         or type_name == "singleFPBearing"
+        or type_name == "RJWatsonEqsBearing"
     ):
         return ElementTypeTag.Bearing
     if type_name == "twoNodeLink":
@@ -4045,7 +4046,11 @@ def parse_case_input_native_from_source(
             parsed.bearing.stiffness = _required_material_param(doc, elem, "kInit")
             parsed.bearing.iterations = _json_get_int(doc, elem, "maxIter", 25)
             parsed.bearing.tolerance = _json_get_float(doc, elem, "tol", 1e-12)
-            if parsed.type == "flatSliderBearing" or parsed.type == "singleFPBearing":
+            if (
+                parsed.type == "flatSliderBearing"
+                or parsed.type == "singleFPBearing"
+                or parsed.type == "RJWatsonEqsBearing"
+            ):
                 var id = _json_int_value(
                     doc, _json_require_key(doc, elem, "friction_model"), "bearing friction model"
                 )
@@ -4056,7 +4061,7 @@ def parse_case_input_native_from_source(
                 if parsed.friction.kind == 0:
                     abort("bearing friction model not found")
                 if not parsed.has_shear_dist:
-                    parsed.shear_dist_1 = 0.0
+                    parsed.shear_dist_1 = 1.0 if parsed.type == "RJWatsonEqsBearing" else 0.0
                 parsed.bearing.uplift_factor = _json_get_float(doc, elem, "kFactUplift", 1e-12)
                 if parsed.type == "singleFPBearing":
                     parsed.bearing.radius = _required_material_param(doc, elem, "Reff")

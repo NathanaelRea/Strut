@@ -11,12 +11,24 @@ def update_flat_slider(
     velocity: BearingVector,
     local: BearingVector,
     mut history: BearingHistory,
+    sliding_at_node_j: Bool = False,
 ) -> Bool:
-    var rotations: BearingShear = [-local[2], 0.0]
+    var rotation_offset = 0
+    if sliding_at_node_j:
+        rotation_offset = 3 if shear_count == 1 else 6
+    var rotations: BearingShear = [-local[rotation_offset + 2], 0.0]
     var speed = abs(velocity[1])
     if shear_count == 2:
-        rotations = [-local[5], local[4]]
+        rotations = [-local[rotation_offset + 5], local[rotation_offset + 4]]
         speed = sqrt(velocity[1] * velocity[1] + velocity[2] * velocity[2])
     return update_sliding_shear(
-        law, model, shear_count, speed, BearingShear(fill=0), rotations, history, True
+        law,
+        model,
+        shear_count,
+        speed,
+        BearingShear(fill=0),
+        rotations,
+        history,
+        True,
+        sliding_at_node_j,
     )

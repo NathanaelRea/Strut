@@ -21,6 +21,7 @@ comptime BearingFlatMatrix = Array[Float64, 144]
 
 struct BearingGeometry(Movable):
     var ndf: Int
+    var sliding_at_node_j: Bool
     var tgl: BearingMatrix
     var tlb: BearingMatrix
     var length_i: Float64
@@ -53,6 +54,7 @@ struct BearingGeometry(Movable):
             True,
         )
         self.ndf = ndf
+        self.sliding_at_node_j = elem.type == "RJWatsonEqsBearing"
         self.length_i = elem.shear_dist_1 * length
         self.length_j = (1.0 - elem.shear_dist_1) * length
         self.tgl = BearingMatrix(fill=BearingVector(fill=0))
@@ -96,6 +98,8 @@ struct BearingGeometry(Movable):
         var axial = force[0]
         var first = axial if sliding else 0.5 * axial
         var second = 0.0 if sliding else first
+        if self.sliding_at_node_j:
+            swap(first, second)
         var shear_count = 1 if self.ndf == 3 else 2
         for i in range(shear_count):
             var axis = 1 + i
@@ -111,14 +115,18 @@ struct BearingGeometry(Movable):
             kl[rotation][other] = -first * self.length_j
             kl[other][other] = first * self.length_j
         if sliding and self.ndf == 6:
-            kl[3][1] = force[2]
-            kl[3][2] = -force[1]
-            kl[3][7] = -force[2]
-            kl[3][8] = force[1]
-            kl[3][10] = force[1] * self.length_j
-            kl[3][11] = force[2] * self.length_j
-            kl[9][10] = -kl[3][10]
-            kl[9][11] = -kl[3][11]
+            var torsion = 9 if self.sliding_at_node_j else 3
+            var other_torsion = 12 - torsion
+            var arm = self.length_i if self.sliding_at_node_j else self.length_j
+            var rotation = 4 if self.sliding_at_node_j else 10
+            kl[torsion][1] = force[2]
+            kl[torsion][2] = -force[1]
+            kl[torsion][7] = -force[2]
+            kl[torsion][8] = force[1]
+            kl[torsion][rotation] = force[1] * arm
+            kl[torsion][rotation + 1] = force[2] * arm
+            kl[other_torsion][rotation] = -kl[torsion][rotation]
+            kl[other_torsion][rotation + 1] = -kl[torsion][rotation + 1]
         return kl^
 
     def local_force(
@@ -136,21 +144,26 @@ struct BearingGeometry(Movable):
             var other = rotation + self.ndf
             var sign = 1.0 if i == 0 else -1.0
             var moment = axial * (local[axis + self.ndf] - local[axis]) * sign
-            force[rotation] += moment
-            if not sliding:
+            if not self.sliding_at_node_j:
+                force[rotation] += moment
+            if not sliding or self.sliding_at_node_j:
                 force[other] += moment
                 var offset_i = axial * self.length_i * local[rotation]
                 force[rotation] += offset_i
                 force[other] -= offset_i
-            var offset_j = axial * self.length_j * local[other]
-            force[rotation] -= offset_j
-            force[other] += offset_j
+            if not self.sliding_at_node_j:
+                var offset_j = axial * self.length_j * local[other]
+                force[rotation] -= offset_j
+                force[other] += offset_j
         if sliding and self.ndf == 6:
-            var torsion = basic[1] * (local[8] - local[2]) - basic[2] * (local[7] - local[1])
-            force[3] += torsion
-            torsion = self.length_j * (basic[1] * local[10] + basic[2] * local[11])
-            force[3] += torsion
-            force[9] -= torsion
+            var axis = 9 if self.sliding_at_node_j else 3
+            var other_axis = 12 - axis
+            var arm = self.length_i if self.sliding_at_node_j else self.length_j
+            var rotation = 4 if self.sliding_at_node_j else 10
+            force[axis] += basic[1] * (local[8] - local[2]) - basic[2] * (local[7] - local[1])
+            var torsion = arm * (basic[1] * local[rotation] + basic[2] * local[rotation + 1])
+            force[axis] += torsion
+            force[other_axis] -= torsion
         return force^
 
     def global_force(self, local: BearingVector) -> BearingVector:
@@ -186,6 +199,29 @@ struct BearingGeometry(Movable):
         return stiffness^
 
 
+def _update_rj_watson_springs(
+    shear_count: Int,
+    velocity: BearingVector,
+    dt: Float64,
+    state_ids: List[Int],
+    offset: Int,
+    definitions: List[UniMaterialDef],
+    definition_ids: List[Int],
+    mut states: List[UniMaterialState],
+):
+    var axial = state_ids[offset]
+    for i in range(shear_count):
+        var axis = i + 1
+        var state_id = state_ids[offset + axis]
+        var strain = states[axial].bearing_history[0].displacement[axis]
+        uniaxial_set_trial_strain_rate(
+            definitions[definition_ids[state_id]], states[state_id], strain, velocity[axis], dt
+        )
+        ref history = states[axial].bearing_history[0]
+        history.force[axis] += states[state_id].sig_t
+        history.shear_tangent[i][i] += states[state_id].tangent_t
+
+
 def _bearing_update(
     elem: ElementInput,
     geometry: BearingGeometry,
@@ -216,9 +252,9 @@ def _bearing_update(
         history.uplift_scale = 1.0
         history.shear_tangent = [[elem.bearing.stiffness, 0.0], [0.0, elem.bearing.stiffness]]
         history.force = BearingVector(fill=0.0)
-        if shear_count == 2:
-            # Both 3D source elements reset plastic shear displacement even
-            # at zero axial force, then test the already-zeroed axial force.
+        if shear_count == 2 or geometry.sliding_at_node_j:
+            # These elements reset plastic displacement at zero axial
+            # force and test for tension after zeroing the basic forces.
             history.internal = [history.displacement[1], history.displacement[2]]
         elif compression > 0.0:
             history.internal[0] = history.displacement[1]
@@ -226,16 +262,30 @@ def _bearing_update(
                 BEARING_EPSILON if elem.type == "flatSliderBearing" else elem.bearing.uplift_factor
             )
             uniaxial_set_trial_strain_rate(axial_def, states[axial_id], previous_strain, 0.0, dt)
+        if geometry.sliding_at_node_j:
+            _update_rj_watson_springs(
+                shear_count, velocity, dt, state_ids, offset, definitions, definition_ids, states
+            )
         return
 
+    if geometry.sliding_at_node_j:
+        for axis in range(1, shear_count + 1):
+            var spring_force = states[state_ids[offset + axis]].sig_t
+            states[axial_id].bearing_history[0].force[axis] -= spring_force
     ref history = states[axial_id].bearing_history[0]
     history.contact = True
     history.uplift_scale = 1.0
     history.force[0] = compression
     var converged = True
-    if elem.type == "flatSliderBearing":
+    if elem.type == "flatSliderBearing" or geometry.sliding_at_node_j:
         converged = update_flat_slider(
-            elem.bearing, elem.friction, shear_count, velocity, local, history
+            elem.bearing,
+            elem.friction,
+            shear_count,
+            velocity,
+            local,
+            history,
+            geometry.sliding_at_node_j,
         )
     elif elem.type == "singleFPBearing":
         converged = update_single_fp(
@@ -247,8 +297,12 @@ def _bearing_update(
         update_elastomeric_plasticity(elem.bearing, shear_count, history)
     if not converged:
         abort(elem.type + " element " + String(elem.id) + " local iteration did not converge")
-    for m in range(1, geometry.ndf - shear_count):
-        var axis = m + shear_count
+    if geometry.sliding_at_node_j:
+        _update_rj_watson_springs(
+            shear_count, velocity, dt, state_ids, offset, definitions, definition_ids, states
+        )
+    for axis in range(shear_count + 1, geometry.ndf):
+        var m = axis if geometry.sliding_at_node_j else axis - shear_count
         var state_id = state_ids[offset + m]
         var strain = states[axial_id].bearing_history[0].displacement[axis]
         uniaxial_set_trial_strain_rate(
@@ -305,11 +359,20 @@ def bearing_response(
         if initial_tangent or not history.contact:
             var scale = 1.0 if initial_tangent else history.uplift_scale
             basic[i + 1][i + 1] = scale * elem.bearing.stiffness
+            if geometry.sliding_at_node_j:
+                var state_id = state_ids[offset + i + 1]
+                basic[i + 1][i + 1] += uni_mat_initial_tangent(
+                    definitions[definition_ids[state_id]]
+                )
         else:
             for j in range(shear_count):
                 basic[i + 1][j + 1] = history.shear_tangent[i][j]
-    for m in range(ndf - shear_count):
-        var axis = 0 if m == 0 else m + shear_count
+    for axis in range(ndf):
+        if axis > 0 and axis <= shear_count:
+            continue
+        var m = axis
+        if axis > 0 and not geometry.sliding_at_node_j:
+            m -= shear_count
         var state_id = state_ids[offset + m]
         if initial_tangent or not history.contact:
             var scale = 1.0 if initial_tangent else history.uplift_scale

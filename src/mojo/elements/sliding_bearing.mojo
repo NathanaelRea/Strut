@@ -12,6 +12,7 @@ def update_sliding_shear(
     rotations: BearingShear,
     mut history: BearingHistory,
     flat: Bool,
+    clamp_planar_normal: Bool = False,
 ) -> Bool:
     var iteration = 0
     var limit = law.iterations
@@ -25,7 +26,7 @@ def update_sliding_shear(
                 normal += old[i] / radii[i] * history.displacement[i + 1]
         for i in range(shear_count):
             normal += old[i] * rotations[i]
-        if shear_count == 2 and not (normal > 0.0):
+        if (shear_count == 2 or clamp_planar_normal) and not (normal > 0.0):
             normal = 0.0
         var yield_force = friction_response(
             model, normal, surface_speed, history.friction_interval
