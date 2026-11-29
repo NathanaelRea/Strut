@@ -54,9 +54,10 @@ struct QuadPoint(ImplicitlyCopyable, Movable):
             -y_xi * yp + y_eta * xm,
         )
 
+    @always_inline
     def strain(self, u: QuadVector) -> SoilVector:
         var strain = SoilVector(fill=0.0)
-        for i in range(4):
+        comptime for i in range(4):
             strain[0] += self.dx[i] * u[2 * i]
             strain[1] += self.dy[i] * u[2 * i + 1]
             strain[3] += self.dy[i] * u[2 * i] + self.dx[i] * u[2 * i + 1]
@@ -101,13 +102,20 @@ def quad4_points(x: List[Float64], y: List[Float64], thickness: Float64) -> List
     ]
 
 
+@always_inline
 def quad4_plane_tangent(tangent: SoilTangent) -> PlaneMatrix:
-    var result = PlaneMatrix(fill=0.0)
-    var axes = StaticTuple[Int, 3](0, 1, 3)
-    for i in range(3):
-        for j in range(3):
-            result[3 * i + j] = tangent[6 * axes[i] + axes[j]]
-    return result
+    # Extract the xx, yy, and xy rows and columns in that order.
+    return PlaneMatrix(
+        tangent[0],
+        tangent[1],
+        tangent[3],
+        tangent[6],
+        tangent[7],
+        tangent[9],
+        tangent[18],
+        tangent[19],
+        tangent[21],
+    )
 
 
 def quad4_elastic_tangent(E: Float64, nu: Float64, plane_strain: Bool) -> PlaneMatrix:

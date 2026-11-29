@@ -260,6 +260,10 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
         self._query_streams: dict[str, TextIO] = {}
         self._reported_transient_time: float | None = None
         self._reaction_values: dict[int, list[float]] = {}
+        self._live_recorder_channels: dict[str, Path] = {}
+        self._live_recorder_snapshots: dict[Path, tuple[int, int, int]] = {}
+        self._explicit_recorder_revision = 0
+        self._live_recorder_flush: tuple[int, int] | None = None
         super().__init__(entry_path, repo_root)
         self._setup_interactive_commands()
 
@@ -286,6 +290,7 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
             "_cmd_ele_response",
             "_cmd_ele_force",
             "_cmd_clock",
+            "_cmd_read",
         }:
             return wrapped
 
@@ -447,8 +452,63 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
             return ""
         if len(args) == 2 and args[0] == "exists":
             resolved = self._resolve_io_path(args[1], "file", args)
+            self._publish_live_recorder(resolved)
             return "1" if resolved.exists() else "0"
         return super()._cmd_file(*args)
+
+    def _cmd_open(self, *args: str) -> str:
+        recorder_path = None
+        if self._session is not None and (
+            len(args) == 1 or (len(args) == 2 and args[1] == "r")
+        ):
+            path = self._resolve_io_path(args[0], "open", args)
+            if self._publish_live_recorder(path):
+                recorder_path = path
+        channel = super()._cmd_open(*args)
+        if recorder_path is not None:
+            self._live_recorder_channels[channel] = recorder_path
+        return channel
+
+    def _cmd_read(self, *args: str) -> str:
+        index = int(bool(args and args[0] == "-nonewline"))
+        if len(args) > index:
+            path = self._live_recorder_channels.get(args[index])
+            if path is not None:
+                self._publish_live_recorder(path)
+        return super()._cmd_read(*args)
+
+    def _cmd_close(self, *args: str) -> str:
+        result = super()._cmd_close(*args)
+        self._live_recorder_channels.pop(args[0], None)
+        return result
+
+    def _publish_live_recorder(self, destination: Path) -> bool:
+        if self._session is None or self.last_stage is None:
+            return False
+        key = (len(self.analysis_stages), self.last_stage["analysis"]["steps"])
+        snapshot_key = (*key, self._explicit_recorder_revision)
+        if (
+            self._live_recorder_snapshots.get(destination) == snapshot_key
+            and destination.exists()
+        ):
+            return True
+        recorders = [
+            recorder
+            for recorder in self.recorders
+            if self._resolve_io_path(recorder["raw_path"], "recorder", ())
+            == destination
+        ]
+        if not recorders:
+            return False
+        if self._live_recorder_flush != key:
+            self._session.request({"op": "flush_recorders"})
+            self._live_recorder_flush = key
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        self._write_recorder_rows(
+            destination, self._recorder_rows(self._session.output, recorders)
+        )
+        self._live_recorder_snapshots[destination] = snapshot_key
+        return True
 
     def _cmd_recorder(self, *args: str) -> str:
         if self._replay_mode:
@@ -628,6 +688,7 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
         start = recorder.get("start_stage", 0)
         count = sum(map(_stage_step_count, self.analysis_stages[start:]))
         self._explicit_rows.setdefault(name, []).append((count, row))
+        self._explicit_recorder_revision += 1
 
     def _cmd_analyze(self, *args: str) -> str:
         if self._replay_mode:
@@ -1980,36 +2041,11 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
             out, result = self._solve_replay(self.recorders)
             if result.returncode:
                 self._raise_solver_error(result)
-        from run_case import _normalized_recorder_outputs
-
         grouped = {}
         for recorder in self.recorders:
             grouped.setdefault(recorder["raw_path"], []).append(recorder)
         for raw_path, recorders in grouped.items():
-            columns = []
-            for recorder in recorders:
-                for name in _normalized_recorder_outputs(recorder):
-                    path = out / name if out is not None else None
-                    rows = (
-                        _load_all_rows(path)
-                        if path is not None and path.exists()
-                        else []
-                    )
-                    if self.model["ndm"] == 1 and recorder["type"] == "element_force":
-                        rows = [row[::2] for row in rows]
-                    for offset, (count, row) in enumerate(
-                        self._explicit_rows.get(name, [])
-                    ):
-                        if count > len(rows) - offset:
-                            raise ValueError(
-                                f"explicit sample lies outside the history for {name}"
-                            )
-                        rows.insert(count + offset, row)
-                    columns.append(rows)
-            rows = (
-                [value for values in row for value in values]
-                for row in zip(*columns, strict=True)
-            )
+            rows = self._recorder_rows(out, recorders)
             self._write_replay_recorder(
                 raw_path, rows, recorders[0]["type"], recorders[0]["include_time"]
             )
@@ -2021,19 +2057,54 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
                 recorder["include_time"],
             )
 
+        self._live_recorder_snapshots.clear()
+        self._live_recorder_flush = None
+
+    def _recorder_rows(self, out, recorders):
+        from run_case import _normalized_recorder_outputs
+
+        columns = []
+        for recorder in recorders:
+            for name in _normalized_recorder_outputs(recorder):
+                path = out / name if out is not None else None
+                rows = (
+                    _load_all_rows(path) if path is not None and path.exists() else []
+                )
+                if self.model["ndm"] == 1 and recorder["type"] == "element_force":
+                    rows = [row[::2] for row in rows]
+                for offset, (count, row) in enumerate(
+                    self._explicit_rows.get(name, [])
+                ):
+                    if count > len(rows) - offset:
+                        raise ValueError(
+                            f"explicit sample lies outside the history for {name}"
+                        )
+                    rows.insert(count + offset, row)
+                columns.append(rows)
+        return (
+            [value for values in row for value in values]
+            for row in zip(*columns, strict=True)
+        )
+
     def _write_replay_recorder(self, raw_path, rows, category, include_time):
         destination = self._resolve_io_path(raw_path, "recorder", ())
         relative = destination.relative_to(self._work_dir)
         snapshot = Path("__strut_domains") / str(self._domain_number) / relative
         snapshot_path = self._work_dir / snapshot
         snapshot_path.parent.mkdir(parents=True, exist_ok=True)
-        with snapshot_path.open("w", encoding="utf-8") as stream:
-            for row in rows:
-                stream.write(" ".join(f"{value:.17g}" for value in row) + "\n")
+        self._write_recorder_rows(snapshot_path, rows)
+        if destination in self._live_recorder_snapshots:
+            shutil.copyfile(snapshot_path, destination)
         self.output_recorders[str(snapshot)] = {
             "category": category,
             "include_time": include_time,
         }
+
+    @staticmethod
+    def _write_recorder_rows(path, rows):
+        with path.open("w", encoding="utf-8") as stream:
+            for row in rows:
+                stream.write(" ".join(f"{value:.17g}" for value in row) + "\n")
 
     def run_script(self) -> None:
         try:

@@ -1,8 +1,8 @@
 # 🔥 Strut 🔥
 
-**Nonlinear structural analysis, 30x faster than OpenSees.**
+**30× faster on the 40-step mega-tall benchmark.**
 
-A 160,000-DOF tall building under earthquake loading: 14 minutes in OpenSees, 26 seconds in Strut. Strut reads OpenSees Tcl scripts directly, so your existing models run unchanged.
+In a 40-step benchmark of a 160,000-DOF tall building under earthquake loading, OpenSees took 14 minutes and Strut took 26 seconds. Strut reads OpenSees Tcl scripts directly, so your existing models run unchanged.
 
 Strut is a finite element engine for static, transient, and modal analysis of frames, walls, shells, and soil, written in [Mojo](https://www.modular.com/mojo). It gets faster relative to OpenSees as models get larger.
 
@@ -19,7 +19,7 @@ Strut is a finite element engine for static, transient, and modal analysis of fr
 | 3D fiber frame, displacement-based with P-Delta, 1,728 DOFs | 5.65 s | 1.30 s (**4.3x**) | 0.82 s (**6.9x**) |
 | 233 OpenSees example and validation scripts, total | 127.0 s | 48.2 s (**2.6x**) | 16.8 s (**7.6x**) |
 
-Every case is in the [full benchmarks](./docs/benchmark-opensees-examples.md), which also time each script end to end.
+The chart and table show a historical OpenSees comparison. The [full benchmarks](./docs/benchmark-opensees-examples.md) also time each script end to end.
 
 ## Easy as 1, 2, 3
 
@@ -61,6 +61,7 @@ uv run scripts/run_tcl.py Example_1.tcl
 | Linear systems | `BandGeneral`, `BandSPD`, `ProfileSPD`, `SuperLU`, `UmfPack`, `FullGeneral`, `SparseSYM`, `Diagonal` (single-update transient analyses) |
 | Constraints | `Plain`, `Transformation`, `Lagrange`, `Penalty`; `equalDOF`, `rigidDiaphragm` |
 | Numberers | `RCM`, `Plain` |
+| Live Tcl recorders | Tcl `open` and `read` can publish and read committed recorder rows between `analyze` calls, including the successful steps of a partially failed call. |
 
 Hand-derived strain histories verify `TensionOnly` because the pinned OpenSees 3.8.0 Tcl executable rejects the command.
 
@@ -82,5 +83,7 @@ Try it when sparse factorization dominates your CPU run, and time both backends:
 If the GPU also drives your display, run GPU jobs through `scripts/gpu_guard.py` (`run_strut_case.py --backend gpu` does this already). Unguarded, MAX reserves 90% of free VRAM and can crash the desktop.
 
 ## Performance work
+
+With recorders enabled and one CPU thread, the combined element sweep and recorder changes reduced median analysis time from 4.226 s to 3.064 s on Ex8 pushover and from 5.584 s to 3.316 s on the soil column. Recorder output matched the previous solver byte for byte. See the [paired results against `5c6fc05`](./docs/performance-log.md#element-sweeps-and-recorders-on-5c6fc05).
 
 [docs/performance-log.md](./docs/performance-log.md) records what has been tried to make Strut faster, what it measured, and whether it was kept. Read it before starting performance work, and add an entry for every experiment, including the ones that fail.

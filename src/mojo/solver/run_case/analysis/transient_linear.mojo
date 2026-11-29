@@ -1,6 +1,6 @@
 from solver.run_case.session import SessionProgress, transient_pattern_scale
 from solver.assembly.shell_mass import add_shell_mass_sparse, shell_excitation_mass
-from solver.run_case.analysis.transient_state import TransientState
+from solver.run_case.analysis.transient_state import TransientRecorderPlan, TransientState
 from std.algorithm import vectorize
 from std.collections import List
 from elements import (
@@ -90,7 +90,6 @@ from solver.time_series import TimeSeriesInput, eval_time_series_input, find_tim
 
 from solver.run_case.helpers import (
     _update_active_nodal_load,
-    _append_output,
     _collapse_vector_by_mpc_reusing,
     _element_basic_force_for_recorder,
     _element_deformation_for_recorder,
@@ -98,7 +97,7 @@ from solver.run_case.helpers import (
     _element_local_force_for_recorder,
     _enforce_mpc_values,
     _flush_envelope_outputs,
-    _format_values_line,
+    _append_recorder_row,
     _has_recorder_type,
     _solid_response_for_recorder,
     _drift_value,
@@ -774,6 +773,7 @@ def run_transient_linear(
     lu_rhs.resize(free_count, 0.0)
     var delta_u_f: List[Float64] = []
     delta_u_f.resize(free_count, 0.0)
+    var recorder_plan = TransientRecorderPlan(recorders, transient_state)
     var record_reactions = _has_recorder_type(recorders, RecorderTypeTag.NodeReaction)
     var record_any_element_force = _has_recorder_type(
         recorders, RecorderTypeTag.ElementForce
@@ -1271,9 +1271,10 @@ def run_transient_linear(
             for i in range(elem_count):
                 elem_force_cached[i] = False
 
-        for r in range(len(recorders)):
-            var rec = recorders[r]
-            if not transient_state.should_sample(rec, r, t):
+        for slot in range(len(recorder_plan.indices) if recorder_plan.begin_step(t) else 0):
+            var r = recorder_plan.indices[slot]
+            ref rec = recorders[r]
+            if not recorder_plan.should_sample(transient_state, rec.delta_t, r, t):
                 continue
             if (
                 rec.type_tag == RecorderTypeTag.NodeDisplacement
@@ -1317,11 +1318,11 @@ def run_transient_linear(
                         rec.type_tag != RecorderTypeTag.EnvelopeNodeDisplacement
                         and rec.type_tag != RecorderTypeTag.EnvelopeNodeAcceleration
                     ):
-                        _append_output(
+                        _append_recorder_row(
                             transient_output_files,
                             transient_output_buffers,
                             filename,
-                            _format_values_line(values),
+                            values,
                         )
                     else:
                         _update_envelope(
@@ -1359,11 +1360,11 @@ def run_transient_linear(
                         elem_uniaxial_offsets,
                         elem_uniaxial_state_ids,
                     )
-                    _append_output(
+                    _append_recorder_row(
                         transient_output_files,
                         transient_output_buffers,
                         rec.output + "_ele" + String(elem_id) + ".out",
-                        _format_values_line(values),
+                        values,
                     )
             elif rec.type_tag == RecorderTypeTag.ElementForce:
                 for eidx in range(rec.element_count):
@@ -1405,9 +1406,13 @@ def run_transient_linear(
                             velocity=v,
                         )
                         elem_force_cached[elem_index] = True
-                    var line = _format_values_line(elem_force_values[elem_index])
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
-                    _append_output(transient_output_files, transient_output_buffers, filename, line)
+                    _append_recorder_row(
+                        transient_output_files,
+                        transient_output_buffers,
+                        filename,
+                        elem_force_values[elem_index],
+                    )
             elif rec.type_tag == RecorderTypeTag.ElementLocalForce:
                 for eidx in range(rec.element_count):
                     var elem_id = recorder_elements_pool[rec.element_offset + eidx]
@@ -1444,11 +1449,11 @@ def run_transient_linear(
                         velocity=v,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
-                    _append_output(
+                    _append_recorder_row(
                         transient_output_files,
                         transient_output_buffers,
                         filename,
-                        _format_values_line(values),
+                        values,
                     )
             elif rec.type_tag == RecorderTypeTag.ElementBasicForce:
                 for eidx in range(rec.element_count):
@@ -1473,11 +1478,11 @@ def run_transient_linear(
                         velocity=v,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
-                    _append_output(
+                    _append_recorder_row(
                         transient_output_files,
                         transient_output_buffers,
                         filename,
-                        _format_values_line(values),
+                        values,
                     )
             elif rec.type_tag == RecorderTypeTag.ElementDeformation:
                 for eidx in range(rec.element_count):
@@ -1499,11 +1504,11 @@ def run_transient_linear(
                         elem_uniaxial_state_ids,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
-                    _append_output(
+                    _append_recorder_row(
                         transient_output_files,
                         transient_output_buffers,
                         filename,
-                        _format_values_line(values),
+                        values,
                     )
             elif rec.type_tag == RecorderTypeTag.NodeReaction:
                 if not record_reactions:
@@ -1518,19 +1523,20 @@ def run_transient_linear(
                         require_dof_in_range(dof, ndf, "recorder")
                         var idx = node_dof_index(i, dof, ndf)
                         values[j] = F_int_reaction[idx] - F_ext_step[idx]
-                    var line = _format_values_line(values)
                     var filename = rec.output + "_node" + String(node_id) + ".out"
-                    _append_output(transient_output_files, transient_output_buffers, filename, line)
+                    _append_recorder_row(
+                        transient_output_files, transient_output_buffers, filename, values
+                    )
             elif rec.type_tag == RecorderTypeTag.Drift:
                 var i_node = rec.i_node
                 var j_node = rec.j_node
                 var value = _drift_value(rec, typed_nodes, id_to_index, ndf, u)
                 var filename = rec.output + "_i" + String(i_node) + "_j" + String(j_node) + ".out"
-                _append_output(
+                _append_recorder_row(
                     transient_output_files,
                     transient_output_buffers,
                     filename,
-                    _format_values_line([value]),
+                    [value],
                 )
             elif rec.type_tag == RecorderTypeTag.EnvelopeElementForce:
                 for eidx in range(rec.element_count):
@@ -1669,11 +1675,11 @@ def run_transient_linear(
                         var filename = (
                             rec.output + "_ele" + String(elem_id) + "_sec" + String(sec_no) + ".out"
                         )
-                        _append_output(
+                        _append_recorder_row(
                             transient_output_files,
                             transient_output_buffers,
                             filename,
-                            _format_values_line(values),
+                            values,
                         )
             elif rec.type_tag != RecorderTypeTag.ModalEigen:
                 abort("unsupported recorder type")
@@ -1729,6 +1735,12 @@ def run_transient_linear(
                 fiber_section3d_defs,
                 shell_cache,
                 force_beam_column3d_scratch,
+                transient_output_files,
+                transient_output_buffers,
+                envelope_files,
+                envelope_min,
+                envelope_max,
+                envelope_abs,
             )
             step_limit += more_steps
     clear(backend)
