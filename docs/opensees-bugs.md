@@ -130,6 +130,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** accepts the spelling in direct Tcl and reproduces the no-op.
 - **Tests:** `strut_parity_geo_lysmertriangle_drucker_prager_cyclic` supplies the command alongside explicit nodal loading.
 
+## ASDAbsorbingBoundary2D selects one stiffness Rayleigh coefficient for the free field
+
+- **Source:** `element/absorbentBoundaries/ASDAbsorbingBoundary2D.cpp:1402–1434`.
+- **Effect:** a vertical boundary uses the first nonzero coefficient in the order current, initial, and committed stiffness for its free-field column. It ignores the remaining stiffness coefficients and excludes the force-transfer and penalty stiffness from Rayleigh damping.
+- **Strut:** assembles the same free-field damping and omits generic Rayleigh contributions from the boundary stiffness.
+- **Tests:** `strut_parity_geo_asd_boundary_2d_free_field_cyclic` sets all three stiffness Rayleigh coefficients on a model with a side boundary.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

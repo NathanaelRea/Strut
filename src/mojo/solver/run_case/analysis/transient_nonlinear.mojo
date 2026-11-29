@@ -792,6 +792,7 @@ def _assemble_transient_residual(
         )
         if mats.has_c_zero_length:
             mats.supports.subtract_force(mats.support_c_material, mats.supports.velocity, 1.0, R_f)
+        mats.supports.subtract_force(mats.support_c_asd, mats.supports.velocity, 1.0, R_f)
         mats.supports.subtract_force(mats.support_mass, mats.supports.acceleration, 1.0, R_f)
 
 
@@ -1639,6 +1640,18 @@ def run_transient_nonlinear(
             mpc_coeff_pool,
         )
     var excitation_mass: List[Float64] = []
+    if len(shell_cache.asd_boundaries) > 0:
+        for entry in shell_cache.asd_boundaries:
+            if not entry.absorbing:
+                continue
+            var offset = elem_dof_offsets[entry.element]
+            mats.assembler.add_element_matrix_flat(
+                entry.element, elem_free_pool, offset, 8, entry.input_matrix(entry.mass)
+            )
+        for i in range(len(mats.mass)):
+            mats.mass[i] += mats.assembler.values[i]
+            mats.assembler.values[i] = 0.0
+
     if has_coupled_elements:
         shell_cache.add_up_transient_matrices(
             mats.assembler,
@@ -1682,7 +1695,7 @@ def run_transient_nonlinear(
         if rayleigh_alpha_m != 0.0:
             mats.support_mass_rayleigh = mats.support_mass.copy()
     if len(uniform_excitations) > 0 and len(shell_cache.shell.masses) > 0:
-        if has_coupled_elements:
+        if len(excitation_mass) > 0:
             excitation_mass = shell_excitation_mass(shell_cache.shell.masses, excitation_mass)
         else:
             excitation_mass = shell_excitation_mass(shell_cache.shell.masses, M_total)
@@ -1759,6 +1772,29 @@ def run_transient_nonlinear(
                 mats.support_lysmer_stiffness,
             )
 
+    if len(shell_cache.asd_boundaries) > 0:
+        mats.c_asd.resize(mats.nnz(), 0.0)
+        var beta_ff = rayleigh_beta_k
+        if beta_ff == 0.0:
+            beta_ff = rayleigh_beta_k_init if rayleigh_beta_k_init != 0.0 else rayleigh_beta_k_comm
+        for entry in shell_cache.asd_boundaries:
+            var damping = entry.damping.copy()
+            for i in range(64):
+                damping[i] += (
+                    rayleigh_alpha_m * entry.mass[i]
+                    + beta_ff * entry.free_field_stiffness[i]
+                    - beta_sum * entry.stiffness[i]
+                )
+            mats.assembler.add_element_matrix_flat(
+                entry.element,
+                elem_free_pool,
+                elem_dof_offsets[entry.element],
+                8,
+                entry.input_matrix(damping),
+            )
+        swap(mats.assembler.values, mats.c_asd)
+        mats.support_c_asd = mats.assembler.support_values.copy()
+
     var need_comm_tangent = rayleigh_beta_k_comm != 0.0
     var need_link_rayleigh_filter = beta_sum != 0.0 and _has_nonparticipating_link_for_rayleigh(
         typed_elements
@@ -1770,6 +1806,7 @@ def run_transient_nonlinear(
         or rayleigh_beta_k != 0.0
         or rayleigh_beta_k_init != 0.0
         or rayleigh_beta_k_comm != 0.0
+        or len(shell_cache.asd_boundaries) > 0
         or has_linear_material_damping
         or has_coupled_elements
         or rayleigh.has_regional_damping()
@@ -2495,6 +2532,28 @@ def run_transient_nonlinear(
 
         var committed_time = t
         t += dt if standard_newmark else integration.time_fraction * dt
+        for i in range(len(shell_cache.asd_boundaries)):
+            ref entry = shell_cache.asd_boundaries[i]
+            if not entry.absorbing or not entry.properties.bottom:
+                continue
+            var vx = 0.0
+            var vy = 0.0
+            if entry.properties.series_x >= 0:
+                var index = find_time_series_input(time_series, entry.properties.series_x)
+                if index < 0:
+                    abort("ASD boundary -fx series is missing")
+                vx = eval_time_series_input(
+                    time_series[index], t, time_series_values, time_series_times
+                )
+            if entry.properties.series_y >= 0:
+                var index = find_time_series_input(time_series, entry.properties.series_y)
+                if index < 0:
+                    abort("ASD boundary -fy series is missing")
+                vy = eval_time_series_input(
+                    time_series[index], t, time_series_values, time_series_times
+                )
+            entry.set_base_velocity(vx, vy)
+
         if len(mats.supports.dofs) > 0:
             mats.supports.update(t, time_series, time_series_values, time_series_times)
             if not use_penalty:
@@ -3692,6 +3751,7 @@ def run_transient_nonlinear(
             or len(bearing_state_ids) > 0
             or has_soil_materials
             or len(shell_cache.continuum.nonlinear) > 0
+            or len(shell_cache.asd_boundaries) > 0
             or len(shell_cache.lysmer_triangles) > 0
             or len(shell_cache.sfi_wall_indices) > 0
         )

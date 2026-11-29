@@ -433,6 +433,10 @@ def _compute_surface_element(
         var local_force = cache.evaluate_contact(e, u, tangent, flat)
         for a in range(elem.dof_count):
             force[unsafe_offset=a] = local_force[a]
+    elif elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary2D:
+        var local_force = cache.evaluate_asd_boundary(e, dof_offset, dofs, u, tangent, flat)
+        for a in range(8):
+            force[unsafe_offset=a] = local_force[a]
     elif elem.type_tag == ElementTypeTag.LysmerTriangle:
         var local_force = LysmerTriangleVector(fill=0.0)
         cache.evaluate_lysmer_triangle(e, dof_offset, dofs, u, tangent, local_force, flat)
@@ -740,6 +744,17 @@ def _assemble_surface_element(
                 K[row][_elem_dof(elem, j)] += flat[i * elem.dof_count + j]
         return
 
+    if elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary2D:
+        var dof_map: List[Int] = []
+        for i in range(8):
+            dof_map.append(_elem_dof(elem, i))
+        var flat: List[Float64] = []
+        var force = shell_cache.evaluate_asd_boundary(e, 0, dof_map, u, True, flat)
+        for i in range(8):
+            F_int[dof_map[i]] += force[i]
+            for j in range(8):
+                K[dof_map[i]][dof_map[j]] += flat[8 * i + j]
+        return
     if elem.type_tag == ElementTypeTag.LysmerTriangle:
         var dof_map: List[Int] = []
         for i in range(9):

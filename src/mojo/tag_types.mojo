@@ -22,6 +22,7 @@ struct ElementTypeTag:
     comptime Continuum = 15
     comptime Bearing = 31
     comptime LysmerTriangle = 32
+    comptime ASDAbsorbingBoundary2D = 33
 
 
 struct ElementLoadTypeTag:

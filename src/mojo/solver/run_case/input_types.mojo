@@ -15,6 +15,7 @@ from materials.pressure_depend_multi_yield import PressureDependMultiYieldDef
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
 from materials.pressure_independ_multi_yield import PressureIndependMultiYieldDef
 from elements.continuum import continuum_nodes
+from elements.asd_absorbing_boundary import ASDAbsorbingParameters
 from elements.lysmer_triangle import LysmerTriangleParameters
 from materials.drucker_prager import DruckerPragerDefinition
 from std.collections import Array, List
@@ -653,6 +654,7 @@ struct ElementInput(Copyable, Movable):
     var quad_body_x: Float64
     var quad_body_y: Float64
     var up_side_pressure: StaticTuple[Float64, 4]
+    var asd_boundary: Optional[ASDAbsorbingParameters]
     var lysmer_triangle: Optional[LysmerTriangleParameters]
     var up_bulk: Float64
     var up_lumped_mass: Bool
@@ -785,6 +787,7 @@ struct ElementInput(Copyable, Movable):
         self.quad_body_x = 0.0
         self.quad_body_y = 0.0
         self.up_side_pressure = StaticTuple[Float64, 4](fill=0.0)
+        self.asd_boundary = None
         self.lysmer_triangle = None
         self.up_bulk = 0.0
         self.up_lumped_mass = False
@@ -1396,6 +1399,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
     var removed_elements: List[Int]
     var permeability_updates: List[PermeabilityUpdate]
     var quad_up_parameter_updates: List[ElementParameterUpdate]
+    var asd_boundary_updates: List[ElementParameterUpdate]
     var lysmer_updates: List[ElementParameterUpdate]
     var prescribed_pressures: List[PrescribedPressureInput]
     var analysis: AnalysisInput
@@ -1428,6 +1432,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.removed_elements = []
         self.permeability_updates = []
         self.quad_up_parameter_updates = []
+        self.asd_boundary_updates = []
         self.lysmer_updates = []
         self.prescribed_pressures = []
         self.analysis = AnalysisInput()
@@ -1460,6 +1465,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.removed_elements = copy.removed_elements.copy()
         self.permeability_updates = copy.permeability_updates.copy()
         self.quad_up_parameter_updates = copy.quad_up_parameter_updates.copy()
+        self.asd_boundary_updates = copy.asd_boundary_updates.copy()
         self.lysmer_updates = copy.lysmer_updates.copy()
         self.prescribed_pressures = copy.prescribed_pressures.copy()
         self.analysis = copy.analysis
@@ -1653,6 +1659,8 @@ def element_type_tag(type_name: String) -> Int:
         or type_name == "bbarQuadUP"
     ):
         return ElementTypeTag.QuadUP
+    if type_name == "ASDAbsorbingBoundary2D":
+        return ElementTypeTag.ASDAbsorbingBoundary2D
     if type_name == "LysmerTriangle":
         return ElementTypeTag.LysmerTriangle
     if continuum_nodes(type_name) > 0:
@@ -3606,6 +3614,17 @@ def parse_stage_input_from_native(
                     _json_get_float(doc, update, "value", 0.0),
                 )
             )
+    var asd_updates = _json_key(doc, stage_index, "asd_boundary_updates")
+    if _json_has_value(doc, asd_updates):
+        for i in range(_json_expect_array_len(doc, asd_updates, "ASD boundary updates")):
+            var update = doc.array_item(asd_updates, i)
+            stage.asd_boundary_updates.append(
+                ElementParameterUpdate(
+                    _json_get_int(doc, update, "element", -1),
+                    _json_get_string(doc, update, "parameter", ""),
+                    _json_get_float(doc, update, "value", 0.0),
+                )
+            )
     var lysmer_updates = _json_key(doc, stage_index, "lysmer_updates")
     if _json_has_value(doc, lysmer_updates):
         for i in range(_json_expect_array_len(doc, lysmer_updates, "LysmerTriangle updates")):
@@ -4672,6 +4691,25 @@ def parse_case_input_native_from_source(
             parsed.cbdi = CbdiSettings(cbdi_iters, cbdi_tol)
         parsed.rho = _json_get_float(doc, elem, "rho", 0.0)
         parsed.use_cmass = _json_get_bool(doc, elem, "cMass", False)
+        if parsed.type == "ASDAbsorbingBoundary2D":
+            var boundary = _json_get_string(doc, elem, "boundary", "")
+            var bottom = "B" in boundary
+            var left = "L" in boundary
+            var right = "R" in boundary
+            if not (bottom or left or right):
+                abort("ASDAbsorbingBoundary2D boundary requires B, L, or R")
+            parsed.rho = 0.0
+            parsed.asd_boundary = ASDAbsorbingParameters(
+                _required_material_param(doc, elem, "G"),
+                _required_material_param(doc, elem, "v"),
+                _required_material_param(doc, elem, "rho"),
+                _required_material_param(doc, elem, "thickness"),
+                bottom,
+                left,
+                right,
+                _json_get_int(doc, elem, "fx", -1),
+                _json_get_int(doc, elem, "fy", -1),
+            )
         if parsed.type == "LysmerTriangle":
             parsed.rho = 0.0
             parsed.lysmer_triangle = LysmerTriangleParameters(

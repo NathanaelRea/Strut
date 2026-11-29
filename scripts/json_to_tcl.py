@@ -2394,6 +2394,17 @@ def main():
                     f"element {elem['type']} {elem['id']} {_format_list(elem['nodes'])} "
                     f"{elem['material']} {_format_list(values)}{lumped}\n"
                 )
+            elif elem["type"] == "ASDAbsorbingBoundary2D":
+                values = [
+                    elem[key] for key in ("G", "v", "rho", "thickness", "boundary")
+                ]
+                flags = "".join(
+                    f" -{key} {elem[key]}" for key in ("fx", "fy") if key in elem
+                )
+                f.write(
+                    f"element ASDAbsorbingBoundary2D {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{_format_list(values)}{flags}\n"
+                )
             elif elem["type"] == "LysmerTriangle":
                 values = [elem[key] for key in ("rho", "vp", "vs")]
                 values.extend((elem.get("length", 0.0), elem.get("stage", 0)))
@@ -2670,7 +2681,10 @@ def main():
                     )
                     f.write(f"updateParameter {next_parameter_tag} {update['value']}\n")
                     next_parameter_tag += 1
-                for update in stage.get("lysmer_updates", []):
+                for update in (
+                    *stage.get("asd_boundary_updates", ()),
+                    *stage.get("lysmer_updates", ()),
+                ):
                     f.write(
                         f"parameter {next_parameter_tag} element {update['element']} "
                         f"{update['parameter']}\n"

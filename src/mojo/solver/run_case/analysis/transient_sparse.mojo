@@ -53,6 +53,8 @@ struct TransientSparseMatrices(Movable):
     var mass_rayleigh: List[Float64]
     var updating_shell_masses: List[ShellMass]
     var c_zero_length: List[Float64]
+    var c_asd: List[Float64]
+    var support_c_asd: List[Float64]
     var c_coupled: List[Float64]
     var lysmer_tangent_damping: List[Float64]
     var lysmer_stiffness: List[Float64]
@@ -104,6 +106,8 @@ struct TransientSparseMatrices(Movable):
         self.mass_rayleigh = []
         self.updating_shell_masses = []
         self.c_zero_length = []
+        self.c_asd = []
+        self.support_c_asd = []
         self.c_coupled = []
         self.lysmer_tangent_damping = []
         self.lysmer_stiffness = []
@@ -167,6 +171,8 @@ struct TransientSparseMatrices(Movable):
                 c += self.beta_k_comm * self.k_comm[s]
         if self.has_c_zero_length:
             c += self.c_zero_length[s]
+        if len(self.c_asd) > 0:
+            c += self.c_asd[s]
         if len(self.c_coupled) > 0:
             c += self.c_coupled[s]
         if len(self.lysmer_stiffness) > 0:

@@ -1,3 +1,4 @@
+from std.utils import StaticTuple
 from elements.beam_contact2d import BeamContact2D, ContactDofs, ContactVector, Point2d
 from tag_types import ElementTypeTag
 from solver.assembly.continuum_cache import ContinuumAssemblyCache
@@ -24,6 +25,7 @@ from materials.pressure_independ_multi_yield import (
     PressureIndependMultiYieldState,
 )
 from elements.continuum import ContinuumVector
+from elements.asd_absorbing_boundary import ASDAbsorbingBoundary2D, BoundaryVector
 from elements.lysmer_triangle import LysmerTriangle, LysmerTriangleVector
 from elements.quad_up import QuadUPVector
 from elements.ssp_brick_up import BrickUPVector, SpatialVector
@@ -219,6 +221,8 @@ struct SurfaceAssemblyCache(Movable):
     var contact_index: List[Int]
     var contact_friction: Bool
     var quad_index: List[Int]
+    var asd_boundaries: List[ASDAbsorbingBoundary2D]
+    var asd_boundary_index: List[Int]
     var lysmer_triangles: List[LysmerTriangle]
     var lysmer_triangle_index: List[Int]
     var up_quads: List[QuadUPAssemblyEntry]
@@ -238,6 +242,8 @@ struct SurfaceAssemblyCache(Movable):
         self.contact_index = []
         self.contact_friction = True
         self.quad_index = []
+        self.asd_boundaries = []
+        self.asd_boundary_index = []
         self.lysmer_triangles = []
         self.lysmer_triangle_index = []
         self.up_quads = []
@@ -262,9 +268,20 @@ struct SurfaceAssemblyCache(Movable):
         self.contact_index.resize(len(elements), -1)
         self.up_quad_index.resize(len(elements), -1)
         self.up_brick_index.resize(len(elements), -1)
+        self.asd_boundary_index.resize(len(elements), -1)
         self.lysmer_triangle_index.resize(len(elements), -1)
         for e in indices:
             ref elem = elements[e]
+            if elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary2D:
+                var points = StaticTuple[ContinuumVector, 4](fill=ContinuumVector(0.0))
+                for j in range(4):
+                    ref node = nodes[node_pool[node_offsets[e] + j]]
+                    points[j] = ContinuumVector(node.x, node.y, 0.0, 0.0)
+                self.asd_boundary_index[e] = len(self.asd_boundaries)
+                self.asd_boundaries.append(
+                    ASDAbsorbingBoundary2D(e, points, elem.asd_boundary.value())
+                )
+                continue
             if elem.type_tag == ElementTypeTag.LysmerTriangle:
                 var offset = node_offsets[e]
                 ref a = nodes[node_pool[offset]]
@@ -414,6 +431,27 @@ struct SurfaceAssemblyCache(Movable):
                         factors[1] += load.wy
                         factors[2] += load.wz
             entry.apply_body_factors(factors)
+
+    def evaluate_asd_boundary(
+        self,
+        element: Int,
+        dof_offset: Int,
+        dof_pool: List[Int],
+        u: List[Float64],
+        tangent: Bool,
+        mut matrix: List[Float64],
+    ) -> BoundaryVector:
+        ref entry = self.asd_boundaries[self.asd_boundary_index[element]]
+        var local_u = BoundaryVector(fill=0.0)
+        for i in range(8):
+            local_u[i] = u[dof_pool[dof_offset + entry.input_dof(i)]]
+        var local = entry.resisting_force(local_u)
+        var force = BoundaryVector(fill=0.0)
+        for i in range(8):
+            force[entry.input_dof(i)] = local[i]
+        if tangent:
+            matrix = entry.input_matrix(entry.stiffness)
+        return force
 
     def evaluate_lysmer_triangle(
         mut self,

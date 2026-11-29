@@ -35,6 +35,7 @@ _SSP_QUAD_UP_PARAMETERS = {
 }
 
 _BBAR_QUAD_UP_PARAMETERS = {"rho", "pressure"}
+_ASD_BOUNDARY_PARAMETERS = {"stage", "G", "v", "rho"}
 _LYSMER_PARAMETERS = {"stage", "rho", "Vp", "Vs"}
 
 _BRICK_TYPES = {"stdBrick", "bbarBrick", "SSPbrick", "Brick8N", "Brick27N"}
@@ -598,6 +599,7 @@ class TclStrutBuilder:
         self.element_parameters: dict[int, tuple[int, str]] = {}
         self.permeability_updates: dict[tuple[int, str], float] = {}
         self.quad_up_parameter_updates: dict[tuple[int, str], float] = {}
+        self.asd_boundary_updates: list[dict[str, Any]] = []
         self.lysmer_updates: dict[tuple[int, str], float] = {}
         self.active_pressure_motions: dict[int, dict[str, float]] | None = None
         self.prescribed_pressures: dict[tuple[int, int], dict[str, float]] = {}
@@ -1946,6 +1948,7 @@ class TclStrutBuilder:
         if (
             stage.get("permeability_updates")
             or stage.get("quad_up_parameter_updates")
+            or stage.get("asd_boundary_updates")
             or stage.get("lysmer_updates")
         ):
             return False
@@ -2964,6 +2967,7 @@ class TclStrutBuilder:
         self.permeability_updates.clear()
         self.quad_up_parameter_updates.clear()
         self.lysmer_updates.clear()
+        self.asd_boundary_updates.clear()
         self.prescribed_pressures.clear()
         self.imposed_motion_patterns.clear()
         self.last_eigenvalues.clear()
@@ -5351,6 +5355,33 @@ class TclStrutBuilder:
         if not args:
             raise self._error("element type is required", "element", args)
         element_type = self._normalize_alias("element", args[0])
+        if element_type == "ASDAbsorbingBoundary2D":
+            if len(args) < 11 or not set(args[10]) & set("BLR"):
+                raise self._error(
+                    "ASDAbsorbingBoundary2D expects id, four nodes, G, v, rho, thickness and boundary",
+                    "element",
+                    args,
+                )
+            entry = {
+                "id": int(args[1]),
+                "type": element_type,
+                "nodes": list(map(int, args[2:6])),
+                **dict(zip(("G", "v", "rho", "thickness"), map(float, args[6:10]))),
+                "boundary": args[10],
+            }
+            if "B" in args[10]:
+                for flag, tag in zip(args[11:15:2], args[12:15:2]):
+                    if (
+                        flag not in {"-fx", "-fy"}
+                        or flag[1:] in entry
+                        or int(tag) not in self.time_series_by_tag
+                    ):
+                        raise self._error(
+                            "invalid ASD base velocity series", "element", args
+                        )
+                    entry[flag[1:]] = int(tag)
+            self.elements.append(entry)
+            return ""
         if element_type == "LysmerTriangle":
             if len(args) not in {8, 9, 10}:
                 raise self._error(
@@ -8645,6 +8676,9 @@ class TclStrutBuilder:
                 for (elem, name), value in self.quad_up_parameter_updates.items()
             ]
             self.quad_up_parameter_updates.clear()
+        if self.asd_boundary_updates:
+            stage["asd_boundary_updates"] = self.asd_boundary_updates
+            self.asd_boundary_updates = []
         if self.lysmer_updates:
             stage["lysmer_updates"] = [
                 {"element": elem, "parameter": name, "value": value}
@@ -8730,6 +8764,7 @@ class TclStrutBuilder:
             | _SSP_QUAD_UP_PARAMETERS
             | _BBAR_QUAD_UP_PARAMETERS
             | _LYSMER_PARAMETERS
+            | _ASD_BOUNDARY_PARAMETERS
         ):
             raise self._error(
                 "parameter expects tag element elementTag followed by a supported element parameter",
@@ -8742,6 +8777,13 @@ class TclStrutBuilder:
         elem_type = next(
             (elem["type"] for elem in self.elements if elem["id"] == element), None
         )
+        if elem_type == "ASDAbsorbingBoundary2D":
+            if args[3] not in _ASD_BOUNDARY_PARAMETERS:
+                raise self._error(
+                    f"element {element} has no {args[3]} parameter", "parameter", args
+                )
+            self.element_parameters[tag] = element, args[3]
+            return str(tag)
         if elem_type == "LysmerTriangle":
             if args[3] not in _LYSMER_PARAMETERS:
                 raise self._error(
@@ -8798,6 +8840,17 @@ class TclStrutBuilder:
         value = float(args[1])
         element, name = self.element_parameters[int(args[0])]
         if any(
+            elem["id"] == element and elem["type"] == "ASDAbsorbingBoundary2D"
+            for elem in self.elements
+        ):
+            if not math.isfinite(value):
+                raise self._error(
+                    "ASD boundary parameter must be finite", "updateParameter", args
+                )
+            self.asd_boundary_updates.append(
+                {"element": element, "parameter": name, "value": value}
+            )
+        elif any(
             elem["id"] == element and elem["type"] == "LysmerTriangle"
             for elem in self.elements
         ):
@@ -8827,7 +8880,9 @@ class TclStrutBuilder:
             len(args) < 5
             or args[0] != "-value"
             or args[-1]
-            not in {"xPerm", "yPerm", "zPerm", "friction"} | _LYSMER_PARAMETERS
+            not in {"xPerm", "yPerm", "zPerm", "friction"}
+            | _LYSMER_PARAMETERS
+            | _ASD_BOUNDARY_PARAMETERS
         ):
             raise self._error(
                 "setParameter expects -value value -eleRange first last xPerm|yPerm|zPerm|friction",
@@ -8844,6 +8899,18 @@ class TclStrutBuilder:
             raise self._error(
                 "setParameter requires -ele or -eleRange", "setParameter", args
             )
+        if args[-1] in _ASD_BOUNDARY_PARAMETERS and any(
+            elem["id"] in ids and elem["type"] == "ASDAbsorbingBoundary2D"
+            for elem in self.elements
+        ):
+            for elem in self.elements:
+                if elem["id"] in ids and elem["type"] == "ASDAbsorbingBoundary2D":
+                    self.asd_boundary_updates.append(
+                        {"element": elem["id"], "parameter": args[-1], "value": value}
+                    )
+                    ids.remove(elem["id"])
+            if not ids:
+                return "0"
         if args[-1] in _LYSMER_PARAMETERS:
             lysmer_ids = {
                 elem["id"] for elem in self.elements if elem["type"] == "LysmerTriangle"

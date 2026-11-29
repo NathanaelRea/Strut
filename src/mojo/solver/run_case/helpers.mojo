@@ -23,6 +23,7 @@ from elements.sfi_mvlem import (
 )
 from elements.mvlem import mvlem_response
 from elements.link import LinkOrientation
+from elements.asd_absorbing_boundary import BoundaryVector
 from elements.lysmer_triangle import LysmerTriangleVector
 from std.collections import Dict, List
 from std.math import atan2, sqrt
@@ -3478,6 +3479,17 @@ def _element_force_global_for_recorder(
     mut frame3d: Frame3dAssemblyScratch,
     velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
+    if elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary2D:
+        ref entry = surface.asd_boundaries[surface.asd_boundary_index[elem_index]]
+        var displacement = BoundaryVector(fill=0.0)
+        for i in range(8):
+            displacement[i] = u[_elem_dof(elem, entry.input_dof(i))]
+        var force = entry.resisting_force(displacement)
+        var response: List[Float64] = []
+        response.resize(8, 0.0)
+        for i in range(8):
+            response[entry.input_dof(i)] = force[i]
+        return response^
     if elem.type_tag == ElementTypeTag.LysmerTriangle:
         var displacement = LysmerTriangleVector(fill=0.0)
         for i in range(9):
