@@ -30,7 +30,7 @@ Minimum required fields (v1.0):
 - `materials`: list of `{ id, type, params }` (`Elastic`, `ElasticIsotropic`, `Steel01`, `Steel02`, `Concrete01`, `Concrete02`, `ENT`, `Parallel`)
   - `Elastic` takes `params.E` and optional `params.eta` and `params.Eneg`. The compression modulus defaults to `E`, and the viscous coefficient defaults to zero.
   - `HystereticSmooth` takes `ka`, `kb`, `fbar`, and `beta`. `HystereticAsym` takes `ka`, `kb`, `fbar`, `beta1`, `beta2`, and `gamma`.
-  - `TensionOnly` takes the child material tag in `params.material`. The pinned OpenSees Tcl executable does not register this command.
+  - `TensionOnly` takes the child material tag in `params.material`. The pinned OpenSees 3.8.0 Tcl executable rejects this command, so its unit and Mojo material-path tests use hand-derived responses.
   - `Series` takes a list of material tags in `params.materials`. The optional `params.maxIterations` and `params.tolerance` fields default to `1` and `1e-10`.
   - `InitStrainMaterial` takes the base material tag in `params.material` and the initial strain in `params.epsInit`.
   - `InitStressMaterial` takes the base material tag in `params.material` and the target initial stress in `params.sigInit`.
@@ -45,7 +45,7 @@ Minimum required fields (v1.0):
   - `Steel4` uses 25 normalized `params.values` entries. They contain yield stress and elastic modulus, four kinematic numbers for each direction, five positive and four negative isotropic numbers, two ultimate-strength numbers for each direction, memory size, and initial stress.
   - `BoucWen` takes `alpha`, `k0`, `n`, `gamma`, `beta`, `A0`, `deltaA`, `deltaNu` and `deltaEta`. Optional `tolerance` and `maxIterations` default to `1e-8` and `20`.
   - `SelfCentering` takes `k1`, `k2`, `ActF` and `beta`. The optional slip deformation `SlipDef`, bearing deformation `BearDef`, and bearing stiffness ratio `rBear` default to zero.
-  - `HystereticSM` uses normalized `params.values` with seven force-deformation pairs in each direction, oriented as magnitudes. The final nine entries are the two pinch ratios, the two damage coefficients, `beta`, the two envelope degradation coefficients, and the two yield rotations as magnitudes. The Tcl converter expands shorter envelopes using the OpenSees interpolation points and supports the symmetric, asymmetric, and XY-order forms.
+  - `HystereticSM` uses normalized `params.values` with seven force-deformation pairs in each direction, oriented as magnitudes. The final nine entries are the two pinch ratios, the two damage coefficients, `beta`, the two envelope degradation coefficients, and the two yield rotations as magnitudes. The Tcl converter expands shorter envelopes using the OpenSees interpolation points and supports the symmetric, asymmetric, and XY-order forms. The limit-state recorder flags and input-printing flags produce unsupported-option errors.
   - `IMKBilin` takes the 21 numeric parameters in OpenSees order in `params.values`.
   - `IMKPinching` takes the 25 numeric parameters in OpenSees order in `params.values`.
 - `sections`: list of `{ id, type, params }`
