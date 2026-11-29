@@ -600,6 +600,7 @@ def _replace_nldkgq_initial_stiffness(
         unsafe_untrack(definitions.unsafe_ptr()),
         unsafe_untrack(states.unsafe_ptr()),
         unsafe_untrack(cache.concrete_states.unsafe_ptr()),
+        unsafe_untrack(cache.j2_states.unsafe_ptr()),
         unsafe_untrack(cache.layered_geometry.unsafe_ptr()),
         unsafe_untrack(cache.elastic_matrices.unsafe_ptr()),
         unsafe_untrack(cache.nonlinear.unsafe_ptr()),
