@@ -964,6 +964,57 @@ def test_convert_advanced_uniaxial_material_rejects_invalid_arguments(
         builder._cmd_uniaxial_material(material, "1", *arguments.split())
 
 
+@pytest.mark.parametrize(
+    "fixture",
+    [
+        "elastic_damped",
+        "elastic_multilinear",
+        "multilinear",
+        "elastic_pp_gap",
+        "init_stress",
+        "pinching4_cycle",
+        "reinforcing_steel_buckling",
+        "concrete04",
+        "concrete06",
+        "steel4",
+        "bouc_wen",
+        "self_centering",
+        "hysteretic_sm",
+        "imk_bilin",
+        "imk_pinching",
+    ],
+)
+def test_uniaxial_material_tcl_json_round_trip(tmp_path: Path, fixture):
+    source = (
+        REPO_ROOT / "tests" / "fixtures" / "strut_parity" / f"material_{fixture}.tcl"
+    )
+    materials = tcl_to_strut.convert_tcl_to_case(source, REPO_ROOT)["materials"]
+    case = {
+        "model": {"ndm": 2, "ndf": 2},
+        "nodes": [],
+        "elements": [],
+        "materials": materials,
+        "analysis": {"type": "static_linear", "steps": 1},
+    }
+    case_path = tmp_path / "input.json"
+    case_path.write_text(json.dumps(case), encoding="utf-8")
+    output_path = tmp_path / "round_trip.tcl"
+    subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts/json_to_tcl.py"),
+            case_path,
+            output_path,
+        ],
+        check=True,
+    )
+    builder = tcl_to_strut.TclStrutBuilder(output_path, REPO_ROOT)
+    for line in output_path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("uniaxialMaterial "):
+            builder._cmd_uniaxial_material(*line.split()[1:])
+    assert builder.materials == materials
+
+
 @pytest.mark.parametrize("material_type", ["InitStress", "InitStressMaterial"])
 def test_convert_init_stress_material(tmp_path: Path, material_type):
     builder = tcl_to_strut.TclStrutBuilder(tmp_path / "init-stress.tcl", REPO_ROOT)
