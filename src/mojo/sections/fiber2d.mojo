@@ -1028,6 +1028,11 @@ def fiber_section2d_runtime_alloc_instances(
 def _fiber_section2d_runtime_apply_steel01(
     mat_def: UniMaterialDef, mut sec_def: FiberSection2dDef, slot: Int, eps: Float64
 ):
+    # Steel01 restores the committed response before checking the strain increment.
+    # Re-evaluating a committed point on the yield surface can pick the elastic tangent.
+    if abs(eps - sec_def.runtime_eps_c[slot]) <= 2.220446049250313e-16:
+        _fiber_section2d_revert_steel01_slot(sec_def, slot)
+        return
     var Fy = mat_def.p0
     var E0 = mat_def.p1
     var b = mat_def.p2
