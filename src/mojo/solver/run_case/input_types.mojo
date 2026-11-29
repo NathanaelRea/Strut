@@ -677,6 +677,8 @@ struct ElementInput(Copyable, Movable):
     var contact_normal_y: Float64
     var contact_normal_z: Float64
     var contact_implex: Bool
+    var pile_toe_radius: Float64
+    var pile_toe_subgrade: Float64
     var contact_secondary_count: Int
     var contact_secondary_dof: Int
     var contact_primary_dof: Int
@@ -822,6 +824,8 @@ struct ElementInput(Copyable, Movable):
         self.contact_normal_y = 0.0
         self.contact_normal_z = 0.0
         self.contact_implex = False
+        self.pile_toe_radius = 0.0
+        self.pile_toe_subgrade = 0.0
         self.contact_secondary_count = 0
         self.contact_secondary_dof = 2
         self.contact_primary_dof = 2
@@ -1673,6 +1677,8 @@ def element_type_tag(type_name: String) -> Int:
         return ElementTypeTag.Continuum
     if type_name == "zeroLengthContactASDimplex":
         return ElementTypeTag.ZeroLengthContactASDimplex
+    if type_name == "PileToe3D" or type_name == "PileToe3d":
+        return ElementTypeTag.PileToe3D
     if type_name == "zeroLengthInterface2D":
         return ElementTypeTag.ZeroLengthInterface2D
     if type_name == "zeroLengthContactNTS2D":
@@ -4514,6 +4520,11 @@ def parse_case_input_native_from_source(
         parsed.id = _json_get_int(doc, elem, "id", 0)
         parsed.type = _json_get_string(doc, elem, "type", "")
         var nodes = _json_require_key(doc, elem, "nodes")
+        if parsed.type == "PileToe3D" or parsed.type == "PileToe3d":
+            if _json_expect_array_len(doc, nodes, "PileToe3D nodes") != 3:
+                abort("PileToe3D requires a toe node and two beam reference nodes")
+            parsed.pile_toe_radius = _required_material_param(doc, elem, "radius")
+            parsed.pile_toe_subgrade = _required_material_param(doc, elem, "k")
         if parsed.type == "zeroLengthContactASDimplex":
             if _json_expect_array_len(doc, nodes, "zeroLengthContactASDimplex nodes") != 2:
                 abort("zeroLengthContactASDimplex requires two nodes")

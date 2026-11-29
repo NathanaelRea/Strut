@@ -5393,6 +5393,30 @@ class TclStrutBuilder:
         if not args:
             raise self._error("element type is required", "element", args)
         element_type = self._normalize_alias("element", args[0])
+        if element_type in {"PileToe3D", "PileToe3d"}:
+            if len(args) != 8:
+                raise self._error(
+                    "PileToe3D expects tag toeNode beamNodeI beamNodeJ radius k transfTag",
+                    "element",
+                    args,
+                )
+            geom = self.geom_transforms.get(int(args[7]))
+            if geom is None or geom.vecxz is None:
+                raise self._error(
+                    "PileToe3D requires a 3D geometric transformation", "element", args
+                )
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": "PileToe3D",
+                    "nodes": list(map(int, args[2:5])),
+                    "radius": float(args[5]),
+                    "k": float(args[6]),
+                    "geomTransf": geom.geom_type,
+                    "vecxz": list(geom.vecxz),
+                }
+            )
+            return ""
         if element_type == "zeroLengthContactASDimplex":
             if len(args) < 7:
                 raise self._error(
@@ -7010,6 +7034,10 @@ class TclStrutBuilder:
                     "recorder",
                     args,
                 )
+            elif kind in {"reaction", "reactions"} and all(
+                element_by_id[tag]["type"] == "PileToe3D" for tag in elements
+            ):
+                rec_type = "element_force"
             elif kind in {"force", "forces", "globalForce", "globalForces"}:
                 rec_type = "element_force"
             elif kind in {"localForce", "localForces"}:
@@ -7126,6 +7154,8 @@ class TclStrutBuilder:
                     "include_time": include_time,
                     **sampling,
                 }
+                if rec_type == "element_force" and kind in {"reaction", "reactions"}:
+                    recorder["response"] = kind
                 if rec_type == "element_basic_force" and kind in {
                     "axialForce",
                     "material",

@@ -3499,6 +3499,12 @@ def _element_force_global_for_recorder(
     mut frame3d: Frame3dAssemblyScratch,
     velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
+    if elem.type_tag == ElementTypeTag.PileToe3D:
+        ref stiffness = surface.penalty_matrices[surface.penalty_matrix_index[elem_index]]
+        var reaction = List[Float64](capacity=6)
+        for i in range(6):
+            reaction.append(-stiffness[i * 6 + i] * u[_elem_dof(elem, i)])
+        return reaction^
     if elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex:
         return surface.committed_asd_contact_force(elem_index)
     if (

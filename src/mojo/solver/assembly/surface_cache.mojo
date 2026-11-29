@@ -6,6 +6,7 @@ from elements.zero_length_contact import (
     ZeroLengthContactVector,
 )
 from std.math import sqrt, tan
+from elements.pile_toe3d import pile_toe_stiffness
 from elements.asd_zero_length_contact import ASDZeroLengthContact
 from elements.segment_contact2d import SegmentContact2D, SegmentContactPoint
 from elements.beam_contact2d import BeamContact2D, ContactDofs, ContactVector, Point2d
@@ -317,6 +318,9 @@ struct SurfaceAssemblyCache(Movable):
     var spatial_contact_index: List[Int]
     var segment_contacts: List[SegmentContact2D]
     var segment_contact_index: List[Int]
+    var pile_toe_elements: List[Int]
+    var penalty_matrices: List[List[Float64]]
+    var penalty_matrix_index: List[Int]
     var asd_contacts: List[ASDZeroLengthContact]
     var asd_contact_index: List[Int]
     var contact_friction: Bool
@@ -350,6 +354,9 @@ struct SurfaceAssemblyCache(Movable):
         self.spatial_contact_index = []
         self.segment_contacts = []
         self.segment_contact_index = []
+        self.pile_toe_elements = []
+        self.penalty_matrices = []
+        self.penalty_matrix_index = []
         self.asd_contacts = []
         self.asd_contact_index = []
         self.contact_friction = True
@@ -385,6 +392,7 @@ struct SurfaceAssemblyCache(Movable):
         self.zero_length_contact_index.resize(len(elements), -1)
         self.spatial_contact_index.resize(len(elements), -1)
         self.segment_contact_index.resize(len(elements), -1)
+        self.penalty_matrix_index.resize(len(elements), -1)
         self.asd_contact_index.resize(len(elements), -1)
         self.up_quad_index.resize(len(elements), -1)
         self.up_brick_index.resize(len(elements), -1)
@@ -417,6 +425,13 @@ struct SurfaceAssemblyCache(Movable):
                         self.pimy_definitions,
                         self.pdmy_definitions,
                     )
+                )
+                continue
+            if elem.type_tag == ElementTypeTag.PileToe3D:
+                self.pile_toe_elements.append(e)
+                self.penalty_matrix_index[e] = len(self.penalty_matrices)
+                self.penalty_matrices.append(
+                    pile_toe_stiffness(elem.pile_toe_radius, elem.pile_toe_subgrade)
                 )
                 continue
             if elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex:

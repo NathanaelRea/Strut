@@ -410,6 +410,18 @@ def _compute_surface_element(
     ref dofs = ctx.dof_pool[]
     var tangent = ctx.tangent
     var flat: List[Float64] = []
+    if elem.type_tag == ElementTypeTag.PileToe3D:
+        ref stiffness = cache.penalty_matrices[cache.penalty_matrix_index[e]]
+        var size = elem.dof_count
+        for i in range(size):
+            var total = 0.0
+            for j in range(size):
+                var k = stiffness[i * size + j]
+                total += k * u[dofs[dof_offset + j]]
+                if tangent:
+                    matrix[unsafe_offset=i * size + j] = k
+            force[unsafe_offset=i] = total
+        return
     if elem.type_tag == ElementTypeTag.Tri31:
         var node_offset = ctx.node_offsets[unsafe_offset=e]
         ref mat = ctx.materials[unsafe_offset=ctx.material_ids[unsafe_offset=e]]
@@ -720,6 +732,17 @@ def _assemble_surface_element(
     mut K: List[List[Float64]],
     mut F_int: List[Float64],
 ) raises:
+    if elem.type_tag == ElementTypeTag.PileToe3D:
+        ref stiffness = shell_cache.penalty_matrices[shell_cache.penalty_matrix_index[e]]
+        var size = elem.dof_count
+        for i in range(size):
+            var row = _elem_dof(elem, i)
+            for j in range(size):
+                var col = _elem_dof(elem, j)
+                var k = stiffness[i * size + j]
+                K[row][col] += k
+                F_int[row] += k * u[col]
+        return
     if elem.type_tag == ElementTypeTag.Tri31:
         var node_indices: List[_] = [
             elem.node_index_1,

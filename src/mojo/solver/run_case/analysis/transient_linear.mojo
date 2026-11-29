@@ -117,6 +117,8 @@ from tag_types import (
 def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Bool:
     for e in range(len(elements)):
         var elem = elements[e].copy()
+        if elem.type_tag == ElementTypeTag.PileToe3D:
+            return True
         if (
             elem.type_tag == ElementTypeTag.ZeroLength
             or elem.type_tag == ElementTypeTag.TwoNodeLink
@@ -650,6 +652,7 @@ def run_transient_linear(
     var a0 = 1.0 / (beta * dt * dt)
     var a1 = gamma / (beta * dt)
     var beta_sum = rayleigh_beta_k + rayleigh_beta_k_init + rayleigh_beta_k_comm
+    mats.prepare_pile_toe_damping(shell_cache, elem_free_pool, elem_dof_offsets, beta_sum)
     var need_link_rayleigh_filter = beta_sum != 0.0 and _has_nonparticipating_link_for_rayleigh(
         typed_elements
     )
@@ -681,6 +684,14 @@ def run_transient_linear(
             mats.assembler,
             F_link_scratch,
         )
+        for e in shell_cache.pile_toe_elements:
+            mats.assembler.add_element_matrix_flat(
+                e,
+                elem_free_pool,
+                elem_dof_offsets[e],
+                6,
+                shell_cache.penalty_matrices[shell_cache.penalty_matrix_index[e]],
+            )
         swap(mats.assembler.values, mats.k_link_all)
         swap(mats.assembler.values, mats.k_link_rayleigh)
         assemble_link_stiffness_native(

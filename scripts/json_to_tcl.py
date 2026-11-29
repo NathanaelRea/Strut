@@ -1014,7 +1014,8 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
             for elem_id in rec["elements"]:
                 filename = f"{output}_ele{elem_id}.out"
                 f.write(
-                    f"recorder Element {precision_flag}-file {filename} {sampling}-ele {elem_id} {dof_flag}force\n"
+                    f"recorder Element {precision_flag}-file {filename} {sampling}-ele {elem_id} "
+                    f"{dof_flag}{rec.get('response', 'force')}\n"
                 )
         elif rec_type in {"quad_stress", "quad_strain", "quad_state"}:
             output = rec.get("output", rec_type)
@@ -2116,7 +2117,7 @@ def main():
             elif sec["type"] != "HingeRadauSection2d":
                 raise ValueError(f"unsupported section type: {sec['type']}")
 
-        # Geometric transformations (only for beam-column elements)
+        # Geometric transformations shared by beam and pile toe elements
         transf_tags = {}
         next_tag = 1
         for elem in elements:
@@ -2127,10 +2128,15 @@ def main():
                 "dispBeamColumn2d",
                 "forceBeamColumn3d",
                 "dispBeamColumn3d",
+                "PileToe3D",
+                "PileToe3d",
             ):
                 continue
             name = elem.get("geomTransf", "Linear")
-            if elem["type"] in (
+            if elem["type"] in {"PileToe3D", "PileToe3d"}:
+                vecxz = _element_vecxz({**elem, "nodes": elem["nodes"][1:]}, node_by_id)
+                key = (name, vecxz)
+            elif elem["type"] in (
                 "elasticBeamColumn3d",
                 "forceBeamColumn3d",
                 "dispBeamColumn3d",
@@ -2214,6 +2220,15 @@ def main():
 
         # Elements (elasticBeamColumn2d, truss, zeroLength, zeroLengthSection, twoNodeLink, fourNodeQuad/bbarQuad, shell)
         for elem in elements:
+            if elem["type"] in {"PileToe3D", "PileToe3d"}:
+                name = elem.get("geomTransf", "Linear")
+                vecxz = _element_vecxz({**elem, "nodes": elem["nodes"][1:]}, node_by_id)
+                tf = transf_tags[(name, vecxz)]
+                f.write(
+                    f"element PileToe3D {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{elem['radius']} {elem['k']} {tf}\n"
+                )
+                continue
             if elem["type"] == "zeroLengthContactASDimplex":
                 cmd = (
                     f"element zeroLengthContactASDimplex {elem['id']} {_format_list(elem['nodes'])} "

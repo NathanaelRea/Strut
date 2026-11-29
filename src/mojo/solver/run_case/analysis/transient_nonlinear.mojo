@@ -201,6 +201,7 @@ def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Boo
             or elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
             or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
             or elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex
+            or elem.type_tag == ElementTypeTag.PileToe3D
         ):
             return True
         if (
@@ -1226,6 +1227,14 @@ def _assemble_link_filter_pair(
         mats.assembler.add_element_matrix_flat(
             e, elem_free_pool, elem_dof_offsets[e], typed_elements[e].dof_count, matrix
         )
+    for e in surface.pile_toe_elements:
+        mats.assembler.add_element_matrix_flat(
+            e,
+            elem_free_pool,
+            elem_dof_offsets[e],
+            6,
+            surface.penalty_matrices[surface.penalty_matrix_index[e]],
+        )
     swap(mats.assembler.values, mats.k_link_all)
     var support_link_all = mats.assembler.support_values.copy()
     swap(mats.assembler.values, mats.k_link_rayleigh)
@@ -1766,6 +1775,7 @@ def run_transient_nonlinear(
     var tangent_v = a1
     var tangent_a = a0
     var beta_sum = rayleigh_beta_k + rayleigh_beta_k_init + rayleigh_beta_k_comm
+    mats.prepare_pile_toe_damping(shell_cache, elem_free_pool, elem_dof_offsets, beta_sum)
     var need_comm_tangent = rayleigh_beta_k_comm != 0.0
     var need_link_rayleigh_filter = beta_sum != 0.0 and _has_nonparticipating_link_for_rayleigh(
         typed_elements

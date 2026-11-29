@@ -2346,6 +2346,16 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 elem.solid_extra_nodes = nodes^
             elem.dof_count = ndf * elem.node_count
             continuum_indices.append(i)
+        elif elem.type_tag == ElementTypeTag.PileToe3D:
+            if ndm != 3 or typed_nodes[elem.node_index_1].ndf != 6:
+                abort("PileToe3D requires a spatial toe node with six DOFs")
+            if elem.geom_tag == GeomTransfTag.Unknown:
+                abort("PileToe3D requires a supported three-dimensional coordinate transformation")
+            # Only the toe node participates in the element equations.
+            elem.node_count = 1
+            elem.dof_count = 6
+            for d in range(6):
+                _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
         elif elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex:
             var count = 0
             for node in [elem.node_index_1, elem.node_index_2]:
@@ -2673,6 +2683,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
             or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
             or elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex
+            or elem.type_tag == ElementTypeTag.PileToe3D
         ):
             quad_elem_indices.append(e)
         elif elem.type_tag == ElementTypeTag.Shell:
@@ -3282,6 +3293,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
             or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
             or elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex
+            or elem.type_tag == ElementTypeTag.PileToe3D
         ):
             continue
         if elem.type_tag == ElementTypeTag.Tri31:

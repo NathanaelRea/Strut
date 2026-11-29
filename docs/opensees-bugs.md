@@ -165,6 +165,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** Extrapolates with a unit ratio and keeps the same residual-strength history.
 - **Tests:** The cyclic IMPL-EX and implicit fixtures drive plastic shear during reversals. The mixed-DOF case cycles through a geometric gap.
 
+## PileToe3D assembles stiffness in global axes and omits Rayleigh resisting force
+
+- **Source:** `element/UWelements/PileToe3D.cpp:218–260,305–331,357–373` and `element/Element.cpp:211–233`.
+- **Effect:** Although the beam nodes initialize a coordinate transformation, the toe spring acts in global `Uz`, `Rx`, and `Ry`. The inherited damping matrix contributes to the effective tangent while the overridden resisting force omits Rayleigh damping.
+- **Strut:** Uses the same global directions and includes stiffness-proportional Rayleigh in the effective tangent only.
+- **Tests:** `strut_parity_elem_pile_toe_3d` uses a beam along global Y. `strut_parity_elem_pile_toe_3d_transient` checks Newmark steps with stiffness-proportional Rayleigh coefficients.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.
