@@ -1201,7 +1201,13 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 if material.base_material < 0:
                     abort("PlateFiber base material not found")
                 material = typed_materials_by_id[material.base_material]
-            if material.j2 or (wrapped and material.type == "ElasticOrthotropic"):
+            if material.j2 or (
+                wrapped
+                and (
+                    material.type == "ElasticOrthotropic"
+                    or material.type == "PlasticDamageConcrete3d"
+                )
+            ):
                 sec.type = "LayeredShellSection"
             else:
                 material = elastic_plate_fiber_base(sec.plate_fiber_material, typed_materials_by_id)
@@ -1536,6 +1542,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "ElasticOrthotropic"
             or mat_type == "ElasticCrossAnisotropic"
             or mat_type == "J2Plasticity"
+            or mat_type == "PlasticDamageConcrete3d"
+            or mat_type == "PlasticDamageConcretePlaneStress"
             or mat_type == "DruckerPrager"
             or mat_type == "PressureIndependMultiYield"
             or mat_type == "PressureDependMultiYield"
@@ -1807,6 +1815,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         var elem = typed_elements[i].copy()
         if elem.type_tag == ElementTypeTag.Unknown:
             abort("unsupported element type: " + elem.type)
+
+        if elem.type_tag == ElementTypeTag.FourNodeQuad and elem.material >= 0:
+            if typed_materials_by_id[elem.material].type == "PlasticDamageConcretePlaneStress":
+                elem.type_tag = ElementTypeTag.Continuum
 
         if elem.node_1 >= len(id_to_index) or id_to_index[elem.node_1] < 0:
             abort("element node not found")
@@ -2324,6 +2336,12 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     abort("J2Plasticity requires stdBrick or SSPquad")
                 if definition.bulk <= 0.0 or definition.shear <= 0.0:
                     abort("J2Plasticity requires positive elastic moduli")
+            elif material.concrete_damage:
+                if material.type == "PlasticDamageConcrete3d":
+                    if ndm != 3 or elem.type == "quad3d":
+                        abort("PlasticDamageConcrete3d requires a 3D continuum element")
+                elif ndm != 2 or elem.formulation != "PlaneStress":
+                    abort("PlasticDamageConcretePlaneStress requires a plane-stress element")
             elif material.drucker_prager:
                 ref definition = material.drucker_prager.value()
                 if elem.type != "stdBrick" or definition.bulk <= 0.0 or definition.shear <= 0.0:

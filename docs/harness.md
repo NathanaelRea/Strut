@@ -617,3 +617,14 @@ load `Po` (default zero). Use it in a `zeroLengthSection` with the local
 x axis along shear and local y along compression. As in OpenSees, the
 section returns two deformations and three resultants, including the
 induced moment.
+
+### Plastic-damage concrete
+
+`PlasticDamageConcrete3d` and `PlasticDamageConcretePlaneStress` use
+`params.E`, `params.nu`, `params.ft`, and `params.fc`. The optional
+parameters `beta`, `Ap`, `An`, and `Bn` default to 0.6, 0.5, 2.0,
+and 0.75. Tcl also accepts `PlasticDamageConcrete` as the 3D material name.
+
+Use the 3D definition in bricks or under `PlateFiber` in a shell section.
+A `PlateFromPlaneStress` layer can use the native plane-stress definition
+or use `PlaneStress` over the 3D definition.

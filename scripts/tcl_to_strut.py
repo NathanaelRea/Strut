@@ -3126,6 +3126,23 @@ class TclStrutBuilder:
                 }
             )
             return ""
+        if material_type in {
+            "PlasticDamageConcrete",
+            "PlasticDamageConcrete3d",
+            "PlasticDamageConcretePlaneStress",
+        }:
+            if not 6 <= len(args) <= 10:
+                raise self._error(
+                    "PlasticDamageConcrete3d expects tag E nu ft fc ?beta Ap An Bn?",
+                    "nDMaterial",
+                    args,
+                )
+            keys = ("E", "nu", "ft", "fc", "beta", "Ap", "An", "Bn")
+            params = dict(zip(keys, map(float, args[2:])))
+            if material_type == "PlasticDamageConcrete":
+                material_type = "PlasticDamageConcrete3d"
+            self._upsert_material({"id": tag, "type": material_type, "params": params})
+            return ""
         if material_type in {"J2Plasticity", "J2"}:
             if len(args) not in {8, 9}:
                 raise self._error(

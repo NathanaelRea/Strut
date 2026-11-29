@@ -1689,6 +1689,24 @@ def main():
                 nu = params["nu"]
                 rho = params.get("rho", 0.0)
                 f.write(f"nDMaterial ElasticIsotropic {mat['id']} {E} {nu} {rho}\n")
+            elif mat["type"] in {
+                "PlasticDamageConcrete3d",
+                "PlasticDamageConcretePlaneStress",
+            }:
+                keys = ("E", "nu", "ft", "fc")
+                values = [params[key] for key in keys]
+                values.extend(
+                    params.get(key, default)
+                    for key, default in (
+                        ("beta", 0.6),
+                        ("Ap", 0.5),
+                        ("An", 2.0),
+                        ("Bn", 0.75),
+                    )
+                )
+                f.write(
+                    f"nDMaterial {mat['type']} {mat['id']} {' '.join(map(str, values))}\n"
+                )
             elif mat["type"] == "J2Plasticity":
                 params = mat["params"]
                 values = " ".join(

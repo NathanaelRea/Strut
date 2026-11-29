@@ -65,6 +65,8 @@ def _is_supported_material_type(type_name: String) -> Bool:
         or type_name == "ElasticOrthotropic"
         or type_name == "ElasticCrossAnisotropic"
         or type_name == "J2Plasticity"
+        or type_name == "PlasticDamageConcrete3d"
+        or type_name == "PlasticDamageConcretePlaneStress"
         or type_name == "DruckerPrager"
         or type_name == "PressureIndependMultiYield"
         or type_name == "PressureDependMultiYield"
@@ -371,6 +373,7 @@ def _precheck_layered_shell_sections(
                 if (
                     base_type != "ElasticIsotropic"
                     and base_type != "ConcreteS"
+                    and base_type != "PlasticDamageConcretePlaneStress"
                     and base_type != "PlaneStress"
                 ):
                     _precheck_abort(

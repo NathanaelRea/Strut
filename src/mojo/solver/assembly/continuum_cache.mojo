@@ -10,6 +10,7 @@ from elements.continuum import (
 )
 from materials.elastic_orthotropic import elastic_orthotropic_tangent
 from materials.j2_plasticity import J2History, J2Vector, j2_trial
+from materials.plastic_damage_plane_stress import plane_damage_initial_tangent
 from materials.elastic_cross_anisotropic import cross_anisotropic_tangent
 from materials.pressure_depend_multi_yield import (
     PressureDependMultiYieldDef,
@@ -123,6 +124,12 @@ struct ContinuumAssemblyCache(Movable):
                 tangent = cross_anisotropic_tangent(p[0], p[1], p[2], p[3], p[4])
             if mat.type == "ElasticOrthotropic":
                 tangent = elastic_orthotropic_tangent(mat.orthotropic)
+            if mat.concrete_damage:
+                tangent = mat.concrete_damage.value().initial_tangent()
+                if components == 3:
+                    tangent = continuum_plane_tangent(
+                        plane_damage_initial_tangent(mat.concrete_damage.value())
+                    )
             if mat.j2:
                 var initial = j2_trial(mat.j2.value(), J2History(), J2Vector(fill=0.0))
                 tangent = (
@@ -160,8 +167,10 @@ struct ContinuumAssemblyCache(Movable):
                 elem.quad_pressure,
                 tangent,
                 soil^,
-                Bool(mat.j2),
+                Bool(mat.j2) or Bool(mat.concrete_damage),
             )
+            if mat.concrete_damage:
+                solid.set_concrete_damage(mat.concrete_damage.value(), components == 3)
             if mat.drucker_prager:
                 solid.set_drucker_prager(mat.drucker_prager.value())
             if mat.j2:

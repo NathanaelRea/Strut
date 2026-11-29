@@ -125,3 +125,22 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
   equilibrium guess in place. Strut follows the same recorder widths,
   tangent and retained equilibrium guess. Affected parity case is
   `strut_parity_geo_iso2spring_section`.
+
+- **PlasticDamageConcrete3d splits by individual stress components.** In
+  `SRC/material/nD/PlasticDamageConcrete3d.cpp`, `StrsDecA` assigns each
+  Voigt component to its positive or negative part by sign, with a half
+  split near zero. The damage response therefore depends on the axes in
+  which the strain is applied. Strut uses the component split and the
+  reference compression tangent's unweighted shear derivative.
+  Affected cases are `strut_parity_geo_plastic_damage_concrete_brick`
+  and `strut_parity_geo_plastic_damage_concrete_shell`.
+- **PlasticDamageConcretePlaneStress returns zero strain and uses the
+  elastic small-shear tangent.** In
+  `SRC/material/nD/PlasticDamageConcretePlaneStress.cpp`,
+  `setTrialStrain` copies element strains to `eps[]`, while
+  `getStrain()` returns a separate vector that the update leaves at
+  zero. The same update forces the elastic shear derivative when the
+  trial shear stress magnitude is below 1e-13. Strut preserves those
+  behaviors in the recorder and constitutive update. Affected cases
+  are `strut_parity_geo_plastic_damage_concrete_plane_stress` and
+  `strut_parity_geo_plastic_damage_concrete_shell`.

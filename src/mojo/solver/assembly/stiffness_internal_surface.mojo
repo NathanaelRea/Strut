@@ -15,7 +15,7 @@ from elements.shell_nldkgq import ShellNLDKGQState
 from elements.tri31 import tri31_elastic_stiffness
 from materials import UniMaterialDef, UniMaterialState
 from materials.concrete_s import ConcreteSState
-from materials.j2_plasticity import J2PlateState
+from sections.shell_layered import ShellNDLayerState
 from sections import LayeredShellSectionDef
 from solver.parallel import unsafe_untrack
 from solver.assembly.shell_cache import ShellAssemblyCache, ShellAssemblyEntry
@@ -39,7 +39,7 @@ struct _ShellComputeData(ImplicitlyCopyable):
     var states: Pointer[UniMaterialState, MutUntrackedOrigin]
     var concrete_states: Pointer[ConcreteSState, MutUntrackedOrigin]
     var dt: Float64
-    var j2_states: Pointer[J2PlateState, MutUntrackedOrigin]
+    var j2_states: Pointer[ShellNDLayerState, MutUntrackedOrigin]
     var geometry: Pointer[Float64, ImmUntrackedOrigin]
     var elastic: Pointer[Float64, ImmUntrackedOrigin]
     var nonlinear: Pointer[ShellNLDKGQState, MutUntrackedOrigin]

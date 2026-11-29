@@ -1,6 +1,13 @@
 from std.collections import Array, List
 from dense_linalg import lu_factorize_into, lu_solve_into
 from std.math import sqrt
+from materials.plastic_damage_plane_stress import plane_damage_initial_history, plane_damage_trial
+from materials.plastic_damage_concrete import (
+    PlasticDamageConcrete,
+    ConcreteDamageHistory,
+    ConcreteDamageTrial,
+    concrete_damage_trial,
+)
 from materials.j2_plasticity import (
     J2Definition,
     J2History,
@@ -136,7 +143,13 @@ def continuum_nodes(kind: String) -> Int:
         return 9
     if kind == "Brick27N":
         return 27
-    if kind == "quad3d" or kind == "enhancedQuad" or kind == "bbarQuad" or kind == "SSPquad":
+    if (
+        kind == "quad3d"
+        or kind == "enhancedQuad"
+        or kind == "bbarQuad"
+        or kind == "SSPquad"
+        or kind == "fourNodeQuad"
+    ):
         return 4
     return 0
 
@@ -466,6 +479,10 @@ struct ContinuumElement(Copyable, Movable):
     var strains: List[List[Float64]]
     var tangent: ContinuumTangent
     var weights: List[Float64]
+    var concrete_damage: Optional[PlasticDamageConcrete]
+    var concrete_damage_plane: Bool
+    var concrete_damage_committed: List[ConcreteDamageHistory]
+    var concrete_damage_trials: List[ConcreteDamageTrial]
     var j2_plane_stress: Bool
     var j2: Optional[J2Definition]
     var j2_committed: List[J2History]
@@ -478,7 +495,20 @@ struct ContinuumElement(Copyable, Movable):
     var stabilization: List[Float64]
 
     def is_nonlinear(self) -> Bool:
-        return Bool(self.j2) or Bool(self.drucker_prager) or Bool(self.soil)
+        return (
+            Bool(self.concrete_damage)
+            or Bool(self.j2)
+            or Bool(self.drucker_prager)
+            or Bool(self.soil)
+        )
+
+    def set_concrete_damage(mut self, definition: PlasticDamageConcrete, plane: Bool):
+        self.concrete_damage = definition
+        self.concrete_damage_plane = plane
+        var history = plane_damage_initial_history(definition) if plane else ConcreteDamageHistory(
+            definition
+        )
+        self.concrete_damage_committed.resize(len(self.strains), history)
 
     def set_j2(mut self, definition: J2Definition, plane_stress: Bool):
         self.j2_plane_stress = self.components == 3 and plane_stress
@@ -492,6 +522,8 @@ struct ContinuumElement(Copyable, Movable):
     def commit(mut self):
         if self.soil:
             self.soil.value().commit()
+        for p in range(len(self.concrete_damage_trials)):
+            self.concrete_damage_committed[p] = self.concrete_damage_trials[p].history
         for p in range(len(self.j2_trials)):
             self.j2_committed[p] = self.j2_trials[p].history
         for p in range(len(self.trial)):
@@ -500,7 +532,7 @@ struct ContinuumElement(Copyable, Movable):
     def evaluate(mut self, u: List[Float64], tangent: Bool, dt: Float64 = 0.0) -> List[Float64]:
         if self.soil:
             return self.evaluate_soil(u, tangent)
-        if not self.drucker_prager and not self.j2:
+        if not self.drucker_prager and not self.j2 and not self.concrete_damage:
             return self.resisting_force(u)
         var force = self.body_force.copy()
         for i in range(self.dofs):
@@ -515,6 +547,7 @@ struct ContinuumElement(Copyable, Movable):
                 for i in range(len(self.stiffness)):
                     self.stiffness[i] = 0.0
         self.trial.clear()
+        self.concrete_damage_trials.clear()
         var plane = self.components == 3
         for p in range(len(self.strains)):
             ref B = self.strains[p]
@@ -525,7 +558,18 @@ struct ContinuumElement(Copyable, Movable):
                     strain[component] += B[i * self.dofs + j] * u[j]
             var stress: DruckerPragerVector
             var material_tangent: ContinuumTangent
-            if self.j2:
+            if self.concrete_damage:
+                ref definition = self.concrete_damage.value()
+                ref committed = self.concrete_damage_committed[p]
+                var damage = plane_damage_trial(
+                    definition, committed, strain
+                ) if self.concrete_damage_plane else concrete_damage_trial(
+                    definition, committed, strain
+                )
+                stress = damage.stress.copy()
+                material_tangent = damage.tangent.copy()
+                self.concrete_damage_trials.append(damage^)
+            elif self.j2:
                 if self.j2_plane_stress and p < len(self.j2_trials):
                     strain[2] = self.j2_trials[p].strain[2]
                 var trial = j2_plane_stress_trial(
@@ -627,6 +671,19 @@ struct ContinuumElement(Copyable, Movable):
     ) -> List[Float64]:
         if point < 0 or point >= len(self.strains):
             abort("continuum material recorder integration point out of range")
+        if self.concrete_damage and not state:
+            if point >= len(self.concrete_damage_trials):
+                abort("PlasticDamageConcrete recorder has no trial response")
+            ref damage = self.concrete_damage_trials[point]
+            var result: List[Float64] = []
+            for i in range(self.components):
+                var component = 3 if self.components == 3 and i == 2 else i
+                result.append(
+                    damage.stress[component] if stress else (
+                        0.0 if self.concrete_damage_plane else damage.history.strain[component]
+                    )
+                )
+            return result^
         if self.j2 and not state:
             if point >= len(self.j2_trials):
                 abort("J2Plasticity recorder has no trial response")
@@ -1017,6 +1074,10 @@ def prepare_continuum(
         strains^,
         tangent.copy(),
         weights^,
+        None,
+        False,
+        [],
+        [],
         False,
         None,
         [],

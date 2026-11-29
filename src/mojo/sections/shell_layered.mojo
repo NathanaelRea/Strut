@@ -17,6 +17,17 @@ from materials.j2_plasticity import (
     J2Vector,
     j2_plane_stress_trial,
 )
+from materials.plastic_damage_concrete import (
+    ConcreteDamageHistory,
+    PlasticDamageConcrete,
+    concrete_damage_wrapped_trial,
+)
+from materials.plastic_damage_plane_stress import (
+    plane_damage_initial_history,
+    plane_damage_trial,
+    plane_damage_initial_tangent,
+)
+from materials.plane_stress_condensation import plane_stress_inverse, condense_plane_stress_tangent
 from materials.concrete_s import (
     ConcreteSDef,
     ConcreteSState,
@@ -90,13 +101,61 @@ struct ShellConcreteLayer(ImplicitlyCopyable, Movable):
     var weight: Float64
 
 
-@fieldwise_init
-struct ShellJ2Layer(ImplicitlyCopyable, Movable):
-    var definition: J2Definition
+struct ShellNDLayer(ImplicitlyCopyable, Movable):
+    var definition: Optional[J2Definition]
     var z: Float64
     var weight: Float64
     var wrapped: Bool
     var membrane_only: Bool
+    var damage: Optional[PlasticDamageConcrete]
+    var damage_plane_stress: Bool
+
+    def __init__(
+        out self,
+        definition: Optional[J2Definition],
+        z: Float64,
+        weight: Float64,
+        wrapped: Bool,
+        membrane_only: Bool,
+        damage: Optional[PlasticDamageConcrete] = None,
+        damage_plane_stress: Bool = False,
+    ):
+        self.definition = definition
+        self.z = z
+        self.weight = weight
+        self.wrapped = wrapped
+        self.membrane_only = membrane_only
+        self.damage = damage
+        self.damage_plane_stress = damage_plane_stress
+
+
+struct ShellNDLayerState(ImplicitlyCopyable, Movable):
+    var j2: J2PlateState
+    var damage_committed: Optional[ConcreteDamageHistory]
+    var damage_trial: Optional[ConcreteDamageHistory]
+    var out_of_plane_strain: J2Vector
+
+    def __init__(out self, layer: ShellNDLayer):
+        self.j2 = J2PlateState()
+        self.damage_committed = None
+        self.damage_trial = None
+        self.out_of_plane_strain = J2Vector(fill=0.0)
+        if layer.damage:
+            ref definition = layer.damage.value()
+            self.damage_committed = plane_damage_initial_history(
+                definition
+            ) if layer.damage_plane_stress else ConcreteDamageHistory(definition)
+            self.damage_trial = self.damage_committed
+
+    def __init__(out self, *, copy: Self):
+        self.j2 = copy.j2
+        self.damage_committed = copy.damage_committed
+        self.damage_trial = copy.damage_trial
+        self.out_of_plane_strain = copy.out_of_plane_strain.copy()
+
+    def commit(mut self):
+        self.j2.commit()
+        self.damage_committed = self.damage_trial
 
 
 struct LayeredShellSectionDef(Defaultable, ImplicitlyCopyable, Movable):
@@ -111,7 +170,7 @@ struct LayeredShellSectionDef(Defaultable, ImplicitlyCopyable, Movable):
     var elastic_tangent: Array[Float64, 64]
     var rebars: List[ShellRebarLayer]
     var concretes: List[ShellConcreteLayer]
-    var j2_layers: List[ShellJ2Layer]
+    var j2_layers: List[ShellNDLayer]
     var shear_scale: Float64
     # ShellMITC4 drilling modulus, fixed from the initial membrane tangent.
     var drill_stiffness: Float64
@@ -215,8 +274,20 @@ def plate_fiber_section_definition(
             abort("J2Plasticity requires positive elastic moduli")
         for i in range(5):
             definition.j2_layers.append(
-                ShellJ2Layer(
+                ShellNDLayer(
                     j2, 0.5 * sec.h * locations[i], 0.5 * sec.h * weights[i], wrapped, False
+                )
+            )
+    elif material.concrete_damage:
+        for i in range(5):
+            definition.j2_layers.append(
+                ShellNDLayer(
+                    None,
+                    0.5 * sec.h * locations[i],
+                    0.5 * sec.h * weights[i],
+                    True,
+                    False,
+                    material.concrete_damage,
                 )
             )
     else:
@@ -283,6 +354,13 @@ def append_layered_shell_section_from_input(
                 sec_def.elastic_tangent[54] += mat.gmod * weight
                 sec_def.elastic_tangent[63] += mat.gmod * weight
                 continue
+            if base_mat.type == "PlasticDamageConcretePlaneStress":
+                sec_def.j2_layers.append(
+                    ShellNDLayer(None, z, weight, False, True, base_mat.concrete_damage, True)
+                )
+                sec_def.elastic_tangent[54] += mat.gmod * weight
+                sec_def.elastic_tangent[63] += mat.gmod * weight
+                continue
             if base_mat.type == "PlaneStress":
                 var solid_index = base_mat.base_material
                 if solid_index < 0 or solid_index >= len(materials_by_id):
@@ -293,6 +371,13 @@ def append_layered_shell_section_from_input(
                         sec_def.elastic_tangent, solid.orthotropic, weight, z, mat.gmod, mat.gmod
                     )
                     sec_def.rho_area += solid.rho * weight
+                    continue
+                if solid.type == "PlasticDamageConcrete3d":
+                    sec_def.j2_layers.append(
+                        ShellNDLayer(None, z, weight, True, True, solid.concrete_damage)
+                    )
+                    sec_def.elastic_tangent[54] += mat.gmod * weight
+                    sec_def.elastic_tangent[63] += mat.gmod * weight
                     continue
                 if not solid.j2:
                     abort(
@@ -305,7 +390,7 @@ def append_layered_shell_section_from_input(
                         "J2Plasticity shell layers require positive elastic moduli and zero"
                         " viscosity"
                     )
-                sec_def.j2_layers.append(ShellJ2Layer(definition, z, weight, True, True))
+                sec_def.j2_layers.append(ShellNDLayer(definition, z, weight, True, True))
                 sec_def.elastic_tangent[54] += mat.gmod * weight
                 sec_def.elastic_tangent[63] += mat.gmod * weight
                 continue
@@ -321,7 +406,7 @@ def append_layered_shell_section_from_input(
             ref definition = mat.j2.value()
             if definition.bulk <= 0.0 or definition.shear <= 0.0:
                 abort("J2Plasticity shell layers require positive elastic moduli")
-            sec_def.j2_layers.append(ShellJ2Layer(definition, z, weight, False, False))
+            sec_def.j2_layers.append(ShellNDLayer(definition, z, weight, False, False))
             continue
 
         if mat.type == "ElasticIsotropic" or mat.type == "PlateFiber":
@@ -339,6 +424,11 @@ def append_layered_shell_section_from_input(
                     )
                     sec_def.rho_area += base.rho * weight
                     continue
+                if base.type == "PlasticDamageConcrete3d" and mat.type == "PlateFiber":
+                    sec_def.j2_layers.append(
+                        ShellNDLayer(None, z, weight, True, False, base.concrete_damage)
+                    )
+                    continue
                 if base.j2:
                     ref definition = base.j2.value()
                     if definition.bulk <= 0.0 or definition.shear <= 0.0:
@@ -346,7 +436,7 @@ def append_layered_shell_section_from_input(
                             "J2Plasticity shell layers require positive elastic moduli and zero"
                             " viscosity"
                         )
-                    sec_def.j2_layers.append(ShellJ2Layer(definition, z, weight, True, False))
+                    sec_def.j2_layers.append(ShellNDLayer(definition, z, weight, True, False))
                     continue
             var base_mat = elastic_plate_fiber_base(layer.material, materials_by_id)
             _add_elastic_plate(
@@ -395,13 +485,23 @@ def _initial_drill_stiffness(
             for q in range(3):
                 membrane[p][q] += layer.definition.initial_tangent[3 * p + q] * layer.weight
     for layer in sec_def.j2_layers:
-        var initial = j2_plane_stress_trial(
-            layer.definition, J2History(), J2Vector(fill=0.0), True, layer.wrapped
-        )
+        var initial: J2Tangent
+        if layer.damage:
+            ref definition = layer.damage.value()
+            if layer.damage_plane_stress:
+                initial = plane_damage_initial_tangent(definition)
+            else:
+                initial = definition.initial_tangent()
+                var inverse = plane_stress_inverse(initial, layer.membrane_only)
+                condense_plane_stress_tangent(initial, inverse, layer.membrane_only)
+        else:
+            initial = j2_plane_stress_trial(
+                layer.definition.value(), J2History(), J2Vector(fill=0.0), True, layer.wrapped
+            ).tangent.copy()
         var active = [0, 1, 3]
         for p in range(3):
             for q in range(3):
-                membrane[p][q] += initial.tangent[6 * active[p] + active[q]] * layer.weight
+                membrane[p][q] += initial[6 * active[p] + active[q]] * layer.weight
     for i in range(len(sec_def.rebars)):
         ref layer = sec_def.rebars[i]
         # OpenSees LayeredShell's initial tangent reads each fresh layer's
@@ -464,7 +564,7 @@ def layered_shell_set_trial_from_offset[
     definitions: Pointer[UniMaterialDef, _],
     states: MutPointer[UniMaterialState, _],
     concrete_states: MutPointer[ConcreteSState, _],
-    j2_states: MutPointer[J2PlateState, _],
+    j2_states: MutPointer[ShellNDLayerState, _],
     strain: Pointer[Float64, _],
     stress: MutPointer[Float64, _],
     d: MutPointer[Float64, _],
@@ -492,22 +592,45 @@ def layered_shell_set_trial_from_offset[
         ref state = j2_states[unsafe_offset=slot]
         var z = layer.z
         var material_tangent = J2Tangent(fill=0.0)
-        if not use_trial_stress or layer.definition.eta <= 0.0:
-            var material_strain: J2Vector = [
-                eps[0] - z * eps[3],
-                eps[1] - z * eps[4],
-                state.thickness_strain,
-                eps[2] - z * eps[5],
-                0.0 if layer.membrane_only else sec_def.shear_scale * eps[7],
-                0.0 if layer.membrane_only else sec_def.shear_scale * eps[6],
-            ]
-            var trial = j2_plane_stress_trial(
-                layer.definition, state.committed, material_strain, True, layer.wrapped, dt
+        var material_stress: J2Vector
+        if layer.damage:
+            ref definition = layer.damage.value()
+            var strain_3d = state.out_of_plane_strain.copy()
+            strain_3d[0] = eps[0] - z * eps[3]
+            strain_3d[1] = eps[1] - z * eps[4]
+            strain_3d[3] = eps[2] - z * eps[5]
+            if not layer.membrane_only:
+                strain_3d[4] = sec_def.shear_scale * eps[7]
+                strain_3d[5] = sec_def.shear_scale * eps[6]
+            var damage = plane_damage_trial(
+                definition, state.damage_committed.value(), strain_3d
+            ) if layer.damage_plane_stress else concrete_damage_wrapped_trial(
+                definition, state.damage_committed.value(), strain_3d, layer.membrane_only
             )
-            state.trial = trial.history
-            state.thickness_strain = trial.strain[2]
-            state.trial_stress = trial.stress.copy()
-            material_tangent = trial.tangent.copy()
+            state.out_of_plane_strain = strain_3d^
+            state.damage_trial = damage.history
+            material_stress = damage.stress.copy()
+            material_tangent = damage.tangent.copy()
+        else:
+            ref j2 = state.j2
+            ref definition = layer.definition.value()
+            if not use_trial_stress or definition.eta <= 0.0:
+                var material_strain: J2Vector = [
+                    eps[0] - z * eps[3],
+                    eps[1] - z * eps[4],
+                    j2.thickness_strain,
+                    eps[2] - z * eps[5],
+                    0.0 if layer.membrane_only else sec_def.shear_scale * eps[7],
+                    0.0 if layer.membrane_only else sec_def.shear_scale * eps[6],
+                ]
+                var trial = j2_plane_stress_trial(
+                    definition, j2.committed, material_strain, True, layer.wrapped, dt
+                )
+                j2.trial = trial.history
+                j2.thickness_strain = trial.strain[2]
+                j2.trial_stress = trial.stress.copy()
+                material_tangent = trial.tangent.copy()
+            material_stress = j2.trial_stress.copy()
         var components = [0, 1, 3, 0, 1, 3, 5, 4]
         var count = 6 if layer.membrane_only else 8
         for row in range(count):
@@ -517,7 +640,7 @@ def layered_shell_set_trial_from_offset[
                 force_weight *= z
             if row >= 6:
                 force_weight *= sec_def.shear_scale
-            stress[unsafe_offset=row] += state.trial_stress[p] * force_weight
+            stress[unsafe_offset=row] += material_stress[p] * force_weight
 
             comptime if tangent:
                 for col in range(count):

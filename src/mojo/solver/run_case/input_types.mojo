@@ -17,6 +17,7 @@ from materials.pressure_independ_multi_yield import PressureIndependMultiYieldDe
 from elements.continuum import continuum_nodes
 from materials.elastic_orthotropic import OrthotropicProperties
 from materials.j2_plasticity import J2Definition
+from materials.plastic_damage_concrete import PlasticDamageConcrete
 from materials.drucker_prager import DruckerPragerDefinition
 from std.collections import Array, List
 from std.pathlib import Path
@@ -389,6 +390,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var Es: Float64
     var nu: Float64
     var rho: Float64
+    var concrete_damage: Optional[PlasticDamageConcrete]
     var j2: Optional[J2Definition]
     var drucker_prager: Optional[DruckerPragerDefinition]
     var orthotropic: OrthotropicProperties
@@ -475,6 +477,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.Es = 0.0
         self.nu = 0.0
         self.rho = 0.0
+        self.concrete_damage = None
         self.j2 = None
         self.drucker_prager = None
         self.orthotropic = OrthotropicProperties(fill=0.0)
@@ -559,6 +562,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.Es = copy.Es
         self.nu = copy.nu
         self.rho = copy.rho
+        self.concrete_damage = copy.concrete_damage
         self.j2 = copy.j2
         self.drucker_prager = copy.drucker_prager
         self.orthotropic = copy.orthotropic.copy()
@@ -4334,6 +4338,20 @@ def parse_case_input_native_from_source(
                 parsed.viscous_coefficient = _json_get_float(doc, params, "eta", 0.0)
                 if _json_has_key(doc, params, "Eneg"):
                     parsed.elastic_negative_modulus = _json_get_float(doc, params, "Eneg", parsed.E)
+            if (
+                parsed.type == "PlasticDamageConcrete3d"
+                or parsed.type == "PlasticDamageConcretePlaneStress"
+            ):
+                parsed.concrete_damage = PlasticDamageConcrete(
+                    parsed.E,
+                    _json_get_float(doc, params, "nu", 0.0),
+                    _json_get_float(doc, params, "ft", 0.0),
+                    _json_get_float(doc, params, "fc", 0.0),
+                    _json_get_float(doc, params, "beta", 0.6),
+                    _json_get_float(doc, params, "Ap", 0.5),
+                    _json_get_float(doc, params, "An", 2.0),
+                    _json_get_float(doc, params, "Bn", 0.75),
+                )
             if parsed.type == "J2Plasticity":
                 parsed.j2 = J2Definition(
                     _json_get_float(doc, params, "K", 0.0),

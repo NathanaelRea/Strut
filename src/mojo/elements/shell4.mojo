@@ -2,7 +2,7 @@ from std.collections import Array, List
 from std.math import atan2, cos, sin, sqrt
 from materials import UniMaterialDef, UniMaterialState
 from materials.concrete_s import ConcreteSState
-from materials.j2_plasticity import J2PlateState
+from sections.shell_layered import ShellNDLayerState
 from std.os import abort
 from std.sys import simd_width_of
 
@@ -404,7 +404,7 @@ def shell4_layered_stiffness_and_residual[
     uniaxial_defs: Pointer[UniMaterialDef, _],
     states: MutPointer[UniMaterialState, _],
     concrete_states: MutPointer[ConcreteSState, _],
-    j2_states: MutPointer[J2PlateState, _],
+    j2_states: MutPointer[ShellNDLayerState, _],
     geometry: Pointer[Float64, _],
     u: Pointer[Float64, _],
     matrix: MutPointer[Float64, _],

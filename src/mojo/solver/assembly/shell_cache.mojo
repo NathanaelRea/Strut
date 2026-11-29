@@ -28,7 +28,7 @@ from elements.shell4 import (
 from elements.shell_mass import ShellMass
 from elements.shell_nldkgq import ShellNLDKGQState
 from materials.concrete_s import ConcreteSState
-from materials.j2_plasticity import J2PlateState
+from sections.shell_layered import ShellNDLayerState
 from std.os import abort
 from materials import UniMaterialDef, UniMaterialState
 from sections import LayeredShellSectionDef, layered_shell_set_trial_from_offset
@@ -83,7 +83,7 @@ struct ShellAssemblyCache(Movable):
     var layered_geometry: List[Float64]
     var elastic_matrices: List[Float64]
     var concrete_states: List[ConcreteSState]
-    var j2_states: List[J2PlateState]
+    var j2_states: List[ShellNDLayerState]
     var material_dt: Float64
     var work: ParallelElementWork
     var has_alternative_shells: Bool
@@ -280,7 +280,9 @@ struct ShellAssemblyCache(Movable):
                     concrete_offset + 4 * len(definition.concretes), ConcreteSState()
                 )
                 var j2_offset = len(self.j2_states)
-                self.j2_states.resize(j2_offset + 4 * len(definition.j2_layers), J2PlateState())
+                for _ in range(4):
+                    for layer in definition.j2_layers:
+                        self.j2_states.append(ShellNDLayerState(layer))
                 self.entries.append(
                     ShellAssemblyEntry(
                         section,
