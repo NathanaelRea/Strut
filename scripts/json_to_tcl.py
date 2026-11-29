@@ -1686,6 +1686,10 @@ def main():
                 nu = params["nu"]
                 rho = params.get("rho", 0.0)
                 f.write(f"nDMaterial ElasticIsotropic {mat['id']} {E} {nu} {rho}\n")
+            elif mat["type"] == "BoundingCamClay":
+                keys = ("rho", "C", "bulk", "OCR", "mu_o", "alpha", "lambda", "h", "m")
+                values = _format_list([params[key] for key in keys])
+                f.write(f"nDMaterial BoundingCamClay {mat['id']} {values}\n")
             elif mat["type"] == "MultiYieldSurfaceClay":
                 values = [
                     params.get("nd", 2),
@@ -2542,6 +2546,20 @@ def main():
                 )
                 if not isinstance(stage, dict):
                     raise ValueError("analysis.stages entries must be objects")
+                if "bounding_cam_clay_stage" in stage:
+                    for elem in elements:
+                        mat = materials.get(elem.get("material"), {})
+                        if mat.get("type") == "BoundingCamClay":
+                            prefix = (
+                                "material 1 "
+                                if elem["type"] in {"fourNodeQuad", "stdBrick"}
+                                else ""
+                            )
+                            f.write(
+                                f"setParameter -value {stage['bounding_cam_clay_stage']} "
+                                f"-ele {elem['id']} {prefix}materialState\n"
+                            )
+                            break
                 for update in stage.get("clay_parameter_updates", []):
                     point = update.get("point", 0)
                     prefix = f"material {point} " if point else ""

@@ -46,6 +46,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut** Uses a single increment and the same tangent terms. Zero strain increments still enter the clay return mapping.
 - **Tests** `strut_parity_geo_multi_yield_surface_clay_quad` applies confinement, updates the shear modulus, and reverses the shear loading twice.
 
+## BoundingCamClay reads the reference pressure before assigning it
+
+- **Source** `material/nD/UWmaterials/BoundingCamClay.cpp:169–245`, `:363–408`, and `:697–722`.
+- **Effect** The constructors and `initialize()` leave `mp_o` uninitialized. The elastic operator reads it before the first nonzero mean stress establishes its value. The three-dimensional and plane-strain initial tangent methods also return the last trial tangent.
+- **Strut** Initializes the reference pressure to zero and sets it from the elastic confinement step. The trial tangent follows the OpenSees stress update.
+- **Tests** `strut_parity_geo_bounding_cam_clay_quad` uses a zero pressure coefficient and an explicit elastic confinement stage.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

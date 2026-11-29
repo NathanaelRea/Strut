@@ -15,6 +15,7 @@ from materials.pressure_depend_multi_yield import PressureDependMultiYieldDef
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
 from materials.pressure_independ_multi_yield import PressureIndependMultiYieldDef
 from elements.continuum import continuum_nodes
+from materials.bounding_cam_clay import BoundingCamClayDef
 from materials.drucker_prager import DruckerPragerDefinition
 from std.collections import Array, List
 from std.pathlib import Path
@@ -365,6 +366,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var Es: Float64
     var nu: Float64
     var rho: Float64
+    var bounding_cam_clay: Optional[BoundingCamClayDef]
     var drucker_prager: Optional[DruckerPragerDefinition]
     var cross_anisotropic: Array[Float64, 5]
     var viscous_coefficient: Float64
@@ -449,6 +451,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.Es = 0.0
         self.nu = 0.0
         self.rho = 0.0
+        self.bounding_cam_clay = None
         self.drucker_prager = None
         self.cross_anisotropic = Array[Float64, 5](fill=0.0)
         self.viscous_coefficient = 0.0
@@ -531,6 +534,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.Es = copy.Es
         self.nu = copy.nu
         self.rho = copy.rho
+        self.bounding_cam_clay = copy.bounding_cam_clay
         self.drucker_prager = copy.drucker_prager
         self.cross_anisotropic = copy.cross_anisotropic.copy()
         self.viscous_coefficient = copy.viscous_coefficient
@@ -1377,6 +1381,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
     var resume_static_path: Bool
     var refresh_static_reference: Bool
     var material_stages: List[MaterialStageInput]
+    var bounding_cam_clay_stage: Optional[Int]
     var clay_parameter_updates: List[ClayParameterUpdate]
     var has_initial_state_reset: Bool
     var contact_friction: Optional[Bool]
@@ -1408,6 +1413,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.resume_static_path = False
         self.refresh_static_reference = False
         self.material_stages = []
+        self.bounding_cam_clay_stage = None
         self.clay_parameter_updates = []
         self.has_initial_state_reset = False
         self.contact_friction = None
@@ -1439,6 +1445,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.resume_static_path = copy.resume_static_path
         self.refresh_static_reference = copy.refresh_static_reference
         self.material_stages = copy.material_stages.copy()
+        self.bounding_cam_clay_stage = copy.bounding_cam_clay_stage
         self.clay_parameter_updates = copy.clay_parameter_updates.copy()
         self.has_initial_state_reset = copy.has_initial_state_reset
         self.contact_friction = copy.contact_friction
@@ -3547,6 +3554,10 @@ def parse_stage_input_from_native(
                     _json_get_int(doc, update, "stage", 0),
                 )
             )
+    if _json_has_key(doc, stage_index, "bounding_cam_clay_stage"):
+        stage.bounding_cam_clay_stage = _json_get_int(
+            doc, stage_index, "bounding_cam_clay_stage", 1
+        )
     var clay_updates = _json_key(doc, stage_index, "clay_parameter_updates")
     if _json_has_value(doc, clay_updates):
         for i in range(_json_expect_array_len(doc, clay_updates, "clay parameter updates")):
@@ -4227,6 +4238,19 @@ def parse_case_input_native_from_source(
                 parsed.viscous_coefficient = _json_get_float(doc, params, "eta", 0.0)
                 if _json_has_key(doc, params, "Eneg"):
                     parsed.elastic_negative_modulus = _json_get_float(doc, params, "Eneg", parsed.E)
+            if parsed.type == "BoundingCamClay":
+                parsed.rho = _json_get_float(doc, params, "rho", 0.0)
+                parsed.bounding_cam_clay = BoundingCamClayDef(
+                    parsed.rho,
+                    _json_get_float(doc, params, "C", 0.0),
+                    _json_get_float(doc, params, "bulk", 0.0),
+                    _json_get_float(doc, params, "OCR", 0.0),
+                    _json_get_float(doc, params, "mu_o", 0.0),
+                    _json_get_float(doc, params, "alpha", 0.0),
+                    _json_get_float(doc, params, "lambda", 0.0),
+                    _json_get_float(doc, params, "h", 0.0),
+                    _json_get_float(doc, params, "m", 0.0),
+                )
             if parsed.type == "DruckerPrager":
                 parsed.drucker_prager = DruckerPragerDefinition(
                     _json_get_float(doc, params, "bulk", 0.0),

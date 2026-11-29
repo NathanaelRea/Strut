@@ -9,6 +9,7 @@ from elements.quad_up import (
     quad_up_displacement_dof,
     quad_up_points,
 )
+from materials.bounding_cam_clay import BoundingCamClayPoints
 from materials.multi_yield import SoilVector
 from materials.pressure_depend_multi_yield import (
     PressureDependMultiYieldDef,
@@ -25,6 +26,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
     var element: Int
     var material: Int
     var stage: Int
+    var bounding_cam_clay: BoundingCamClayPoints
     var nodes: Int
     var dofs: Int
     var solid_points: List[QuadUPPoint]
@@ -62,6 +64,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         self.stage = 0
         self.nodes = elem.node_count
         self.dofs = elem.dof_count
+        self.bounding_cam_clay = BoundingCamClayPoints(material.bounding_cam_clay, self.nodes)
         var x = QuadUPShape(fill=0.0)
         var y = QuadUPShape(fill=0.0)
         for i in range(self.nodes):
@@ -91,7 +94,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                 self.pdmy.append(
                     PressureDependMultiYieldState(pdmy_definitions[self.pdmy_definition])
                 )
-        else:
+        elif not self.bounding_cam_clay.definition:
             self.elastic_tangent = quad4_elastic_tangent(material.E, material.nu, True)
 
         self.external_force = QuadUPVector(fill=0.0)
@@ -214,6 +217,12 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                 stress = state.stress_t.vector()
                 if form_tangent:
                     tangent = quad4_plane_tangent(state.tangent(definition, self.stage, 2))
+            elif self.bounding_cam_clay.definition:
+                self.bounding_cam_clay.step(i, strain)
+                ref state = self.bounding_cam_clay.points[i]
+                stress = state.stress
+                if form_tangent:
+                    tangent = quad4_plane_tangent(state.tangent)
             else:
                 stress[0] = tangent[0] * strain[0] + tangent[1] * strain[1]
                 stress[1] = tangent[3] * strain[0] + tangent[4] * strain[1]
@@ -226,6 +235,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                 point.add_stiffness(self.nodes, self.dofs, tangent, matrix)
 
     def commit(mut self):
+        self.bounding_cam_clay.commit()
         for i in range(len(self.pimy)):
             self.pimy[i].commit(self.stage)
         for i in range(len(self.pdmy)):
@@ -261,6 +271,9 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                 current = quad4_plane_tangent(state.tangent(material, self.stage, 2))
                 if initialize:
                     initial = quad4_plane_tangent(state.tangent(material, self.stage, 2, True))
+            elif self.bounding_cam_clay.definition:
+                current = quad4_plane_tangent(self.bounding_cam_clay.points[i].tangent)
+                initial = current
             point.add_stiffness(self.nodes, self.dofs, current, difference)
             if initialize:
                 point.add_stiffness(self.nodes, self.dofs, initial, self.initial_stiffness)
@@ -277,6 +290,8 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
     ) -> List[Float64]:
         if point < 0 or point >= len(self.solid_points):
             abort("u-p material recorder integration point out of range")
+        if self.bounding_cam_clay.definition:
+            return self.bounding_cam_clay.record(point, want_stress, 2)
         if self.pimy_definition >= 0:
             ref state = self.pimy[point]
             if want_stress:

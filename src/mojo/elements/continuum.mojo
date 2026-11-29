@@ -1,6 +1,7 @@
 from std.collections import Array, List
 from dense_linalg import lu_factorize_into, lu_solve_into
 from std.math import sqrt
+from materials.bounding_cam_clay import BoundingCamClayPoints
 from materials.drucker_prager import (
     DruckerPragerDefinition,
     DruckerPragerHistory,
@@ -386,12 +387,14 @@ def _condensation(K: List[Float64], retained: Int, internal: Int) -> List[Float6
 struct ContinuumSoil(Copyable, Movable):
     var material: Int
     var stage: Int
+    var bounding_cam_clay: BoundingCamClayPoints
     var pimy: Optional[PressureIndependMultiYieldDef]
     var pdmy: Optional[PressureDependMultiYieldDef]
     var independent: List[PressureIndependMultiYieldState]
     var dependent: List[PressureDependMultiYieldState]
 
     def commit(mut self):
+        self.bounding_cam_clay.commit()
         for i in range(len(self.independent)):
             self.independent[i].commit(self.stage)
         for i in range(len(self.dependent)):
@@ -524,7 +527,12 @@ struct ContinuumElement(Copyable, Movable):
                     strain[component] += B[j * self.dofs + a] * u[a]
             var stress: SoilVector
             var tangent = SoilTangent(fill=0.0)
-            if soil.pimy:
+            if soil.bounding_cam_clay.definition:
+                soil.bounding_cam_clay.step(p, strain)
+                ref state = soil.bounding_cam_clay.points[p]
+                stress = state.stress
+                tangent = state.tangent
+            elif soil.pimy:
                 ref definition = soil.pimy.value()
                 ref state = soil.independent[p]
                 state.set_trial_strain(definition, soil.stage, strain)
@@ -578,8 +586,12 @@ struct ContinuumElement(Copyable, Movable):
             for i in range(6):
                 result.append(trial.stress[i] if stress else trial.strain[i])
             return result^
+        if self.soil and self.soil.value().bounding_cam_clay.definition:
+            return self.soil.value().bounding_cam_clay.record(
+                point, stress, 2 if self.components == 3 else 3, state
+            )
         if state:
-            abort("material state recorder requires DruckerPrager")
+            abort("material state recorder requires DruckerPrager or BoundingCamClay")
         if self.soil:
             return self.soil.value().record(
                 point, stress, 2 if self.components == 3 else 3, components
@@ -933,10 +945,13 @@ def prepare_continuum(
         _add_brick_stabilization(K, coords, points, center, average, tangent)
     if soil:
         ref material = soil.value()
-        for _ in range(len(strains)):
-            if material.pimy:
+        if material.bounding_cam_clay.definition:
+            material.bounding_cam_clay.add_points(len(strains))
+        elif material.pimy:
+            for _ in range(len(strains)):
                 material.independent.append(PressureIndependMultiYieldState(material.pimy.value()))
-            else:
+        else:
+            for _ in range(len(strains)):
                 material.dependent.append(PressureDependMultiYieldState(material.pdmy.value()))
     return ContinuumElement(
         dofs,

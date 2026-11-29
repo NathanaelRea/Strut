@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_bounding_cam_clay_quad",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/bounding_cam_clay_quad.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "PlaneStrain BoundingCamClay quad with elastic confinement, a materialState switch and cyclic shear. Record displacement, stress, strain and plastic state."
+}

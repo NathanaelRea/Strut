@@ -334,6 +334,17 @@ upgrade under `3.7.1` so both existing dialects pick it up automatically.
   `point`. Omit `point` to update all integration points of the element.
   The Tcl equivalent is `setParameter -value value -ele tag ?material point? name`.
 
+- `BoundingCamClay` takes `rho`, `C`, `bulk`, `OCR`, `mu_o`, `alpha`,
+  `lambda`, `h`, and `m` in Tcl argument order. A staged analysis can set
+  `bounding_cam_clay_stage` to 0 for elastic initialization or 1 for plastic
+  response. In Tcl this uses `setParameter -value stage -ele tag materialState`.
+  For `quad` and `stdBrick`, route the command through an integration point
+  with `material point materialState`. The stage is shared across all
+  BoundingCamClay instances. The material `state` recorder returns mean
+  stress, deviatoric stress invariant, plastic volumetric strain, plastic
+  deviatoric strain norm, plastic strain norm, loading radius, and bounding
+  radius.
+
 ### Multi-domain and live Tcl
 
 Replay keeps a single Tcl interpreter, so script variables and procedures

@@ -1524,6 +1524,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "DruckerPrager"
             or mat_type == "PressureIndependMultiYield"
             or mat_type == "MultiYieldSurfaceClay"
+            or mat_type == "BoundingCamClay"
             or mat_type == "PressureDependMultiYield"
             or mat_type == "PressureDependMultiYield02"
             or mat_type == "InitialStateAnalysisWrapper"
@@ -2219,9 +2220,13 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             if elem.material < 0 or elem.material >= len(typed_materials_by_id):
                 abort("SSPbrickUP material not found")
             ref mat = typed_materials_by_id[elem.material]
-            if mat.type != "ElasticIsotropic" and not (
-                (mat.pdmy_index >= 0 or mat.type == "MultiYieldSurfaceClay")
-                and mat.soil_dimensions == 3
+            if (
+                mat.type != "ElasticIsotropic"
+                and not mat.bounding_cam_clay
+                and not (
+                    (mat.pdmy_index >= 0 or mat.type == "MultiYieldSurfaceClay")
+                    and mat.soil_dimensions == 3
+                )
             ):
                 abort("SSPbrickUP requires a supported three-dimensional soil material")
             if elem.up_bulk <= 0.0 or elem.up_void_ratio < 0.0 or elem.up_stabilization < 0.0:
@@ -2246,9 +2251,18 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             ref mat = typed_materials_by_id[elem.material]
             if mat.type == "InitialStateAnalysisWrapper":
                 abort("InitialStateAnalysisWrapper requires a fourNodeQuad")
-            if mat.type != "ElasticIsotropic" and mat.pimy_index < 0 and mat.pdmy_index < 0:
+            if (
+                mat.type != "ElasticIsotropic"
+                and not mat.bounding_cam_clay
+                and mat.pimy_index < 0
+                and mat.pdmy_index < 0
+            ):
                 abort("u-p quadrilateral requires ElasticIsotropic or a supported soil material")
-            if mat.type != "ElasticIsotropic" and mat.soil_dimensions != 2:
+            if (
+                mat.type != "ElasticIsotropic"
+                and not mat.bounding_cam_clay
+                and mat.soil_dimensions != 2
+            ):
                 abort("u-p quadrilateral requires plane strain soil material")
             if elem.thickness <= 0.0 or elem.up_bulk <= 0.0:
                 abort("u-p quadrilateral requires positive thickness and fluid bulk modulus")
@@ -2274,6 +2288,11 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 ref definition = material.drucker_prager.value()
                 if elem.type != "stdBrick" or definition.bulk <= 0.0 or definition.shear <= 0.0:
                     abort("DruckerPrager requires stdBrick and positive elastic moduli")
+            elif material.bounding_cam_clay:
+                if elem.type != "stdBrick" and not (
+                    elem.type == "SSPquad" and elem.formulation == "PlaneStrain"
+                ):
+                    abort("BoundingCamClay requires PlaneStrain SSPquad or stdBrick")
             elif material.pimy_index >= 0 or material.pdmy_index >= 0:
                 if material.type == "InitialStateAnalysisWrapper" or not (
                     (
@@ -2347,7 +2366,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             var mat = typed_materials_by_id[elem.material]
             if mat.id < 0:
                 abort("material not found")
-            if mat.pimy_index >= 0 or mat.pdmy_index >= 0:
+            if mat.bounding_cam_clay:
+                if is_triangle or elem.formulation != "PlaneStrain":
+                    abort("BoundingCamClay requires PlaneStrain quad")
+            elif mat.pimy_index >= 0 or mat.pdmy_index >= 0:
                 if is_triangle or elem.formulation != "PlaneStrain" or mat.soil_dimensions != 2:
                     abort("fourNodeQuad soil material requires 2D PlaneStrain")
             elif mat.type != "ElasticIsotropic":

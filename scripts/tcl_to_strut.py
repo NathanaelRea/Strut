@@ -577,6 +577,7 @@ class TclStrutBuilder:
         self.removed_nodes: set[int] = set()
         self.removed_elements: set[int] = set()
         self.material_stages: dict[int, int] = {}
+        self.bounding_cam_clay_stage: int | None = None
         self.clay_parameter_updates: list[dict] = []
         self.permeability_parameters: dict[int, tuple[int, str]] = {}
         self.permeability_updates: dict[tuple[int, str], float] = {}
@@ -1911,6 +1912,8 @@ class TclStrutBuilder:
             return False
         if (
             self.last_stage.get("material_stages") != stage.get("material_stages")
+            or self.last_stage.get("bounding_cam_clay_stage")
+            != stage.get("bounding_cam_clay_stage")
             or "contact_friction" in stage
         ):
             return False
@@ -3175,6 +3178,22 @@ class TclStrutBuilder:
                 params["rho"] = float(args[4])
             self._upsert_material(
                 {"id": tag, "type": "ElasticIsotropic", "params": params}
+            )
+            return ""
+        if material_type == "BoundingCamClay":
+            keys = ("rho", "C", "bulk", "OCR", "mu_o", "alpha", "lambda", "h", "m")
+            if len(args) != 11:
+                raise self._error(
+                    "BoundingCamClay requires tag, rho, C, bulk, OCR, mu_o, alpha, lambda, h and m",
+                    "nDMaterial",
+                    args,
+                )
+            self._upsert_material(
+                {
+                    "id": tag,
+                    "type": material_type,
+                    "params": dict(zip(keys, map(float, args[2:]))),
+                }
             )
             return ""
         if material_type in {"PressureIndependMultiYield", "MultiYieldSurfaceClay"}:
@@ -8480,6 +8499,8 @@ class TclStrutBuilder:
                 {"node": node, "dof": dof, **response}
                 for (node, dof), response in self.prescribed_pressures.items()
             ]
+        if self.bounding_cam_clay_stage is not None:
+            stage["bounding_cam_clay_stage"] = self.bounding_cam_clay_stage
         if self.clay_parameter_updates:
             stage["clay_parameter_updates"] = self.clay_parameter_updates
             self.clay_parameter_updates = []
@@ -8594,7 +8615,7 @@ class TclStrutBuilder:
         self.permeability_updates[self.permeability_parameters[int(args[0])]] = value
         return "0"
 
-    def _set_clay_parameter(self, args: tuple[str, ...]) -> str:
+    def _set_soil_parameter(self, args: tuple[str, ...]) -> str:
         value = float(args[1])
         arguments = args[3:]
         point = 0
@@ -8618,7 +8639,7 @@ class TclStrutBuilder:
             if elem["id"] not in targets:
                 continue
             material = self.materials_by_id.get(elem.get("material"))
-            if material is None or material["type"] != "MultiYieldSurfaceClay":
+            if material is None:
                 continue
             points = {
                 "quad": 4,
@@ -8632,6 +8653,14 @@ class TclStrutBuilder:
             if not points or point < 0 or point > points:
                 continue
             if point and elem["type"] in {"SSPbrickUP", "SSPquad"}:
+                continue
+            if arguments[-1] == "materialState":
+                if material["type"] == "BoundingCamClay" and (
+                    point or elem["type"] not in {"fourNodeQuad", "stdBrick"}
+                ):
+                    self.bounding_cam_clay_stage = int(value)
+                continue
+            if material["type"] != "MultiYieldSurfaceClay":
                 continue
             self.clay_parameter_updates.append(
                 {
@@ -8647,9 +8676,9 @@ class TclStrutBuilder:
         if (
             len(args) >= 5
             and args[0] == "-value"
-            and args[-1] in {"G", "K", "cohesion"}
+            and args[-1] in {"G", "K", "cohesion", "materialState"}
         ):
-            return self._set_clay_parameter(args)
+            return self._set_soil_parameter(args)
         if (
             len(args) < 5
             or args[0] != "-value"
@@ -8813,7 +8842,7 @@ class TclStrutBuilder:
         if material is None:
             # OpenSees registers a domain parameter even when no element matches the tag.
             return ""
-        if material["type"] == "MultiYieldSurfaceClay":
+        if material["type"] in {"MultiYieldSurfaceClay", "BoundingCamClay"}:
             return ""
         if material["type"] not in {
             "PressureIndependMultiYield",

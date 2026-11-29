@@ -4,6 +4,7 @@ from solver.assembly.continuum_cache import ContinuumAssemblyCache
 from solver.assembly.parallel_elements import ParallelElementWork
 from std.collections import List
 from std.os import abort
+from materials.bounding_cam_clay import BoundingCamClayPoints
 from materials.initial_state_analysis import InitialStateAnalysisPoint
 
 from elements.quad4 import (
@@ -43,6 +44,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
     var soil_definition: Int
     var pressure_dependent_definition: Int
     var stage: Int
+    var bounding_cam_clay: BoundingCamClayPoints
     var body_x: Float64
     var body_y: Float64
     var pressure_force: QuadVector
@@ -74,6 +76,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
         self.soil_definition = material.pimy_index
         self.pressure_dependent_definition = material.pdmy_index
         self.stage = 0
+        self.bounding_cam_clay = BoundingCamClayPoints(material.bounding_cam_clay, 4)
         self.body_x = elem.quad_body_x
         self.body_y = elem.quad_body_y
         self.pressure_force = QuadVector(fill=0.0)
@@ -92,7 +95,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
             ref definition = pressure_dependent_definitions[self.pressure_dependent_definition]
             for _ in range(4):
                 self.pressure_dependent_soil.append(PressureDependMultiYieldState(definition))
-        else:
+        elif not self.bounding_cam_clay.definition:
             self.elastic_tangent = quad4_elastic_tangent(
                 material.E, material.nu, elem.formulation == "PlaneStrain"
             )
@@ -145,6 +148,12 @@ struct QuadAssemblyEntry(Copyable, Movable):
                 stress = state.stress_t.vector()
                 if form_tangent:
                     tangent = quad4_plane_tangent(state.tangent(definition, self.stage, 2))
+            elif self.bounding_cam_clay.definition:
+                self.bounding_cam_clay.step(i, strain)
+                ref state = self.bounding_cam_clay.points[i]
+                stress = state.stress
+                if form_tangent:
+                    tangent = quad4_plane_tangent(state.tangent)
             else:
                 stress[0] = tangent[0] * strain[0] + tangent[1] * strain[1]
                 stress[1] = tangent[3] * strain[0] + tangent[4] * strain[1]
@@ -161,6 +170,8 @@ struct QuadAssemblyEntry(Copyable, Movable):
         u: QuadVector,
         pressure_dependent_definitions: List[PressureDependMultiYieldDef],
     ) -> List[Float64]:
+        if self.bounding_cam_clay.definition:
+            return self.bounding_cam_clay.record(point, want_stress, 2)
         if self.soil_definition >= 0:
             ref state = self.soil[point]
             if want_stress:
@@ -201,6 +212,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
         ]
 
     def commit(mut self):
+        self.bounding_cam_clay.commit()
         for i in range(len(self.soil)):
             self.soil[i].commit(self.stage)
         for i in range(len(self.pressure_dependent_soil)):
@@ -221,6 +233,7 @@ struct SurfaceAssemblyCache(Movable):
     var up_quad_index: List[Int]
     var up_bricks: List[SSPBrickUPAssemblyEntry]
     var up_brick_index: List[Int]
+    var has_bounding_cam_clay: Bool
     var pimy_definitions: List[PressureIndependMultiYieldDef]
     var pdmy_definitions: List[PressureDependMultiYieldDef]
 
@@ -238,6 +251,7 @@ struct SurfaceAssemblyCache(Movable):
         self.up_quad_index = []
         self.up_bricks = []
         self.up_brick_index = []
+        self.has_bounding_cam_clay = False
         self.pimy_definitions = []
         self.pdmy_definitions = []
 
@@ -255,6 +269,10 @@ struct SurfaceAssemblyCache(Movable):
         self.quad_index.resize(len(elements), -1)
         self.contact_index.resize(len(elements), -1)
         self.up_quad_index.resize(len(elements), -1)
+        for material in materials:
+            self.has_bounding_cam_clay = self.has_bounding_cam_clay or Bool(
+                material.bounding_cam_clay
+            )
         self.up_brick_index.resize(len(elements), -1)
         for e in indices:
             ref elem = elements[e]
@@ -503,7 +521,11 @@ struct SurfaceAssemblyCache(Movable):
         return len(self.up_quads) > 0 or len(self.up_bricks) > 0
 
     def has_soil_materials(self) -> Bool:
-        return len(self.pimy_definitions) > 0 or len(self.pdmy_definitions) > 0
+        return (
+            self.has_bounding_cam_clay
+            or len(self.pimy_definitions) > 0
+            or len(self.pdmy_definitions) > 0
+        )
 
     def capture_initial_state(mut self):
         for i in range(len(self.quads)):
@@ -543,6 +565,10 @@ struct SurfaceAssemblyCache(Movable):
         want_state: Bool = False,
     ) -> List[Float64]:
         if element < len(self.up_brick_index) and self.up_brick_index[element] >= 0:
+            if want_state:
+                return self.up_bricks[self.up_brick_index[element]].bounding_cam_clay.record(
+                    0, False, 3, True
+                )
             var local_u = BrickUPVector(fill=0.0)
             for i in range(32):
                 local_u[i] = u[elem_dof_pool[dof_offset + i]]
@@ -551,6 +577,8 @@ struct SurfaceAssemblyCache(Movable):
             )
         if element < len(self.up_quad_index) and self.up_quad_index[element] >= 0:
             ref entry = self.up_quads[self.up_quad_index[element]]
+            if want_state:
+                return entry.bounding_cam_clay.record(point, False, 2, True)
             var local_u = QuadUPVector(fill=0.0)
             for i in range(entry.dofs):
                 local_u[i] = u[elem_dof_pool[dof_offset + i]]
@@ -561,10 +589,12 @@ struct SurfaceAssemblyCache(Movable):
             return self.continuum.response(
                 element, point, want_stress, stress_components, u, want_state
             )
-        if want_state:
-            abort("material state recorder requires DruckerPrager")
         if element >= len(self.quad_index) or self.quad_index[element] < 0:
             abort("material recorder requires a supported solid element")
+        if want_state:
+            return self.quads[self.quad_index[element]].bounding_cam_clay.record(
+                point, False, 2, True
+            )
         if point < 0 or point >= 4:
             abort("fourNodeQuad material recorder integration point out of range")
         var local_u = QuadVector(fill=0.0)
@@ -573,6 +603,18 @@ struct SurfaceAssemblyCache(Movable):
         return self.quads[self.quad_index[element]].record(
             point, want_stress, stress_components, local_u, self.pdmy_definitions
         )
+
+    def update_bounding_cam_clay_stage(mut self, stage: Int):
+        for i in range(len(self.quads)):
+            self.quads[i].bounding_cam_clay.stage = stage
+        for i in range(len(self.up_quads)):
+            self.up_quads[i].bounding_cam_clay.stage = stage
+        for i in range(len(self.up_bricks)):
+            self.up_bricks[i].bounding_cam_clay.stage = stage
+        for i in self.continuum.nonlinear:
+            ref soil = self.continuum.entries[i].element.soil
+            if soil:
+                soil.value().bounding_cam_clay.stage = stage
 
     def update_clay_parameter(mut self, element: Int, point: Int, name: String, value: Float64):
         if self.quad_index[element] >= 0:
