@@ -1,5 +1,4 @@
-# Minimal 4-element quadUP column with Penalty 1e14 + equalDOF on pore-pressure DOF 3:
-# OpenSees converges cleanly on elastic gravity step 1; Strut aborts at transient_nonlinear.mojo:3154.
+# Elastic quadUP column with Penalty constraints and an equalDOF tie on pore-pressure DOF 3.
 wipe
 model BasicBuilder -ndm 2 -ndf 3
 
@@ -33,7 +32,10 @@ recorder Node -file disp.out -time -node 3 5 7 9 -dof 1 2 disp
 recorder Node -file pore.out -time -node 1 3 5 7 -dof 3 vel
 
 updateMaterialStage -material 1 -stage 0
-constraints Penalty 1.0e14 1.0e14
+if {![info exists penaltyFactor]} {
+    set penaltyFactor 1.0e14
+}
+constraints Penalty $penaltyFactor $penaltyFactor
 numberer RCM
 system BandGeneral
 test NormDispIncr 1.0e-8 30

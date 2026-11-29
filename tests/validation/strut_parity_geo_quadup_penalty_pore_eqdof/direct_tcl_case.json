@@ -7,6 +7,6 @@
   "parity_tolerance": {},
   "parity_tolerance_by_category": {},
   "parity_tolerance_by_recorder": {},
-  "disabled_reason": "Strut convergence bug: src/mojo/solver/run_case/analysis/transient_nonlinear.mojo:3154 aborts with 'transient_nonlinear did not converge at step 1 (time 500.0)' on an elastic-stage 4-element quadUP column using constraints Penalty 1e14 + equalDOF tying pore-pressure DOF 3. OpenSees 3.8.0 (both RCM and Plain) converges cleanly on all 5 steps; removing DOF 3 from equalDOF or using constraints Transformation passes in Strut.",
-  "notes": "Minimal 4-element quadUP column reproducing Strut step-1 elastic non-convergence under Penalty 1e14 + equalDOF on pore-pressure DOF 3."
+  "disabled_reason": "Pinned OpenSees 3.8.0 and Strut fail at time 500 on this machine. OpenSees RCM and Plain return -3 and write no recorder rows. The penalty tangent dominates the pore block at this time step. OpenSees also fails with 1e10, but both solvers pass strict parity at 1e8. OpenSees with Transformation completes all five steps.",
+  "notes": "Four-element quadUP column with equalDOF tying pore-pressure DOF 3 and penalty coefficients of 1e14."
 }
