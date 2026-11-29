@@ -3365,6 +3365,19 @@ class TclStrutBuilder:
                 }
             )
             return ""
+        if material_type in {
+            "BeamFiber",
+            "BeamFiberMaterial",
+            "BeamFiber2d",
+            "BeamFiberMaterial2d",
+        }:
+            if len(args) != 3:
+                raise self._error("BeamFiber expects tag matTag", "nDMaterial", args)
+            kind = "BeamFiber2d" if material_type.endswith("2d") else "BeamFiber"
+            self._upsert_material(
+                {"id": tag, "type": kind, "params": {"material": int(args[2])}}
+            )
+            return ""
         if material_type == "PlaneStress":
             if len(args) != 3:
                 raise self._error("PlaneStress expects tag matTag", "nDMaterial", args)
@@ -4481,7 +4494,7 @@ class TclStrutBuilder:
             # Trusses read the axial material directly; aggregators still need
             # the section itself, so fall through to the generic handler.
             self.axial_section_materials[int(args[1])] = (1.0, int(args[2]))
-        if section_type in {"Fiber", "FiberThermal"}:
+        if section_type in {"Fiber", "FiberThermal", "NDFiber"}:
             model = self._require_model("section", args)
             if section_type == "FiberThermal" and int(model["ndm"]) != 2:
                 raise self._error("FiberThermal requires a 2D model", "section", args)
@@ -4494,8 +4507,13 @@ class TclStrutBuilder:
             tag = int(args[1])
             body_index = 2
             torsion_gj: Optional[float] = None
+            no_centroid = False
             while body_index < len(args) - 1:
                 option = args[body_index]
+                if section_type == "NDFiber" and option == "-noCentroid":
+                    no_centroid = True
+                    body_index += 1
+                    continue
                 if option == "-GJ":
                     if body_index + 1 >= len(args) - 1:
                         raise self._error(
@@ -4530,6 +4548,12 @@ class TclStrutBuilder:
             section_output_type = (
                 "FiberSection3d" if int(model["ndm"]) == 3 else "FiberSection2d"
             )
+            if section_type == "NDFiber":
+                section_output_type = "ND" + section_output_type
+                if int(model["ndm"]) == 3 and torsion_gj is None:
+                    raise self._error(
+                        "3D NDFiber requires -GJ or -torsion", "section", args
+                    )
             self.current_section = PendingFiberSection(
                 id=tag,
                 section_type=section_output_type,
@@ -4547,6 +4571,11 @@ class TclStrutBuilder:
                         params["fibers"] = list(self.current_section.fibers)
                     if section_type == "FiberThermal":
                         params["thermal"] = True
+                    if section_type == "NDFiber":
+                        if no_centroid:
+                            params["no_centroid"] = True
+                        if torsion_gj is not None:
+                            params["GJ"] = torsion_gj
                     if self.current_section.section_type == "FiberSection3d":
                         if self.current_section.torsion_gj is not None:
                             # The runtime stores G and J separately but only uses the

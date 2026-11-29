@@ -148,6 +148,8 @@ struct SectionInput(ImplicitlyCopyable, Movable):
     var plate_mod: Float64
     var plate_fiber_material: Int
     var plate_fiber_gauss: Bool
+    var nd_fiber: Bool
+    var nd_fiber_alpha: Float64
     var shell_layer_offset: Int
     var shell_layer_count: Int
     var hinge_radau: HingeRadau2d
@@ -186,6 +188,8 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.plate_mod = 1.0
         self.plate_fiber_material = -1
         self.plate_fiber_gauss = False
+        self.nd_fiber = False
+        self.nd_fiber_alpha = 1.0
         self.shell_layer_offset = 0
         self.shell_layer_count = 0
         self.hinge_radau = HingeRadau2d()
@@ -224,6 +228,8 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.plate_mod = 1.0
         self.plate_fiber_material = -1
         self.plate_fiber_gauss = False
+        self.nd_fiber = False
+        self.nd_fiber_alpha = 1.0
         self.shell_layer_offset = 0
         self.shell_layer_count = 0
         self.hinge_radau = HingeRadau2d()
@@ -3894,6 +3900,15 @@ def parse_case_input_native_from_source(
                 parsed.shear_z_material = _json_get_int(doc, params, "shear_z_material", -1)
             if _json_has_key(doc, params, "base_section"):
                 parsed.base_section = _json_get_int(doc, params, "base_section", -1)
+            if parsed.type == "NDFiberSection2d" or parsed.type == "NDFiberSection3d":
+                parsed.nd_fiber = True
+                # The Tcl builder passes the centroid flag in the alpha slot.
+                parsed.nd_fiber_alpha = 0.0 if _json_get_bool(
+                    doc, params, "no_centroid", False
+                ) else 1.0
+                parsed.type = (
+                    "FiberSection2d" if parsed.type == "NDFiberSection2d" else "FiberSection3d"
+                )
             if parsed.type == "FiberSection2d" or parsed.type == "FiberSection3d":
                 var patches_raw = _json_key(doc, params, "patches")
                 parsed.fiber_patch_offset = len(case_input.fiber_patches)

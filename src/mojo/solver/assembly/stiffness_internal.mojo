@@ -2267,6 +2267,15 @@ def assemble_global_stiffness_and_internal_native_soa[
 ) raises:
     _zero_vector(F_int)
     backend.zero_matrix()
+    shell_cache.set_material_time(
+        domain_time.value() if domain_time else shell_cache.material_committed_time
+    )
+    for i in range(len(fiber_section_defs)):
+        if fiber_section_defs[i].nd_section:
+            fiber_section_defs[i].nd_section.value().dt = shell_cache.continuum.material_dt
+    for i in range(len(fiber_section3d_defs)):
+        if fiber_section3d_defs[i].nd_section:
+            fiber_section3d_defs[i].nd_section.value().dt = shell_cache.continuum.material_dt
 
     var elem_count = len(elements)
     if len(elem_dof_offsets) != elem_count + 1:
@@ -2935,9 +2944,6 @@ def assemble_global_stiffness_and_internal_native_soa[
                 Int(perf_counter_ns()) - t_elem_start,
             )
 
-    shell_cache.set_material_time(
-        domain_time.value() if domain_time else shell_cache.material_committed_time
-    )
     _assemble_surface_native_soa_indices(
         elements,
         quad_elem_indices,

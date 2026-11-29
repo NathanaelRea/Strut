@@ -561,3 +561,21 @@ The Tcl alias `ElasticOrthotropic3D` maps to the same JSON type.
 Use `PlateFiber` or `PlateFromPlaneStress` over `PlaneStress` to use
 the material in a `LayeredShellSection`. The standalone `PlateFiber` section
 also accepts the `PlateFiber` material wrapper.
+
+### NDFiber beam-column sections
+
+`NDFiberSection2d` and `NDFiberSection3d` accept the same geometric `patches`,
+`layers`, and `fibers` as their uniaxial counterparts, with nD material IDs.
+The Tcl command is `section NDFiber`. A 3D Tcl section includes `-GJ`
+(`params.GJ`) or `-torsion` for the builder. The section computes its
+torsion response from the fibers. Use `ElasticIsotropic` directly, or
+`BeamFiber2d` (2D) and `BeamFiber` (3D) wrappers over `J2Plasticity` or
+`ElasticOrthotropic`. These wrappers take `params.material` as the base
+material ID.
+
+Force-based beam columns carry the full section flexibility and all
+resultants through compatibility. Displacement-based beam columns use
+the OpenSees axial and curvature interpolation and a 3D twist gradient.
+Their section shear deformations are zero. Section recorders return
+`P, Mz, Vy` in 2D and `P, Mz, My, Vy, Vz, T` in 3D, or the matching
+generalized deformations.

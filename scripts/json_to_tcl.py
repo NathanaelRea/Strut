@@ -379,6 +379,8 @@ def _material_dependency_ids(material):
         "InitStrainMaterial",
         "InitStressMaterial",
         "PlaneStress",
+        "BeamFiber",
+        "BeamFiber2d",
         "PlateFiber",
         "PlateFromPlaneStress",
         "PlateRebar",
@@ -1739,6 +1741,10 @@ def main():
                 f.write(
                     f"nDMaterial PlaneStressUserMaterial {mat['id']} {nstatevs} {nprops} {prop_text}\n"
                 )
+            elif mat["type"] in {"BeamFiber", "BeamFiber2d"}:
+                f.write(
+                    f"nDMaterial {mat['type']} {mat['id']} {int(params['material'])}\n"
+                )
             elif mat["type"] == "PlaneStress":
                 f.write(
                     f"nDMaterial PlaneStress {mat['id']} {int(params['material'])}\n"
@@ -1879,7 +1885,12 @@ def main():
                         f"{sec_type} requires at least one uniaxial response"
                     )
                 f.write(f"section Aggregator {sec['id']} {' '.join(tokens)}\n")
-            elif sec["type"] in ("FiberSection2d", "FiberSection3d"):
+            elif sec["type"] in (
+                "FiberSection2d",
+                "FiberSection3d",
+                "NDFiberSection2d",
+                "NDFiberSection3d",
+            ):
                 sec_type = sec["type"]
                 patches = params.get("patches", [])
                 layers = params.get("layers", [])
@@ -1888,7 +1899,13 @@ def main():
                     raise ValueError(
                         f"{sec_type} requires at least one patch, layer, or fiber"
                     )
-                if sec_type == "FiberSection3d":
+                nd_fiber = sec_type.startswith("ND")
+                if nd_fiber:
+                    flags = " -noCentroid" if params.get("no_centroid") else ""
+                    if sec_type.endswith("3d"):
+                        flags += f" -GJ {params.get('GJ', 1.0)}"
+                    f.write(f"section NDFiber {sec['id']}{flags} {{\n")
+                elif sec_type == "FiberSection3d":
                     G = params.get("G", 0.0)
                     J = params.get("J", 0.0)
                     if G > 0.0 and J > 0.0:
@@ -1905,7 +1922,7 @@ def main():
                     mat = patch["material"]
                     if mat not in materials:
                         raise ValueError(f"{sec_type} patch material {mat} not found")
-                    if materials[mat]["type"] == "ElasticIsotropic":
+                    if not nd_fiber and materials[mat]["type"] == "ElasticIsotropic":
                         raise ValueError(
                             f"{sec_type} patch requires uniaxial material (not ElasticIsotropic)"
                         )
@@ -1967,7 +1984,7 @@ def main():
                     mat = layer["material"]
                     if mat not in materials:
                         raise ValueError(f"{sec_type} layer material {mat} not found")
-                    if materials[mat]["type"] == "ElasticIsotropic":
+                    if not nd_fiber and materials[mat]["type"] == "ElasticIsotropic":
                         raise ValueError(
                             f"{sec_type} layer requires uniaxial material (not ElasticIsotropic)"
                         )
@@ -2011,7 +2028,7 @@ def main():
                     mat = fiber["material"]
                     if mat not in materials:
                         raise ValueError(f"{sec_type} fiber material {mat} not found")
-                    if materials[mat]["type"] == "ElasticIsotropic":
+                    if not nd_fiber and materials[mat]["type"] == "ElasticIsotropic":
                         raise ValueError(
                             f"{sec_type} fiber requires uniaxial material (not ElasticIsotropic)"
                         )
@@ -2075,6 +2092,7 @@ def main():
                 if sec["type"] not in (
                     "ElasticSection3d",
                     "FiberSection3d",
+                    "NDFiberSection3d",
                     "AggregatorSection3d",
                 ):
                     raise ValueError(
@@ -2082,6 +2100,7 @@ def main():
                     )
             elif sec["type"] not in (
                 "FiberSection2d",
+                "NDFiberSection2d",
                 "ElasticSection2d",
                 "AggregatorSection2d",
             ):
@@ -2168,6 +2187,7 @@ def main():
                     if sec["type"] not in (
                         "ElasticSection3d",
                         "FiberSection3d",
+                        "NDFiberSection3d",
                         "AggregatorSection3d",
                     ):
                         raise ValueError(
@@ -2175,6 +2195,7 @@ def main():
                         )
                 elif sec["type"] not in (
                     "FiberSection2d",
+                    "NDFiberSection2d",
                     "ElasticSection2d",
                     "AggregatorSection2d",
                 ):

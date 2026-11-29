@@ -1,3 +1,4 @@
+from sections.nd_fiber import NDFiberSection
 from sections.patch_cells import (
     circ_cell_area_and_centroid,
     circ_layer_effective_angles,
@@ -73,6 +74,7 @@ struct FiberCell(Defaultable, ImplicitlyCopyable, Movable):
 struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
     var fiber_offset: Int
     var fiber_count: Int
+    var nd_section: Optional[NDFiberSection]
     var y_bar: Float64
     var elastic_count: Int
     var nonlinear_count: Int
@@ -204,6 +206,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
     def __init__(out self):
         self.fiber_offset = 0
         self.fiber_count = 0
+        self.nd_section = None
         self.y_bar = 0.0
         self.elastic_count = 0
         self.nonlinear_count = 0
@@ -335,6 +338,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
     def __init__(out self, fiber_offset: Int, fiber_count: Int, y_bar: Float64):
         self.fiber_offset = fiber_offset
         self.fiber_count = fiber_count
+        self.nd_section = None
         self.y_bar = y_bar
         self.elastic_count = 0
         self.nonlinear_count = 0
@@ -466,6 +470,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
     def __init__(out self, *, copy: Self):
         self.fiber_offset = copy.fiber_offset
         self.fiber_count = copy.fiber_count
+        self.nd_section = copy.nd_section
         self.y_bar = copy.y_bar
         self.elastic_count = copy.elastic_count
         self.nonlinear_count = copy.nonlinear_count
@@ -975,6 +980,8 @@ def _fiber_section2d_runtime_init_concrete02_slot(
 def fiber_section2d_runtime_alloc_instances(
     mut sec_def: FiberSection2dDef, instance_count: Int
 ) -> Int:
+    if sec_def.nd_section:
+        return sec_def.nd_section.value().allocate(instance_count)
     if instance_count <= 0:
         return sec_def.runtime_state_offset_base + sec_def.runtime_state_count
     if sec_def.runtime_state_count == 0:
@@ -3948,6 +3955,9 @@ def fiber_section2d_revert_trial_all(
 def fiber_section2d_commit_runtime_all(mut defs: List[FiberSection2dDef]):
     for s in range(len(defs)):
         ref sec_def = defs[s]
+        if sec_def.nd_section:
+            sec_def.nd_section.value().commit()
+            continue
         if sec_def.fiber_count <= 0:
             continue
         var instance_count = sec_def.runtime_state_count // sec_def.fiber_count
@@ -3978,6 +3988,9 @@ def fiber_section2d_commit_runtime_all(mut defs: List[FiberSection2dDef]):
 def fiber_section2d_revert_trial_runtime_all(mut defs: List[FiberSection2dDef]):
     for s in range(len(defs)):
         ref sec_def = defs[s]
+        if sec_def.nd_section:
+            sec_def.nd_section.value().revert()
+            continue
         if sec_def.fiber_count <= 0:
             continue
         var instance_count = sec_def.runtime_state_count // sec_def.fiber_count

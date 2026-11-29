@@ -1,3 +1,4 @@
+from elements.nd_beam_column import nd_section_record
 from elements.force_beam_column2d import force_beam_column2d_basic_displacement
 from elements.beam_loads import beam2d_thermal_load
 from sections.thermal_profile2d import ThermalProfile2d
@@ -2601,6 +2602,14 @@ def _force_beam_column2d_section_response_from_basic_state(
     if section_no < 1 or section_no > num_int_pts:
         abort("section recorder section index out of range")
     var ip = section_no - 1
+    if sections_by_id[elem.section].nd_fiber:
+        return nd_section_record(
+            fiber_section_defs[fiber_section_index_by_id[elem.section]].nd_section.value(),
+            elem_uniaxial_offsets[elem_index],
+            ip,
+            want_deformation,
+        )
+
     var i1 = elem.node_index_1
     var i2 = elem.node_index_2
     var node1 = nodes[i1]
@@ -3241,6 +3250,22 @@ def _section_response_for_recorder(
     mut force_basic_q: List[Float64],
     want_deformation: Bool,
 ) raises -> List[Float64]:
+    if elem.section >= 0 and sections_by_id[elem.section].nd_fiber:
+        if section_no < 1 or section_no > elem.num_int_pts:
+            abort("NDFiber section recorder index out of range")
+        if ndf == 3:
+            return nd_section_record(
+                fiber_section_defs[fiber_section_index_by_id[elem.section]].nd_section.value(),
+                elem_uniaxial_offsets[elem_index],
+                section_no - 1,
+                want_deformation,
+            )
+        return nd_section_record(
+            fiber_section3d_defs[fiber_section3d_index_by_id[elem.section]].nd_section.value(),
+            elem_uniaxial_offsets[elem_index],
+            section_no - 1,
+            want_deformation,
+        )
     if elem.type_tag == ElementTypeTag.ForceBeamColumn2d:
         return _force_beam_column2d_section_response(
             elem_index,

@@ -12,6 +12,7 @@ from elements.continuum import continuum_dimension
 from elements.force_beam_column2d import force_beam_column2d_fiber_state_count
 from elements.force_beam_column_cbdi import CBDI_2D_STATE_SIZE
 from elements.force_beam_column3d import force_beam_column3d_fiber_state_count
+from sections.nd_fiber_input import nd_fiber_from_input
 from sections.plate_fiber import elastic_plate_fiber_base
 from sections.shell_layered import plate_fiber_section_definition
 from elements.shell_mass import ShellMass, shell_quad_mass, shell_triangle_mass
@@ -1543,6 +1544,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "ContactMaterial2D"
             or mat_type == "PlaneStressUserMaterial"
             or mat_type == "ConcreteS"
+            or mat_type == "BeamFiber"
+            or mat_type == "BeamFiber2d"
             or mat_type == "PlaneStress"
             or mat_type == "PlateFromPlaneStress"
             or mat_type == "PlateFiber"
@@ -1594,7 +1597,27 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         var sec = sections[i]
         var sec_type = sec.type
         var sid = sec.id
-        if sec_type == "FiberSection2d":
+        if sec.nd_fiber:
+            var nd_section = nd_fiber_from_input(
+                sec,
+                fiber_patches,
+                fiber_layers,
+                section_fibers,
+                typed_materials_by_id,
+            )
+            if sec_type == "FiberSection2d":
+                var definition = FiberSection2dDef()
+                definition.fiber_count = len(nd_section.cells)
+                definition.nd_section = nd_section^
+                fiber_section_defs.append(definition^)
+                fiber_section_index_by_id[sid] = len(fiber_section_defs) - 1
+            else:
+                var definition = FiberSection3dDef()
+                definition.fiber_count = len(nd_section.cells)
+                definition.nd_section = nd_section^
+                fiber_section3d_defs.append(definition^)
+                fiber_section3d_index_by_id[sid] = len(fiber_section3d_defs) - 1
+        elif sec_type == "FiberSection2d":
             _ensure_id_slot(fiber_section_index_by_id, sid)
             append_fiber_section2d_from_input(
                 sec,
@@ -1910,7 +1933,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             if sec.type != "FiberSection2d" and sec.type != "ElasticSection2d":
                 abort("dispBeamColumn2d requires FiberSection2d or ElasticSection2d")
             if elem.geom_tag == GeomTransfTag.Corotational and (
-                sec.type != "ElasticSection2d" or sec.shear_rigidity_y == 0.0
+                (sec.type != "ElasticSection2d" or sec.shear_rigidity_y == 0.0) and not sec.nd_fiber
             ):
                 abort("Corotational dispBeamColumn2d requires an elastic shear section")
             elem.dof_count = 6
@@ -1982,7 +2005,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 typed_sections_by_id[elem.section] = sec
             if sec.type != "ElasticSection3d" and sec.type != "FiberSection3d":
                 abort(beam_col_type + " requires ElasticSection3d or FiberSection3d")
-            if sec.type == "FiberSection3d" and (sec.G <= 0.0 or sec.J <= 0.0):
+            if sec.type == "FiberSection3d" and not sec.nd_fiber and (sec.G <= 0.0 or sec.J <= 0.0):
                 abort(beam_col_type + " with FiberSection3d requires positive G and J")
             if elem.cbdi.enabled() and (
                 elem.type_tag != ElementTypeTag.ForceBeamColumn3d
@@ -2878,6 +2901,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 elem_uniaxial_counts[e] = state_count
                 for _ in range(state_count):
                     elem_uniaxial_state_ids.append(-1)
+                if sec_def.nd_section and sec_def.nd_section.value().nonlinear:
+                    used_nonelastic_uniaxial = True
+                    force_beam_has_nonelastic = True
                 for i in range(sec_def.nonlinear_count):
                     var mat_def = sec_def.nonlinear_mat_defs[i]
                     if not uni_mat_is_elastic(mat_def):
@@ -2905,6 +2931,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 elem_uniaxial_counts[e] = state_count
                 for _ in range(state_count):
                     elem_uniaxial_state_ids.append(-1)
+                if sec_def.nd_section and sec_def.nd_section.value().nonlinear:
+                    used_nonelastic_uniaxial = True
+                    force_beam_has_nonelastic = True
                 for i in range(sec_def.nonlinear_count):
                     var mat_def = sec_def.nonlinear_mat_defs[i]
                     if not uni_mat_is_elastic(mat_def):
@@ -2939,6 +2968,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     sec_def, num_int_pts
                 )
                 elem_uniaxial_counts[e] = state_count
+                if sec_def.nd_section and sec_def.nd_section.value().nonlinear:
+                    used_nonelastic_uniaxial = True
+                    force_beam_has_nonelastic = True
                 if sec_def.has_nonelastic:
                     used_nonelastic_uniaxial = True
                     if elem.type_tag == ElementTypeTag.ForceBeamColumn3d:

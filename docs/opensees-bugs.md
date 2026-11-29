@@ -88,3 +88,15 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
   J2 and orthotropic PlateFiber sections. Affected parity cases are
   `strut_parity_geo_j2_plasticity_plate_fiber` and
   `strut_parity_geo_j2_plasticity_viscous_plate_fiber`.
+
+- **NDFiber Tcl torsion argument and centroid flag.** In
+  `SRC/material/section/TclModelBuilderSectionCommand.cpp`, the 3D
+  fiber-section builder rejects a missing torsion argument before it
+  knows whether it will construct a uniaxial or nD section. In the nD
+  branch it drops that argument and derives torsion from the fibers.
+  The same builder passes `currentSectionComputeCentroid` in the
+  `alpha` slot of the nD constructor, so `-noCentroid` sets the
+  shear factor to zero and still computes a centroid. Strut preserves
+  the builder's argument semantics. The torsion behavior is covered by
+  `strut_parity_geo_nd_fiber_3d_force` and
+  `strut_parity_geo_nd_fiber_3d_disp`.

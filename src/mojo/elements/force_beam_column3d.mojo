@@ -10,6 +10,9 @@ from elements.corotational3d import (
     corotational3d_resisting_force_and_tangent,
 )
 from elements.beam_loads import beam3d_basic_fixed_end_and_reactions, beam3d_section_load_response
+from elements.nd_beam_column import nd_force_beam_response
+from sections.nd_fiber import NDSectionResponse, SectionVector
+from elements.corotational3d import corotational3d_coupled_resisting_force_and_tangent
 from elements.beam_integration import (
     BeamIntegrationCache,
     beam_integration_cache_ensure,
@@ -2672,7 +2675,7 @@ def _force_beam_column3d_fiber_with_section[
         abort("forceBeamColumn3d element state count mismatch")
 
     var local_state_offset = elem_state_offset - sec_def.runtime_state_offset_base
-    if (
+    if not sec_def.nd_section and (
         local_state_offset < 0
         or local_state_offset + elem_state_count > sec_def.runtime_state_count
     ):
@@ -2809,6 +2812,54 @@ def _force_beam_column3d_fiber_with_section[
             v_basic_4,
             torsion_basic,
         ) = _force_beam_column3d_basic_state(scratch.u_local, inv_L)
+
+    if sec_def.nd_section:
+        var basic: SectionVector = [
+            v_basic_0,
+            v_basic_1,
+            v_basic_2,
+            v_basic_3,
+            v_basic_4,
+            torsion_basic,
+        ]
+        var loads: List[SectionVector] = []
+        for ip in range(num_int_pts):
+            var load = beam3d_section_load_response(
+                element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+                elem_index,
+                load_scale,
+                scratch.integration_cache.xis[ip] * L,
+                L,
+            )
+            loads.append([load[0], load[2], load[1], load[3], load[4], 0.0])
+        var result = nd_force_beam_response(
+            sec_def.nd_section.value(),
+            elem_state_offset,
+            L,
+            scratch.integration_cache.xis,
+            scratch.integration_cache.weights,
+            basic,
+            loads,
+        )
+        for j in range(5):
+            force_basic_q_state[force_basic_q_offset + j] = result.force[j]
+        nd_beam3d_basic_to_global(
+            inv_L,
+            geom_transf,
+            result,
+            corotational,
+            fe5,
+            fe6,
+            fe7,
+            fe8,
+            fe9,
+            scratch,
+            k_global_out,
+            f_global_out,
+        )
+        return
 
     var eps0_offset = force_basic_q_offset + 5
     var ky_offset = eps0_offset + num_int_pts
@@ -3070,6 +3121,83 @@ def _force_beam_column3d_fiber_with_section[
         scratch.R, scratch.k_local_flat, scratch.k_work_flat, k_global_out
     )
     _beam3d_transform_f_local_to_global_static(scratch.R, scratch.f_local, f_global_out)
+
+
+def nd_beam3d_basic_to_global(
+    inv_length: Float64,
+    geom_transf: String,
+    result: NDSectionResponse,
+    corotational: Optional[Corotational3dTrial],
+    p0: Float64,
+    p1: Float64,
+    p2: Float64,
+    p3: Float64,
+    p4: Float64,
+    mut scratch: ForceBeamColumn3dScratch,
+    mut tangent: List[List[Float64]],
+    mut force: List[Float64],
+):
+    ref q = result.force
+    ref k = result.tangent
+    if corotational:
+        _ensure_zero_matrix(tangent, 12, 12)
+        force.resize(12, 0.0)
+        corotational3d_coupled_resisting_force_and_tangent(
+            corotational.value(),
+            q,
+            k,
+            force,
+            tangent,
+        )
+        for j in range(3):
+            force[j] += scratch.R[j] * p0 + scratch.R[j + 3] * p1 + scratch.R[j + 6] * p3
+            force[j + 6] += scratch.R[j + 3] * p2 + scratch.R[j + 6] * p4
+        return
+
+    var b = Array[Float64, 72](fill=0.0)
+    b[0] = -1.0
+    b[6] = 1.0
+    b[13] = inv_length
+    b[19] = -inv_length
+    b[17] = 1.0
+    b[25] = inv_length
+    b[31] = -inv_length
+    b[35] = 1.0
+    b[38] = -inv_length
+    b[44] = inv_length
+    b[40] = 1.0
+    b[50] = -inv_length
+    b[56] = inv_length
+    b[58] = 1.0
+    b[63] = -1.0
+    b[69] = 1.0
+
+    var weighted = Array[Float64, 72](fill=0.0)
+    for a in range(6):
+        for j in range(12):
+            for c in range(6):
+                weighted[12 * a + j] += k[6 * a + c] * b[12 * c + j]
+    for i in range(12):
+        for j in range(12):
+            var value = 0.0
+            for a in range(6):
+                value += b[12 * a + i] * weighted[12 * a + j]
+            scratch.k_local_flat[12 * i + j] = value
+    _beam3d_assemble_local_force_from_basic(
+        q[0], q[1], q[2], q[3], q[4], q[5], inv_length, scratch.f_local
+    )
+    scratch.f_local[0] += p0
+    scratch.f_local[1] += p1
+    scratch.f_local[7] += p2
+    scratch.f_local[2] += p3
+    scratch.f_local[8] += p4
+    if geom_transf == "PDelta":
+        _beam3d_add_axial_geometric_stiffness_flat(scratch.k_local_flat, q[0], inv_length)
+        _beam3d_add_axial_geometric_force(scratch.f_local, scratch.u_local, q[0], inv_length)
+    _beam3d_transform_stiffness_local_to_global_flat(
+        scratch.R, scratch.k_local_flat, scratch.k_work_flat, tangent
+    )
+    _beam3d_transform_f_local_to_global_static(scratch.R, scratch.f_local, force)
 
 
 def force_beam_column3d_fiber_section_response(
