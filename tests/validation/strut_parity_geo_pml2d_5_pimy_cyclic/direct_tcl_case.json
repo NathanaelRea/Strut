@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_pml2d_5_pimy_cyclic",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/pml2d_5_pimy_cyclic.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Cyclic PIMY soil above a mixed displacement-stress PML."
+}

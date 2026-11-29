@@ -151,6 +151,48 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** scatters only the three participating translations per node into each element's own operator and keeps the width independent of other elements.
 - **Tests:** `strut_parity_geo_asd_boundary_3d_drucker_prager_cyclic` uses three translation DOFs per node and exercises the free-field residual.
 
+## PML2D and PML2D_12 access eight node pointers when setting up a force recorder
+
+- **Source:** `element/PML/PML2D.cpp:496–522` and `element/PML/PML2D_12.cpp:541–567`.
+- **Effect:** their recorder callbacks read beyond arrays of four and five nodes. The pinned executable segfaulted as soon as the boundary force recorder was installed in these fixtures.
+- **Strut:** computes the local force from the actual element DOFs. Strict Tcl parity records nodal displacement, auxiliary stress DOFs, and adjacent soil stress.
+- **Tests:** `strut_parity_geo_pml2d_pimy_cyclic`, `strut_parity_geo_pml2d_12_pimy_cyclic`, and `tests/mojo/pml_matrices.mojo`.
+
+## The 2D Fortran PML replaces the computed pressure-wave speed
+
+- **Source:** `element/PML/pml_2d.f:886–887`.
+- **Effect:** the stretching coefficient uses a pressure-wave speed of 750 regardless of material. Regular-domain points zero both stretches at the end of the routine.
+- **Strut:** uses the reference constant and regular-domain exception.
+- **Tests:** all Fortran-based 2D PML fixtures and `tests/mojo/pml_matrices.mojo`.
+
+## PML2D_5 uses a linear mass profile alongside quadratic stiffness and damping profiles
+
+- **Source:** `element/PML/PML2D_5.cpp:945–1110`.
+- **Effect:** the mass terms use first powers of the normalized coordinates, whereas the other two matrices and all three PML2D_3 matrices use quadratic profiles.
+- **Strut:** reproduces the distinct mass profile and the two linear stress modes.
+- **Tests:** `strut_parity_geo_pml2d_5_pimy_cyclic`. The separately compiled reference matrix probe agreed with the quadrature formulas for all entries at the sampled geometry.
+
+## PML2DVISCOUS computes an effective tangent and then returns the bare stiffness
+
+- **Source:** `element/PML/PML2DVISCOUS.cpp:272–285`.
+- **Effect:** the transient residual contains the integrated displacement force. The returned tangent omits its derivative.
+- **Strut:** includes the integrated force and uses the bare tangent.
+- **Tests:** `strut_parity_geo_pml2d_viscous_pimy_cyclic` has nonzero Rayleigh mass coefficient and corner stretching, so the integral contributes.
+
+## The pinned 3D PML Tcl command selects the viscous factory
+
+- **Source:** `element/TclElementCommands.cpp:586–613`, `element/PML/PML3D.cpp:194–205`, and `element/PML/pml_3d.f:119–134`.
+- **Effect:** `PML` and `PMLVISCOUS` call the same 3D factory. The explicit `PML3D` and `PML3DVISCOUS` spellings are absent from the pinned Tcl registry. The unused legacy `OPS_PML3D` passes twelve properties to code that reads sixteen, and overwrites two of the supplied properties before the call.
+- **Strut:** maps both native names to the pinned viscous formulation and emits the Tcl command `PML`.
+- **Tests:** the pinned command probe and `strut_parity_geo_pml3d_drucker_prager_cyclic`.
+
+## The 3D viscous PML has inconsistent geometry and history calculations
+
+- **Source:** `element/PML/PML3DVISCOUS.cpp:306–327,440,515–522,914–919,940–946,1094–1107` and `element/PML/pml_3d.f:105–110,137–141`.
+- **Effect:** Box classification uses a zero element center. The second-integral trial coefficient truncates to an integer, while the tangent uses the original coefficient. Commit stores the first displacement integral and leaves the committed second integral zero. The Fortran routine initializes a 27-point quadrature rule and reads additional unwritten slots when the exponent is at least three.
+- **Strut:** uses the zero center for Box, reproduces the truncated history coefficient and the missing second-integral commit, and uses the 27 initialized points.
+- **Tests:** `strut_parity_geo_pml3d_drucker_prager_cyclic` uses all three stretch directions at exponent two and activates both integral terms.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

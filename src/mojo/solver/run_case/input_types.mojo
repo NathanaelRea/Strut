@@ -1,3 +1,5 @@
+from std.bit import pop_count
+from elements.continuum import ContinuumVector
 from solver.run_case.nonlinear_acceleration import (
     AccelerationOptions,
     HallMethod,
@@ -16,6 +18,8 @@ from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02P
 from materials.pressure_independ_multi_yield import PressureIndependMultiYieldDef
 from elements.continuum import continuum_nodes
 from elements.asd_absorbing_boundary import ASDAbsorbingParameters
+from elements.pml import PMLProperties
+from elements.pml_3d import PML3DProperties, PMLHistoryProperties
 from elements.lysmer_triangle import LysmerTriangleParameters
 from materials.drucker_prager import DruckerPragerDefinition
 from std.collections import Array, List
@@ -84,6 +88,7 @@ struct NodeInput(ImplicitlyCopyable, Movable):
     var constraint_4: Int
     var constraint_5: Int
     var constraint_6: Int
+    var extra_constraints: UInt64
 
     def __init__(out self):
         self.id = 0
@@ -99,6 +104,7 @@ struct NodeInput(ImplicitlyCopyable, Movable):
         self.constraint_4 = 0
         self.constraint_5 = 0
         self.constraint_6 = 0
+        self.extra_constraints = 0
 
     def __init__(out self, id: Int, x: Float64, y: Float64, z: Float64, has_z: Bool):
         self.id = id
@@ -114,6 +120,7 @@ struct NodeInput(ImplicitlyCopyable, Movable):
         self.constraint_4 = 0
         self.constraint_5 = 0
         self.constraint_6 = 0
+        self.extra_constraints = 0
 
 
 struct SectionInput(ImplicitlyCopyable, Movable):
@@ -654,6 +661,10 @@ struct ElementInput(Copyable, Movable):
     var quad_body_x: Float64
     var quad_body_y: Float64
     var up_side_pressure: StaticTuple[Float64, 4]
+    var pml_3d_properties: Optional[PML3DProperties]
+    var pml_history: PMLHistoryProperties
+    var pml_dofs: Optional[List[Int]]
+    var pml_properties: Optional[PMLProperties]
     var asd_boundary_flags: String
     var asd_boundary: Optional[ASDAbsorbingParameters]
     var lysmer_triangle: Optional[LysmerTriangleParameters]
@@ -788,6 +799,10 @@ struct ElementInput(Copyable, Movable):
         self.quad_body_x = 0.0
         self.quad_body_y = 0.0
         self.up_side_pressure = StaticTuple[Float64, 4](fill=0.0)
+        self.pml_3d_properties = None
+        self.pml_history = PMLHistoryProperties(fill=0.0)
+        self.pml_dofs = None
+        self.pml_properties = None
         self.asd_boundary_flags = ""
         self.asd_boundary = None
         self.lysmer_triangle = None
@@ -1663,6 +1678,16 @@ def element_type_tag(type_name: String) -> Int:
         or type_name == "bbarQuadUP"
     ):
         return ElementTypeTag.QuadUP
+    if (
+        type_name == "PML2D"
+        or type_name == "PML2D_12"
+        or type_name == "PML2D_3"
+        or type_name == "PML2D_5"
+        or type_name == "PML2DVISCOUS"
+        or type_name == "PML3D"
+        or type_name == "PML3DVISCOUS"
+    ):
+        return ElementTypeTag.PML
     if type_name == "ASDAbsorbingBoundary2D" or type_name == "ASDAbsorbingBoundary3D":
         return ElementTypeTag.ASDAbsorbingBoundary
     if type_name == "LysmerTriangle":
@@ -3878,8 +3903,6 @@ def parse_case_input_native_from_source(
         var constraints = _json_key(doc, node, "constraints")
         if _json_has_value(doc, constraints):
             var count = _json_expect_array_len(doc, constraints, "node constraints")
-            if count > 6:
-                count = 6
             parsed.constraint_count = count
             if count > 0:
                 parsed.constraint_1 = _json_int_value(
@@ -3905,6 +3928,15 @@ def parse_case_input_native_from_source(
                 parsed.constraint_6 = _json_int_value(
                     doc, doc.array_item(constraints, 5), "node constraints"
                 )
+            if count > 6:
+                for j in range(6, count):
+                    var value = _json_int_value(
+                        doc, doc.array_item(constraints, j), "node constraints"
+                    )
+                    if value <= 0 or value > 64:
+                        abort("extra node constraint DOF must be in 1..64")
+                    parsed.extra_constraints |= UInt64(1) << UInt64(value - 1)
+                parsed.constraint_count = 6 + Int(pop_count(parsed.extra_constraints))
         parsed.ndf = _json_get_int(doc, node, "ndf", case_input.model.ndf)
         case_input.nodes.append(parsed)
 
@@ -4529,6 +4561,11 @@ def parse_case_input_native_from_source(
             or parsed.type == "SSPquadUP"
             or parsed.type == "bbarQuadUP"
             or parsed.type == "ASDAbsorbingBoundary3D"
+            or parsed.type == "PML2D_12"
+            or parsed.type == "PML2D_3"
+            or parsed.type == "PML2D_5"
+            or parsed.type == "PML3D"
+            or parsed.type == "PML3DVISCOUS"
         ):
             var expected = 4
             if parsed.type == "9_4_QuadUP":
@@ -4538,10 +4575,14 @@ def parse_case_input_native_from_source(
                 or parsed.type == "brickUP"
                 or parsed.type == "bbarBrickUP"
                 or parsed.type == "ASDAbsorbingBoundary3D"
+                or parsed.type == "PML3D"
+                or parsed.type == "PML3DVISCOUS"
             ):
                 expected = 8
             elif parsed.type == "20_8_BrickUP":
                 expected = 20
+            if parsed.type == "PML2D_12" or parsed.type == "PML2D_3" or parsed.type == "PML2D_5":
+                expected = 5
             if node_count != expected:
                 abort(parsed.type + " has an invalid node count")
             if expected == 20:
@@ -4724,6 +4765,83 @@ def parse_case_input_native_from_source(
                 _json_get_int(doc, elem, "fy", -1),
                 _json_get_int(doc, elem, "fz", -1),
             )
+        if parsed.type == "PML3D" or parsed.type == "PML3DVISCOUS":
+            var geometry = _json_key(doc, elem, "geometry")
+            if _json_expect_array_len(doc, geometry, "PML geometry") != 6:
+                abort("3D PML requires six geometry values")
+            var center = ContinuumVector(0.0)
+            var normal = ContinuumVector(0.0)
+            for axis in range(3):
+                center[axis] = _json_number_value(doc, doc.array_item(geometry, axis), "PML point")
+                normal[axis] = _json_number_value(
+                    doc, doc.array_item(geometry, axis + 3), "PML normal"
+                )
+            if _json_get_string(doc, elem, "mesh", "General") == "Box":
+                # Tcl passes a zero element center to the box classifier.
+                for axis in range(3):
+                    var size = normal[axis] * (1.0 if axis == 2 else 0.5)
+                    normal[axis] = 0.0
+                    if center[axis] - size > 0.0:
+                        center[axis] -= size
+                        normal[axis] = -1.0
+                    elif axis < 2 and center[axis] + size <= 0.0:
+                        center[axis] += size
+                        normal[axis] = 1.0
+            var history = PMLHistoryProperties(fill=0.0)
+            history[0] = 1.0 / 12.0
+            history[1] = 0.25
+            history[2] = 0.5
+            history[3] = 1.0 / 48.0
+            var newmark = _json_key(doc, elem, "newmark")
+            if _json_has_value(doc, newmark):
+                if _json_expect_array_len(doc, newmark, "PML Newmark") != 4:
+                    abort("3D PML Newmark requires gamma, beta, eta, and keisi")
+                history[2] = _json_number_value(doc, doc.array_item(newmark, 0), "PML gamma")
+                history[1] = _json_number_value(doc, doc.array_item(newmark, 1), "PML beta")
+                history[0] = _json_number_value(doc, doc.array_item(newmark, 2), "PML eta")
+                history[3] = _json_number_value(doc, doc.array_item(newmark, 3), "PML keisi")
+            var stretch = _json_key(doc, elem, "stretch")
+            var explicit_stretch = _json_has_value(doc, stretch)
+            var alpha = 0.0
+            var beta = 0.0
+            if explicit_stretch:
+                if _json_expect_array_len(doc, stretch, "PML stretch") != 2:
+                    abort("PML stretch requires alpha and beta")
+                alpha = _json_number_value(doc, doc.array_item(stretch, 0), "PML alpha")
+                beta = _json_number_value(doc, doc.array_item(stretch, 1), "PML beta")
+            var wave_speed: Optional[Float64] = None
+            if _json_has_key(doc, elem, "wave_speed"):
+                wave_speed = _required_material_param(doc, elem, "wave_speed")
+            parsed.pml_3d_properties = PML3DProperties(
+                _required_material_param(doc, elem, "thickness"),
+                center,
+                normal,
+                _json_get_float(doc, elem, "exponent", 2.0),
+                _json_get_float(doc, elem, "reflection", 1.0e-8),
+                wave_speed,
+                explicit_stretch,
+                alpha,
+                beta,
+                history,
+            )
+        elif element_type_tag(parsed.type) == ElementTypeTag.PML:
+            var properties = _json_key(doc, elem, "properties")
+            var count = _json_expect_array_len(doc, properties, "PML properties")
+            var expected = 10 if parsed.type == "PML2D_3" or parsed.type == "PML2D_5" else 11
+            if count != expected:
+                abort(parsed.type + " has an invalid number of properties")
+            var values = PMLProperties(fill=0.0)
+            for j in range(count):
+                values[j] = _json_number_value(doc, doc.array_item(properties, j), "PML property")
+            if parsed.type == "PML2DVISCOUS":
+                var newmark = _json_key(doc, elem, "newmark")
+                if _json_expect_array_len(doc, newmark, "PML Newmark") != 3:
+                    abort("PML2DVISCOUS Newmark requires eta, beta and gamma")
+                for j in range(3):
+                    parsed.pml_history[j] = _json_number_value(
+                        doc, doc.array_item(newmark, j), "PML Newmark"
+                    )
+            parsed.pml_properties = values
         if parsed.type == "LysmerTriangle":
             parsed.rho = 0.0
             parsed.lysmer_triangle = LysmerTriangleParameters(

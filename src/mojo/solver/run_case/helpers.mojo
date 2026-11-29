@@ -105,6 +105,8 @@ def _elem_dir(elem: ElementInput, idx: Int) -> Int:
 
 
 def _elem_dof(elem: ElementInput, idx: Int) -> Int:
+    if elem.pml_dofs:
+        return elem.pml_dofs.value()[idx]
     if elem.type_tag == ElementTypeTag.SFIMVLEM and idx >= 6:
         return 3 * (elem.wall_internal_node_start + idx - 6)
     if idx == 0:
@@ -3479,6 +3481,8 @@ def _element_force_global_for_recorder(
     mut frame3d: Frame3dAssemblyScratch,
     velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
+    if elem.type_tag == ElementTypeTag.PML:
+        return surface.pml_elements[surface.pml_index[elem_index]].force(u, _elem_dof_map(elem), 0)
     if elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary:
         ref entry = surface.asd_boundaries[surface.asd_boundary_index[elem_index]]
         var displacement = BoundaryVector(fill=0.0)

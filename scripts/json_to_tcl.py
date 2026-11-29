@@ -531,6 +531,24 @@ def _emit_rayleigh(f, rayleigh):
         )
 
 
+def _emit_plain_nodal_loads(f, loads, nodes, ndm, ndf, builder_ndf):
+    loads_by_node = {}
+    for load in loads:
+        node_id = load["node"]
+        node_ndf = nodes[node_id].get("ndf", ndf)
+        values = loads_by_node.setdefault(node_id, [0.0] * node_ndf)
+        dof = load["dof"]
+        if not 1 <= dof <= node_ndf:
+            raise ValueError(f"load dof {dof} out of range 1..{node_ndf}")
+        values[dof - 1] += load["value"]
+    for node_id, values in loads_by_node.items():
+        if len(values) != builder_ndf:
+            f.write(f"  model BasicBuilder -ndm {ndm} -ndf {len(values)}\n")
+        f.write(f"  load {node_id} {_format_list(values)}\n")
+        if len(values) != builder_ndf:
+            f.write(f"  model BasicBuilder -ndm {ndm} -ndf {builder_ndf}\n")
+
+
 def _emit_element_load(f, elem_load, ndm):
     elem_id = _require_field(elem_load, "element")
     load_type = _require_field(elem_load, "type")
@@ -1220,6 +1238,13 @@ def main():
     sections = {sec["id"]: sec for sec in data.get("sections", [])}
     materials = {mat["id"]: mat for mat in data.get("materials", [])}
     node_by_id = {node["id"]: node for node in nodes}
+    # The OpenSees quad factory and the load command consult the builder's
+    # default width. Explicit node widths retain the auxiliary PML DOFs.
+    builder_ndf = ndf
+    if any(elem["type"].startswith("PML") for elem in elements) and any(
+        node.get("ndf", ndf) == ndm for node in nodes
+    ):
+        builder_ndf = ndm
 
     recorders = data.get("recorders", [])
 
@@ -1228,12 +1253,12 @@ def main():
 
     with tcl_path.open("w", encoding="utf-8") as f:
         _write_header(f)
-        f.write(f"model BasicBuilder -ndm {ndm} -ndf {ndf}\n")
+        f.write(f"model BasicBuilder -ndm {ndm} -ndf {builder_ndf}\n")
 
         for node in nodes:
             node_id = node["id"]
             node_ndf = node.get("ndf", ndf)
-            ndf_option = f" -ndf {node_ndf}" if node_ndf != ndf else ""
+            ndf_option = f" -ndf {node_ndf}" if node_ndf != builder_ndf else ""
             if ndm == 1:
                 f.write(f"node {node_id} {node['x']}{ndf_option}\n")
             elif ndm == 2:
@@ -2401,6 +2426,36 @@ def main():
                     f"element {elem['type']} {elem['id']} {_format_list(elem['nodes'])} "
                     f"{elem['material']} {_format_list(values)}{lumped}\n"
                 )
+            elif elem["type"] in {"PML3D", "PML3DVISCOUS"}:
+                mesh = elem.get("mesh", "General")
+                f.write(
+                    f"element PML {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{elem['material']} {elem['thickness']} {mesh} {_format_list(elem['geometry'])}"
+                )
+                for key, flag in (
+                    ("newmark", "-Newmark"),
+                    ("wave_speed", "-Cp"),
+                    ("exponent", "-m"),
+                    ("reflection", "-R"),
+                    ("stretch", "-alphabeta"),
+                ):
+                    if key in elem:
+                        values = (
+                            elem[key] if isinstance(elem[key], list) else [elem[key]]
+                        )
+                        f.write(f" {flag} {_format_list(values)}")
+                f.write("\n")
+            elif elem["type"] == "PML2DVISCOUS":
+                f.write(
+                    f"element PMLVISCOUS {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{_format_list(elem['newmark'])} {_format_list(elem['properties'])}\n"
+                )
+            elif elem["type"] in {"PML2D", "PML2D_12", "PML2D_3", "PML2D_5"}:
+                command = "PML" if elem["type"] == "PML2D" else elem["type"]
+                f.write(
+                    f"element {command} {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{_format_list(elem['properties'])}\n"
+                )
             elif elem["type"] in {"ASDAbsorbingBoundary2D", "ASDAbsorbingBoundary3D"}:
                 values = [elem[key] for key in ("G", "v", "rho")]
                 if elem["type"] == "ASDAbsorbingBoundary2D":
@@ -2561,17 +2616,7 @@ def main():
                 if ts_tag not in ts_tags:
                     raise ValueError(f"pattern time_series tag {ts_tag} not found")
                 f.write(f"pattern Plain {pattern_tag} {ts_tag} {{\n")
-                if loads:
-                    load_map = {}
-                    for load in loads:
-                        node_id = load["node"]
-                        vec = load_map.setdefault(node_id, [0.0] * ndf)
-                        dof = load["dof"]
-                        if dof < 1 or dof > ndf:
-                            raise ValueError(f"load dof {dof} out of range 1..{ndf}")
-                        vec[dof - 1] += load["value"]
-                    for node_id, vec in load_map.items():
-                        f.write(f"  load {node_id} {' '.join(str(v) for v in vec)}\n")
+                _emit_plain_nodal_loads(f, loads, node_by_id, ndm, ndf, builder_ndf)
                 for elem_load in element_loads:
                     _emit_element_load(f, elem_load, ndm)
                 for sp in pattern.get("sp_constraints", []):
@@ -2738,21 +2783,9 @@ def main():
                                 f"pattern time_series tag {ts_tag} not found"
                             )
                         f.write(f"pattern Plain {pattern_tag} {ts_tag} {{\n")
-                        if stage_loads:
-                            load_map = {}
-                            for load in stage_loads:
-                                node_id = load["node"]
-                                vec = load_map.setdefault(node_id, [0.0] * ndf)
-                                dof = load["dof"]
-                                if dof < 1 or dof > ndf:
-                                    raise ValueError(
-                                        f"load dof {dof} out of range 1..{ndf}"
-                                    )
-                                vec[dof - 1] += load["value"]
-                            for node_id, vec in load_map.items():
-                                f.write(
-                                    f"  load {node_id} {' '.join(str(v) for v in vec)}\n"
-                                )
+                        _emit_plain_nodal_loads(
+                            f, stage_loads, node_by_id, ndm, ndf, builder_ndf
+                        )
                         for elem_load in stage_element_loads:
                             _emit_element_load(f, elem_load, ndm)
                         for sp in stage_pattern.get("sp_constraints", []):
@@ -2789,19 +2822,9 @@ def main():
                         active_constant_tag = next_constant_tag
                         next_constant_tag += 1
                         f.write(f"pattern Plain {active_constant_tag} Constant {{\n")
-                        constant_nodes = {}
-                        for load in stage_constants[0]:
-                            dof = int(load["dof"])
-                            if not 1 <= dof <= ndf:
-                                raise ValueError(
-                                    f"load dof {dof} out of range 1..{ndf}"
-                                )
-                            values = constant_nodes.setdefault(
-                                load["node"], [0.0] * ndf
-                            )
-                            values[dof - 1] += load["value"]
-                        for node_id, values in constant_nodes.items():
-                            f.write(f"  load {node_id} {' '.join(map(str, values))}\n")
+                        _emit_plain_nodal_loads(
+                            f, stage_constants[0], node_by_id, ndm, ndf, builder_ndf
+                        )
                         for element_load in stage_constants[1]:
                             _emit_element_load(f, element_load, ndm)
                         f.write("}\n")

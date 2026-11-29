@@ -23,6 +23,7 @@ struct ElementTypeTag:
     comptime Bearing = 31
     comptime LysmerTriangle = 32
     comptime ASDAbsorbingBoundary = 33
+    comptime PML = 34
 
 
 struct ElementLoadTypeTag:

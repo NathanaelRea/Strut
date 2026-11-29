@@ -5356,6 +5356,112 @@ class TclStrutBuilder:
         if not args:
             raise self._error("element type is required", "element", args)
         element_type = self._normalize_alias("element", args[0])
+        if (
+            element_type.upper() in {"PML", "PMLVISCOUS", "PML3D", "PML3DVISCOUS"}
+            and self._require_model("element", args)["ndm"] == 3
+        ):
+            if len(args) < 19 or args[12].lower() not in {"general", "box"}:
+                raise self._error(
+                    "3D PML expects eight nodes, an elastic material, thickness, and a General or Box geometry",
+                    "element",
+                    args,
+                )
+            if args[12].lower() == "general" and args[12] != "General":
+                raise self._error("3D PML General is case-sensitive", "element", args)
+            entry = {
+                "id": int(args[1]),
+                "type": "PML3DVISCOUS",
+                "nodes": list(map(int, args[2:10])),
+                "material": int(args[10]),
+                "thickness": float(args[11]),
+                "mesh": args[12].capitalize(),
+                "geometry": list(map(float, args[13:19])),
+            }
+            options = {
+                "-newmark": ("newmark", 4),
+                "-cp": ("wave_speed", 1),
+                "-m": ("exponent", 1),
+                "-r": ("reflection", 1),
+                "-alphabeta": ("stretch", 2),
+            }
+            index = 19
+            while index < len(args):
+                flag = args[index].lower()
+                if flag not in options or (
+                    flag == "-alphabeta" and args[index] != flag
+                ):
+                    raise self._error(
+                        f"unknown 3D PML option {args[index]}", "element", args
+                    )
+                key, count = options[flag]
+                values = list(map(float, args[index + 1 : index + 1 + count]))
+                if len(values) != count:
+                    raise self._error(
+                        f"3D PML {flag} requires {count} values", "element", args
+                    )
+                entry[key] = values[0] if count == 1 else values
+                index += count + 1
+            self.elements.append(entry)
+            return ""
+        if (
+            element_type.upper() in {"PMLVISCOUS", "PML2DVISCOUS"}
+            and self._require_model("element", args)["ndm"] == 2
+        ):
+            if len(args) < 20:
+                raise self._error(
+                    "2D viscous PML expects four nodes, three Newmark values and eleven properties",
+                    "element",
+                    args,
+                )
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": "PML2DVISCOUS",
+                    "nodes": list(map(int, args[2:6])),
+                    "newmark": list(map(float, args[6:9])),
+                    "properties": list(map(float, args[9:20])),
+                }
+            )
+            return ""
+        if (
+            element_type.upper() in {"PML", "PML2D", "PML2D_12", "PML2D_3", "PML2D_5"}
+            and self._require_model("element", args)["ndm"] == 2
+        ):
+            type_name = (
+                "PML2D" if element_type.upper() == "PML" else element_type.upper()
+            )
+            condensed = type_name in {"PML2D_3", "PML2D_5"}
+            properties_start = 6 if type_name == "PML2D" else 7
+            required = 7 if condensed else 11
+            if len(args) < properties_start + required:
+                raise self._error(
+                    f"{type_name} requires {required} properties", "element", args
+                )
+            properties = list(
+                map(
+                    float,
+                    args[
+                        properties_start : properties_start + (10 if condensed else 11)
+                    ],
+                )
+            )
+            if condensed:
+                young, poisson, density = properties[:3]
+                defaults = (
+                    1.25,
+                    0.001,
+                    math.sqrt(young / (2 * (1 + poisson) * density)),
+                )
+                properties.extend(defaults[len(properties) - 7 :])
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": type_name,
+                    "nodes": list(map(int, args[2:properties_start])),
+                    "properties": properties,
+                }
+            )
+            return ""
         if element_type in _ASD_BOUNDARY_ELEMENTS:
             is_3d = element_type == "ASDAbsorbingBoundary3D"
             fields = ("G", "v", "rho") if is_3d else ("G", "v", "rho", "thickness")

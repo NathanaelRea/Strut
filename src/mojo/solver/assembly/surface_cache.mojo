@@ -25,6 +25,7 @@ from materials.pressure_independ_multi_yield import (
 )
 from elements.continuum import ContinuumVector
 from elements.asd_absorbing_boundary import ASDAbsorbingBoundary, BoundaryVector
+from elements.pml import PMLElement, PMLProperties
 from elements.lysmer_triangle import LysmerTriangle, LysmerTriangleVector
 from elements.quad_up import QuadUPVector
 from elements.ssp_brick_up import BrickUPVector, SpatialVector
@@ -236,6 +237,8 @@ struct SurfaceAssemblyCache(Movable):
     var contact_index: List[Int]
     var contact_friction: Bool
     var quad_index: List[Int]
+    var pml_elements: List[PMLElement]
+    var pml_index: List[Int]
     var asd_boundaries: List[ASDAbsorbingBoundary]
     var asd_boundary_index: List[Int]
     var lysmer_triangles: List[LysmerTriangle]
@@ -257,6 +260,8 @@ struct SurfaceAssemblyCache(Movable):
         self.contact_index = []
         self.contact_friction = True
         self.quad_index = []
+        self.pml_elements = []
+        self.pml_index = []
         self.asd_boundaries = []
         self.asd_boundary_index = []
         self.lysmer_triangles = []
@@ -283,10 +288,36 @@ struct SurfaceAssemblyCache(Movable):
         self.contact_index.resize(len(elements), -1)
         self.up_quad_index.resize(len(elements), -1)
         self.up_brick_index.resize(len(elements), -1)
+        self.pml_index.resize(len(elements), -1)
         self.asd_boundary_index.resize(len(elements), -1)
         self.lysmer_triangle_index.resize(len(elements), -1)
         for e in indices:
             ref elem = elements[e]
+            if elem.type_tag == ElementTypeTag.PML:
+                var points: List[ContinuumVector] = []
+                for j in range(elem.node_count if elem.type != "PML2D_12" else 4):
+                    ref node = nodes[node_pool[node_offsets[e] + j]]
+                    points.append(ContinuumVector(node.x, node.y, node.z, 0.0))
+                self.pml_index[e] = len(self.pml_elements)
+                var properties = PMLProperties(fill=0.0)
+                var solid_material = ContinuumVector(0.0)
+                if elem.pml_3d_properties:
+                    ref material = materials[elem.material]
+                    solid_material = ContinuumVector(material.E, material.nu, material.rho, 0.0)
+                else:
+                    properties = elem.pml_properties.value()
+                self.pml_elements.append(
+                    PMLElement(
+                        e,
+                        points,
+                        properties,
+                        elem.type,
+                        elem.pml_history,
+                        elem.pml_3d_properties,
+                        solid_material,
+                    )
+                )
+                continue
             if elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary:
                 var points: List[ContinuumVector] = []
                 for j in range(elem.node_count):

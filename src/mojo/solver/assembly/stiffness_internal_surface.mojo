@@ -433,6 +433,13 @@ def _compute_surface_element(
         var local_force = cache.evaluate_contact(e, u, tangent, flat)
         for a in range(elem.dof_count):
             force[unsafe_offset=a] = local_force[a]
+    elif elem.type_tag == ElementTypeTag.PML:
+        ref entry = cache.pml_elements[cache.pml_index[e]]
+        var local_force = entry.force(u, dofs, dof_offset, history=True)
+        for a in range(entry.dofs):
+            force[unsafe_offset=a] = local_force[a]
+        if tangent:
+            flat = entry.tangent.copy()
     elif elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary:
         var local_force = cache.evaluate_asd_boundary(e, dof_offset, dofs, u, tangent, flat)
         for a in range(elem.dof_count):
@@ -744,6 +751,17 @@ def _assemble_surface_element(
                 K[row][_elem_dof(elem, j)] += flat[i * elem.dof_count + j]
         return
 
+    if elem.type_tag == ElementTypeTag.PML:
+        ref entry = shell_cache.pml_elements[shell_cache.pml_index[e]]
+        var dof_map: List[Int] = []
+        for i in range(entry.dofs):
+            dof_map.append(_elem_dof(elem, i))
+        var force = entry.force(u, dof_map, 0)
+        for i in range(entry.dofs):
+            F_int[dof_map[i]] += force[i]
+            for j in range(entry.dofs):
+                K[dof_map[i]][dof_map[j]] += entry.tangent[entry.dofs * i + j]
+        return
     if elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary:
         var dof_map: List[Int] = []
         for i in range(elem.dof_count):
