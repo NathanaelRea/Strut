@@ -65,15 +65,24 @@ def append_recorder_row(mut output: String, value: Float64):
     row.finish(output)
 
 
+def append_selected_recorder_row(
+    mut output: String, values: Span[Float64, _], dofs: List[Int], offset: Int, count: Int
+):
+    var row = RecorderRow()
+    if count <= 0:
+        for i in range(len(values)):
+            row.append_value(output, values[i], i > 0)
+    else:
+        for i in range(count):
+            var index = dofs[offset + i] - 1
+            var value = values[index] if 0 <= index and index < len(values) else 0.0
+            row.append_value(output, value, i > 0)
+    row.finish(output)
+
+
 def append_recorder_row(
     mut output: String, values: List[Float64], dofs: List[Int], offset: Int, count: Int
 ):
-    if count <= 0:
-        append_recorder_row(output, values)
-        return
-    var row = RecorderRow()
-    for i in range(count):
-        var index = dofs[offset + i] - 1
-        var value = values[index] if 0 <= index and index < len(values) else 0.0
-        row.append_value(output, value, i > 0)
-    row.finish(output)
+    append_selected_recorder_row(
+        output, Span(unsafe_ptr=values.unsafe_ptr(), length=len(values)), dofs, offset, count
+    )

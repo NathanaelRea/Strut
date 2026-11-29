@@ -1304,6 +1304,7 @@ def _zero_length_element_force_global(
     elem_uniaxial_counts: List[Int],
     elem_uniaxial_state_ids: List[Int],
     velocity: List[Float64] = List[Float64](),
+    use_bilin_trial: Bool = False,
 ) raises -> List[Float64]:
     var node1 = nodes[elem.node_index_1]
     var node2 = nodes[elem.node_index_2]
@@ -1326,7 +1327,9 @@ def _zero_length_element_force_global(
         False,
     )
     var dof_map = _elem_dof_map(elem)
-    var ug = _gather_element_u(dof_map, u)
+    var ug: List[Float64] = []
+    if not use_bilin_trial:
+        ug = _gather_element_u(dof_map, u)
     var f_elem: List[Float64] = []
     f_elem.resize(elem.dof_count, 0.0)
     var offset = elem_uniaxial_offsets[elem_index]
@@ -1348,17 +1351,17 @@ def _zero_length_element_force_global(
         return f_elem^
     for m in range(count):
         var row = _zero_length_row(_elem_dir(elem, m), ndm, ndf, trans)
-        var strain = 0.0
-        var rate = 0.0
-        for i in range(elem.dof_count):
-            strain += row[i] * ug[i]
-            if len(velocity) == len(u):
-                rate += row[i] * velocity[dof_map[i]]
         var state_index = elem_uniaxial_state_ids[offset + m]
-        var def_index = uniaxial_state_defs[state_index]
-        var mat_def = uniaxial_defs[def_index]
         ref state = uniaxial_states[state_index]
-        uniaxial_set_trial_strain_rate(mat_def, state, strain, rate, 0.0)
+        if not use_bilin_trial:
+            var strain = 0.0
+            var rate = 0.0
+            for i in range(elem.dof_count):
+                strain += row[i] * ug[i]
+                if len(velocity) == len(u):
+                    rate += row[i] * velocity[dof_map[i]]
+            var mat_def = uniaxial_defs[uniaxial_state_defs[state_index]]
+            uniaxial_set_trial_strain_rate(mat_def, state, strain, rate, 0.0)
         for i in range(elem.dof_count):
             f_elem[i] += row[i] * state.sig_t
     return f_elem^
@@ -3498,6 +3501,7 @@ def _element_force_global_for_recorder(
     layered_shell_sections: List[LayeredShellSectionDef],
     mut frame3d: Frame3dAssemblyScratch,
     velocity: List[Float64] = List[Float64](),
+    use_bilin_trial: Bool = False,
 ) raises -> List[Float64]:
     if elem.type_tag == ElementTypeTag.Continuum:
         return surface.continuum.resisting_force(elem_index, u)
@@ -3686,6 +3690,7 @@ def _element_force_global_for_recorder(
             elem_uniaxial_counts,
             elem_uniaxial_state_ids,
             velocity=velocity,
+            use_bilin_trial=use_bilin_trial,
         )
     if elem.type_tag == ElementTypeTag.TwoNodeLink:
         return _two_node_link_element_force_global(

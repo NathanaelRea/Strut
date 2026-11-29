@@ -1,3 +1,4 @@
+from elements.beam2d import beam2d_pdelta_global_internal_force_array
 from elements.force_beam_column2d import force_beam_column2d_initial_global_stiffness
 from elements.force_beam_column2d import elastic_beam_column2d_global_tangent_and_internal
 from std.collections import List
@@ -443,11 +444,16 @@ def _assemble_frame2d_native_soa_indices[
                 if elem_geom_tags[e] == GeomTransfTag.PDelta:
                     # Basic forces first, as ElasticBeam2d does: K*u cancels large
                     # terms on nearly released, axially rigid members.
-                    var f_elem = beam2d_pdelta_global_internal_force(
+                    var f_elem = beam2d_pdelta_global_internal_force_array(
                         sec.E, sec.A, sec.I, x1, y1, x2, y2, u_elem6
                     )
                     for a in range(6):
-                        F_int[dof_map6[a]] += f_elem[a] - f_load_global[a]
+                        f_elem[a] -= f_load_global[a]
+                        F_int[dof_map6[a]] += f_elem[a]
+                    if len(force_beam_column2d_scratch.recorder_force_slots) > 0:
+                        var slot = force_beam_column2d_scratch.recorder_force_slots[e]
+                        if slot >= 0:
+                            force_beam_column2d_scratch.recorder_forces[slot] = f_elem^
                 else:
                     for a in range(6):
                         F_int[dof_map6[a]] += (

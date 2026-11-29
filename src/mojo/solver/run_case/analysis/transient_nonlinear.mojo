@@ -26,10 +26,12 @@ from solver.assembly.shell_mass import (
     add_shell_mass_sparse,
     shell_excitation_mass,
 )
+from solver.run_case.recorder_text import append_selected_recorder_row
 from solver.run_case.analysis.transient_state import TransientRecorderPlan, TransientState
 from solver.run_case.analysis.transient_integrator import KRAlphaOperators, TransientIntegrator
 from std.algorithm import vectorize
 from std.collections import Dict, List
+from std.memory import bitcast
 from elements import (
     ForceBeamColumn2dScratch,
     invalidate_force_beam_column2d_load_cache,
@@ -182,6 +184,7 @@ from tag_types import (
     NumbererTag,
     ElementTypeTag,
     AnalysisTypeTag,
+    GeomTransfTag,
     IntegratorTypeTag,
     NonlinearAlgorithmMode,
     NonlinearTestTypeTag,
@@ -189,6 +192,32 @@ from tag_types import (
     RecorderTypeTag,
     UniMaterialTypeTag,
 )
+
+
+def _can_record_trial_reactions(
+    elements: List[ElementInput], uniaxial_defs: List[UniMaterialDef]
+) -> Bool:
+    # These assembly paths use the same force before and after commit at an
+    # unchanged displacement. Other elements may depend on history advanced
+    # by commit, or on velocity that a recorder-only sweep does not supply.
+    for elem in elements:
+        if elem.type_tag == ElementTypeTag.ElasticBeamColumn2d:
+            if elem.geom_tag != GeomTransfTag.PDelta:
+                return False
+        elif elem.type_tag != ElementTypeTag.Truss and elem.type != "zeroLength":
+            return False
+    for material in uniaxial_defs:
+        if (
+            (
+                material.mat_type != UniMaterialTypeTag.Elastic
+                and material.mat_type != UniMaterialTypeTag.Bilin
+            )
+            or (material.mat_type == UniMaterialTypeTag.Elastic and material.p1 != 0.0)
+            or material.fatigue.enabled
+            or material.strain_limits
+        ):
+            return False
+    return True
 
 
 @always_inline
@@ -358,6 +387,7 @@ def _transient_residual(
     mut asm_dof_map12: List[Int],
     mut asm_u_elem6: List[Float64],
     mut F_int_full: List[Float64],
+    mut F_int_probe: List[Float64],
     mut F_zero_length_damp: List[Float64],
     mut mpc_force_work: List[Float64],
     mut runtime_metrics: RuntimeProfileMetrics,
@@ -382,7 +412,6 @@ def _transient_residual(
             mpc_coeff_pool,
             len(mats.supports.dofs) > 0,
         )
-    var F_int = List[Float64]()
     if assemble_tangent:
         var no_events = String()
         var no_comma = False
@@ -461,7 +490,7 @@ def _transient_residual(
             domain_time=t,
         )
     else:
-        F_int = assemble_internal_forces_typed_soa(
+        F_int_probe = assemble_internal_forces_typed_soa(
             typed_nodes,
             typed_elements,
             node_x,
@@ -560,7 +589,7 @@ def _transient_residual(
     else:
         for i in range(free_count):
             F_zero_length_damp_f[i] = 0.0
-    ref raw_force = (Pointer(to=F_int_full) if assemble_tangent else Pointer(to=F_int))[]
+    ref raw_force = (Pointer(to=F_int_full) if assemble_tangent else Pointer(to=F_int_probe))[]
     if has_transformation_mpc:
         _collapse_vector_by_mpc_into(
             raw_force, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool, mpc_force_work
@@ -2144,10 +2173,40 @@ def run_transient_nonlinear(
 
     var recorder_plan = TransientRecorderPlan(recorders, transient_state)
     var record_reactions = _has_recorder_type(recorders, RecorderTypeTag.NodeReaction)
+    var can_record_trial_reactions = (
+        standard_newmark
+        and record_reactions
+        and not has_zero_length_dampers
+        and _can_record_trial_reactions(typed_elements, uniaxial_defs)
+    )
+    var can_record_bilin_trial = can_record_trial_reactions and ndm == 2 and ndf == 3
+    var bilin_trial_elements: List[Bool] = []
+    var F_int_probe: List[Float64] = []
     var record_any_element_force = _has_recorder_type(
         recorders, RecorderTypeTag.ElementForce
     ) or _has_recorder_type(recorders, RecorderTypeTag.EnvelopeElementForce)
     var elem_count = len(typed_elements)
+    if can_record_bilin_trial:
+        bilin_trial_elements.resize(elem_count, False)
+        for e in zero_length_elem_indices:
+            ref elem = typed_elements[e]
+            if (
+                elem.type != "zeroLength"
+                or typed_nodes[elem.node_index_1].has_z
+                or typed_nodes[elem.node_index_2].has_z
+                or elem.dir_count != elem_uniaxial_counts[e]
+            ):
+                continue
+            var is_bilin = True
+            for m in range(elem_uniaxial_counts[e]):
+                var state_id = elem_uniaxial_state_ids[elem_uniaxial_offsets[e] + m]
+                if (
+                    uniaxial_defs[uniaxial_state_defs[state_id]].mat_type
+                    != UniMaterialTypeTag.Bilin
+                ):
+                    is_bilin = False
+                    break
+            bilin_trial_elements[e] = is_bilin
     var elem_force_cached: List[Bool] = []
     var elem_force_values: List[List[Float64]] = []
     if record_any_element_force:
@@ -2259,6 +2318,26 @@ def run_transient_nonlinear(
                     abort("recorder element not found")
                 var elem_index = elem_id_to_index[elem_id]
                 recorder_element_indices.append(elem_index)
+                if (
+                    standard_newmark
+                    and ndm == 2
+                    and ndf == 3
+                    and rec.type_tag == RecorderTypeTag.ElementForce
+                    and transient_state.stage >= rec.start_stage
+                    and transient_state.stage < rec.end_stage
+                    and elem_type_tags[elem_index] == ElementTypeTag.ElasticBeamColumn2d
+                    and elem_geom_tags[elem_index] == GeomTransfTag.PDelta
+                    and elem_uniaxial_counts[elem_index] == 0
+                ):
+                    if len(force_beam_column2d_scratch.recorder_force_slots) == 0:
+                        force_beam_column2d_scratch.recorder_force_slots.resize(elem_count, -1)
+                    if force_beam_column2d_scratch.recorder_force_slots[elem_index] < 0:
+                        force_beam_column2d_scratch.recorder_force_slots[elem_index] = len(
+                            force_beam_column2d_scratch.recorder_forces
+                        )
+                        force_beam_column2d_scratch.recorder_forces.append(
+                            Array[Float64, 6](fill=0.0)
+                        )
                 if (
                     rec.type_tag != RecorderTypeTag.SectionForce
                     and rec.type_tag != RecorderTypeTag.SectionDeformation
@@ -2582,6 +2661,7 @@ def run_transient_nonlinear(
 
         var converged = False
         var reaction_internal_current = False
+        var reaction_probe_current = False
         var attempt_algorithm_tag = primary_algorithm_tag
         var attempt_algorithm_mode = primary_algorithm_mode
         var attempt_line_search = primary_line_search
@@ -2618,6 +2698,7 @@ def run_transient_nonlinear(
                 attempt_broyden_count = retry_broyden_counts[attempt]
                 attempt_krylov_max_dim = default_krylov_max_dim(retry_krylov_max_dims[attempt])
                 reaction_internal_current = False
+                reaction_probe_current = False
 
             var test_options = retry_test_optionss[attempt]
             var test_state = ConvergenceTestState()
@@ -3275,7 +3356,12 @@ def run_transient_nonlinear(
 
                 if standard_newmark:
                     for i in range(free_count):
-                        u_f[i] += du_f[i]
+                        var previous = u_f[i]
+                        u_f[i] = previous + du_f[i]
+                        if reaction_probe_current:
+                            reaction_probe_current = bitcast[DType.uint64](u_f[i]) == bitcast[
+                                DType.uint64
+                            ](previous)
                         if incremental_newmark:
                             v_trial[i] += a1 * du_f[i]
                             a_trial[i] += a0 * du_f[i]
@@ -3440,6 +3526,7 @@ def run_transient_nonlinear(
                         asm_dof_map12,
                         asm_u_elem6,
                         F_int,
+                        F_int_probe,
                         F_zero_length_damp,
                         mpc_force_work,
                         runtime_metrics,
@@ -3447,6 +3534,9 @@ def run_transient_nonlinear(
                     if bearing_update_failed(bearing_state_ids, uniaxial_states):
                         break
                     assembled_at_trial = reuse_updated_assembly
+                    reaction_probe_current = (
+                        can_record_trial_reactions and not reuse_updated_assembly
+                    )
                     var search = LineSearch(
                         attempt_line_search,
                         line_search
@@ -3572,12 +3662,14 @@ def run_transient_nonlinear(
                             asm_dof_map12,
                             asm_u_elem6,
                             F_int,
+                            F_int_probe,
                             F_zero_length_damp,
                             mpc_force_work,
                             runtime_metrics,
                         )
                         if bearing_update_failed(bearing_state_ids, uniaxial_states):
                             break
+                        reaction_probe_current = can_record_trial_reactions
                         search.evaluate(du_f, R_f, free_count)
                     for i in range(free_count):
                         du_f[i] *= search.solution_eta
@@ -3989,70 +4081,75 @@ def run_transient_nonlinear(
                     mpc_coeff_pool,
                 )
         var F_int_reaction: List[Float64] = []
-        var use_solver_internal_for_reaction = False
-        if record_reactions:
-            if reaction_internal_current and len(shell_cache.shell.nonlinear) == 0:
-                use_solver_internal_for_reaction = True
-            else:
-                F_int_reaction = assemble_internal_forces_typed_soa(
-                    typed_nodes,
-                    typed_elements,
-                    node_x,
-                    node_y,
-                    node_z,
-                    elem_dof_offsets,
-                    elem_dof_pool,
-                    elem_node_offsets,
-                    elem_node_pool,
-                    elem_primary_material_ids,
-                    elem_type_tags,
-                    elem_geom_tags,
-                    elem_section_ids,
-                    elem_integration_tags,
-                    elem_num_int_pts,
-                    elem_area,
-                    elem_thickness,
-                    frame2d_elem_indices,
-                    frame3d_elem_indices,
-                    truss_elem_indices,
-                    zero_length_elem_indices,
-                    two_node_link_elem_indices,
-                    zero_length_section_elem_indices,
-                    quad_elem_indices,
-                    shell_elem_indices,
-                    active_element_load_state.element_loads,
-                    active_element_load_state.elem_load_offsets,
-                    active_element_load_state.elem_load_pool,
-                    1.0,
-                    typed_sections_by_id,
-                    typed_materials_by_id,
-                    id_to_index,
-                    node_count,
-                    ndf,
-                    ndm,
-                    u,
-                    uniaxial_defs,
-                    uniaxial_state_defs,
-                    uniaxial_states,
-                    elem_uniaxial_offsets,
-                    elem_uniaxial_counts,
-                    elem_uniaxial_state_ids,
-                    force_basic_offsets,
-                    force_basic_counts,
-                    force_basic_q,
-                    fiber_section_defs,
-                    fiber_section_cells,
-                    fiber_section_index_by_id,
-                    fiber_section3d_defs,
-                    fiber_section3d_cells,
-                    fiber_section3d_index_by_id,
-                    layered_shell_section_defs,
-                    shell_cache,
-                    force_beam_column2d_scratch,
-                    force_beam_column3d_scratch,
-                )
-                if len(mats.updating_shell_masses) > 0:
-                    _update_nonlinear_shell_mass(mats, shell_cache, u)
+        var use_solver_internal_for_reaction = (
+            record_reactions and reaction_internal_current and len(shell_cache.shell.nonlinear) == 0
+        )
+        var use_probe_for_reaction = reaction_probe_current and not use_solver_internal_for_reaction
+        if record_reactions and not use_solver_internal_for_reaction and not use_probe_for_reaction:
+            F_int_reaction = assemble_internal_forces_typed_soa(
+                typed_nodes,
+                typed_elements,
+                node_x,
+                node_y,
+                node_z,
+                elem_dof_offsets,
+                elem_dof_pool,
+                elem_node_offsets,
+                elem_node_pool,
+                elem_primary_material_ids,
+                elem_type_tags,
+                elem_geom_tags,
+                elem_section_ids,
+                elem_integration_tags,
+                elem_num_int_pts,
+                elem_area,
+                elem_thickness,
+                frame2d_elem_indices,
+                frame3d_elem_indices,
+                truss_elem_indices,
+                zero_length_elem_indices,
+                two_node_link_elem_indices,
+                zero_length_section_elem_indices,
+                quad_elem_indices,
+                shell_elem_indices,
+                active_element_load_state.element_loads,
+                active_element_load_state.elem_load_offsets,
+                active_element_load_state.elem_load_pool,
+                1.0,
+                typed_sections_by_id,
+                typed_materials_by_id,
+                id_to_index,
+                node_count,
+                ndf,
+                ndm,
+                u,
+                uniaxial_defs,
+                uniaxial_state_defs,
+                uniaxial_states,
+                elem_uniaxial_offsets,
+                elem_uniaxial_counts,
+                elem_uniaxial_state_ids,
+                force_basic_offsets,
+                force_basic_counts,
+                force_basic_q,
+                fiber_section_defs,
+                fiber_section_cells,
+                fiber_section_index_by_id,
+                fiber_section3d_defs,
+                fiber_section3d_cells,
+                fiber_section3d_index_by_id,
+                layered_shell_section_defs,
+                shell_cache,
+                force_beam_column2d_scratch,
+                force_beam_column3d_scratch,
+            )
+            if len(mats.updating_shell_masses) > 0:
+                _update_nonlinear_shell_mass(mats, shell_cache, u)
+        var recorder_forces_current = standard_newmark and (
+            record_reactions or reaction_internal_current
+        )
+        ref cached_beam_slots = force_beam_column2d_scratch.recorder_force_slots
+        ref cached_beam_forces = force_beam_column2d_scratch.recorder_forces
         if record_any_element_force:
             for i in range(elem_count):
                 elem_force_cached[i] = False
@@ -4151,6 +4248,20 @@ def run_transient_nonlinear(
                 var elem_file_index_offset = recorder_element_file_index_offsets[r]
                 for eidx in range(rec.element_count):
                     var elem_index = recorder_element_indices[elem_index_offset + eidx]
+                    if recorder_forces_current and len(cached_beam_slots) > 0:
+                        var beam_slot = cached_beam_slots[elem_index]
+                        if beam_slot >= 0:
+                            ref force = cached_beam_forces[beam_slot]
+                            append_selected_recorder_row(
+                                transient_output_buffers[
+                                    recorder_element_file_indices[elem_file_index_offset + eidx]
+                                ],
+                                Span(unsafe_ptr=force.unsafe_ptr(), length=6),
+                                recorder_dofs_pool,
+                                rec.dof_offset,
+                                rec.dof_count,
+                            )
+                            continue
                     if not elem_force_cached[elem_index]:
                         var elem = typed_elements[elem_index].copy()
                         if elem.type_tag == ElementTypeTag.ForceBeamColumn2d and (
@@ -4204,6 +4315,9 @@ def run_transient_nonlinear(
                                 layered_shell_section_defs,
                                 force_beam_column3d_scratch,
                                 velocity=v,
+                                use_bilin_trial=recorder_forces_current
+                                and can_record_bilin_trial
+                                and bilin_trial_elements[elem_index],
                             )
                         elem_force_cached[elem_index] = True
                     _append_recorder_row(
@@ -4288,18 +4402,31 @@ def run_transient_nonlinear(
                 for eidx in range(rec.element_count):
                     var elem_index = recorder_element_indices[elem_index_offset + eidx]
                     var elem = typed_elements[elem_index].copy()
-                    var values = _element_deformation_for_recorder(
-                        elem_index,
-                        elem,
-                        ndf,
-                        u,
-                        typed_nodes,
-                        uniaxial_defs,
-                        uniaxial_state_defs,
-                        uniaxial_states,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_state_ids,
-                    )
+                    var values: List[Float64]
+                    if (
+                        recorder_forces_current
+                        and can_record_bilin_trial
+                        and bilin_trial_elements[elem_index]
+                    ):
+                        var offset = elem_uniaxial_offsets[elem_index]
+                        values = List[Float64](capacity=elem.dir_count)
+                        for m in range(elem.dir_count):
+                            values.append(
+                                uniaxial_states[elem_uniaxial_state_ids[offset + m]].eps_t
+                            )
+                    else:
+                        values = _element_deformation_for_recorder(
+                            elem_index,
+                            elem,
+                            ndf,
+                            u,
+                            typed_nodes,
+                            uniaxial_defs,
+                            uniaxial_state_defs,
+                            uniaxial_states,
+                            elem_uniaxial_offsets,
+                            elem_uniaxial_state_ids,
+                        )
                     _append_recorder_row(
                         transient_output_buffers,
                         recorder_element_file_indices[elem_file_index_offset + eidx],
@@ -4328,6 +4455,13 @@ def run_transient_nonlinear(
                         for e in shell_cache.sfi_wall_indices:
                             elem_force_cached[e] = False
                     sfi_reactions_updated = True
+                ref internal_forces = (
+                    Pointer(to=F_int) if use_solver_internal_for_reaction else (
+                        Pointer(to=F_int_probe) if use_probe_for_reaction else Pointer(
+                            to=F_int_reaction
+                        )
+                    )
+                )[]
                 var node_dof_index_offset = recorder_node_dof_index_offsets[r]
                 var node_file_index_offset = recorder_node_file_index_offsets[r]
                 for nidx in range(rec.node_count):
@@ -4336,9 +4470,7 @@ def run_transient_nonlinear(
                     var dof_index_base = node_dof_index_offset + nidx * rec.dof_count
                     for j in range(rec.dof_count):
                         var dof_index = recorder_node_dof_indices[dof_index_base + j]
-                        var internal_force = F_int[
-                            dof_index
-                        ] if use_solver_internal_for_reaction else F_int_reaction[dof_index]
+                        var internal_force = internal_forces[dof_index]
                         values[j] = internal_force - F_ext_step[dof_index]
                     _append_recorder_row(
                         transient_output_buffers,

@@ -372,7 +372,7 @@ def beam2d_pdelta_global_stiffness(
     )
 
 
-def beam2d_pdelta_global_internal_force(
+def beam2d_pdelta_global_internal_force_array(
     E: Float64,
     A: Float64,
     I: Float64,
@@ -381,7 +381,7 @@ def beam2d_pdelta_global_internal_force(
     x2: Float64,
     y2: Float64,
     u: List[Float64],
-) -> List[Float64]:
+) -> Array[Float64, 6]:
     var dx = x2 - x1
     var dy = y2 - y1
     var L = hypot(dx, dy)
@@ -405,7 +405,25 @@ def beam2d_pdelta_global_internal_force(
     var transverse_i = -s * u[0] + c * u[1]
     var transverse_j = -s * u[3] + c * u[4]
     var shear = (m_i + m_j) / L + (transverse_i - transverse_j) * N / L
-    return _beam2d_transform_force_local_to_global(c, s, [-N, shear, m_i, N, -shear, m_j])
+    var local_force: Array[Float64, 6] = [-N, shear, m_i, N, -shear, m_j]
+    return _beam2d_transform_force_local_to_global_array(c, s, local_force)
+
+
+def beam2d_pdelta_global_internal_force(
+    E: Float64,
+    A: Float64,
+    I: Float64,
+    x1: Float64,
+    y1: Float64,
+    x2: Float64,
+    y2: Float64,
+    u: List[Float64],
+) -> List[Float64]:
+    var force = beam2d_pdelta_global_internal_force_array(E, A, I, x1, y1, x2, y2, u)
+    var result = List[Float64](capacity=6)
+    for i in range(6):
+        result.append(force[i])
+    return result^
 
 
 def beam2d_corotational_global_tangent_and_internal(
