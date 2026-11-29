@@ -95,3 +95,10 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect:** Commit saves the steel response, strength reduction, and failure flag. It leaves the committed rainflow counters at their initial values, so a revert discards counted cycles while retaining the last committed yield-strength reduction.
 - **Strut:** reproduces the counter reset and retained reduction.
 - **Tests:** `strut_parity_material_steel02_fatigue` covers cyclic strength deterioration.
+
+## ConfinedConcrete01 can keep the committed response at the envelope endpoint
+
+- **Source:** `material/uniaxial/ConfinedConcrete01.cpp:1028–1041`.
+- **Effect:** The interpolation search uses a strict strain comparison. A trial at the final envelope sample, or in the interval between the last sample and the cutoff strain, can retain the stress and tangent restored at the start of the trial.
+- **Strut:** reproduces the strict interpolation comparison and the cutoff.
+- **Tests:** `strut_parity_material_confined_concrete01` exercises the generated envelope and cyclic unloading.

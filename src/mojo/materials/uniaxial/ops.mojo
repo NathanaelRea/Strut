@@ -32,6 +32,7 @@ from materials.uniaxial.concrete_cm import ConcreteCMTrial
 from materials.uniaxial.mod_imk_pinching import ModIMKPinchingParameters
 from materials.uniaxial.steel_brb import SteelBRBBranch
 from materials.uniaxial.steel_mpf import SteelMPFPoint
+from materials.uniaxial.confined_concrete01_trial import confined_concrete01_set_trial
 from materials.uniaxial.steel02 import _steel02_set_trial, steel02_set_trial_at_yield
 from materials.uniaxial.steel01_thermal import steel01_thermal_set_trial
 from materials.uniaxial.tz_simple1 import tz_simple1_set_trial
@@ -235,6 +236,9 @@ def _set_trial_component(
         return
     if mat_def.mat_type == UniMaterialTypeTag.Concrete01:
         uniaxial_set_trial_strain_concrete01(mat_def, state, eps)
+        return
+    if mat_def.mat_type == UniMaterialTypeTag.ConfinedConcrete01:
+        confined_concrete01_set_trial(mat_def, state, eps)
         return
     if mat_def.mat_type == UniMaterialTypeTag.Steel02Fatigue:
         var fatigue = state.steel02_fatigue[0]

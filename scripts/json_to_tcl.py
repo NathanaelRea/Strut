@@ -1442,6 +1442,15 @@ def main():
                 f.write(
                     f"uniaxialMaterial RambergOsgoodSteel {mat['id']} {_format_list(values)}\n"
                 )
+            elif mat["type"] == "ConfinedConcrete01":
+                args = params["args"]
+                tokens = " ".join(
+                    str(int(value))
+                    if i and args[i - 1] == "-maxNumIter"
+                    else str(value)
+                    for i, value in enumerate(args)
+                )
+                f.write(f"uniaxialMaterial ConfinedConcrete01 {mat['id']} {tokens}\n")
             elif mat["type"] == "SteelBRB":
                 keys = (
                     "E",

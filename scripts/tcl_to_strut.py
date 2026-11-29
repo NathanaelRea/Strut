@@ -1250,6 +1250,10 @@ class TclStrutBuilder:
             return params["values"][1]
         if mat_type == "RambergOsgoodSteel":
             return params["E0"]
+        if mat_type == "ConfinedConcrete01":
+            strength, elastic_modulus = params["args"][1:3]
+            factor = min(1.17, max(1.0, 1.17 - 0.17 * (abs(strength) - 20) / 80))
+            return factor * elastic_modulus
         if mat_type == "Steel02Fatigue":
             return params["values"][1]
         if mat_type == "SteelBRB":
@@ -4311,6 +4315,23 @@ class TclStrutBuilder:
                     args,
                 )
             params = dict(zip(("Fy", "E0", "a", "n"), map(float, args[2:6])))
+        elif mat_type == "ConfinedConcrete01":
+            if len(args) < 13:
+                raise self._error(
+                    "ConfinedConcrete01 requires section, concrete, and reinforcement arguments",
+                    "uniaxialMaterial",
+                    args,
+                )
+            tokens = [args[2]]
+            for token in args[3:]:
+                if tokens[-1] == "-maxNumIter":
+                    tokens.append(int(token))
+                    continue
+                try:
+                    tokens.append(float(token))
+                except ValueError:
+                    tokens.append(token)
+            params = {"args": tokens}
         elif mat_type == "Steel02Fatigue":
             if len(args) - 2 not in (9, 12, 16, 17):
                 raise self._error(

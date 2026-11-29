@@ -237,6 +237,7 @@ struct UniMaterialTypeTag:
     comptime ModIMKPinching = 43
     comptime SteelBRB = 44
     comptime Steel02Fatigue = 45
+    comptime ConfinedConcrete01 = 46
 
 
 struct NonlinearAlgorithmMode:

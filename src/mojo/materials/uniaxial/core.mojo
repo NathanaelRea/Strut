@@ -696,6 +696,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
 
         if (
             mat_def.mat_type == UniMaterialTypeTag.Concrete01
+            or mat_def.mat_type == UniMaterialTypeTag.ConfinedConcrete01
             or mat_def.mat_type == UniMaterialTypeTag.Steel01Thermal
         ):
             self.unload_slope_c = tangent
@@ -984,6 +985,8 @@ def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
         return mat_def.p0
     if mat_def.mat_type == UniMaterialTypeTag.RambergOsgoodSteel:
         return mat_def.p1
+    if mat_def.mat_type == UniMaterialTypeTag.ConfinedConcrete01:
+        return mat_def.p0
     if mat_def.mat_type == UniMaterialTypeTag.SteelBRB:
         return mat_def.p0
     if mat_def.mat_type == UniMaterialTypeTag.SteelMP:

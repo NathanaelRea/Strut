@@ -32,6 +32,7 @@ from elements.multi_fp_2d import MultiFP2dParameters, MultiFPGeometry
 from elements.rubber_bearing import RubberBearingParameters
 from elements.mvlem import MVLEMFiber, MVLEMGeometry
 from json_native import JsonDocument, JsonValueTag
+from solver.run_case.confined_concrete_input import read_confined_concrete
 from materials.uniaxial.core import UniMaterialDef
 from materials.uniaxial.reinforcing_steel import ReinforcingSteelHistory
 from materials.uniaxial.pinching4 import Pinching4History
@@ -2348,6 +2349,8 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
             _required_material_param(doc, params, "a"),
             _required_material_param(doc, params, "n"),
         )
+    if kind == "ConfinedConcrete01":
+        return read_confined_concrete(doc, params)
     if kind == "Steel02Fatigue":
         var node = _json_require_key(doc, params, "values")
         var count = _json_expect_array_len(doc, node, "Steel02Fatigue values")
@@ -4225,6 +4228,7 @@ def parse_case_input_native_from_source(
                 or parsed.type == "ModIMKPinching"
                 or parsed.type == "Bilin02"
                 or parsed.type == "RambergOsgoodSteel"
+                or parsed.type == "ConfinedConcrete01"
                 or parsed.type == "Steel02Fatigue"
                 or parsed.type == "SteelBRB"
                 or parsed.type == "SteelMP"
