@@ -78,6 +78,7 @@ from solver.run_case.helpers import (
     _enforce_mpc_values,
     _format_values_line,
     _has_recorder_type,
+    _solid_response_for_recorder,
     _section_response_for_recorder,
     _write_run_progress,
     _write_run_progress_throttled,
@@ -2401,21 +2402,28 @@ def run_case_input(
                 rec.type_tag == RecorderTypeTag.QuadStress
                 or rec.type_tag == RecorderTypeTag.QuadStrain
                 or rec.type_tag == RecorderTypeTag.QuadState
+                or rec.type_tag == RecorderTypeTag.SfiWallResponse
             ):
                 for eidx in range(rec.element_count):
                     var elem_id = recorder_elements_pool[rec.element_offset + eidx]
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var e = elem_id_to_index[elem_id]
-                    var values = shell_cache.record_quad(
+                    var values = _solid_response_for_recorder(
                         e,
-                        rec.integration_point,
-                        rec.type_tag == RecorderTypeTag.QuadStress,
-                        rec.stress_components,
+                        typed_elements[e],
+                        rec,
                         elem_dof_offsets[e],
                         elem_dof_pool,
                         u,
-                        rec.type_tag == RecorderTypeTag.QuadState,
+                        shell_cache,
+                        typed_nodes,
+                        typed_sections_by_id,
+                        layered_shell_section_defs,
+                        uniaxial_defs,
+                        uniaxial_states,
+                        elem_uniaxial_offsets,
+                        elem_uniaxial_state_ids,
                     )
                     var file_path = output_file_path(
                         out_dir, rec.output + "_ele" + String(elem_id) + ".out"
@@ -2454,7 +2462,8 @@ def run_case_input(
                         force_basic_offsets,
                         force_basic_counts,
                         force_basic_q,
-                        shell_cache.continuum,
+                        shell_cache,
+                        layered_shell_section_defs,
                         frame3d_scratch,
                     )
                     var line = _format_values_line(f_elem)
@@ -2598,7 +2607,8 @@ def run_case_input(
                         force_basic_offsets,
                         force_basic_counts,
                         force_basic_q,
-                        shell_cache.continuum,
+                        shell_cache,
+                        layered_shell_section_defs,
                         frame3d_scratch,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"

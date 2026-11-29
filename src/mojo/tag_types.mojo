@@ -145,6 +145,7 @@ struct RecorderTypeTag:
     comptime ContactFrictionForce = 21
     comptime ContactScalarForce = 22
     comptime ContactPrimaryForce = 23
+    comptime SfiWallResponse = 24
 
 
 struct TimeSeriesTypeTag:

@@ -2148,6 +2148,16 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 ref definition = material.drucker_prager.value()
                 if elem.type != "stdBrick" or definition.bulk <= 0.0 or definition.shear <= 0.0:
                     abort("DruckerPrager requires stdBrick and positive elastic moduli")
+            elif material.pimy_index >= 0 or material.pdmy_index >= 0:
+                if material.type == "InitialStateAnalysisWrapper" or not (
+                    (
+                        elem.type == "SSPquad"
+                        and elem.formulation == "PlaneStrain"
+                        and material.soil_dimensions == 2
+                    )
+                    or (elem.type == "stdBrick" and material.soil_dimensions == 3)
+                ):
+                    abort("continuum soil material requires PlaneStrain SSPquad or 3D stdBrick")
             elif material.type != "ElasticIsotropic" and (
                 material.type != "ElasticCrossAnisotropic" or ndm != 3 or elem.type == "quad3d"
             ):
@@ -2843,6 +2853,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         elem_uniaxial_state_ids.append(state_id)
 
     var shell_cache = SurfaceAssemblyCache()
+    for e in range(len(typed_elements)):
+        if typed_elements[e].type_tag == ElementTypeTag.SFIMVLEM:
+            shell_cache.sfi_wall_indices.append(e)
     swap(shell_cache.pimy_definitions, input.pimy_definitions)
     swap(shell_cache.pdmy_definitions, input.pdmy_definitions)
     shell_cache.prepare_quads(
@@ -2862,6 +2875,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         elem_node_pool,
         elem_dof_offsets,
         elem_dof_pool,
+        shell_cache.pimy_definitions,
+        shell_cache.pdmy_definitions,
     )
     shell_cache.shell.prepare(
         shell_elem_indices,

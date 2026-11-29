@@ -606,6 +606,7 @@ _ELEMENT_OUTPUTS = {
     "quad_stress",
     "quad_strain",
     "quad_state",
+    "sfi_wall_response",
     "contact_secondary_force",
     "contact_friction_force",
     "contact_scalar_force",

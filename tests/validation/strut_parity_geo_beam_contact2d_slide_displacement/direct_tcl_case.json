@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_beam_contact2d_slide_displacement",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/beam_contact2d_slide_displacement.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "BeamContact2D pressed into a quad block under LoadControl, then cycled through sticking and sliding under DisplacementControl with all four contact force recorders."
+}

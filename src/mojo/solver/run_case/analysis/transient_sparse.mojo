@@ -235,12 +235,14 @@ struct TransientSparseMatrices(Movable):
             abort("transient sparse matrices not initialized")
         for s in range(nnz):
             var value = self.k_tangent[s]
-            if len(self.penalty.stiffness) > 0:
-                value += self.penalty.stiffness[s]
             if include_zero_length_damp:
                 value += self.k_zero_length_damp[s]
             if self.has_effective_damping:
                 value += a1 * self.damping_value(s)
             value += a0 * self.mass[s]
+            # Newmark forms each physical element tangent before the handler's
+            # penalty elements are assembled into the system.
+            if len(self.penalty.stiffness) > 0:
+                value += self.penalty.stiffness[s]
             self.k_effective[s] = value
         load_pattern_values(backend, self.pattern, self.k_effective)

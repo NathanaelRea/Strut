@@ -840,7 +840,7 @@ def _static_nonlinear_displacement_control_post_lines(
     return lines
 
 
-def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags):
+def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
     for rec in recorders:
         rec_type = rec["type"]
         # Direct Tcl imports emit canonical recorder files with values only.
@@ -892,9 +892,29 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags):
                 material_prefix = (
                     "" if elem_id in ssp_quad_tags else f"material {point} "
                 )
+                command = f"{material_prefix}{response}{suffix}"
+                if elem_id in mitc4_tags and point == 0:
+                    command = "stresses" if response == "stress" else "strains"
+                elif elem_id in mitc4_tags:
+                    response_name = "forces" if response == "stress" else "deformations"
+                    command = f"section {point} {response_name}"
                 f.write(
                     f"recorder Element {precision_flag}-file {filename} {sampling}"
-                    f"-ele {elem_id} {material_prefix}{response}{suffix}\n"
+                    f"-ele {elem_id} {command}\n"
+                )
+        elif rec_type == "sfi_wall_response":
+            output = rec.get("output", rec_type)
+            response = rec["response"]
+            if response not in {"sheardef", "curvature"}:
+                response = {
+                    "strain_stress_steelx": "strain_stress_steelX",
+                    "strain_stress_steely": "strain_stress_steelY",
+                }.get(response, response)
+                response = f"RCPanel {rec.get('panel', 1)} {response}"
+            for elem_id in rec["elements"]:
+                f.write(
+                    f"recorder Element {precision_flag}-file {output}_ele{elem_id}.out "
+                    f"{sampling}-ele {elem_id} {response}\n"
                 )
         elif rec_type == "element_local_force":
             output = rec.get("output", "element_local_force")
@@ -1025,6 +1045,7 @@ def main():
 
     nodes = _require_field(data, "nodes")
     elements = _require_field(data, "elements")
+    mitc4_tags = {element["id"] for element in elements if element["type"] == "shell"}
     ssp_quad_tags = {
         element["id"] for element in elements if element["type"] == "SSPquad"
     }
@@ -2197,6 +2218,7 @@ def main():
                     node_by_id,
                     ndf,
                     ssp_quad_tags,
+                    mitc4_tags,
                 )
                 if not isinstance(stage, dict):
                     raise ValueError("analysis.stages entries must be objects")
@@ -2838,7 +2860,7 @@ def main():
             raise ValueError(f"unsupported analysis type: {analysis_type}")
 
         # Recorders
-        _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags)
+        _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags)
 
         if analysis_type == "transient_linear" or (
             analysis_type == "transient_nonlinear" and transient_nonlinear_emits_analyze

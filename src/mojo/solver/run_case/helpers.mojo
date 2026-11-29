@@ -9,10 +9,14 @@ from elements.force_beam_column3d import (
 )
 from solver.assembly.frame3d_scratch import Frame3dAssemblyScratch
 from elements.force_beam_column_cbdi import cbdi_elastic_curvature
-from solver.assembly.continuum_cache import ContinuumAssemblyCache
+from solver.assembly.surface_cache import SurfaceAssemblyCache
 from elements.coupled_zero_length import evaluate_coupled_zero_length
 from solver.assembly.stiffness_internal_links import _catenary_response
-from elements.sfi_mvlem import sfi_mvlem_response
+from elements.sfi_mvlem import (
+    sfi_mvlem_panel_response,
+    sfi_mvlem_recorded_force,
+    sfi_mvlem_shear_deformation,
+)
 from elements.mvlem import mvlem_response
 from elements.link import LinkOrientation
 from std.collections import Dict, List
@@ -65,13 +69,14 @@ from solver.run_case.input_types import (
     SectionInput,
 )
 from sections import (
+    LayeredShellSectionDef,
     FiberCell,
     FiberSection2dDef,
     FiberSection3dDef,
     fiber_section2d_set_trial_from_offset,
     fiber_section2d_trial_resultants,
 )
-from tag_types import ElementTypeTag, GeomTransfTag, UniMaterialTypeTag
+from tag_types import ElementTypeTag, GeomTransfTag, RecorderTypeTag, UniMaterialTypeTag
 
 
 def _elem_dir(elem: ElementInput, idx: Int) -> Int:
@@ -3334,7 +3339,8 @@ def _element_force_global_for_recorder(
     force_basic_offsets: List[Int],
     force_basic_counts: List[Int],
     mut force_basic_q: List[Float64],
-    continuum: ContinuumAssemblyCache,
+    mut surface: SurfaceAssemblyCache,
+    layered_shell_sections: List[LayeredShellSectionDef],
     mut frame3d: Frame3dAssemblyScratch,
 ) raises -> List[Float64]:
     var empty_element_loads: List[ElementLoadInput] = []
@@ -3366,7 +3372,8 @@ def _element_force_global_for_recorder(
         force_basic_offsets,
         force_basic_counts,
         force_basic_q,
-        continuum,
+        surface,
+        layered_shell_sections,
         frame3d,
     )
 
@@ -3397,11 +3404,24 @@ def _element_force_global_for_recorder(
     force_basic_offsets: List[Int],
     force_basic_counts: List[Int],
     mut force_basic_q: List[Float64],
-    continuum: ContinuumAssemblyCache,
+    mut surface: SurfaceAssemblyCache,
+    layered_shell_sections: List[LayeredShellSectionDef],
     mut frame3d: Frame3dAssemblyScratch,
 ) raises -> List[Float64]:
     if elem.type_tag == ElementTypeTag.Continuum:
-        return continuum.resisting_force(elem_index, u)
+        return surface.continuum.resisting_force(elem_index, u)
+    if elem.type_tag == ElementTypeTag.Shell and elem.type == "shell":
+        return surface.shell.record_mitc4(
+            elem_index,
+            elem,
+            nodes,
+            sections_by_id,
+            layered_shell_sections,
+            uniaxial_defs,
+            uniaxial_states,
+            u,
+            force=True,
+        )
     if elem.type_tag == ElementTypeTag.ElasticBeamColumn2d:
         return _beam2d_element_force_global(
             elem_index,
@@ -3531,18 +3551,12 @@ def _element_force_global_for_recorder(
             load_scale,
         ).force()
     if elem.type_tag == ElementTypeTag.SFIMVLEM:
-        var response = sfi_mvlem_response(
+        return sfi_mvlem_recorded_force(
             elem.wall,
-            _gather_element_u(_elem_dof_map(elem), u),
             elem_uniaxial_offsets[elem_index],
             elem_uniaxial_state_ids,
             uniaxial_states,
-            committed=True,
         )
-        var force: List[Float64] = []
-        for i in range(6):
-            force.append(response.force[i])
-        return force^
     if elem.type_tag == ElementTypeTag.MVLEM:
         var response = mvlem_response(
             elem.wall,
@@ -4310,3 +4324,88 @@ def _enforce_mpc_values(
             values[i] = value
         elif constrained[i] and not preserve_single_point_values:
             values[i] = 0.0
+
+
+def _refresh_sfi_reactions(
+    wall_indices: List[Int],
+    elements: List[ElementInput],
+    state_offsets: List[Int],
+    state_ids: List[Int],
+    mut states: List[UniMaterialState],
+    mut internal_force: List[Float64],
+    assembled_after_commit: Bool,
+):
+    for e in wall_indices:
+        ref elem = elements[e]
+        var correction = sfi_mvlem_recorded_force(
+            elem.wall,
+            state_offsets[e],
+            state_ids,
+            states,
+            refresh_for_reaction=True,
+            assembled_after_commit=assembled_after_commit,
+        )
+        for j in range(elem.dof_count):
+            internal_force[_elem_dof(elem, j)] += correction[j]
+
+
+def _solid_response_for_recorder(
+    index: Int,
+    elem: ElementInput,
+    recorder: RecorderInput,
+    dof_offset: Int,
+    dof_pool: List[Int],
+    u: List[Float64],
+    mut surface: SurfaceAssemblyCache,
+    nodes: List[NodeInput],
+    sections: List[SectionInput],
+    layered_shell_sections: List[LayeredShellSectionDef],
+    uniaxial_defs: List[UniMaterialDef],
+    mut uniaxial_states: List[UniMaterialState],
+    state_offsets: List[Int],
+    state_ids: List[Int],
+) -> List[Float64]:
+    if recorder.type_tag == RecorderTypeTag.SfiWallResponse:
+        if elem.type_tag != ElementTypeTag.SFIMVLEM:
+            abort("wall response recorder requires SFI_MVLEM")
+        if recorder.wall_response == "sheardef":
+            return [
+                sfi_mvlem_shear_deformation(elem.wall, _gather_element_u(_elem_dof_map(elem), u))
+            ]
+        if recorder.wall_response == "curvature":
+            return [(u[_elem_dof(elem, 5)] - u[_elem_dof(elem, 2)]) / elem.wall.height]
+        var panel = recorder.integration_point
+        if panel < 0 or panel >= len(elem.wall.fibers):
+            abort("SFI_MVLEM recorder panel index out of range")
+        return sfi_mvlem_panel_response(
+            uniaxial_states[state_ids[state_offsets[index] + panel]].fsam[0],
+            recorder.wall_response,
+        )
+
+    var stress = recorder.type_tag == RecorderTypeTag.QuadStress
+    var want_state = recorder.type_tag == RecorderTypeTag.QuadState
+    if elem.type_tag == ElementTypeTag.Shell and not want_state:
+        return surface.shell.record_mitc4(
+            index,
+            elem,
+            nodes,
+            sections,
+            layered_shell_sections,
+            uniaxial_defs,
+            uniaxial_states,
+            u,
+            recorder.integration_point,
+            stress,
+        )
+    if recorder.integration_point < 0:
+        abort("solid material recorder requires a positive integration point")
+    return surface.record_quad(
+        index,
+        recorder.integration_point,
+        stress,
+        recorder.stress_components,
+        dof_offset,
+        dof_pool,
+        u,
+        want_state,
+    )

@@ -100,6 +100,7 @@ from solver.run_case.helpers import (
     _flush_envelope_outputs,
     _format_values_line,
     _has_recorder_type,
+    _solid_response_for_recorder,
     _drift_value,
     _section_response_for_recorder,
     _update_envelope,
@@ -1336,21 +1337,28 @@ def run_transient_linear(
                 rec.type_tag == RecorderTypeTag.QuadStress
                 or rec.type_tag == RecorderTypeTag.QuadStrain
                 or rec.type_tag == RecorderTypeTag.QuadState
+                or rec.type_tag == RecorderTypeTag.SfiWallResponse
             ):
                 for eidx in range(rec.element_count):
                     var elem_id = recorder_elements_pool[rec.element_offset + eidx]
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var elem_index = elem_id_to_index[elem_id]
-                    var values = shell_cache.record_quad(
+                    var values = _solid_response_for_recorder(
                         elem_index,
-                        rec.integration_point,
-                        rec.type_tag == RecorderTypeTag.QuadStress,
-                        rec.stress_components,
+                        typed_elements[elem_index],
+                        rec,
                         elem_dof_offsets[elem_index],
                         elem_dof_pool,
                         u,
-                        rec.type_tag == RecorderTypeTag.QuadState,
+                        shell_cache,
+                        typed_nodes,
+                        typed_sections_by_id,
+                        layered_shell_section_defs,
+                        uniaxial_defs,
+                        uniaxial_states,
+                        elem_uniaxial_offsets,
+                        elem_uniaxial_state_ids,
                     )
                     _append_output(
                         transient_output_files,
@@ -1392,7 +1400,8 @@ def run_transient_linear(
                             force_basic_offsets,
                             force_basic_counts,
                             force_basic_q,
-                            shell_cache.continuum,
+                            shell_cache,
+                            layered_shell_section_defs,
                             force_beam_column3d_scratch,
                         )
                         elem_force_cached[elem_index] = True
@@ -1555,7 +1564,8 @@ def run_transient_linear(
                             force_basic_offsets,
                             force_basic_counts,
                             force_basic_q,
-                            shell_cache.continuum,
+                            shell_cache,
+                            layered_shell_section_defs,
                             force_beam_column3d_scratch,
                         )
                         elem_force_cached[elem_index] = True

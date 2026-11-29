@@ -202,7 +202,10 @@ def drucker_prager_trial(
         history.plastic[i] += flow * normal + gamma_cone * n[i] * (1.0 if i < 3 else 2.0)
         history.backstress[i] -= 2.0 / 3.0 * kinematic * gamma_cone * n[i]
         stress[i] -= bulk3 * flow * normal + 2.0 * mat.shear * gamma_cone * n[i]
-        eta[i] -= hardening * gamma_cone * n[i]
+        # OpenSees forms the updated relative stress from the corrected
+        # deviator minus the updated backstress. The return-map Jacobian above
+        # still uses the sum of the shear and kinematic terms.
+        eta[i] -= (2.0 * mat.shear - 2.0 / 3.0 * kinematic) * gamma_cone * n[i]
     var norm = _tensor_norm(eta, False)
     var tangent = C.copy()
     var tangent_norm = 0.0

@@ -415,7 +415,8 @@ struct SessionProgress(Movable):
                     model.force_basic_offsets,
                     model.force_basic_counts,
                     force_basic_q,
-                    shell_cache.continuum,
+                    shell_cache,
+                    model.layered_shell_section_defs,
                     frame3d,
                 )
             elif kind == "element_local_force":

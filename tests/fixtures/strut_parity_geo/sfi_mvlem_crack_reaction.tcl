@@ -24,8 +24,22 @@ nDMaterial FSAM 4 0.0 1 2 3 0.025 0.025 0.2 0.012
 element SFI_MVLEM 1 1 2 1 0.4 -thick 6.0 -width 24.0 -mat 4
 
 recorder Node -file disp.out -time -node 2 -dof 1 2 disp
+recorder Element -file force_before_reaction.out -time -ele 1 globalForce
 recorder Node -file reaction.out -time -node 1 -dof 1 2 3 reaction
 recorder Element -file force.out -time -ele 1 globalForce
+
+recorder Element -file shear.out -time -ele 1 ShearDef
+recorder Element -file panel_stress.out -time -ele 1 RCPanel 1 panel_stress
+recorder Element -file panel_strain.out -time -ele 1 RCPanel 1 panel_strain
+recorder Element -file panel_concrete.out -time -ele 1 RCPanel 1 panel_stress_concrete
+recorder Element -file panel_steel.out -time -ele 1 RCPanel 1 panel_stress_steel
+recorder Element -file steel_x.out -time -ele 1 RCPanel 1 strain_stress_steelX
+recorder Element -file steel_y.out -time -ele 1 RCPanel 1 strain_stress_steelY
+recorder Element -file concrete_1.out -time -ele 1 RCPanel 1 strain_stress_concrete1
+recorder Element -file concrete_2.out -time -ele 1 RCPanel 1 strain_stress_concrete2
+recorder Element -file interlock_1.out -time -ele 1 RCPanel 1 strain_stress_interlock1
+recorder Element -file interlock_2.out -time -ele 1 RCPanel 1 strain_stress_interlock2
+recorder Element -file crack_angles.out -time -ele 1 RCPanel 1 cracking_angles
 
 constraints Transformation
 numberer RCM

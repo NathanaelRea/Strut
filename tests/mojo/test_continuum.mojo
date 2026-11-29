@@ -141,6 +141,33 @@ def test_drucker_prager_history() raises:
         unloaded.stress[3] - trial.stress[3], -material.shear * 1.0e-7, atol=1.0e-10
     )
 
+    for fraction in [0.0, 0.6]:
+        material.hardening = 4400.0
+        material.isotropic_fraction = fraction
+        var hardening = (1.0 - fraction) * material.hardening
+        var return_map_modulus = (
+            2.0 * material.shear
+            + 2.0 / 3.0 * material.hardening
+            + 9.0 * material.bulk * material.friction * material.dilation
+        )
+        var shear_trial_norm = sqrt(2.0) * material.shear * strain[3]
+        var gamma_h = (
+            shear_trial_norm - sqrt(2.0 / 3.0) * material.yield_stress
+        ) / return_map_modulus
+        var norm = shear_trial_norm - (2.0 * material.shear - 2.0 / 3.0 * hardening) * gamma_h
+        var hardened = drucker_prager_trial(material, virgin, strain)
+        assert_almost_equal(hardened.shifted_deviator_norm, norm, atol=1.0e-12)
+        assert_almost_equal(
+            hardened.stress[3],
+            material.shear * (strain[3] - sqrt(2.0) * gamma_h),
+            atol=1.0e-12,
+        )
+        assert_almost_equal(
+            hardened.tangent[28],
+            material.shear - 2.0 * material.shear * material.shear * gamma_h / norm,
+            atol=1.0e-10,
+        )
+
 
 def test_sspbrick_warped_mass() raises:
     var coords: List[ContinuumVector] = []

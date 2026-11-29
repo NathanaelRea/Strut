@@ -1375,6 +1375,7 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
     var material_stress: Bool
     var integration_point: Int
     var stress_components: Int
+    var wall_response: String
     var type_tag: Int
     var output: String
     var start_stage: Int
@@ -1400,6 +1401,7 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
         self.material_stress = False
         self.integration_point = 0
         self.stress_components = 0
+        self.wall_response = ""
         self.type_tag = RecorderTypeTag.Unknown
         self.output = ""
         self.start_stage = 0
@@ -1896,6 +1898,8 @@ def recorder_type_tag(type_name: String) -> Int:
         return RecorderTypeTag.QuadStrain
     if type_name == "quad_state":
         return RecorderTypeTag.QuadState
+    if type_name == "sfi_wall_response":
+        return RecorderTypeTag.SfiWallResponse
     if type_name == "node_displacement":
         return RecorderTypeTag.NodeDisplacement
     if type_name == "element_force":
@@ -4178,6 +4182,7 @@ def parse_case_input_native_from_source(
             or parsed.type_tag == RecorderTypeTag.QuadStress
             or parsed.type_tag == RecorderTypeTag.QuadStrain
             or parsed.type_tag == RecorderTypeTag.QuadState
+            or parsed.type_tag == RecorderTypeTag.SfiWallResponse
             or parsed.type_tag == RecorderTypeTag.ContactSecondaryForce
             or parsed.type_tag == RecorderTypeTag.ContactFrictionForce
             or parsed.type_tag == RecorderTypeTag.ContactScalarForce
@@ -4212,9 +4217,13 @@ def parse_case_input_native_from_source(
                     output = "quad_state"
                 parsed.output = _json_get_string(doc, rec, "output", output)
                 parsed.integration_point = _json_get_int(doc, rec, "integration_point", 1) - 1
-                if parsed.integration_point < 0 or parsed.integration_point >= 27:
-                    abort("solid material recorder integration point must be in 1..27")
+                if parsed.integration_point < -1 or parsed.integration_point >= 27:
+                    abort("solid material recorder integration point must be in 0..27")
                 parsed.stress_components = _json_get_int(doc, rec, "stress_components", 0)
+            elif parsed.type_tag == RecorderTypeTag.SfiWallResponse:
+                parsed.output = _json_get_string(doc, rec, "output", "sfi_wall_response")
+                parsed.wall_response = _json_get_string(doc, rec, "response", "")
+                parsed.integration_point = _json_get_int(doc, rec, "panel", 1) - 1
             elif parsed.type_tag == RecorderTypeTag.ElementLocalForce:
                 parsed.output = _json_get_string(doc, rec, "output", "element_local_force")
             elif parsed.type_tag == RecorderTypeTag.ElementBasicForce:

@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_quadup_penalty_pore_e8",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/quadup_penalty_pore_e8.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Four-element quadUP column tying pore-pressure DOF 3 with Penalty coefficients of 1e8. Checks displacements and pore pressure against OpenSees."
+}
