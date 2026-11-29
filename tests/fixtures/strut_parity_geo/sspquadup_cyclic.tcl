@@ -23,6 +23,7 @@ recorder Node -file disp.out -time -node 3 4 -dof 1 2 disp
 recorder Node -file pore.out -time -node 1 2 -dof 3 vel
 recorder Element -file stress.out -time -ele 1 stress
 recorder Element -file strain.out -time -ele 1 strain
+rayleigh 0.0 0.0 1.0e-4 2.0e-4
 constraints Transformation
 numberer RCM
 system BandGeneral

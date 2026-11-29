@@ -333,6 +333,24 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
             if form_tangent:
                 point.add_stiffness(self.nodes, self.dofs, tangent, matrix)
 
+    def stabilized_stiffness(
+        mut self,
+        pimy_definitions: List[PressureIndependMultiYieldDef],
+        pdmy_definitions: List[PressureDependMultiYieldDef],
+        mut matrix: List[Float64],
+    ):
+        var tangent = self.elastic_tangent
+        if self.pimy_definition >= 0:
+            tangent = quad4_plane_tangent(
+                self.pimy[0].tangent(pimy_definitions[self.pimy_definition], self.stage)
+            )
+        elif self.pdmy_definition >= 0:
+            tangent = quad4_plane_tangent(
+                self.pdmy[0].tangent(pdmy_definitions[self.pdmy_definition], self.stage, 2)
+            )
+        matrix = self.stabilization.copy()
+        self.solid_points[0].add_stiffness(self.nodes, self.dofs, tangent, matrix)
+
     def commit(mut self):
         for i in range(len(self.pimy)):
             self.pimy[i].commit(self.stage)

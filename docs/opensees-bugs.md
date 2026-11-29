@@ -71,8 +71,8 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 
 - **Source:** `element/UWelements/SSPquadUP.cpp:423–444`.
 - **Effect:** both the initial and committed stiffness damping coefficients multiply the current solid tangent, even after the material response becomes nonlinear.
-- **Strut:** the initial stiffness query uses the current element tangent. The transient Rayleigh assembly still uses its stored initial and committed tangents.
-- **Tests:** the nonlinear cyclic case does not specify Rayleigh damping.
+- **Strut:** the initial stiffness query uses the current element tangent. The global transient Rayleigh assembly corrects both stored stiffness contributions to use the current solid tangent for this element.
+- **Tests:** `strut_parity_geo_sspquadup_cyclic` applies both stiffness coefficients while the PIMY tangent changes.
 
 ## Commands the pinned binary rejects or crashes on
 

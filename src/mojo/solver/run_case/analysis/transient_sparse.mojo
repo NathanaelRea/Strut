@@ -23,6 +23,7 @@ from std.collections import Array, List
 from elements.shell4 import SHELL4_MATRIX_SIZE
 
 from solver.run_case.analysis.penalty import PenaltyConstraints
+from solver.run_case.analysis.ssp_quad_up_rayleigh import SSPQuadUPRayleigh
 from solver.run_case.analysis.support_motion import SupportKinematics
 from std.os import abort
 
@@ -53,6 +54,7 @@ struct TransientSparseMatrices(Movable):
     var updating_shell_masses: List[ShellMass]
     var c_zero_length: List[Float64]
     var c_coupled: List[Float64]
+    var ssp_quad_up_rayleigh: SSPQuadUPRayleigh
     var penalty: PenaltyConstraints
     var supports: SupportKinematics
     var support_k_current: List[Float64]
@@ -100,6 +102,7 @@ struct TransientSparseMatrices(Movable):
         self.updating_shell_masses = []
         self.c_zero_length = []
         self.c_coupled = []
+        self.ssp_quad_up_rayleigh = SSPQuadUPRayleigh()
         self.penalty = PenaltyConstraints()
         self.supports = SupportKinematics([], [], [], 0, [])
         self.support_k_current = []
@@ -160,6 +163,8 @@ struct TransientSparseMatrices(Movable):
             c += self.c_zero_length[s]
         if len(self.c_coupled) > 0:
             c += self.c_coupled[s]
+        if len(self.ssp_quad_up_rayleigh.values) > 0:
+            c += self.ssp_quad_up_rayleigh.values[s]
         if len(self.regional_damping) > 0:
             c += self.regional_damping[s]
         if len(self.modal_damping) > 0:
