@@ -47,7 +47,7 @@ Minimum required fields (v1.0):
 - `elements`: list of `{ id, type, nodes, section, geomTransf }`
   - Isolation bearings connect two 2D/3-DOF or 3D/6-DOF nodes and use `kInit` and a `materials` array in the order `P, Mz` (2D) or `P, T, My, Mz` (3D). Optional fields are `orient: {x?, y}`, `shearDist: [ratio]`, `doRayleigh`, and `mass`. The 2D orientation requires both axes when supplied. Coincident end nodes require both axes in either dimension.
     - `elastomericBearingPlasticity` requires `qd`, `alpha1`, `alpha2`, and `mu`.
-    - `elastomericBearingBoucWen` also requires `eta`, `beta`, and `gamma`, and accepts `maxIter` and `tol`.
+    - `elastomericBearingBoucWen` also requires `eta`, `beta`, and `gamma`. Its local Newton iteration uses `maxIter` and `tol` (Tcl `-iter maxIter tol`), which default to 25 and `1e-12`. OpenSees rejects an update that reaches the iteration cap, even when the final correction is below tolerance.
     - `flatSliderBearing` and `singleFPBearing` require a `friction_model` ID and accept `maxIter` and `tol`. The 3D flat slider accepts `kFactUplift`.
     - `singleFPBearing` requires `Reff` and accepts `inclVertDisp` and `kFactUplift`.
     - Tcl bearing recorders accept `force`, `localForce`, `basicForce`, and `basicDisplacement`.

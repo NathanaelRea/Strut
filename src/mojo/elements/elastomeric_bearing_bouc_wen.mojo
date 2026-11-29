@@ -9,6 +9,31 @@ from elements.bearing_state import (
 )
 
 
+def _spatial_correction(
+    j11: Float64, j12: Float64, j21: Float64, j22: Float64, f1: Float64, f2: Float64
+) -> BearingShear:
+    # OpenSees' Vector / Matrix uses DGESV. For two rows this is one
+    # partial-pivoting elimination followed by triangular substitution.
+    var pivot = j11
+    var upper = j12
+    var lower = j21
+    var diagonal = j22
+    var rhs1 = f1
+    var rhs2 = f2
+    if abs(lower) > abs(pivot):
+        swap(pivot, lower)
+        swap(upper, diagonal)
+        swap(rhs1, rhs2)
+    var multiplier = lower * (1.0 / pivot)
+    diagonal -= multiplier * upper
+    if diagonal == 0.0:
+        # DGESV skips the solve on a singular factorization. Matrix::Solve
+        # initializes the result with the original right-hand side.
+        return [f1, f2]
+    var correction2 = (rhs2 - multiplier * rhs1) / diagonal
+    return [(rhs1 - upper * correction2) / pivot, correction2]
+
+
 def _evolve_planar(
     law: BearingLaw, increment: Float64, uy: Float64, mut history: BearingHistory
 ) -> Bool:
@@ -60,8 +85,8 @@ def _evolve_spatial(
         factor = law.gamma + law.beta * bearing_sign(dot)
         var h = pow(norm, law.eta - 2.0) * dot * factor
         var d = pow(norm, law.eta - 4.0) * factor / uy
-        var f1 = z1 - history.committed_internal[0] - (du1 - z1 * h) / uy
-        var f2 = z2 - history.committed_internal[1] - (du2 - z2 * h) / uy
+        var f1 = z1 - history.committed_internal[0] - 1.0 / uy * (du1 - z1 * h)
+        var f2 = z2 - history.committed_internal[1] - 1.0 / uy * (du2 - z2 * h)
         var z1sq = z1 * z1
         var z2sq = z2 * z2
         var j11 = 1.0 + d * (
@@ -84,9 +109,9 @@ def _evolve_spatial(
         )
         if abs(j11) <= BEARING_EPSILON or abs(j22) <= BEARING_EPSILON:
             return False
-        var determinant = j11 * j22 - j12 * j21
-        var correction1 = (j22 * f1 - j12 * f2) / determinant
-        var correction2 = (j11 * f2 - j21 * f1) / determinant
+        var correction = _spatial_correction(j11, j12, j21, j22, f1, f2)
+        var correction1 = correction[0]
+        var correction2 = correction[1]
         z1 -= correction1
         z2 -= correction2
         history.internal = [z1, z2]
@@ -144,7 +169,8 @@ def update_elastomeric_bouc_wen(
         )
         for j in range(shear_count):
             history.shear_tangent[i][j] *= k0
-        history.shear_tangent[i][i] += k2 + k3 * law.exponent * pow(
-            abs(displacement), law.exponent - 1.0
+        history.shear_tangent[i][i] += k2
+        history.shear_tangent[i][i] += (
+            k3 * law.exponent * pow(abs(displacement), law.exponent - 1.0)
         )
     return True
