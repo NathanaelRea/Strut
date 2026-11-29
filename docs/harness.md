@@ -39,6 +39,7 @@ Minimum required fields (v1.0):
   - `ElasticPPGap` takes `params.E`, `params.Fy`, and `params.gap`. Optional `params.eta` sets the post-yield stiffness ratio and `params.damage` enables gap growth without recentering.
   - `ElasticBilin` takes `E1P`, `E2P`, and `eps2P`, plus the optional group `E1N`, `E2N`, and `eps2N`. The Tcl alias `ElasticBilinear` uses the same schema.
   - `Pinching4` takes `params.values` in OpenSees argument order, with 27 values for symmetric or 38 values for asymmetric behavior. Set `params.damage` to `cycle` or `energy`.
+  - `ReinforcingSteel` takes the six base OpenSees numbers in `params.values`. When Tcl options are present the converter appends the buckling model (0, 1 for Gomes–Appleton, 2 for Dhakal–Maekawa), slenderness, buckling coefficient, reduction and residual fraction, the three fatigue numbers, the three Menegotto–Pinto numbers, and the two isotropic hardening numbers.
 - `sections`: list of `{ id, type, params }`
   - Elastic: `ElasticSection2d`, `ElasticSection3d`, `ElasticMembranePlateSection`
   - Fiber (infrastructure): `FiberSection2d`, `FiberSection3d`
