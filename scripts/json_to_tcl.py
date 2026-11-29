@@ -5,6 +5,8 @@ import math
 import re
 from pathlib import Path
 
+from beam_quadrature import CUSTOM_BEAM_RULES
+
 
 def _constraints_to_fix(ndf, constraints):
     if constraints is None:
@@ -123,14 +125,19 @@ _BEAM_INTEGRATION_MIN_POINTS = {
     "Lobatto": 2,
     "Legendre": 1,
     "Radau": 1,
+    "Trapezoidal": 2,
+    "NewtonCotes": 2,
+    "CompositeSimpson": 3,
 }
 
 
 def _validate_beam_integration(elem_type, integration, num_int_pts):
     if integration not in _BEAM_INTEGRATION_MIN_POINTS:
-        raise ValueError(
-            f"{elem_type} supports integration Lobatto, Legendre, or Radau"
-        )
+        raise ValueError(f"{elem_type} has an unsupported beam integration rule")
+    if integration == "NewtonCotes" and num_int_pts > 10:
+        raise ValueError("NewtonCotes requires at most 10 points")
+    if integration == "CompositeSimpson" and num_int_pts % 2 == 0:
+        raise ValueError("CompositeSimpson requires an odd point count")
     min_points = _BEAM_INTEGRATION_MIN_POINTS[integration]
     if num_int_pts < min_points:
         raise ValueError(
@@ -1860,6 +1867,8 @@ def main():
                     )
                 f.write(f"section Aggregator {sec['id']} {' '.join(tokens)}\n")
             elif sec["type"] in ("FiberSection2d", "FiberSection3d"):
+                if params.get("mixed_sections"):
+                    continue
                 sec_type = sec["type"]
                 patches = params.get("patches", [])
                 layers = params.get("layers", [])
@@ -2080,14 +2089,31 @@ def main():
                 )
             integration = elem.get("integration", "Lobatto")
             num_int_pts = int(elem.get("num_int_pts", 3))
-            _validate_beam_integration(elem_type, integration, num_int_pts)
+            if integration != "Custom":
+                _validate_beam_integration(elem_type, integration, num_int_pts)
             key = (integration, elem["section"], num_int_pts)
             if key in integration_tags:
                 continue
             integration_tags[key] = next_int_tag
-            f.write(
-                f"beamIntegration {integration} {next_int_tag} {elem['section']} {num_int_pts}\n"
-            )
+            tcl_rule = "NewtoCotes" if integration == "NewtonCotes" else integration
+            if integration == "Custom":
+                fields = sec["params"].get("mixed_quadrature_tcl")
+                if not fields or fields[0] not in CUSTOM_BEAM_RULES:
+                    raise ValueError("Custom integration requires mixed_quadrature_tcl")
+                values = " ".join(format(float(field), ".17g") for field in fields[1:])
+                f.write(f"beamIntegration {fields[0]} {next_int_tag} {values}\n")
+                next_int_tag += 1
+                continue
+            point_sections = sec["params"].get("mixed_sections")
+            if point_sections:
+                if len(point_sections) != num_int_pts:
+                    raise ValueError(
+                        "mixedBeamColumn section count must match num_int_pts"
+                    )
+                arguments = " ".join(map(str, (num_int_pts, *point_sections)))
+            else:
+                arguments = f"{elem['section']} {num_int_pts}"
+            f.write(f"beamIntegration {tcl_rule} {next_int_tag} {arguments}\n")
             next_int_tag += 1
 
         ts_tags = set()
@@ -2213,9 +2239,14 @@ def main():
                     if sec["params"].get("mixed_geom_nonlinear")
                     else ""
                 )
+                damping_option = ""
+                if element_cmd == "mixedBeamColumn" and not elem.get(
+                    "doRayleigh", True
+                ):
+                    damping_option = " -doRayleigh 0"
                 f.write(
                     f"element {element_cmd} {elem['id']} {n1} {n2} {transf_tag} {int_tag}"
-                    f"{_element_mass_option(elem)}{geometry_option}\n"
+                    f"{_element_mass_option(elem)}{geometry_option}{damping_option}\n"
                 )
             elif elem["type"] == "elasticBeamColumn3d":
                 sec = sections[elem["section"]]

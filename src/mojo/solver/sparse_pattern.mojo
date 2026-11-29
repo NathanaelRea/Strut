@@ -272,6 +272,9 @@ struct SparseAssembler(ElementMatrixSink, Movable):
     var support_columns: List[Int]
     var support_values: List[Float64]
     var support_count: Int
+    var frame_damping_index: List[Int]
+    var frame_damping_elements: List[Int]
+    var frame_damping_tangent: List[List[Float64]]
     var capture_tangent_scratch: Bool
     var tangent_scratch_owner: List[Int]
     var tangent_scratch: List[List[Float64]]
@@ -283,9 +286,36 @@ struct SparseAssembler(ElementMatrixSink, Movable):
         self.support_columns = []
         self.support_values = []
         self.support_count = 0
+        self.frame_damping_index = []
+        self.frame_damping_elements = []
+        self.frame_damping_tangent = []
         self.capture_tangent_scratch = False
         self.tangent_scratch_owner = []
         self.tangent_scratch = []
+
+    def exclude_frame_from_damping(mut self, e: Int, width: Int):
+        if len(self.frame_damping_index) == 0:
+            self.frame_damping_index.resize(self.scatter.elem_count, -1)
+        self.frame_damping_index[e] = len(self.frame_damping_elements)
+        self.frame_damping_elements.append(e)
+        var stiffness: List[Float64] = []
+        stiffness.resize(width * width, 0.0)
+        self.frame_damping_tangent.append(stiffness^)
+
+    def add_excluded_frame_tangents(
+        mut self, elem_dof_offsets: List[Int], elem_free_pool: List[Int]
+    ):
+        var indices: List[Int] = []
+        swap(indices, self.frame_damping_index)
+        var values: List[List[Float64]] = []
+        swap(values, self.frame_damping_tangent)
+        for i in range(len(self.frame_damping_elements)):
+            var e = self.frame_damping_elements[i]
+            var offset = elem_dof_offsets[e]
+            var width = elem_dof_offsets[e + 1] - offset
+            self.add_element_matrix_flat(e, elem_free_pool, offset, width, values[i])
+        swap(values, self.frame_damping_tangent)
+        swap(indices, self.frame_damping_index)
 
     def prepare_tangent_scratch(mut self, elem_dof_offsets: List[Int], elem_ids: List[Int]):
         # OpenSees FE_Element shares scratch matrices by local DOF count.
@@ -365,6 +395,14 @@ struct SparseAssembler(ElementMatrixSink, Movable):
         k_elem: List[List[Float64]],
     ):
         self._check(elem_index, dof_count)
+        if len(self.frame_damping_index) != 0:
+            var storage = self.frame_damping_index[elem_index]
+            if storage >= 0:
+                for row in range(dof_count):
+                    for col in range(dof_count):
+                        self.frame_damping_tangent[storage][row * dof_count + col] = k_elem[row][
+                            col
+                        ]
         if self.capture_tangent_scratch and self.tangent_scratch_owner[elem_index] == elem_index:
             for row in range(dof_count):
                 for col in range(dof_count):
@@ -442,6 +480,11 @@ struct SparseAssembler(ElementMatrixSink, Movable):
         self._check(elem_index, dof_count)
         if matrix_size < dof_count * dof_count:
             abort("sparse assembler flat element matrix size mismatch")
+        if len(self.frame_damping_index) != 0:
+            var storage = self.frame_damping_index[elem_index]
+            if storage >= 0:
+                for slot in range(dof_count * dof_count):
+                    self.frame_damping_tangent[storage][slot] = matrix[unsafe_offset=slot]
         if self.capture_tangent_scratch and self.tangent_scratch_owner[elem_index] == elem_index:
             for slot in range(dof_count * dof_count):
                 self.tangent_scratch[elem_index][slot] = matrix[unsafe_offset=slot]

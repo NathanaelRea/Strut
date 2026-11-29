@@ -195,6 +195,8 @@ from tag_types import (
 def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Bool:
     for e in range(len(elements)):
         var elem = elements[e].copy()
+        if elem.exclude_frame_rayleigh:
+            return True
         if elem.type == "zeroLengthND" or elem.type == "beamColumnJoint" or elem.type == "Joint2D":
             return True
         if (
@@ -1210,6 +1212,7 @@ def _assemble_link_filter_pair(
         elem_free_pool,
         mats.assembler,
     )
+    mats.assembler.add_excluded_frame_tangents(elem_dof_offsets, elem_free_pool)
     swap(mats.assembler.values, mats.k_link_all)
     var support_link_all = mats.assembler.support_values.copy()
     swap(mats.assembler.values, mats.k_link_rayleigh)
@@ -1578,6 +1581,13 @@ def run_transient_nonlinear(
         pattern,
     )
     var mats = TransientSparseMatrices(pattern^, assembler^)
+    if rayleigh_beta_k != 0.0 or rayleigh_beta_k_init != 0.0 or rayleigh_beta_k_comm != 0.0:
+        for e in range(len(typed_elements)):
+            if typed_elements[e].exclude_frame_rayleigh:
+                mats.assembler.exclude_frame_from_damping(
+                    e, elem_dof_offsets[e + 1] - elem_dof_offsets[e]
+                )
+
     if use_penalty:
         mats.penalty.prepare(
             mats.pattern,
@@ -1662,7 +1672,9 @@ def run_transient_nonlinear(
     add_frame_mass_sparse(shell_cache.frame_masses, mats.assembler, mats.mass)
     if rayleigh_alpha_m != 0.0:
         add_shell_mass_sparse(shell_cache.shell.masses, mats.assembler, mats.mass_rayleigh)
-        add_frame_mass_sparse(shell_cache.frame_masses, mats.assembler, mats.mass_rayleigh)
+        add_frame_mass_sparse(
+            shell_cache.frame_masses, mats.assembler, mats.mass_rayleigh, rayleigh_only=True
+        )
     if len(analysis.supplemental.support_motions) > 0:
         mats.supports = SupportKinematics(
             analysis.supplemental.support_motions, typed_nodes, id_to_index, ndf, time_series

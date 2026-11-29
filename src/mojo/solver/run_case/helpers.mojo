@@ -1,4 +1,5 @@
 from elements.mixed_beam_column import read_mixed_beam_history
+from elements.force_beam_column2d import force_beam_column2d_fiber_state_count
 from elements.force_beam_column3d import force_beam_column3d_fiber_state_count
 from elements.mixed_beam_column_geometry import mixed_moment_lever
 from solver.assembly.frame_mass import add_frame_recorded_excitation
@@ -2775,6 +2776,16 @@ def _force_beam_column2d_section_response_from_basic_state(
     var q1 = force_basic_q[q_offset + 1]
     var q2 = force_basic_q[q_offset + 2]
     var sec = sections_by_id[elem.section]
+    if sec.mixed_point_count != 0:
+        var history = read_mixed_beam_history(
+            force_basic_q,
+            q_offset + force_beam_column2d_fiber_state_count(num_int_pts),
+            3,
+            num_int_pts,
+        )
+        if want_deformation:
+            return history.sections[ip].deformation.copy()
+        return history.sections[ip].stress.copy()
     if sec.cbdi.enabled():
         var curvature = cbdi_elastic_curvature(
             L, sec.E * sec.I, elem.integration, num_int_pts, ip, q0, q1, q2
@@ -3083,7 +3094,11 @@ def _beam_column3d_section_response(
                 elem_load_pool,
                 load_scale,
             )
-            var xi = _beam_integration_xi_for_section(elem.integration, num_int_pts, section_no - 1)
+            var xi = sec.mixed_quadrature.locations[
+                section_no - 1
+            ] if sec.mixed_quadrature.count > 0 else _beam_integration_xi_for_section(
+                elem.integration, num_int_pts, section_no - 1
+            )
             var q_offset = force_basic_offsets[elem_index]
             var q0 = force_basic_q[q_offset]
             var q1 = force_basic_q[q_offset + 1]
@@ -3122,12 +3137,14 @@ def _beam_column3d_section_response(
                     num_int_pts,
                 )
                 ref stress = history.sections[section_no - 1].stress
-                return [
-                    stress[0],
-                    stress[1],
-                    stress[2],
-                    sec.beam_shear_modulus(elem.type_tag) * sec.J * twist,
-                ]
+                var torsional_rigidity = sec.beam_shear_modulus(elem.type_tag) * sec.J
+                if sec.mixed_point_count != 0:
+                    torsional_rigidity = (
+                        fiber_section3d_defs[sec_index]
+                        .mixed_points[section_no - 1]
+                        .torsional_rigidity
+                    )
+                return [stress[0], stress[1], stress[2], torsional_rigidity * twist]
             var load_response = beam3d_section_load_response(
                 element_loads,
                 elem_load_offsets,

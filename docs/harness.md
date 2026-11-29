@@ -248,12 +248,21 @@ the element response even during nonlinear geometry updates.
 Use a `forceBeamColumn2d` or `forceBeamColumn3d` element with
 `mixed_elastic: true` in the matching elastic section's `params`, or
 `mixed_fiber: true` in the matching fiber section's `params`.
-The Tcl form uses a tagged `beamIntegration` rule with a uniform section
-without shear. The element uses OpenSees' mixed compatibility
-projection, including its dependence on the quadrature rule. External
-coordinate transformations support PDelta and Corotational response.
-Set `mixed_geom_nonlinear: true` for internal `-geomNonlinear`.
-The current implementation requires the default Rayleigh behavior.
+The Tcl form uses a tagged `beamIntegration` rule with sections without
+shear. A generated fiber section with `mixed_sections` lists the section
+tags for nonuniform rules, in integration order. Elastic and fiber
+sections may be mixed at different points. The Tcl spelling for the
+canonical `NewtonCotes` rule is `NewtoCotes`. `Trapezoidal`,
+`CompositeSimpson`, and the custom rules registered by the pinned
+OpenSees Tcl dispatcher are also supported. The converter stores custom
+rules as `integration: "Custom"` and places the locations, weights,
+length-dependent location terms, and original Tcl parameters in the
+generated section.
+
+External coordinate transformations support PDelta and Corotational
+response. Set `mixed_geom_nonlinear: true` for internal
+`-geomNonlinear`. Set `doRayleigh: false` on the element to exclude its
+mass and stiffness from Rayleigh damping.
 
 ### zeroLengthND
 

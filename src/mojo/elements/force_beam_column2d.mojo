@@ -1,5 +1,7 @@
 from elements.mixed_beam_column import (
     MixedBeamLinearization,
+    MixedBeamState,
+    MixedSectionState,
     mixed_section_shape,
     read_mixed_beam_history,
     write_mixed_beam_history,
@@ -809,6 +811,37 @@ def force_beam_column2d_basic_displacement(
     return (axial, local_u[2] - rotation, local_u[5] - rotation)
 
 
+def _mixed_beam_2d_initial_state(
+    length: Float64, integration: BeamIntegrationCache, definition: FiberSection2dDef
+) -> MixedBeamState:
+    var state = MixedBeamState(3)
+    var initial = MixedBeamLinearization(3)
+    var zero: List[Float64] = [0.0, 0.0, 0.0]
+    for point in range(integration.num_int_pts):
+        var section = MixedSectionState(
+            2,
+            [
+                [definition.initial_f00, definition.initial_f01],
+                [definition.initial_f01, definition.initial_f11],
+            ],
+        )
+        if len(definition.mixed_points) != 0:
+            section.set_response([0.0, 0.0], definition.mixed_points[point].initial_tangent.copy())
+        var shape = mixed_section_shape(
+            integration.xis[point], length, zero, 0.0, definition.mixed_geom_nonlinear
+        )
+        initial.add_section(
+            shape,
+            section,
+            length * integration.weights[point],
+            length,
+            definition.mixed_geom_nonlinear,
+        )
+        state.sections.append(section^)
+    initial.finish(state)
+    return state^
+
+
 def force_beam_column2d_initial_global_stiffness(
     x1: Float64,
     y1: Float64,
@@ -823,7 +856,33 @@ def force_beam_column2d_initial_global_stiffness(
     mut stiffness: List[List[Float64]],
 ):
     var length = hypot(x2 - x1, y2 - y1)
+    if section.mixed_quadrature.count != 0:
+        section.mixed_quadrature.fill_cache(scratch.integration_cache)
     beam_integration_cache_ensure(scratch.integration_cache, integration, num_points)
+    if section.mixed:
+        var state = _mixed_beam_2d_initial_state(length, scratch.integration_cache, section)
+        var zero: List[Float64] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        var force: List[Float64] = []
+        _force_beam_column2d_corotational_basic_to_global(
+            length,
+            (x2 - x1) / length,
+            (y2 - y1) / length,
+            zero,
+            0.0,
+            0.0,
+            0.0,
+            state.tangent[0][0],
+            state.tangent[0][1],
+            state.tangent[0][2],
+            state.tangent[1][0],
+            state.tangent[1][1],
+            state.tangent[1][2],
+            state.tangent[2][2],
+            (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+            stiffness,
+            force,
+        )
+        return
     var basic = _force_beam_column2d_initial_basic_tangent(
         length,
         scratch.integration_cache.xis,
@@ -1474,7 +1533,8 @@ def force_beam_column2d_global_tangent_and_internal(
 
     var fibers_per_section = sec_def.fiber_count
     var required_state_count = 4 if hinges.is_defined() else num_int_pts * fibers_per_section
-    if elem_state_count != required_state_count:
+    var has_mixed_points = len(sec_def.mixed_points) != 0
+    if not has_mixed_points and elem_state_count != required_state_count:
         abort("forceBeamColumn2d element state count mismatch")
     if hinges.is_defined():
         scratch.integration_cache.is_valid = False
@@ -1485,6 +1545,8 @@ def force_beam_column2d_global_tangent_and_internal(
             scratch.integration_cache.xis[ip] = point[0]
             scratch.integration_cache.weights[ip] = point[1]
     else:
+        if sec_def.mixed_quadrature.count != 0:
+            sec_def.mixed_quadrature.fill_cache(scratch.integration_cache)
         beam_integration_cache_ensure(scratch.integration_cache, integration, num_int_pts)
     _ensure_force_beam_column2d_load_cache(
         elem_index,
@@ -1552,27 +1614,10 @@ def force_beam_column2d_global_tangent_and_internal(
     if sec_def.mixed:
         var history_offset = force_basic_q_offset + active_basic_count
         var initialized = force_basic_q_state[history_offset] != 0.0
-        var state = read_mixed_beam_history(force_basic_q_state, history_offset, 3, num_int_pts)
+        var state = read_mixed_beam_history(
+            force_basic_q_state, history_offset, 3, num_int_pts
+        ) if initialized else _mixed_beam_2d_initial_state(L, scratch.integration_cache, sec_def)
         var displacement: List[Float64] = [v_basic_0, v_basic_1, v_basic_2]
-        if not initialized:
-            var initial = MixedBeamLinearization(3)
-            var zero: List[Float64] = [0.0, 0.0, 0.0]
-            for point in range(num_int_pts):
-                ref section = state.sections[point]
-                section.flexibility = [
-                    [sec_def.initial_f00, sec_def.initial_f01],
-                    [sec_def.initial_f01, sec_def.initial_f11],
-                ]
-                var xi = scratch.integration_cache.xis[point]
-                var shape = mixed_section_shape(xi, L, zero, 0.0, sec_def.mixed_geom_nonlinear)
-                initial.add_section(
-                    shape,
-                    section,
-                    L * scratch.integration_cache.weights[point],
-                    L,
-                    sec_def.mixed_geom_nonlinear,
-                )
-            initial.finish(state)
         var current_length = L
         if sec_def.mixed_geom_nonlinear and geom_transf == "Corotational":
             current_length += v_basic_0
@@ -1582,7 +1627,9 @@ def force_beam_column2d_global_tangent_and_internal(
             var linearization = MixedBeamLinearization(3)
             for point in range(num_int_pts):
                 ref section = state.sections[point]
-                var xi = scratch.integration_cache.xis[point]
+                var xi = sec_def.mixed_quadrature.station(
+                    point, L, current_length, scratch.integration_cache
+                )
                 var shape = mixed_section_shape(
                     xi,
                     current_length,
@@ -1595,18 +1642,28 @@ def force_beam_column2d_global_tangent_and_internal(
                     state.natural,
                     [scratch.section_load_axial[point], scratch.section_load_moment[point]],
                 )
-                var response = _fiber_section2d_set_trial_from_offset(
-                    sec_def,
-                    uniaxial_states,
-                    elem_state_offset + point * fibers_per_section,
-                    fibers_per_section,
-                    section.deformation[0],
-                    section.deformation[1],
-                )
-                section.set_response(
-                    [response.axial_force, response.moment_z],
-                    [[response.k11, response.k12], [response.k12, response.k22]],
-                )
+                if has_mixed_points:
+                    var response = sec_def.mixed_points[point].set_trial(
+                        section.deformation,
+                        uniaxial_defs,
+                        uniaxial_states,
+                        elem_state_ids,
+                        elem_state_offset,
+                    )
+                    section.set_response(response[0].copy(), response[1].copy())
+                else:
+                    var response = _fiber_section2d_set_trial_from_offset(
+                        sec_def,
+                        uniaxial_states,
+                        elem_state_offset + point * fibers_per_section,
+                        fibers_per_section,
+                        section.deformation[0],
+                        section.deformation[1],
+                    )
+                    section.set_response(
+                        [response.axial_force, response.moment_z],
+                        [[response.k11, response.k12], [response.k12, response.k22]],
+                    )
                 linearization.add_section(
                     shape,
                     section,

@@ -4,6 +4,7 @@ from solver.sparse_pattern import SparseAssembler
 struct FrameMass(Movable):
     var element: Int
     var uniform_excitation: Bool
+    var rayleigh: Bool
     var dofs: List[Int]
     var matrix: List[Float64]
     var excitation: List[Float64]
@@ -14,9 +15,11 @@ struct FrameMass(Movable):
         var dofs: List[Int],
         var matrix: List[Float64],
         uniform_excitation: Bool = True,
+        rayleigh: Bool = True,
     ):
         self.element = element
         self.uniform_excitation = uniform_excitation
+        self.rayleigh = rayleigh
         self.excitation = []
         self.excitation.resize(len(dofs), 0.0)
         self.dofs = dofs^
@@ -27,6 +30,7 @@ def add_frame_mass_sparse(
     masses: List[FrameMass],
     mut assembler: SparseAssembler,
     mut values: List[Float64],
+    rayleigh_only: Bool = False,
 ):
     if len(masses) == 0:
         return
@@ -34,6 +38,8 @@ def add_frame_mass_sparse(
     swap(assembler.values, values)
     for index in range(len(masses)):
         ref mass = masses[index]
+        if rayleigh_only and not mass.rayleigh:
+            continue
         assembler.add_element_matrix_flat(
             mass.element, unused_free_pool, 0, len(mass.dofs), mass.matrix
         )

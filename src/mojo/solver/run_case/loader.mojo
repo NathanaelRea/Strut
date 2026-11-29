@@ -1,3 +1,4 @@
+from elements.mixed_beam_section import MixedPointFiber, MixedPointSection
 from elements.mixed_beam_column import mixed_beam_history_size
 from solver.run_case.joint2d_input import expand_joint2d_center_nodes
 from elements.elastic_timoshenko_mass import timoshenko_consistent_mass
@@ -872,15 +873,25 @@ def _build_element_load_index(
             abort("element load refers to unknown element")
         var elem_index = elem_id_to_index[elem_id]
         _validate_element_load_for_element(load, typed_elements[elem_index], ndm, ndf)
+        if (
+            load.type_tag == ElementLoadTypeTag.BeamPoint
+            and typed_elements[elem_index].ignore_beam_point_load
+        ):
+            continue
         elem_load_offsets[elem_index + 1] += 1
     for e in range(elem_count):
         elem_load_offsets[e + 1] += elem_load_offsets[e]
 
-    elem_load_pool.resize(len(element_loads), -1)
+    elem_load_pool.resize(elem_load_offsets[elem_count], -1)
     var next_slot = elem_load_offsets.copy()
     for i in range(len(element_loads)):
         var load = element_loads[i]
         var elem_index = elem_id_to_index[load.element]
+        if (
+            load.type_tag == ElementLoadTypeTag.BeamPoint
+            and typed_elements[elem_index].ignore_beam_point_load
+        ):
+            continue
         var slot = next_slot[elem_index]
         elem_load_pool[slot] = i
         next_slot[elem_index] += 1
@@ -1024,6 +1035,31 @@ def _resolve_composite_definition(
         definitions.append(make_parallel_def(children, factors))
     index_by_id[material_id] = index
     return index
+
+
+def _allocate_mixed_section_fiber_states(
+    points: List[MixedPointSection],
+    num_int_pts: Int,
+    definitions: List[UniMaterialDef],
+    mut states: List[UniMaterialState],
+    mut state_definitions: List[Int],
+    mut state_ids: List[Int],
+    mut force_beam_has_nonelastic: Bool,
+    mut used_nonelastic_uniaxial: Bool,
+) -> Int:
+    if len(points) != num_int_pts:
+        abort("mixedBeamColumn section count must match integration point count")
+    var start = len(state_ids)
+    for point in points:
+        for fiber in point.fibers:
+            var definition = definitions[fiber.material]
+            state_ids.append(len(states))
+            states.append(UniMaterialState(definition))
+            state_definitions.append(fiber.material)
+            if not uni_mat_is_elastic(definition):
+                force_beam_has_nonelastic = True
+                used_nonelastic_uniaxial = True
+    return len(state_ids) - start
 
 
 def load_case_state_from_input(var input: CaseInput, progress_path: String) raises -> RunCaseState:
@@ -1200,6 +1236,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             sec.E = material.E
             sec.nu = material.nu
             sec.rho = material.rho
+        for point in range(sec.mixed_point_count):
+            sec.mixed_sections[point] = _remap_compact_index_or_abort(
+                sec.mixed_sections[point], section_index_by_raw_id, "mixedBeamColumn section"
+            )
         sec.id = i
         sections[i] = sec
     var typed_sections_by_id: List[SectionInput] = []
@@ -1584,6 +1624,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         var sec = sections[i]
         var sec_type = sec.type
         var sid = sec.id
+        if sec.mixed_point_count > 0:
+            continue
         if sec_type == "FiberSection2d":
             _ensure_id_slot(fiber_section_index_by_id, sid)
             append_fiber_section2d_from_input(
@@ -1633,6 +1675,84 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 uniaxial_def_by_id,
             )
             layered_shell_section_index_by_id[sid] = len(layered_shell_section_defs) - 1
+
+    for sec in sections:
+        if sec.mixed_point_count == 0:
+            continue
+        if not sec.mixed_fiber or (sec.type != "FiberSection2d" and sec.type != "FiberSection3d"):
+            abort(
+                "mixedBeamColumn integration section set requires mixed_fiber on a dimensioned"
+                " section"
+            )
+        var sid = sec.id
+        var is_3d = sec.type == "FiberSection3d"
+        var order = 3 if is_3d else 2
+        var points: List[MixedPointSection] = []
+        var state_offset = 0
+        var has_nonelastic = False
+        for point_index in range(sec.mixed_point_count):
+            var point_id = sec.mixed_sections[point_index]
+            if point_id < 0:
+                abort("mixedBeamColumn integration section not found")
+            var source = typed_sections_by_id[point_id]
+            if source.mixed_point_count > 0:
+                abort("mixedBeamColumn integration section must reference a base section")
+            var point = MixedPointSection(order, source.G * source.J, state_offset)
+            if (is_3d and source.type == "ElasticSection3d") or (
+                not is_3d and source.type == "ElasticSection2d"
+            ):
+                point.initial_tangent[0][0] = source.E * source.A
+                point.initial_tangent[1][1] = source.E * (source.Iz if is_3d else source.I)
+                if is_3d:
+                    point.initial_tangent[2][2] = source.E * source.Iy
+            elif is_3d and source.type == "FiberSection3d":
+                ref definition = fiber_section3d_defs[fiber_section3d_index_by_id[point_id]]
+                for f in range(definition.fiber_count):
+                    var fiber = fiber_section3d_cells[definition.fiber_offset + f]
+                    var material = uniaxial_defs[fiber.def_index]
+                    point.add_fiber(
+                        MixedPointFiber(
+                            fiber.y - definition.y_bar,
+                            fiber.z - definition.z_bar,
+                            fiber.area,
+                            fiber.def_index,
+                        ),
+                        material,
+                    )
+                    has_nonelastic = has_nonelastic or not uni_mat_is_elastic(material)
+            elif not is_3d and source.type == "FiberSection2d":
+                ref definition = fiber_section_defs[fiber_section_index_by_id[point_id]]
+                for f in range(definition.fiber_count):
+                    var fiber = fiber_section_cells[definition.fiber_offset + f]
+                    var material = uniaxial_defs[fiber.def_index]
+                    point.add_fiber(
+                        MixedPointFiber(
+                            fiber.y - definition.y_bar, 0.0, fiber.area, fiber.def_index
+                        ),
+                        material,
+                    )
+                    has_nonelastic = has_nonelastic or not uni_mat_is_elastic(material)
+            else:
+                abort("mixedBeamColumn integration section dimensions must match the element")
+            state_offset += len(point.fibers)
+            points.append(point^)
+        if is_3d:
+            var definition = FiberSection3dDef()
+            definition.mixed = True
+            definition.mixed_geom_nonlinear = sec.mixed_geom_nonlinear
+            definition.mixed_points = points^
+            definition.mixed_quadrature = sec.mixed_quadrature
+            definition.has_nonelastic = has_nonelastic
+            fiber_section3d_index_by_id[sid] = len(fiber_section3d_defs)
+            fiber_section3d_defs.append(definition^)
+        else:
+            var definition = FiberSection2dDef()
+            definition.mixed = True
+            definition.mixed_geom_nonlinear = sec.mixed_geom_nonlinear
+            definition.mixed_points = points^
+            definition.mixed_quadrature = sec.mixed_quadrature
+            fiber_section_index_by_id[sid] = len(fiber_section_defs)
+            fiber_section_defs.append(definition^)
 
     # Resolve hinge ends after all fiber layouts and aggregator bases exist.
     for i in range(len(sections)):
@@ -1849,6 +1969,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             if elem.section < 0 or elem.section >= len(typed_sections_by_id):
                 abort(beam_col_type + " section not found")
             var sec = typed_sections_by_id[elem.section]
+            if elem.integration == "Custom" and sec.mixed_quadrature.count != elem.num_int_pts:
+                abort("custom beam integration requires matching point data")
+
             if sec.id < 0:
                 abort(beam_col_type + " section not found")
             if sec.hinge_radau.is_defined():
@@ -1864,6 +1987,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 typed_sections_by_id[elem.section] = sec
                 if sec.type != "FiberSection2d" and sec.type != "ElasticSection2d":
                     abort(beam_col_type + " requires FiberSection2d or ElasticSection2d")
+            elem.exclude_frame_rayleigh = (
+                sec.mixed_elastic or sec.mixed_fiber
+            ) and not elem.do_rayleigh
+            elem.ignore_beam_point_load = sec.mixed_elastic or sec.mixed_fiber
             elem.dof_count = 6
             if elem.cbdi.enabled():
                 if sec.type != "ElasticSection2d" or sec.shear_rigidity_y != 0.0:
@@ -1967,6 +2094,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             if elem.section < 0 or elem.section >= len(typed_sections_by_id):
                 abort(beam_col_type + " section not found")
             var sec = typed_sections_by_id[elem.section]
+            if elem.integration == "Custom" and sec.mixed_quadrature.count != elem.num_int_pts:
+                abort("custom beam integration requires matching point data")
+
             if sec.id < 0:
                 abort(beam_col_type + " section not found")
             if sec.type == "AggregatorSection3d":
@@ -1988,6 +2118,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 or sec.shear_rigidity_z != 0.0
             ):
                 abort("forceBeamColumnCBDI requires an elastic section without shear")
+            elem.exclude_frame_rayleigh = (
+                sec.mixed_elastic or sec.mixed_fiber
+            ) and not elem.do_rayleigh
             elem.dof_count = 12
             for d in range(6):
                 _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
@@ -2917,6 +3050,18 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     abort(beam_col_type + " fiber section not found")
                 ref sec_def = fiber_section_defs[sec_index]
                 var num_int_pts = elem.num_int_pts
+                if len(sec_def.mixed_points) != 0:
+                    elem_uniaxial_counts[e] = _allocate_mixed_section_fiber_states(
+                        sec_def.mixed_points,
+                        num_int_pts,
+                        uniaxial_defs,
+                        uniaxial_states,
+                        uniaxial_state_defs,
+                        elem_uniaxial_state_ids,
+                        force_beam_has_nonelastic,
+                        used_nonelastic_uniaxial,
+                    )
+                    continue
                 var state_count = num_int_pts * sec_def.fiber_count
                 elem_uniaxial_offsets[e] = fiber_section2d_runtime_alloc_instances(
                     sec_def, num_int_pts
@@ -2983,6 +3128,18 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                         force_basic_counts[e] += mixed_beam_history_size(5, num_int_pts)
                     for _ in range(force_basic_counts[e]):
                         force_basic_q.append(0.0)
+                if len(sec_def.mixed_points) != 0:
+                    elem_uniaxial_counts[e] = _allocate_mixed_section_fiber_states(
+                        sec_def.mixed_points,
+                        num_int_pts,
+                        uniaxial_defs,
+                        uniaxial_states,
+                        uniaxial_state_defs,
+                        elem_uniaxial_state_ids,
+                        force_beam_has_nonelastic,
+                        used_nonelastic_uniaxial,
+                    )
+                    continue
                 elem_uniaxial_offsets[e] = fiber_section3d_runtime_alloc_instances(
                     sec_def, num_int_pts
                 )
@@ -3208,6 +3365,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             and (
                 typed_sections_by_id[mass_elem.section].elastic_force
                 or typed_sections_by_id[mass_elem.section].mixed_elastic
+                or typed_sections_by_id[mass_elem.section].mixed_fiber
             )
         )
         if timoshenko_with_mass or beam_mass_without_excitation:
@@ -3236,7 +3394,11 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     var other = d + width // 2
                     values[d * width + d] = lump
                     values[other * width + other] = lump
-            shell_cache.frame_masses.append(FrameMass(e, dofs^, values^, timoshenko_with_mass))
+            shell_cache.frame_masses.append(
+                FrameMass(
+                    e, dofs^, values^, timoshenko_with_mass, not mass_elem.exclude_frame_rayleigh
+                )
+            )
         else:
             _accumulate_beam_element_lumped_mass(
                 typed_elements[e], typed_elements[e].rho, typed_nodes, ndf, M_total

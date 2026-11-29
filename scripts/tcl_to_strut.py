@@ -120,6 +120,11 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from beam_quadrature import (
+    CUSTOM_BEAM_RULES,
+    custom_beam_quadrature,
+    custom_beam_sections,
+)
 from direct_tcl_support import read_tcl_text
 from tcl_case_types import (
     Analysis,
@@ -275,6 +280,9 @@ _BEAM_INTEGRATION_MIN_POINTS = {
     "Lobatto": 2,
     "Legendre": 1,
     "Radau": 1,
+    "Trapezoidal": 2,
+    "NewtonCotes": 2,
+    "CompositeSimpson": 3,
 }
 
 
@@ -520,7 +528,9 @@ class TclStrutBuilder:
         self.nodes: dict[int, dict[str, Any]] = {}
         self.node_ndfs: dict[int, int] = {}
         self.geom_transforms: dict[int, GeomTransformDef] = {}
-        self.beam_integrations: dict[int, tuple[str, int, int]] = {}
+        self.beam_integrations: dict[
+            int, tuple[str, tuple[int, ...], tuple[str, ...]]
+        ] = {}
         self.friction_models: dict[int, dict[str, Any]] = {}
         self.materials: list[dict[str, Any]] = []
         self.materials_by_id: dict[int, dict[str, Any]] = {}
@@ -1116,6 +1126,11 @@ class TclStrutBuilder:
             params = section.get("params", {})
             if int(params.get("base_section", -1)) == section_id:
                 params["base_section"] = new_id
+            if "mixed_sections" in params:
+                params["mixed_sections"] = [
+                    new_id if tag == section_id else tag
+                    for tag in params["mixed_sections"]
+                ]
 
     def _upsert_section(
         self, entry: dict[str, Any], *, generated: bool = False
@@ -2053,9 +2068,15 @@ class TclStrutBuilder:
         min_points = _BEAM_INTEGRATION_MIN_POINTS.get(integration)
         if min_points is None:
             raise self._error(
-                f"{element_type} supports integration Lobatto, Legendre, or Radau",
+                f"{element_type} has an unsupported beam integration rule",
                 "element",
                 args,
+            )
+        if integration == "NewtonCotes" and num_int_pts > 10:
+            raise self._error("NewtonCotes requires at most 10 points", "element", args)
+        if integration == "CompositeSimpson" and num_int_pts % 2 == 0:
+            raise self._error(
+                "CompositeSimpson requires an odd point count", "element", args
             )
         if num_int_pts < min_points:
             raise self._error(
@@ -4405,17 +4426,46 @@ class TclStrutBuilder:
         return ""
 
     def _cmd_beam_integration(self, *args: str) -> str:
-        if len(args) != 4:
+        if len(args) < 4:
             raise self._error(
-                "beamIntegration expects type, tag, section tag, and number of points",
+                "beamIntegration requires a rule, tag, and sections",
                 "beamIntegration",
                 args,
             )
-        integration, tag, section, count = args
-        self._validate_beam_integration(
-            "beamIntegration", integration, int(count), args
-        )
-        self.beam_integrations[int(tag)] = (integration, int(section), int(count))
+        integration, tag = args[:2]
+        if integration in CUSTOM_BEAM_RULES:
+            try:
+                sections = custom_beam_sections(integration, args[2:])
+            except (ValueError, IndexError) as exc:
+                raise self._error(str(exc), "beamIntegration", args) from exc
+            if not 2 <= len(sections) <= 10:
+                raise self._error(
+                    "custom beam integration needs 2 to 10 sections",
+                    "beamIntegration",
+                    args,
+                )
+            self.beam_integrations[int(tag)] = (
+                "Custom",
+                sections,
+                (integration, *args[2:]),
+            )
+            return ""
+        if integration == "NewtoCotes":
+            integration = "NewtonCotes"
+        if len(args) == 4:
+            section, count = map(int, args[2:])
+            sections = (section,) * count
+        else:
+            count = int(args[2])
+            sections = tuple(map(int, args[3:]))
+            if len(sections) != count:
+                raise self._error(
+                    "beamIntegration section count does not match its section tags",
+                    "beamIntegration",
+                    args,
+                )
+        self._validate_beam_integration("beamIntegration", integration, count, args)
+        self.beam_integrations[int(tag)] = (integration, sections, ())
         return ""
 
     def _cmd_geom_transf(self, *args: str) -> str:
@@ -5813,15 +5863,16 @@ class TclStrutBuilder:
             mixed_geom_nonlinear = mixed and "-geomNonlinear" in args
             if mixed_geom_nonlinear:
                 args = tuple(arg for arg in args if arg != "-geomNonlinear")
+            mixed_rayleigh = True
             if mixed and "-doRayleigh" in args:
                 index = args.index("-doRayleigh")
-                if index + 1 >= len(args) or args[index + 1] != "1":
+                if index + 1 >= len(args):
                     raise self._error(
-                        "mixedBeamColumn requires -doRayleigh 1",
-                        "element",
-                        args,
+                        "mixedBeamColumn -doRayleigh requires a value", "element", args
                     )
+                mixed_rayleigh = int(args[index + 1]) == 1
                 args = args[:index] + args[index + 2 :]
+            nonuniform_sections: tuple[int, ...] = ()
             integration_tag = (
                 int(args[5])
                 if len(integration_args) == 1
@@ -5832,9 +5883,19 @@ class TclStrutBuilder:
                 len(args) == 6 or args[6].startswith("-")
             ):
                 transf_tag = int(args[4])
-                integration, section_id, num_int_pts = self.beam_integrations[
+                integration, points, custom_quadrature = self.beam_integrations[
                     integration_tag
                 ]
+                section_id = points[0]
+                num_int_pts = len(points)
+                if custom_quadrature or any(tag != section_id for tag in points):
+                    if not mixed:
+                        raise self._error(
+                            f"{element_type} requires uniform integration sections",
+                            "element",
+                            args,
+                        )
+                    nonuniform_sections = points
                 options = self._parse_beam_options(args[6:], command_args=args)
             elif len(integration_args) == 3:
                 transf_tag = int(args[4])
@@ -5869,7 +5930,10 @@ class TclStrutBuilder:
                 raise self._error(
                     "mixedBeamColumn requires a beamIntegration tag", "element", args
                 )
-            self._validate_beam_integration(output_type, integration, num_int_pts, args)
+            if not custom_quadrature:
+                self._validate_beam_integration(
+                    output_type, integration, num_int_pts, args
+                )
             geom = self.geom_transforms.get(transf_tag)
             if geom is None:
                 raise self._error(
@@ -5877,7 +5941,66 @@ class TclStrutBuilder:
                 )
             ndim = int(model["ndm"])
             output_type = f"{output_type}{ndim}d"
-            if elastic_force or mixed:
+            if nonuniform_sections:
+                point_sections = [
+                    self.sections_by_id.get(tag) for tag in nonuniform_sections
+                ]
+                if any(
+                    section is None
+                    or section["type"]
+                    not in {f"ElasticSection{ndim}d", f"FiberSection{ndim}d"}
+                    or section["params"].get("shear_rigidity_y")
+                    or section["params"].get("shear_rigidity_z")
+                    for section in point_sections
+                ):
+                    raise self._error(
+                        "mixedBeamColumn requires elastic or fiber sections without shear",
+                        "element",
+                        args,
+                    )
+                first = point_sections[0]["params"]
+                section_id = self._next_free_section_id()
+                params = {
+                    "mixed_fiber": True,
+                    "mixed_sections": list(nonuniform_sections),
+                    "mixed_geom_nonlinear": mixed_geom_nonlinear,
+                }
+                if custom_quadrature:
+                    rule, *quadrature_args = custom_quadrature
+                    node_i, node_j = (self.nodes[int(tag)] for tag in args[2:4])
+                    length = math.sqrt(
+                        sum(
+                            (node_j.get(axis, 0.0) - node_i.get(axis, 0.0)) ** 2
+                            for axis in ("x", "y", "z")
+                        )
+                    )
+                    try:
+                        xi, shifts, weights = custom_beam_quadrature(
+                            rule, tuple(quadrature_args), length
+                        )
+                    except (ValueError, IndexError, ArithmeticError) as exc:
+                        raise self._error(str(exc), "element", args) from exc
+                    params.update(
+                        mixed_point_locations=xi,
+                        mixed_point_shifts=shifts,
+                        mixed_point_weights=weights,
+                        mixed_quadrature_tcl=[
+                            rule,
+                            *[float(word) for word in quadrature_args],
+                        ],
+                    )
+                if ndim == 3:
+                    params.update(G=first.get("G", 0.0), J=first.get("J", 0.0))
+                self._upsert_section(
+                    {
+                        "id": section_id,
+                        "type": f"FiberSection{ndim}d",
+                        "params": params,
+                    },
+                    generated=True,
+                )
+                options.pop("cMass", None)
+            elif elastic_force or mixed:
                 sec = self.sections_by_id.get(section_id)
                 if sec is None or sec["type"] not in (
                     {f"ElasticSection{ndim}d", f"FiberSection{ndim}d"}
@@ -5931,6 +6054,8 @@ class TclStrutBuilder:
                 "integration": integration,
                 "num_int_pts": num_int_pts,
             }
+            if mixed and not mixed_rayleigh:
+                element["doRayleigh"] = False
             if ndim == 3 and geom.vecxz is not None:
                 element["vecxz"] = list(geom.vecxz)
             # The legacy OpenSees Tcl builder constructs ForceBeamColumn3d

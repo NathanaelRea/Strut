@@ -1,3 +1,5 @@
+from elements.beam_integration import BeamPointQuadrature
+from std.utils import StaticTuple
 from solver.run_case.nonlinear_acceleration import (
     AccelerationOptions,
     HallMethod,
@@ -125,6 +127,9 @@ struct SectionInput(ImplicitlyCopyable, Movable):
     var J: Float64
     var mixed_geom_nonlinear: Bool
     var mixed_fiber: Bool
+    var mixed_point_count: Int
+    var mixed_sections: StaticTuple[Int, 10]
+    var mixed_quadrature: BeamPointQuadrature
     var mixed_elastic: Bool
     var elastic_force: Bool
     var timoshenko: Bool
@@ -168,6 +173,9 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.J = 0.0
         self.mixed_geom_nonlinear = False
         self.mixed_fiber = False
+        self.mixed_point_count = 0
+        self.mixed_sections = StaticTuple[Int, 10](fill=-1)
+        self.mixed_quadrature = BeamPointQuadrature()
         self.mixed_elastic = False
         self.elastic_force = False
         self.timoshenko = False
@@ -211,6 +219,9 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.J = 0.0
         self.mixed_geom_nonlinear = False
         self.mixed_fiber = False
+        self.mixed_point_count = 0
+        self.mixed_sections = StaticTuple[Int, 10](fill=-1)
+        self.mixed_quadrature = BeamPointQuadrature()
         self.mixed_elastic = False
         self.elastic_force = False
         self.timoshenko = False
@@ -686,6 +697,8 @@ struct ElementInput(Copyable, Movable):
     var contact_force_tol: Float64
     var contact_initial: Bool
     var element_mass: Float64
+    var exclude_frame_rayleigh: Bool
+    var ignore_beam_point_load: Bool
     var do_rayleigh: Bool
     var has_orient_x: Bool
     var orient_x_1: Float64
@@ -821,6 +834,8 @@ struct ElementInput(Copyable, Movable):
         self.contact_force_tol = 0.0
         self.contact_initial = True
         self.element_mass = 0.0
+        self.exclude_frame_rayleigh = False
+        self.ignore_beam_point_load = False
         self.do_rayleigh = False
         self.has_orient_x = False
         self.orient_x_1 = 0.0
@@ -1688,6 +1703,14 @@ def beam_integration_tag(integration_name: String) -> Int:
         return BeamIntegrationTag.Legendre
     if integration_name == "Radau":
         return BeamIntegrationTag.Radau
+    if integration_name == "Trapezoidal":
+        return BeamIntegrationTag.Trapezoidal
+    if integration_name == "NewtonCotes":
+        return BeamIntegrationTag.NewtonCotes
+    if integration_name == "CompositeSimpson":
+        return BeamIntegrationTag.CompositeSimpson
+    if integration_name == "Custom":
+        return BeamIntegrationTag.Custom
     return BeamIntegrationTag.Unknown
 
 
@@ -3882,6 +3905,39 @@ def parse_case_input_native_from_source(
                 parsed.J = _json_get_float(doc, params, "J", 0.0)
             parsed.mixed_geom_nonlinear = _json_get_bool(doc, params, "mixed_geom_nonlinear", False)
             parsed.mixed_fiber = _json_get_bool(doc, params, "mixed_fiber", False)
+            var mixed_sections = _json_key(doc, params, "mixed_sections")
+            if _json_has_value(doc, mixed_sections):
+                parsed.mixed_point_count = _json_expect_array_len(
+                    doc, mixed_sections, "mixed sections"
+                )
+                if parsed.mixed_point_count < 2 or parsed.mixed_point_count > 10:
+                    abort("mixedBeamColumn requires 2 to 10 integration sections")
+                for point in range(parsed.mixed_point_count):
+                    parsed.mixed_sections[point] = _json_int_value(
+                        doc, doc.array_item(mixed_sections, point), "mixed section tag"
+                    )
+            var locations = _json_key(doc, params, "mixed_point_locations")
+            if _json_has_value(doc, locations):
+                var shifts = _json_key(doc, params, "mixed_point_shifts")
+                var weights = _json_key(doc, params, "mixed_point_weights")
+                var count = parsed.mixed_point_count
+                if (
+                    _json_expect_array_len(doc, locations, "beam integration locations") != count
+                    or _json_expect_array_len(doc, shifts, "beam integration shifts") != count
+                    or _json_expect_array_len(doc, weights, "beam integration weights") != count
+                ):
+                    abort("custom beam integration arrays must match the section count")
+                parsed.mixed_quadrature.count = count
+                for point in range(count):
+                    parsed.mixed_quadrature.locations[point] = _json_number_value(
+                        doc, doc.array_item(locations, point), "beam integration location"
+                    )
+                    parsed.mixed_quadrature.shifts[point] = _json_number_value(
+                        doc, doc.array_item(shifts, point), "beam integration shift"
+                    )
+                    parsed.mixed_quadrature.weights[point] = _json_number_value(
+                        doc, doc.array_item(weights, point), "beam integration weight"
+                    )
             parsed.mixed_elastic = _json_get_bool(doc, params, "mixed_elastic", False)
             parsed.elastic_force = _json_get_bool(doc, params, "elastic_force", False)
             parsed.timoshenko = _json_get_bool(doc, params, "timoshenko", False)
@@ -4677,7 +4733,10 @@ def parse_case_input_native_from_source(
             if solid_nodes > 0:
                 parsed.continuum_body_z = _json_get_float(doc, elem, "body_z", 0.0)
         parsed.element_mass = _json_get_float(doc, elem, "mass", 0.0)
-        parsed.do_rayleigh = _json_get_bool(doc, elem, "doRayleigh", False)
+        var frame_defaults_to_rayleigh = (
+            parsed.type == "forceBeamColumn2d" or parsed.type == "forceBeamColumn3d"
+        )
+        parsed.do_rayleigh = _json_get_bool(doc, elem, "doRayleigh", frame_defaults_to_rayleigh)
         if parsed.type == "MVLEM":
             _ = _required_material_param(doc, elem, "density")
             parsed.do_rayleigh = True

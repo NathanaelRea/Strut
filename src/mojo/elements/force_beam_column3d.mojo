@@ -2779,16 +2779,18 @@ def _force_beam_column3d_fiber_with_section[
     mut f_global_out: List[Float64],
 ):
     var fibers_per_section = sec_def.fiber_count
-    if elem_state_count != num_int_pts * fibers_per_section:
-        abort("forceBeamColumn3d element state count mismatch")
-
-    var local_state_offset = elem_state_offset - sec_def.runtime_state_offset_base
-    if (
-        local_state_offset < 0
-        or local_state_offset + elem_state_count > sec_def.runtime_state_count
-    ):
-        abort("forceBeamColumn3d section states out of range")
-    var elem_inst_base = local_state_offset // fibers_per_section
+    var has_mixed_points = len(sec_def.mixed_points) != 0
+    var elem_inst_base = 0
+    if not has_mixed_points:
+        if elem_state_count != num_int_pts * fibers_per_section:
+            abort("forceBeamColumn3d element state count mismatch")
+        var local_state_offset = elem_state_offset - sec_def.runtime_state_offset_base
+        if (
+            local_state_offset < 0
+            or local_state_offset + elem_state_count > sec_def.runtime_state_count
+        ):
+            abort("forceBeamColumn3d section states out of range")
+        elem_inst_base = local_state_offset // fibers_per_section
 
     var state_count = force_beam_column3d_fiber_state_count(num_int_pts)
     if force_basic_q_count < state_count:
@@ -2799,6 +2801,8 @@ def _force_beam_column3d_fiber_with_section[
     _ensure_force_beam_column3d_geometry_cache(
         elem_index, x1, y1, z1, x2, y2, z2, has_vecxz, vecxz_x, vecxz_y, vecxz_z, scratch
     )
+    if sec_def.mixed_quadrature.count != 0:
+        sec_def.mixed_quadrature.fill_cache(scratch.integration_cache)
     _ensure_force_beam_column3d_load_cache(
         elem_index,
         integration,
@@ -2935,17 +2939,22 @@ def _force_beam_column3d_fiber_with_section[
             var zero: List[Float64] = [0.0, 0.0, 0.0, 0.0, 0.0]
             for point in range(num_int_pts):
                 ref section = state.sections[point]
-                var response = fiber_section3d_set_trial_instance(
-                    sec_def, elem_inst_base + point, 0.0, 0.0, 0.0
-                )
-                section.set_response(
-                    [0.0, 0.0, 0.0],
-                    [
-                        [response.k11, response.k13, response.k12],
-                        [response.k13, response.k33, response.k23],
-                        [response.k12, response.k23, response.k22],
-                    ],
-                )
+                if has_mixed_points:
+                    section.set_response(
+                        [0.0, 0.0, 0.0], sec_def.mixed_points[point].initial_tangent.copy()
+                    )
+                else:
+                    var response = fiber_section3d_set_trial_instance(
+                        sec_def, elem_inst_base + point, 0.0, 0.0, 0.0
+                    )
+                    section.set_response(
+                        [0.0, 0.0, 0.0],
+                        [
+                            [response.k11, response.k13, response.k12],
+                            [response.k13, response.k33, response.k23],
+                            [response.k12, response.k23, response.k22],
+                        ],
+                    )
                 var xi = scratch.integration_cache.xis[point]
                 var shape = mixed_section_shape(xi, L, zero, 0.0, sec_def.mixed_geom_nonlinear)
                 initial.add_section(
@@ -2965,7 +2974,9 @@ def _force_beam_column3d_fiber_with_section[
             var linearization = MixedBeamLinearization(5)
             for point in range(num_int_pts):
                 ref section = state.sections[point]
-                var xi = scratch.integration_cache.xis[point]
+                var xi = sec_def.mixed_quadrature.station(
+                    point, L, current_length, scratch.integration_cache
+                )
                 var shape = mixed_section_shape(
                     xi,
                     current_length,
@@ -2979,25 +2990,35 @@ def _force_beam_column3d_fiber_with_section[
                     elem_load_pool,
                     elem_index,
                     load_scale,
-                    xi * L,
+                    scratch.integration_cache.xis[point] * L,
                     L,
                 )
                 section.predict(shape, state.natural, [load[0], load[2], load[1]])
-                var response = fiber_section3d_set_trial_instance(
-                    sec_def,
-                    elem_inst_base + point,
-                    section.deformation[0],
-                    section.deformation[2],
-                    section.deformation[1],
-                )
-                section.set_response(
-                    [response.axial_force, response.moment_z, response.moment_y],
-                    [
-                        [response.k11, response.k13, response.k12],
-                        [response.k13, response.k33, response.k23],
-                        [response.k12, response.k23, response.k22],
-                    ],
-                )
+                if has_mixed_points:
+                    var response = sec_def.mixed_points[point].set_trial(
+                        section.deformation,
+                        uniaxial_defs,
+                        uniaxial_states,
+                        elem_state_ids,
+                        elem_state_offset,
+                    )
+                    section.set_response(response[0].copy(), response[1].copy())
+                else:
+                    var response = fiber_section3d_set_trial_instance(
+                        sec_def,
+                        elem_inst_base + point,
+                        section.deformation[0],
+                        section.deformation[2],
+                        section.deformation[1],
+                    )
+                    section.set_response(
+                        [response.axial_force, response.moment_z, response.moment_y],
+                        [
+                            [response.k11, response.k13, response.k12],
+                            [response.k13, response.k33, response.k23],
+                            [response.k12, response.k23, response.k22],
+                        ],
+                    )
                 linearization.add_section(
                     shape,
                     section,
@@ -3022,6 +3043,11 @@ def _force_beam_column3d_fiber_with_section[
         var q4 = state.force[4]
         var torsion_k = G * J / current_length
         var torsion_force = torsion_k * torsion_basic
+        if has_mixed_points:
+            torsion_force = (
+                sec_def.mixed_points[0].torsional_rigidity * torsion_basic / current_length
+            )
+            torsion_k = sec_def.mixed_points[num_int_pts - 1].torsional_rigidity / current_length
         scratch.elastic_basic_force = StaticTuple[Float64, 6](q0, q1, q2, q3, q4, torsion_force)
         if corotational:
             _force_beam_column3d_corotational_response(

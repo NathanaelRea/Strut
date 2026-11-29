@@ -43,6 +43,10 @@ struct BeamIntegrationTag:
     comptime Legendre = 2
     comptime Radau = 3
     comptime HingeRadau = 4
+    comptime Trapezoidal = 5
+    comptime NewtonCotes = 6
+    comptime CompositeSimpson = 7
+    comptime Custom = 8
 
 
 struct NumbererTag:

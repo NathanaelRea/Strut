@@ -122,6 +122,37 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** Reproduces the 2D strain and derivative independently.
 - **Tests:** `strut_parity_elem_mixed_beam_column_geom_2d`.
 
+## Tcl spells Newton–Cotes beam integration `NewtoCotes`
+
+- **Source:** `modelbuilder/tcl/TclModelBuilder.cpp:1466–1467`, compared with
+  `interpreter/OpenSeesBeamIntegrationCommands.cpp:87`.
+- **Effect:** The pinned Tcl interpreter accepts `NewtoCotes` and rejects
+  `NewtonCotes`. The interpreter API registers the latter spelling.
+- **Strut:** The Tcl converter maps `NewtoCotes` to the canonical JSON
+  rule `NewtonCotes`. The Tcl exporter emits `NewtoCotes`.
+- **Tests:** `strut_parity_elem_mixed_beam_column_newton_cotes`.
+
+## CompositeSimpson uses an inconsistent interval count
+
+- **Source:** `element/forceBeamColumn/CompositeSimpsonBeamIntegration.cpp`,
+  `getSectionLocations` and `getSectionWeights`.
+- **Effect:** OpenSees divides the unit interval into `(n + 1) / 2`
+  parts, advances each interior station by one part, and sets the last
+  station to one explicitly. For five points, the fourth and fifth
+  stations coincide and the weights sum to (4/3).
+- **Strut:** Uses the same station and weight formulas.
+- **Tests:** `strut_parity_elem_mixed_beam_column_composite_simpson`.
+
+## MixedBeamColumn3d uses different sections for torsion force and stiffness
+
+- **Source:** `element/mixedBeamColumn/MixedBeamColumn3d.cpp:988–999` and
+  `:1067–1090`.
+- **Effect:** The update reads torsion force from the first section and
+  leaves the torsional tangent taken from the last section.
+- **Strut:** Uses each section's torsional rigidity at the corresponding
+  point in the update and reports its own force in section recorders.
+- **Tests:** `strut_parity_elem_mixed_beam_column_nonuniform_3d`.
+
 ## ZeroLengthND reads orientation rows past its 3×3 matrix
 
 - **Source:** `element/zeroLength/ZeroLengthND.cpp:1000–1017`, using
@@ -172,6 +203,7 @@ Strut does not implement these. The converter reports them as unsupported.
 - **`DistributedDisplacementControl`, `ParallelDisplacementControl`, `LoadPath`:** rejected by the single-process executable.
 - **`TensionOnly`:** registered only for Python. The Tcl interpreter rejects it, so Strut tests it against hand-derived strain histories.
 - **`Joint2D` with the Penalty handler:** both fixed-center cyclic Joint2D models crashed in the pinned binary. The parity cases use Transformation.
+- **`beamIntegration Chebyshev` and `beamIntegration Simpson`:** the pinned Tcl dispatcher rejects these rule names. The newer interpreter API registers both.
 
 ## Adding an entry
 

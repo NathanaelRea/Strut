@@ -119,6 +119,8 @@ from tag_types import (
 def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Bool:
     for e in range(len(elements)):
         var elem = elements[e].copy()
+        if elem.exclude_frame_rayleigh:
+            return True
         if elem.type == "zeroLengthND" or elem.type == "beamColumnJoint" or elem.type == "Joint2D":
             return True
         if (
@@ -512,6 +514,13 @@ def run_transient_linear(
         pattern,
     )
     var mats = TransientSparseMatrices(pattern^, assembler^)
+    if rayleigh_beta_k != 0.0 or rayleigh_beta_k_init != 0.0 or rayleigh_beta_k_comm != 0.0:
+        for e in range(len(typed_elements)):
+            if typed_elements[e].exclude_frame_rayleigh:
+                mats.assembler.exclude_frame_from_damping(
+                    e, elem_dof_offsets[e + 1] - elem_dof_offsets[e]
+                )
+
     mats.mass = build_reduced_mass_values(
         mats.pattern,
         M_total,
@@ -540,7 +549,9 @@ def run_transient_linear(
     add_frame_mass_sparse(shell_cache.frame_masses, mats.assembler, mats.mass)
     if rayleigh_alpha_m != 0.0:
         add_shell_mass_sparse(shell_cache.shell.masses, mats.assembler, mats.mass_rayleigh)
-        add_frame_mass_sparse(shell_cache.frame_masses, mats.assembler, mats.mass_rayleigh)
+        add_frame_mass_sparse(
+            shell_cache.frame_masses, mats.assembler, mats.mass_rayleigh, rayleigh_only=True
+        )
     var excitation_mass: List[Float64] = []
     if len(uniform_excitations) > 0:
         excitation_mass = shell_excitation_mass(shell_cache.shell.masses, M_total)
@@ -723,6 +734,7 @@ def run_transient_linear(
             elem_free_pool,
             mats.assembler,
         )
+        mats.assembler.add_excluded_frame_tangents(elem_dof_offsets, elem_free_pool)
         swap(mats.assembler.values, mats.k_link_all)
         swap(mats.assembler.values, mats.k_link_rayleigh)
         assemble_link_stiffness_native(

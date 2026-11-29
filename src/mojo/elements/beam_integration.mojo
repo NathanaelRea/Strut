@@ -1,3 +1,5 @@
+from std.utils import StaticTuple
+from elements.beam_quadrature import regular_beam_quadrature
 from std.collections import List
 from std.math import cos
 from std.os import abort
@@ -16,6 +18,34 @@ struct BeamIntegrationCache(Copyable, Movable):
         self.is_valid = False
         self.xis = []
         self.weights = []
+
+
+struct BeamPointQuadrature(ImplicitlyCopyable, Movable):
+    var count: Int
+    var locations: StaticTuple[Float64, 10]
+    var shifts: StaticTuple[Float64, 10]
+    var weights: StaticTuple[Float64, 10]
+
+    def __init__(out self):
+        self.count = 0
+        self.locations = StaticTuple[Float64, 10](fill=0.0)
+        self.shifts = StaticTuple[Float64, 10](fill=0.0)
+        self.weights = StaticTuple[Float64, 10](fill=0.0)
+
+    def fill_cache(self, mut cache: BeamIntegrationCache):
+        cache.xis.resize(self.count, 0.0)
+        cache.weights.resize(self.count, 0.0)
+        for i in range(self.count):
+            cache.xis[i] = self.locations[i]
+            cache.weights[i] = self.weights[i]
+        cache.integration = "Custom"
+        cache.num_int_pts = self.count
+        cache.is_valid = True
+
+    def station(
+        self, point: Int, reference: Float64, length: Float64, cache: BeamIntegrationCache
+    ) -> Float64:
+        return cache.xis[point] + self.shifts[point] * (1.0 / length - 1.0 / reference)
 
 
 def _legendre_polynomial_and_derivative(n: Int, x: Float64) -> Tuple[Float64, Float64, Float64]:
@@ -233,6 +263,8 @@ def beam_integration_rule(
         _fill_legendre(num_int_pts, xis, weights)
     elif integration == "Radau":
         _fill_radau(num_int_pts, xis, weights)
+    elif beam_integration_is_supported(integration, num_int_pts):
+        regular_beam_quadrature(integration, num_int_pts, xis, weights)
     else:
         abort("unsupported beam integration: " + integration)
 
@@ -272,15 +304,19 @@ def beam_integration_is_supported(integration: String, num_int_pts: Int) -> Bool
         return num_int_pts >= 1
     if integration == "Radau":
         return num_int_pts >= 1
+    if integration == "Trapezoidal":
+        return num_int_pts >= 2
+    if integration == "CompositeSimpson":
+        return num_int_pts >= 3 and num_int_pts % 2 == 1
+    if integration == "NewtonCotes":
+        return num_int_pts >= 2 and num_int_pts <= 10
     return False
 
 
 def beam_integration_validate_or_abort(
     beam_col_type: String, integration: String, num_int_pts: Int
 ):
-    if integration != "Lobatto" and integration != "Legendre" and integration != "Radau":
-        abort(beam_col_type + " supports integration Lobatto, Legendre, or Radau")
-    if integration == "Lobatto" and num_int_pts < 2:
-        abort(beam_col_type + " Lobatto integration requires num_int_pts >= 2")
-    if (integration == "Legendre" or integration == "Radau") and num_int_pts < 1:
-        abort(beam_col_type + " " + integration + " integration requires num_int_pts >= 1")
+    if integration == "Custom" and 2 <= num_int_pts and num_int_pts <= 10:
+        return
+    if not beam_integration_is_supported(integration, num_int_pts):
+        abort(beam_col_type + " unsupported beam integration rule or point count: " + integration)
