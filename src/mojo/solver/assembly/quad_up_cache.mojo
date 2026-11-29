@@ -36,6 +36,8 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
     var fluid_density: Float64
     var body_x: Float64
     var body_y: Float64
+    var body_x_factor: Float64
+    var body_y_factor: Float64
     var perm_x: Float64
     var perm_y: Float64
     var pimy_definition: Int
@@ -88,6 +90,8 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         self.fluid_density = elem.quad_density
         self.body_x = elem.quad_body_x
         self.body_y = elem.quad_body_y
+        self.body_x_factor = 1.0
+        self.body_y_factor = 1.0
         self.perm_x = elem.up_perm_x
         self.perm_y = elem.up_perm_y
         self.pimy_definition = material.pimy_index
@@ -221,10 +225,21 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
             # SSPquadUP assigns this lower-side term to the pressure DOF.
             self.side_force[2 if i == 0 else 3 * j + 1] += fy
 
+    def apply_body_factors(mut self, x_factor: Float64, y_factor: Float64):
+        if self.body_x_factor != x_factor or self.body_y_factor != y_factor:
+            self.body_x_factor = x_factor
+            self.body_y_factor = y_factor
+            self._form_ssp_body_force()
+            self._form_fluid_terms()
+
     def _form_ssp_body_force(mut self):
         for i in range(4):
-            self.external_force[3 * i] = self.solid_row_mass[3 * i] * self.body_x
-            self.external_force[3 * i + 1] = self.solid_row_mass[3 * i + 1] * self.body_y
+            self.external_force[3 * i] = (
+                self.solid_row_mass[3 * i] * self.body_x * self.body_x_factor
+            )
+            self.external_force[3 * i + 1] = (
+                self.solid_row_mass[3 * i + 1] * self.body_y * self.body_y_factor
+            )
 
     def update_ssp_parameter(mut self, parameter: String, value: Float64):
         if parameter == "b1":
@@ -256,8 +271,8 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                     point.weight
                     * self.fluid_density
                     * (
-                        self.perm_x * self.body_x * point.dx[i]
-                        + self.perm_y * self.body_y * point.dy[i]
+                        self.perm_x * self.body_x * self.body_x_factor * point.dx[i]
+                        + self.perm_y * self.body_y * self.body_y_factor * point.dy[i]
                     )
                 )
             for j in range(4):
@@ -409,6 +424,8 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
             ref state = self.pimy[point]
             if want_stress:
                 var stress = state.stress_c.vector()
+                if self.stabilized and components == 3:
+                    return [stress[0], stress[1], stress[3]]
                 return [
                     stress[0],
                     stress[1],

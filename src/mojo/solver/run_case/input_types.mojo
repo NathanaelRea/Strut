@@ -2136,6 +2136,8 @@ def element_load_type_tag(type_name: String) -> Int:
         return ElementLoadTypeTag.BeamPoint
     if type_name == "beamThermal":
         return ElementLoadTypeTag.BeamThermal
+    if type_name == "selfWeight":
+        return ElementLoadTypeTag.SelfWeight
     return ElementLoadTypeTag.Unknown
 
 
@@ -3387,6 +3389,10 @@ def parse_element_load_input_from_native(
         _json_get_float_alias3(doc, load_index, "px", "N", "Paxial", 0.0),
         _json_get_float_alias3(doc, load_index, "x", "xL", "aOverL", 0.0),
     )
+    if load.type_tag == ElementLoadTypeTag.SelfWeight:
+        load.wx = _json_get_float(doc, load_index, "factor_x", 0.0)
+        load.wy = _json_get_float(doc, load_index, "factor_y", 0.0)
+        load.wz = _json_get_float(doc, load_index, "factor_z", 0.0)
     if load.type_tag == ElementLoadTypeTag.BeamThermal:
         var temperatures = _json_key(doc, load_index, "temperatures")
         var locations = _json_key(doc, load_index, "locations")

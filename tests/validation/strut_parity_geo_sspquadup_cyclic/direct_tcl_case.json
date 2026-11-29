@@ -7,5 +7,5 @@
   "parity_tolerance": {},
   "parity_tolerance_by_category": {},
   "parity_tolerance_by_recorder": {},
-  "notes": "Distorted SSPquadUP with nonlinear PIMY, gravity, lower-side pressure, cyclic shear, a permeability update and pore-pressure response."
+  "notes": "Distorted SSPquadUP with nonlinear PIMY, gravity, lower-side pressure, cyclic shear, current-tangent Rayleigh damping, staged parameter updates, and a scaled self-weight pattern."
 }

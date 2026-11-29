@@ -6715,6 +6715,15 @@ class TclStrutBuilder:
                             }
                         )
                     return ""
+            if kind in {"stress2D3", "strain2D3"} and all(
+                element_by_id[elem]["type"] == "SSPquadUP" for elem in elements
+            ):
+                remainder = (
+                    ("material", "1", "stress", "3")
+                    if kind == "stress2D3"
+                    else ("material", "1", "strain")
+                )
+                kind = "material"
             if kind in {"stress", "stresses", "strain", "strains"} and all(
                 element_by_id[elem]["type"] in {"SSPbrickUP", "SSPquad", "SSPquadUP"}
                 for elem in elements
@@ -7619,14 +7628,22 @@ class TclStrutBuilder:
                 "3D beamWithHinges currently supports nodal loads", "eleLoad", args
             )
         load_type = args[idx + 1]
-        if load_type not in {"-beamUniform", "-beamThermal"}:
+        if load_type == "-SelfWeight":
+            load_type = "-selfWeight"
+        if load_type not in {"-beamUniform", "-beamThermal", "-selfWeight"}:
             raise self._error(
                 f"unsupported eleLoad type `{load_type}`", "eleLoad", args
             )
         values = [float(value) for value in args[idx + 2 :]]
         model = self._require_model("eleLoad", args)
         payload: dict[str, Any] = {"type": load_type[1:]}
-        if load_type == "-beamThermal":
+        if load_type == "-selfWeight":
+            if len(values) not in {2, 3}:
+                raise self._error(
+                    "selfWeight expects xFactor yFactor ?zFactor?", "eleLoad", args
+                )
+            payload.update(zip(("factor_x", "factor_y", "factor_z"), values))
+        elif load_type == "-beamThermal":
             if model["ndm"] != 2 or len(values) not in {4, 10, 18}:
                 raise self._error(
                     "beamThermal expects 2, 5, or 9 temperature/location pairs in 2D",

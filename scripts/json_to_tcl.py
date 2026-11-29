@@ -535,6 +535,13 @@ def _emit_element_load(f, elem_load, ndm):
     elem_id = _require_field(elem_load, "element")
     load_type = _require_field(elem_load, "type")
 
+    if load_type == "selfWeight":
+        factors = [elem_load.get("factor_x", 0.0), elem_load.get("factor_y", 0.0)]
+        if "factor_z" in elem_load:
+            factors.append(elem_load["factor_z"])
+        f.write(f"  eleLoad -ele {elem_id} -type -selfWeight {_format_list(factors)}\n")
+        return
+
     if load_type == "beamThermal":
         pairs = zip(elem_load["temperatures"], elem_load["locations"], strict=True)
         values = " ".join(str(value) for pair in pairs for value in pair)
@@ -1028,6 +1035,13 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
                     "" if elem_id in ssp_quad_tags else f"material {point} "
                 )
                 command = f"{material_prefix}{response}{suffix}"
+                if (
+                    ssp_quad_tags.get(elem_id) == "SSPquadUP"
+                    and response == "stress"
+                    and point == 1
+                    and suffix == " 3"
+                ):
+                    command = "stress2D3"
                 if elem_id in mitc4_tags and point == 0:
                     command = "stresses" if response == "stress" else "strains"
                 elif elem_id in mitc4_tags:
@@ -1182,7 +1196,7 @@ def main():
     elements = _require_field(data, "elements")
     mitc4_tags = {element["id"] for element in elements if element["type"] == "shell"}
     ssp_quad_tags = {
-        element["id"]
+        element["id"]: element["type"]
         for element in elements
         if element["type"] in {"SSPquad", "SSPquadUP"}
     }
