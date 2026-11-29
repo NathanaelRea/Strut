@@ -1367,6 +1367,7 @@ def run_transient_linear(
                             force_basic_counts,
                             force_basic_q,
                             shell_cache.continuum,
+                            force_beam_column3d_scratch,
                         )
                         elem_force_cached[elem_index] = True
                     var line = _format_values_line(elem_force_values[elem_index])
@@ -1404,6 +1405,7 @@ def run_transient_linear(
                         force_basic_offsets,
                         force_basic_counts,
                         force_basic_q,
+                        force_beam_column3d_scratch,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     _append_output(
@@ -1519,6 +1521,7 @@ def run_transient_linear(
                             force_basic_counts,
                             force_basic_q,
                             shell_cache.continuum,
+                            force_beam_column3d_scratch,
                         )
                         elem_force_cached[elem_index] = True
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
@@ -1562,6 +1565,7 @@ def run_transient_linear(
                         force_basic_offsets,
                         force_basic_counts,
                         force_basic_q,
+                        force_beam_column3d_scratch,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     _update_envelope(
@@ -1675,6 +1679,7 @@ def run_transient_linear(
                 fiber_section_defs,
                 fiber_section3d_defs,
                 shell_cache,
+                force_beam_column3d_scratch,
             )
             step_limit += more_steps
     clear(backend)

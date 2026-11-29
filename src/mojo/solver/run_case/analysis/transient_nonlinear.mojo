@@ -3644,6 +3644,7 @@ def run_transient_nonlinear(
                                 force_basic_counts,
                                 force_basic_q,
                                 shell_cache.continuum,
+                                force_beam_column3d_scratch,
                             )
                         elem_force_cached[elem_index] = True
                     var out_values = _select_element_recorder_dofs(
@@ -3686,6 +3687,7 @@ def run_transient_nonlinear(
                         force_basic_offsets,
                         force_basic_counts,
                         force_basic_q,
+                        force_beam_column3d_scratch,
                     )
                     var out_values = _select_element_recorder_dofs(values, rec, recorder_dofs_pool)
                     _append_output_at_index(
@@ -3818,6 +3820,7 @@ def run_transient_nonlinear(
                                 force_basic_counts,
                                 force_basic_q,
                                 shell_cache.continuum,
+                                force_beam_column3d_scratch,
                             )
                         elem_force_cached[elem_index] = True
                     var file_index = recorder_element_file_indices[elem_file_index_offset + eidx]
@@ -3863,6 +3866,7 @@ def run_transient_nonlinear(
                         force_basic_offsets,
                         force_basic_counts,
                         force_basic_q,
+                        force_beam_column3d_scratch,
                     )
                     var file_index = recorder_element_file_indices[elem_file_index_offset + eidx]
                     _update_envelope(
@@ -3974,6 +3978,7 @@ def run_transient_nonlinear(
                 fiber_section_defs,
                 fiber_section3d_defs,
                 shell_cache,
+                force_beam_column3d_scratch,
             )
             step_limit += more_steps
     clear(backend)

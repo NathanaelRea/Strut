@@ -1,0 +1,7 @@
+{
+  "name": "strut_parity_elem_disp_beam3d_biaxial",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_disp_beam3d_biaxial.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true
+}

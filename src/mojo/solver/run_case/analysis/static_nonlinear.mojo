@@ -2387,6 +2387,7 @@ def run_static_nonlinear_load_control(
                             force_basic_counts,
                             force_basic_q,
                             shell_cache.continuum,
+                            force_beam_column3d_scratch,
                         )
                     var line = _format_values_line(f_elem)
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
@@ -2447,6 +2448,7 @@ def run_static_nonlinear_load_control(
                             force_basic_offsets,
                             force_basic_counts,
                             force_basic_q,
+                            force_beam_column3d_scratch,
                         )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     if rec.type_tag == RecorderTypeTag.ElementLocalForce:
@@ -2597,6 +2599,7 @@ def run_static_nonlinear_load_control(
                             force_basic_counts,
                             force_basic_q,
                             shell_cache.continuum,
+                            force_beam_column3d_scratch,
                         )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     _update_envelope(
@@ -2697,6 +2700,7 @@ def run_static_nonlinear_load_control(
                 fiber_section_defs,
                 fiber_section3d_defs,
                 shell_cache,
+                force_beam_column3d_scratch,
             )
             step_limit += more_steps
     clear(backend)
@@ -4633,6 +4637,7 @@ def run_static_nonlinear_displacement_control(
                             force_basic_counts,
                             force_basic_q,
                             shell_cache.continuum,
+                            force_beam_column3d_scratch,
                         )
                     var line = _format_values_line(f_elem)
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
@@ -4693,6 +4698,7 @@ def run_static_nonlinear_displacement_control(
                             force_basic_offsets,
                             force_basic_counts,
                             force_basic_q,
+                            force_beam_column3d_scratch,
                         )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     if rec.type_tag == RecorderTypeTag.ElementLocalForce:
@@ -4843,6 +4849,7 @@ def run_static_nonlinear_displacement_control(
                             force_basic_counts,
                             force_basic_q,
                             shell_cache.continuum,
+                            force_beam_column3d_scratch,
                         )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     _update_envelope(
@@ -4943,6 +4950,7 @@ def run_static_nonlinear_displacement_control(
                 fiber_section_defs,
                 fiber_section3d_defs,
                 shell_cache,
+                force_beam_column3d_scratch,
                 not has_explicit_targets and not analysis.step_retry_continue_after_failure,
             )
             step_limit += more_steps

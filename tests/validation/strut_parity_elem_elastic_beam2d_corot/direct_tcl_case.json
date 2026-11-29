@@ -1,0 +1,7 @@
+{
+  "name": "strut_parity_elem_elastic_beam2d_corot",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_elastic_beam2d_corot.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true
+}

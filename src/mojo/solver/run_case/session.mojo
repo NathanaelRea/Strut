@@ -1,3 +1,4 @@
+from solver.assembly.frame3d_scratch import Frame3dAssemblyScratch
 from json_native import JsonDocument, parse_json_native
 from sections import FiberSection2dDef, FiberSection3dDef
 from materials import UniMaterialState
@@ -286,6 +287,7 @@ struct SessionProgress(Movable):
         mut fiber_section_defs: List[FiberSection2dDef],
         mut fiber_section3d_defs: List[FiberSection3dDef],
         mut shell_cache: SurfaceAssemblyCache,
+        mut frame3d: Frame3dAssemblyScratch,
         can_continue: Bool = True,
     ) raises -> Int:
         self.reply_result(time, u, v, a)
@@ -325,6 +327,7 @@ struct SessionProgress(Movable):
                 fiber_section_defs,
                 fiber_section3d_defs,
                 shell_cache,
+                frame3d,
             ):
                 continue
             self.pending = command^
@@ -344,6 +347,7 @@ struct SessionProgress(Movable):
         mut fiber_section_defs: List[FiberSection2dDef],
         mut fiber_section3d_defs: List[FiberSection3dDef],
         mut shell_cache: SurfaceAssemblyCache,
+        mut frame3d: Frame3dAssemblyScratch,
     ) raises -> Bool:
         var root = command.root_index
         ref model = self.model[]
@@ -412,6 +416,7 @@ struct SessionProgress(Movable):
                     model.force_basic_counts,
                     force_basic_q,
                     shell_cache.continuum,
+                    frame3d,
                 )
             elif kind == "element_local_force":
                 values = _element_local_force_for_recorder(
@@ -439,6 +444,7 @@ struct SessionProgress(Movable):
                     model.force_basic_offsets,
                     model.force_basic_counts,
                     force_basic_q,
+                    frame3d,
                 )
             elif kind == "element_basic_force":
                 values = _element_basic_force_for_recorder(
