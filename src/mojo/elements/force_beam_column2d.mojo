@@ -2169,22 +2169,23 @@ def elastic_beam_column2d_global_tangent_and_internal[
             var flexibility_m = wL / point_ei
             var flexibility_v = 0.0 if point_ga == 0.0 else wL / point_ga
             var shear_term = flexibility_v * inv_length * inv_length
-            var load = beam2d_section_load_response(
-                element_loads,
-                elem_load_offsets,
-                elem_load_pool,
-                elem_index,
-                load_scale,
-                xi * length,
-                length,
-            )
             f00 += flexibility_a
             f11 += flexibility_m * b1 * b1 + shear_term
             f12 += flexibility_m * b1 * b2 + shear_term
             f22 += flexibility_m * b2 * b2 + shear_term
-            v0_load += flexibility_a * load[0]
-            v1_load += flexibility_m * b1 * load[1] + flexibility_v * inv_length * load[2]
-            v2_load += flexibility_m * b2 * load[1] + flexibility_v * inv_length * load[2]
+            if not sec.elastic_force:
+                var load = beam2d_section_load_response(
+                    element_loads,
+                    elem_load_offsets,
+                    elem_load_pool,
+                    elem_index,
+                    load_scale,
+                    xi * length,
+                    length,
+                )
+                v0_load += flexibility_a * load[0]
+                v1_load += flexibility_m * b1 * load[1] + flexibility_v * inv_length * load[2]
+                v2_load += flexibility_m * b2 * load[1] + flexibility_v * inv_length * load[2]
         var det = f11 * f22 - f12 * f12
         if f00 == 0.0 or det == 0.0:
             abort("elastic forceBeamColumn2d flexibility is singular")

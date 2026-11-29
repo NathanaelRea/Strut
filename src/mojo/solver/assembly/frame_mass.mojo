@@ -3,12 +3,20 @@ from solver.sparse_pattern import SparseAssembler
 
 struct FrameMass(Movable):
     var element: Int
+    var uniform_excitation: Bool
     var dofs: List[Int]
     var matrix: List[Float64]
     var excitation: List[Float64]
 
-    def __init__(out self, element: Int, var dofs: List[Int], var matrix: List[Float64]):
+    def __init__(
+        out self,
+        element: Int,
+        var dofs: List[Int],
+        var matrix: List[Float64],
+        uniform_excitation: Bool = True,
+    ):
         self.element = element
+        self.uniform_excitation = uniform_excitation
         self.excitation = []
         self.excitation.resize(len(dofs), 0.0)
         self.dofs = dofs^
@@ -75,6 +83,8 @@ def add_frame_excitation(
     # residual and once in its global resisting force recorder.
     for index in range(len(masses)):
         ref mass = masses[index]
+        if not mass.uniform_excitation:
+            continue
         var count = len(mass.dofs)
         var opposite = direction + count // 2
         for i in range(count):

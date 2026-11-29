@@ -236,6 +236,7 @@ def assemble_global_stiffness_banded_frame2d_typed(
             if sec.type == "ElasticSection2d":
                 if (
                     sec.cbdi.enabled()
+                    or sec.elastic_force
                     or sec.shear_rigidity_y != 0.0
                     or sec.hinge_radau.is_defined()
                     or elem.geom_tag == GeomTransfTag.Corotational
@@ -633,6 +634,7 @@ def assemble_global_stiffness_banded_frame2d_soa(
         if sec.type == "ElasticSection2d":
             if (
                 sec.cbdi.enabled()
+                or sec.elastic_force
                 or sec.shear_rigidity_y != 0.0
                 or sec.hinge_radau.is_defined()
                 or geom_tag == GeomTransfTag.Corotational

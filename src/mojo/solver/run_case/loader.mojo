@@ -3121,12 +3121,20 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             )
             and typed_sections_by_id[mass_elem.section].timoshenko
         )
-        if timoshenko_with_mass:
+        var elastic_force_with_mass = (
+            mass_elem.rho != 0.0
+            and (
+                mass_elem.type_tag == ElementTypeTag.ForceBeamColumn2d
+                or mass_elem.type_tag == ElementTypeTag.ForceBeamColumn3d
+            )
+            and typed_sections_by_id[mass_elem.section].elastic_force
+        )
+        if timoshenko_with_mass or elastic_force_with_mass:
             var dofs: List[Int] = []
             for i in range(elem_dof_offsets[e], elem_dof_offsets[e + 1]):
                 dofs.append(elem_dof_pool[i])
             var values: List[Float64] = []
-            if mass_elem.use_cmass:
+            if timoshenko_with_mass and mass_elem.use_cmass:
                 values = timoshenko_consistent_mass(
                     mass_elem,
                     typed_sections_by_id[mass_elem.section],
@@ -3147,7 +3155,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     var other = d + width // 2
                     values[d * width + d] = lump
                     values[other * width + other] = lump
-            shell_cache.frame_masses.append(FrameMass(e, dofs^, values^))
+            shell_cache.frame_masses.append(FrameMass(e, dofs^, values^, timoshenko_with_mass))
         else:
             _accumulate_beam_element_lumped_mass(
                 typed_elements[e], typed_elements[e].rho, typed_nodes, ndf, M_total

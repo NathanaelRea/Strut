@@ -520,6 +520,7 @@ class TclStrutBuilder:
         self.nodes: dict[int, dict[str, Any]] = {}
         self.node_ndfs: dict[int, int] = {}
         self.geom_transforms: dict[int, GeomTransformDef] = {}
+        self.beam_integrations: dict[int, tuple[str, int, int]] = {}
         self.friction_models: dict[int, dict[str, Any]] = {}
         self.materials: list[dict[str, Any]] = []
         self.materials_by_id: dict[int, dict[str, Any]] = {}
@@ -644,6 +645,9 @@ class TclStrutBuilder:
         )
         self.interp.createcommand(
             "geomTransf", self._wrap_command(self._cmd_geom_transf)
+        )
+        self.interp.createcommand(
+            "beamIntegration", self._wrap_command(self._cmd_beam_integration)
         )
         self.interp.createcommand("block2D", self._wrap_command(self._cmd_block_2d))
         self.interp.createcommand("block3D", self._wrap_command(self._cmd_block_3d))
@@ -944,6 +948,7 @@ class TclStrutBuilder:
         allowed_commands = {
             "algorithm",
             "analysis",
+            "beamIntegration",
             "analyze",
             "close",
             "clock",
@@ -2880,6 +2885,7 @@ class TclStrutBuilder:
         self.nodes.clear()
         self.node_ndfs.clear()
         self.geom_transforms.clear()
+        self.beam_integrations.clear()
         self.friction_models.clear()
         self.materials.clear()
         self.materials_by_id.clear()
@@ -4384,6 +4390,20 @@ class TclStrutBuilder:
         self._upsert_material({"id": tag, "type": mat_type, "params": params})
         return ""
 
+    def _cmd_beam_integration(self, *args: str) -> str:
+        if len(args) != 4:
+            raise self._error(
+                "beamIntegration expects type, tag, section tag, and number of points",
+                "beamIntegration",
+                args,
+            )
+        integration, tag, section, count = args
+        self._validate_beam_integration(
+            "beamIntegration", integration, int(count), args
+        )
+        self.beam_integrations[int(tag)] = (integration, int(section), int(count))
+        return ""
+
     def _cmd_geom_transf(self, *args: str) -> str:
         if len(args) < 2:
             raise self._error("geomTransf expects type and tag", "geomTransf", args)
@@ -5684,16 +5704,18 @@ class TclStrutBuilder:
             return ""
         if element_type in {
             "forceBeamColumn",
+            "elasticForceBeamColumn",
             "forceBeamColumnCBDI",
             "dispBeamColumn",
             "dispBeamColumnThermal",
         }:
             model = self._require_model("element", args)
             cbdi = element_type == "forceBeamColumnCBDI"
+            elastic_force = element_type == "elasticForceBeamColumn"
             thermal = element_type == "dispBeamColumnThermal"
             output_type = (
                 "forceBeamColumn"
-                if cbdi
+                if cbdi or elastic_force
                 else "dispBeamColumn"
                 if thermal
                 else element_type
@@ -5705,7 +5727,21 @@ class TclStrutBuilder:
             integration_args = (
                 tuple(self.interp.tk.splitlist(args[5])) if len(args) >= 6 else ()
             )
-            if len(integration_args) == 3:
+            integration_tag = (
+                int(args[5])
+                if len(integration_args) == 1
+                and integration_args[0].lstrip("-").isdigit()
+                else None
+            )
+            if integration_tag in self.beam_integrations and (
+                len(args) == 6 or args[6].startswith("-")
+            ):
+                transf_tag = int(args[4])
+                integration, section_id, num_int_pts = self.beam_integrations[
+                    integration_tag
+                ]
+                options = self._parse_beam_options(args[6:], command_args=args)
+            elif len(integration_args) == 3:
                 transf_tag = int(args[4])
                 integration, section, points = integration_args
                 section_id = int(section)
@@ -5739,6 +5775,24 @@ class TclStrutBuilder:
                 )
             ndim = int(model["ndm"])
             output_type = f"{output_type}{ndim}d"
+            if elastic_force:
+                sec = self.sections_by_id.get(section_id)
+                if sec is None or sec["type"] != f"ElasticSection{ndim}d":
+                    raise self._error(
+                        f"elasticForceBeamColumn requires ElasticSection{ndim}d",
+                        "element",
+                        args,
+                    )
+                section_id = self._next_free_section_id()
+                self._upsert_section(
+                    {
+                        "id": section_id,
+                        "type": sec["type"],
+                        "params": {**sec["params"], "elastic_force": True},
+                    },
+                    generated=True,
+                )
+                options.pop("cMass", None)
             element = {
                 "id": int(args[1]),
                 "type": output_type,

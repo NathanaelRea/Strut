@@ -967,6 +967,7 @@ def _beam_column3d_element_force_global(
     elem_load_offsets: List[Int],
     elem_load_pool: List[Int],
     load_scale: Float64,
+    local_elastic_force: Bool = False,
 ) raises -> List[Float64]:
     var beam_col_type = elem.type
     if ndf != 6:
@@ -1049,6 +1050,7 @@ def _beam_column3d_element_force_global(
         return f_elem^
     if sec.type == "ElasticSection3d":
         if elem.type_tag == ElementTypeTag.ForceBeamColumn3d:
+            var scratch = ForceBeamColumn3dScratch()
             force_beam_column3d_global_tangent_and_internal(
                 elem_index,
                 node1.x,
@@ -1073,6 +1075,7 @@ def _beam_column3d_element_force_global(
                 sec.Iz,
                 sec.beam_shear_modulus(elem.type_tag),
                 sec.J,
+                scratch,
                 k_global,
                 f_elem,
                 sec.shear_rigidity_y,
@@ -1080,7 +1083,17 @@ def _beam_column3d_element_force_global(
                 elem.integration,
                 elem.num_int_pts,
                 elem.cbdi,
+                sec.elastic_force,
             )
+            if local_elastic_force:
+                var q = scratch.elastic_basic_force
+                var dx = node2.x - node1.x
+                var dy = node2.y - node1.y
+                var dz = node2.z - node1.z
+                var length = sqrt(dx * dx + dy * dy + dz * dz)
+                var vy = (q[1] + q[2]) / length
+                var vz = (q[3] + q[4]) / length
+                return [-q[0], vy, -vz, -q[5], q[3], q[1], q[0], -vy, vz, q[5], q[4], q[2]]
         elif elem.type_tag == ElementTypeTag.DispBeamColumn3d:
             disp_beam_column3d_global_tangent_and_internal(
                 elem_index,
@@ -1948,6 +1961,7 @@ def _force_beam_column2d_element_force_global(
     elem_load_offsets: List[Int],
     elem_load_pool: List[Int],
     load_scale: Float64,
+    local_elastic_force: Bool = False,
 ) raises -> List[Float64]:
     var beam_col_type = elem.type
     if ndf != 3:
@@ -1985,6 +1999,7 @@ def _force_beam_column2d_element_force_global(
     if sec.type == "ElasticSection2d":
         if (
             sec.cbdi.enabled()
+            or sec.elastic_force
             or sec.shear_rigidity_y != 0.0
             or sec.hinge_radau.is_defined()
             or geom == GeomTransfTag.Corotational
@@ -2020,6 +2035,15 @@ def _force_beam_column2d_element_force_global(
                 force_basic_q[q_offset] = q[0]
                 force_basic_q[q_offset + 1] = q[1]
                 force_basic_q[q_offset + 2] = q[2]
+            if local_elastic_force:
+                var dx = node2.x - node1.x
+                var dy = node2.y - node1.y
+                var length = sqrt(dx * dx + dy * dy)
+                var fixed = beam2d_basic_fixed_end_and_reactions(
+                    element_loads, elem_load_offsets, elem_load_pool, elem_index, load_scale, length
+                )
+                var shear = (q[1] + q[2]) / length
+                return [-q[0] + fixed[3], shear + fixed[4], q[1], q[0], -shear + fixed[5], q[2]]
             return force^
         var k_global: List[List[Float64]] = []
         if geom == GeomTransfTag.Linear:
@@ -2696,7 +2720,8 @@ def _force_beam_column2d_section_response_from_basic_state(
     var axial_force = q0 + load_response[0]
     var moment_z = (xi - 1.0) * q1 + xi * q2 + load_response[1]
     if sec.type == "ElasticSection2d" and (
-        sec.shear_rigidity_y != 0.0
+        sec.elastic_force
+        or sec.shear_rigidity_y != 0.0
         or sec.hinge_radau.is_defined()
         or elem.geom_tag == GeomTransfTag.Corotational
     ):
@@ -3086,7 +3111,9 @@ def _beam_column3d_section_response(
     var shear_y = sec.shear_rigidity_y
     var shear_z = sec.shear_rigidity_z
     var has_shear = shear_y != 0.0 or shear_z != 0.0
-    if elem.type_tag == ElementTypeTag.ForceBeamColumn3d and (has_shear or elem.cbdi.enabled()):
+    if elem.type_tag == ElementTypeTag.ForceBeamColumn3d and (
+        sec.elastic_force or has_shear or elem.cbdi.enabled()
+    ):
         var scratch = ForceBeamColumn3dScratch()
         var stiffness: List[List[Float64]] = []
         var force: List[Float64] = []
@@ -3122,6 +3149,7 @@ def _beam_column3d_section_response(
             elem.integration,
             num_int_pts,
             elem.cbdi,
+            sec.elastic_force,
         )
         var q = scratch.elastic_basic_force
         var sp = beam3d_section_load_response(
@@ -3176,7 +3204,7 @@ def _beam_column3d_section_response(
                 )
             )
         var vy = (q[1] + q[2]) / L + sp[3]
-        var vz = (q[3] + q[4]) / L + sp[4]
+        var vz = (q[3] + q[4]) / L + (-sp[4] if sec.elastic_force else sp[4])
         var torsion = q[5]
         if want_deformation:
             axial /= sec.E * sec.A
@@ -3872,7 +3900,10 @@ def _element_local_force_for_recorder(
                 elem_load_offsets,
                 elem_load_pool,
                 1.0,
+                local_elastic_force=sections_by_id[elem.section].elastic_force,
             )
+            if sections_by_id[elem.section].elastic_force:
+                return f_global^
         else:
             f_global = _disp_beam_column2d_element_force_global(
                 elem_index,
@@ -3938,7 +3969,10 @@ def _element_local_force_for_recorder(
             elem_load_offsets,
             elem_load_pool,
             1.0,
+            local_elastic_force=sections_by_id[elem.section].elastic_force,
         )
+        if sections_by_id[elem.section].elastic_force:
+            return f_global^
         return _beam3d_force_global_to_local(
             elem, nodes[elem.node_index_1], nodes[elem.node_index_2], f_global
         )

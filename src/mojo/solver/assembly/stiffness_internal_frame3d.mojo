@@ -200,6 +200,7 @@ def _frame3d_element_tangent_and_force(
                 elem.integration,
                 elem.num_int_pts,
                 elem.cbdi,
+                sec.elastic_force,
             )
         else:
             disp_beam_column3d_global_tangent_and_internal(
@@ -854,6 +855,7 @@ def _assemble_frame3d_soa_indices(
                         elem.integration,
                         elem.num_int_pts,
                         elem.cbdi,
+                        sec.elastic_force,
                     )
                 else:
                     disp_beam_column3d_global_tangent_and_internal(
@@ -1178,6 +1180,7 @@ def _assemble_frame3d_element[
                     elem.integration,
                     elem.num_int_pts,
                     elem.cbdi,
+                    sec.elastic_force,
                 )
             else:
                 disp_beam_column3d_global_tangent_and_internal(

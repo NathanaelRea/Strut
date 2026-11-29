@@ -407,6 +407,32 @@ def _assemble_frame2d_native_soa_indices[
             continue
         if initial_tangent:
             var initial: List[List[Float64]] = []
+            if sec.elastic_force:
+                var zero: List[Float64] = []
+                zero.resize(6, 0.0)
+                var force: List[Float64] = []
+                var _ = elastic_beam_column2d_global_tangent_and_internal(
+                    e,
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    zero,
+                    _geom_transf_name_from_tag(elem_geom_tags[e]),
+                    _beam_integration_name_from_tag(elem_integration_tags[e]),
+                    elem_num_int_pts[e],
+                    sec,
+                    True,
+                    element_loads,
+                    elem_load_offsets,
+                    elem_load_pool,
+                    0.0,
+                    force_beam_column2d_scratch,
+                    initial,
+                    force,
+                )
+                backend.add_element_matrix(e, elem_free_pool, free_offset, 6, initial)
+                continue
             if elem_type == ElementTypeTag.ElasticBeamColumn2d or sec.type == "ElasticSection2d":
                 initial = beam_global_stiffness(sec.E, sec.A, sec.I, x1, y1, x2, y2)
                 backend.add_element_matrix(e, elem_free_pool, free_offset, 6, initial)
@@ -491,6 +517,7 @@ def _assemble_frame2d_native_soa_indices[
         if sec.type == "ElasticSection2d":
             if (
                 sec.cbdi.enabled()
+                or sec.elastic_force
                 or sec.shear_rigidity_y != 0.0
                 or sec.hinge_radau.is_defined()
                 or elem_geom_tags[e] == GeomTransfTag.Corotational
@@ -800,6 +827,7 @@ def _assemble_frame2d_soa_indices(
         if sec.type == "ElasticSection2d":
             if (
                 sec.cbdi.enabled()
+                or sec.elastic_force
                 or sec.shear_rigidity_y != 0.0
                 or sec.hinge_radau.is_defined()
                 or elem_geom_tags[e] == GeomTransfTag.Corotational
@@ -1152,6 +1180,7 @@ def _assemble_frame2d_element(
     if sec.type == "ElasticSection2d":
         if (
             sec.cbdi.enabled()
+            or sec.elastic_force
             or sec.shear_rigidity_y != 0.0
             or sec.hinge_radau.is_defined()
             or elem.geom_tag == GeomTransfTag.Corotational

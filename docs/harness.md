@@ -233,6 +233,16 @@ The 3D explicit form uses the pinned Tcl binary's order
 Nodal loads, `beamUniform` element loads, global and local end forces, and
 lumped or consistent mass (`rho` and `cMass` on the element) are supported.
 
+### elasticForceBeamColumn
+
+Use a `forceBeamColumn2d` or `forceBeamColumn3d` element with
+`elastic_force: true` in the matching elastic section's `params`.
+The converter accepts a tagged beam integration rule, inline integration,
+and the legacy point-count syntax. The current section support covers
+uniform elastic sections, with optional shear rigidity. Element mass
+(`rho`) is lumped. OpenSees uses the initial section flexibility for
+the element response even during nonlinear geometry updates.
+
 ## Harness Workflow
 
 1. JSON-authored cases use `scripts/json_to_tcl.py` to convert JSON models to deterministic Tcl when OpenSees reference generation is needed.

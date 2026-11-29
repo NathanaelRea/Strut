@@ -2200,6 +2200,8 @@ def main():
                     element_cmd = "dispBeamColumn"
                 if elem.get("thermal"):
                     element_cmd = "dispBeamColumnThermal"
+                if sec["params"].get("elastic_force"):
+                    element_cmd = "elasticForceBeamColumn"
                 if elem.get("cbdi"):
                     element_cmd = "forceBeamColumnCBDI"
                 f.write(

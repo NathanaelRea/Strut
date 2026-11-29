@@ -1784,6 +1784,7 @@ def force_beam_column3d_global_tangent_and_internal(
     integration: String = "Lobatto",
     num_int_pts: Int = 3,
     cbdi: CbdiSettings = CbdiSettings(0, 0.0),
+    elastic_force: Bool = False,
 ):
     _ensure_force_beam_column3d_geometry_cache(
         elem_index, x1, y1, z1, x2, y2, z2, has_vecxz, vecxz_x, vecxz_y, vecxz_z, scratch
@@ -1914,13 +1915,20 @@ def force_beam_column3d_global_tangent_and_internal(
     if G > 0.0 and J > 0.0:
         torsion_k = G * J * inv_L
 
+    if elastic_force:
+        # The elastic force element uses only displacement-induced basic forces.
+        fe0 = 0.0
+        fe1 = 0.0
+        fe2 = 0.0
+        fe3 = 0.0
+        fe4 = 0.0
     var k_z = (4.0 * flex_z, 2.0 * flex_z, 4.0 * flex_z, fe1, fe2)
     var k_y = (4.0 * flex_y, 2.0 * flex_y, 4.0 * flex_y, fe3, fe4)
-    if shear_y != 0.0 or shear_z != 0.0:
+    if elastic_force or shear_y != 0.0 or shear_z != 0.0:
         beam_integration_cache_ensure(scratch.integration_cache, integration, num_int_pts)
         var load_z = StaticTuple[Float64, 3](fill=0.0)
         var load_y = StaticTuple[Float64, 3](fill=0.0)
-        if has_elem_loads:
+        if has_elem_loads and not elastic_force:
             for ip in range(num_int_pts):
                 var xi = scratch.integration_cache.xis[ip]
                 var weight = scratch.integration_cache.weights[ip]
@@ -1939,9 +1947,9 @@ def force_beam_column3d_global_tangent_and_internal(
                 load_y[0] += weight * (xi - 1.0) * L * load[1]
                 load_y[1] += weight * xi * L * load[1]
                 load_y[2] += weight * load[4]
-        if shear_y != 0.0:
+        if elastic_force or shear_y != 0.0:
             k_z = _elastic_bending_with_shear(L, E * Iz, shear_y, scratch.integration_cache, load_z)
-        if shear_z != 0.0:
+        if elastic_force or shear_z != 0.0:
             k_y = _elastic_bending_with_shear(L, E * Iy, shear_z, scratch.integration_cache, load_y)
 
     var q_basic_0 = axial_k * v_basic_0 + fe0
@@ -2021,13 +2029,14 @@ def force_beam_column3d_global_tangent_and_internal(
             scratch,
             k_global_out,
             f_global_out,
+            geometric_tangent=not elastic_force,
         )
         return
     _beam3d_assemble_local_stiffness_from_basic(
         scratch.k_basic_flat, inv_L, torsion_k, scratch.k_local_flat
     )
 
-    if geom_transf == "PDelta":
+    if geom_transf == "PDelta" and not elastic_force:
         _beam3d_add_axial_geometric_stiffness_flat(scratch.k_local_flat, q_basic_0, inv_L)
 
     _beam3d_assemble_local_force_from_basic(
@@ -2065,6 +2074,7 @@ def _force_beam_column3d_corotational_response(
     scratch: ForceBeamColumn3dScratch,
     mut tangent: List[List[Float64]],
     mut force: List[Float64],
+    geometric_tangent: Bool = True,
 ):
     var q = StaticTuple[Float64, 6](fill=0.0)
     q[0] = q0
@@ -2084,6 +2094,13 @@ def _force_beam_column3d_corotational_response(
     corotational3d_resisting_force_and_tangent(
         trial, q, scratch.k_basic_flat, torsion, force, tangent
     )
+    if not geometric_tangent:
+        var zero = StaticTuple[Float64, 6](fill=0.0)
+        var unused_force: List[Float64] = []
+        unused_force.resize(12, 0.0)
+        corotational3d_resisting_force_and_tangent(
+            trial, zero, scratch.k_basic_flat, torsion, unused_force, tangent
+        )
     # Fixed-end reactions stay in the reference local axes.
     for k in range(3):
         force[k] += scratch.R[k] * p0 + scratch.R[k + 3] * p1 + scratch.R[k + 6] * p3
@@ -2104,7 +2121,7 @@ def _elastic_bending_with_shear(
         var xi = quadrature.xis[ip]
         var weight = quadrature.weights[ip]
         var flex_b = weight * length / ei
-        var flex_s = weight / (ga * length)
+        var flex_s = 0.0 if ga == 0.0 else weight / (ga * length)
         f11 += flex_b * (xi - 1.0) * (xi - 1.0) + flex_s
         f12 += flex_b * (xi - 1.0) * xi + flex_s
         f22 += flex_b * xi * xi + flex_s
@@ -2114,8 +2131,9 @@ def _elastic_bending_with_shear(
     var k11 = f22 / det
     var k12 = -f12 / det
     var k22 = f11 / det
-    var v1 = load[0] / ei + load[2] / ga
-    var v2 = load[1] / ei + load[2] / ga
+    var shear = 0.0 if ga == 0.0 else load[2] / ga
+    var v1 = load[0] / ei + shear
+    var v2 = load[1] / ei + shear
     return (k11, k12, k22, -k11 * v1 - k12 * v2, -k12 * v1 - k22 * v2)
 
 

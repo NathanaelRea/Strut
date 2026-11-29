@@ -61,6 +61,48 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Tests:** `strut_parity_elem_elastic_timoshenko_mass_2d` and
   `strut_parity_elem_elastic_timoshenko_consistent_mass`.
 
+## elasticForceBeamColumn omits element loads from basic compatibility
+
+- **Source:** `element/forceBeamColumn/ElasticForceBeamColumn2d.cpp:450–465`
+  and `ElasticForceBeamColumn3d.cpp:433–446`. The 3D local recorder also
+  leaves its fixed-end reactions zero at lines 1364–1373.
+- **Effect:** Element loads affect global support reactions and section
+  deformations. They contribute no load-induced basic end forces. The
+  3D local recorder omits the fixed-end reactions.
+- **Strut:** Reproduces the displacement-only basic solve and the recorder behavior.
+- **Tests:** `strut_parity_elem_elastic_force_beam_column_2d` and
+  `strut_parity_elem_elastic_force_beam_column_3d`.
+
+## elasticForceBeamColumn3d drops the force terms in its tangent
+
+- **Source:** `element/forceBeamColumn/ElasticForceBeamColumn3d.cpp:333–364`.
+- **Effect:** The geometric transformation gets zero basic forces when it
+  forms the tangent. The resisting force still uses the actual basic forces.
+- **Strut:** Reproduces the zero-force tangent in 3D and uses the current
+  basic forces for the 2D tangent.
+- **Tests:** `strut_parity_elem_elastic_force_beam_column_3d`.
+
+## elasticForceBeamColumn skips element-mass uniform excitation
+
+- **Source:** `element/forceBeamColumn/ElasticForceBeamColumn2d.cpp:675–698`
+  and `ElasticForceBeamColumn3d.cpp:691–713`.
+- **Effect:** The inertial unbalance contribution is commented out.
+  Element mass still contributes to trial-acceleration inertia.
+- **Strut:** Keeps the element mass in the mass matrix and skips its
+  uniform-excitation load.
+- **Tests:** `strut_parity_elem_elastic_force_beam_column_mass` combines nodal
+  and element mass under uniform excitation.
+
+## elasticForceBeamColumn3d reverses the Vz contribution of element loads
+
+- **Source:** `element/forceBeamColumn/ElasticForceBeamColumn3d.cpp:611–613`,
+  `:654–656`, and `:671–673`.
+- **Effect:** The section's Vz load term has the opposite sign from the
+  corresponding term in ForceBeamColumn3d. The section deformation and
+  force recorders reflect that difference.
+- **Strut:** Reproduces the sign used by the elastic force element.
+- **Tests:** `strut_parity_elem_elastic_force_beam_column_3d`.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.
