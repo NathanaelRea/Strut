@@ -145,6 +145,22 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Tests:** `strut_parity_elem_zero_length_nd_2d` uses a tilted orientation
   and a cyclic uniaxial spring.
 
+## Joint2D arm displacement resets when a retained DOF has a fixity
+
+- **Source:** `analysis/dof_grp/TransformationDOF_Group.cpp:1002–1007` and
+  `:1055–1086`, called by `analysis/handler/TransformationConstraintHandler.cpp:456–473`.
+- **Effect:** If an arm references a fixed center DOF, the Transformation
+  handler overwrites the arm's constrained trial displacement at the start
+  of each step using only retained DOFs without an equation number. The
+  resulting arm displacement snapshots can reflect the current step
+  increment for an otherwise free retained rotation. The center rotation
+  and released arm rotation retain their full history.
+- **Strut:** The reduction evaluates the full displacement of each arm.
+  Parity for the affected OpenSees constrained arm snapshots is outstanding.
+- **Tests:** `strut_parity_elem_joint2d_panel` and
+  `strut_parity_elem_joint2d_springs` check the center and released arm
+  rotation histories with fixed center DOFs.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.
@@ -155,6 +171,7 @@ Strut does not implement these. The converter reports them as unsupported.
 - **`ArcLength`/`ArcLength1`:** the Tcl parser accepts only `s alpha` and rejects the determinant and adaptive options.
 - **`DistributedDisplacementControl`, `ParallelDisplacementControl`, `LoadPath`:** rejected by the single-process executable.
 - **`TensionOnly`:** registered only for Python. The Tcl interpreter rejects it, so Strut tests it against hand-derived strain histories.
+- **`Joint2D` with the Penalty handler:** both fixed-center cyclic Joint2D models crashed in the pinned binary. The parity cases use Transformation.
 
 ## Adding an entry
 

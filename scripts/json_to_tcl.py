@@ -2258,6 +2258,21 @@ def main():
                 f.write(
                     "element CoupledZeroLength " + " ".join(map(str, values)) + "\n"
                 )
+            elif elem["type"] == "Joint2D":
+                values = [
+                    elem["id"],
+                    *elem["nodes"],
+                    elem["center_node"],
+                    *elem["joint_materials"],
+                    elem.get("large_displacement", 0),
+                ]
+                f.write("element Joint2D " + " ".join(map(str, values)) + "\n")
+                if any(elem.get("center_fix", ())):
+                    f.write(
+                        f"fix {elem['center_node']} "
+                        + " ".join(map(str, elem["center_fix"]))
+                        + "\n"
+                    )
             elif elem["type"] == "beamColumnJoint":
                 values = [elem["id"], *elem["nodes"], *elem["joint_materials"]]
                 if "height_factor" in elem or "width_factor" in elem:

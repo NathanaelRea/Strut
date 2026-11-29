@@ -645,6 +645,9 @@ struct ElementInput(Copyable, Movable):
     var dir_4: Int
     var dir_5: Int
     var dir_6: Int
+    var joint_center: Int
+    var joint_center_fix: Int
+    var joint_large_displacement: Int
     var joint_materials: List[Int]
     var joint_height_factor: Float64
     var joint_width_factor: Float64
@@ -777,6 +780,9 @@ struct ElementInput(Copyable, Movable):
         self.dir_4 = 0
         self.dir_5 = 0
         self.dir_6 = 0
+        self.joint_center = -1
+        self.joint_center_fix = 0
+        self.joint_large_displacement = 0
         self.joint_materials = []
         self.joint_height_factor = 1.0
         self.joint_width_factor = 1.0
@@ -1186,6 +1192,7 @@ struct MPConstraintInput(ImplicitlyCopyable, Movable):
     var rigid_matrix_31: Float64
     var rigid_matrix_32: Float64
     var rigid_matrix_33: Float64
+    var joint_rotation_node: Int
     var rigid_dx: Float64
     var rigid_dy: Float64
     var rigid_dz: Float64
@@ -1221,6 +1228,7 @@ struct MPConstraintInput(ImplicitlyCopyable, Movable):
         self.rigid_matrix_31 = 0.0
         self.rigid_matrix_32 = 0.0
         self.rigid_matrix_33 = 0.0
+        self.joint_rotation_node = -1
         self.rigid_dx = 0.0
         self.rigid_dy = 0.0
         self.rigid_dz = 0.0
@@ -1256,6 +1264,7 @@ struct MPConstraintInput(ImplicitlyCopyable, Movable):
         self.rigid_matrix_31 = 0.0
         self.rigid_matrix_32 = 0.0
         self.rigid_matrix_33 = 0.0
+        self.joint_rotation_node = -1
         self.rigid_dx = 0.0
         self.rigid_dy = 0.0
         self.rigid_dz = 0.0
@@ -4503,6 +4512,24 @@ def parse_case_input_native_from_source(
                 )
             parsed.joint_height_factor = _json_get_float(doc, elem, "height_factor", 1.0)
             parsed.joint_width_factor = _json_get_float(doc, elem, "width_factor", 1.0)
+        if parsed.type == "Joint2D":
+            parsed.joint_center = _json_get_int(doc, elem, "center_node", -1)
+            parsed.joint_large_displacement = _json_get_int(doc, elem, "large_displacement", 0)
+            var fix = _json_key(doc, elem, "center_fix")
+            if _json_has_value(doc, fix):
+                if _json_expect_array_len(doc, fix, "Joint2D center_fix") != 4:
+                    abort("Joint2D center_fix requires four values")
+                for i in range(4):
+                    var flag = _json_int_value(doc, doc.array_item(fix, i), "Joint2D center_fix")
+                    if flag != 0 and flag != 1:
+                        abort("Joint2D center_fix values must be 0 or 1")
+                    parsed.joint_center_fix |= flag << i
+            var joint_mats = _json_key(doc, elem, "joint_materials")
+            if _json_expect_array_len(doc, joint_mats, "Joint2D materials") != 5:
+                abort("Joint2D requires four end material tags and a panel material tag")
+            for i in range(5):
+                var tag = _json_int_value(doc, doc.array_item(joint_mats, i), "Joint2D material")
+                parsed.joint_materials.append(-1 if i < 4 and tag == 0 else tag)
         var mat_ids = _json_key(doc, elem, "materials")
         if _json_has_value(doc, mat_ids):
             var material_count = _json_expect_array_len(doc, mat_ids, "element materials")

@@ -195,7 +195,7 @@ from tag_types import (
 def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Bool:
     for e in range(len(elements)):
         var elem = elements[e].copy()
-        if elem.type == "zeroLengthND" or elem.type == "beamColumnJoint":
+        if elem.type == "zeroLengthND" or elem.type == "beamColumnJoint" or elem.type == "Joint2D":
             return True
         if (
             elem.type_tag == ElementTypeTag.ZeroLength

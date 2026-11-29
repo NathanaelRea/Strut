@@ -1,3 +1,4 @@
+from elements.joint2d import Joint2D, Joint2DSpring
 from elements.beam_column_joint import BeamColumnJoint
 from elements.zero_length_nd import prepare_zero_length_nd
 from materials import UniMaterialDef
@@ -10,6 +11,7 @@ from elements.continuum import (
     isotropic_continuum_tangent,
     prepare_continuum,
     prepare_joint_element,
+    prepare_joint2d_element,
 )
 from materials.elastic_cross_anisotropic import cross_anisotropic_tangent
 from materials.pressure_depend_multi_yield import (
@@ -107,6 +109,28 @@ struct ContinuumAssemblyCache(Movable):
             var dofs: List[Int] = []
             for a in range(dof_offsets[i], dof_offsets[i + 1]):
                 dofs.append(dof_pool[a])
+            if elem.type == "Joint2D":
+                var springs: List[Joint2DSpring] = []
+                for j in range(4):
+                    var tag = elem.joint_materials[j]
+                    if tag >= 0:
+                        var retained = 17 if j % 2 == 0 else 14
+                        springs.append(
+                            Joint2DSpring(
+                                3 * j + 2, retained, uniaxial_defs[uniaxial_def_by_id[tag]]
+                            )
+                        )
+                springs.append(
+                    Joint2DSpring(
+                        17, 14, uniaxial_defs[uniaxial_def_by_id[elem.joint_materials[4]]]
+                    )
+                )
+                self.index_by_element[i] = len(self.entries)
+                self.nonlinear.append(len(self.entries))
+                max_dofs = max(max_dofs, elem.dof_count)
+                var solid = prepare_joint2d_element(elem.dof_count, Joint2D(springs^))
+                self.entries.append(ContinuumAssemblyEntry(i, dofs^, solid^))
+                continue
             if elem.type == "beamColumnJoint":
                 var joint_nodes: List[NodeInput] = []
                 for a in range(node_offsets[i], node_offsets[i + 1]):
@@ -315,6 +339,7 @@ struct ContinuumAssemblyCache(Movable):
             if (
                 elements[entry.index].type == "zeroLengthND"
                 or elements[entry.index].type == "beamColumnJoint"
+                or elements[entry.index].type == "Joint2D"
             ):
                 sink.add_element_matrix_flat(
                     entry.index,

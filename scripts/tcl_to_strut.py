@@ -3023,6 +3023,19 @@ class TclStrutBuilder:
         node_id = int(args[0])
         node = self.nodes.get(node_id)
         if node is None:
+            for element in self.elements:
+                if element["type"] == "Joint2D" and element["center_node"] == node_id:
+                    flags = [int(value) for value in args[1:]]
+                    if len(flags) != 4 or any(flag not in (0, 1) for flag in flags):
+                        raise self._error(
+                            "Joint2D center requires four binary fixities", "fix", args
+                        )
+                    element["center_fix"] = [
+                        max(old, new)
+                        for old, new in zip(element.get("center_fix", [0] * 4), flags)
+                    ]
+                    return ""
+        if node is None:
             raise self._error(f"node {node_id} not found", "fix", args)
         if len(args) != self.node_ndfs[node_id] + 1:
             raise self._error("fix argument count does not match node ndf", "fix", args)
@@ -5337,6 +5350,27 @@ class TclStrutBuilder:
         if not args:
             raise self._error("element type is required", "element", args)
         element_type = self._normalize_alias("element", args[0])
+        if element_type in {"Joint2D", "joint2D"}:
+            if len(args) not in {9, 13} or "-damage" in args or int(args[-1]) != 0:
+                raise self._error(
+                    "Joint2D requires LrgDsp=0 and supports one panel tag or five spring tags",
+                    "element",
+                    args,
+                )
+            materials = [int(arg) for arg in args[7:-1]]
+            if len(materials) == 1:
+                materials = [0, 0, 0, 0, *materials]
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": "Joint2D",
+                    "nodes": [int(arg) for arg in args[2:6]],
+                    "center_node": int(args[6]),
+                    "joint_materials": materials,
+                    "large_displacement": 0,
+                }
+            )
+            return ""
         if element_type == "beamColumnJoint":
             if len(args) not in {19, 21}:
                 raise self._error(
@@ -6726,7 +6760,18 @@ class TclStrutBuilder:
                     "reaction": "node_reaction",
                 }[kind]
                 for node_id in nodes:
-                    if node_id not in self.nodes:
+                    joint_center = any(
+                        element["type"] == "Joint2D"
+                        and element["center_node"] == node_id
+                        for element in self.elements
+                    )
+                    if joint_center and any(dof > 3 for dof in dofs):
+                        raise self._error(
+                            "Joint2D center node recorders support DOFs 1 through 3",
+                            "recorder",
+                            args,
+                        )
+                    if node_id not in self.nodes and not joint_center:
                         continue
                     recorder = {
                         "type": rec_type,

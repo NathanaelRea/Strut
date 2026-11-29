@@ -1,3 +1,4 @@
+from elements.joint2d import Joint2D
 from elements.beam_column_joint import BeamColumnJoint
 from materials import UniMaterialDef, UniMaterialState, uniaxial_commit, uniaxial_set_trial_strain
 from std.collections import Array, List
@@ -121,7 +122,7 @@ comptime GAUSS_3 = 0.7745966692414834
 def continuum_nodes(kind: String) -> Int:
     if kind == "zeroLengthND":
         return 2
-    if kind == "beamColumnJoint":
+    if kind == "beamColumnJoint" or kind == "Joint2D":
         return 4
     if (
         kind == "quad8n"
@@ -470,6 +471,7 @@ struct ContinuumElement(Copyable, Movable):
     var stabilization: List[Float64]
     var parallel_spring: Optional[ContinuumPointSpring]
     var beam_column_joint: Optional[BeamColumnJoint]
+    var joint2d: Optional[Joint2D]
 
     def is_nonlinear(self) -> Bool:
         return (
@@ -477,6 +479,7 @@ struct ContinuumElement(Copyable, Movable):
             or Bool(self.soil)
             or Bool(self.parallel_spring)
             or Bool(self.beam_column_joint)
+            or Bool(self.joint2d)
         )
 
     def set_drucker_prager(mut self, definition: DruckerPragerDefinition):
@@ -489,6 +492,8 @@ struct ContinuumElement(Copyable, Movable):
         )
 
     def commit(mut self):
+        if self.joint2d:
+            self.joint2d.value().commit()
         if self.beam_column_joint:
             self.beam_column_joint.value().commit()
         if self.parallel_spring:
@@ -499,6 +504,10 @@ struct ContinuumElement(Copyable, Movable):
             self.committed[p] = self.trial[p].history
 
     def evaluate(mut self, u: List[Float64], tangent: Bool) -> List[Float64]:
+        if self.joint2d:
+            var force = self.joint2d.value().evaluate(u, tangent, self.stiffness)
+            self.trial_force = force.copy()
+            return force^
         if self.beam_column_joint:
             var force = self.beam_column_joint.value().evaluate(u, tangent, self.stiffness)
             self.trial_force = force.copy()
@@ -1019,6 +1028,7 @@ def prepare_continuum(
         stabilization^,
         None,
         None,
+        None,
     )
 
 
@@ -1057,6 +1067,7 @@ def prepare_constitutive_point(
         [],
         None,
         None,
+        None,
     )
 
 
@@ -1077,6 +1088,30 @@ def prepare_joint_element(dofs: Int, var joint: BeamColumnJoint) -> ContinuumEle
         _zeros(dofs),
         None,
         [],
+        None,
+        joint^,
+        None,
+    )
+
+
+def prepare_joint2d_element(dofs: Int, var joint: Joint2D) -> ContinuumElement:
+    return ContinuumElement(
+        dofs,
+        0,
+        _zeros(dofs * dofs),
+        [],
+        _zeros(dofs),
+        _zeros(dofs),
+        [],
+        ContinuumTangent(fill=0.0),
+        [],
+        None,
+        [],
+        [],
+        _zeros(dofs),
+        None,
+        [],
+        None,
         None,
         joint^,
     )

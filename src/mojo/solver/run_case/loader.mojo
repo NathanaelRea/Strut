@@ -1,3 +1,4 @@
+from solver.run_case.joint2d_input import expand_joint2d_center_nodes
 from elements.elastic_timoshenko_mass import timoshenko_consistent_mass
 from solver.assembly.frame_mass import FrameMass
 from elements.bearing_state import BearingHistory, BEARING_EPSILON, TriplePendulumHistory
@@ -1025,6 +1026,7 @@ def _resolve_composite_definition(
 
 
 def load_case_state_from_input(var input: CaseInput, progress_path: String) raises -> RunCaseState:
+    expand_joint2d_center_nodes(input)
     var state = RunCaseState()
     var ndm = input.model.ndm
     var ndf = input.model.ndf
@@ -1739,7 +1741,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             elem.joint_materials[j] = _remap_compact_index_or_abort(
                 elem.joint_materials[j],
                 material_index_by_raw_id,
-                "beamColumnJoint material",
+                "joint spring material",
             )
         for m in range(elem.material_count):
             _set_elem_material(
@@ -2274,6 +2276,21 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     _set_elem_dof(
                         elem, quad_up_displacement_dof(j) + d, node_dof_index(node, d + 1, ndf)
                     )
+        elif elem.type == "Joint2D":
+            for j in range(5):
+                var tag = elem.joint_materials[j]
+                if j < 4 and tag < 0:
+                    continue
+                if tag < 0 or tag >= len(uniaxial_def_by_id) or uniaxial_def_by_id[tag] < 0:
+                    abort("Joint2D spring requires a uniaxial material")
+            var nodes = elem.solid_extra_nodes.value().copy()
+            for n in range(len(nodes)):
+                nodes[n] = _remap_compact_index_or_abort(
+                    nodes[n], id_to_index, "Joint2D center node"
+                )
+            elem.solid_extra_nodes = nodes^
+            elem.dof_count = 18
+            continuum_indices.append(i)
         elif elem.type == "beamColumnJoint":
             if not ((ndm == 2 and ndf == 3) or (ndm == 3 and ndf == 6)):
                 abort("beamColumnJoint requires 2D/3DOF or 3D/6DOF nodes")
@@ -3564,7 +3581,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
     for i in range(len(mp_constraints)):
         var mpc = mp_constraints[i]
         var mpc_type = mpc.type
-        if mpc_type != "equalDOF" and mpc_type != "rigidDiaphragm":
+        if mpc_type != "equalDOF" and mpc_type != "rigidDiaphragm" and mpc_type != "joint2d":
             abort("[load-fail] unsupported mp constraint type: " + mpc_type)
         var retained_node = mpc.retained_node
         var constrained_node = mpc.constrained_node
@@ -3638,11 +3655,14 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 for col in range(mpc.rigid_retained_dof_count):
                     var retained_dof_no = _mp_constraint_rigid_retained_dof(mpc, col)
                     require_dof_in_range(retained_dof_no, ndf, "rigidDiaphragm")
-                    var retained_dof = node_dof_index(retained_idx, retained_dof_no, ndf)
+                    var master = retained_idx
+                    if mpc_type == "joint2d" and retained_dof_no == 3:
+                        master = id_to_index[mpc.joint_rotation_node]
+                    var retained_dof = node_dof_index(master, retained_dof_no, ndf)
                     var coeff = _mp_constraint_rigid_matrix_entry(mpc, row, col)
                     if uses_penalty and coeff != 0.0:
                         require_dof_in_range(
-                            retained_dof_no, typed_nodes[retained_idx].ndf, "rigidDiaphragm"
+                            retained_dof_no, typed_nodes[master].ndf, "rigidDiaphragm"
                         )
                         state.penalty_mp_rows.dofs.append(retained_dof)
                         state.penalty_mp_rows.coefficients.append(coeff)

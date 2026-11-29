@@ -273,6 +273,24 @@ to the 2D kinematic interpolation and scales the corresponding bar-slip
 spring rows in 3D. The element condenses four internal displacement DOFs.
 Use nodal reaction recorders for the joint's global forces in the Tcl harness.
 
+### Joint2D
+
+Use `{type: "Joint2D", id, nodes: [n1, n2, n3, n4], center_node, joint_materials}`
+in a 2D model with three DOFs per exterior node. The opposing arms
+`n1–n3` and `n2–n4` must have the same midpoint. Use a fresh node tag for
+`center_node`. Supply four end spring tags followed by the panel spring
+tag. An end tag of `0` constrains its rotation. An optional four-entry
+`center_fix` array sets the fixities of the generated center's translations
+and two rotations in that order.
+
+The implementation supports the constant-geometry form
+(`large_displacement: 0`) and uniaxial spring history. Record the first
+three DOFs of the generated center using a node recorder. The parity
+cases use the Transformation constraint handler and record the center
+rotation and the released arm rotation. OpenSees' large displacement
+modes, damage models, fourth center DOF recorder, and joint-specific
+recorders remain unsupported.
+
 ## Harness Workflow
 
 1. JSON-authored cases use `scripts/json_to_tcl.py` to convert JSON models to deterministic Tcl when OpenSees reference generation is needed.
