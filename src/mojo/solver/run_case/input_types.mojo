@@ -147,6 +147,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
     var fiber_count: Int
     var plate_mod: Float64
     var plate_fiber_material: Int
+    var plate_fiber_gauss: Bool
     var shell_layer_offset: Int
     var shell_layer_count: Int
     var hinge_radau: HingeRadau2d
@@ -184,6 +185,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.fiber_count = 0
         self.plate_mod = 1.0
         self.plate_fiber_material = -1
+        self.plate_fiber_gauss = False
         self.shell_layer_offset = 0
         self.shell_layer_count = 0
         self.hinge_radau = HingeRadau2d()
@@ -221,6 +223,7 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.fiber_count = 0
         self.plate_mod = 1.0
         self.plate_fiber_material = -1
+        self.plate_fiber_gauss = False
         self.shell_layer_offset = 0
         self.shell_layer_count = 0
         self.hinge_radau = HingeRadau2d()
@@ -3834,6 +3837,14 @@ def parse_case_input_native_from_source(
                 parsed.plate_mod = _json_get_float(doc, params, "Ep_mod", 1.0)
             if parsed.type == "PlateFiber":
                 parsed.plate_fiber_material = _json_get_int(doc, params, "material", -1)
+                var integration = _json_get_string(doc, params, "integration", "Lobatto")
+                if (
+                    integration != "Lobatto"
+                    and integration != "Legendre"
+                    and integration != "Gauss"
+                ):
+                    abort("unsupported PlateFiber thickness integration rule")
+                parsed.plate_fiber_gauss = integration != "Lobatto"
             if parsed.type == "HingeRadauSection2d":
                 parsed.hinge_radau.section_i = _json_get_int(doc, params, "section_i", -1)
                 parsed.hinge_radau.section_j = _json_get_int(doc, params, "section_j", -1)

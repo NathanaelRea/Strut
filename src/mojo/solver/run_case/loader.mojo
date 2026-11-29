@@ -13,6 +13,7 @@ from elements.force_beam_column2d import force_beam_column2d_fiber_state_count
 from elements.force_beam_column_cbdi import CBDI_2D_STATE_SIZE
 from elements.force_beam_column3d import force_beam_column3d_fiber_state_count
 from sections.plate_fiber import elastic_plate_fiber_base
+from sections.shell_layered import plate_fiber_section_definition
 from elements.shell_mass import ShellMass, shell_quad_mass, shell_triangle_mass
 from materials.uniaxial.core import CoupledForceHistory
 from elements import (
@@ -1191,10 +1192,21 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             sec.plate_fiber_material = _remap_compact_index_or_abort(
                 sec.plate_fiber_material, material_index_by_raw_id, "plate fiber material"
             )
-            var material = elastic_plate_fiber_base(sec.plate_fiber_material, typed_materials_by_id)
-            sec.E = material.E
-            sec.nu = material.nu
-            sec.rho = material.rho
+            if sec.plate_fiber_material < 0:
+                abort("PlateFiber material not found")
+            var material = typed_materials_by_id[sec.plate_fiber_material]
+            var wrapped = material.type == "PlateFiber"
+            if wrapped:
+                if material.base_material < 0:
+                    abort("PlateFiber base material not found")
+                material = typed_materials_by_id[material.base_material]
+            if material.j2 or (wrapped and material.type == "ElasticOrthotropic"):
+                sec.type = "LayeredShellSection"
+            else:
+                material = elastic_plate_fiber_base(sec.plate_fiber_material, typed_materials_by_id)
+                sec.E = material.E
+                sec.nu = material.nu
+                sec.rho = material.rho
         sec.id = i
         sections[i] = sec
     var typed_sections_by_id: List[SectionInput] = []
@@ -1618,13 +1630,21 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             )
         elif sec_type == "LayeredShellSection":
             _ensure_id_slot(layered_shell_section_index_by_id, sid)
-            append_layered_shell_section_from_input(
-                layered_shell_section_defs,
-                sec,
-                shell_layers,
-                typed_materials_by_id,
-                uniaxial_def_by_id,
-            )
+            if sec.plate_fiber_material >= 0:
+                ref plate = typed_materials_by_id[sec.plate_fiber_material]
+                var wrapped = plate.type == "PlateFiber"
+                var material = plate.base_material if wrapped else sec.plate_fiber_material
+                layered_shell_section_defs.append(
+                    plate_fiber_section_definition(sec, typed_materials_by_id[material], wrapped)
+                )
+            else:
+                append_layered_shell_section_from_input(
+                    layered_shell_section_defs,
+                    sec,
+                    shell_layers,
+                    typed_materials_by_id,
+                    uniaxial_def_by_id,
+                )
             layered_shell_section_index_by_id[sid] = len(layered_shell_section_defs) - 1
 
     # Resolve hinge ends after all fiber layouts and aggregator bases exist.
@@ -2277,8 +2297,6 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     abort("J2Plasticity requires stdBrick or SSPquad")
                 if definition.bulk <= 0.0 or definition.shear <= 0.0:
                     abort("J2Plasticity requires positive elastic moduli")
-                if definition.eta != 0.0:
-                    abort("J2Plasticity currently requires zero viscosity")
             elif material.drucker_prager:
                 ref definition = material.drucker_prager.value()
                 if elem.type != "stdBrick" or definition.bulk <= 0.0 or definition.shear <= 0.0:

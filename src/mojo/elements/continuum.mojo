@@ -497,7 +497,7 @@ struct ContinuumElement(Copyable, Movable):
         for p in range(len(self.trial)):
             self.committed[p] = self.trial[p].history
 
-    def evaluate(mut self, u: List[Float64], tangent: Bool) -> List[Float64]:
+    def evaluate(mut self, u: List[Float64], tangent: Bool, dt: Float64 = 0.0) -> List[Float64]:
         if self.soil:
             return self.evaluate_soil(u, tangent)
         if not self.drucker_prager and not self.j2:
@@ -529,9 +529,9 @@ struct ContinuumElement(Copyable, Movable):
                 if self.j2_plane_stress and p < len(self.j2_trials):
                     strain[2] = self.j2_trials[p].strain[2]
                 var trial = j2_plane_stress_trial(
-                    self.j2.value(), self.j2_committed[p], strain
+                    self.j2.value(), self.j2_committed[p], strain, dt=dt
                 ) if self.j2_plane_stress else j2_trial(
-                    self.j2.value(), self.j2_committed[p], strain
+                    self.j2.value(), self.j2_committed[p], strain, dt=dt
                 )
                 stress = trial.stress.copy()
                 material_tangent = trial.tangent.copy()

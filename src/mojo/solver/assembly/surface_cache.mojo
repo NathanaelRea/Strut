@@ -208,6 +208,8 @@ struct QuadAssemblyEntry(Copyable, Movable):
 
 
 struct SurfaceAssemblyCache(Movable):
+    var material_committed_time: Float64
+    var material_trial_time: Float64
     var shell: ShellAssemblyCache
     var continuum: ContinuumAssemblyCache
     var sfi_wall_indices: List[Int]
@@ -225,6 +227,8 @@ struct SurfaceAssemblyCache(Movable):
     var pdmy_definitions: List[PressureDependMultiYieldDef]
 
     def __init__(out self):
+        self.material_committed_time = 0.0
+        self.material_trial_time = 0.0
         self.shell = ShellAssemblyCache()
         self.continuum = ContinuumAssemblyCache()
         self.sfi_wall_indices = []
@@ -502,6 +506,16 @@ struct SurfaceAssemblyCache(Movable):
     def has_soil_materials(self) -> Bool:
         return len(self.pimy_definitions) > 0 or len(self.pdmy_definitions) > 0
 
+    def start_material_time(mut self, time: Float64):
+        self.material_committed_time = time
+        self.set_material_time(time)
+
+    def set_material_time(mut self, time: Float64):
+        self.material_trial_time = time
+        var increment = time - self.material_committed_time
+        self.shell.material_dt = increment
+        self.continuum.material_dt = increment
+
     def capture_initial_state(mut self):
         for i in range(len(self.quads)):
             ref quad = self.quads[i]
@@ -514,10 +528,11 @@ struct SurfaceAssemblyCache(Movable):
                         strain[j] *= 2.0
                 quad.initial_state_points[gp].capture(strain)
 
-    def commit(mut self):
+    def commit(mut self, time: Optional[Float64] = None):
         for i in range(len(self.contacts)):
             if not self.contacts[i].removed:
                 self.contacts[i].commit()
+        self.material_committed_time = time.value() if time else self.material_trial_time
         self.shell.commit_layered_states()
         self.continuum.commit()
         if self.has_soil_materials():

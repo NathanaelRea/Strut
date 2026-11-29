@@ -38,8 +38,8 @@ struct ContinuumAssemblyEntry(Copyable, Movable):
             local.append(u[d])
         return local^
 
-    def add_force(mut self, u: List[Float64], tangent: Bool, mut force: List[Float64]):
-        var local = self.element.evaluate(self.gather(u), tangent)
+    def add_force(mut self, u: List[Float64], tangent: Bool, mut force: List[Float64], dt: Float64):
+        var local = self.element.evaluate(self.gather(u), tangent, dt)
         for a in range(len(self.dofs)):
             force[self.dofs[a]] += local[a]
 
@@ -49,6 +49,7 @@ struct _ContinuumComputeContext(ImplicitlyCopyable):
     var entries: Pointer[ContinuumAssemblyEntry, MutUntrackedOrigin]
     var u: Pointer[List[Float64], ImmUntrackedOrigin]
     var tangent: Bool
+    var dt: Float64
 
 
 def _compute_continuum(
@@ -60,19 +61,21 @@ def _compute_continuum(
     _scratch: Pointer[Float64, MutUntrackedOrigin],
 ):
     ref entry = ctx.entries[unsafe_offset=i]
-    var local = entry.element.evaluate(entry.gather(ctx.u[]), ctx.tangent)
+    var local = entry.element.evaluate(entry.gather(ctx.u[]), ctx.tangent, ctx.dt)
     var values = local.unsafe_ptr()
     for a in range(entry.element.dofs):
         force[unsafe_offset=a] = values[unsafe_offset=a]
 
 
 struct ContinuumAssemblyCache(Movable):
+    var material_dt: Float64
     var nonlinear: List[Int]
     var index_by_element: List[Int]
     var entries: List[ContinuumAssemblyEntry]
     var work: ParallelElementWork
 
     def __init__(out self):
+        self.material_dt = 0.0
         self.nonlinear = []
         self.index_by_element = []
         self.entries = []
@@ -208,7 +211,7 @@ struct ContinuumAssemblyCache(Movable):
         if self.work.plan.worker_count(0, length) == 1:
             for i in range(len(self.entries)):
                 ref entry = self.entries[i]
-                entry.add_force(u, tangent, force)
+                entry.add_force(u, tangent, force, self.material_dt)
                 if tangent:
                     sink.add_element_matrix_flat(
                         entry.index,
@@ -219,7 +222,10 @@ struct ContinuumAssemblyCache(Movable):
                     )
             return
         var ctx = _ContinuumComputeContext(
-            unsafe_untrack(self.entries.unsafe_ptr()), unsafe_untrack(Pointer(to=u)), tangent
+            unsafe_untrack(self.entries.unsafe_ptr()),
+            unsafe_untrack(Pointer(to=u)),
+            tangent,
+            self.material_dt,
         )
         for start in range(0, length, self.work.capacity):
             var count = min(length - start, self.work.capacity)
@@ -248,7 +254,7 @@ struct ContinuumAssemblyCache(Movable):
         mut force: List[Float64],
     ):
         ref entry = self.entries[self.index_by_element[index]]
-        entry.add_force(u, True, force)
+        entry.add_force(u, True, force, self.material_dt)
         var count = len(entry.dofs)
         for a in range(count):
             for b in range(count):
@@ -263,7 +269,10 @@ struct ContinuumAssemblyCache(Movable):
                 self.assemble_dense_element(self.entries[i].index, u, K, force)
             return
         var ctx = _ContinuumComputeContext(
-            unsafe_untrack(self.entries.unsafe_ptr()), unsafe_untrack(Pointer(to=u)), True
+            unsafe_untrack(self.entries.unsafe_ptr()),
+            unsafe_untrack(Pointer(to=u)),
+            True,
+            self.material_dt,
         )
         for start in range(0, length, self.work.capacity):
             var count = min(length - start, self.work.capacity)

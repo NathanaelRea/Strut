@@ -883,6 +883,7 @@ def run_static_nonlinear_load_control(
     previous_iterations: Int = -1,
     additional_plain_loads: List[PlainPatternLoads] = [],
 ) raises -> Tuple[Float64, Float64, Int]:
+    shell_cache.start_material_time(analysis.start_time)
     var bearing_state_ids = bearing_history_state_ids(
         typed_elements, two_node_link_elem_indices, elem_uniaxial_offsets, elem_uniaxial_state_ids
     )
@@ -3028,6 +3029,7 @@ def run_static_nonlinear_displacement_control(
     mut session: SessionProgress,
     committed_motion: TransientState,
 ) raises -> Float64:
+    shell_cache.start_material_time(analysis.start_time)
     var bearing_state_ids = bearing_history_state_ids(
         typed_elements, two_node_link_elem_indices, elem_uniaxial_offsets, elem_uniaxial_state_ids
     )

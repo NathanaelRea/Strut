@@ -85,6 +85,7 @@ struct ShellNLDKGQState(Copyable, Movable):
         matrix: MutPointer[Float64, _],
         force: MutPointer[Float64, _],
         scratch: MutPointer[Float64, _],
+        dt: Float64 = 0.0,
     ):
         var geometry = Array[Float64, SHELL4_GEOMETRY_SIZE](fill=0.0)
         var geometric = Array[Float64, 4 * 2 * SHELL4_DOFS](fill=0.0)
@@ -116,4 +117,5 @@ struct ShellNLDKGQState(Copyable, Movable):
             Pointer(to=self.committed_e[0]),
             Pointer(to=self.trial_e[0]),
             Pointer(to=geometric[0]),
+            dt,
         )

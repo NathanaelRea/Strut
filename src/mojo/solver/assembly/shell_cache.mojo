@@ -84,6 +84,7 @@ struct ShellAssemblyCache(Movable):
     var elastic_matrices: List[Float64]
     var concrete_states: List[ConcreteSState]
     var j2_states: List[J2PlateState]
+    var material_dt: Float64
     var work: ParallelElementWork
     var has_alternative_shells: Bool
 
@@ -97,6 +98,7 @@ struct ShellAssemblyCache(Movable):
         self.elastic_matrices = []
         self.concrete_states = []
         self.j2_states = []
+        self.material_dt = 0.0
         self.work = ParallelElementWork()
         self.has_alternative_shells = False
 
@@ -373,6 +375,7 @@ struct ShellAssemblyCache(Movable):
                     self.work.matrices.unsafe_ptr(),
                     Pointer(to=local_force[0]),
                     Pointer(to=scratch[0]),
+                    dt=self.material_dt,
                 )
                 for a in range(SHELL4_DOFS):
                     values.append(local_force[a])
@@ -445,6 +448,8 @@ struct ShellAssemblyCache(Movable):
                     Pointer(to=strain[0]),
                     Pointer(to=resultants[0]),
                     Pointer(to=elastic_tangent[0]),
+                    dt=self.material_dt,
+                    use_trial_stress=True,
                 )
                 for row in range(8):
                     values.append(resultants[row])

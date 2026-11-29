@@ -2935,6 +2935,9 @@ def assemble_global_stiffness_and_internal_native_soa[
                 Int(perf_counter_ns()) - t_elem_start,
             )
 
+    shell_cache.set_material_time(
+        domain_time.value() if domain_time else shell_cache.material_committed_time
+    )
     _assemble_surface_native_soa_indices(
         elements,
         quad_elem_indices,

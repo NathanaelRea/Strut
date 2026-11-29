@@ -38,6 +38,7 @@ struct _ShellComputeData(ImplicitlyCopyable):
     var definitions: Pointer[UniMaterialDef, ImmUntrackedOrigin]
     var states: Pointer[UniMaterialState, MutUntrackedOrigin]
     var concrete_states: Pointer[ConcreteSState, MutUntrackedOrigin]
+    var dt: Float64
     var j2_states: Pointer[J2PlateState, MutUntrackedOrigin]
     var geometry: Pointer[Float64, ImmUntrackedOrigin]
     var elastic: Pointer[Float64, ImmUntrackedOrigin]
@@ -69,6 +70,7 @@ struct _ShellComputeData(ImplicitlyCopyable):
                     matrix,
                     force,
                     scratch,
+                    self.dt,
                 )
             else:
                 state.evaluate[tangent, initial](
@@ -81,6 +83,7 @@ struct _ShellComputeData(ImplicitlyCopyable):
                     matrix,
                     force,
                     scratch,
+                    self.dt,
                 )
             return True
         if entry.corotational_index >= 0:
@@ -140,6 +143,7 @@ struct _ShellComputeData(ImplicitlyCopyable):
                 matrix,
                 force,
                 scratch,
+                dt=self.dt,
             )
 
             comptime if tangent and not standard:
@@ -299,6 +303,7 @@ def _assemble_shell_soa[
         unsafe_untrack(definitions.unsafe_ptr()),
         unsafe_untrack(states.unsafe_ptr()),
         unsafe_untrack(cache.concrete_states.unsafe_ptr()),
+        cache.material_dt,
         unsafe_untrack(cache.j2_states.unsafe_ptr()),
         unsafe_untrack(cache.layered_geometry.unsafe_ptr()),
         unsafe_untrack(cache.elastic_matrices.unsafe_ptr()),
@@ -787,6 +792,7 @@ def _assemble_surface_element(
             unsafe_untrack(uniaxial_defs.unsafe_ptr()),
             unsafe_untrack(uniaxial_states.unsafe_ptr()),
             unsafe_untrack(shell_cache.shell.concrete_states.unsafe_ptr()),
+            shell_cache.shell.material_dt,
             unsafe_untrack(shell_cache.shell.j2_states.unsafe_ptr()),
             unsafe_untrack(shell_cache.shell.layered_geometry.unsafe_ptr()),
             unsafe_untrack(shell_cache.shell.elastic_matrices.unsafe_ptr()),

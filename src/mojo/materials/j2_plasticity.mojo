@@ -120,13 +120,14 @@ def j2_plane_stress_trial(
     strain: J2Vector,
     plate: Bool = False,
     wrapped: Bool = False,
+    dt: Float64 = 0.0,
 ) -> J2Trial:
     var full_strain = strain.copy()
     var tolerance = 1.0e-8 if plate else 1.0e-8 * mat.sig0
-    var trial = j2_trial(mat, committed, full_strain)
+    var trial = j2_trial(mat, committed, full_strain, dt)
     for iteration in range(21 if wrapped else 26):
         if iteration > 0:
-            trial = j2_trial(mat, committed, full_strain)
+            trial = j2_trial(mat, committed, full_strain, dt)
         full_strain[2] -= trial.stress[2] / trial.tangent[14]
         if abs(trial.stress[2]) <= tolerance:
             break
@@ -147,11 +148,19 @@ struct J2PlateState(ImplicitlyCopyable, Movable):
     var committed: J2History
     var trial: J2History
     var thickness_strain: Float64
+    var trial_stress: J2Vector
 
     def __init__(out self):
         self.committed = J2History()
         self.trial = J2History()
         self.thickness_strain = 0.0
+        self.trial_stress = J2Vector(fill=0.0)
+
+    def __init__(out self, *, copy: Self):
+        self.committed = copy.committed
+        self.trial = copy.trial
+        self.thickness_strain = copy.thickness_strain
+        self.trial_stress = copy.trial_stress.copy()
 
     def commit(mut self):
         self.committed = self.trial

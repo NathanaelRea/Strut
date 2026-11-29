@@ -415,6 +415,7 @@ def shell4_layered_stiffness_and_residual[
     ].unsafe_dangling(),
     trial_strain: MutPointer[Float64, _] = Pointer[Float64, MutUntrackedOrigin].unsafe_dangling(),
     geometric: MutPointer[Float64, _] = Pointer[Float64, MutUntrackedOrigin].unsafe_dangling(),
+    dt: Float64 = 0.0,
 ):
     # Strain, stress and tangent occupy disjoint slices of the workspace.
     var strain = scratch.unsafe_origin_cast[MutUntrackedOrigin]()
@@ -446,6 +447,7 @@ def shell4_layered_stiffness_and_residual[
             strain,
             stress,
             d,
+            dt,
         )
         var tau_drill = ktt * shell4_dot_row(drill, u) * dvol
         for col in range(0, 24, _WIDTH):

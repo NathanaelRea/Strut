@@ -79,3 +79,12 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
   trial from the advanced thickness strain. In the plane-stress J2 wrapper
   the other condensed strains stay zero for membrane loading. Affected
   parity case is `strut_parity_geo_j2_plasticity_shell`.
+
+- **Rounded Lobatto thickness rule in PlateFiber.** In
+  `SRC/material/section/MembranePlateFiberSection.cpp`, `sgLobatto` and
+  `wgLobatto` use truncated decimal constants for the interior points and
+  their weights. This shifts the thickness moments and the strain at each
+  interior fiber slightly. Strut uses those literals for the integrated
+  J2 and orthotropic PlateFiber sections. Affected parity cases are
+  `strut_parity_geo_j2_plasticity_plate_fiber` and
+  `strut_parity_geo_j2_plasticity_viscous_plate_fiber`.

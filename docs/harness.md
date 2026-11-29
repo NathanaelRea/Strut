@@ -537,8 +537,9 @@ The `J2Plasticity` nD material accepts `K` (bulk modulus), `G` (shear
 modulus), `sig0` (initial yield stress), `sigInf` (saturation stress),
 `delta` (saturation rate), `H` (linear hardening modulus) and optional
 `eta` (viscosity, default zero) in the material's `params` object.
-Strut currently supports rate-independent integration in `stdBrick` and
-`SSPquad` with either `PlaneStress` or `PlaneStrain`.
+Strut integrates J2 in `stdBrick` and in `SSPquad` with either
+`PlaneStress` or `PlaneStrain`. For `eta > 0`, the return mapping uses
+`eta / Δt` when the trial domain time exceeds the last accepted time.
 Each integration point stores its own committed plastic strain and
 hardening variable.
 
@@ -546,8 +547,11 @@ hardening variable.
 `PlateFiber` material. It also accepts `PlateFromPlaneStress` over a
 `PlaneStress` wrapper of J2. Both `PlaneStress` and `PlateFiber` accept
 `params.material` as the base nD material ID. `PlateFromPlaneStress`
-adds its `params.gmod` transverse shear modulus. J2 shell layers are
-rate independent.
+adds its `params.gmod` transverse shear modulus. The standalone
+`PlateFiber` section accepts native J2 or a `PlateFiber` material over J2.
+Its five thickness points use `params.integration` (`Lobatto` by default,
+or `Gauss`/`Legendre`). The section scales transverse shear strain and
+resultants by `sqrt(5/6)`. J2 viscosity also applies in shell fibers.
 
 ### ElasticOrthotropic
 
@@ -555,4 +559,5 @@ The 3D nD material uses `params.Ex`, `Ey`, `Ez`, `vxy`, `vyz`, `vzx`,
 `Gxy`, `Gyz`, `Gzx`, and optional mass density `rho` (default zero).
 The Tcl alias `ElasticOrthotropic3D` maps to the same JSON type.
 Use `PlateFiber` or `PlateFromPlaneStress` over `PlaneStress` to use
-the material in a `LayeredShellSection`.
+the material in a `LayeredShellSection`. The standalone `PlateFiber` section
+also accepts the `PlateFiber` material wrapper.
