@@ -2208,6 +2208,14 @@ def main():
 
         # Elements (elasticBeamColumn2d, truss, zeroLength, zeroLengthSection, twoNodeLink, fourNodeQuad/bbarQuad, shell)
         for elem in elements:
+            if elem["type"] == "zeroLengthContact2D":
+                nodes_text = _format_list(elem["nodes"])
+                normal = _format_list(elem["normal"])
+                f.write(
+                    f"element zeroLengthContact2D {elem['id']} {nodes_text} "
+                    f"{elem['Kn']} {elem['Kt']} {elem['friction']} -normal {normal}\n"
+                )
+                continue
             if (
                 elem["type"] == "forceBeamColumn2d"
                 and elem.get("integration") == "HingeRadau"

@@ -1,3 +1,9 @@
+from elements.zero_length_contact import (
+    ZeroLengthContact2D,
+    ContactNodeDofs,
+    ZeroLengthContactVector,
+)
+from std.math import sqrt
 from elements.beam_contact2d import BeamContact2D, ContactDofs, ContactVector, Point2d
 from tag_types import ElementTypeTag
 from solver.assembly.continuum_cache import ContinuumAssemblyCache
@@ -300,6 +306,8 @@ struct SurfaceAssemblyCache(Movable):
     var quads: List[QuadAssemblyEntry]
     var contacts: List[BeamContact2D]
     var contact_index: List[Int]
+    var zero_length_contacts: List[ZeroLengthContact2D]
+    var zero_length_contact_index: List[Int]
     var contact_friction: Bool
     var quad_index: List[Int]
     var up_quads: List[QuadUPAssemblyEntry]
@@ -324,6 +332,8 @@ struct SurfaceAssemblyCache(Movable):
         self.quads = []
         self.contacts = []
         self.contact_index = []
+        self.zero_length_contacts = []
+        self.zero_length_contact_index = []
         self.contact_friction = True
         self.quad_index = []
         self.up_quads = []
@@ -353,6 +363,7 @@ struct SurfaceAssemblyCache(Movable):
             return
         self.quad_index.resize(len(elements), -1)
         self.contact_index.resize(len(elements), -1)
+        self.zero_length_contact_index.resize(len(elements), -1)
         self.up_quad_index.resize(len(elements), -1)
         self.up_brick_index.resize(len(elements), -1)
         for e in indices:
@@ -383,6 +394,36 @@ struct SurfaceAssemblyCache(Movable):
                         materials[elem.material],
                         self.pimy_definitions,
                         self.pdmy_definitions,
+                    )
+                )
+                continue
+            if elem.type_tag == ElementTypeTag.ZeroLengthContact2D:
+                ref first = nodes[elem.node_index_1]
+                ref second = nodes[elem.node_index_2]
+                var dofs = ContactNodeDofs(fill=0)
+                for i in range(elem.dof_count):
+                    dofs[i] = _elem_dof(elem, i)
+                var nx = elem.contact_normal_x
+                var ny = elem.contact_normal_y
+                var norm = sqrt(nx * nx + ny * ny)
+                self.zero_length_contact_index[e] = len(self.zero_length_contacts)
+                self.zero_length_contacts.append(
+                    ZeroLengthContact2D(
+                        e,
+                        first.ndf,
+                        dofs^,
+                        first.x,
+                        first.y,
+                        second.x,
+                        second.y,
+                        nx / norm,
+                        ny / norm,
+                        elem.contact_normal_stiffness,
+                        elem.contact_tangential_stiffness,
+                        elem.contact_friction_ratio,
+                        0.0,
+                        0.0,
+                        0.0,
                     )
                 )
                 continue
@@ -471,6 +512,17 @@ struct SurfaceAssemblyCache(Movable):
                         x_factor += load.wx
                         y_factor += load.wy
             entry.apply_body_factors(x_factor, y_factor)
+
+    def evaluate_zero_length_contact(
+        mut self, element: Int, u: List[Float64], tangent: Bool, mut matrix: List[Float64]
+    ) -> ZeroLengthContactVector:
+        return self.zero_length_contacts[self.zero_length_contact_index[element]].evaluate(
+            u, tangent, matrix
+        )
+
+    def commit_zero_length_contacts(mut self, u: List[Float64]):
+        for i in range(len(self.zero_length_contacts)):
+            self.zero_length_contacts[i].commit(u)
 
     def evaluate_contact(
         mut self, element: Int, u: List[Float64], form_tangent: Bool, mut tangent: List[Float64]

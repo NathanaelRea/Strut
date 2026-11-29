@@ -195,6 +195,8 @@ from tag_types import (
 def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Bool:
     for e in range(len(elements)):
         var elem = elements[e].copy()
+        if elem.type_tag == ElementTypeTag.ZeroLengthContact2D:
+            return True
         if (
             elem.type_tag == ElementTypeTag.ZeroLength
             or elem.type_tag == ElementTypeTag.TwoNodeLink
@@ -1180,6 +1182,7 @@ def _assemble_link_filter_pair(
     elem_dof_offsets: List[Int],
     elem_free_pool: List[Int],
     mut F_link_scratch: List[Float64],
+    mut surface: SurfaceAssemblyCache,
 ):
     """Assemble all-link and Rayleigh-participating-link tangents into
     `mats.k_link_all` / `mats.k_link_rayleigh` (assembler target restored)."""
@@ -1205,6 +1208,14 @@ def _assemble_link_filter_pair(
         mats.assembler,
         F_link_scratch,
     )
+    var matrix: List[Float64] = []
+    for i in range(len(surface.zero_length_contacts)):
+        ref contact = surface.zero_length_contacts[i]
+        _ = contact.evaluate(u, True, matrix)
+        var e = contact.element
+        mats.assembler.add_element_matrix_flat(
+            e, elem_free_pool, elem_dof_offsets[e], typed_elements[e].dof_count, matrix
+        )
     swap(mats.assembler.values, mats.k_link_all)
     var support_link_all = mats.assembler.support_values.copy()
     swap(mats.assembler.values, mats.k_link_rayleigh)
@@ -2033,6 +2044,7 @@ def run_transient_nonlinear(
             elem_dof_offsets,
             elem_free_pool,
             F_link_scratch,
+            shell_cache,
         )
         if need_comm_damp_tangent:
             link_filtered_values(
@@ -2935,6 +2947,7 @@ def run_transient_nonlinear(
                         elem_dof_offsets,
                         elem_free_pool,
                         F_link_scratch,
+                        shell_cache,
                     )
                     if need_current_damp_tangent:
                         link_filtered_values(
@@ -3930,6 +3943,7 @@ def run_transient_nonlinear(
                         elem_dof_offsets,
                         elem_free_pool,
                         F_link_scratch,
+                        shell_cache,
                     )
                     if need_comm_damp_tangent:
                         link_filtered_values(
@@ -3960,6 +3974,7 @@ def run_transient_nonlinear(
         if not standard_newmark:
             t += (1.0 - integration.time_fraction) * dt
         _uniaxial_commit_active_states(uniaxial_states, elem_uniaxial_state_ids)
+        shell_cache.commit_zero_length_contacts(u)
         shell_cache.commit()
         force_beam_column3d_scratch.commit_corotational()
         fiber_section2d_commit_runtime_all(fiber_section_defs)

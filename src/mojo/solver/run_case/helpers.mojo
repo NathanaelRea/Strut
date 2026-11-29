@@ -3499,6 +3499,13 @@ def _element_force_global_for_recorder(
     mut frame3d: Frame3dAssemblyScratch,
     velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
+    if elem.type_tag == ElementTypeTag.ZeroLengthContact2D:
+        var scratch: List[Float64] = []
+        var local_force = surface.evaluate_zero_length_contact(elem_index, u, False, scratch)
+        var force = List[Float64](capacity=elem.dof_count)
+        for i in range(elem.dof_count):
+            force.append(local_force[i])
+        return force^
     if elem.type_tag == ElementTypeTag.Continuum:
         return surface.continuum.resisting_force(elem_index, u)
     if elem.type_tag == ElementTypeTag.Shell and elem.type == "shell":

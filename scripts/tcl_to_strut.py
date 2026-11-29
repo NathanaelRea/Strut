@@ -5393,6 +5393,25 @@ class TclStrutBuilder:
         if not args:
             raise self._error("element type is required", "element", args)
         element_type = self._normalize_alias("element", args[0])
+        if element_type == "zeroLengthContact2D":
+            if len(args) != 10 or args[7] != "-normal":
+                raise self._error(
+                    "zeroLengthContact2D expects tag i j Kn Kt friction -normal Nx Ny",
+                    "element",
+                    args,
+                )
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": element_type,
+                    "nodes": [int(args[2]), int(args[3])],
+                    "Kn": float(args[4]),
+                    "Kt": float(args[5]),
+                    "friction": float(args[6]),
+                    "normal": [float(args[8]), float(args[9])],
+                }
+            )
+            return ""
         if element_type == "BeamContact2D":
             if len(args) not in {10, 11}:
                 raise self._error(

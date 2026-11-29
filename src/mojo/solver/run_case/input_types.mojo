@@ -670,6 +670,11 @@ struct ElementInput(Copyable, Movable):
     var contact_gap_tol: Float64
     var contact_force_tol: Float64
     var contact_initial: Bool
+    var contact_normal_stiffness: Float64
+    var contact_tangential_stiffness: Float64
+    var contact_friction_ratio: Float64
+    var contact_normal_x: Float64
+    var contact_normal_y: Float64
     var element_mass: Float64
     var do_rayleigh: Bool
     var has_orient_x: Bool
@@ -800,6 +805,11 @@ struct ElementInput(Copyable, Movable):
         self.contact_gap_tol = 0.0
         self.contact_force_tol = 0.0
         self.contact_initial = True
+        self.contact_normal_stiffness = 0.0
+        self.contact_tangential_stiffness = 0.0
+        self.contact_friction_ratio = 0.0
+        self.contact_normal_x = 0.0
+        self.contact_normal_y = 0.0
         self.element_mass = 0.0
         self.do_rayleigh = False
         self.has_orient_x = False
@@ -1639,6 +1649,8 @@ def element_type_tag(type_name: String) -> Int:
         return ElementTypeTag.QuadUP
     if continuum_nodes(type_name) > 0:
         return ElementTypeTag.Continuum
+    if type_name == "zeroLengthContact2D":
+        return ElementTypeTag.ZeroLengthContact2D
     if type_name == "BeamContact2D":
         return ElementTypeTag.BeamContact2D
     if type_name == "fourNodeQuad":
@@ -4472,6 +4484,21 @@ def parse_case_input_native_from_source(
         parsed.id = _json_get_int(doc, elem, "id", 0)
         parsed.type = _json_get_string(doc, elem, "type", "")
         var nodes = _json_require_key(doc, elem, "nodes")
+        if parsed.type == "zeroLengthContact2D":
+            if _json_expect_array_len(doc, nodes, "zeroLengthContact2D nodes") != 2:
+                abort("zeroLengthContact2D requires two nodes")
+            parsed.contact_normal_stiffness = _required_material_param(doc, elem, "Kn")
+            parsed.contact_tangential_stiffness = _required_material_param(doc, elem, "Kt")
+            parsed.contact_friction_ratio = _required_material_param(doc, elem, "friction")
+            var normal = _json_require_key(doc, elem, "normal")
+            if _json_expect_array_len(doc, normal, "zeroLengthContact2D normal") != 2:
+                abort("zeroLengthContact2D requires a two-component normal")
+            parsed.contact_normal_x = _json_number_value(
+                doc, doc.array_item(normal, 0), "contact normal"
+            )
+            parsed.contact_normal_y = _json_number_value(
+                doc, doc.array_item(normal, 1), "contact normal"
+            )
         if parsed.type == "BeamContact2D":
             if _json_expect_array_len(doc, nodes, "BeamContact2D nodes") != 4:
                 abort("BeamContact2D requires four nodes")

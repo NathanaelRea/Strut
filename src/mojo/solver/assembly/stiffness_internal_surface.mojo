@@ -428,7 +428,11 @@ def _compute_surface_element(
                 for b in range(elem.dof_count):
                     matrix[unsafe_offset=a * elem.dof_count + b] = local_matrix[a][b]
         return
-    if elem.type_tag == ElementTypeTag.BeamContact2D:
+    if elem.type_tag == ElementTypeTag.ZeroLengthContact2D:
+        var local_force = cache.evaluate_zero_length_contact(e, u, tangent, flat)
+        for a in range(elem.dof_count):
+            force[unsafe_offset=a] = local_force[a]
+    elif elem.type_tag == ElementTypeTag.BeamContact2D:
         var local_force = cache.evaluate_contact(e, u, tangent, flat)
         for a in range(elem.dof_count):
             force[unsafe_offset=a] = local_force[a]
@@ -724,6 +728,15 @@ def _assemble_surface_element(
             )
         return
 
+    if elem.type_tag == ElementTypeTag.ZeroLengthContact2D:
+        var flat: List[Float64] = []
+        var force = shell_cache.evaluate_zero_length_contact(e, u, True, flat)
+        for i in range(elem.dof_count):
+            var row = _elem_dof(elem, i)
+            F_int[row] += force[i]
+            for j in range(elem.dof_count):
+                K[row][_elem_dof(elem, j)] += flat[i * elem.dof_count + j]
+        return
     if elem.type_tag == ElementTypeTag.BeamContact2D:
         var flat: List[Float64] = []
         var force = shell_cache.evaluate_contact(e, u, True, flat)

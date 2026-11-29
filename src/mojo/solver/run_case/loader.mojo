@@ -2344,6 +2344,15 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 elem.solid_extra_nodes = nodes^
             elem.dof_count = ndf * elem.node_count
             continuum_indices.append(i)
+        elif elem.type_tag == ElementTypeTag.ZeroLengthContact2D:
+            ref first = typed_nodes[elem.node_index_1]
+            ref second = typed_nodes[elem.node_index_2]
+            if ndm != 2 or first.ndf != second.ndf or (first.ndf != 2 and first.ndf != 3):
+                abort("zeroLengthContact2D requires planar nodes with matching DOFs")
+            elem.dof_count = 2 * first.ndf
+            for d in range(first.ndf):
+                _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
+                _set_elem_dof(elem, d + first.ndf, node_dof_index(elem.node_index_2, d + 1, ndf))
         elif elem.type_tag == ElementTypeTag.BeamContact2D:
             if ndm != 2 or ndf != 3 or elem.node_count != 4:
                 abort(
@@ -2603,6 +2612,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or elem.type_tag == ElementTypeTag.QuadUP
             or elem.type_tag == ElementTypeTag.SSPBrickUP
             or elem.type_tag == ElementTypeTag.BeamContact2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthContact2D
         ):
             quad_elem_indices.append(e)
         elif elem.type_tag == ElementTypeTag.Shell:
@@ -3206,6 +3216,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             elem.type_tag == ElementTypeTag.QuadUP
             or elem.type_tag == ElementTypeTag.SSPBrickUP
             or elem.type_tag == ElementTypeTag.BeamContact2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthContact2D
         ):
             continue
         if elem.type_tag == ElementTypeTag.Tri31:

@@ -109,6 +109,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** Builds the interpolation points when loading the material definition and shares them across its instances.
 - **Tests:** `strut_parity_material_qb_sand_cpt` and `strut_parity_material_tz_sand_cpt` use local construction and exercise both loading directions.
 
+## zeroLengthContact2D resets sliding shear at commit
+
+- **Source:** `element/zeroLength/ZeroLengthContact2D.cpp:292–313,955–1016`.
+- **Effect:** Sliding commits the total tangential displacement as the stick point. An immediate force query then calculates zero shear at that same displacement.
+- **Strut:** Commits the same stick point and reevaluates the force recorder against it.
+- **Tests:** `strut_parity_elem_zero_length_contact_2d` records the repeating stick-slip force history and reversals under constant normal compression.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

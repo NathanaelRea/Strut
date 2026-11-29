@@ -11,6 +11,7 @@ struct ElementTypeTag:
     comptime SFIMVLEM = 28
     comptime CatenaryCable = 29
     comptime BeamContact2D = 30
+    comptime ZeroLengthContact2D = 32
     comptime FourNodeQuad = 8
     comptime Shell = 9
     comptime ZeroLengthSection = 10

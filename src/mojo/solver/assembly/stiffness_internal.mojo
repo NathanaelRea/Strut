@@ -3759,6 +3759,7 @@ def _assemble_global_stiffness_and_internal_filtered[
         elif (
             elem_type == ElementTypeTag.FourNodeQuad
             or elem_type == ElementTypeTag.BeamContact2D
+            or elem_type == ElementTypeTag.ZeroLengthContact2D
             or elem_type == ElementTypeTag.QuadUP
             or elem_type == ElementTypeTag.SSPBrickUP
             or elem_type == ElementTypeTag.Tri31

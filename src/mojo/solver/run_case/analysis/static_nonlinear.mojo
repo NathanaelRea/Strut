@@ -2356,6 +2356,7 @@ def run_static_nonlinear_load_control(
                     commit_start_us,
                 )
             _uniaxial_commit_active_states(uniaxial_states, elem_uniaxial_state_ids)
+            shell_cache.commit_zero_length_contacts(u)
             shell_cache.commit()
             force_beam_column3d_scratch.commit_corotational()
             fiber_section2d_commit_runtime_all(fiber_section_defs)
@@ -5084,6 +5085,7 @@ def run_static_nonlinear_displacement_control(
                     commit_start_us,
                 )
             _uniaxial_commit_active_states(uniaxial_states, elem_uniaxial_state_ids)
+            shell_cache.commit_zero_length_contacts(u)
             shell_cache.commit()
             force_beam_column3d_scratch.commit_corotational()
             fiber_section2d_commit_runtime_all(fiber_section_defs)
