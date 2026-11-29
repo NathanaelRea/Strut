@@ -1505,7 +1505,6 @@ struct ReinforcingSteelHistory(ImplicitlyCopyable, Movable):
 
     def rule_9(mut self, var result: Int) -> Int:
         if self.trial_strain - self.committed_strain < 0.0:
-            var anchor_b: Float64 = self.curve.start_strain
             if self.trial_branch + 4 <= 20:
                 self.reversal_strain = self.curve.start_strain
             self.load_curve(self.trial_branch - 2)
@@ -1569,7 +1568,6 @@ struct ReinforcingSteelHistory(ImplicitlyCopyable, Movable):
 
     def rule_10(mut self, var result: Int) -> Int:
         if self.trial_strain - self.committed_strain > 0.0:
-            var anchor_b: Float64 = self.curve.start_strain
             if self.trial_branch + 4 <= 20:
                 self.reversal_strain = self.curve.start_strain
             self.load_curve(self.trial_branch - 2)
