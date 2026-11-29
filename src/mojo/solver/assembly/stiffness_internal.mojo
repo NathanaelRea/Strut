@@ -736,6 +736,7 @@ def assemble_internal_forces_typed_soa(
     v: List[Float64] = List[Float64](),
     dt: Float64 = 0.0,
     domain_time: Optional[Float64] = None,
+    material_domain_step: Optional[Float64] = None,
     update_bearing: Bool = True,
 ) raises -> List[Float64]:
     var total_dofs = node_count * ndf
@@ -823,6 +824,7 @@ def assemble_internal_forces_typed_soa(
         v,
         dt,
         domain_time=domain_time,
+        material_domain_step=material_domain_step,
         update_bearing=update_bearing,
     )
     return F_int^
@@ -2263,6 +2265,7 @@ def assemble_global_stiffness_and_internal_native_soa[
     initial_wall_tangent: Bool = False,
     initial_element_tangent: Bool = False,
     domain_time: Optional[Float64] = None,
+    material_domain_step: Optional[Float64] = None,
     update_bearing: Bool = True,
 ) raises:
     _zero_vector(F_int)
@@ -2562,6 +2565,7 @@ def assemble_global_stiffness_and_internal_native_soa[
             F_int,
             initial_element_tangent,
             v,
+            material_domain_step.value() if material_domain_step else dt,
         )
         _profile_scope_close(
             do_profile,

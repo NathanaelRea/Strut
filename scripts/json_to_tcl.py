@@ -1511,6 +1511,13 @@ def main():
                 E0 = params["E0"]
                 b = params["b"]
                 f.write(f"uniaxialMaterial {mat['type']} {mat['id']} {fy} {E0} {b}\n")
+            elif mat["type"] == "PySimple3":
+                values = [params[name] for name in ("pult", "pyield", "ke", "C")]
+                if "dashpot" in params:
+                    values.append(params["dashpot"])
+                f.write(
+                    f"uniaxialMaterial PySimple3 {mat['id']} {' '.join(map(str, values))}\n"
+                )
             elif mat["type"] in {"PySimple1", "PySimple2", "TzSimple1", "QzSimple1"}:
                 required, optional = {
                     "PySimple1": (("soilType", "pult", "y50", "Cd"), ("c",)),

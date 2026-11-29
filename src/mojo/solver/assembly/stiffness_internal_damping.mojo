@@ -551,6 +551,8 @@ def assemble_zero_length_trial_material_damping[
         for m in range(state_counts[e]):
             ref state = states[state_ids[state_offsets[e] + m]]
             var eta = state.py_tz_qz.t_damp_tangent
+            if len(state.py_simple3) > 0:
+                eta = state.py_simple3[1].damping_tangent
             if eta != 0.0:
                 has_damping = True
                 var row = _zero_length_row(_elem_dir(elem, m), ndm, ndf, trans)

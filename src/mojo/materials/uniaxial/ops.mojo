@@ -25,6 +25,7 @@ from materials.uniaxial.multilinear import elastic_multilinear_response
 from materials.uniaxial.elastic_pp import elastic_pp_set_trial
 from materials.uniaxial.elastic_bilin import elastic_bilin_set_trial
 from materials.uniaxial.hardening import hardening_set_trial
+from materials.uniaxial.py_simple3 import py_simple3_response
 from materials.uniaxial.py_simple1 import py_simple1_set_trial
 from materials.uniaxial.qz_simple1 import qz_simple1_set_trial
 from materials.uniaxial.hysteretic import hysteretic_asym_set_trial, hysteretic_smooth_set_trial
@@ -451,6 +452,27 @@ def _set_trial_with_rate(
         uniaxial_set_trial_strain_viscous_damper(mat_def, state, eps, strain_rate, dt)
     elif mat_def.mat_type == UniMaterialTypeTag.PySimple2:
         uniaxial_set_trial_strain_py_simple1(mat_def, state, eps, strain_rate)
+    elif mat_def.mat_type == UniMaterialTypeTag.PySimple3:
+        var previous_trial = state.py_simple3[1]
+        var result = py_simple3_response(
+            mat_def.p0,
+            mat_def.p1,
+            mat_def.p2,
+            mat_def.p3,
+            mat_def.p4,
+            state.py_simple3[0],
+            previous_trial,
+            state.eps_c,
+            state.sig_c,
+            state.tangent_c,
+            eps,
+            strain_rate,
+            dt,
+        )
+        state.eps_t = result[0]
+        state.sig_t = result[1]
+        state.tangent_t = result[2]
+        state.py_simple3[1] = result[3]
     elif mat_def.mat_type == UniMaterialTypeTag.ElasticMultiLinear:
         var response = elastic_multilinear_response(
             mat_def.points.value()[],
@@ -738,6 +760,8 @@ def _commit_point[keep_fatigue_stress: Bool = False](mut state: UniMaterialPoint
     if len(state.bilin_history) != 0:
         state.bilin_history[0] = state.bilin_history[1]
         state.bilin_has_commit = True
+    if len(state.py_simple3) > 0:
+        state.py_simple3[0] = state.py_simple3[1]
     if state.has_py_tz_qz:
         state.py_tz_qz.commit()
 
@@ -796,6 +820,8 @@ def _revert_point(mut state: UniMaterialPointState):
     state.hysteretic_t = state.hysteretic_c
     if len(state.bilin_history) != 0:
         state.bilin_history[1] = state.bilin_history[0]
+    if len(state.py_simple3) > 0:
+        state.py_simple3[1] = state.py_simple3[0]
     if state.has_py_tz_qz:
         state.py_tz_qz.revert_trial()
 

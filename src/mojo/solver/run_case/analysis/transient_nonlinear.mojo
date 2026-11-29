@@ -1435,7 +1435,10 @@ def run_transient_nonlinear(
     for i in range(len(uniaxial_defs)):
         if uniaxial_defs[i].mat_type == UniMaterialTypeTag.ViscousDamper:
             has_viscous_damper = True
-        elif uniaxial_defs[i].mat_type == UniMaterialTypeTag.PySimple2:
+        elif (
+            uniaxial_defs[i].mat_type == UniMaterialTypeTag.PySimple2
+            or uniaxial_defs[i].mat_type == UniMaterialTypeTag.PySimple3
+        ):
             has_trial_material_damping = True
 
     var has_bearings_using_trial_velocity = False

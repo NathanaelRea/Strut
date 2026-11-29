@@ -46,6 +46,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** Uses a distinct material tag to select the PySimple2 constitutive parameters. Strut does not use the OpenSees broker.
 - **Tests:** `strut_parity_material_py_simple2` exercises local construction and cyclic response. It does not transfer material state through an OpenSees channel.
 
+## PySimple3 divides by the domain increment during a zero-time update
+
+- **Source:** `material/uniaxial/PY/PySimple3.cpp:148–158` and `:201–204`.
+- **Effect:** A zero domain increment can make the reported rate and the viscoelastic displacement history nonfinite, even with zero dashpot coefficient. The return-mapping residual has a separate zero-time formula.
+- **Strut:** Retains the zero-time residual and IEEE division in the viscoelastic displacement history. The runtime does not expose a PySimple3 strain-rate recorder.
+- **Tests:** `strut_parity_material_py_simple3` checks a changing static load factor. `strut_parity_material_py_simple3_transient` checks a nonzero analysis timestep. Neither applies a yielding zero-time update.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

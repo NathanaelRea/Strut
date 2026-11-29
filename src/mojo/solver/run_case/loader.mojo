@@ -1511,6 +1511,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "Concrete06"
             or mat_type == "Steel4"
             or mat_type == "BoucWen"
+            or mat_type == "PySimple3"
             or mat_type == "SelfCentering"
             or mat_type == "HystereticSM"
             or mat_type == "IMKBilin"

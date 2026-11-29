@@ -6,6 +6,7 @@ from materials.uniaxial.bilin import BilinHistory, BilinParameters
 from materials.uniaxial.hysteretic import HystereticHistory, HystereticParameters
 from std.memory import ArcPointer
 from std.os import abort
+from materials.uniaxial.py_simple3 import PySimple3Point
 from materials.uniaxial.py_simple1 import py_simple1_init_state, py_simple1_initial_tangent
 from materials.uniaxial.py_tz_qz_state import PyTzQzState
 from materials.uniaxial.qz_simple1 import qz_simple1_init_state, qz_simple1_initial_tangent
@@ -375,6 +376,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
     # PySimple1 / TzSimple1 / QzSimple1 history variables
     var has_py_tz_qz: Bool
     var py_tz_qz: PyTzQzState
+    var py_simple3: List[PySimple3Point]
     # ViscousDamper history variables
     var vd_vel_c: Float64
     var vd_pugr_c: Float64
@@ -453,6 +455,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.hysteretic_c = HystereticHistory()
         self.hysteretic_t = HystereticHistory()
         self.has_py_tz_qz = False
+        self.py_simple3 = []
         self.py_tz_qz = PyTzQzState()
         self.vd_vel_c = 0.0
         self.vd_pugr_c = 0.0
@@ -540,6 +543,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
             ]
 
         self.has_py_tz_qz = False
+        self.py_simple3 = []
         self.py_tz_qz = PyTzQzState()
 
         self.vd_vel_c = 0.0
@@ -668,6 +672,8 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
                 self.sig_c = sigini
                 self.sig_t = sigini
 
+        if mat_def.mat_type == UniMaterialTypeTag.PySimple3:
+            self.py_simple3 = [PySimple3Point(), PySimple3Point()]
         if (
             mat_def.mat_type == UniMaterialTypeTag.PySimple1
             or mat_def.mat_type == UniMaterialTypeTag.PySimple2
@@ -814,6 +820,11 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.hysteretic_c = existing.hysteretic_c
         self.hysteretic_t = existing.hysteretic_t
         self.has_py_tz_qz = existing.has_py_tz_qz
+        if len(self.py_simple3) != len(existing.py_simple3):
+            self.py_simple3 = existing.py_simple3.copy()
+        elif len(self.py_simple3) > 0:
+            self.py_simple3[0] = existing.py_simple3[0]
+            self.py_simple3[1] = existing.py_simple3[1]
         self.py_tz_qz = existing.py_tz_qz
         self.vd_vel_c = existing.vd_vel_c
         self.vd_pugr_c = existing.vd_pugr_c
@@ -906,6 +917,8 @@ def uni_mat_is_elastic(mat_def: UniMaterialDef) -> Bool:
 
 
 def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
+    if mat_def.mat_type == UniMaterialTypeTag.PySimple3:
+        return mat_def.p2
     if (
         mat_def.mat_type == UniMaterialTypeTag.IMKBilin
         or mat_def.mat_type == UniMaterialTypeTag.IMKPinching

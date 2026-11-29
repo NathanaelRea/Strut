@@ -2324,6 +2324,21 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
         var definition = UniMaterialDef(UniMaterialTypeTag.Steel4, values[1], 0.0, 0.0, 0.0)
         definition.parameters = ArcPointer(values^)
         return definition^
+    if kind == "PySimple3":
+        return UniMaterialDef(
+            UniMaterialTypeTag.PySimple3,
+            _required_material_param(doc, params, "pult"),
+            _required_material_param(doc, params, "pyield"),
+            _required_material_param(doc, params, "ke"),
+            _required_material_param(doc, params, "C"),
+            _json_get_float(doc, params, "dashpot", 0.0),
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        )
     if kind == "BoucWen":
         return UniMaterialDef(
             UniMaterialTypeTag.BoucWen,
@@ -4130,6 +4145,7 @@ def parse_case_input_native_from_source(
                 or parsed.type == "Concrete06"
                 or parsed.type == "Steel4"
                 or parsed.type == "BoucWen"
+                or parsed.type == "PySimple3"
                 or parsed.type == "SelfCentering"
                 or parsed.type == "HystereticSM"
                 or parsed.type == "IMKBilin"

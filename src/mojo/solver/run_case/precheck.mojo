@@ -111,6 +111,7 @@ def _is_supported_uniaxial_material(type_name: String) -> Bool:
         or type_name == "Hysteretic"
         or type_name == "PySimple1"
         or type_name == "PySimple2"
+        or type_name == "PySimple3"
         or type_name == "TzSimple1"
         or type_name == "QzSimple1"
         or type_name == "ViscousDamper"

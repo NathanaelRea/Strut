@@ -1245,6 +1245,8 @@ class TclStrutBuilder:
             )
         if mat_type == "Steel4":
             return params["values"][1]
+        if mat_type == "PySimple3":
+            return params["ke"]
         if mat_type == "BoucWen":
             alpha, stiffness = params["alpha"], params["k0"]
             return alpha * stiffness + (1.0 - alpha) * stiffness * params["A0"]
@@ -4010,6 +4012,16 @@ class TclStrutBuilder:
                     args,
                 )
             params = {"values": [float(value) for value in args[2:]]}
+        elif mat_type == "PySimple3":
+            if not 4 <= len(args) - 2 <= 5:
+                raise self._error(
+                    "PySimple3 expects tag pult pyield ke C dashpot?",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(
+                zip(("pult", "pyield", "ke", "C", "dashpot"), map(float, args[2:]))
+            )
         elif mat_type in {"PySimple1", "PySimple2", "TzSimple1", "QzSimple1"}:
             names, required = {
                 "PySimple1": (("soilType", "pult", "y50", "Cd", "c"), 4),
