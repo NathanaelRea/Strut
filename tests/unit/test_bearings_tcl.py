@@ -1,0 +1,125 @@
+from pathlib import Path
+
+import pytest
+
+from test_tcl_to_strut import tcl_to_strut
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+FIXTURES = REPO_ROOT / "tests" / "fixtures" / "strut_parity"
+
+
+def test_plasticity_bearing_materials_and_options(tmp_path):
+    source = (FIXTURES / "elem_elastomeric_plasticity_2d.tcl").read_text()
+    path = tmp_path / "plasticity.tcl"
+    path.write_text(
+        source.replace("-shearDist 0.32", "-shearDist 0.32 -mass 2 -doRayleigh")
+    )
+    bearing = tcl_to_strut.convert_tcl_to_case(path, REPO_ROOT)["elements"][0]
+    assert bearing["materials"] == [1, 2]
+    assert bearing["orient"] == {"x": [0.0, 1.0, 0.0], "y": [-1.0, 0.0, 0.0]}
+    assert bearing["shearDist"] == [0.32]
+    assert bearing["mass"] == 2.0
+    assert bearing["doRayleigh"] is True
+
+    path.write_text(source.replace("-shearDist 0.32", "-iter 25 1e-12"))
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError,
+        match="unsupported elastomericBearingPlasticity option",
+    ):
+        tcl_to_strut.convert_tcl_to_case(path, REPO_ROOT)
+
+
+def test_bearing_transient_friction_model_definitions():
+    case = tcl_to_strut.convert_tcl_to_case(
+        FIXTURES / "elem_flat_slider_2d_uniform.tcl", REPO_ROOT
+    )
+    models = case["friction_models"]
+    assert [model["type"] for model in models] == [
+        "Coulomb",
+        "VelDependent",
+        "VelPressureDep",
+        "VelNormalFrcDep",
+        "VelDepMultiLinear",
+    ]
+    assert models[2] == {
+        "id": 3,
+        "type": "VelPressureDep",
+        "muSlow": 0.035,
+        "muFast0": 0.12,
+        "A": 0.07,
+        "deltaMu": 0.045,
+        "alpha": 0.0002,
+        "transRate": 8.0,
+    }
+    assert models[4]["velocities"] == [0.0, 0.08, 0.3, 1.5]
+    assert models[4]["coefficients"] == [0.025, 0.07, 0.08, 0.095]
+    assert [element["friction_model"] for element in case["elements"][:5]] == list(
+        range(1, 6)
+    )
+    assert case["elements"][0]["mass"] == 0.2
+    assert case["elements"][0]["doRayleigh"] is True
+    assert any(
+        recorder["type"] == "element_deformation" for recorder in case["recorders"]
+    )
+
+
+def test_single_fp_bearing_material_and_orientation_order():
+    case = tcl_to_strut.convert_tcl_to_case(
+        FIXTURES / "elem_single_fp_3d.tcl", REPO_ROOT
+    )
+    bearing = case["elements"][0]
+    assert bearing["materials"] == [1, 3, 4, 2]
+    assert bearing["orient"] == {"x": [0.0, 0.0, 1.0], "y": [0.8, 0.6, 0.0]}
+    assert bearing["shearDist"] == [0.32]
+    assert bearing["Reff"] == 2.6
+    assert bearing["inclVertDisp"] is True
+    assert bearing["maxIter"] == 40
+    assert bearing["tol"] == 2.0e-13
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        (
+            "-iter 40 2.0e-13",
+            "-iter 40",
+            "singleFPBearing -iter expects maxIter and tol",
+        ),
+        ("-inclVertDisp", "-unexpected", "unsupported singleFPBearing option"),
+        ("-P 1 -T 3", "-P 1 -My 3", "duplicate singleFPBearing option"),
+        ("1 2 1 2.6", "1 2 8 2.6", "frictionModel 8 not found"),
+        ("-My 4", "-My 99", "material 99 not found"),
+        ("0.8 0.6 0.0", "0.8", "invalid singleFPBearing -orient vector count"),
+    ],
+)
+def test_bearing_reports_unsupported_arguments(tmp_path, old, new, message):
+    source = (FIXTURES / "elem_single_fp_3d.tcl").read_text()
+    assert old in source
+    path = tmp_path / "invalid_bearing.tcl"
+    path.write_text(source.replace(old, new, 1))
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        tcl_to_strut.convert_tcl_to_case(path, REPO_ROOT)
+
+
+@pytest.mark.parametrize(
+    ("command", "message"),
+    [
+        ("VelDepMultiLinear 6 -vel 0 0 -frn .03 .04", "strictly increasing"),
+        ("VelDepMultiLinear 6 -vel 0 1 -frn .03", "2 to 64 pairs"),
+        ("Coulomb 6 -0.04", "positive coefficients"),
+        ("Coulomb 1 0.05", "duplicate frictionModel tag 1"),
+        ("VelDependent 6 .04 .06 -2", "invalid VelDependent"),
+        ("VelNormalFrcDep 6 .04 1.1 .06 0.9 1 0 0 2", "invalid VelNormalFrcDep"),
+    ],
+)
+def test_friction_model_reports_invalid_arguments(tmp_path, command, message):
+    source = (FIXTURES / "elem_flat_slider_2d_uniform.tcl").read_text()
+    source = source.replace(
+        "frictionModel VelDependent",
+        f"frictionModel {command}\nfrictionModel VelDependent",
+        1,
+    )
+    path = tmp_path / "invalid_friction_model.tcl"
+    path.write_text(source)
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        tcl_to_strut.convert_tcl_to_case(path, REPO_ROOT)

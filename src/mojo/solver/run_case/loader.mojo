@@ -1,3 +1,4 @@
+from elements.bearing_state import BearingHistory, BEARING_EPSILON
 from solver.run_case.analysis.penalty import PenaltyMPRows
 from sections.beam_aggregator import (
     axial_bending_components,
@@ -2026,6 +2027,30 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             for d in range(3):
                 _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
                 _set_elem_dof(elem, d + 3, node_dof_index(elem.node_index_2, d + 1, ndf))
+        elif elem.type_tag == ElementTypeTag.Bearing:
+            if not ((ndm == 2 and ndf == 3) or (ndm == 3 and ndf == 6)) or elem.node_count != 2:
+                abort("bearing requires two 2D/3-DOF or 3D/6-DOF nodes")
+            if elem.material_count != (2 if ndm == 2 else 4):
+                abort("bearing requires axial and rotational materials")
+            if elem.has_orient_x != elem.has_orient_y and (ndm == 2 or elem.has_orient_x):
+                abort("invalid bearing orientation")
+            if not elem.has_orient_x:
+                ref first = typed_nodes[elem.node_index_1]
+                ref last = typed_nodes[elem.node_index_2]
+                var dx = last.x - first.x
+                var dy = last.y - first.y
+                var dz = last.z - first.z
+                if sqrt(dx * dx + dy * dy + dz * dz) <= BEARING_EPSILON:
+                    abort("coincident bearing nodes require both orientation vectors")
+                if ndm == 3 and not elem.has_orient_y:
+                    elem.has_orient_y = True
+                    elem.orient_y_1 = 0.0
+                    elem.orient_y_2 = 1.0
+                    elem.orient_y_3 = 0.0
+            elem.dof_count = 2 * ndf
+            for d in range(ndf):
+                _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
+                _set_elem_dof(elem, d + ndf, node_dof_index(elem.node_index_2, d + 1, ndf))
         elif elem.type_tag == ElementTypeTag.TwoNodeLink:
             if elem.node_count != 2:
                 abort("twoNodeLink requires 2 nodes")
@@ -2425,6 +2450,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or elem.type_tag == ElementTypeTag.MVLEM
             or elem.type_tag == ElementTypeTag.SFIMVLEM
             or elem.type_tag == ElementTypeTag.CatenaryCable
+            or elem.type_tag == ElementTypeTag.Bearing
         ):
             two_node_link_elem_indices.append(e)
         elif elem.type_tag == ElementTypeTag.ZeroLengthSection:
@@ -2605,6 +2631,25 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 elem_uniaxial_state_ids.append(len(uniaxial_states))
                 uniaxial_states.append(panel_state^)
                 uniaxial_state_defs.append(-1)
+            used_nonelastic_uniaxial = True
+        elif elem.type_tag == ElementTypeTag.Bearing:
+            elem_uniaxial_offsets[e] = len(elem_uniaxial_state_ids)
+            elem_uniaxial_counts[e] = elem.material_count
+            for m in range(elem.material_count):
+                var mat_id = _elem_material(elem, m)
+                if (
+                    mat_id < 0
+                    or mat_id >= len(uniaxial_def_by_id)
+                    or uniaxial_def_by_id[mat_id] < 0
+                ):
+                    abort("bearing requires a uniaxial material")
+                var def_index = uniaxial_def_by_id[mat_id]
+                var state = UniMaterialState(uniaxial_defs[def_index])
+                if m == 0:
+                    state.bearing_history.append(BearingHistory(elem.bearing.stiffness))
+                elem_uniaxial_state_ids.append(len(uniaxial_states))
+                uniaxial_states.append(state^)
+                uniaxial_state_defs.append(def_index)
             used_nonelastic_uniaxial = True
         elif elem.type_tag == ElementTypeTag.TwoNodeLink:
             elem_uniaxial_offsets[e] = len(elem_uniaxial_state_ids)
@@ -2936,7 +2981,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             ndf,
             M_rayleigh_total,
         )
-        if typed_elements[e].type_tag == ElementTypeTag.TwoNodeLink:
+        if (
+            typed_elements[e].type_tag == ElementTypeTag.TwoNodeLink
+            or typed_elements[e].type_tag == ElementTypeTag.Bearing
+        ):
             _accumulate_two_node_link_lumped_mass(typed_elements[e], ndm, ndf, M_total)
             if typed_elements[e].do_rayleigh:
                 _accumulate_two_node_link_lumped_mass(typed_elements[e], ndm, ndf, M_rayleigh_total)

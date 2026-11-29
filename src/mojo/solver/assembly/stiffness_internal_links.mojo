@@ -1,3 +1,4 @@
+from solver.assembly.stiffness_internal_bearings import bearing_response
 from elements.coupled_zero_length import evaluate_coupled_zero_length
 from std.collections import List
 from std.math import sqrt
@@ -554,7 +555,31 @@ def _assemble_two_node_link_element(
     elem_load_offsets: List[Int] = List[Int](),
     elem_load_pool: List[Int] = List[Int](),
     load_scale: Float64 = 1.0,
+    update_bearing: Bool = True,
 ):
+    if elem.type_tag == ElementTypeTag.Bearing:
+        var response = bearing_response(
+            elem,
+            nodes,
+            ndf,
+            u,
+            v,
+            dt,
+            elem_uniaxial_state_ids,
+            elem_uniaxial_offsets[e],
+            uniaxial_defs,
+            uniaxial_state_defs,
+            uniaxial_states,
+            True,
+            False,
+            update_bearing,
+        )
+        for i in range(elem.dof_count):
+            var row = _elem_dof(elem, i)
+            F_int[row] += response[0][i]
+            for j in range(elem.dof_count):
+                K[row][_elem_dof(elem, j)] += response[1][i * elem.dof_count + j]
+        return
     if elem.type_tag == ElementTypeTag.CatenaryCable:
         var response = _catenary_response(
             e,
@@ -743,7 +768,37 @@ def _assemble_two_node_link_element_native[
     elem_load_offsets: List[Int] = List[Int](),
     elem_load_pool: List[Int] = List[Int](),
     load_scale: Float64 = 1.0,
+    update_bearing: Bool = True,
 ):
+    if elem.type_tag == ElementTypeTag.Bearing:
+        var response = bearing_response(
+            elem,
+            nodes,
+            ndf,
+            u,
+            v,
+            dt,
+            elem_uniaxial_state_ids,
+            elem_uniaxial_offsets[e],
+            uniaxial_defs,
+            uniaxial_state_defs,
+            uniaxial_states,
+            backend.accepts_element_matrices(),
+            initial_wall_tangent,
+            update_bearing,
+        )
+        for i in range(elem.dof_count):
+            F_int[_elem_dof(elem, i)] += response[0][i]
+        if backend.accepts_element_matrices():
+            backend.add_element_matrix_borrowed(
+                e,
+                elem_free_pool,
+                elem_free_offsets[e],
+                elem.dof_count,
+                Pointer(to=response[1][0]),
+                len(response[1]),
+            )
+        return
     if elem.type_tag == ElementTypeTag.CatenaryCable:
         var response = _catenary_response(
             e,

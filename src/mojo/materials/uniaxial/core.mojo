@@ -1,3 +1,4 @@
+from elements.bearing_state import BearingHistory
 from std.collections import Array, List
 from materials.fsam import FSAMState
 from materials.uniaxial.mod_imk_peak_oriented import IMKPeakHistory, IMKPeakParameters
@@ -323,6 +324,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
     var wall_history: WallMaterialHistory
     var min_max: Optional[MinMaxHistory]
     var coupled_force: Optional[CoupledForceHistory]
+    var bearing_history: List[BearingHistory]
     var ratchet: Optional[RatchetHistory]
     var retain_trial_tangent: Bool
     var retain_trial_response: Bool
@@ -388,6 +390,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.wall_history = WallMaterialHistory()
         self.min_max = None
         self.coupled_force = None
+        self.bearing_history = []
         self.ratchet = None
         self.retain_trial_tangent = False
         self.retain_trial_response = False
@@ -450,6 +453,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.wall_history = WallMaterialHistory()
         self.min_max = None
         self.coupled_force = None
+        self.bearing_history = []
         self.ratchet = None
         self.fsam = []
         self.fsam_components = None
@@ -640,6 +644,10 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.wall_history = existing.wall_history
         self.min_max = existing.min_max
         self.coupled_force = existing.coupled_force
+        if len(self.bearing_history) != len(existing.bearing_history):
+            self.bearing_history = existing.bearing_history.copy()
+        elif len(self.bearing_history) != 0:
+            self.bearing_history[0] = existing.bearing_history[0].copy()
         self.ratchet = existing.ratchet
         self.retain_trial_tangent = existing.retain_trial_tangent
         self.retain_trial_response = existing.retain_trial_response

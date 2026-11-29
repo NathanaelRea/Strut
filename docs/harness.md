@@ -29,6 +29,12 @@ Minimum required fields (v1.0):
   - `constraints` DOF indices must be in `1..ndf`.
 - `materials`: list of `{ id, type, params }` (`Elastic`, `ElasticIsotropic`, `Steel01`, `Steel02`, `Concrete01`, `Concrete02`, `ENT`, `Parallel`)
   - `HystereticSmooth` takes `ka`, `kb`, `fbar`, and `beta`. `HystereticAsym` takes `ka`, `kb`, `fbar`, `beta1`, `beta2`, and `gamma`.
+- `friction_models`: optional list of definitions with `id`, `type`, and these type-specific fields.
+  - `Coulomb`: `mu`.
+  - `VelDependent`: `muSlow`, `muFast`, `transRate`.
+  - `VelPressureDep`: `muSlow`, `muFast0`, `A`, `deltaMu`, `alpha`, `transRate`.
+  - `VelNormalFrcDep`: `aSlow`, `nSlow`, `aFast`, `nFast`, `alpha0`, `alpha1`, `alpha2`, `maxMuFact`.
+  - `VelDepMultiLinear`: `velocities` and `coefficients` arrays containing 2 to 64 pairs in increasing velocity order.
 - `sections`: list of `{ id, type, params }`
   - Elastic: `ElasticSection2d`, `ElasticSection3d`, `ElasticMembranePlateSection`
   - Fiber (infrastructure): `FiberSection2d`, `FiberSection3d`
@@ -39,6 +45,12 @@ Minimum required fields (v1.0):
     - `params.layers`: list of `straight` layers:
       - `{ type: "straight", material, num_bars, bar_area, y_start, z_start, y_end, z_end }`
 - `elements`: list of `{ id, type, nodes, section, geomTransf }`
+  - Isolation bearings connect two 2D/3-DOF or 3D/6-DOF nodes and use `kInit` and a `materials` array in the order `P, Mz` (2D) or `P, T, My, Mz` (3D). Optional fields are `orient: {x?, y}`, `shearDist: [ratio]`, `doRayleigh`, and `mass`. The 2D orientation requires both axes when supplied. Coincident end nodes require both axes in either dimension.
+    - `elastomericBearingPlasticity` requires `qd`, `alpha1`, `alpha2`, and `mu`.
+    - `elastomericBearingBoucWen` also requires `eta`, `beta`, and `gamma`, and accepts `maxIter` and `tol`.
+    - `flatSliderBearing` and `singleFPBearing` require a `friction_model` ID and accept `maxIter` and `tol`. The 3D flat slider accepts `kFactUplift`.
+    - `singleFPBearing` requires `Reff` and accepts `inclVertDisp` and `kFactUplift`.
+    - Tcl bearing recorders accept `force`, `localForce`, `basicForce`, and `basicDisplacement`.
   - `MVLEM`: `{ id, type, nodes, density, c, shear_material, fibers }`.
     Each fiber contains `width`, `thickness`, `rho`, `concrete`, and `steel`.
     The element connects two 2D, 3-DOF nodes ordered vertically from bottom to top.

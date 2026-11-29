@@ -3502,6 +3502,7 @@ def _assemble_global_stiffness_and_internal_filtered[
             or elem_type == ElementTypeTag.MVLEM
             or elem_type == ElementTypeTag.SFIMVLEM
             or elem_type == ElementTypeTag.CatenaryCable
+            or elem_type == ElementTypeTag.Bearing
         ):
             _assemble_two_node_link_element(
                 e,
@@ -3522,6 +3523,7 @@ def _assemble_global_stiffness_and_internal_filtered[
                 elem_load_offsets=elem_load_offsets,
                 elem_load_pool=elem_load_pool,
                 load_scale=load_scale,
+                update_bearing=filter_mode == 0,
             )
         elif elem_type == ElementTypeTag.ZeroLengthSection:
             var sec = sections_by_id[elem.section]
@@ -3834,4 +3836,5 @@ def assemble_link_stiffness_native[
             elem_free_pool,
             sink,
             F_scratch,
+            update_bearing=False,
         )

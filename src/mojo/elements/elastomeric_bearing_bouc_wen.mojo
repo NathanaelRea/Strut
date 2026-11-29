@@ -1,0 +1,150 @@
+from std.math import pow, sqrt
+from elements.bearing_state import (
+    BEARING_EPSILON,
+    BearingHistory,
+    BearingLaw,
+    BearingShear,
+    BearingShearMatrix,
+    bearing_sign,
+)
+
+
+def _evolve_planar(
+    law: BearingLaw, increment: Float64, uy: Float64, mut history: BearingHistory
+) -> Bool:
+    var z = history.internal[0]
+    var count = 0
+    while True:
+        var magnitude = abs(z)
+        if magnitude == 0.0:
+            magnitude = BEARING_EPSILON
+        var factor = law.gamma + law.beta * bearing_sign(z * increment)
+        var residual = (
+            z
+            - history.committed_internal[0]
+            - increment / uy * (1.0 - pow(magnitude, law.eta) * factor)
+        )
+        var derivative = (
+            1.0
+            + increment / uy * law.eta * pow(magnitude, law.eta - 1.0) * bearing_sign(z) * factor
+        )
+        if abs(derivative) <= BEARING_EPSILON:
+            return False
+        var correction = residual / derivative
+        z -= correction
+        history.internal[0] = z
+        count += 1
+        if count >= law.iterations:
+            return False
+        if not (abs(correction) >= law.tolerance):
+            break
+
+    var dzdu = 1.0 - pow(abs(z), law.eta) * (law.gamma + law.beta * bearing_sign(z * increment))
+    history.shear_tangent[0][0] = dzdu
+    return True
+
+
+def _evolve_spatial(
+    law: BearingLaw, du1: Float64, du2: Float64, uy: Float64, mut history: BearingHistory
+) -> Bool:
+    var z1 = history.internal[0]
+    var z2 = history.internal[1]
+    var norm: Float64
+    var factor: Float64
+    var count = 0
+    while True:
+        norm = sqrt(z1 * z1 + z2 * z2)
+        if norm == 0.0:
+            norm = BEARING_EPSILON
+        var dot = z1 * du1 + z2 * du2
+        factor = law.gamma + law.beta * bearing_sign(dot)
+        var h = pow(norm, law.eta - 2.0) * dot * factor
+        var d = pow(norm, law.eta - 4.0) * factor / uy
+        var f1 = z1 - history.committed_internal[0] - (du1 - z1 * h) / uy
+        var f2 = z2 - history.committed_internal[1] - (du2 - z2 * h) / uy
+        var z1sq = z1 * z1
+        var z2sq = z2 * z2
+        var j11 = 1.0 + d * (
+            z2sq * z2 * du2
+            + 2.0 * z2sq * z1 * du1
+            + z2 * z1sq * du2 * (law.eta - 1.0)
+            + z1sq * z1 * du1 * law.eta
+        )
+        var j21 = (
+            z2 * d * (z2sq * du1 + z1 * z2 * du2 * (law.eta - 2.0) + z1sq * du1 * (law.eta - 1.0))
+        )
+        var j12 = (
+            z1 * d * (z1sq * du2 + z1 * z2 * du1 * (law.eta - 2.0) + z2sq * du2 * (law.eta - 1.0))
+        )
+        var j22 = 1.0 + d * (
+            z1sq * z1 * du1
+            + 2.0 * z1sq * z2 * du2
+            + z1 * z2sq * du1 * (law.eta - 1.0)
+            + z2sq * z2 * du2 * law.eta
+        )
+        if abs(j11) <= BEARING_EPSILON or abs(j22) <= BEARING_EPSILON:
+            return False
+        var determinant = j11 * j22 - j12 * j21
+        var correction1 = (j22 * f1 - j12 * f2) / determinant
+        var correction2 = (j11 * f2 - j21 * f1) / determinant
+        z1 -= correction1
+        z2 -= correction2
+        history.internal = [z1, z2]
+        count += 1
+        if count >= law.iterations:
+            return False
+        if not (sqrt(correction1 * correction1 + correction2 * correction2) >= law.tolerance):
+            break
+
+    # OpenSees uses the norm and sign from the last residual evaluation.
+    var h = pow(norm, law.eta - 2.0) * factor
+    var du1du2 = 0.0
+    var du2du1 = 0.0
+    if du1 * du2 != 0.0:
+        du1du2 = du1 / du2
+        du2du1 = du2 / du1
+    var tangent: BearingShearMatrix = [
+        [1.0 - z1 * h * (z1 + z2 * du2du1), (1.0 - z1 * z1 * h) * du1du2 - z1 * z2 * h],
+        [(1.0 - z2 * z2 * h) * du2du1 - z1 * z2 * h, 1.0 - z2 * h * (z2 + z1 * du1du2)],
+    ]
+    for i in range(2):
+        for j in range(2):
+            if abs(tangent[i][j]) > 1.0:
+                tangent[i][j] = 1.0 if i == j else bearing_sign(tangent[i][j])
+    history.shear_tangent = tangent^
+    return True
+
+
+def update_elastomeric_bouc_wen(
+    law: BearingLaw, shear_count: Int, mut history: BearingHistory
+) -> Bool:
+    var k0 = (1.0 - law.alpha1) * law.stiffness
+    var k2 = law.alpha1 * law.stiffness
+    var k3 = law.alpha2 * law.stiffness
+    var du1 = history.displacement[1] - history.committed_displacement[1]
+    var du2 = history.displacement[2] - history.committed_displacement[2]
+    var uy = law.yield_force / k0
+    if shear_count == 1:
+        if abs(du1) == 0.0:
+            return True
+        if not _evolve_planar(law, du1, uy, history):
+            return False
+    else:
+        if sqrt(du1 * du1 + du2 * du2) <= BEARING_EPSILON:
+            return True
+        if not _evolve_spatial(law, du1, du2, uy, history):
+            return False
+
+    for i in range(shear_count):
+        var displacement = history.displacement[i + 1]
+        history.force[i + 1] = (
+            law.yield_force * history.internal[i]
+            + k2 * displacement
+            + (k3 * bearing_sign(displacement) * pow(abs(displacement), law.exponent))
+        )
+        for j in range(shear_count):
+            history.shear_tangent[i][j] *= k0
+        history.shear_tangent[i][i] += k2 + k3 * law.exponent * pow(
+            abs(displacement), law.exponent - 1.0
+        )
+    return True
