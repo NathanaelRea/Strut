@@ -65,5 +65,20 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 
 - **Source:** `material/nD/UWmaterials/PM4Sand.cpp:56` and `:769–778`.
 - **Effect:** An update to either `updateMaterialStage` or `materialState` writes the class-wide `me2p` variable after a matching tag accepts the parameter. Other PM4Sand tags then use the same stage. `wipe` destroys material objects but leaves the static flag in that OpenSees process.
-- **Strut:** PM4Sand stage handling is pending.
+- **Strut:** reproduces stage sharing across PM4Sand tags in an analysis domain.
 - **Tests:** `strut_parity_geo_pm4sand_single_quad` switches a single tag. It does not cover cross-tag or post-`wipe` effects.
+
+
+## PM4Sand keeps reversal pressure changes from rejected trials
+
+- **Source:** `material/nD/UWmaterials/PM4Sand.cpp:449–452`, `:1050–1059`, and `:1069–1083`.
+- **Effect:** A trial reversal updates the fabric-pressure product, pressure, and first-reversal flag in place. The next iteration restores the backstress and fabric tensors from committed storage while the reversal-pressure scalars retain the rejected trial's updates. Different trial sequences can therefore produce different converged paths.
+- **Strut:** reproduces the in-place scalar updates and the committed tensor restore.
+- **Tests:** the `strut_parity_geo_pm4sand_single_*` cases exercise cyclic reversals. The quad uses a shear increment of 0.000475. At 0.0005 a near-zero shear-stress sample exceeded the default comparison threshold by a factor of 1.31, even though replaying the exact OpenSees trial strains through the material agreed to about 1.1e-9 across the history.
+
+## PM4Sand's Modified Euler method retains fabric increments when the dilation check fails
+
+- **Source:** `material/nD/UWmaterials/PM4Sand.cpp:1439–1442`, `:1512–1520`, `:1588–1597`, and `:1647–1669`.
+- **Effect:** A nonnegative plastic multiplier leaves the predictor or corrector's fabric increment at its previous substep value if the corresponding dilation test fails. At the minimum substep, accepting a step above the error tolerance updates stress and backstress while leaving fabric alone.
+- **Strut:** reproduces both branches.
+- **Tests:** the `strut_parity_geo_pm4sand_single_*` cases cover the Modified Euler method as part of the default integration scheme.

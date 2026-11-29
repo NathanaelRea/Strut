@@ -1082,6 +1082,11 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         _ensure_id_slot(material_index_by_raw_id, raw_id)
         material_index_by_raw_id[raw_id] = i
     for i in range(len(input.stages)):
+        ref nd_updates = input.stages[i].nd_material_parameters
+        for j in range(len(nd_updates)):
+            nd_updates[j].material = _remap_compact_index_or_abort(
+                nd_updates[j].material, material_index_by_raw_id, "staged nD material"
+            )
         ref updates = input.stages[i].material_stages
         for j in range(len(updates)):
             updates[j].material = _remap_compact_index_or_abort(
@@ -1522,6 +1527,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "FSAM"
             or mat_type == "ElasticCrossAnisotropic"
             or mat_type == "DruckerPrager"
+            or mat_type == "PM4Sand"
             or mat_type == "PressureIndependMultiYield"
             or mat_type == "PressureDependMultiYield"
             or mat_type == "PressureDependMultiYield02"
@@ -2244,7 +2250,12 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             ref mat = typed_materials_by_id[elem.material]
             if mat.type == "InitialStateAnalysisWrapper":
                 abort("InitialStateAnalysisWrapper requires a fourNodeQuad")
-            if mat.type != "ElasticIsotropic" and mat.pimy_index < 0 and mat.pdmy_index < 0:
+            if (
+                mat.type != "ElasticIsotropic"
+                and mat.pimy_index < 0
+                and mat.pdmy_index < 0
+                and not mat.pm4sand
+            ):
                 abort("u-p quadrilateral requires ElasticIsotropic or a supported soil material")
             if mat.type != "ElasticIsotropic" and mat.soil_dimensions != 2:
                 abort("u-p quadrilateral requires plane strain soil material")
@@ -2272,6 +2283,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 ref definition = material.drucker_prager.value()
                 if elem.type != "stdBrick" or definition.bulk <= 0.0 or definition.shear <= 0.0:
                     abort("DruckerPrager requires stdBrick and positive elastic moduli")
+            elif material.pm4sand:
+                if elem.type != "SSPquad" or elem.formulation != "PlaneStrain":
+                    abort("PM4Sand requires PlaneStrain SSPquad")
             elif material.pimy_index >= 0 or material.pdmy_index >= 0:
                 if material.type == "InitialStateAnalysisWrapper" or not (
                     (
@@ -2345,7 +2359,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             var mat = typed_materials_by_id[elem.material]
             if mat.id < 0:
                 abort("material not found")
-            if mat.pimy_index >= 0 or mat.pdmy_index >= 0:
+            if mat.pimy_index >= 0 or mat.pdmy_index >= 0 or mat.pm4sand:
                 if is_triangle or elem.formulation != "PlaneStrain" or mat.soil_dimensions != 2:
                     abort("fourNodeQuad soil material requires 2D PlaneStrain")
             elif mat.type != "ElasticIsotropic":

@@ -53,10 +53,10 @@ pattern Plain 3 3 {
     load 3 1.0 0.0
 }
 
-integrator DisplacementControl 3 1 0.0005
+integrator DisplacementControl 3 1 0.000475
 if {[analyze 20] != 0} {error "analysis failed"}
-integrator DisplacementControl 3 1 -0.0005
+integrator DisplacementControl 3 1 -0.000475
 if {[analyze 40] != 0} {error "analysis failed"}
-integrator DisplacementControl 3 1 0.0005
+integrator DisplacementControl 3 1 0.000475
 if {[analyze 40] != 0} {error "analysis failed"}
 wipe

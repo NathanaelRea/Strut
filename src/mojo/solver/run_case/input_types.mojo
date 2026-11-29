@@ -11,6 +11,7 @@ from solver.run_case.analysis.arc_length import ArcLength
 from solver.run_case.analysis.eq_path import EQPath
 from solver.run_case.analysis.hs_constraint import HSConstraint
 from solver.run_case.analysis.min_unbal_disp_norm import MinUnbalDispNorm
+from materials.pm4sand import PM4SandDefinition, pm4sand_definition
 from materials.pressure_depend_multi_yield import PressureDependMultiYieldDef
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
 from materials.pressure_independ_multi_yield import PressureIndependMultiYieldDef
@@ -366,6 +367,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var nu: Float64
     var rho: Float64
     var drucker_prager: Optional[DruckerPragerDefinition]
+    var pm4sand: Optional[PM4SandDefinition]
     var cross_anisotropic: Array[Float64, 5]
     var viscous_coefficient: Float64
     var elastic_negative_modulus: Optional[Float64]
@@ -450,6 +452,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.nu = 0.0
         self.rho = 0.0
         self.drucker_prager = None
+        self.pm4sand = None
         self.cross_anisotropic = Array[Float64, 5](fill=0.0)
         self.viscous_coefficient = 0.0
         self.elastic_negative_modulus = None
@@ -532,6 +535,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.nu = copy.nu
         self.rho = copy.rho
         self.drucker_prager = copy.drucker_prager
+        self.pm4sand = copy.pm4sand
         self.cross_anisotropic = copy.cross_anisotropic.copy()
         self.viscous_coefficient = copy.viscous_coefficient
         self.elastic_negative_modulus = copy.elastic_negative_modulus
@@ -1338,6 +1342,15 @@ struct MaterialStageInput(ImplicitlyCopyable, Movable):
 
 
 @fieldwise_init
+struct NDMaterialParameterUpdate(ImplicitlyCopyable, Movable):
+    var element: Int
+    var material: Int
+    var point: Int
+    var name: String
+    var value: Float64
+
+
+@fieldwise_init
 struct PermeabilityUpdate(ImplicitlyCopyable, Movable):
     var element: Int
     var axis: String
@@ -1375,6 +1388,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
     var removed_nodes: List[Int]
     var removed_elements: List[Int]
     var permeability_updates: List[PermeabilityUpdate]
+    var nd_material_parameters: List[NDMaterialParameterUpdate]
     var prescribed_pressures: List[PrescribedPressureInput]
     var analysis: AnalysisInput
     var analysis_integrator_targets_pool: List[Float64]
@@ -1405,6 +1419,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.removed_nodes = []
         self.removed_elements = []
         self.permeability_updates = []
+        self.nd_material_parameters = []
         self.prescribed_pressures = []
         self.analysis = AnalysisInput()
         self.analysis_integrator_targets_pool = []
@@ -1435,6 +1450,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
         self.removed_nodes = copy.removed_nodes.copy()
         self.removed_elements = copy.removed_elements.copy()
         self.permeability_updates = copy.permeability_updates.copy()
+        self.nd_material_parameters = copy.nd_material_parameters.copy()
         self.prescribed_pressures = copy.prescribed_pressures.copy()
         self.analysis = copy.analysis
         self.analysis_integrator_targets_pool = copy.analysis_integrator_targets_pool.copy()
@@ -3536,6 +3552,19 @@ def parse_stage_input_from_native(
                     _json_get_int(doc, update, "stage", 0),
                 )
             )
+    var nd_updates = _json_key(doc, stage_index, "nd_material_parameters")
+    if _json_has_value(doc, nd_updates):
+        for i in range(_json_expect_array_len(doc, nd_updates, "nD material parameters")):
+            var update = doc.array_item(nd_updates, i)
+            stage.nd_material_parameters.append(
+                NDMaterialParameterUpdate(
+                    _json_get_int(doc, update, "element", -1),
+                    _json_get_int(doc, update, "material", -1),
+                    _json_get_int(doc, update, "point", 0) - 1,
+                    _json_get_string(doc, update, "name", ""),
+                    _json_get_float(doc, update, "value", 0.0),
+                )
+            )
     var permeability = _json_key(doc, stage_index, "permeability_updates")
     if _json_has_value(doc, permeability):
         for i in range(_json_expect_array_len(doc, permeability, "permeability updates")):
@@ -3985,6 +4014,47 @@ def parse_case_input_native_from_source(
             var parsed = MaterialInput()
             parsed.id = _json_get_int(doc, mat, "id", -1)
             parsed.type = _json_get_string(doc, mat, "type", "")
+            if parsed.type == "PM4Sand":
+                var raw = _json_require_key(doc, params, "values")
+                var count = _json_expect_array_len(doc, raw, "PM4Sand values")
+                if count < 4 or count > 28:
+                    abort("PM4Sand requires Dr G0 hpo rho and at most 24 optional values")
+                var defaults: List[Float64] = [
+                    101.3,
+                    -1.0,
+                    0.8,
+                    0.5,
+                    0.5,
+                    0.1,
+                    -1.0,
+                    -1.0,
+                    250.0,
+                    -1.0,
+                    33.0,
+                    0.3,
+                    2.0,
+                    -1.0,
+                    -1.0,
+                    10.0,
+                    1.5,
+                    0.01,
+                    -1.0,
+                    -1.0,
+                    5.0,
+                    0.0,
+                    1e-8,
+                    1e-8,
+                ]
+                var values = Array[Float64, 28](fill=0.0)
+                for j in range(24):
+                    values[j + 4] = defaults[j]
+                for j in range(count):
+                    values[j] = _json_number_value(doc, doc.array_item(raw, j), "PM4Sand value")
+                parsed.pm4sand = pm4sand_definition(values)
+                parsed.rho = values[3]
+                parsed.soil_dimensions = 2
+                case_input.materials.append(parsed^)
+                continue
             if parsed.type == "Viscous":
                 parsed.viscous_coefficient = _json_number_value(
                     doc, _json_require_key(doc, params, "C"), "Viscous C"

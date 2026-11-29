@@ -1686,6 +1686,10 @@ def main():
                 nu = params["nu"]
                 rho = params.get("rho", 0.0)
                 f.write(f"nDMaterial ElasticIsotropic {mat['id']} {E} {nu} {rho}\n")
+            elif mat["type"] == "PM4Sand":
+                f.write(
+                    f"nDMaterial PM4Sand {mat['id']} {_format_list(params['values'])}\n"
+                )
             elif mat["type"] == "DruckerPrager":
                 keys = (
                     "bulk",
@@ -2509,6 +2513,23 @@ def main():
             previous_stage_constants = ([], [])
             previous_plain_pattern = None
             for stage_idx, stage in enumerate(stages):
+                for update in stage.get("material_stages", []):
+                    f.write(
+                        f"updateMaterialStage -material {update['material']} -stage {update['stage']}\n"
+                    )
+                for update in stage.get("nd_material_parameters", []):
+                    if update["name"] == "updateMaterialStage":
+                        f.write(
+                            f"updateMaterialStage -material {update['material']} -stage {int(update['value'])}\n"
+                        )
+                        continue
+                    point = (
+                        f"material {update['point']} " if update.get("point", 0) else ""
+                    )
+                    f.write(
+                        f"setParameter -value {update['value']} -ele {update['element']} "
+                        f"{point}{update['name']} {update['material']}\n"
+                    )
                 _emit_recorders(
                     f,
                     [

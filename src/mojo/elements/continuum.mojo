@@ -1,3 +1,5 @@
+from materials.pm4sand import PM4SandDefinition, PM4SandState, PM4SandTensor
+from elements.pm4sand_plane import pm4sand_plane_tangent
 from std.collections import Array, List
 from dense_linalg import lu_factorize_into, lu_solve_into
 from std.math import sqrt
@@ -390,14 +392,24 @@ struct ContinuumSoil(Copyable, Movable):
     var pdmy: Optional[PressureDependMultiYieldDef]
     var independent: List[PressureIndependMultiYieldState]
     var dependent: List[PressureDependMultiYieldState]
+    var pm4sand_definition: Optional[PM4SandDefinition]
+    var pm4sand: List[PM4SandState]
 
     def commit(mut self):
+        for i in range(len(self.pm4sand)):
+            self.pm4sand[i].commit(self.stage == 0)
         for i in range(len(self.independent)):
             self.independent[i].commit(self.stage)
         for i in range(len(self.dependent)):
             self.dependent[i].commit(self.stage)
 
     def record(self, point: Int, stress: Bool, dimensions: Int, components: Int) -> List[Float64]:
+        if self.pm4sand_definition:
+            ref state = self.pm4sand[point]
+            var response = -(
+                state.committed.stress + state.offset
+            ) if stress else -state.committed_strain
+            return [response[0], response[1], response[2]]
         var value: SoilVector
         var ratio = 0.0
         if self.pimy:
@@ -425,6 +437,16 @@ struct ContinuumSoil(Copyable, Movable):
         if stress and components != 6:
             result.append(ratio)
         return result^
+
+
+def pm4sand_continuum_tangent(state: PM4SandState) -> SoilTangent:
+    var plane = pm4sand_plane_tangent(state)
+    var tangent = SoilTangent(fill=0.0)
+    for i in range(2):
+        for j in range(2):
+            tangent[6 * i + j] = plane[3 * i + j]
+    tangent[21] = plane[8]
+    return tangent
 
 
 def continuum_soil_tangent(tangent: SoilTangent, components: Int) -> ContinuumTangent:
@@ -522,9 +544,20 @@ struct ContinuumElement(Copyable, Movable):
                 var component = 3 if plane and j == 2 else j
                 for a in range(self.dofs):
                     strain[component] += B[j * self.dofs + a] * u[a]
-            var stress: SoilVector
+            var stress = SoilVector(fill=0.0)
             var tangent = SoilTangent(fill=0.0)
-            if soil.pimy:
+            if soil.pm4sand_definition:
+                ref state = soil.pm4sand[p]
+                state.set_trial(
+                    PM4SandTensor(strain[0], strain[1], strain[3], 0.0), soil.stage == 0
+                )
+                var t = state.stress()
+                stress[0] = t[0]
+                stress[1] = t[1]
+                stress[3] = t[2]
+                if form_tangent:
+                    tangent = pm4sand_continuum_tangent(state)
+            elif soil.pimy:
                 ref definition = soil.pimy.value()
                 ref state = soil.independent[p]
                 state.set_trial_strain(definition, soil.stage, strain)
@@ -934,7 +967,9 @@ def prepare_continuum(
     if soil:
         ref material = soil.value()
         for _ in range(len(strains)):
-            if material.pimy:
+            if material.pm4sand_definition:
+                material.pm4sand.append(PM4SandState(material.pm4sand_definition.value()))
+            elif material.pimy:
                 material.independent.append(PressureIndependMultiYieldState(material.pimy.value()))
             else:
                 material.dependent.append(PressureDependMultiYieldState(material.pdmy.value()))

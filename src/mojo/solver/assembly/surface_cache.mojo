@@ -1,3 +1,5 @@
+from materials.pm4sand import PM4SandState, PM4SandTensor, pm4sand_parameter
+from elements.pm4sand_plane import pm4sand_plane_tangent
 from elements.beam_contact2d import BeamContact2D, ContactDofs, ContactVector, Point2d
 from tag_types import ElementTypeTag
 from solver.assembly.continuum_cache import ContinuumAssemblyCache
@@ -35,6 +37,7 @@ from solver.assembly.stiffness_internal_shared import _elem_dof
 
 struct QuadAssemblyEntry(Copyable, Movable):
     var points: List[QuadPoint]
+    var pm4sand: List[PM4SandState]
     var elastic_tangent: PlaneMatrix
     var soil: List[PressureIndependMultiYieldState]
     var pressure_dependent_soil: List[PressureDependMultiYieldState]
@@ -74,6 +77,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
         self.soil_definition = material.pimy_index
         self.pressure_dependent_definition = material.pdmy_index
         self.stage = 0
+        self.pm4sand = []
         self.body_x = elem.quad_body_x
         self.body_y = elem.quad_body_y
         self.pressure_force = QuadVector(fill=0.0)
@@ -84,7 +88,10 @@ struct QuadAssemblyEntry(Copyable, Movable):
         if wraps_initial_state:
             self.initial_state_points.resize(4, InitialStateAnalysisPoint())
         self.elastic_tangent = PlaneMatrix(fill=0.0)
-        if self.soil_definition >= 0:
+        if material.pm4sand:
+            for _ in range(4):
+                self.pm4sand.append(PM4SandState(material.pm4sand.value()))
+        elif self.soil_definition >= 0:
             ref definition = soil_definitions[self.soil_definition]
             for _ in range(4):
                 self.soil.append(PressureIndependMultiYieldState(definition))
@@ -131,7 +138,18 @@ struct QuadAssemblyEntry(Copyable, Movable):
             if len(self.initial_state_points) != 0:
                 strain = self.initial_state_points[i].material_strain(strain)
             var stress = strain
-            if self.soil_definition >= 0:
+            if len(self.pm4sand) != 0:
+                ref state = self.pm4sand[i]
+                state.set_trial(
+                    PM4SandTensor(strain[0], strain[1], strain[3], 0.0), self.stage == 0
+                )
+                var t = state.stress()
+                stress[0] = t[0]
+                stress[1] = t[1]
+                stress[3] = t[2]
+                if form_tangent:
+                    tangent = pm4sand_plane_tangent(state)
+            elif self.soil_definition >= 0:
                 ref definition = soil_definitions[self.soil_definition]
                 ref state = self.soil[i]
                 state.set_trial_strain(definition, self.stage, strain)
@@ -161,6 +179,12 @@ struct QuadAssemblyEntry(Copyable, Movable):
         u: QuadVector,
         pressure_dependent_definitions: List[PressureDependMultiYieldDef],
     ) -> List[Float64]:
+        if len(self.pm4sand) != 0:
+            ref state = self.pm4sand[point]
+            var value = -(
+                state.committed.stress + state.offset
+            ) if want_stress else -state.committed_strain
+            return [value[0], value[1], value[2]]
         if self.soil_definition >= 0:
             ref state = self.soil[point]
             if want_stress:
@@ -200,7 +224,14 @@ struct QuadAssemblyEntry(Copyable, Movable):
             D[8] * strain[3],
         ]
 
+    def apply_pm4sand_parameter(mut self, name: String, value: Float64, point: Int):
+        for i in range(len(self.pm4sand)):
+            if point < 0 or point == i:
+                pm4sand_parameter(self.pm4sand[i], name, value, self.stage == 0)
+
     def commit(mut self):
+        for i in range(len(self.pm4sand)):
+            self.pm4sand[i].commit(self.stage == 0)
         for i in range(len(self.soil)):
             self.soil[i].commit(self.stage)
         for i in range(len(self.pressure_dependent_soil)):
@@ -215,6 +246,7 @@ struct SurfaceAssemblyCache(Movable):
     var quads: List[QuadAssemblyEntry]
     var contacts: List[BeamContact2D]
     var contact_index: List[Int]
+    var pm4sand_points_present: Bool
     var contact_friction: Bool
     var quad_index: List[Int]
     var up_quads: List[QuadUPAssemblyEntry]
@@ -232,6 +264,7 @@ struct SurfaceAssemblyCache(Movable):
         self.quads = []
         self.contacts = []
         self.contact_index = []
+        self.pm4sand_points_present = False
         self.contact_friction = True
         self.quad_index = []
         self.up_quads = []
@@ -340,10 +373,14 @@ struct SurfaceAssemblyCache(Movable):
             var work = elem.dof_count * elem.dof_count // 4
             if self.quad_index[e] >= 0:
                 ref quad = self.quads[self.quad_index[e]]
-                work += 256 * (len(quad.soil) + len(quad.pressure_dependent_soil))
+                self.pm4sand_points_present = self.pm4sand_points_present or len(quad.pm4sand) > 0
+                work += 256 * (
+                    len(quad.soil) + len(quad.pressure_dependent_soil) + len(quad.pm4sand)
+                )
             elif self.up_quad_index[e] >= 0:
                 ref quad = self.up_quads[self.up_quad_index[e]]
-                work += 256 * (len(quad.pimy) + len(quad.pdmy))
+                self.pm4sand_points_present = self.pm4sand_points_present or len(quad.pm4sand) > 0
+                work += 256 * (len(quad.pimy) + len(quad.pdmy) + len(quad.pm4sand))
             elif self.up_brick_index[e] >= 0:
                 work += 256 * len(self.up_bricks[self.up_brick_index[e]].pdmy)
             self.quad_work.plan.append(work)
@@ -500,7 +537,11 @@ struct SurfaceAssemblyCache(Movable):
         return len(self.up_quads) > 0 or len(self.up_bricks) > 0
 
     def has_soil_materials(self) -> Bool:
-        return len(self.pimy_definitions) > 0 or len(self.pdmy_definitions) > 0
+        return (
+            self.pm4sand_points_present
+            or len(self.pimy_definitions) > 0
+            or len(self.pdmy_definitions) > 0
+        )
 
     def capture_initial_state(mut self):
         for i in range(len(self.quads)):
@@ -570,6 +611,39 @@ struct SurfaceAssemblyCache(Movable):
         return self.quads[self.quad_index[element]].record(
             point, want_stress, stress_components, local_u, self.pdmy_definitions
         )
+
+    def _has_pm4sand_material(self, material: Int) -> Bool:
+        for quad in self.quads:
+            if quad.material == material and len(quad.pm4sand) > 0:
+                return True
+        for quad in self.up_quads:
+            if quad.material == material and len(quad.pm4sand) > 0:
+                return True
+        return self.continuum.has_pm4sand_material(material)
+
+    def update_pm4sand_stage(mut self, material: Int, input_stage: Int):
+        if not self._has_pm4sand_material(material):
+            return
+        var stage = Int(UInt8(input_stage))
+        self.continuum.update_pm4sand_stage(stage)
+        for i in range(len(self.quads)):
+            if len(self.quads[i].pm4sand) != 0:
+                self.quads[i].stage = stage
+        for i in range(len(self.up_quads)):
+            if len(self.up_quads[i].pm4sand) != 0:
+                self.up_quads[i].stage = stage
+
+    def apply_pm4sand_parameter(
+        mut self, element: Int, material: Int, point: Int, name: String, value: Float64
+    ):
+        var quad = self.quad_index[element] if element < len(self.quad_index) else -1
+        var up = self.up_quad_index[element] if element < len(self.up_quad_index) else -1
+        if quad >= 0 and self.quads[quad].material == material:
+            self.quads[quad].apply_pm4sand_parameter(name, value, point)
+        elif up >= 0 and self.up_quads[up].material == material:
+            self.up_quads[up].apply_pm4sand_parameter(name, value, point)
+        else:
+            self.continuum.apply_pm4sand_parameter(element, material, point, name, value)
 
     def update_material_stage(mut self, material: Int, stage: Int):
         self.continuum.update_material_stage(material, stage)

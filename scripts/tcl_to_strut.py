@@ -578,6 +578,7 @@ class TclStrutBuilder:
         self.removed_elements: set[int] = set()
         self.material_stages: dict[int, int] = {}
         self.permeability_parameters: dict[int, tuple[int, str]] = {}
+        self.nd_material_parameters: list[dict] = []
         self.permeability_updates: dict[tuple[int, str], float] = {}
         self.active_pressure_motions: dict[int, dict[str, float]] | None = None
         self.prescribed_pressures: dict[tuple[int, int], dict[str, float]] = {}
@@ -1913,7 +1914,7 @@ class TclStrutBuilder:
             or "contact_friction" in stage
         ):
             return False
-        if stage.get("permeability_updates"):
+        if stage.get("permeability_updates") or stage.get("nd_material_parameters"):
             return False
         if "initial_state_reset" in stage:
             return False
@@ -2927,6 +2928,7 @@ class TclStrutBuilder:
         self.removed_elements.clear()
         self.material_stages.clear()
         self.permeability_parameters.clear()
+        self.nd_material_parameters.clear()
         self.permeability_updates.clear()
         self.prescribed_pressures.clear()
         self.imposed_motion_patterns.clear()
@@ -3088,6 +3090,21 @@ class TclStrutBuilder:
             raise self._error("nDMaterial expects type and tag", "nDMaterial", args)
         material_type = args[0]
         tag = int(args[1])
+        if material_type == "PM4Sand":
+            if not 6 <= len(args) <= 30:
+                raise self._error(
+                    "PM4Sand expects tag Dr G0 hpo rho and up to 24 optional values",
+                    "nDMaterial",
+                    args,
+                )
+            self._upsert_material(
+                {
+                    "id": tag,
+                    "type": material_type,
+                    "params": {"values": list(map(float, args[2:]))},
+                }
+            )
+            return ""
         if material_type == "ContactMaterial2D":
             if len(args) != 6:
                 raise self._error(
@@ -8478,6 +8495,9 @@ class TclStrutBuilder:
                 {"node": node, "dof": dof, **response}
                 for (node, dof), response in self.prescribed_pressures.items()
             ]
+        if self.nd_material_parameters:
+            stage["nd_material_parameters"] = self.nd_material_parameters
+            self.nd_material_parameters = []
         if self.permeability_updates:
             stage["permeability_updates"] = [
                 {"element": elem, "axis": axis, "value": value}
@@ -8591,6 +8611,22 @@ class TclStrutBuilder:
 
     def _cmd_set_parameter(self, *args: str) -> str:
         if (
+            len(args) >= 6
+            and args[0] == "-value"
+            and args[-2]
+            in {
+                "FirstCall",
+                "IntegrationScheme",
+                "refShearModulus",
+                "ShearModulus",
+                "poissonRatio",
+                "voidRatio",
+                "PostShake",
+                "materialState",
+            }
+        ):
+            return self._set_pm4sand_parameter(args)
+        if (
             len(args) < 5
             or args[0] != "-value"
             or args[-1] not in {"xPerm", "yPerm", "zPerm", "friction"}
@@ -8629,6 +8665,52 @@ class TclStrutBuilder:
             )
         for element in sorted(ids):
             self.permeability_updates[element, args[-1][0]] = value
+        return "0"
+
+    def _set_pm4sand_parameter(self, args: tuple[str, ...]) -> str:
+        name = args[-2]
+        material = int(args[-1])
+        if self.materials_by_id.get(material, {}).get("type") != "PM4Sand":
+            raise self._error("parameter requires PM4Sand", "setParameter", args)
+        selection = args[3:-2]
+        point = 0
+        if len(selection) > 2 and selection[-2] == "material":
+            point = int(selection[-1])
+            selection = selection[:-2]
+        if args[2] == "-eleRange" and len(selection) == 2:
+            first, last = map(int, selection)
+            ids = {e["id"] for e in self.elements if first <= e["id"] <= last}
+        elif args[2] in {"-ele", "-element"}:
+            ids = set(map(int, selection))
+        else:
+            raise self._error("expected -ele or -eleRange", "setParameter", args)
+        for element in self.elements:
+            if element["id"] in ids and element.get("material") == material:
+                element_type = element["type"]
+                if point and element_type == "SSPquad":
+                    continue
+                if name == "materialState":
+                    if point or element_type != "fourNodeQuad":
+                        self.nd_material_parameters.append(
+                            {
+                                "element": element["id"],
+                                "material": material,
+                                "point": point,
+                                "name": name,
+                                "value": int(float(args[1])),
+                            }
+                        )
+                        break
+                else:
+                    self.nd_material_parameters.append(
+                        {
+                            "element": element["id"],
+                            "material": material,
+                            "point": point,
+                            "name": name,
+                            "value": float(args[1]),
+                        }
+                    )
         return "0"
 
     def _cmd_remove(self, *args: str) -> str:
@@ -8758,13 +8840,23 @@ class TclStrutBuilder:
             "PressureDependMultiYield",
             "PressureDependMultiYield02",
             "InitialStateAnalysisWrapper",
+            "PM4Sand",
         }:
             raise self._error(
                 "unsupported material for updateMaterialStage",
                 "updateMaterialStage",
                 args,
             )
-        self.material_stages[tag] = stage
+        if material["type"] == "PM4Sand":
+            if any(
+                e.get("material") == tag and e["id"] not in self.removed_elements
+                for e in self.elements
+            ):
+                self.nd_material_parameters.append(
+                    {"material": tag, "name": "updateMaterialStage", "value": stage}
+                )
+        else:
+            self.material_stages[tag] = stage
         return ""
 
     def _cmd_set_time(self, *args: str) -> str:

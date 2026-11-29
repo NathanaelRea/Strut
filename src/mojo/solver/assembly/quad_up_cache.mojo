@@ -1,6 +1,8 @@
 from std.collections import List
 from std.os import abort
 
+from materials.pm4sand import PM4SandState, PM4SandTensor, pm4sand_parameter
+from elements.pm4sand_plane import pm4sand_plane_tangent
 from elements.quad4 import PlaneMatrix, quad4_elastic_tangent, quad4_plane_tangent
 from elements.quad_up import (
     QuadUPPoint,
@@ -38,6 +40,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
     var pdmy_definition: Int
     var pimy: List[PressureIndependMultiYieldState]
     var pdmy: List[PressureDependMultiYieldState]
+    var pm4sand: List[PM4SandState]
     var elastic_tangent: PlaneMatrix
     var external_force: QuadUPVector
     var mass: List[Float64]
@@ -60,6 +63,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         self.element = element
         self.material = elem.material
         self.stage = 0
+        self.pm4sand = []
         self.nodes = elem.node_count
         self.dofs = elem.dof_count
         var x = QuadUPShape(fill=0.0)
@@ -81,7 +85,10 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         self.pdmy = []
         self.elastic_tangent = PlaneMatrix(fill=0.0)
         self.initial_stiffness = []
-        if self.pimy_definition >= 0:
+        if material.pm4sand:
+            for _ in range(len(self.solid_points)):
+                self.pm4sand.append(PM4SandState(material.pm4sand.value()))
+        elif self.pimy_definition >= 0:
             for _ in range(self.nodes):
                 self.pimy.append(
                     PressureIndependMultiYieldState(pimy_definitions[self.pimy_definition])
@@ -200,7 +207,18 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
             var point = self.solid_points[i]
             var strain = point.strain(self.nodes, u)
             var stress = SoilVector(fill=0.0)
-            if self.pimy_definition >= 0:
+            if len(self.pm4sand) != 0:
+                ref state = self.pm4sand[i]
+                state.set_trial(
+                    PM4SandTensor(strain[0], strain[1], strain[3], 0.0), self.stage == 0
+                )
+                var t = state.stress()
+                stress[0] = t[0]
+                stress[1] = t[1]
+                stress[3] = t[2]
+                if form_tangent:
+                    tangent = pm4sand_plane_tangent(state)
+            elif self.pimy_definition >= 0:
                 ref definition = pimy_definitions[self.pimy_definition]
                 ref state = self.pimy[i]
                 state.set_trial_strain(definition, self.stage, strain)
@@ -225,7 +243,14 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
             if form_tangent:
                 point.add_stiffness(self.nodes, self.dofs, tangent, matrix)
 
+    def apply_pm4sand_parameter(mut self, name: String, value: Float64, point: Int):
+        for i in range(len(self.pm4sand)):
+            if point < 0 or point == i:
+                pm4sand_parameter(self.pm4sand[i], name, value, self.stage == 0)
+
     def commit(mut self):
+        for i in range(len(self.pm4sand)):
+            self.pm4sand[i].commit(self.stage == 0)
         for i in range(len(self.pimy)):
             self.pimy[i].commit(self.stage)
         for i in range(len(self.pdmy)):
@@ -249,7 +274,11 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
             var point = self.solid_points[i]
             var current = self.elastic_tangent
             var initial = self.elastic_tangent
-            if self.pimy_definition >= 0:
+            if len(self.pm4sand) != 0:
+                current = pm4sand_plane_tangent(self.pm4sand[i])
+                if initialize:
+                    initial = pm4sand_plane_tangent(self.pm4sand[i], initial=True)
+            elif self.pimy_definition >= 0:
                 ref material = pimy_definitions[self.pimy_definition]
                 ref state = self.pimy[i]
                 current = quad4_plane_tangent(state.tangent(material, self.stage))
@@ -277,6 +306,12 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
     ) -> List[Float64]:
         if point < 0 or point >= len(self.solid_points):
             abort("u-p material recorder integration point out of range")
+        if len(self.pm4sand) != 0:
+            ref state = self.pm4sand[point]
+            var value = -(
+                state.committed.stress + state.offset
+            ) if want_stress else -state.committed_strain
+            return [value[0], value[1], value[2]]
         if self.pimy_definition >= 0:
             ref state = self.pimy[point]
             if want_stress:

@@ -219,6 +219,26 @@ Current limitation: `forceBeamColumn3d`/`dispBeamColumn3d` support is currently 
 - `FiberSection3d` runtime use requires positive `G` and `J` in section params.
 - 3D section recorders are available for `section_force` (`N`, `Mz`, `My`, `T`) and `section_deformation` (`eps0`, `kappa_z`, `kappa_y`, `twist`), matching OpenSees recorder ordering. For a 3D section with an additional elastic torsion response from `section Aggregator`, the final recorder column contains that response. Force-based elements add the two torsional flexibilities and displacement-based elements add the two stiffnesses.
 
+### PM4Sand plane-strain material
+
+Use `{"id": 1, "type": "PM4Sand", "params": {"values": [0.55, 500, 0.5, 1.8]}}`.
+The four required values are `Dr G0 hpo rho`. Append any prefix of the
+OpenSees optional arguments in constructor order:
+`P_atm h0 emax emin nb nd Ado z_max cz ce phi_cv nu Cgd C_DR Ckaf Q R m Fsed_min p_sdeo IntScheme TanType TolF TolR`.
+Use `quad` in plane strain, `SSPquad` in plane strain, `quadUP`, or
+`9_4_QuadUP`.
+
+In a staged analysis, `nd_material_parameters` applies PM4Sand updates
+in order at the start of the stage. Use `{"material": 1, "name":
+"updateMaterialStage", "value": 1}` to select the class-wide stage.
+Stage 0 is elastic. Nonzero stages select elastoplastic response.
+The `material_stages` field also supports a class-wide stage selection
+before those ordered updates. For example, `{"element": 1, "material": 1,
+"name": "FirstCall", "value": 0}` initializes the integration points from
+their committed effective stress. An optional one-based `point` selects a
+material point on `quad`, `quadUP`, or `9_4_QuadUP`. Omitting it updates
+all points in the selected element.
+
 ## Harness Workflow
 
 1. JSON-authored cases use `scripts/json_to_tcl.py` to convert JSON models to deterministic Tcl when OpenSees reference generation is needed.

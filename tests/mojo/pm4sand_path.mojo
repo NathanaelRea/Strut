@@ -1,6 +1,9 @@
+from std.collections import Array
 from std.testing import assert_almost_equal
 from materials.pm4sand import (
+    PM4SandState,
     PM4SandTensor,
+    pm4sand_definition,
     pm4sand_elastic_moduli,
     pm4sand_elastic_stress_increment,
     pm4sand_initialize_stress,
@@ -42,3 +45,58 @@ def main() raises:
     assert_almost_equal(initial.stress[2], 50.0)
     assert_almost_equal(initial.offset[2], 25.0)
     assert_almost_equal(initial.backstress[2], 0.495)
+
+    # One material point from the confined quad fixture. Prescribe the
+    # reference strain so the material check is independent of equilibrium.
+    var parameters = Array[Float64, 28](fill=0.0)
+    var input: List[Float64] = [
+        0.55,
+        500.0,
+        0.5,
+        1.8,
+        101.3,
+        -1.0,
+        0.8,
+        0.5,
+        0.5,
+        0.1,
+        -1.0,
+        -1.0,
+        250.0,
+        -1.0,
+        33.0,
+        0.3,
+        2.0,
+        -1.0,
+        -1.0,
+        10.0,
+        1.5,
+        0.01,
+        -1.0,
+        -1.0,
+        5.0,
+        0.0,
+        1e-8,
+        1e-8,
+    ]
+    for i in range(len(input)):
+        parameters[i] = input[i]
+    var model = PM4SandState(pm4sand_definition(parameters))
+    model.set_trial(PM4SandTensor(0.0, -0.00050204484557890279, 0.0, 0.0), True)
+    model.commit(True)
+    model.initialize_from_commit(False)
+    var confinement: List[Float64] = [
+        -0.00054077787791241495,
+        -0.00057846670091324349,
+        -0.00061519145567841716,
+        -0.00065102253018672245,
+    ]
+    for y in confinement:
+        model.set_trial(PM4SandTensor(0.0, y, 0.0, 0.0), False)
+        model.commit(False)
+    model.set_trial(PM4SandTensor(0.0, -0.00067425350209834802, 0.0005, 0.0), False)
+    model.commit(False)
+    var response = model.stress()
+    assert_almost_equal(response[0], -51.434076489286184)
+    assert_almost_equal(response[1], -109.00000103153565)
+    assert_almost_equal(response[2], 9.2774081774497894)
