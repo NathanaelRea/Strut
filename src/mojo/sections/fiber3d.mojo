@@ -1545,9 +1545,10 @@ def _fiber_section3d_runtime_apply_concrete01_group_simd[
         var area_vec = area_ptr.unsafe_load[width=width, alignment=1](fi)
         var strain = eps0_vec + z_vec * ky_vec - y_vec * kz_vec
 
+        var committed_strain = eps_c_ptr.unsafe_load[width=width, alignment=1](slot)
         var step = _concrete01_eval_simd_step[width](
             strain,
-            eps_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            committed_strain,
             sig_c_ptr.unsafe_load[width=width, alignment=1](slot),
             tan_c_ptr.unsafe_load[width=width, alignment=1](slot),
             min_c_ptr.unsafe_load[width=width, alignment=1](slot),
@@ -1560,7 +1561,10 @@ def _fiber_section3d_runtime_apply_concrete01_group_simd[
             ec0,
             softening_tangent,
         )
-        eps_t_ptr.unsafe_store[width=width, alignment=1](slot, strain)
+        var unchanged = abs(strain - committed_strain).lt(2.220446049250313e-16)
+        eps_t_ptr.unsafe_store[width=width, alignment=1](
+            slot, unchanged.select(committed_strain, strain)
+        )
         sig_t_ptr.unsafe_store[width=width, alignment=1](slot, step[0])
         tan_t_ptr.unsafe_store[width=width, alignment=1](slot, step[1])
         min_t_ptr.unsafe_store[width=width, alignment=1](slot, step[2])
@@ -1641,6 +1645,9 @@ def _fiber_section3d_runtime_apply_steel01_group_simd[
     var y_ptr = sec_def.steel01_y_rel.unsafe_ptr()
     var z_ptr = sec_def.steel01_z_rel.unsafe_ptr()
     var area_ptr = sec_def.steel01_area.unsafe_ptr()
+    var eps_c_ptr = sec_def.runtime_s1_eps_c.unsafe_ptr()
+    var sig_c_ptr = sec_def.runtime_s1_sig_c.unsafe_ptr()
+    var tan_c_ptr = sec_def.runtime_s1_tangent_c.unsafe_ptr()
     var eps_p_c_ptr = sec_def.runtime_s1_eps_p_c.unsafe_ptr()
     var alpha_c_ptr = sec_def.runtime_s1_alpha_c.unsafe_ptr()
 
@@ -1701,8 +1708,21 @@ def _fiber_section3d_runtime_apply_steel01_group_simd[
                 trial.accumulated_plastic_strain,
             )
         else:
-            step = _steel01_eval_simd_step[width](
+            var committed_strain = eps_c_ptr.unsafe_load[width=width, alignment=1](slot)
+            var unchanged = abs(strain - committed_strain).le(2.220446049250313e-16)
+            var response = _steel01_eval_simd_step[width](
                 strain, committed_plastic_strain, committed_alpha, fy, e0, h, inv_e0_plus_h, e_ep
+            )
+            strain = unchanged.select(committed_strain, strain)
+            step = (
+                unchanged.select(
+                    sig_c_ptr.unsafe_load[width=width, alignment=1](slot), response[0]
+                ),
+                unchanged.select(
+                    tan_c_ptr.unsafe_load[width=width, alignment=1](slot), response[1]
+                ),
+                unchanged.select(committed_plastic_strain, response[2]),
+                unchanged.select(committed_alpha, response[3]),
             )
         eps_t_ptr.unsafe_store[width=width, alignment=1](slot, strain)
         sig_t_ptr.unsafe_store[width=width, alignment=1](slot, step[0])

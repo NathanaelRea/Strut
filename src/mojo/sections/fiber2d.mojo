@@ -1067,7 +1067,8 @@ def _fiber_section2d_runtime_apply_concrete01(
     var epscu = mat_def.p3
     var d_strain = eps - sec_def.runtime_eps_c[slot]
     sec_def.runtime_eps_t[slot] = eps
-    if _abs(d_strain) < 1.0e-14:
+    if _abs(d_strain) < 2.220446049250313e-16:
+        sec_def.runtime_eps_t[slot] = sec_def.runtime_eps_c[slot]
         sec_def.runtime_sig_t[slot] = sec_def.runtime_sig_c[slot]
         sec_def.runtime_tangent_t[slot] = sec_def.runtime_tangent_c[slot]
         sec_def.runtime_min_strain_t[slot] = sec_def.runtime_min_strain_c[slot]
