@@ -1721,6 +1721,12 @@ def main():
                     str(params[key]) for key in ("E", "nu", "fc", "ft", "Es")
                 )
                 f.write(f"nDMaterial ConcreteS {mat['id']} {values}\n")
+            elif mat["type"] == "ElasticOrthotropic":
+                keys = ("Ex", "Ey", "Ez", "vxy", "vyz", "vzx", "Gxy", "Gyz", "Gzx")
+                values = " ".join(str(params[key]) for key in keys)
+                f.write(
+                    f"nDMaterial ElasticOrthotropic {mat['id']} {values} {params.get('rho', 0)}\n"
+                )
             elif mat["type"] == "PlaneStressUserMaterial":
                 nstatevs = params["nstatevs"]
                 nprops = params["nprops"]

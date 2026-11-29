@@ -548,3 +548,11 @@ hardening variable.
 `params.material` as the base nD material ID. `PlateFromPlaneStress`
 adds its `params.gmod` transverse shear modulus. J2 shell layers are
 rate independent.
+
+### ElasticOrthotropic
+
+The 3D nD material uses `params.Ex`, `Ey`, `Ez`, `vxy`, `vyz`, `vzx`,
+`Gxy`, `Gyz`, `Gzx`, and optional mass density `rho` (default zero).
+The Tcl alias `ElasticOrthotropic3D` maps to the same JSON type.
+Use `PlateFiber` or `PlateFromPlaneStress` over `PlaneStress` to use
+the material in a `LayeredShellSection`.

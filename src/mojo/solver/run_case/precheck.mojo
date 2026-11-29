@@ -62,6 +62,7 @@ def _is_supported_material_type(type_name: String) -> Bool:
         type_name == "FSAM"
         or _is_supported_uniaxial_material(type_name)
         or type_name == "ElasticIsotropic"
+        or type_name == "ElasticOrthotropic"
         or type_name == "ElasticCrossAnisotropic"
         or type_name == "J2Plasticity"
         or type_name == "DruckerPrager"

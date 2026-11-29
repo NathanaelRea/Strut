@@ -15,6 +15,7 @@ from materials.pressure_depend_multi_yield import PressureDependMultiYieldDef
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
 from materials.pressure_independ_multi_yield import PressureIndependMultiYieldDef
 from elements.continuum import continuum_nodes
+from materials.elastic_orthotropic import OrthotropicProperties
 from materials.j2_plasticity import J2Definition
 from materials.drucker_prager import DruckerPragerDefinition
 from std.collections import Array, List
@@ -368,6 +369,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var rho: Float64
     var j2: Optional[J2Definition]
     var drucker_prager: Optional[DruckerPragerDefinition]
+    var orthotropic: OrthotropicProperties
     var cross_anisotropic: Array[Float64, 5]
     var viscous_coefficient: Float64
     var elastic_negative_modulus: Optional[Float64]
@@ -453,6 +455,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.rho = 0.0
         self.j2 = None
         self.drucker_prager = None
+        self.orthotropic = OrthotropicProperties(fill=0.0)
         self.cross_anisotropic = Array[Float64, 5](fill=0.0)
         self.viscous_coefficient = 0.0
         self.elastic_negative_modulus = None
@@ -536,6 +539,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.rho = copy.rho
         self.j2 = copy.j2
         self.drucker_prager = copy.drucker_prager
+        self.orthotropic = copy.orthotropic.copy()
         self.cross_anisotropic = copy.cross_anisotropic.copy()
         self.viscous_coefficient = copy.viscous_coefficient
         self.elastic_negative_modulus = copy.elastic_negative_modulus
@@ -4219,6 +4223,18 @@ def parse_case_input_native_from_source(
                     _json_get_float(doc, params, "hardening", 0.0),
                     _json_get_float(doc, params, "isotropic_fraction", 1.0),
                 )
+            if parsed.type == "ElasticOrthotropic":
+                parsed.orthotropic = [
+                    _json_get_float(doc, params, "Ex", 0.0),
+                    _json_get_float(doc, params, "Ey", 0.0),
+                    _json_get_float(doc, params, "Ez", 0.0),
+                    _json_get_float(doc, params, "vxy", 0.0),
+                    _json_get_float(doc, params, "vyz", 0.0),
+                    _json_get_float(doc, params, "vzx", 0.0),
+                    _json_get_float(doc, params, "Gxy", 0.0),
+                    _json_get_float(doc, params, "Gyz", 0.0),
+                    _json_get_float(doc, params, "Gzx", 0.0),
+                ]
             if parsed.type == "ElasticCrossAnisotropic":
                 parsed.cross_anisotropic = [
                     _json_get_float(doc, params, "Eh", 0.0),

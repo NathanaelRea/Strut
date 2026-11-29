@@ -1520,6 +1520,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             mat_type == "Fatigue"
             or mat_type == "ElasticIsotropic"
             or mat_type == "FSAM"
+            or mat_type == "ElasticOrthotropic"
             or mat_type == "ElasticCrossAnisotropic"
             or mat_type == "J2Plasticity"
             or mat_type == "DruckerPrager"
@@ -2293,7 +2294,12 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 ):
                     abort("continuum soil material requires PlaneStrain SSPquad or 3D stdBrick")
             elif material.type != "ElasticIsotropic" and (
-                material.type != "ElasticCrossAnisotropic" or ndm != 3 or elem.type == "quad3d"
+                (
+                    material.type != "ElasticCrossAnisotropic"
+                    and material.type != "ElasticOrthotropic"
+                )
+                or ndm != 3
+                or elem.type == "quad3d"
             ):
                 abort("unsupported continuum element material: " + material.type)
             if ndm == 2 or elem.type == "quad3d":

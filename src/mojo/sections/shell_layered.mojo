@@ -8,6 +8,7 @@ from materials import (
     uni_mat_is_elastic,
     uniaxial_set_trial_strain,
 )
+from materials.elastic_orthotropic import orthotropic_plate_tangent, OrthotropicProperties
 from materials.j2_plasticity import (
     J2Definition,
     J2History,
@@ -158,6 +159,27 @@ def _add_elastic_plate(
     tangent[63] += gmod * weight
 
 
+def _add_orthotropic_plate(
+    mut tangent: Array[Float64, 64],
+    properties: OrthotropicProperties,
+    weight: Float64,
+    z: Float64,
+    gzx: Float64,
+    gyz: Float64,
+):
+    var plate = orthotropic_plate_tangent(properties)
+    var components = [0, 1, 3]
+    for i in range(3):
+        for j in range(3):
+            var weighted = plate[6 * components[i] + components[j]] * weight
+            tangent[8 * i + j] += weighted
+            tangent[8 * i + j + 3] -= z * weighted
+            tangent[8 * (i + 3) + j] += z * weighted
+            tangent[8 * (i + 3) + j + 3] -= z * z * weighted
+    tangent[54] += gzx * weight
+    tangent[63] += gyz * weight
+
+
 def append_layered_shell_section_from_input(
     mut defs: List[LayeredShellSectionDef],
     sec: SectionInput,
@@ -214,8 +236,17 @@ def append_layered_shell_section_from_input(
                 if solid_index < 0 or solid_index >= len(materials_by_id):
                     abort("PlaneStress base material not found")
                 ref solid = materials_by_id[solid_index]
+                if solid.type == "ElasticOrthotropic":
+                    _add_orthotropic_plate(
+                        sec_def.elastic_tangent, solid.orthotropic, weight, z, mat.gmod, mat.gmod
+                    )
+                    sec_def.rho_area += solid.rho * weight
+                    continue
                 if not solid.j2:
-                    abort("LayeredShell PlaneStress wrapper requires J2Plasticity")
+                    abort(
+                        "LayeredShell PlaneStress wrapper requires J2Plasticity or"
+                        " ElasticOrthotropic"
+                    )
                 ref definition = solid.j2.value()
                 if definition.bulk <= 0.0 or definition.shear <= 0.0 or definition.eta != 0.0:
                     abort(
@@ -247,6 +278,17 @@ def append_layered_shell_section_from_input(
             var base_id = mat.base_material if mat.type == "PlateFiber" else layer.material
             if base_id >= 0 and base_id < len(materials_by_id):
                 ref base = materials_by_id[base_id]
+                if base.type == "ElasticOrthotropic":
+                    _add_orthotropic_plate(
+                        sec_def.elastic_tangent,
+                        base.orthotropic,
+                        weight,
+                        z,
+                        base.orthotropic[8],
+                        base.orthotropic[7],
+                    )
+                    sec_def.rho_area += base.rho * weight
+                    continue
                 if base.j2:
                     ref definition = base.j2.value()
                     if definition.bulk <= 0.0 or definition.shear <= 0.0 or definition.eta != 0.0:

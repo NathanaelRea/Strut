@@ -8,6 +8,7 @@ from elements.continuum import (
     isotropic_continuum_tangent,
     prepare_continuum,
 )
+from materials.elastic_orthotropic import elastic_orthotropic_tangent
 from materials.j2_plasticity import J2History, J2Vector, j2_trial
 from materials.elastic_cross_anisotropic import cross_anisotropic_tangent
 from materials.pressure_depend_multi_yield import (
@@ -117,6 +118,8 @@ struct ContinuumAssemblyCache(Movable):
                 if p[0] <= 0.0 or p[1] <= 0.0 or p[4] <= 0.0:
                     abort("ElasticCrossAnisotropic requires positive moduli")
                 tangent = cross_anisotropic_tangent(p[0], p[1], p[2], p[3], p[4])
+            if mat.type == "ElasticOrthotropic":
+                tangent = elastic_orthotropic_tangent(mat.orthotropic)
             if mat.j2:
                 var initial = j2_trial(mat.j2.value(), J2History(), J2Vector(fill=0.0))
                 tangent = (

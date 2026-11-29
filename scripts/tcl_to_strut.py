@@ -3160,6 +3160,19 @@ class TclStrutBuilder:
             params = dict(zip(keys, map(float, args[2:])))
             self._upsert_material({"id": tag, "type": material_type, "params": params})
             return ""
+        if material_type in {"ElasticOrthotropic", "ElasticOrthotropic3D"}:
+            if len(args) not in {11, 12}:
+                raise self._error(
+                    "ElasticOrthotropic expects tag Ex Ey Ez vxy vyz vzx Gxy Gyz Gzx ?rho?",
+                    "nDMaterial",
+                    args,
+                )
+            keys = ("Ex", "Ey", "Ez", "vxy", "vyz", "vzx", "Gxy", "Gyz", "Gzx", "rho")
+            params = dict(zip(keys, map(float, args[2:])))
+            self._upsert_material(
+                {"id": tag, "type": "ElasticOrthotropic", "params": params}
+            )
+            return ""
         if material_type == "ElasticCrossAnisotropic":
             if len(args) not in {7, 8}:
                 raise self._error(
