@@ -561,6 +561,8 @@ struct SessionProgress(Movable):
                     model.mpc_dof_pool,
                     model.mpc_coeff_pool,
                     external,
+                    shell_cache.frame_masses,
+                    frame_excitation_scale=1.0,
                 )
             var forces = assemble_internal_forces_typed_soa(
                 model.typed_nodes,

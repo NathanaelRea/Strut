@@ -1,3 +1,6 @@
+from solver.assembly.frame_mass import add_frame_recorded_excitation
+from elements.elastic_timoshenko import add_timoshenko_uniform_load
+from elements.elastic_timoshenko import elastic_timoshenko_2d, elastic_timoshenko_3d
 from elements.force_beam_column2d import force_beam_column2d_basic_displacement
 from elements.beam_loads import beam2d_thermal_load
 from sections.thermal_profile2d import ThermalProfile2d
@@ -777,6 +780,23 @@ def _beam2d_element_force_global(
 
     var geom = elem.geom_tag
     var f_elem: List[Float64] = []
+    if sec.timoshenko:
+        var tangent: List[List[Float64]] = []
+        elastic_timoshenko_2d(sec, node2.x - node1.x, node2.y - node1.y, u_elem, tangent, f_elem)
+        add_timoshenko_uniform_load(
+            element_loads,
+            elem_load_offsets,
+            elem_load_pool,
+            elem_index,
+            load_scale,
+            node2.x - node1.x,
+            node2.y - node1.y,
+            0.0,
+            f_elem,
+        )
+        if local:
+            return _beam2d_force_global_to_local(node1, node2, f_elem)
+        return f_elem^
     if geom == GeomTransfTag.Corotational:
         var scratch = ForceBeamColumn2dScratch()
         var tangent: List[List[Float64]] = []
@@ -997,6 +1017,36 @@ def _beam_column3d_element_force_global(
 
     var k_global: List[List[Float64]] = []
     var f_elem: List[Float64] = []
+    if elem.type_tag == ElementTypeTag.ElasticBeamColumn3d and sec.timoshenko:
+        elastic_timoshenko_3d(
+            sec,
+            node2.x - node1.x,
+            node2.y - node1.y,
+            node2.z - node1.z,
+            elem.has_geom_vecxz,
+            elem.geom_vecxz_1,
+            elem.geom_vecxz_2,
+            elem.geom_vecxz_3,
+            u_elem,
+            k_global,
+            f_elem,
+        )
+        add_timoshenko_uniform_load(
+            element_loads,
+            elem_load_offsets,
+            elem_load_pool,
+            elem_index,
+            load_scale,
+            node2.x - node1.x,
+            node2.y - node1.y,
+            node2.z - node1.z,
+            f_elem,
+            elem.has_geom_vecxz,
+            elem.geom_vecxz_1,
+            elem.geom_vecxz_2,
+            elem.geom_vecxz_3,
+        )
+        return f_elem^
     if sec.type == "ElasticSection3d":
         if elem.type_tag == ElementTypeTag.ForceBeamColumn3d:
             force_beam_column3d_global_tangent_and_internal(
@@ -3492,7 +3542,7 @@ def _element_force_global_for_recorder(
             force=True,
         )
     if elem.type_tag == ElementTypeTag.ElasticBeamColumn2d:
-        return _beam2d_element_force_global(
+        var force = _beam2d_element_force_global(
             elem_index,
             elem,
             nodes,
@@ -3504,9 +3554,12 @@ def _element_force_global_for_recorder(
             elem_load_pool,
             load_scale,
         )
+        add_frame_recorded_excitation(surface.frame_masses, elem_index, force)
+        return force^
     if (
         elem.type_tag == ElementTypeTag.ElasticBeamColumn3d
         and elem.geom_tag == GeomTransfTag.Corotational
+        and not sections_by_id[elem.section].timoshenko
     ):
         return _corotational_elastic_beam3d_force(
             elem_index,
@@ -3526,7 +3579,7 @@ def _element_force_global_for_recorder(
         or elem.type_tag == ElementTypeTag.ForceBeamColumn3d
         or elem.type_tag == ElementTypeTag.DispBeamColumn3d
     ):
-        return _beam_column3d_element_force_global(
+        var force = _beam_column3d_element_force_global(
             elem_index,
             elem,
             nodes,
@@ -3549,6 +3602,9 @@ def _element_force_global_for_recorder(
             elem_load_pool,
             load_scale,
         )
+        if elem.type_tag == ElementTypeTag.ElasticBeamColumn3d:
+            add_frame_recorded_excitation(surface.frame_masses, elem_index, force)
+        return force^
     if elem.type_tag == ElementTypeTag.ForceBeamColumn2d:
         return _force_beam_column2d_element_force_global(
             elem_index,
@@ -3761,7 +3817,10 @@ def _element_local_force_for_recorder(
     ):
         var f_global: List[Float64]
         if elem.type_tag == ElementTypeTag.ElasticBeamColumn2d:
-            if elem.geom_tag == GeomTransfTag.Corotational:
+            if (
+                sections_by_id[elem.section].timoshenko
+                or elem.geom_tag == GeomTransfTag.Corotational
+            ):
                 return _beam2d_element_force_global(
                     elem_index,
                     elem,
@@ -3837,6 +3896,7 @@ def _element_local_force_for_recorder(
     if (
         elem.type_tag == ElementTypeTag.ElasticBeamColumn3d
         and elem.geom_tag == GeomTransfTag.Corotational
+        and not sections_by_id[elem.section].timoshenko
     ):
         return _corotational_elastic_beam3d_force(
             elem_index,

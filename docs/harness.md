@@ -219,6 +219,20 @@ Current limitation: `forceBeamColumn3d`/`dispBeamColumn3d` support is currently 
 - `FiberSection3d` runtime use requires positive `G` and `J` in section params.
 - 3D section recorders are available for `section_force` (`N`, `Mz`, `My`, `T`) and `section_deformation` (`eps0`, `kappa_z`, `kappa_y`, `twist`), matching OpenSees recorder ordering. For a 3D section with an additional elastic torsion response from `section Aggregator`, the final recorder column contains that response. Force-based elements add the two torsional flexibilities and displacement-based elements add the two stiffnesses.
 
+### ElasticTimoshenkoBeam
+
+Use an `elasticBeamColumn2d` or `elasticBeamColumn3d` element with the
+corresponding elastic section type. Set `timoshenko: true` in the section
+`params` and supply `G`, `shear_rigidity_y` (`G * Avy`), and in 3D
+`shear_rigidity_z` (`G * Avz`). Set `timoshenko_geom_nonlinear: true` for
+Tcl's `-geomNonlinear` option. The Tcl converter accepts explicit properties
+and references to elastic sections. The exporter emits explicit properties.
+The 3D explicit form uses the pinned Tcl binary's order
+`E G A J Iy Iz Avy Avz`.
+
+Nodal loads, `beamUniform` element loads, global and local end forces, and
+lumped or consistent mass (`rho` and `cMass` on the element) are supported.
+
 ## Harness Workflow
 
 1. JSON-authored cases use `scripts/json_to_tcl.py` to convert JSON models to deterministic Tcl when OpenSees reference generation is needed.

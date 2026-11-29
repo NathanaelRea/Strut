@@ -1,3 +1,5 @@
+from elements.elastic_timoshenko import add_timoshenko_uniform_load
+from solver.assembly.frame_mass import add_frame_mass_sparse, clear_frame_excitation
 from solver.run_case.session import SessionProgress, transient_pattern_scale
 from solver.assembly.shell_mass import add_shell_mass_sparse, shell_excitation_mass
 from solver.run_case.analysis.transient_state import TransientState
@@ -146,6 +148,7 @@ def _has_zero_length_dampers(elements: List[ElementInput]) -> Bool:
 def _build_solver_load_vector_with_element_loads(
     typed_nodes: List[NodeInput],
     typed_elements: List[ElementInput],
+    sections: List[SectionInput],
     elem_dof_offsets: List[Int],
     elem_dof_pool: List[Int],
     active_element_loads: List[ElementLoadInput],
@@ -159,6 +162,34 @@ def _build_solver_load_vector_with_element_loads(
         if elem_load_offsets[elem_index] == elem_load_offsets[elem_index + 1]:
             continue
         var elem = typed_elements[elem_index].copy()
+        if (
+            elem.type_tag == ElementTypeTag.ElasticBeamColumn2d
+            or elem.type_tag == ElementTypeTag.ElasticBeamColumn3d
+        ) and sections[elem.section].timoshenko:
+            ref a = typed_nodes[elem.node_index_1]
+            ref b = typed_nodes[elem.node_index_2]
+            var offset = elem_dof_offsets[elem_index]
+            var width = elem_dof_offsets[elem_index + 1] - offset
+            var fixed: List[Float64] = []
+            fixed.resize(width, 0.0)
+            add_timoshenko_uniform_load(
+                active_element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+                elem_index,
+                1.0,
+                b.x - a.x,
+                b.y - a.y,
+                b.z - a.z,
+                fixed,
+                elem.has_geom_vecxz,
+                elem.geom_vecxz_1,
+                elem.geom_vecxz_2,
+                elem.geom_vecxz_3,
+            )
+            for d in range(width):
+                dst[elem_dof_pool[offset + d]] -= fixed[d]
+            continue
         if elem.type_tag != ElementTypeTag.ElasticBeamColumn2d:
             abort(
                 "transient_linear solver load assembly supports active element loads "
@@ -438,6 +469,7 @@ def run_transient_linear(
     mut session: SessionProgress,
     additional_plain_loads: List[PlainPatternLoads] = [],
 ) raises:
+    clear_frame_excitation(shell_cache.frame_masses)
     var dt = analysis.dt
     if dt <= 0.0:
         abort("transient_linear requires dt > 0")
@@ -503,8 +535,10 @@ def run_transient_linear(
         mats.assembler, mats.mass_rayleigh, elem_dof_offsets, elem_free_pool
     )
     add_shell_mass_sparse(shell_cache.shell.masses, mats.assembler, mats.mass)
+    add_frame_mass_sparse(shell_cache.frame_masses, mats.assembler, mats.mass)
     if rayleigh_alpha_m != 0.0:
         add_shell_mass_sparse(shell_cache.shell.masses, mats.assembler, mats.mass_rayleigh)
+        add_frame_mass_sparse(shell_cache.frame_masses, mats.assembler, mats.mass_rayleigh)
     var excitation_mass: List[Float64] = []
     if len(uniform_excitations) > 0:
         excitation_mass = shell_excitation_mass(shell_cache.shell.masses, M_total)
@@ -892,6 +926,7 @@ def run_transient_linear(
                 mpc_dof_pool,
                 mpc_coeff_pool,
                 F_ext_step,
+                shell_cache.frame_masses,
             )
             if do_profile:
                 var t_ts_end = Int(perf_counter_ns())
@@ -1000,6 +1035,7 @@ def run_transient_linear(
         _build_solver_load_vector_with_element_loads(
             typed_nodes,
             typed_elements,
+            typed_sections_by_id,
             elem_dof_offsets,
             elem_dof_pool,
             active_element_load_state.element_loads,

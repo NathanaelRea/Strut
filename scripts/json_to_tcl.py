@@ -2101,7 +2101,29 @@ def main():
 
         # Elements (elasticBeamColumn2d, truss, zeroLength, zeroLengthSection, twoNodeLink, fourNodeQuad/bbarQuad, shell)
         for elem in elements:
-            if (
+            if elem["type"] in ("elasticBeamColumn2d", "elasticBeamColumn3d") and (
+                params := sections[elem["section"]]["params"]
+            ).get("timoshenko"):
+                n1, n2 = elem["nodes"]
+                is_3d = elem["type"] == "elasticBeamColumn3d"
+                vecxz = _element_vecxz(elem, node_by_id) if is_3d else None
+                transf = transf_tags[(elem.get("geomTransf", "Linear"), vecxz)]
+                values = [params[key] for key in ("E", "G", "A")]
+                values.extend(
+                    params[key] for key in (("J", "Iy", "Iz") if is_3d else ("I",))
+                )
+                values.append(params["shear_rigidity_y"] / params["G"])
+                if is_3d:
+                    values.append(params["shear_rigidity_z"] / params["G"])
+                properties = " ".join(map(str, values))
+                nonlinear = (
+                    " -geomNonlinear" if params.get("timoshenko_geom_nonlinear") else ""
+                )
+                f.write(
+                    f"element ElasticTimoshenkoBeam {elem['id']} {n1} {n2} "
+                    f"{properties} {transf}{_element_mass_option(elem)}{nonlinear}\n"
+                )
+            elif (
                 elem["type"] == "forceBeamColumn2d"
                 and elem.get("integration") == "HingeRadau"
             ):

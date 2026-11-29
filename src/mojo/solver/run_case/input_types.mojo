@@ -123,6 +123,8 @@ struct SectionInput(ImplicitlyCopyable, Movable):
     var Iy: Float64
     var G: Float64
     var J: Float64
+    var timoshenko: Bool
+    var timoshenko_geom_nonlinear: Bool
     var shear_rigidity_y: Float64
     var shear_rigidity_z: Float64
     var base_torsional_rigidity: Float64
@@ -160,6 +162,8 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.Iy = 0.0
         self.G = 0.0
         self.J = 0.0
+        self.timoshenko = False
+        self.timoshenko_geom_nonlinear = False
         self.shear_rigidity_y = 0.0
         self.shear_rigidity_z = 0.0
         self.base_torsional_rigidity = 0.0
@@ -197,6 +201,8 @@ struct SectionInput(ImplicitlyCopyable, Movable):
         self.Iy = 0.0
         self.G = 0.0
         self.J = 0.0
+        self.timoshenko = False
+        self.timoshenko_geom_nonlinear = False
         self.shear_rigidity_y = 0.0
         self.shear_rigidity_z = 0.0
         self.base_torsional_rigidity = 0.0
@@ -3847,6 +3853,10 @@ def parse_case_input_native_from_source(
                 parsed.G = _json_get_float(doc, params, "G", 0.0)
             if _json_has_key(doc, params, "J"):
                 parsed.J = _json_get_float(doc, params, "J", 0.0)
+            parsed.timoshenko = _json_get_bool(doc, params, "timoshenko", False)
+            parsed.timoshenko_geom_nonlinear = _json_get_bool(
+                doc, params, "timoshenko_geom_nonlinear", False
+            )
             parsed.shear_rigidity_y = _json_get_float(doc, params, "shear_rigidity_y", 0.0)
             parsed.shear_rigidity_z = _json_get_float(doc, params, "shear_rigidity_z", 0.0)
             parsed.base_torsional_rigidity = _json_get_float(

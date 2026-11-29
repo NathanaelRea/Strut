@@ -1,3 +1,4 @@
+from solver.assembly.frame_mass import clear_frame_excitation
 from solver.run_case.nonlinear_acceleration import (
     AccelerationOptions,
     apply_tangent_weights,
@@ -883,6 +884,7 @@ def run_static_nonlinear_load_control(
     previous_iterations: Int = -1,
     additional_plain_loads: List[PlainPatternLoads] = [],
 ) raises -> Tuple[Float64, Float64, Int]:
+    clear_frame_excitation(shell_cache.frame_masses)
     var bearing_state_ids = bearing_history_state_ids(
         typed_elements, two_node_link_elem_indices, elem_uniaxial_offsets, elem_uniaxial_state_ids
     )
@@ -3028,6 +3030,7 @@ def run_static_nonlinear_displacement_control(
     mut session: SessionProgress,
     committed_motion: TransientState,
 ) raises -> Float64:
+    clear_frame_excitation(shell_cache.frame_masses)
     var bearing_state_ids = bearing_history_state_ids(
         typed_elements, two_node_link_elem_indices, elem_uniaxial_offsets, elem_uniaxial_state_ids
     )

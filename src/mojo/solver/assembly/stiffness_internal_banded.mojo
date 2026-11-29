@@ -1,3 +1,4 @@
+from elements.elastic_timoshenko import elastic_timoshenko_2d
 from elements.force_beam_column2d import elastic_beam_column2d_global_tangent_and_internal
 from std.collections import List
 from std.os import abort
@@ -153,7 +154,18 @@ def assemble_global_stiffness_banded_frame2d_typed(
 
             var geom = elem.geom_transf
             var k_global: List[List[Float64]] = []
-            if geom == "Linear":
+            if sec.timoshenko:
+                u_elem = [u[d0], u[d1], u[d2], u[d3], u[d4], u[d5]]
+                var force: List[Float64] = []
+                elastic_timoshenko_2d(
+                    sec,
+                    node2.x - node1.x,
+                    node2.y - node1.y,
+                    u_elem,
+                    k_global,
+                    force,
+                )
+            elif geom == "Linear":
                 k_global = beam_global_stiffness(
                     sec.E,
                     sec.A,
@@ -573,7 +585,11 @@ def assemble_global_stiffness_banded_frame2d_soa(
         var geom_tag = elem_geom_tags[e]
         if elem_type == ElementTypeTag.ElasticBeamColumn2d:
             var k_global: List[List[Float64]] = []
-            if geom_tag == GeomTransfTag.Linear:
+            if sec.timoshenko:
+                u_elem = [u[d0], u[d1], u[d2], u[d3], u[d4], u[d5]]
+                var force: List[Float64] = []
+                elastic_timoshenko_2d(sec, x2 - x1, y2 - y1, u_elem, k_global, force)
+            elif geom_tag == GeomTransfTag.Linear:
                 k_global = beam_global_stiffness(sec.E, sec.A, sec.I, x1, y1, x2, y2)
             elif geom_tag == GeomTransfTag.PDelta:
                 u_elem[0] = u[d0]

@@ -39,6 +39,28 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** reproduced.
 - **Tests:** `strut_parity_analysis_arc_length1_line_search_probe` and the other `ArcLength1` cases pass.
 
+## ElasticTimoshenkoBeam3d factory diagnostic swaps the inertias
+
+- **Source:** `element/elasticBeamColumn/ElasticTimoshenkoBeam3d.cpp:119`
+  advertises `Iz Iy`. The positional arguments go directly to a constructor
+  that takes `iy iz` at lines 174 and 182.
+- **Effect:** Following the diagnostic swaps the bending inertias.
+- **Strut:** Reads and emits the executable's `Iy Iz` order.
+- **Tests:** `strut_parity_elem_elastic_timoshenko_3d` uses unequal inertias
+  and transverse loading in both bending planes.
+
+## ElasticTimoshenkoBeam counts uniform excitation twice
+
+- **Source:** `element/elasticBeamColumn/ElasticTimoshenkoBeam2d.cpp:614–629`
+  and `ElasticTimoshenkoBeam3d.cpp:631–645`.
+- **Effect:** The inertia-inclusive residual subtracts the stored
+  `-M R a_g` load again after calling the global resisting-force method.
+  The global force recorder includes one copy and the local recorder includes none.
+- **Strut:** Reproduces the residual and recorder behavior for lumped and
+  consistent mass.
+- **Tests:** `strut_parity_elem_elastic_timoshenko_mass_2d` and
+  `strut_parity_elem_elastic_timoshenko_consistent_mass`.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

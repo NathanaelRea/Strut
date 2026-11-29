@@ -1,3 +1,5 @@
+from elements.elastic_timoshenko_mass import timoshenko_consistent_mass
+from solver.assembly.frame_mass import FrameMass
 from elements.bearing_state import BearingHistory, BEARING_EPSILON, TriplePendulumHistory
 from elements.multi_fp_2d import MultiFP2dHistory
 from elements.rubber_bearing import RubberBearingHistory
@@ -1796,6 +1798,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 abort("section not found")
             if sec.type != "ElasticSection2d":
                 abort("elasticBeamColumn2d requires ElasticSection2d")
+            if sec.timoshenko and elem.rho < 0.0:
+                elem.rho = 0.0
             if (
                 elem.geom_tag != GeomTransfTag.Linear
                 and elem.geom_tag != GeomTransfTag.PDelta
@@ -1915,6 +1919,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 abort("section not found")
             if sec.type != "ElasticSection3d":
                 abort("elasticBeamColumn3d requires ElasticSection3d")
+            if sec.timoshenko and elem.rho < 0.0:
+                elem.rho = 0.0
             if elem.section < len(fiber_section_index_by_id):
                 if fiber_section_index_by_id[elem.section] >= 0:
                     abort(
@@ -3106,16 +3112,53 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         M_total[idx] += mass.value
         M_rayleigh_total[idx] += mass.value
     for e in range(elem_count):
-        _accumulate_beam_element_lumped_mass(
-            typed_elements[e], typed_elements[e].rho, typed_nodes, ndf, M_total
+        ref mass_elem = typed_elements[e]
+        var timoshenko_with_mass = (
+            mass_elem.rho > 0.0
+            and (
+                mass_elem.type_tag == ElementTypeTag.ElasticBeamColumn2d
+                or mass_elem.type_tag == ElementTypeTag.ElasticBeamColumn3d
+            )
+            and typed_sections_by_id[mass_elem.section].timoshenko
         )
-        _accumulate_beam_element_lumped_mass(
-            typed_elements[e],
-            typed_elements[e].rho,
-            typed_nodes,
-            ndf,
-            M_rayleigh_total,
-        )
+        if timoshenko_with_mass:
+            var dofs: List[Int] = []
+            for i in range(elem_dof_offsets[e], elem_dof_offsets[e + 1]):
+                dofs.append(elem_dof_pool[i])
+            var values: List[Float64] = []
+            if mass_elem.use_cmass:
+                values = timoshenko_consistent_mass(
+                    mass_elem,
+                    typed_sections_by_id[mass_elem.section],
+                    typed_nodes[mass_elem.node_index_1],
+                    typed_nodes[mass_elem.node_index_2],
+                    len(dofs),
+                )
+            else:
+                ref a = typed_nodes[mass_elem.node_index_1]
+                ref b = typed_nodes[mass_elem.node_index_2]
+                var dx = b.x - a.x
+                var dy = b.y - a.y
+                var dz = b.z - a.z
+                var lump = 0.5 * mass_elem.rho * sqrt(dx * dx + dy * dy + dz * dz)
+                var width = len(dofs)
+                values.resize(width * width, 0.0)
+                for d in range(ndm):
+                    var other = d + width // 2
+                    values[d * width + d] = lump
+                    values[other * width + other] = lump
+            shell_cache.frame_masses.append(FrameMass(e, dofs^, values^))
+        else:
+            _accumulate_beam_element_lumped_mass(
+                typed_elements[e], typed_elements[e].rho, typed_nodes, ndf, M_total
+            )
+            _accumulate_beam_element_lumped_mass(
+                typed_elements[e],
+                typed_elements[e].rho,
+                typed_nodes,
+                ndf,
+                M_rayleigh_total,
+            )
         if (
             typed_elements[e].type_tag == ElementTypeTag.TwoNodeLink
             or typed_elements[e].type_tag == ElementTypeTag.Bearing

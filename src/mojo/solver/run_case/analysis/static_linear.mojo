@@ -1,3 +1,4 @@
+from solver.assembly.frame_mass import clear_frame_excitation
 from std.collections import List
 from elements import (
     ForceBeamColumn2dScratch,
@@ -135,6 +136,7 @@ def run_static_linear(
     constrained: List[Bool],
     mut runtime_metrics: RuntimeProfileMetrics,
 ) raises:
+    clear_frame_excitation(shell_cache.frame_masses)
     var free_count = len(free)
     var asm_dof_map6: List[Int] = []
     var asm_dof_map12: List[Int] = []

@@ -1,3 +1,5 @@
+from elements.elastic_timoshenko import add_timoshenko_uniform_load
+from elements.elastic_timoshenko import elastic_timoshenko_2d
 from elements.force_beam_column2d import force_beam_column2d_initial_global_stiffness
 from elements.force_beam_column2d import elastic_beam_column2d_global_tangent_and_internal
 from std.collections import List
@@ -381,6 +383,28 @@ def _assemble_frame2d_native_soa_indices[
             PROFILE_FRAME_ASSEMBLE_FIBER_GEOMETRY,
             t0,
         )
+        if elem_type == ElementTypeTag.ElasticBeamColumn2d and sec.timoshenko:
+            for a in range(6):
+                u_elem6[a] = u[dof_map6[a]]
+            var tangent: List[List[Float64]] = []
+            var force: List[Float64] = []
+            elastic_timoshenko_2d(sec, x2 - x1, y2 - y1, u_elem6, tangent, force, initial_tangent)
+            add_timoshenko_uniform_load(
+                element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+                e,
+                load_scale,
+                x2 - x1,
+                y2 - y1,
+                0.0,
+                force,
+            )
+            backend.add_element_matrix(e, elem_free_pool, free_offset, 6, tangent)
+            if not initial_tangent:
+                for a in range(6):
+                    F_int[dof_map6[a]] += force[a]
+            continue
         if initial_tangent:
             var initial: List[List[Float64]] = []
             if elem_type == ElementTypeTag.ElasticBeamColumn2d or sec.type == "ElasticSection2d":
@@ -694,6 +718,27 @@ def _assemble_frame2d_soa_indices(
             PROFILE_FRAME_ASSEMBLE_FIBER_GEOMETRY,
             t0,
         )
+        if elem_type == ElementTypeTag.ElasticBeamColumn2d and sec.timoshenko:
+            for a in range(6):
+                u_elem6[a] = u[dof_map6[a]]
+            var tangent: List[List[Float64]] = []
+            var force: List[Float64] = []
+            elastic_timoshenko_2d(sec, x2 - x1, y2 - y1, u_elem6, tangent, force)
+            add_timoshenko_uniform_load(
+                element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+                e,
+                load_scale,
+                x2 - x1,
+                y2 - y1,
+                0.0,
+                force,
+            )
+            for a in range(6):
+                _scatter_add_row[6](K, dof_map6[a], tangent[a], dof_map6)
+                F_int[dof_map6[a]] += force[a]
+            continue
         if elem_type == ElementTypeTag.ElasticBeamColumn2d:
             var k_global: List[List[Float64]] = []
             var f_elem: List[Float64] = []
@@ -1005,8 +1050,29 @@ def _assemble_frame2d_element(
     for i in range(6):
         dof_map6[i] = elem_dof_pool[dof_offset + i]
 
+    var sec = sections_by_id[elem.section]
+    if elem_type == ElementTypeTag.ElasticBeamColumn2d and sec.timoshenko:
+        for a in range(6):
+            u_elem6[a] = u[dof_map6[a]]
+        var tangent: List[List[Float64]] = []
+        var force: List[Float64] = []
+        elastic_timoshenko_2d(sec, node2.x - node1.x, node2.y - node1.y, u_elem6, tangent, force)
+        add_timoshenko_uniform_load(
+            element_loads,
+            elem_load_offsets,
+            elem_load_pool,
+            e,
+            load_scale,
+            node2.x - node1.x,
+            node2.y - node1.y,
+            0.0,
+            force,
+        )
+        for a in range(6):
+            _scatter_add_row[6](K, dof_map6[a], tangent[a], dof_map6)
+            F_int[dof_map6[a]] += force[a]
+        return
     if elem_type == ElementTypeTag.ElasticBeamColumn2d:
-        var sec = sections_by_id[elem.section]
         var k_global: List[List[Float64]] = []
         var f_elem: List[Float64] = []
         var f_load_global = beam2d_element_load_global(
@@ -1079,7 +1145,6 @@ def _assemble_frame2d_element(
                 )
         return
 
-    var sec = sections_by_id[elem.section]
     for i in range(6):
         u_elem6[i] = u[dof_map6[i]]
     var k_global: List[List[Float64]] = []

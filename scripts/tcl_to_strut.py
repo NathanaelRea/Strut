@@ -203,6 +203,7 @@ OPEN_SEES_COMMAND_ALIASES = {
         "Truss": "truss",
         "truss": "truss",
         "nonlinearBeamColumn": "forceBeamColumn",
+        "elasticTimoshenkoBeam": "ElasticTimoshenkoBeam",
         "forceBeamColumn": "forceBeamColumn",
     },
     "section": {
@@ -5541,6 +5542,80 @@ class TclStrutBuilder:
                     ],
                 }
             )
+            return ""
+        if element_type == "ElasticTimoshenkoBeam":
+            model = self._require_model("element", args)
+            is_3d = model["ndm"] == 3
+            properties = (
+                ("E", "G", "A", "J", "Iy", "Iz", "Avy", "Avz")
+                if is_3d
+                else ("E", "G", "A", "I", "Avy")
+            )
+            suffix = "3d" if is_3d else "2d"
+            option_start = next(
+                (
+                    i
+                    for i in range(4, len(args))
+                    if args[i] in {"-mass", "-cMass", "-geomNonlinear"}
+                ),
+                len(args),
+            )
+            if option_start == 6:
+                section = self.sections_by_id.get(int(args[4]))
+                if section is None or section["type"] != f"ElasticSection{suffix}":
+                    raise self._error(
+                        f"ElasticTimoshenkoBeam requires ElasticSection{suffix}",
+                        "element",
+                        args,
+                    )
+                params = section["params"].copy()
+                params["G"] = params.get("G") or 1.0
+                for axis in ("y", "z") if is_3d else ("y",):
+                    key = f"shear_rigidity_{axis}"
+                    params[key] = params.get(key) or params["G"] * params["A"]
+            elif option_start == 5 + len(properties):
+                params = dict(
+                    zip(properties, map(float, args[4 : option_start - 1]), strict=True)
+                )
+                params["shear_rigidity_y"] = params["G"] * params.pop("Avy")
+                if is_3d:
+                    params["shear_rigidity_z"] = params["G"] * params.pop("Avz")
+            else:
+                raise self._error(
+                    "ElasticTimoshenkoBeam requires a section tag or explicit properties",
+                    "element",
+                    args,
+                )
+            options = self._parse_beam_options(
+                tuple(arg for arg in args[option_start:] if arg != "-geomNonlinear"),
+                command_args=args,
+            )
+            transf_tag = int(args[option_start - 1])
+            geom = self.geom_transforms.get(transf_tag)
+            if geom is None:
+                raise self._error(
+                    f"geomTransf tag {transf_tag} not defined", "element", args
+                )
+            params["timoshenko"] = True
+            params["timoshenko_geom_nonlinear"] = (
+                "-geomNonlinear" in args[option_start:]
+            )
+            section_id = self._next_free_section_id()
+            self._upsert_section(
+                {"id": section_id, "type": f"ElasticSection{suffix}", "params": params},
+                generated=True,
+            )
+            element = {
+                "id": int(args[1]),
+                "type": f"elasticBeamColumn{suffix}",
+                "nodes": [int(args[2]), int(args[3])],
+                "section": section_id,
+                "geomTransf": geom.geom_type,
+            }
+            if geom.vecxz is not None:
+                element["vecxz"] = list(geom.vecxz)
+            element.update(options)
+            self.elements.append(element)
             return ""
         if element_type == "elasticBeamColumn":
             model = self._require_model("element", args)

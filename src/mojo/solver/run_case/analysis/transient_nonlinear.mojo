@@ -1,3 +1,4 @@
+from solver.assembly.frame_mass import add_frame_mass_sparse, clear_frame_excitation
 from solver.run_case.nonlinear_acceleration import (
     AccelerationOptions,
     apply_tangent_weights,
@@ -1349,6 +1350,7 @@ def run_transient_nonlinear(
     mut session: SessionProgress,
     additional_plain_loads: List[PlainPatternLoads] = [],
 ) raises:
+    clear_frame_excitation(shell_cache.frame_masses)
     var bearing_state_ids = bearing_history_state_ids(
         typed_elements, two_node_link_elem_indices, elem_uniaxial_offsets, elem_uniaxial_state_ids
     )
@@ -1648,8 +1650,10 @@ def run_transient_nonlinear(
             mats.assembler, mats.mass_rayleigh, elem_dof_offsets, elem_free_pool
         )
     add_shell_mass_sparse(shell_cache.shell.masses, mats.assembler, mats.mass)
+    add_frame_mass_sparse(shell_cache.frame_masses, mats.assembler, mats.mass)
     if rayleigh_alpha_m != 0.0:
         add_shell_mass_sparse(shell_cache.shell.masses, mats.assembler, mats.mass_rayleigh)
+        add_frame_mass_sparse(shell_cache.frame_masses, mats.assembler, mats.mass_rayleigh)
     if len(analysis.supplemental.support_motions) > 0:
         mats.supports = SupportKinematics(
             analysis.supplemental.support_motions, typed_nodes, id_to_index, ndf, time_series
@@ -1668,6 +1672,7 @@ def run_transient_nonlinear(
             mats.assembler, support_mass_scratch, elem_dof_offsets, elem_free_pool
         )
         add_shell_mass_sparse(shell_cache.shell.masses, mats.assembler, support_mass_scratch)
+        add_frame_mass_sparse(shell_cache.frame_masses, mats.assembler, support_mass_scratch)
         mats.support_mass = mats.assembler.support_values.copy()
         if rayleigh_alpha_m != 0.0:
             mats.support_mass_rayleigh = mats.support_mass.copy()
@@ -2503,6 +2508,7 @@ def run_transient_nonlinear(
                 mpc_dof_pool,
                 mpc_coeff_pool,
                 F_ext_step,
+                shell_cache.frame_masses,
             )
             if do_profile:
                 var t_ts_end = Int(perf_counter_ns())
