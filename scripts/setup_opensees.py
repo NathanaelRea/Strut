@@ -13,9 +13,12 @@ that changes the lock gets its own prefix and leaves the others untouched.
 ``scripts/opensees_env.sh`` resolves the same path for the run scripts.
 
 Subcommands:
-  install (default)  Install the locked environment if missing, then smoke test.
+  install (default)  Install the locked environment if missing, then smoke test
+                     OpenSees. Add --with-mp to also smoke test OpenSeesMP.
   path               Print the resolved binary path (or the prefix with --prefix).
-  verify             Run the smoke tests against the installed environment.
+  verify             Smoke test OpenSees (and OpenSeesMP with --mp).
+
+Only the opt-in OpenSeesMP benchmarks launch MPI, so the default checks skip it.
   lock               Re-resolve the spec below and rewrite the lockfile.
 """
 
@@ -214,6 +217,10 @@ def smoke_test(prefix: Path) -> None:
             )
         log(f"OpenSees smoke test OK (tip displacement {disp:.12g})")
 
+
+def smoke_test_mp(prefix: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="strut-opensees-smoke-mp-") as tmp:
+        work = Path(tmp)
         (work / "smoke_mp.tcl").write_text(SMOKE_MP_TCL, encoding="utf-8")
         result = subprocess.run(
             [
@@ -256,7 +263,7 @@ def smoke_test(prefix: Path) -> None:
         log("OpenSeesMP smoke test OK (2 MPI ranks)")
 
 
-def cmd_install(force: bool, skip_verify: bool) -> None:
+def cmd_install(force: bool, skip_verify: bool, with_mp: bool) -> None:
     check_platform()
     if not LOCK_FILE.is_file():
         die(f"lockfile not found: {LOCK_FILE}")
@@ -292,6 +299,8 @@ def cmd_install(force: bool, skip_verify: bool) -> None:
             (prefix / READY_MARKER).write_text(
                 json.dumps({"lock_sha256_16": lock_hash()}) + "\n", encoding="utf-8"
             )
+        if with_mp and not skip_verify:
+            smoke_test_mp(prefix)
     for name in BINARIES:
         print(prefix / "bin" / name)
 
@@ -304,11 +313,13 @@ def cmd_path(prefix_only: bool, binary: str) -> None:
     print(prefix if prefix_only else prefix / "bin" / binary)
 
 
-def cmd_verify() -> None:
+def cmd_verify(mp: bool) -> None:
     prefix = env_prefix()
     if not is_ready(prefix):
         die(f"not installed at {prefix}; run: uv run scripts/setup_opensees.py")
     smoke_test(prefix)
+    if mp:
+        smoke_test_mp(prefix)
 
 
 def cmd_lock() -> None:
@@ -365,12 +376,16 @@ def main() -> None:
         "--force", action="store_true", help="reinstall even if present"
     )
     install.add_argument("--skip-verify", action="store_true", help="skip smoke tests")
+    install.add_argument(
+        "--with-mp", action="store_true", help="also smoke test OpenSeesMP under MPI"
+    )
     path = sub.add_parser("path", help="print the installed binary path")
     path.add_argument(
         "--prefix", action="store_true", help="print the environment prefix"
     )
     path.add_argument("--binary", default="OpenSees", choices=(*BINARIES, "mpiexec"))
-    sub.add_parser("verify", help="smoke test the installed binaries")
+    verify = sub.add_parser("verify", help="smoke test the installed binaries")
+    verify.add_argument("--mp", action="store_true", help="also smoke test OpenSeesMP")
     sub.add_parser("lock", help="re-resolve the spec and rewrite the lockfile")
     args = parser.parse_args()
 
@@ -378,11 +393,12 @@ def main() -> None:
         cmd_install(
             force=getattr(args, "force", False),
             skip_verify=getattr(args, "skip_verify", False),
+            with_mp=getattr(args, "with_mp", False),
         )
     elif args.command == "path":
         cmd_path(args.prefix, args.binary)
     elif args.command == "verify":
-        cmd_verify()
+        cmd_verify(args.mp)
     elif args.command == "lock":
         cmd_lock()
 
