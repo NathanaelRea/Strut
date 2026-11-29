@@ -670,6 +670,22 @@ def test_convert_series_rejects_invalid_arguments(tmp_path: Path, arguments, mes
         builder._cmd_uniaxial_material("Series", "3", *arguments.split())
 
 
+@pytest.mark.parametrize("material_type", ["InitStrain", "InitStrainMaterial"])
+def test_convert_init_strain_material(tmp_path: Path, material_type):
+    builder = tcl_to_strut.TclStrutBuilder(tmp_path / "init-strain.tcl", REPO_ROOT)
+    builder._cmd_uniaxial_material("Steel02", "1", "10", "1000", "0.04")
+    builder._cmd_uniaxial_material(material_type, "3", "1", "0.013")
+    assert builder.materials_by_id[3] == {
+        "id": 3,
+        "type": "InitStrainMaterial",
+        "params": {"material": 1, "epsInit": 0.013},
+    }
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match="expects tag existingMaterial epsInit"
+    ):
+        builder._cmd_uniaxial_material(material_type, "4", "8", "0.01")
+
+
 def test_convert_hardening_uniaxial_material_preserves_parameters(tmp_path: Path):
     script = tmp_path / "hardening_material.tcl"
     script.write_text(

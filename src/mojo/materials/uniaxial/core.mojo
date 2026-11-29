@@ -14,6 +14,7 @@ from materials.uniaxial.concrete_cm import ConcreteCMHistory, ConcreteCMParamete
 from materials.uniaxial.steel_mpf import SteelMPFHistory, SteelMPFParameters
 from materials.uniaxial.wall_history import WallMaterialHistory
 from materials.uniaxial.min_max import MinMaxHistory, StrainLimits
+from materials.uniaxial.ops import initialize_composite_response
 from materials.uniaxial.ratchet import RatchetHistory, RatchetParameters
 from simd_math import pow_nonneg
 from tag_types import UniMaterialTypeTag
@@ -518,6 +519,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.retain_trial_response = (
             mat_def.mat_type == UniMaterialTypeTag.ElasticBilin
             or mat_def.mat_type == UniMaterialTypeTag.Hardening
+            or mat_def.mat_type == UniMaterialTypeTag.InitStrain
         )
         if mat_def.mat_type == UniMaterialTypeTag.ElasticBilin and mat_def.p2 == 0.0:
             self.tangent_t = mat_def.p1
@@ -595,9 +597,18 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
                     var end = i + 1 + definitions[i].descendants
                     if end > i + 1:
                         var parent = states[i]
-                        parent.initialize_composite_response(definitions, states, i + 1, end)
+                        initialize_composite_response(
+                            definitions[i].definition.params(),
+                            parent,
+                            definitions,
+                            states,
+                            i + 1,
+                            end,
+                        )
                         states[i] = parent^
-                self.initialize_composite_response(definitions, states, 0, len(definitions))
+                initialize_composite_response(
+                    mat_def.params(), self, definitions, states, 0, len(definitions)
+                )
                 self.components = rebind_var[Self.Components](Optional(states^))
 
     def initialize_composite_response(
@@ -728,6 +739,7 @@ def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
         or mat_def.mat_type == UniMaterialTypeTag.Parallel
         or mat_def.mat_type == UniMaterialTypeTag.Series
         or mat_def.mat_type == UniMaterialTypeTag.TensionOnly
+        or mat_def.mat_type == UniMaterialTypeTag.InitStrain
     ):
         return mat_def.p0
     if (

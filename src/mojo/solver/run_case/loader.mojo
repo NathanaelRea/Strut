@@ -35,6 +35,7 @@ from materials.uniaxial.parallel import (
     make_parallel_def,
     make_series_def,
     make_single_child_def,
+    make_initial_offset_def,
 )
 from materials.uniaxial.min_max import StrainLimits
 from solver.assembly.surface_cache import SurfaceAssemblyCache
@@ -968,7 +969,11 @@ def _resolve_composite_definition(
 
     ref material = materials[material_id]
     index_by_id[material_id] = -2
-    if material.type == "MinMax" or material.type == "TensionOnly":
+    if (
+        material.type == "MinMax"
+        or material.type == "TensionOnly"
+        or material.type == "InitStrainMaterial"
+    ):
         if material.base_material < 0:
             abort(material.type + " requires a base material")
         var child_index = _resolve_composite_definition(
@@ -979,8 +984,12 @@ def _resolve_composite_definition(
             add_strain_limits(
                 definition.strain_limits, StrainLimits(material.strain_min, material.strain_max)
             )
-        else:
+        elif material.type == "TensionOnly":
             definition = make_single_child_def(UniMaterialTypeTag.TensionOnly, definition)
+        else:
+            definition = make_initial_offset_def(
+                UniMaterialTypeTag.InitStrain, definition, material.initial_offset
+            )
         var index = len(definitions)
         definitions.append(definition)
         index_by_id[material_id] = index
@@ -1239,6 +1248,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "MinMax"
             or mat_type == "Series"
             or mat_type == "TensionOnly"
+            or mat_type == "InitStrainMaterial"
         ):
             continue
         elif mat_type == "Viscous":
@@ -1519,6 +1529,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or materials[i].type == "MinMax"
             or materials[i].type == "Series"
             or materials[i].type == "TensionOnly"
+            or materials[i].type == "InitStrainMaterial"
         ):
             _ = _resolve_composite_definition(i, materials, uniaxial_defs, uniaxial_def_by_id)
 

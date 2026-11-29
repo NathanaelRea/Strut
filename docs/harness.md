@@ -31,6 +31,7 @@ Minimum required fields (v1.0):
   - `HystereticSmooth` takes `ka`, `kb`, `fbar`, and `beta`. `HystereticAsym` takes `ka`, `kb`, `fbar`, `beta1`, `beta2`, and `gamma`.
   - `TensionOnly` takes the child material tag in `params.material`. The pinned OpenSees Tcl executable does not register this command.
   - `Series` takes a list of material tags in `params.materials`. The optional `params.maxIterations` and `params.tolerance` fields default to `1` and `1e-10`.
+  - `InitStrainMaterial` takes the base material tag in `params.material` and the initial strain in `params.epsInit`.
 - `sections`: list of `{ id, type, params }`
   - Elastic: `ElasticSection2d`, `ElasticSection3d`, `ElasticMembranePlateSection`
   - Fiber (infrastructure): `FiberSection2d`, `FiberSection3d`

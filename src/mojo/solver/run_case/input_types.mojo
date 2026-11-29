@@ -387,6 +387,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var parallel_components: Optional[List[ParallelComponentInput]]
     var series_iterations: Int
     var series_tolerance: Float64
+    var initial_offset: Float64
     var direct_uniaxial_def: UniMaterialDef
     var fsam: Optional[FSAMInput]
 
@@ -468,6 +469,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.parallel_components = None
         self.series_iterations = 1
         self.series_tolerance = 1.0e-10
+        self.initial_offset = 0.0
         self.direct_uniaxial_def = UniMaterialDef()
         self.fsam = None
         self.has_r0 = False
@@ -548,6 +550,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.parallel_components = copy.parallel_components.copy()
         self.series_iterations = copy.series_iterations
         self.series_tolerance = copy.series_tolerance
+        self.initial_offset = copy.initial_offset
         self.direct_uniaxial_def = copy.direct_uniaxial_def
         self.fsam = copy.fsam
         self.has_r0 = copy.has_r0
@@ -3641,6 +3644,8 @@ def parse_case_input_native_from_source(
                         )
                     components.append(ParallelComponentInput(child_id, factor))
                 parsed.parallel_components = components^
+            elif parsed.type == "InitStrainMaterial":
+                parsed.initial_offset = _required_material_param(doc, params, "epsInit")
             case_input.materials.append(parsed^)
 
     var elements_raw = _json_require_key(doc, root, "elements")

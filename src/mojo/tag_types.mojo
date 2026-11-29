@@ -186,6 +186,7 @@ struct UniMaterialTypeTag:
     comptime Steel01Thermal = 19
     comptime Series = 24
     comptime TensionOnly = 25
+    comptime InitStrain = 26
 
 
 struct NonlinearAlgorithmMode:
