@@ -3,6 +3,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from scripts.mojo_target import mojo_include_args
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -69,8 +70,7 @@ def material_engines(tmp_path_factory):
             "run",
             "mojo",
             "build",
-            "-I",
-            str(ROOT / "src/mojo"),
+            *mojo_include_args(),
             str(ROOT / "tests/mojo/wall_material_path.mojo"),
             "-o",
             str(driver),
@@ -132,8 +132,7 @@ def test_specialised_response(source):
             "uv",
             "run",
             "mojo",
-            "-I",
-            str(ROOT / "src/mojo"),
+            *mojo_include_args(),
             str(ROOT / "tests/mojo" / f"{source}.mojo"),
         ],
         cwd=ROOT,

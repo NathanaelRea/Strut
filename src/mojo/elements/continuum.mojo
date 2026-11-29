@@ -1,5 +1,5 @@
 from std.collections import Array, List
-from linalg import lu_factorize_into, lu_solve_into
+from dense_linalg import lu_factorize_into, lu_solve_into
 from std.math import sqrt
 from materials.drucker_prager import (
     DruckerPragerDefinition,

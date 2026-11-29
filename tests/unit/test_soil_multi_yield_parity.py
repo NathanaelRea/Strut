@@ -3,6 +3,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from scripts.mojo_target import mojo_include_args
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,8 +43,7 @@ def soil_path_engines(tmp_path_factory, request):
             "run",
             "mojo",
             "build",
-            "-I",
-            str(ROOT / "src/mojo"),
+            *mojo_include_args(),
             str(ROOT / f"tests/mojo/pressure_{variant}_multi_yield_path.mojo"),
             "-o",
             str(driver),

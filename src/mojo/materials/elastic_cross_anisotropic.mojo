@@ -1,5 +1,5 @@
 from std.collections import Array
-from linalg import lu_factorize_into, lu_solve_into
+from dense_linalg import lu_factorize_into, lu_solve_into
 
 
 def cross_anisotropic_tangent(

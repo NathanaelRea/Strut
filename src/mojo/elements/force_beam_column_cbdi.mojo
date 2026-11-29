@@ -1,6 +1,6 @@
 from elements.beam_integration import BeamIntegrationCache, beam_integration_rule
 from elements.utils import _ensure_zero_matrix
-from linalg import gaussian_elimination, lu_factorize_into, lu_solve_into
+from dense_linalg import gaussian_elimination, lu_factorize_into, lu_solve_into
 
 
 @fieldwise_init

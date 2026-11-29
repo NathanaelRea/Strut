@@ -4,6 +4,7 @@ import math
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -24,7 +25,7 @@ def solver_environment() -> dict[str, str]:
     return env
 
 
-def find_solver(repo_root: Path, *, verbose: bool = False) -> Path:
+def find_solver(repo_root: Path, *, verbose: bool = False, gpu: bool = False) -> Path:
     uv = shutil.which("uv")
     if uv is None:
         raise SystemExit("uv executable not found on PATH; required to run solver.")
@@ -33,9 +34,13 @@ def find_solver(repo_root: Path, *, verbose: bool = False) -> Path:
     if solver_bin:
         return Path(solver_bin)
 
-    solver_name = "strut_profile" if os.getenv("STRUT_PROFILE") == "1" else "strut"
+    solver_name = "strut_gpu" if gpu else "strut"
+    if os.getenv("STRUT_PROFILE") == "1":
+        solver_name += "_profile"
     solver_path = repo_root / "build" / "strut" / solver_name
-    rebuild = not solver_path.exists()
+    # GPU builds also key their cache by the visible devices, so always ask the
+    # build script, which checks its own fingerprint.
+    rebuild = gpu or not solver_path.exists()
     if not rebuild:
         src_dir = repo_root / "src" / "mojo"
         latest_src = max(
@@ -46,6 +51,8 @@ def find_solver(repo_root: Path, *, verbose: bool = False) -> Path:
 
     if rebuild:
         cmd = [uv, "run", "python", str(repo_root / "scripts" / "build_mojo_solver.py")]
+        if gpu:
+            cmd.append("--gpu")
         if verbose:
             print("+", " ".join(cmd))
         subprocess.run(cmd, check=True)
@@ -60,10 +67,21 @@ def run_solver(
     compute_only: bool = False,
     verbose: bool = False,
     input_data: bytes | None = None,
+    backend: str | None = None,
+    explain_backend: bool = False,
 ) -> None:
     cmd = [str(solver), "--input", input_path, "--output", output]
+    if backend == "gpu" and solver.name.startswith("strut_gpu"):
+        # The GPU may also drive the display; see scripts/gpu_guard.py. Host-only
+        # builds cannot touch the GPU and just report that they have no GPU target.
+        guard = Path(__file__).resolve().parent / "gpu_guard.py"
+        cmd = [sys.executable, str(guard), "--wait", "--", *cmd]
     if compute_only:
         cmd.append("--compute-only")
+    if backend:
+        cmd += ["--backend", backend]
+    if explain_backend:
+        cmd.append("--explain-backend")
     if verbose:
         print("+", " ".join(cmd))
     subprocess.run(cmd, input=input_data, env=solver_environment(), check=True)

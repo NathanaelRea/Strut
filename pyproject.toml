@@ -19,6 +19,9 @@ dev = [
     "pytest-xdist>=3.8.0",
     "ruff>=0.17.6",
 ]
+gpu = [
+    "max==26.7.0",
+]
 
 [tool.ruff]
 extend-exclude = ["docs/agent-reference"]

@@ -3,6 +3,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from scripts.mojo_target import mojo_include_args
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -99,8 +100,7 @@ def py_tz_qz_engines(tmp_path_factory):
             "run",
             "mojo",
             "build",
-            "-I",
-            str(ROOT / "src/mojo"),
+            *mojo_include_args(),
             str(ROOT / "tests/mojo/py_tz_qz_path.mojo"),
             "-o",
             str(driver),
