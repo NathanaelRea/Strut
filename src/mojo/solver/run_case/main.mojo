@@ -2938,6 +2938,28 @@ def run_case_document(
 ) raises:
     precheck_case_input_native(doc, include_recorders)
     var input = parse_case_input_native_from_source(doc, source_info, include_recorders)
+    run_typed_case(
+        input^,
+        source_info,
+        output_path,
+        profile_path,
+        case_load_us,
+        step_result,
+        backend,
+        explain_backend,
+    )
+
+
+def run_typed_case(
+    var input: CaseInput,
+    source_info: CaseSourceInfo,
+    output_path: String,
+    profile_path: String,
+    case_load_us: Int,
+    mut step_result: SessionProgress,
+    backend: String = "",
+    explain_backend: Bool = False,
+) raises:
     var supports_gpu = _supports_gpu_factorization(input.analysis)
     if input.analysis.type_tag == AnalysisTypeTag.Staged:
         supports_gpu = len(input.stages) > 0
