@@ -1,25 +1,25 @@
 # 🔥 Strut 🔥
 
-**30× faster on the 40-step mega-tall benchmark.**
+**Nonlinear structural analysis, 35x faster than OpenSees.**
 
-In a 40-step benchmark of a 160,000-DOF tall building under earthquake loading, OpenSees took 14 minutes and Strut took 26 seconds. Strut reads OpenSees Tcl scripts directly, so your existing models run unchanged.
+A 160,000-DOF tall building under earthquake loading: 5 hours in OpenSees, 8.5 minutes in Strut. Strut reads OpenSees Tcl scripts directly, so your existing models run unchanged.
 
 Strut is a finite element engine for static, transient, and modal analysis of frames, walls, shells, and soil, written in [Mojo](https://www.modular.com/mojo). It gets faster relative to OpenSees as models get larger.
 
 <!-- Regenerate after editing the table below: uv run scripts/plot_readme_benchmark.py -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-benchmark-dark.svg">
-  <img alt="Mega-tall building, 162,624 DOFs: OpenSees 845 s, Strut on 1 thread 55.7 s (15x faster), Strut on 8 threads 26.0 s (32x faster)" src="docs/images/readme-benchmark-light.svg">
+  <img alt="Mega-tall building, 162,624 DOFs: OpenSees 17,620.5 s, Strut on 1 thread 1,066.1 s (16.5x faster), Strut on 8 threads 502.3 s (35.1x faster)" src="docs/images/readme-benchmark-light.svg">
 </picture>
 
 | Model | opensees | strut (1 thread) | strut-8 (8 threads) |
 | --- | ---: | ---: | ---: |
-| Mega-tall building, 162,624 DOFs | 845.0 s | 55.7 s (**15x**) | 26.0 s (**32x**) |
-| 3D fiber frame, force-based, 1,728 DOFs | 5.38 s | 1.22 s (**4.4x**) | 0.54 s (**10x**) |
-| 3D fiber frame, displacement-based with P-Delta, 1,728 DOFs | 5.65 s | 1.30 s (**4.3x**) | 0.82 s (**6.9x**) |
-| 233 OpenSees example and validation scripts, total | 127.0 s | 48.2 s (**2.6x**) | 16.8 s (**7.6x**) |
+| Mega-tall building, 162,624 DOFs | 17,620.5 s | 1,066.1 s (**16.5x**) | 502.3 s (**35.1x**) |
+| 3D fiber frame, force-based, 1,728 DOFs | 5.406 s | 0.821 s (**6.6x**) | 0.379 s (**14.3x**) |
+| 3D fiber frame, displacement-based with P-Delta, 1,728 DOFs | 5.701 s | 0.797 s (**7.2x**) | 0.488 s (**11.7x**) |
+| 318 OpenSees example and validation scripts, total | 31.2 s | 10.9 s (**2.9x**) | 6.1 s (**5.1x**) |
 
-The chart and table show a historical OpenSees comparison. The [full benchmarks](./docs/benchmark-opensees-examples.md) also time each script end to end.
+Every case is in the [full benchmarks](./docs/benchmark-opensees-examples.md), which also time each script end to end.
 
 ## Easy as 1, 2, 3
 
