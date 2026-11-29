@@ -474,6 +474,79 @@ def _rubber_bearing_response(
     return (force^, geometry.global_tangent(basic, geometric))
 
 
+def _multi_fp_force(basic: BearingVector, ndf: Int) -> BearingVector:
+    var force = BearingVector(fill=0)
+    for i in range(2):
+        force[i] = -basic[i]
+        force[i + ndf] = basic[i]
+    return force^
+
+
+def _multi_fp_response(
+    elem: ElementInput,
+    ndf: Int,
+    u: List[Float64],
+    state_ids: List[Int],
+    offset: Int,
+    definitions: List[UniMaterialDef],
+    definition_ids: List[Int],
+    mut states: List[UniMaterialState],
+    form_tangent: Bool,
+    initial_tangent: Bool,
+    update: Bool,
+) -> Tuple[BearingVector, BearingFlatMatrix]:
+    var lateral = state_ids[offset]
+    var vertical = state_ids[offset + 1]
+    ref vertical_def = definitions[definition_ids[vertical]]
+    var external_material = elem.material_count != 0
+    if update:
+        var ux = 0.0
+        var uy = 0.0
+        if len(u) > 0:
+            ux = u[_elem_dof(elem, ndf)] - u[_elem_dof(elem, 0)]
+            uy = u[_elem_dof(elem, ndf + 1)] - u[_elem_dof(elem, 1)]
+        if external_material:
+            uniaxial_set_trial_strain_rate(
+                definitions[definition_ids[lateral]], states[lateral], ux, 0.0, 0.0
+            )
+        uniaxial_set_trial_strain_rate(vertical_def, states[vertical], uy, 0.0, 0.0)
+        var shear = states[lateral].sig_t
+        var axial = states[vertical].sig_t
+        ref history = states[lateral].bearing_history[0]
+        ref multi_fp = history.multi_fp[0]
+        if not external_material:
+            multi_fp.set_trial(ux)
+            shear = multi_fp.trial_stress
+        history.displacement[0] = ux
+        history.displacement[1] = uy
+        history.force[0] = shear * multi_fp.committed_weight
+        history.force[1] = axial
+    ref history = states[lateral].bearing_history[0]
+    var tangent = BearingFlatMatrix(fill=0)
+    if form_tangent:
+        ref multi_fp = history.multi_fp[0]
+        var lateral_stiffness: Float64
+        if external_material:
+            lateral_stiffness = uni_mat_initial_tangent(
+                definitions[definition_ids[lateral]]
+            ) if initial_tangent else states[lateral].tangent_t
+        else:
+            lateral_stiffness = multi_fp.stiffness(initial_tangent)
+        var weight = multi_fp.initial_weight if initial_tangent else multi_fp.committed_weight
+        var vertical_stiffness = uni_mat_initial_tangent(
+            vertical_def
+        ) if initial_tangent else states[vertical].tangent_t
+        var basic = [weight * lateral_stiffness, vertical_stiffness]
+        var width = 2 * ndf
+        for i in range(2):
+            var j = i + ndf
+            tangent[i * width + i] = basic[i]
+            tangent[j * width + j] = basic[i]
+            tangent[i * width + j] = -basic[i]
+            tangent[j * width + i] = -basic[i]
+    return (_multi_fp_force(history.force, ndf), tangent^)
+
+
 def bearing_response(
     elem: ElementInput,
     nodes: List[NodeInput],
@@ -491,6 +564,20 @@ def bearing_response(
     update: Bool,
     time: Float64,
 ) -> Tuple[BearingVector, BearingFlatMatrix]:
+    if elem.type == "MultiFP2d":
+        return _multi_fp_response(
+            elem,
+            ndf,
+            u,
+            state_ids,
+            offset,
+            definitions,
+            definition_ids,
+            states,
+            form_tangent,
+            initial_tangent,
+            update,
+        )
     if elem.type == "TripleFrictionPendulum":
         if update:
             _triple_pendulum_update(
@@ -590,6 +677,8 @@ def bearing_force_for_recorder(
     history: BearingHistory,
     record_local: Bool,
 ) -> List[Float64]:
+    if elem.type == "MultiFP2d":
+        return bearing_vector_to_list(_multi_fp_force(history.force, ndf), 2 * ndf)
     if elem.type == "TripleFrictionPendulum":
         return bearing_vector_to_list(_triple_pendulum_force(history.force, record_local), 12)
     var geometry = BearingGeometry(elem, nodes, ndf)

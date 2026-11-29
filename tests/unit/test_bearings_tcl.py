@@ -239,3 +239,30 @@ def test_rubber_bearing_rejects_partial_orientation(tmp_path):
         tcl_to_strut.TclToStrutError, match="six orientation components"
     ):
         tcl_to_strut.convert_tcl_to_case(path, REPO_ROOT)
+
+
+def test_multi_fp_2d_factory_forms():
+    elements = tcl_to_strut.convert_tcl_to_case(
+        FIXTURES / "elem_multi_fp_2d_cyclic.tcl", REPO_ROOT
+    )["elements"]
+    triple, materials = elements
+    assert triple["type"] == materials["type"] == "MultiFP2d"
+    assert triple["radii"] == [1, 2, 3]
+    assert triple["friction_coefficients"] == [0.02, 0.04, 0.06]
+    assert triple["vertical_stiffness"] == 20000
+    assert materials["materials"] == [1, 2]
+    assert triple["weight"] == materials["weight"] == 300
+
+
+def test_multi_fp_2d_rejects_unknown_material(tmp_path):
+    path = tmp_path / "invalid_multi_fp.tcl"
+    path.write_text(
+        "model basic -ndm 2 -ndf 2\n"
+        "node 1 0 0\nnode 2 0 0.4\n"
+        "uniaxialMaterial ENT 1 25000\n"
+        "element MultiFP2d 1 1 2 -material 2 1 300\n"
+    )
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match="MultiFP2d material 2 not found"
+    ):
+        tcl_to_strut.convert_tcl_to_case(path, REPO_ROOT)

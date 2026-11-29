@@ -16,6 +16,7 @@ from materials.fsam import FSAMInput
 from elements.catenary_cable import CatenaryCable
 from elements.bearing_state import BearingLaw, TriplePendulumParameters
 from elements.friction_model import FrictionModel, FrictionModelTag
+from elements.multi_fp_2d import MultiFP2dParameters, MultiFPGeometry
 from elements.rubber_bearing import RubberBearingParameters
 from elements.mvlem import MVLEMFiber, MVLEMGeometry
 from json_native import JsonDocument, JsonValueTag
@@ -654,6 +655,7 @@ struct ElementInput(Copyable, Movable):
     var triple_pendulum: TriplePendulumParameters
     var pendulum_friction: List[FrictionModel]
     var rubber_bearing: List[RubberBearingParameters]
+    var multi_fp: List[MultiFP2dParameters]
     var wall: MVLEMGeometry
     var wall_internal_node_start: Int
     var has_shear_dist: Bool
@@ -782,6 +784,7 @@ struct ElementInput(Copyable, Movable):
         self.triple_pendulum = TriplePendulumParameters()
         self.pendulum_friction = []
         self.rubber_bearing = []
+        self.multi_fp = []
         self.wall = MVLEMGeometry()
         self.wall_internal_node_start = -1
         self.has_shear_dist = False
@@ -1553,6 +1556,7 @@ def element_type_tag(type_name: String) -> Int:
         or type_name == "RJWatsonEqsBearing"
         or type_name == "TripleFrictionPendulum"
         or is_rubber_bearing(type_name)
+        or type_name == "MultiFP2d"
     ):
         return ElementTypeTag.Bearing
     if type_name == "twoNodeLink":
@@ -3192,6 +3196,16 @@ def parse_stage_input_from_native(
     return stage^
 
 
+def _parse_multi_fp_geometry(doc: JsonDocument, elem: Int, key: String) raises -> MultiFPGeometry:
+    var items = _json_require_key(doc, elem, key)
+    if _json_expect_array_len(doc, items, key) != 3:
+        abort("MultiFP2d requires three entries in " + key)
+    var geometry = MultiFPGeometry(fill=0)
+    for i in range(3):
+        geometry[i] = _json_number_value(doc, doc.array_item(items, i), key)
+    return geometry^
+
+
 def _parse_rubber_bearing(
     doc: JsonDocument, elem: Int, element_type: String
 ) raises -> RubberBearingParameters:
@@ -4244,6 +4258,23 @@ def parse_case_input_native_from_source(
                 doc, elem, "minFv"
             )
             parsed.triple_pendulum.tolerance = _required_material_param(doc, elem, "tol")
+        elif parsed.type == "MultiFP2d":
+            var weight = _required_material_param(doc, elem, "weight")
+            parsed.do_rayleigh = True
+            if parsed.material_count == 0:
+                parsed.multi_fp.append(
+                    MultiFP2dParameters(
+                        _parse_multi_fp_geometry(doc, elem, "radii"),
+                        _parse_multi_fp_geometry(doc, elem, "heights"),
+                        _parse_multi_fp_geometry(doc, elem, "outside_diameters"),
+                        _parse_multi_fp_geometry(doc, elem, "inside_diameters"),
+                        _parse_multi_fp_geometry(doc, elem, "friction_coefficients"),
+                        _required_material_param(doc, elem, "vertical_stiffness"),
+                        weight,
+                    )
+                )
+            else:
+                parsed.multi_fp.append(MultiFP2dParameters(weight))
         elif is_rubber_bearing(parsed.type):
             parsed.rubber_bearing.append(_parse_rubber_bearing(doc, elem, parsed.type))
         elif parsed.type_tag == ElementTypeTag.Bearing:

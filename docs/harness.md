@@ -58,6 +58,10 @@ Minimum required fields (v1.0):
     - `HDR` connects two 3D/6-DOF nodes. It takes `Gr`, `Kbulk`, `D1`, `D2`, `ts`, `tr`, `n`, `a1`, `a2`, `a3`, `b1`, `b2`, `b3`, `c1`, `c2`, `c3`, and `c4` in positional Tcl order. It accepts the same optional orientation, cavitation and geometry values as `ElastomericX`. Cavitation, buckling, and vertical stiffness variation are built into the element.
     - In live Tcl, a local bearing iteration failure returns a failed `analyze` step and restores the committed state so the script can reduce its increment and retry. The displacement-control predictor returns `-2` on a failed update. Failures within the equilibrium algorithm return `-3`.
     - Tcl bearing recorders accept `force`, `localForce`, `basicForce`, and `basicDisplacement`.
+  - `MultiFP2d` connects two 2D nodes with two or three DOFs each and uses global X for slip and global Y for axial response. Tcl also accepts `MultiFPB2d`. Both forms require `weight` for initial stiffness and use the negative of the last committed axial force to scale the trial shear response.
+    - The Tcl `-material frictionMat verticalMat W0` form takes `materials: [frictionMat, verticalMat]` and `weight`.
+    - The Tcl `-triple` form takes five three-entry arrays in positional order, represented as `radii`, `heights`, `outside_diameters`, `inside_diameters`, and `friction_coefficients`. The final Tcl arguments are `vertical_stiffness` and `weight`. The resulting lateral envelope displacements must be strictly increasing.
+    - Use a global `force` recorder for this element.
   - `MVLEM`: `{ id, type, nodes, density, c, shear_material, fibers }`.
     Each fiber contains `width`, `thickness`, `rho`, `concrete`, and `steel`.
     The element connects two 2D, 3-DOF nodes ordered vertically from bottom to top.

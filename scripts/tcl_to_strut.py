@@ -21,6 +21,8 @@ _BEARING_TYPES = {
     "ElastomericX",
     "LeadRubberX",
     "HDR",
+    "MultiFP2d",
+    "MultiFPB2d",
 }
 _SOLID_NODE_COUNTS = {
     "stdBrick": 8,
@@ -5227,6 +5229,8 @@ class TclStrutBuilder:
         ndm, ndf = int(model["ndm"]), int(model["ndf"])
         if kind == "TripleFrictionPendulum":
             return self._cmd_triple_friction_pendulum(args, ndm, ndf)
+        if kind in {"MultiFP2d", "MultiFPB2d"}:
+            return self._cmd_multi_fp_2d(args, ndm, ndf)
         if kind in {"ElastomericX", "LeadRubberX", "HDR"}:
             return self._cmd_rubber_bearing(kind, args, ndm, ndf)
         if (ndm, ndf) not in {(2, 3), (3, 6)}:
@@ -5403,6 +5407,47 @@ class TclStrutBuilder:
                 "tol": tol,
             }
         )
+        return ""
+
+    def _cmd_multi_fp_2d(self, args: tuple[str, ...], ndm: int, ndf: int) -> str:
+        if ndm != 2 or ndf not in {2, 3}:
+            raise self._error(
+                "MultiFP2d requires 2D nodes with two or three DOFs", "element", args
+            )
+        try:
+            tag, first, last = map(int, args[1:4])
+            option = args[4]
+            element = {"id": tag, "type": "MultiFP2d", "nodes": [first, last]}
+            if option == "-material" and len(args) == 8:
+                materials = list(map(int, args[5:7]))
+                for material in materials:
+                    if material not in self.materials_by_id:
+                        raise self._error(
+                            f"MultiFP2d material {material} not found", "element", args
+                        )
+                element.update(materials=materials, weight=float(args[7]))
+            elif option == "-triple" and len(args) == 22:
+                data = tuple(map(float, args[5:]))
+                fields = (
+                    "radii",
+                    "heights",
+                    "outside_diameters",
+                    "inside_diameters",
+                    "friction_coefficients",
+                )
+                for i, field in enumerate(fields):
+                    element[field] = list(data[3 * i : 3 * (i + 1)])
+                element.update(vertical_stiffness=data[15], weight=data[16])
+            else:
+                raise ValueError
+        except (IndexError, ValueError):
+            raise self._error(
+                "MultiFP2d expects tag iNode jNode followed by -material frictionMat verticalMat W0 "
+                "or -triple R1 R2 R3 h1 h2 h3 D1 D2 D3 d1 d2 d3 mu1 mu2 mu3 Kv W0",
+                "element",
+                args,
+            ) from None
+        self.elements.append(element)
         return ""
 
     def _cmd_rubber_bearing(
@@ -5959,6 +6004,19 @@ class TclStrutBuilder:
                     "masterforce": "contact_primary_force",
                     "primaryforce": "contact_primary_force",
                 }[kind.removesuffix("s")]
+            elif any(
+                element_by_id[tag]["type"] == "MultiFP2d" for tag in elements
+            ) and kind not in {
+                "force",
+                "forces",
+                "globalForce",
+                "globalForces",
+            }:
+                raise self._error(
+                    f"unsupported MultiFP2d recorder response `{kind}`",
+                    "recorder",
+                    args,
+                )
             elif kind in {"force", "forces", "globalForce", "globalForces"}:
                 rec_type = "element_force"
             elif kind in {"localForce", "localForces"}:
