@@ -81,6 +81,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** uses the integration-point recorder form.
 - **Tests:** `strut_parity_elem_ten_node_tetrahedron_cyclic` records point four with `material 4 stress` and `material 4 strain`.
 
+## SixNodeTri uses node four's coordinates on the final pressure segment
+
+- **Source:** `element/fourNodeQuad/SixNodeTri.cpp:1428–1438` computes the segment from node six to node one using node four as the geometric endpoint. Lines 1471–1475 still assign the endpoint force to node one.
+- **Effect:** nonzero boundary pressure may produce a nonzero resultant on the closed triangle. The Tcl factory also ignores incomplete optional load groups at `runtime/commands/modeling/element/plane.cpp:1231–1253`.
+- **Strut:** reproduces the closing segment and the Tcl argument handling.
+- **Tests:** `strut_parity_elem_tri6n_cyclic` uses nonzero pressure on a curved triangle.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

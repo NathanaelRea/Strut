@@ -1,4 +1,5 @@
 from elements.continuum_tetrahedron import tetrahedron_quadrature
+from elements.continuum_tri6 import tri6_shape, apply_tri6_pressure
 from std.collections import Array, List
 from dense_linalg import lu_factorize_into, lu_solve_into
 from std.math import sqrt
@@ -118,6 +119,8 @@ comptime GAUSS_3 = 0.7745966692414834
 
 
 def continuum_nodes(kind: String) -> Int:
+    if kind == "tri6n":
+        return 6
     if kind == "FourNodeTetrahedron":
         return 4
     if kind == "TenNodeTetrahedron":
@@ -235,14 +238,22 @@ def _point(
 ) -> ContinuumPoint:
     var shape: List[ContinuumVector] = []
     var jacobian = Jacobian(fill=0.0)
+    var tri6 = dim == 2 and len(coords) == 6
     for a in range(len(coords)):
-        var value = _brick_shape(r, s, t, a, len(coords)) if dim == 3 else _quadrilateral_shape(
-            r, s, a, len(coords)
-        )
+        var value: ContinuumVector
+        if tri6:
+            value = tri6_shape(r, s, a)
+        elif dim == 3:
+            value = _brick_shape(r, s, t, a, len(coords))
+        else:
+            value = _quadrilateral_shape(r, s, a, len(coords))
         shape.append(value)
         for i in range(dim):
+            var position = coords[a][axes[i]]
+            if not tri6:
+                position -= coords[0][axes[i]]
             for j in range(dim):
-                jacobian[3 * i + j] += (coords[a][axes[i]] - coords[0][axes[i]]) * value[j + 1]
+                jacobian[3 * i + j] += position * value[j + 1]
     if membrane:
         # FourNodeQuad3d uses the second node's global x coordinate in J[0,1].
         jacobian[1] += 0.25 * (1.0 + r) * (coords[1][axes[0]] - coords[1][0])
@@ -272,7 +283,12 @@ def _point(
             for j in range(dim):
                 shape[a][i + 1] += value[j + 1] * inverse[3 * j + i]
     return ContinuumPoint(
-        weight * abs(det), shape^, jacobian^, inverse^, det, ContinuumVector(r, s, t, 0.0)
+        weight * (det if tri6 else abs(det)),
+        shape^,
+        jacobian^,
+        inverse^,
+        det,
+        ContinuumVector(r, s, t, 0.0),
     )
 
 
@@ -296,6 +312,22 @@ def _points(
                     Jacobian(fill=0.0),
                     p.determinant,
                     ContinuumVector(0.0),
+                )
+            )
+        return points^
+    if kind == "tri6n":
+        var low = 1.0 / 6.0
+        var high = 2.0 / 3.0
+        for gp in range(3):
+            points.append(
+                _point(
+                    coords,
+                    axes,
+                    dim,
+                    high if gp == 0 else low,
+                    high if gp == 1 else low,
+                    0.0,
+                    thickness * low,
                 )
             )
         return points^
@@ -844,8 +876,10 @@ def prepare_continuum(
             average[a] += point.weight * point.shape[a]
     for a in range(count):
         average[a] /= volume
-    var center = points[0].copy()
-    if ssp or enhanced:
+    var center: ContinuumPoint
+    if kind == "FourNodeTetrahedron" or kind == "TenNodeTetrahedron" or kind == "tri6n":
+        center = points[0].copy()
+    else:
         center = _point(coords, axes, dim, 0.0, 0.0, 0.0, 1.0)
     if ssp_quad:
         volume = 4.0 * thickness * center.determinant
@@ -898,7 +932,10 @@ def prepare_continuum(
                 force[row] = weight * body[d]
                 lumped[row] = weight * density
     if pressure != 0.0:
-        _apply_quad_pressure(force, coords, axes, ndf, pressure)
+        if kind == "tri6n":
+            apply_tri6_pressure(force, coords, pressure)
+        else:
+            _apply_quad_pressure(force, coords, axes, ndf, pressure)
     for i in range(1 if ssp else len(points)):
         var point = center.copy() if ssp else points[i].copy()
         var B = _zeros(components * width)

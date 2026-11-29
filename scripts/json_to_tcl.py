@@ -2332,6 +2332,7 @@ def main():
                     line += f" -mass {mass}"
                 f.write(line + "\n")
             elif elem["type"] in {
+                "tri6n",
                 "FourNodeTetrahedron",
                 "TenNodeTetrahedron",
                 "stdBrick",

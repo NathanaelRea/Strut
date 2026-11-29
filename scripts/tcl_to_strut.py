@@ -41,6 +41,7 @@ _BEARING_TYPES = {
     "MultiFPB2d",
 }
 _SOLID_NODE_COUNTS = {
+    "tri6n": 6,
     "FourNodeTetrahedron": 4,
     "TenNodeTetrahedron": 10,
     "stdBrick": 8,
@@ -56,6 +57,7 @@ _SOLID_NODE_COUNTS = {
     "quad3d": 4,
 }
 _SOLID_INTEGRATION_POINTS = {
+    "tri6n": 3,
     "FourNodeTetrahedron": 1,
     "TenNodeTetrahedron": 4,
     "stdBrick": 8,
@@ -5227,15 +5229,19 @@ class TclStrutBuilder:
                 material, formulation, thickness, *extra = options
                 keys = ("body_x", "body_y")
             else:
-                if len(options) not in (
-                    {3} if element_type == "enhancedQuad" else {3, 7}
-                ):
+                expected = {3} if element_type == "enhancedQuad" else {3, 7}
+                if element_type == "tri6n":
+                    # The Tcl factory ignores a partial optional group.
+                    expected.update({4, 5, 6})
+                if len(options) not in expected:
                     raise self._error(
                         f"invalid material or load arguments for {element_type}",
                         "element",
                         args,
                     )
                 thickness, formulation, material, *extra = options
+                if element_type == "tri6n" and len(extra) < 4:
+                    extra = []
                 keys = ("pressure", "rho", "body_x", "body_y")
             element.update(
                 material=int(material),

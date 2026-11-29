@@ -2288,7 +2288,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             elif material.pimy_index >= 0 or material.pdmy_index >= 0:
                 if material.type == "InitialStateAnalysisWrapper" or not (
                     (
-                        elem.type == "SSPquad"
+                        (elem.type == "SSPquad" or elem.type == "tri6n")
                         and elem.formulation == "PlaneStrain"
                         and material.soil_dimensions == 2
                     )
