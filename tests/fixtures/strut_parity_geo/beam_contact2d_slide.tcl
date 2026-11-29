@@ -63,7 +63,10 @@ constraints Transformation
 numberer RCM
 system BandGeneral
 test NormDispIncr 1.0e-10 50
-algorithm KrylovNewton
+# Newton, not KrylovNewton: under LoadControl the stick/slip switch at the 32 -> 24
+# unload makes KrylovNewton's OpenSees path depend on the OpenBLAS kernel (AVX2
+# runners fail to converge after 8 steps, AVX-512 runners finish all 18).
+algorithm Newton
 integrator LoadControl 0.25
 analysis Static
 
