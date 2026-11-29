@@ -1630,6 +1630,7 @@ def element_type_tag(type_name: String) -> Int:
         or type_name == "ShellDKGT"
         or type_name == "ShellDKGQ"
         or type_name == "ShellNLDKGQ"
+        or type_name == "ShellNLDKGT"
         or type_name == "ShellMITC9"
         or type_name == "ASDShellQ4"
     ):

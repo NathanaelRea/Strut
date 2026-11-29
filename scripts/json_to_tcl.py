@@ -2373,6 +2373,7 @@ def main():
                 "ShellDKGT",
                 "ShellDKGQ",
                 "ShellNLDKGQ",
+                "ShellNLDKGT",
                 "ShellMITC9",
                 "ASDShellQ4",
             }:

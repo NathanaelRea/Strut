@@ -619,6 +619,7 @@ def run_case_input(
                 runtime_metrics,
                 step_result,
                 transient_state,
+                committed_rayleigh=rayleigh_beta_k_comm != 0.0,
             )
         elif (
             integrator_tag == IntegratorTypeTag.DisplacementControl
@@ -730,6 +731,7 @@ def run_case_input(
                 runtime_metrics,
                 step_result,
                 transient_state,
+                committed_rayleigh=rayleigh_beta_k_comm != 0.0,
             )
         else:
             abort("unsupported static_nonlinear integrator: " + integrator_type)
@@ -1679,6 +1681,7 @@ def run_case_input(
                         load_control_step,
                         load_control_iterations,
                         stage_plain_loads,
+                        committed_rayleigh=stage_rayleigh_beta_k_comm != 0.0,
                     )
                     load_control_time = completed[0]
                     load_control_step = completed[1]
@@ -1820,6 +1823,7 @@ def run_case_input(
                         runtime_metrics,
                         step_result,
                         transient_state,
+                        committed_rayleigh=stage_rayleigh_beta_k_comm != 0.0,
                     )
                     replay_time = stage_final_pattern_scale
                     if (

@@ -882,6 +882,7 @@ def run_static_nonlinear_load_control(
     previous_step_size: Float64 = 0.0,
     previous_iterations: Int = -1,
     additional_plain_loads: List[PlainPatternLoads] = [],
+    committed_rayleigh: Bool = False,
 ) raises -> Tuple[Float64, Float64, Int]:
     var bearing_state_ids = bearing_history_state_ids(
         typed_elements, two_node_link_elem_indices, elem_uniaxial_offsets, elem_uniaxial_state_ids
@@ -2345,6 +2346,16 @@ def run_static_nonlinear_load_control(
                     frame_uniaxial_commit_all,
                     commit_start_us,
                 )
+            if committed_rayleigh:
+                shell_cache.shell.refresh_nldkgt_commit_sections(
+                    shell_elem_indices,
+                    u,
+                    elem_dof_offsets,
+                    elem_dof_pool,
+                    layered_shell_section_defs,
+                    uniaxial_defs,
+                    uniaxial_states,
+                )
             _uniaxial_commit_active_states(uniaxial_states, elem_uniaxial_state_ids)
             shell_cache.commit()
             force_beam_column3d_scratch.commit_corotational()
@@ -3027,6 +3038,7 @@ def run_static_nonlinear_displacement_control(
     mut runtime_metrics: RuntimeProfileMetrics,
     mut session: SessionProgress,
     committed_motion: TransientState,
+    committed_rayleigh: Bool = False,
 ) raises -> Float64:
     var bearing_state_ids = bearing_history_state_ids(
         typed_elements, two_node_link_elem_indices, elem_uniaxial_offsets, elem_uniaxial_state_ids
@@ -5066,6 +5078,16 @@ def run_static_nonlinear_displacement_control(
                     "O",
                     frame_uniaxial_commit_all,
                     commit_start_us,
+                )
+            if committed_rayleigh:
+                shell_cache.shell.refresh_nldkgt_commit_sections(
+                    shell_elem_indices,
+                    u,
+                    elem_dof_offsets,
+                    elem_dof_pool,
+                    layered_shell_section_defs,
+                    uniaxial_defs,
+                    uniaxial_states,
                 )
             _uniaxial_commit_active_states(uniaxial_states, elem_uniaxial_state_ids)
             shell_cache.commit()

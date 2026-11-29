@@ -616,7 +616,9 @@ def _replace_nldkgq_initial_stiffness(
         if entry.nonlinear_index < 0:
             continue
         var offset = elem_dof_offsets[e]
-        for i in range(SHELL4_DOFS):
+        var dof_count = entry.dof_count
+        var matrix_size = dof_count * dof_count
+        for i in range(dof_count):
             displacement[i] = u[elem_dof_pool[offset + i]]
         _ = kernel.evaluate_special[True](
             entry,
@@ -637,10 +639,10 @@ def _replace_nldkgq_initial_stiffness(
                 Pointer(to=force[0]),
                 Pointer(to=scratch[0]),
             )
-        for i in range(SHELL4_MATRIX_SIZE):
+        for i in range(matrix_size):
             current[i] = initial[i] - current[i]
         mats.assembler.add_element_matrix_borrowed(
-            e, elem_free_pool, offset, SHELL4_DOFS, Pointer(to=current[0]), SHELL4_MATRIX_SIZE
+            e, elem_free_pool, offset, dof_count, Pointer(to=current[0]), matrix_size
         )
     swap(mats.assembler.values, mats.k_init)
     swap(mats.assembler.support_values, mats.support_k_init)
@@ -3715,6 +3717,14 @@ def run_transient_nonlinear(
                         constraints_end_us,
                     )
 
+            if need_comm_tangent and len(shell_cache.shell.nonlinear) > 0:
+                # OpenSees commits node positions before Element::commitState
+                # requests Kc. ShellNLDKGT then sees a zero nodal increment.
+                for i in range(len(shell_cache.shell.nonlinear)):
+                    ref state = shell_cache.shell.nonlinear[i]
+                    if state.node_count == 3:
+                        state.evaluating_committed_tangent = True
+                        reaction_internal_current = False
             if refresh_accepted_state and not reaction_internal_current:
                 if do_profile:
                     var t_asm_post_start = Int(perf_counter_ns())
@@ -3810,6 +3820,9 @@ def run_transient_nonlinear(
                         frame_assemble_stiffness,
                         asm_end_us,
                     )
+                if need_comm_tangent:
+                    for i in range(len(shell_cache.shell.nonlinear)):
+                        shell_cache.shell.nonlinear[i].evaluating_committed_tangent = False
                 converged = not bearing_update_failed(bearing_state_ids, uniaxial_states)
 
         if not converged:

@@ -115,6 +115,46 @@ struct ShellAssemblyCache(Movable):
         for i in range(len(self.corotational)):
             self.corotational[i].commit()
 
+    def refresh_nldkgt_commit_sections(
+        mut self,
+        indices: List[Int],
+        u: List[Float64],
+        dof_offsets: List[Int],
+        dof_pool: List[Int],
+        sections: List[LayeredShellSectionDef],
+        definitions: List[UniMaterialDef],
+        mut states: List[UniMaterialState],
+    ):
+        if len(self.nonlinear) == 0:
+            return
+        for e in indices:
+            ref entry = self.entries[self.entry_by_element[e]]
+            if entry.nonlinear_index < 0 or entry.dof_count != 18:
+                continue
+            ref state = self.nonlinear[entry.nonlinear_index]
+            for d in range(entry.dof_count):
+                state.trial_u[d] = u[dof_pool[dof_offsets[e] + d]]
+            state.trial_e = state.committed_e.copy()
+            if entry.section < 0:
+                continue
+            ref section = sections[entry.section]
+            var stress = Array[Float64, 8](fill=0.0)
+            var tangent = Array[Float64, 64](fill=0.0)
+            for gp in range(4):
+                layered_shell_set_trial_from_offset[False](
+                    section,
+                    definitions.unsafe_ptr(),
+                    states.unsafe_ptr().unsafe_offset(
+                        entry.state_offset + gp * len(section.rebars)
+                    ),
+                    self.concrete_states.unsafe_ptr().unsafe_offset(
+                        entry.concrete_offset + gp * len(section.concretes)
+                    ),
+                    Pointer(to=state.trial_e[8 * gp]),
+                    Pointer(to=stress[0]),
+                    Pointer(to=tangent[0]),
+                )
+
     def revert_trial(mut self):
         for i in range(len(self.nonlinear)):
             self.nonlinear[i].revert()
@@ -162,7 +202,7 @@ struct ShellAssemblyCache(Movable):
                 concrete_state_count += 4 * len(
                     layered_sections[section_index[elements[e].section]].concretes
                 )
-            if elements[e].type != "ShellNLDKGQ":
+            if elements[e].type != "ShellNLDKGQ" and elements[e].type != "ShellNLDKGT":
                 if (
                     elements[e].type != "ASDShellQ4"
                     and sections[elements[e].section].type == "LayeredShellSection"
@@ -250,7 +290,11 @@ struct ShellAssemblyCache(Movable):
             if elem.type != "ASDShellQ4" and sec.type == "LayeredShellSection":
                 ref definition = layered_sections[section_index[elem.section]]
                 self.work.plan.append(32 + 8 * (len(definition.concretes) + len(definition.rebars)))
-            elif elem.type == "ShellNLDKGQ" or elem.type == "ASDShellQ4":
+            elif (
+                elem.type == "ShellNLDKGQ"
+                or elem.type == "ShellNLDKGT"
+                or elem.type == "ASDShellQ4"
+            ):
                 self.work.plan.append(128)
             else:
                 self.work.plan.append(8)
@@ -271,7 +315,7 @@ struct ShellAssemblyCache(Movable):
                 z = [n1.z, n2.z, n3.z]
             var is_discrete_kirchhoff = elem.type == "ShellDKGT" or elem.type == "ShellDKGQ"
             var nonlinear_index = -1
-            if elem.type == "ShellNLDKGQ":
+            if elem.type == "ShellNLDKGQ" or elem.type == "ShellNLDKGT":
                 nonlinear_index = len(self.nonlinear)
                 var state = ShellNLDKGQState(x, y, z)
                 if sec.type != "LayeredShellSection":

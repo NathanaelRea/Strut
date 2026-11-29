@@ -461,6 +461,7 @@ def _element_supports_linear_transient_fast_path(
         or (
             elem.type_tag == ElementTypeTag.Shell
             and elem.type != "ShellNLDKGQ"
+            and elem.type != "ShellNLDKGT"
             and (elem.type != "ASDShellQ4" or elem.geom_tag != GeomTransfTag.Corotational)
         )
     ):
@@ -2375,7 +2376,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             if ndm != 3 or ndf != 6:
                 abort("shell requires ndm=3, ndf=6")
             var expected_nodes = 3 if elem.type == "ShellDKGT" else 4
-            if elem.type == "ShellMITC9":
+            if elem.type == "ShellNLDKGT":
+                expected_nodes = 3
+            elif elem.type == "ShellMITC9":
                 expected_nodes = 9
             if elem.node_count != expected_nodes:
                 abort("incorrect node count for shell element")

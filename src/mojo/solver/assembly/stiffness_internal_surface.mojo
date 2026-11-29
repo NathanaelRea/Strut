@@ -79,6 +79,9 @@ struct _ShellComputeData(ImplicitlyCopyable):
                     force,
                     scratch,
                 )
+            comptime if tangent:
+                if entry.dof_count != SHELL4_DOFS:
+                    compact_shell_matrix(matrix, entry.dof_count)
             return True
         if entry.corotational_index >= 0:
             var local = Array[Float64, SHELL4_DOFS](fill=0.0)

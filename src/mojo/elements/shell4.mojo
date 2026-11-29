@@ -398,6 +398,7 @@ def shell4_layered_stiffness_and_residual[
     tangent: Bool,
     incremental: Bool = False,
     include_geometric_tangent: Bool = incremental,
+    nodewise_quadratic: Bool = False,
 ](
     sec_def: LayeredShellSectionDef,
     uniaxial_defs: Pointer[UniMaterialDef, _],
@@ -434,6 +435,21 @@ def shell4_layered_stiffness_and_residual[
 
             comptime if incremental:
                 strain[unsafe_offset=row] += committed_strain[unsafe_offset=gp * 8 + row]
+
+        comptime if nodewise_quadratic:
+            var bg = geometric.unsafe_offset(gp * 2 * SHELL4_DOFS)
+            for node in range(3):
+                var gx = 0.0
+                var gy = 0.0
+                for axis in range(6):
+                    var col = 6 * node + axis
+                    gx += bg[unsafe_offset=col] * u[unsafe_offset=col]
+                    gy += bg[unsafe_offset=SHELL4_DOFS + col] * u[unsafe_offset=col]
+                strain[unsafe_offset=0] += 0.5 * gx * gx
+                strain[unsafe_offset=1] += 0.5 * gy * gy
+                strain[unsafe_offset=2] += gx * gy
+        comptime if incremental:
+            for row in range(8):
                 trial_strain[unsafe_offset=gp * 8 + row] = strain[unsafe_offset=row]
         layered_shell_set_trial_from_offset[tangent](
             sec_def,

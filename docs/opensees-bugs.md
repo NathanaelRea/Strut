@@ -39,6 +39,20 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** reproduced.
 - **Tests:** `strut_parity_analysis_arc_length1_line_search_probe` and the other `ArcLength1` cases pass.
 
+## ShellNLDKGT uses different kinematics for initial and current stiffness
+
+- **Source:** `element/shell/ShellNLDKGT.cpp:941–963` and `:1535–1555` use opposite orientations for the initial and current frame transformations. The current path clears the quadratic strain increment at `:1657`, while the initial path retains it at `:1054–1059`.
+- **Effect:** initial stiffness can use a different frame and section trial strain from the current stiffness. The current tangent still includes the initial-stress term at `:1770–1783`.
+- **Strut:** reproduces the separate transformations and strain increments.
+- **Tests:** `strut_parity_elem_shell_nldkgt_nonlinear` covers the current tangent during cyclic and transient analysis.
+
+## ShellNLDKGT's committed Rayleigh tangent overwrites the trial strain
+
+- **Source:** `domain/domain/Domain.cpp:2154–2168` commits the nodes first. `element/Element.cpp:81–85` and `element/shell/ShellNLDKGT.cpp:436–455` evaluate the tangent for committed Rayleigh damping before committing the shell's trial section strain.
+- **Effect:** the tangent re-evaluation sees zero displacement increment and replaces the current trial strain with the previous committed strain, changing the material history when `betaKcomm` is active.
+- **Strut:** reproduces the node-first ordering in the static and transient accepted-step paths.
+- **Tests:** the transient phase of `strut_parity_elem_shell_nldkgt_nonlinear` applies `betaKcomm`.
+
 ## ShellMITC9 whole-element section recorder changes vector size
 
 - **Source:** `element/shell/ShellMITC9.cpp:481–506` allocates 72 response entries for `stresses` and `strains`. Lines 518–556 pass back an 84-entry vector with 72 entries filled.
