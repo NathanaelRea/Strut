@@ -67,7 +67,17 @@ integrator LoadControl 1
 analysis Static
 initialize
 analyze 1
+set recorded [open disp.out]
+set prefix [read $recorded]
+if {[llength $prefix] != 2 || abs([lindex $prefix 1] - 0.1) > 1e-12} {
+    error "wrong recorder history before explicit record"
+}
 record
+set row [read $recorded]
+close $recorded
+if {[llength $row] != 1 || abs([lindex $row 0] - 0.1) > 1e-12} {
+    error "live recorder missed the explicit sample at the same committed step"
+}
 analyze 1
 record
 """,
