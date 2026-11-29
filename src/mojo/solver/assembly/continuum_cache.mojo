@@ -7,6 +7,8 @@ from elements.continuum import (
     isotropic_continuum_tangent,
     prepare_continuum,
 )
+from materials.fluid_solid_porous import FluidSolidPorousPoint
+from materials.multi_yield import SoilVector
 from materials.elastic_cross_anisotropic import cross_anisotropic_tangent
 from materials.pressure_depend_multi_yield import (
     PressureDependMultiYieldDef,
@@ -122,14 +124,25 @@ struct ContinuumAssemblyCache(Movable):
                 ref definition = pimy[mat.pimy_index]
                 var initial = PressureIndependMultiYieldState(definition).initial_tangent()
                 tangent = continuum_soil_tangent(initial, components)
-                soil = ContinuumSoil(elem.material, 0, definition.copy(), None, [], [])
+                soil = ContinuumSoil(
+                    elem.material, 0, definition.copy(), None, [], [], [], -1, 0, 0.0, 101.0
+                )
             elif mat.pdmy_index >= 0:
                 ref definition = pdmy[mat.pdmy_index]
                 var initial = PressureDependMultiYieldState(definition)
                 tangent = continuum_soil_tangent(
                     initial.tangent(definition, 0, 3, initial=True), components
                 )
-                soil = ContinuumSoil(elem.material, 0, None, definition.copy(), [], [])
+                soil = ContinuumSoil(
+                    elem.material, 0, None, definition.copy(), [], [], [], -1, 0, 0.0, 101.0
+                )
+            if mat.type == "FluidSolidPorous" and soil:
+                ref wrapped = soil.value()
+                wrapped.material = mat.base_material
+                wrapped.porous_material = elem.material
+                wrapped.porous_bulk = mat.porous_bulk
+                wrapped.porous_atmospheric = mat.porous_atmospheric
+                wrapped.porous = [FluidSolidPorousPoint()]
             var density = elem.quad_density if elem.quad_density != 0.0 else mat.rho
             var body = ContinuumVector(
                 elem.quad_body_x, elem.quad_body_y, elem.continuum_body_z, 0.0
@@ -166,6 +179,28 @@ struct ContinuumAssemblyCache(Movable):
             ref soil = self.entries[i].element.soil
             if soil and soil.value().material == material:
                 soil.value().stage = stage
+            elif soil and soil.value().porous_material == material:
+                soil.value().porous_stage = stage
+
+    def liquefied_spring_soil_stress(
+        mut self, element: Int, updated: Bool, u: List[Float64]
+    ) -> Float64:
+        ref entry = self.entries[self.index_by_element[element]]
+        if not entry.element.soil or len(entry.element.soil.value().porous) != 1:
+            abort("liquefied spring requires FluidSolidPorous for SSPquad")
+        if updated:
+            _ = entry.element.evaluate_soil(entry.gather(u), False)
+        ref soil = entry.element.soil.value()
+        var stress = (
+            soil.independent[0]
+            .stress_t.vector() if soil.pimy else soil.dependent[0]
+            .stress_t.vector()
+        )
+        var pressure = soil.porous[0].pressure
+        if soil.porous_stage != 0:
+            stress[0] += pressure
+            stress[1] += pressure
+        return 0.5 * ((2.0 / 3.0) * stress[0] + (1.0 / 3.0) * stress[1] - pressure)
 
     def contains(self, index: Int) -> Bool:
         return (

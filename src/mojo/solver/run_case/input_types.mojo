@@ -374,6 +374,8 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var pdmy_index: Int
     var soil_dimensions: Int
     var base_material: Int
+    var porous_bulk: Float64
+    var porous_atmospheric: Float64
     var angle: Float64
     var gmod: Float64
     var contact_parameters: Array[Float64, 4]
@@ -458,6 +460,8 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.pdmy_index = -1
         self.soil_dimensions = 0
         self.base_material = -1
+        self.porous_bulk = 0.0
+        self.porous_atmospheric = 101.0
         self.angle = 0.0
         self.gmod = 0.0
         self.contact_parameters = Array[Float64, 4](fill=0.0)
@@ -540,6 +544,8 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.pdmy_index = copy.pdmy_index
         self.soil_dimensions = copy.soil_dimensions
         self.base_material = copy.base_material
+        self.porous_bulk = copy.porous_bulk
+        self.porous_atmospheric = copy.porous_atmospheric
         self.angle = copy.angle
         self.gmod = copy.gmod
         self.contact_parameters = copy.contact_parameters.copy()
@@ -2324,6 +2330,22 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
         var definition = UniMaterialDef(UniMaterialTypeTag.Steel4, values[1], 0.0, 0.0, 0.0)
         definition.parameters = ArcPointer(values^)
         return definition^
+    if kind == "PyLiq1" or kind == "TzLiq1":
+        var is_py = kind == "PyLiq1"
+        return UniMaterialDef(
+            UniMaterialTypeTag.PyLiq1 if is_py else UniMaterialTypeTag.TzLiq1,
+            _required_material_param(doc, params, "soilType" if is_py else "tzType"),
+            _required_material_param(doc, params, "pult" if is_py else "tult"),
+            _required_material_param(doc, params, "y50" if is_py else "z50"),
+            _required_material_param(doc, params, "Cd") if is_py else 0.0,
+            _required_material_param(doc, params, "c"),
+            _required_material_param(doc, params, "pRes") if is_py else 0.0,
+            Float64(_json_get_int(doc, params, "solidElem1", -1)),
+            Float64(_json_get_int(doc, params, "solidElem2", -1)),
+            Float64(_json_get_int(doc, params, "timeSeries", -1)),
+            0.0,
+            0.0,
+        )
     if kind == "PySimple3":
         return UniMaterialDef(
             UniMaterialTypeTag.PySimple3,
@@ -4015,6 +4037,13 @@ def parse_case_input_native_from_source(
                     )
                 if parsed.contact_parameters[1] <= 0.0:
                     abort("ContactMaterial2D requires positive tangential stiffness")
+            if parsed.type == "FluidSolidPorous":
+                parsed.base_material = _json_get_int(doc, params, "material", -1)
+                parsed.soil_dimensions = _json_get_int(doc, params, "nd", 0)
+                parsed.porous_bulk = max(0.0, _required_material_param(doc, params, "bulkModulus"))
+                parsed.porous_atmospheric = _json_get_float(doc, params, "atmPressure", 101.0)
+                case_input.materials.append(parsed^)
+                continue
             if parsed.type == "InitialStateAnalysisWrapper":
                 parsed.base_material = _json_get_int(doc, params, "material", -1)
                 parsed.soil_dimensions = _json_get_int(doc, params, "nd", 2)
@@ -4146,6 +4175,8 @@ def parse_case_input_native_from_source(
                 or parsed.type == "Steel4"
                 or parsed.type == "BoucWen"
                 or parsed.type == "PySimple3"
+                or parsed.type == "PyLiq1"
+                or parsed.type == "TzLiq1"
                 or parsed.type == "SelfCentering"
                 or parsed.type == "HystereticSM"
                 or parsed.type == "IMKBilin"

@@ -234,6 +234,8 @@ struct UniMaterialTypeTag:
     comptime IMKPinching = 40
     comptime PySimple2 = 41
     comptime PySimple3 = 42
+    comptime PyLiq1 = 43
+    comptime TzLiq1 = 44
 
 
 struct NonlinearAlgorithmMode:

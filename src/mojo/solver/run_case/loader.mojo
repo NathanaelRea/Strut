@@ -1129,8 +1129,22 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
     typed_materials_by_id.resize(len(materials), MaterialInput())
     for i in range(len(materials)):
         typed_materials_by_id[i] = materials[i]
+    var porous_atmospheric = 101.0
+    for material in materials:
+        if material.type == "FluidSolidPorous":
+            porous_atmospheric = material.porous_atmospheric
     for i in range(len(materials)):
         ref wrapper = typed_materials_by_id[i]
+        if wrapper.type == "FluidSolidPorous":
+            if wrapper.base_material < 0 or wrapper.soil_dimensions != 2:
+                abort("FluidSolidPorous requires a 2D multi-yield soil material")
+            ref base = materials[wrapper.base_material]
+            if base.soil_dimensions != 2 or (base.pimy_index < 0 and base.pdmy_index < 0):
+                abort("FluidSolidPorous requires a 2D multi-yield soil material")
+            wrapper.pimy_index = base.pimy_index
+            wrapper.pdmy_index = base.pdmy_index
+            wrapper.rho = base.rho
+            wrapper.porous_atmospheric = porous_atmospheric
         if wrapper.type == "InitialStateAnalysisWrapper":
             if wrapper.base_material < 0 or wrapper.soil_dimensions != 2:
                 abort("InitialStateAnalysisWrapper requires a 2D multi-yield soil material")
@@ -1512,6 +1526,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "Steel4"
             or mat_type == "BoucWen"
             or mat_type == "PySimple3"
+            or mat_type == "PyLiq1"
+            or mat_type == "TzLiq1"
             or mat_type == "SelfCentering"
             or mat_type == "HystereticSM"
             or mat_type == "IMKBilin"
@@ -1529,6 +1545,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "PressureDependMultiYield"
             or mat_type == "PressureDependMultiYield02"
             or mat_type == "InitialStateAnalysisWrapper"
+            or mat_type == "FluidSolidPorous"
             or mat_type == "ContactMaterial2D"
             or mat_type == "PlaneStressUserMaterial"
             or mat_type == "ConcreteS"
@@ -1706,6 +1723,24 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         elem_ids[i] = eid
         _ensure_id_slot(elem_id_to_index, eid)
         elem_id_to_index[eid] = i
+
+    for i in range(len(uniaxial_defs)):
+        ref definition = uniaxial_defs[i]
+        if (
+            definition.mat_type == UniMaterialTypeTag.PyLiq1
+            or definition.mat_type == UniMaterialTypeTag.TzLiq1
+        ):
+            if definition.p8 < 0.0:
+                definition.p6 = Float64(
+                    _remap_compact_index_or_abort(
+                        Int(definition.p6), elem_id_to_index, "adjacent soil element"
+                    )
+                )
+                definition.p7 = Float64(
+                    _remap_compact_index_or_abort(
+                        Int(definition.p7), elem_id_to_index, "adjacent soil element"
+                    )
+                )
 
     for i in range(elem_count):
         var elem = typed_elements[i].copy()
@@ -2245,8 +2280,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             if elem.material < 0 or elem.material >= len(typed_materials_by_id):
                 abort("u-p quadrilateral material not found")
             ref mat = typed_materials_by_id[elem.material]
-            if mat.type == "InitialStateAnalysisWrapper":
-                abort("InitialStateAnalysisWrapper requires a fourNodeQuad")
+            if mat.type == "InitialStateAnalysisWrapper" or mat.type == "FluidSolidPorous":
+                abort(mat.type + " requires a displacement-based quadrilateral")
             if mat.type != "ElasticIsotropic" and mat.pimy_index < 0 and mat.pdmy_index < 0:
                 abort("u-p quadrilateral requires ElasticIsotropic or a supported soil material")
             if mat.type != "ElasticIsotropic" and mat.soil_dimensions != 2:
@@ -3037,6 +3072,17 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         elem_uniaxial_state_ids.append(state_id)
 
     var shell_cache = SurfaceAssemblyCache()
+    for definition in uniaxial_defs:
+        if (
+            definition.mat_type == UniMaterialTypeTag.PyLiq1
+            or definition.mat_type == UniMaterialTypeTag.TzLiq1
+        ):
+            shell_cache.has_liquefied_springs = True
+            if definition.p8 >= 0.0 and not shell_cache.has_liq_stress_series:
+                shell_cache.liq_time_series = input.time_series.copy()
+                shell_cache.liq_series_values = input.time_series_values.copy()
+                shell_cache.liq_series_times = input.time_series_times.copy()
+                shell_cache.has_liq_stress_series = True
     for e in range(len(typed_elements)):
         if typed_elements[e].type_tag == ElementTypeTag.SFIMVLEM:
             shell_cache.sfi_wall_indices.append(e)

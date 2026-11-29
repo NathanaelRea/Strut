@@ -381,6 +381,7 @@ def _material_dependency_ids(material):
         "PlateFiber",
         "PlateFromPlaneStress",
         "PlateRebar",
+        "FluidSolidPorous",
     }:
         dep_id = params.get("material")
         if isinstance(dep_id, int):
@@ -986,16 +987,17 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
                 f.write(
                     f"recorder Node {precision_flag}-file {filename} {sampling}-node {node_id} -dof {' '.join(str(d) for d in dofs)} disp\n"
                 )
-        elif rec_type == "node_acceleration":
+        elif rec_type in {"node_velocity", "node_acceleration"}:
             dofs = rec["dofs"]
-            output = rec.get("output", "node_accel")
+            response = "vel" if rec_type == "node_velocity" else "accel"
+            output = rec.get("output", f"node_{response}")
             time_series_flag = ""
             if "time_series" in rec:
                 time_series_flag = f"-timeSeries {int(rec['time_series'])} "
             for node_id in rec["nodes"]:
                 filename = f"{output}_node{node_id}.out"
                 f.write(
-                    f"recorder Node {precision_flag}-file {filename} {sampling}{time_series_flag}-node {node_id} -dof {' '.join(str(d) for d in dofs)} accel\n"
+                    f"recorder Node {precision_flag}-file {filename} {sampling}{time_series_flag}-node {node_id} -dof {' '.join(str(d) for d in dofs)} {response}\n"
                 )
         elif rec_type == "element_force":
             output = rec.get("output", "element_force")
@@ -1259,6 +1261,30 @@ def main():
                     raise ValueError(f"mass node {node_id} not found")
                 f.write(f"mass {node_id} {' '.join(str(v) for v in vec)}\n")
 
+        ts_list = _normalize_time_series(data.get("time_series"))
+        effective_stress_tags = {
+            mat["params"]["timeSeries"]
+            for mat in materials.values()
+            if mat["type"] in {"PyLiq1", "TzLiq1"} and "timeSeries" in mat["params"]
+        }
+        early_ts_tags = set()
+        if effective_stress_tags:
+            analysis_cfg = data.get("analysis", {})
+            material_series = ts_list + [
+                ts
+                for stage in analysis_cfg.get("stages", [])
+                for ts in _normalize_time_series(stage.get("time_series"))
+            ]
+            for ts in material_series:
+                tag = ts["tag"]
+                if tag in effective_stress_tags and tag not in early_ts_tags:
+                    _emit_time_series(f, ts, case_dir, data)
+                    early_ts_tags.add(tag)
+            if effective_stress_tags - early_ts_tags:
+                raise ValueError(
+                    "liquefied spring effective stress time series was not found"
+                )
+
         # Materials (Elastic/Steel01/Steel02/Concrete01/Concrete02 uniaxial or ElasticIsotropic)
         for mat in _ordered_materials(materials):
             params = mat["params"]
@@ -1511,6 +1537,20 @@ def main():
                 E0 = params["E0"]
                 b = params["b"]
                 f.write(f"uniaxialMaterial {mat['type']} {mat['id']} {fy} {E0} {b}\n")
+            elif mat["type"] in {"PyLiq1", "TzLiq1"}:
+                names = (
+                    ("soilType", "pult", "y50", "Cd", "c", "pRes")
+                    if mat["type"] == "PyLiq1"
+                    else ("tzType", "tult", "z50", "c")
+                )
+                values = [params[name] for name in names]
+                if "timeSeries" in params:
+                    values.extend(("-timeSeries", params["timeSeries"]))
+                else:
+                    values.extend((params["solidElem1"], params["solidElem2"]))
+                f.write(
+                    f"uniaxialMaterial {mat['type']} {mat['id']} {' '.join(map(str, values))}\n"
+                )
             elif mat["type"] == "PySimple3":
                 values = [params[name] for name in ("pult", "pyield", "ke", "C")]
                 if "dashpot" in params:
@@ -1689,6 +1729,13 @@ def main():
                     f.write(
                         f"uniaxialMaterial ViscousDamper {mat['id']} {K} {C} {alpha}\n"
                     )
+            elif mat["type"] == "FluidSolidPorous":
+                values = [params[name] for name in ("nd", "material", "bulkModulus")]
+                if "atmPressure" in params:
+                    values.append(params["atmPressure"])
+                f.write(
+                    f"nDMaterial FluidSolidPorous {mat['id']} {' '.join(map(str, values))}\n"
+                )
             elif mat["type"] == "ElasticIsotropic":
                 E = params["E"]
                 nu = params["nu"]
@@ -2098,11 +2145,11 @@ def main():
             )
             next_int_tag += 1
 
-        ts_tags = set()
-        ts_list = _normalize_time_series(data.get("time_series"))
+        ts_tags = set(early_ts_tags)
         for ts in ts_list:
-            _emit_time_series(f, ts, case_dir, data)
-        ts_tags = {ts["tag"] for ts in ts_list}
+            if ts["tag"] not in early_ts_tags:
+                _emit_time_series(f, ts, case_dir, data)
+                ts_tags.add(ts["tag"])
 
         for damping in _normalize_dampings(data.get("dampings")):
             _emit_damping(f, damping)
@@ -2540,8 +2587,14 @@ def main():
 
                 stage_ts_list = _normalize_time_series(stage.get("time_series"))
                 for ts in stage_ts_list:
-                    _emit_time_series(f, ts, case_dir, data)
-                    ts_tags.add(ts["tag"])
+                    if ts["tag"] not in early_ts_tags:
+                        _emit_time_series(f, ts, case_dir, data)
+                        ts_tags.add(ts["tag"])
+
+                for update in stage.get("material_stages", []):
+                    f.write(
+                        f"updateMaterialStage -material {update['material']} -stage {update['stage']}\n"
+                    )
 
                 stage_pattern = stage.get(
                     "pattern", pattern if stage_idx == 0 else None

@@ -452,6 +452,30 @@ def _set_trial_with_rate(
         uniaxial_set_trial_strain_viscous_damper(mat_def, state, eps, strain_rate, dt)
     elif mat_def.mat_type == UniMaterialTypeTag.PySimple2:
         uniaxial_set_trial_strain_py_simple1(mat_def, state, eps, strain_rate)
+    elif (
+        mat_def.mat_type == UniMaterialTypeTag.PyLiq1
+        or mat_def.mat_type == UniMaterialTypeTag.TzLiq1
+    ):
+        var stage = state.liquefied_spring[0].stage
+        var mean_stress = state.liquefied_spring[0].mean_stress
+        var response = state.liquefied_spring[0].update(
+            mat_def.mat_type == UniMaterialTypeTag.PyLiq1,
+            mat_def.p0,
+            mat_def.p1,
+            mat_def.p2,
+            mat_def.p3,
+            mat_def.p4,
+            mat_def.p5,
+            state.py_tz_qz,
+            eps,
+            state.eps_c,
+            strain_rate,
+            stage,
+            mean_stress,
+        )
+        state.eps_t = eps
+        state.sig_t = response.stress
+        state.tangent_t = response.tangent
     elif mat_def.mat_type == UniMaterialTypeTag.PySimple3:
         var previous_trial = state.py_simple3[1]
         var result = py_simple3_response(
@@ -762,6 +786,8 @@ def _commit_point[keep_fatigue_stress: Bool = False](mut state: UniMaterialPoint
         state.bilin_has_commit = True
     if len(state.py_simple3) > 0:
         state.py_simple3[0] = state.py_simple3[1]
+    if len(state.liquefied_spring) > 0:
+        state.liquefied_spring[0].commit()
     if state.has_py_tz_qz:
         state.py_tz_qz.commit()
 
@@ -822,6 +848,8 @@ def _revert_point(mut state: UniMaterialPointState):
         state.bilin_history[1] = state.bilin_history[0]
     if len(state.py_simple3) > 0:
         state.py_simple3[1] = state.py_simple3[0]
+    if len(state.liquefied_spring) > 0:
+        state.liquefied_spring[0].revert()
     if state.has_py_tz_qz:
         state.py_tz_qz.revert_trial()
 

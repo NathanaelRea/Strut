@@ -53,6 +53,20 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** Retains the zero-time residual and IEEE division in the viscoelastic displacement history. The runtime does not expose a PySimple3 strain-rate recorder.
 - **Tests:** `strut_parity_material_py_simple3` checks a changing static load factor. `strut_parity_material_py_simple3_transient` checks a nonzero analysis timestep. Neither applies a yielding zero-time update.
 
+## Liquefied springs have order-dependent adjacent soil reads
+
+- **Source:** `material/uniaxial/PY/PyLiq1.cpp:446–625` and `material/uniaxial/PY/TzLiq1.cpp:407–585`.
+- **Effect:** The spring groups reads by adjacent element class. If the first element belongs to a class later in the lookup order, its branch clears the contribution already accumulated from the second element.
+- **Strut:** Preserves the source's accumulation order and the first-element reset. It also uses the soil trial strain available at the spring's position in the domain update.
+- **Tests:** `strut_parity_geo_liq_springs_quad_up` uses two same-class u-p elements and exercises consolidation and transient stress coupling.
+
+## Liquefied springs cast a u-p element's material array as an initial-state wrapper
+
+- **Source:** `material/uniaxial/PY/PyLiq1.cpp:486,506,528,548` and the equivalent branches in `TzLiq1.cpp`.
+- **Effect:** For a wrapped material at a quadrature point, the lookup casts the element's whole material array to `InitialStateAnalysisWrapper*`. OpenSees 3.8.0 segfaulted when the coupled `quadUP` probe activated the liquefaction stage after eight consolidation steps.
+- **Strut:** The initial-state wrapper in this u-p coupling path remains unsupported.
+- **Tests:** The active `strut_parity_geo_liq_springs_quad_up` fixture uses bare `PressureDependMultiYield02` material.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

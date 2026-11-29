@@ -1357,10 +1357,20 @@ def _zero_length_element_force_global(
         var def_index = uniaxial_state_defs[state_index]
         var mat_def = uniaxial_defs[def_index]
         ref state = uniaxial_states[state_index]
-        if mat_def.mat_type != UniMaterialTypeTag.PySimple3:
+        var force = state.sig_t
+        if len(state.liquefied_spring) > 0:
+            force = state.liquefied_spring[0].reported_stress(
+                mat_def.mat_type == UniMaterialTypeTag.PyLiq1,
+                state.py_tz_qz,
+                mat_def.p1,
+                mat_def.p4,
+                rate,
+            )
+        elif mat_def.mat_type != UniMaterialTypeTag.PySimple3:
             uniaxial_set_trial_strain_rate(mat_def, state, strain, rate, 0.0)
+            force = state.sig_t
         for i in range(elem.dof_count):
-            f_elem[i] += row[i] * state.sig_t
+            f_elem[i] += row[i] * force
     return f_elem^
 
 
@@ -1417,9 +1427,19 @@ def _zero_length_basic_force_for_recorder(
         var def_index = uniaxial_state_defs[state_index]
         var mat_def = uniaxial_defs[def_index]
         ref state = uniaxial_states[state_index]
-        if mat_def.mat_type != UniMaterialTypeTag.PySimple3:
+        var force = state.sig_t
+        if len(state.liquefied_spring) > 0:
+            force = state.liquefied_spring[0].reported_stress(
+                mat_def.mat_type == UniMaterialTypeTag.PyLiq1,
+                state.py_tz_qz,
+                mat_def.p1,
+                mat_def.p4,
+                rate,
+            )
+        elif mat_def.mat_type != UniMaterialTypeTag.PySimple3:
             uniaxial_set_trial_strain_rate(mat_def, state, strain, rate, 0.0)
-        q_basic[m] = state.sig_t
+            force = state.sig_t
+        q_basic[m] = force
     return q_basic^
 
 

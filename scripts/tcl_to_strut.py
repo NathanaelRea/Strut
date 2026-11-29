@@ -3209,6 +3209,22 @@ class TclStrutBuilder:
                     params["reduction_curve"] = [float(value) for value in curve]
             self._upsert_material({"id": tag, "type": material_type, "params": params})
             return ""
+        if material_type == "FluidSolidPorous":
+            if not 5 <= len(args) <= 6:
+                raise self._error(
+                    "FluidSolidPorous expects tag nd soilMaterial bulkModulus atmPressure?",
+                    "nDMaterial",
+                    args,
+                )
+            params = {
+                "nd": int(args[2]),
+                "material": int(args[3]),
+                "bulkModulus": float(args[4]),
+            }
+            if len(args) == 6:
+                params["atmPressure"] = float(args[5])
+            self._upsert_material({"id": tag, "type": material_type, "params": params})
+            return ""
         if material_type == "InitialStateAnalysisWrapper":
             if len(args) != 4:
                 raise self._error(
@@ -4012,6 +4028,23 @@ class TclStrutBuilder:
                     args,
                 )
             params = {"values": [float(value) for value in args[2:]]}
+        elif mat_type in {"PyLiq1", "TzLiq1"}:
+            names = (
+                ("soilType", "pult", "y50", "Cd", "c", "pRes")
+                if mat_type == "PyLiq1"
+                else ("tzType", "tult", "z50", "c")
+            )
+            if len(args) != len(names) + 4:
+                raise self._error(
+                    f"{mat_type} expects tag {' '.join(names)} and two soil elements or -timeSeries tag",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(zip(names, [int(args[2]), *map(float, args[3:-2])]))
+            if args[-2] == "-timeSeries":
+                params["timeSeries"] = int(args[-1])
+            else:
+                params.update(solidElem1=int(args[-2]), solidElem2=int(args[-1]))
         elif mat_type == "PySimple3":
             if not 4 <= len(args) - 2 <= 5:
                 raise self._error(
@@ -8771,6 +8804,9 @@ class TclStrutBuilder:
             "PressureDependMultiYield",
             "PressureDependMultiYield02",
             "InitialStateAnalysisWrapper",
+            "FluidSolidPorous",
+            "PyLiq1",
+            "TzLiq1",
         }:
             raise self._error(
                 "unsupported material for updateMaterialStage",

@@ -1,0 +1,12 @@
+{
+  "name": "strut_parity_geo_liq_springs_quad_up",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/liq_springs_quad_up.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Cyclic lateral and axial springs read trial effective stresses from two quadUP elements during and after consolidation.",
+  "tcl_source_version": "3.8.0"
+}

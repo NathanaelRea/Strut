@@ -1438,6 +1438,8 @@ def run_transient_nonlinear(
         elif (
             uniaxial_defs[i].mat_type == UniMaterialTypeTag.PySimple2
             or uniaxial_defs[i].mat_type == UniMaterialTypeTag.PySimple3
+            or uniaxial_defs[i].mat_type == UniMaterialTypeTag.PyLiq1
+            or uniaxial_defs[i].mat_type == UniMaterialTypeTag.TzLiq1
         ):
             has_trial_material_damping = True
 

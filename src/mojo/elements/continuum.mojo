@@ -17,6 +17,7 @@ from materials.pressure_independ_multi_yield import (
     PressureIndependMultiYieldState,
 )
 from materials.multi_yield import SoilTangent, SoilVector
+from materials.fluid_solid_porous import FluidSolidPorousPoint, add_porous_plane_tangent
 from std.os import abort
 
 comptime ContinuumVector = SIMD[DType.float64, 4]
@@ -390,8 +391,15 @@ struct ContinuumSoil(Copyable, Movable):
     var pdmy: Optional[PressureDependMultiYieldDef]
     var independent: List[PressureIndependMultiYieldState]
     var dependent: List[PressureDependMultiYieldState]
+    var porous: List[FluidSolidPorousPoint]
+    var porous_material: Int
+    var porous_stage: Int
+    var porous_bulk: Float64
+    var porous_atmospheric: Float64
 
     def commit(mut self):
+        for i in range(len(self.porous)):
+            self.porous[i].commit(self.porous_stage)
         for i in range(len(self.independent)):
             self.independent[i].commit(self.stage)
         for i in range(len(self.dependent)):
@@ -538,6 +546,15 @@ struct ContinuumElement(Copyable, Movable):
                 stress = state.stress_t.vector()
                 if form_tangent:
                     tangent = state.tangent(definition, soil.stage, dimensions)
+            if len(soil.porous) > 0:
+                ref porous = soil.porous[p]
+                porous.update_pressure(
+                    strain, stress, soil.porous_bulk, soil.porous_atmospheric, soil.porous_stage
+                )
+                if soil.porous_stage != 0:
+                    stress[0] += porous.pressure
+                    stress[1] += porous.pressure
+                    add_porous_plane_tangent(tangent, soil.porous_bulk)
             var weight = self.weights[p]
             for j in range(self.components):
                 var component = 3 if plane and j == 2 else j

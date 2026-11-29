@@ -5,6 +5,8 @@ from solver.assembly.parallel_elements import ParallelElementWork
 from std.collections import List
 from std.os import abort
 from materials.initial_state_analysis import InitialStateAnalysisPoint
+from materials.fluid_solid_porous import FluidSolidPorousPoint
+from materials.multi_yield import SoilVector
 
 from elements.quad4 import (
     PlaneMatrix,
@@ -31,6 +33,19 @@ from solver.assembly.shell_cache import ShellAssemblyCache
 from solver.sparse_pattern import SparseAssembler, zero_values
 from solver.run_case.input_types import ElementInput, MaterialInput, NodeInput
 from solver.assembly.stiffness_internal_shared import _elem_dof
+from solver.time_series import TimeSeriesInput, eval_time_series_input, find_time_series_input
+
+
+def _liq_soil_class(kind: String) -> Int:
+    if kind == "quadUP":
+        return 1
+    if kind == "9_4_QuadUP":
+        return 2
+    if kind == "SSPquadUP":
+        return 3
+    if kind == "SSPquad":
+        return 4
+    return 0
 
 
 struct QuadAssemblyEntry(Copyable, Movable):
@@ -39,6 +54,11 @@ struct QuadAssemblyEntry(Copyable, Movable):
     var soil: List[PressureIndependMultiYieldState]
     var pressure_dependent_soil: List[PressureDependMultiYieldState]
     var initial_state_points: List[InitialStateAnalysisPoint]
+    var porous_points: List[FluidSolidPorousPoint]
+    var porous_material: Int
+    var porous_stage: Int
+    var porous_bulk: Float64
+    var porous_atmospheric: Float64
     var material: Int
     var soil_definition: Int
     var pressure_dependent_definition: Int
@@ -70,7 +90,17 @@ struct QuadAssemblyEntry(Copyable, Movable):
         ]
         self.points = quad4_points(x, y, elem.thickness)
         var wraps_initial_state = material.type == "InitialStateAnalysisWrapper"
-        self.material = material.base_material if wraps_initial_state else elem.material
+        var wraps_porous = material.type == "FluidSolidPorous"
+        self.material = (
+            material.base_material if wraps_initial_state or wraps_porous else elem.material
+        )
+        self.porous_material = elem.material if wraps_porous else -1
+        self.porous_stage = 0
+        self.porous_bulk = material.porous_bulk
+        self.porous_atmospheric = material.porous_atmospheric
+        self.porous_points = []
+        if wraps_porous:
+            self.porous_points.resize(4, FluidSolidPorousPoint())
         self.soil_definition = material.pimy_index
         self.pressure_dependent_definition = material.pdmy_index
         self.stage = 0
@@ -149,6 +179,18 @@ struct QuadAssemblyEntry(Copyable, Movable):
                 stress[0] = tangent[0] * strain[0] + tangent[1] * strain[1]
                 stress[1] = tangent[3] * strain[0] + tangent[4] * strain[1]
                 stress[3] = tangent[8] * strain[3]
+            if len(self.porous_points) > 0:
+                ref porous = self.porous_points[i]
+                porous.update_pressure(
+                    strain, stress, self.porous_bulk, self.porous_atmospheric, self.porous_stage
+                )
+                if self.porous_stage != 0:
+                    stress[0] += porous.pressure
+                    stress[1] += porous.pressure
+                    tangent[0] += self.porous_bulk
+                    tangent[1] += self.porous_bulk
+                    tangent[3] += self.porous_bulk
+                    tangent[4] += self.porous_bulk
             point.add_force(stress, self.body_x, self.body_y, force)
             if form_tangent:
                 point.add_stiffness(tangent, matrix)
@@ -200,7 +242,48 @@ struct QuadAssemblyEntry(Copyable, Movable):
             D[8] * strain[3],
         ]
 
+    def accumulate_porous_soil_stress(
+        mut self,
+        updated: Bool,
+        u: QuadVector,
+        soil_definitions: List[PressureIndependMultiYieldDef],
+        pdmy_definitions: List[PressureDependMultiYieldDef],
+        mut mean: Float64,
+    ):
+        if len(self.porous_points) == 0:
+            abort("liquefied spring requires FluidSolidPorous for a plain quad")
+        for i in range(4):
+            var strain = self.points[i].strain(u)
+            var stress: SoilVector
+            if self.soil_definition >= 0:
+                ref state = self.soil[i]
+                if updated:
+                    state.set_trial_strain(
+                        soil_definitions[self.soil_definition], self.stage, strain
+                    )
+                stress = state.stress_t.vector()
+            else:
+                ref state = self.pressure_dependent_soil[i]
+                if updated:
+                    state.set_trial_strain(
+                        pdmy_definitions[self.pressure_dependent_definition], self.stage, strain
+                    )
+                stress = state.stress_t.vector()
+            ref porous = self.porous_points[i]
+            if updated:
+                porous.update_pressure(
+                    strain, stress, self.porous_bulk, self.porous_atmospheric, self.porous_stage
+                )
+            if self.porous_stage != 0:
+                stress[0] += porous.pressure
+                stress[1] += porous.pressure
+            mean += (1.0 / 8.0) * (
+                (2.0 / 3.0) * stress[0] + (1.0 / 3.0) * stress[1] - porous.pressure
+            )
+
     def commit(mut self):
+        for i in range(len(self.porous_points)):
+            self.porous_points[i].commit(self.porous_stage)
         for i in range(len(self.soil)):
             self.soil[i].commit(self.stage)
         for i in range(len(self.pressure_dependent_soil)):
@@ -219,6 +302,13 @@ struct SurfaceAssemblyCache(Movable):
     var quad_index: List[Int]
     var up_quads: List[QuadUPAssemblyEntry]
     var up_quad_index: List[Int]
+    var has_liquefied_springs: Bool
+    var py_liq_stage: Int
+    var tz_liq_stage: Int
+    var has_liq_stress_series: Bool
+    var liq_time_series: List[TimeSeriesInput]
+    var liq_series_values: List[Float64]
+    var liq_series_times: List[Float64]
     var up_bricks: List[SSPBrickUPAssemblyEntry]
     var up_brick_index: List[Int]
     var pimy_definitions: List[PressureIndependMultiYieldDef]
@@ -236,6 +326,13 @@ struct SurfaceAssemblyCache(Movable):
         self.quad_index = []
         self.up_quads = []
         self.up_quad_index = []
+        self.has_liquefied_springs = False
+        self.py_liq_stage = 0
+        self.tz_liq_stage = 0
+        self.has_liq_stress_series = False
+        self.liq_time_series = []
+        self.liq_series_values = []
+        self.liq_series_times = []
         self.up_bricks = []
         self.up_brick_index = []
         self.pimy_definitions = []
@@ -372,6 +469,85 @@ struct SurfaceAssemblyCache(Movable):
         entry.evaluate(
             self.pimy_definitions, self.pdmy_definitions, local_u, tangent, force, matrix
         )
+
+    def liquefied_spring_series_stress(self, tag: Int, domain_time: Float64) raises -> Float64:
+        var i = find_time_series_input(self.liq_time_series, tag)
+        if i < 0:
+            abort("liquefied spring references a missing effective stress time series")
+        return eval_time_series_input(
+            self.liq_time_series[i], domain_time, self.liq_series_values, self.liq_series_times
+        )
+
+    def liquefied_spring_soil_stress(
+        mut self,
+        first: Int,
+        second: Int,
+        spring_tag: Int,
+        elements: List[ElementInput],
+        dof_offsets: List[Int],
+        dof_pool: List[Int],
+        u: List[Float64],
+    ) -> Float64:
+        var mean = 0.0
+        var reverse = _liq_soil_class(elements[first].type) > _liq_soil_class(elements[second].type)
+        for i in range(2):
+            var use_first = (i == 0) != reverse
+            if use_first:
+                mean = 0.0
+            var element = first if use_first else second
+            # Domain::update visits element tags in ascending order.
+            self.accumulate_liquefied_spring_soil_stress(
+                element,
+                elements[element].id < spring_tag,
+                dof_offsets[element],
+                dof_pool,
+                u,
+                mean,
+            )
+        return mean
+
+    def accumulate_liquefied_spring_soil_stress(
+        mut self,
+        element: Int,
+        updated: Bool,
+        dof_offset: Int,
+        dof_pool: List[Int],
+        u: List[Float64],
+        mut mean: Float64,
+    ):
+        if self.quad_index[element] >= 0:
+            var local_u = QuadVector(fill=0.0)
+            for i in range(8):
+                local_u[i] = u[dof_pool[dof_offset + i]]
+            self.quads[self.quad_index[element]].accumulate_porous_soil_stress(
+                updated, local_u, self.pimy_definitions, self.pdmy_definitions, mean
+            )
+            return
+        if self.continuum.contains(element):
+            mean += self.continuum.liquefied_spring_soil_stress(element, updated, u)
+            return
+        if self.up_quad_index[element] < 0:
+            abort("liquefied spring requires an adjacent quadUP or 9_4_QuadUP element")
+        ref entry = self.up_quads[self.up_quad_index[element]]
+        if entry.pdmy_definition < 0:
+            abort(
+                "liquefied spring adjacent soil requires PressureDependMultiYield or"
+                " PressureDependMultiYield02"
+            )
+        var local_u = QuadUPVector(fill=0.0)
+        if updated:
+            for i in range(entry.dofs):
+                local_u[i] = u[dof_pool[dof_offset + i]]
+        var weight = 1.0 / Float64(2 * len(entry.solid_points))
+        ref definition = self.pdmy_definitions[entry.pdmy_definition]
+        for i in range(len(entry.solid_points)):
+            ref state = entry.pdmy[i]
+            if updated:
+                state.set_trial_strain(
+                    definition, entry.stage, entry.solid_points[i].strain(entry.nodes, local_u)
+                )
+            var stress = state.stress_t.vector()
+            mean += weight * ((2.0 / 3.0) * stress[0] + (1.0 / 3.0) * stress[1])
 
     def evaluate_brick_up(
         mut self,
@@ -576,6 +752,8 @@ struct SurfaceAssemblyCache(Movable):
         for i in range(len(self.quads)):
             if self.quads[i].material == material:
                 self.quads[i].stage = stage
+            elif self.quads[i].porous_material == material:
+                self.quads[i].porous_stage = stage
         for i in range(len(self.up_quads)):
             if self.up_quads[i].material == material:
                 self.up_quads[i].stage = stage

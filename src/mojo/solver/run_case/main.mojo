@@ -1217,7 +1217,15 @@ def run_case_input(
                     material.base_material if material.type
                     == "InitialStateAnalysisWrapper" else update.material
                 )
-                shell_cache.update_material_stage(stage_material, update.stage)
+                if material.type == "PyLiq1" or material.type == "TzLiq1":
+                    if update.stage != 0 and update.stage != 1:
+                        abort("liquefied spring material stage must be 0 or 1")
+                    if material.type == "PyLiq1":
+                        shell_cache.py_liq_stage = update.stage
+                    else:
+                        shell_cache.tz_liq_stage = update.stage
+                else:
+                    shell_cache.update_material_stage(stage_material, update.stage)
             for update in stage.permeability_updates:
                 var id = update.element
                 if id < 0 or id >= len(elem_id_to_index) or elem_id_to_index[id] < 0:
@@ -1278,6 +1286,10 @@ def run_case_input(
                     time_series_values,
                     time_series_times,
                 )
+                if shell_cache.has_liq_stress_series:
+                    shell_cache.liq_time_series = time_series.copy()
+                    shell_cache.liq_series_values = time_series_values.copy()
+                    shell_cache.liq_series_times = time_series_times.copy()
 
             var has_stage_loads = len(stage.loads) > 0
             var has_stage_element_loads = len(stage.element_loads) > 0

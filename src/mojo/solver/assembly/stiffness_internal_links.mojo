@@ -493,6 +493,8 @@ def _assemble_zero_length_element_native[
         if (
             mat_def.mat_type == UniMaterialTypeTag.PySimple2
             or mat_def.mat_type == UniMaterialTypeTag.PySimple3
+            or mat_def.mat_type == UniMaterialTypeTag.PyLiq1
+            or mat_def.mat_type == UniMaterialTypeTag.TzLiq1
         ):
             if not use_trial_material_state:
                 var strain_rate = 0.0
