@@ -497,7 +497,8 @@ def initialize_composite_response(
     if material.mat_type == UniMaterialTypeTag.InitStrain:
         _set_composite_child(definitions, children, start, material.p1, 0.0, 0.0)
         _commit_composite_children(children, start, end)
-        _refresh_initial_offset_response(state, children[start])
+        ref child = children[start]
+        _refresh_initial_offset_response(state, child.eps_t, child.sig_t, child.tangent_t)
     elif material.mat_type == UniMaterialTypeTag.InitStress:
         var target = material.p1
         var tolerance = 1.0e-12 if target == 0.0 else abs(target) * 1.0e-12
@@ -521,7 +522,8 @@ def initialize_composite_response(
                 "using",
                 children[start].sig_t,
             )
-        _refresh_initial_offset_response(state, children[start])
+        ref child = children[start]
+        _refresh_initial_offset_response(state, child.eps_t, child.sig_t, child.tangent_t)
     elif material.mat_type == UniMaterialTypeTag.TensionOnly:
         state.sync_tension_only(children[start].tension_only_response())
     elif material.mat_type == UniMaterialTypeTag.Parallel:
@@ -748,7 +750,8 @@ def uniaxial_commit[keep_fatigue_stress: Bool = False](mut state: UniMaterialSta
             _commit_composite_children(children, 0, len(children))
         if state.material_type == UniMaterialTypeTag.TensionOnly:
             state.sync_tension_only(children[0].tension_only_response())
-        _refresh_initial_offset_response(state, children[0])
+        ref child = children[0]
+        _refresh_initial_offset_response(state, child.eps_t, child.sig_t, child.tangent_t)
 
 
 def _commit_composite_children(mut children: List[UniMaterialLeafState], start: Int, end: Int):
@@ -762,22 +765,24 @@ def _commit_composite_children(mut children: List[UniMaterialLeafState], start: 
             if tension_only:
                 var response = children[i + 1].tension_only_response()
                 children[i].sync_tension_only(response)
-            var child = children[i + 1]
-            _refresh_initial_offset_response(children[i], child)
+            ref child = children[i + 1]
+            _refresh_initial_offset_response(children[i], child.eps_t, child.sig_t, child.tangent_t)
         i = next
 
 
-def _refresh_initial_offset_response(mut state: UniMaterialPointState, child: UniMaterialLeafState):
+def _refresh_initial_offset_response(
+    mut state: UniMaterialPointState, strain: Float64, stress: Float64, tangent: Float64
+):
     if state.min_max and state.min_max.value().trial_failed:
         return
     if state.material_type == UniMaterialTypeTag.InitStress:
-        state.eps_t = child.eps_t
+        state.eps_t = strain
     if (
         state.material_type == UniMaterialTypeTag.InitStrain
         or state.material_type == UniMaterialTypeTag.InitStress
     ):
-        state.sig_t = child.sig_t
-        state.tangent_t = child.tangent_t
+        state.sig_t = stress
+        state.tangent_t = tangent
 
 
 def _revert_composite_children(
@@ -794,8 +799,8 @@ def _revert_composite_children(
             ):
                 var response = children[i + 1].tension_only_response()
                 children[i].sync_tension_only(response)
-            var child = children[i + 1]
-            _refresh_initial_offset_response(children[i], child)
+            ref child = children[i + 1]
+            _refresh_initial_offset_response(children[i], child.eps_t, child.sig_t, child.tangent_t)
         if material_type == UniMaterialTypeTag.Series:
             ref child = children[i]
             child.series_input = SeriesComponentHistory(
@@ -814,7 +819,8 @@ def uniaxial_revert_trial(mut state: UniMaterialState):
             not state.min_max or not state.min_max.value().trial_failed
         ):
             state.sync_tension_only(children[0].tension_only_response())
-        _refresh_initial_offset_response(state, children[0])
+        ref child = children[0]
+        _refresh_initial_offset_response(state, child.eps_t, child.sig_t, child.tangent_t)
 
 
 def uniaxial_commit_all(mut states: List[UniMaterialState]):
