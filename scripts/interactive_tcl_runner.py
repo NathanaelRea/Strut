@@ -2061,11 +2061,13 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
         self._live_recorder_flush = None
 
     def _recorder_rows(self, out, recorders):
+        from run_case import _normalized_recorder_outputs
+
         columns = []
         for recorder in recorders:
             for name in _normalized_recorder_outputs(recorder):
                 path = out / name if out is not None else None
-                return (
+                rows = (
                     _load_all_rows(path) if path is not None and path.exists() else []
                 )
                 if self.model["ndm"] == 1 and recorder["type"] == "element_force":
