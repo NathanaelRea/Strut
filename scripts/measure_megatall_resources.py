@@ -672,4 +672,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    from heavy_lock import heavy_job
+
+    with heavy_job("measure_megatall_resources"):
+        main()

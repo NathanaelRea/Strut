@@ -1,7 +1,7 @@
 import subprocess
 from pathlib import Path
 
-from scripts.mojo_target import mojo_target_args
+from scripts.mojo_target import mojo_include_args, mojo_target_args
 
 
 def _run_precheck_script(tmp_path: Path, case_json: str, include_recorders: bool):
@@ -28,8 +28,7 @@ def _run_precheck_script(tmp_path: Path, case_json: str, include_recorders: bool
             "run",
             "mojo",
             *mojo_target_args(),
-            "-I",
-            str(repo_root / "src" / "mojo"),
+            *mojo_include_args(),
             str(script_path),
         ],
         cwd=repo_root,

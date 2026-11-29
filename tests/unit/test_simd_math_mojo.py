@@ -1,7 +1,7 @@
 import subprocess
 from pathlib import Path
 
-from scripts.mojo_target import mojo_build_args, mojo_target_args
+from scripts.mojo_target import mojo_build_args, mojo_include_args, mojo_target_args
 
 
 def test_simd_math_mojo_suite():
@@ -14,8 +14,7 @@ def test_simd_math_mojo_suite():
             "run",
             *mojo_target_args(),
             *mojo_build_args(),
-            "-I",
-            str(repo_root / "src" / "mojo"),
+            *mojo_include_args(),
             str(repo_root / "tests" / "mojo" / "test_simd_math.mojo"),
         ],
         cwd=repo_root,

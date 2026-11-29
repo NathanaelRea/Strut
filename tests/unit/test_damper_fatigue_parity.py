@@ -1,3 +1,4 @@
+from scripts.mojo_target import mojo_include_args
 import os
 import subprocess
 from pathlib import Path
@@ -29,8 +30,7 @@ def material_engines(tmp_path_factory):
             "run",
             "mojo",
             "build",
-            "-I",
-            "src/mojo",
+            *mojo_include_args(),
             "tests/mojo/damper_fatigue_path.mojo",
             "-o",
             driver,

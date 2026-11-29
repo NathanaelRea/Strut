@@ -7,6 +7,7 @@ from std.time import perf_counter_ns
 
 from solver.assembly import assemble_internal_forces_typed_soa
 from solver.dof import node_dof_index, require_dof_in_range
+from strut_gpu import require_gpu_backend
 from solver.profile import (
     PROFILE_FRAME_ASSEMBLE,
     PROFILE_FRAME_ASSEMBLE_FIBER,
@@ -52,6 +53,7 @@ from solver.run_case.analysis.transient_linear import run_transient_linear
 from solver.run_case.analysis.transient_nonlinear import run_transient_nonlinear
 from solver.run_case.analysis.modal_eigen import run_modal_eigen
 from solver.run_case.input_types import (
+    AnalysisInput,
     CaseInput,
     ElementLoadInput,
     ElementInput,
@@ -196,6 +198,8 @@ def run_case_input(
     case_load_us: Int,
     mut step_result: SessionProgress,
     source_info: CaseSourceInfo,
+    backend: String = "",
+    explain_backend: Bool = False,
 ) raises:
     var session = step_result.enabled
     var out_dir = Path(output_path)
@@ -2135,6 +2139,20 @@ def run_case_input(
 
     var analysis_us = (t_solve_end - t_solve_start) // 1000
 
+    var gpu_factors = runtime_metrics.gpu_factorizations
+    if backend == "gpu" and gpu_factors == 0:
+        raise Error("GPU backend performed no factorizations for this analysis")
+    if explain_backend or backend == "gpu":
+        if gpu_factors > 0:
+            print(
+                "Backend used for",
+                output_path,
+                "- GPU sparse LDLT factorizations:",
+                gpu_factors,
+                "(CPU assembly and triangular solves)",
+            )
+        else:
+            print("Backend used for", output_path, "- CPU")
     _write_run_progress(progress_path, "writing_output", analysis_type, 0, 0, 0, 0)
     if replay != "":
         var replay_time_path = output_file_path(out_dir, "__strut_domain_time")
@@ -2639,6 +2657,7 @@ def run_case_input(
     phase_json += (
         '  "tangent_factorizations": ' + String(runtime_metrics.tangent_factorizations) + ",\n"
     )
+    phase_json += '  "gpu_factorizations": ' + String(gpu_factors) + ",\n"
     phase_json += '  "section_evaluations": ' + String(runtime_metrics.section_evaluations) + ",\n"
     phase_json += '  "active_bandwidth": ' + String(runtime_metrics.active_bandwidth) + ",\n"
     phase_json += '  "active_nnz": ' + String(runtime_metrics.active_nnz) + ",\n"
@@ -2687,6 +2706,14 @@ def run_case_input(
         _write_speedscope(profile_path, frames, events, total_us)
 
 
+def _supports_gpu_factorization(analysis: AnalysisInput) -> Bool:
+    return analysis.type_tag != AnalysisTypeTag.ModalEigen and (
+        analysis.system_tag == AnalysisSystemTag.SparseSYM
+        or analysis.system_tag == AnalysisSystemTag.SuperLU
+        or analysis.system_tag == AnalysisSystemTag.UmfPack
+    )
+
+
 def run_case_from_native_source(
     doc: JsonDocument,
     source_info: CaseSourceInfo,
@@ -2695,10 +2722,20 @@ def run_case_from_native_source(
     case_load_us: Int,
     include_recorders: Bool,
     session: Bool = False,
+    backend: String = "",
+    explain_backend: Bool = False,
 ) raises:
     var step_result = SessionProgress(session)
     run_case_document(
-        doc, source_info, output_path, profile_path, case_load_us, include_recorders, step_result
+        doc,
+        source_info,
+        output_path,
+        profile_path,
+        case_load_us,
+        include_recorders,
+        step_result,
+        backend,
+        explain_backend,
     )
     if session:
         step_result.protocol.reply('{"status":0}')
@@ -2712,19 +2749,61 @@ def run_case_document(
     case_load_us: Int,
     include_recorders: Bool,
     mut step_result: SessionProgress,
+    backend: String = "",
+    explain_backend: Bool = False,
 ) raises:
     precheck_case_input_native(doc, include_recorders)
+    var input = parse_case_input_native_from_source(doc, source_info, include_recorders)
+    var supports_gpu = _supports_gpu_factorization(input.analysis)
+    if input.analysis.type_tag == AnalysisTypeTag.Staged:
+        supports_gpu = len(input.stages) > 0
+        for stage in input.stages:
+            supports_gpu = supports_gpu and _supports_gpu_factorization(stage.analysis)
+
+    if backend == "gpu":
+        if not supports_gpu:
+            raise Error(
+                "GPU backend requires SparseSYM, SuperLU, or UmfPack in every stage "
+                "(modal eigen analysis uses the CPU)"
+            )
+        require_gpu_backend()
+        input.analysis.gpu_requested = True
+        for i in range(len(input.stages)):
+            input.stages[i].analysis.gpu_requested = True
+
+    var explain = explain_backend or getenv("STRUT_VERBOSE") == "1" and backend != ""
+    if explain:
+        if backend == "gpu":
+            print("Backend requested for", output_path, "- GPU symmetric sparse LDLT")
+        elif backend == "cpu":
+            print("Backend requested for", output_path, "- CPU")
+        elif not supports_gpu:
+            print("Backend selected for", output_path, "- CPU. Analysis needs a CPU solver.")
+        elif len(input.nodes) * input.model.ndf < 256:
+            print(
+                "Backend selected for", output_path, "- CPU. Model has fewer than 256 nodal DOFs."
+            )
+        elif backend == "auto":
+            print(
+                "Backend selected for",
+                output_path,
+                "- CPU. No validated automatic GPU rule for this solver.",
+            )
+        else:
+            print(
+                "Backend selected for",
+                output_path,
+                (
+                    "- CPU by default. You can benchmark --backend gpu for a large symmetric sparse"
+                    " case."
+                ),
+            )
     run_case_input(
-        parse_case_input_native_from_source(doc, source_info, include_recorders),
-        output_path,
-        profile_path,
-        case_load_us,
-        step_result,
-        source_info,
+        input^, output_path, profile_path, case_load_us, step_result, source_info, backend, explain
     )
 
 
-def run_case_session() raises:
+def run_case_session(backend: String = "", explain_backend: Bool = False) raises:
     var protocol = SessionProtocol(True)
     while True:
         var line = protocol.read_line()
@@ -2748,7 +2827,9 @@ def run_case_session() raises:
         if op == "open":
             swap(step_result.protocol, protocol)
             step_result.enabled = True
-        run_case_document(doc, source_info, output_path, "", 0, True, step_result)
+        run_case_document(
+            doc, source_info, output_path, "", 0, True, step_result, backend, explain_backend
+        )
         if step_result.enabled:
             swap(step_result.protocol, protocol)
         protocol.reply('{"status":0}')

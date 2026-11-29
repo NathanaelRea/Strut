@@ -1,8 +1,10 @@
 from std.os import abort
 from std.pathlib import Path
+from std.sys.arg import argv
 from std.time import perf_counter_ns
 
 from json_native import JsonValueTag
+from strut_gpu import require_gpu_backend
 from solver.run_case import run_case_from_native_source
 from solver.run_case.main import run_case_session
 from solver.run_case.session import SessionProtocol
@@ -16,6 +18,10 @@ from strut_io import (
 
 
 def main() raises:
+    var args = argv()
+    if len(args) == 2 and args[1] == "--check-gpu":
+        require_gpu_backend()
+        return
     var (
         input_path,
         input_bin_path,
@@ -25,13 +31,15 @@ def main() raises:
         profile_path,
         compute_only,
         session,
+        backend,
+        explain_backend,
     ) = parse_args()
     if session and (batch_path != "" or compute_only or profile_path != ""):
         abort("--session does not support batch, profiling or compute-only")
     if session and input_path == "" and input_bin_path == "":
         if output_path != "" or write_input_bin_path != "":
             abort("session outputs are set by each open command")
-        run_case_session()
+        run_case_session(backend, explain_backend)
         return
     if batch_path != "":
         var batch = load_json_native(batch_path)
@@ -58,6 +66,9 @@ def main() raises:
                 entry_profile,
                 case_load_us,
                 not compute_only,
+                False,
+                backend,
+                explain_backend,
             )
             var elapsed_us = (Int(perf_counter_ns()) - t_case_start) // 1000
             (Path(entry_output) / "case_time_us.txt").write_text(String(elapsed_us) + "\n")
@@ -70,7 +81,8 @@ def main() raises:
         abort(
             "usage: strut.mojo -- (--input <case.json> | --input-bin <case.bin>) --output <dir>"
             " [--batch <manifest.json>] [--profile <speedscope.json>] [--compute-only]"
-            " [--write-input-bin <case.bin>] [--session]"
+            " [--write-input-bin <case.bin>] [--session] [--backend cpu|gpu|auto]"
+            " [--explain-backend]"
         )
     var t_load_start = Int(perf_counter_ns())
     var loaded: NativeCaseDocument
@@ -94,4 +106,6 @@ def main() raises:
         case_load_us,
         not compute_only,
         session,
+        backend,
+        explain_backend,
     )

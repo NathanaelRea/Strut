@@ -1,5 +1,6 @@
 import subprocess
 from pathlib import Path
+from scripts.mojo_target import mojo_include_args
 
 
 def test_continuum_element_stiffness_force_and_mass():
@@ -9,8 +10,7 @@ def test_continuum_element_stiffness_force_and_mass():
             "uv",
             "run",
             "mojo",
-            "-I",
-            str(root / "src/mojo"),
+            *mojo_include_args(),
             str(root / "tests/mojo/test_continuum.mojo"),
         ],
         cwd=root,

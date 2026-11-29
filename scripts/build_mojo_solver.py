@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
+import argparse
 import hashlib
+import importlib.metadata
 import json
 import os
 import subprocess
@@ -7,7 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from mojo_target import mojo_build_args, mojo_target_args
+from mojo_target import mojo_build_args, mojo_include_args, mojo_target_args
 
 
 def _run_capture_output(cmd: list[str]) -> tuple[int, str]:
@@ -61,13 +63,26 @@ def _normalized_diagnostics_json(text: str) -> str:
     return "".join(f"{json.dumps(doc)}\n" for doc in docs)
 
 
-def main() -> int:
-    repo_root = Path(__file__).resolve().parents[1]
+def _max_installed() -> bool:
+    try:
+        importlib.metadata.version("max")
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    return True
+
+
+def _build_mojo(repo_root: Path, *, gpu: bool) -> int:
+    if gpu and not _max_installed():
+        print(
+            "GPU builds need the MAX GPU APIs. Install them with: uv sync --group gpu",
+            file=sys.stderr,
+        )
+        return 1
     src_root = repo_root / "src" / "mojo"
     out_dir = repo_root / "build" / "strut"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    out_name = "strut"
+    out_name = "strut_gpu" if gpu else "strut"
     target_args = [*mojo_target_args(), *mojo_build_args()]
     build_cmd = [
         "uv",
@@ -77,21 +92,37 @@ def main() -> int:
         *target_args,
         "--diagnostic-format",
         "json",
+        *mojo_include_args(gpu=gpu),
         str(src_root / "strut.mojo"),
     ]
     if os.getenv("STRUT_PROFILE", "0") == "1":
-        out_name = "strut_profile"
+        out_name += "_profile"
         build_cmd.extend(["-D", "STRUT_PROFILE=1"])
 
     out_bin = out_dir / out_name
     stamp_file = Path(f"{out_bin}.src-sha256")
-    source_fingerprint = _source_fingerprint(src_root, out_name, target_args)
+    fingerprint_args = target_args
+    if gpu:
+        fingerprint_args = [
+            *target_args,
+            *(
+                f"{name}={os.environ.get(name)}"
+                for name in (
+                    "CUDA_VISIBLE_DEVICES",
+                    "HIP_VISIBLE_DEVICES",
+                    "ROCR_VISIBLE_DEVICES",
+                )
+            ),
+        ]
+    source_fingerprint = _source_fingerprint(src_root, out_name, fingerprint_args)
 
     if out_bin.exists() and stamp_file.exists():
         cached_fingerprint = stamp_file.read_text(encoding="utf-8").strip()
         if cached_fingerprint == source_fingerprint:
             print(f"Build cache hit {out_bin}")
-            return 0
+            if not gpu:
+                return 0
+            return _check_gpu(out_bin)
 
     stamp_file.unlink(missing_ok=True)
     build_cmd.extend(["-o", str(out_bin)])
@@ -127,11 +158,34 @@ def main() -> int:
 
         if diagnostics:
             sys.stdout.write(diagnostics)
+        if gpu:
+            status = _check_gpu(out_bin)
+            if status != 0:
+                out_bin.unlink(missing_ok=True)
+                return status
         stamp_file.write_text(f"{source_fingerprint}\n", encoding="utf-8")
         print(f"Built {out_bin}")
         return 0
     finally:
         Path(tmp_handle.name).unlink(missing_ok=True)
+
+
+def _check_gpu(out_bin: Path) -> int:
+    """Run the binary's GPU self-check through gpu_guard.py (the GPU may drive the display)."""
+    guard = Path(__file__).resolve().parent / "gpu_guard.py"
+    return subprocess.call(
+        [sys.executable, str(guard), "--wait", "--", str(out_bin), "--check-gpu"]
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Build the Strut solver.")
+    parser.add_argument(
+        "--gpu", action="store_true", help="build for Mojo's detected GPU target"
+    )
+    args = parser.parse_args()
+    repo_root = Path(__file__).resolve().parents[1]
+    return _build_mojo(repo_root, gpu=args.gpu)
 
 
 if __name__ == "__main__":

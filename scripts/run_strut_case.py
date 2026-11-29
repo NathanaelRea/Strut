@@ -3,6 +3,7 @@ import argparse
 import json
 import math
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -184,6 +185,8 @@ def main():
         help="output directory (defaults to the Tcl filename stem for --input-tcl)",
     )
     parser.add_argument("--compute-only", action="store_true")
+    parser.add_argument("--backend", choices=("cpu", "gpu", "auto"))
+    parser.add_argument("--explain-backend", action="store_true")
     args = parser.parse_args()
     provided_inputs = sum(
         bool(v) for v in (args.input, args.input_tcl, args.interactive_tcl)
@@ -203,7 +206,7 @@ def main():
 
     repo_root = SCRIPT_DIR.parent
     verbose = os.getenv("STRUT_VERBOSE") == "1"
-    solver_path = find_solver(repo_root, verbose=verbose)
+    solver_path = find_solver(repo_root, verbose=verbose, gpu=args.backend == "gpu")
 
     if args.interactive_tcl:
         import interactive_tcl_runner
@@ -248,7 +251,11 @@ def main():
             args.output,
             compute_only=args.compute_only,
             verbose=verbose,
+            backend=args.backend,
+            explain_backend=args.explain_backend,
         )
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(error.returncode) from None
     finally:
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)

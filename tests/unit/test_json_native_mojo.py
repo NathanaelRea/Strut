@@ -1,7 +1,7 @@
 import subprocess
 from pathlib import Path
 
-from scripts.mojo_target import mojo_target_args
+from scripts.mojo_target import mojo_include_args, mojo_target_args
 
 
 def test_json_native_mojo_suite():
@@ -13,8 +13,7 @@ def test_json_native_mojo_suite():
             "mojo",
             "run",
             *mojo_target_args(),
-            "-I",
-            str(repo_root / "src" / "mojo"),
+            *mojo_include_args(),
             str(repo_root / "tests" / "mojo" / "test_json_native.mojo"),
         ],
         cwd=repo_root,
