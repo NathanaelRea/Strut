@@ -5387,7 +5387,9 @@ class TclStrutBuilder:
                     "Element recorder response is required", "recorder", args
                 )
             kind = remainder[0]
-            if all(element_by_id[elem]["type"] == "shell" for elem in elements):
+            if elements and all(
+                element_by_id[elem]["type"] == "shell" for elem in elements
+            ):
                 point = 0
                 response = kind
                 if (
