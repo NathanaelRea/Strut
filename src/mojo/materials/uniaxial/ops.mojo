@@ -32,7 +32,7 @@ from materials.uniaxial.concrete_cm import ConcreteCMTrial
 from materials.uniaxial.mod_imk_pinching import ModIMKPinchingParameters
 from materials.uniaxial.steel_brb import SteelBRBBranch
 from materials.uniaxial.steel_mpf import SteelMPFPoint
-from materials.uniaxial.steel02 import _steel02_set_trial
+from materials.uniaxial.steel02 import _steel02_set_trial, steel02_set_trial_at_yield
 from materials.uniaxial.steel01_thermal import steel01_thermal_set_trial
 from materials.uniaxial.tz_simple1 import tz_simple1_set_trial
 from materials.uniaxial.viscous_damper import _viscous_damper_set_trial
@@ -235,6 +235,13 @@ def _set_trial_component(
         return
     if mat_def.mat_type == UniMaterialTypeTag.Concrete01:
         uniaxial_set_trial_strain_concrete01(mat_def, state, eps)
+        return
+    if mat_def.mat_type == UniMaterialTypeTag.Steel02Fatigue:
+        var fatigue = state.steel02_fatigue[0]
+        steel02_set_trial_at_yield(mat_def, state, eps, mat_def.p0 * (1.0 - fatigue.reduction))
+        if fatigue.cycles.failed:
+            state.sig_t *= 1.0e-8
+            state.tangent_t *= 1.0e-8
         return
     if mat_def.mat_type == UniMaterialTypeTag.Steel02:
         if not mat_def.fatigue.enabled:
@@ -735,6 +742,15 @@ def _commit_point[keep_fatigue_stress: Bool = False](mut state: UniMaterialPoint
                 state.sig_t *= 1.0e-8
             state.tangent_t = 1.0e-8 * state.fatigue.initial_tangent
             return
+    if len(state.steel02_fatigue) != 0:
+        ref fatigue = state.steel02_fatigue[0]
+        if fatigue.cycles.failed:
+            return
+        fatigue.commit(state.eps_t, state.sig_t)
+        if fatigue.cycles.failed:
+            state.sig_t *= 1.0e-8
+            state.tangent_t *= 1.0e-8
+            return
     if state.ratchet:
         state.ratchet.value().commit(state.eps_t, state.eps_c)
     if state.material_type == UniMaterialTypeTag.MultiLinear:
@@ -814,6 +830,8 @@ def _revert_point(mut state: UniMaterialPointState):
         state.ramberg_osgood[1] = state.ramberg_osgood[0]
     if state.material_type == UniMaterialTypeTag.SteelMP:
         state.steel_mp[1] = state.steel_mp[0]
+    if len(state.steel02_fatigue) != 0:
+        state.steel02_fatigue[0].revert()
     if state.ratchet:
         state.ratchet.value().revert()
     if state.material_type == UniMaterialTypeTag.Pinching4:

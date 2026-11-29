@@ -88,3 +88,10 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect:** A zero strain increment reports the committed stress with the elastic tangent. Reverting leaves the trial strain, stress, and tangent intact. The next trial still starts from the committed internal variables.
 - **Strut:** reproduces both behaviors.
 - **Tests:** `strut_parity_material_steel_brb` covers cyclic loading and elastic unloading.
+
+## Steel02Fatigue reverts rainflow counters to their initial values
+
+- **Source:** `material/uniaxial/Steel02Fatigue.cpp:492–512` and `:1045–1096`.
+- **Effect:** Commit saves the steel response, strength reduction, and failure flag. It leaves the committed rainflow counters at their initial values, so a revert discards counted cycles while retaining the last committed yield-strength reduction.
+- **Strut:** reproduces the counter reset and retained reduction.
+- **Tests:** `strut_parity_material_steel02_fatigue` covers cyclic strength deterioration.

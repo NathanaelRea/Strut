@@ -2348,6 +2348,45 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
             _required_material_param(doc, params, "a"),
             _required_material_param(doc, params, "n"),
         )
+    if kind == "Steel02Fatigue":
+        var node = _json_require_key(doc, params, "values")
+        var count = _json_expect_array_len(doc, node, "Steel02Fatigue values")
+        if count != 9 and count != 12 and count != 16 and count != 17:
+            raise Error("Steel02Fatigue expects 9, 12, 16 or 17 values")
+        var values = _read_material_values(doc, params, kind, count)
+        var steel: List[Float64] = [15.0, 0.925, 0.15, 0.0, 1.0, 0.0, 1.0]
+        var fatigue_start = 3
+        if count >= 12:
+            for i in range(3):
+                steel[i] = values[3 + i]
+            fatigue_start = 6
+        if count >= 16:
+            for i in range(4):
+                steel[3 + i] = values[6 + i]
+            fatigue_start = 10
+        var definition = UniMaterialDef(
+            UniMaterialTypeTag.Steel02Fatigue,
+            values[0],
+            values[1],
+            values[2],
+            steel[0],
+            steel[1],
+            steel[2],
+            steel[3],
+            steel[4],
+            steel[5],
+            steel[6],
+            values[16] if count == 17 else 0.0,
+        )
+        var fatigue_values: List[Float64] = [
+            values[fatigue_start],
+            values[fatigue_start + 1],
+            values[fatigue_start + 2],
+            values[fatigue_start + 4],
+            values[fatigue_start + 5],
+        ]
+        definition.parameters = ArcPointer(fatigue_values^)
+        return definition^
     if kind == "SteelBRB":
         return UniMaterialDef(
             UniMaterialTypeTag.SteelBRB,
@@ -4186,6 +4225,7 @@ def parse_case_input_native_from_source(
                 or parsed.type == "ModIMKPinching"
                 or parsed.type == "Bilin02"
                 or parsed.type == "RambergOsgoodSteel"
+                or parsed.type == "Steel02Fatigue"
                 or parsed.type == "SteelBRB"
                 or parsed.type == "SteelMP"
                 or parsed.type == "BoucWen"

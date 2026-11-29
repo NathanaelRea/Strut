@@ -24,6 +24,7 @@ from materials.uniaxial.concrete06 import Concrete06History, concrete06_initial_
 from materials.uniaxial.steel4 import Steel4History
 from materials.uniaxial.bouc_wen import BoucWenHistory, bouc_wen_initial_tangent
 from materials.uniaxial.ramberg_osgood_steel import RambergOsgoodHistory
+from materials.uniaxial.steel02_fatigue import Steel02FatigueHistory
 from materials.uniaxial.steel_brb import SteelBRBHistory
 from materials.uniaxial.steel_mp import SteelMPHistory
 from materials.uniaxial.self_centering import SelfCenteringHistory
@@ -400,6 +401,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
     var concrete06: List[Concrete06History]
     var steel4: List[Steel4History]
     var ramberg_osgood: List[RambergOsgoodHistory]
+    var steel02_fatigue: List[Steel02FatigueHistory]
     var steel_brb: List[SteelBRBHistory]
     var steel_mp: List[SteelMPHistory]
     var bouc_wen: List[BoucWenHistory]
@@ -483,6 +485,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.concrete06 = []
         self.steel4 = []
         self.ramberg_osgood = []
+        self.steel02_fatigue = []
         self.steel_brb = []
         self.steel_mp = []
         self.bouc_wen = []
@@ -581,6 +584,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.concrete06 = []
         self.steel4 = []
         self.ramberg_osgood = []
+        self.steel02_fatigue = []
         self.steel_brb = []
         self.steel_mp = []
         self.bouc_wen = []
@@ -603,6 +607,17 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         if mat_def.mat_type == UniMaterialTypeTag.RambergOsgoodSteel:
             var history = RambergOsgoodHistory(0, 0.0, 0.0)
             self.ramberg_osgood = [history, history]
+        if mat_def.mat_type == UniMaterialTypeTag.Steel02Fatigue:
+            ref fatigue_params = mat_def.parameters.value()[]
+            self.steel02_fatigue.append(
+                Steel02FatigueHistory(
+                    fatigue_params[0],
+                    fatigue_params[1],
+                    fatigue_params[2],
+                    fatigue_params[3],
+                    fatigue_params[4],
+                )
+            )
         if mat_def.mat_type == UniMaterialTypeTag.SteelBRB:
             var history = SteelBRBHistory(0.0, 0.0)
             self.steel_brb = [history, history]
@@ -686,7 +701,10 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
             self.unload_slope_c = tangent
             self.unload_slope_t = tangent
 
-        if mat_def.mat_type == UniMaterialTypeTag.Steel02:
+        if (
+            mat_def.mat_type == UniMaterialTypeTag.Steel02
+            or mat_def.mat_type == UniMaterialTypeTag.Steel02Fatigue
+        ):
             var Fy = mat_def.p0
             var E0 = mat_def.p1
             var epsy = Fy / E0
@@ -879,6 +897,11 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         else:
             for i in range(len(self.ramberg_osgood)):
                 self.ramberg_osgood[i] = existing.ramberg_osgood[i]
+        if len(self.steel02_fatigue) != len(existing.steel02_fatigue):
+            self.steel02_fatigue = existing.steel02_fatigue.copy()
+        else:
+            for i in range(len(self.steel02_fatigue)):
+                self.steel02_fatigue[i] = existing.steel02_fatigue[i]
         if len(self.steel_brb) != len(existing.steel_brb):
             self.steel_brb = existing.steel_brb.copy()
         else:
@@ -999,7 +1022,10 @@ def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
         return mat_def.p1
     if mat_def.mat_type == UniMaterialTypeTag.Concrete01:
         return (2.0 * mat_def.p0) / mat_def.p1
-    if mat_def.mat_type == UniMaterialTypeTag.Steel02:
+    if (
+        mat_def.mat_type == UniMaterialTypeTag.Steel02
+        or mat_def.mat_type == UniMaterialTypeTag.Steel02Fatigue
+    ):
         return mat_def.p1
     if mat_def.mat_type == UniMaterialTypeTag.Concrete02:
         return (2.0 * mat_def.p0) / mat_def.p1

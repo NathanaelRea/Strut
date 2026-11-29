@@ -1250,6 +1250,8 @@ class TclStrutBuilder:
             return params["values"][1]
         if mat_type == "RambergOsgoodSteel":
             return params["E0"]
+        if mat_type == "Steel02Fatigue":
+            return params["values"][1]
         if mat_type == "SteelBRB":
             return params["E"]
         if mat_type == "SteelMP":
@@ -4309,6 +4311,14 @@ class TclStrutBuilder:
                     args,
                 )
             params = dict(zip(("Fy", "E0", "a", "n"), map(float, args[2:6])))
+        elif mat_type == "Steel02Fatigue":
+            if len(args) - 2 not in (9, 12, 16, 17):
+                raise self._error(
+                    "Steel02Fatigue expects 9, 12, 16, or 17 numeric parameters",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = {"values": list(map(float, args[2:]))}
         elif mat_type == "SteelBRB":
             if len(args) not in (12, 13):
                 raise self._error(

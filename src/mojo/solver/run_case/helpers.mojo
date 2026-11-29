@@ -1165,6 +1165,19 @@ def _beam_column3d_element_force_global(
     return f_elem^
 
 
+def _evaluate_uniaxial_for_recorder(
+    material: UniMaterialDef,
+    mut state: UniMaterialState,
+    strain: Float64,
+    rate: Float64,
+    dt: Float64,
+):
+    # Steel02Fatigue updates yield strength during commit. A recorder reads
+    # that step's accepted response before the new yield strength is used.
+    if material.mat_type != UniMaterialTypeTag.Steel02Fatigue:
+        uniaxial_set_trial_strain_rate(material, state, strain, rate, dt)
+
+
 def _truss_element_force_global(
     elem_index: Int,
     elem: ElementInput,
@@ -1211,7 +1224,7 @@ def _truss_element_force_global(
                 relative_velocity[i] = velocity[j] - velocity[k]
         var chord = CorotTrussChord(reference, relative_disp)
         if mat_def.mat_type != UniMaterialTypeTag.ViscousDamper:
-            uniaxial_set_trial_strain_rate(
+            _evaluate_uniaxial_for_recorder(
                 mat_def, state, chord.strain(), chord.strain_rate(relative_velocity), 0.0
             )
         var force = A * state.sig_t
@@ -1246,7 +1259,7 @@ def _truss_element_force_global(
                 (velocity[dof_map[2]] - velocity[dof_map[0]]) * c
                 + (velocity[dof_map[3]] - velocity[dof_map[1]]) * s
             ) / L
-        uniaxial_set_trial_strain_rate(mat_def, state, eps, rate, 0.0)
+        _evaluate_uniaxial_for_recorder(mat_def, state, eps, rate, 0.0)
         var N = state.sig_t * A
         if axial_response:
             return [state.sig_t if material_stress else N]
@@ -1282,7 +1295,7 @@ def _truss_element_force_global(
             + (velocity[dof_map[4]] - velocity[dof_map[1]]) * m
             + (velocity[dof_map[5]] - velocity[dof_map[2]]) * n
         ) / L
-    uniaxial_set_trial_strain_rate(mat_def, state, eps, rate, 0.0)
+    _evaluate_uniaxial_for_recorder(mat_def, state, eps, rate, 0.0)
     var N = state.sig_t * A
     if axial_response:
         return [state.sig_t if material_stress else N]
@@ -1357,7 +1370,7 @@ def _zero_length_element_force_global(
         var def_index = uniaxial_state_defs[state_index]
         var mat_def = uniaxial_defs[def_index]
         ref state = uniaxial_states[state_index]
-        uniaxial_set_trial_strain_rate(mat_def, state, strain, rate, 0.0)
+        _evaluate_uniaxial_for_recorder(mat_def, state, strain, rate, 0.0)
         for i in range(elem.dof_count):
             f_elem[i] += row[i] * state.sig_t
     return f_elem^
@@ -1416,7 +1429,7 @@ def _zero_length_basic_force_for_recorder(
         var def_index = uniaxial_state_defs[state_index]
         var mat_def = uniaxial_defs[def_index]
         ref state = uniaxial_states[state_index]
-        uniaxial_set_trial_strain_rate(mat_def, state, strain, rate, 0.0)
+        _evaluate_uniaxial_for_recorder(mat_def, state, strain, rate, 0.0)
         q_basic[m] = state.sig_t
     return q_basic^
 
@@ -1464,7 +1477,11 @@ def _zero_length_deformation_for_recorder(
         ref material = uniaxial_defs[uniaxial_state_defs[state_index]]
         # These materials can report a strain different from the spring displacement.
         if state.min_max or (
-            material.mat_type == UniMaterialTypeTag.Steel02 and material.p10 != 0.0
+            (
+                material.mat_type == UniMaterialTypeTag.Steel02
+                or material.mat_type == UniMaterialTypeTag.Steel02Fatigue
+            )
+            and material.p10 != 0.0
         ):
             deformation[m] = state.eps_t
             continue
@@ -1548,7 +1565,7 @@ def _two_node_link_element_force_global(
             var rate = 0.0
             for j in range(elem.dof_count):
                 rate += tlb[m][j] * vl[j]
-            uniaxial_set_trial_strain_rate(mat_def, state, ub, rate, 0.0)
+            _evaluate_uniaxial_for_recorder(mat_def, state, ub, rate, 0.0)
             q_basic[m] = state.sig_t
     var p_local: List[Float64] = []
     p_local.resize(elem.dof_count, 0.0)
@@ -1638,7 +1655,7 @@ def _two_node_link_local_force_for_recorder(
             var rate = 0.0
             for j in range(elem.dof_count):
                 rate += tlb[m][j] * vl[j]
-            uniaxial_set_trial_strain_rate(mat_def, state, ub, rate, 0.0)
+            _evaluate_uniaxial_for_recorder(mat_def, state, ub, rate, 0.0)
             q_basic[m] = state.sig_t
     var p_local: List[Float64] = []
     p_local.resize(elem.dof_count, 0.0)
@@ -1723,7 +1740,7 @@ def _two_node_link_basic_force_for_recorder(
             var rate = 0.0
             for j in range(elem.dof_count):
                 rate += tlb[m][j] * vl[j]
-            uniaxial_set_trial_strain_rate(mat_def, state, ub, rate, 0.0)
+            _evaluate_uniaxial_for_recorder(mat_def, state, ub, rate, 0.0)
             q_basic[m] = state.sig_t
     return q_basic^
 

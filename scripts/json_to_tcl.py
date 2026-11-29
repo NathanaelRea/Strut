@@ -1683,6 +1683,7 @@ def main():
                     )
             elif mat["type"] in {
                 "Bilin",
+                "Steel02Fatigue",
                 "Bilin02",
                 "Hysteretic",
                 "ModIMKPinching",

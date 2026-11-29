@@ -236,6 +236,7 @@ struct UniMaterialTypeTag:
     comptime RambergOsgoodSteel = 42
     comptime ModIMKPinching = 43
     comptime SteelBRB = 44
+    comptime Steel02Fatigue = 45
 
 
 struct NonlinearAlgorithmMode:
