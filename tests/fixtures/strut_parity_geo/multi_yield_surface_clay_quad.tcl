@@ -38,10 +38,10 @@ analyze 4
 loadConst -time 0.0
 
 # Hold confinement.
-setParameter -value 42000 -ele 1 G
 analyze 4
 
 # Stage 3: Cyclic horizontal shear under displacement control
+setParameter -value 42000 -ele 1 G
 timeSeries Linear 2
 pattern Plain 2 2 {
     load 3 1.0 0.0

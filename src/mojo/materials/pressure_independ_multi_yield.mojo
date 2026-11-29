@@ -287,9 +287,7 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
                         self._surfaces_t[i].size / active.size,
                     )
                 self._active_t = 0
-        if _dot(strain_increment, strain_increment) == 0.0:
-            if material.clay:
-                clay_total_tangent(self.clay_tangent, self.bulk)
+        if not material.clay and _dot(strain_increment, strain_increment) == 0.0:
             self.stress_t = SoilTensor(prediction, pressure)
             return
         var failure = len(self._surfaces_t) - 1
@@ -306,7 +304,8 @@ struct PressureIndependMultiYieldState(Copyable, Movable):
             / sqrt(2.0)
             / surface_spacing
         )
-        var subdivisions = min(failure, Int(crossings) + 1)
+        # Clay explicitly overwrites the computed subdivision count in OpenSees.
+        var subdivisions = 1 if material.clay else min(failure, Int(crossings) + 1)
         var increment = _deviator(_scaled(strain_increment, 1.0 / Float64(subdivisions)))
         for _ in range(subdivisions):
             if material.clay:

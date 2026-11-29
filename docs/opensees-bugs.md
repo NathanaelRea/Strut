@@ -39,12 +39,12 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** reproduced.
 - **Tests:** `strut_parity_analysis_arc_length1_line_search_probe` and the other `ArcLength1` cases pass.
 
-## MultiYieldSurfaceClay resets the tangent derivative at each subincrement
+## MultiYieldSurfaceClay forces one increment
 
-- **Source** `material/nD/soil/MultiYieldSurfaceClay.cpp:676–735`, `:1483–1515`, and `:1716–1752`.
-- **Effect** The tangent differentiates the last subincrement's stress correction. It starts each subincrement with the full elastic deviatoric derivative and omits the derivatives of the projection and yield-surface translation.
-- **Strut** Reproduces the derivative reset and the same stress-correction terms.
-- **Tests** `strut_parity_geo_multi_yield_surface_clay_quad` uses the tangent for Newton iterations.
+- **Source** `material/nD/soil/MultiYieldSurfaceClay.cpp:1520–1563` and `:1716–1752`.
+- **Effect** The material calculates a subdivision count, then overwrites it with one. The zero-increment guard is commented out. The tangent includes the stress correction but omits differentiation of the final projection and surface translation.
+- **Strut** Uses a single increment and the same tangent terms. Zero strain increments still enter the clay return mapping.
+- **Tests** `strut_parity_geo_multi_yield_surface_clay_quad` applies confinement, updates the shear modulus, and reverses the shear loading twice.
 
 ## Commands the pinned binary rejects or crashes on
 
