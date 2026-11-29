@@ -36,7 +36,7 @@ loadConst -time 0
 
 timeSeries Linear 2
 pattern Plain 2 2 {load 2 1 0.62 0 0 0 0}
-foreach {du steps} {0.013 13 -0.013 26 0.013 27 -0.013 14} {
-    integrator DisplacementControl 2 1 $du
-    if {[analyze $steps] != 0} {error "bearing cycle failed"}
+foreach {du steps} {1 65 -1 130 1 135 -1 70} {
+    integrator LoadControl $du
+    if {[analyze $steps] != 0} {error "bearing load cycle failed"}
 }

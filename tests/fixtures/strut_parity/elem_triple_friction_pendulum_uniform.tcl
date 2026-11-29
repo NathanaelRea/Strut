@@ -17,10 +17,10 @@ uniaxialMaterial Elastic 1 40000
 uniaxialMaterial Elastic 2 5000
 uniaxialMaterial Elastic 3 105
 frictionModel Coulomb 1 0.025
-frictionModel VelDependent 2 0.045 0.066 2.0
-frictionModel VelPressureDep 3 0.085 0.11 0.15 0.02 0.0001 1.8
-frictionModel VelNormalFrcDep 4 0.055 1.0 0.08 1.0 1.0 0.0002 0.0 2.0
-frictionModel VelDepMultiLinear 5 -vel 0.0 0.1 0.5 1.5 -frn 0.085 0.087 0.091 0.10
+frictionModel VelDependent 2 0.045 0.051 0.2
+frictionModel VelPressureDep 3 0.085 0.09 0.15 0.005 0.0001 0.3
+frictionModel VelNormalFrcDep 4 0.055 1.0 0.059 1.0 0.2 0.0002 0.0 2.0
+frictionModel VelDepMultiLinear 5 -vel 0.0 0.1 0.5 1.5 -frn 0.085 0.0851 0.0857 0.087
 element TripleFrictionPendulum 1 1 2 1 2 3 1 2 2 2 0.35 1.55 2.6 0.02 0.065 0.12 300 0.001 0.01 0.03 1e-9
 element TripleFrictionPendulum 2 4 5 1 4 5 1 2 2 2 0.35 1.55 2.6 0.02 0.065 0.12 300 0.001 0.01 0.03 1e-9
 element zeroLength 3 3 2 -mat 3 3 -dir 1 2

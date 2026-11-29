@@ -45,12 +45,13 @@ Minimum required fields (v1.0):
     - `params.layers`: list of `straight` layers:
       - `{ type: "straight", material, num_bars, bar_area, y_start, z_start, y_end, z_end }`
 - `elements`: list of `{ id, type, nodes, section, geomTransf }`
-  - Isolation bearings connect two 2D/3-DOF or 3D/6-DOF nodes and use `kInit` and a `materials` array. The elastomeric, flat-slider, and single-FP bearings take `P, Mz` (2D) or `P, T, My, Mz` (3D). Optional fields are `orient: {x?, y}`, `shearDist: [ratio]`, `doRayleigh`, and `mass`. The 2D orientation requires both axes when supplied. Coincident end nodes require both axes in either dimension.
+  - The elastomeric plasticity, elastomeric Bouc-Wen, flat-slider, single-FP, and RJWatson bearings connect two 2D/3-DOF or 3D/6-DOF nodes. They take `kInit` and a `materials` array. The first four types use material order `P, Mz` (2D) or `P, T, My, Mz` (3D). Optional fields are `orient: {x?, y}`, `shearDist: [ratio]`, `doRayleigh`, and `mass`. The 2D orientation requires both axes when supplied. Coincident end nodes require both axes in either dimension.
     - `elastomericBearingPlasticity` requires `qd`, `alpha1`, `alpha2`, and `mu`.
     - `elastomericBearingBoucWen` also requires `eta`, `beta`, and `gamma`. Its local Newton iteration uses `maxIter` and `tol` (Tcl `-iter maxIter tol`), which default to 25 and `1e-12`. OpenSees rejects an update that reaches the iteration cap, even when the final correction is below tolerance.
     - `flatSliderBearing` and `singleFPBearing` require a `friction_model` ID. Their local shear-force iteration uses `maxIter` and `tol` (Tcl `-iter maxIter tol`), which default to 25 and `1e-12`. Both use a default `shearDist` ratio of zero.
     - `singleFPBearing` requires `Reff` and accepts `inclVertDisp` and `kFactUplift` (default `1e-6`). The 2D Tcl form uses the default shear distance because the OpenSees 3.8.0 factory ignores `-shearDist`.
     - `RJWatsonEqsBearing` uses materials in the order `P, Vy, Mz` (2D) or `P, Vy, Vz, T, My, Mz` (3D). It requires a `friction_model` ID and accepts `maxIter`, `tol`, and `kFactUplift`. The `Vy` and `Vz` springs act in parallel with the sliding interface.
+    - `TripleFrictionPendulum` uses two 3D/6-DOF nodes with axial response along global Z. It takes three `friction_models` IDs and four `materials` IDs in the order `P, Mz, Mx, My`. The `effective_lengths` and `displacement_limits` arrays contain three values each. The remaining fields are `weight`, `uy`, `kvt`, `minFv`, and `tol` in Tcl positional order.
     - Tcl bearing recorders accept `force`, `localForce`, `basicForce`, and `basicDisplacement`.
   - `MVLEM`: `{ id, type, nodes, density, c, shear_material, fibers }`.
     Each fiber contains `width`, `thickness`, `rho`, `concrete`, and `steel`.
