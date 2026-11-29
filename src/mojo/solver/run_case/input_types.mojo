@@ -1,4 +1,5 @@
 from solver.run_case.nonlinear_convergence import RelativeNormDispIncrOptions
+from solver.run_case.analysis.arc_length import ArcLength
 from solver.run_case.analysis.hs_constraint import HSConstraint
 from materials.pressure_depend_multi_yield import PressureDependMultiYieldDef
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
@@ -967,6 +968,7 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
     var has_integrator_du: Bool
     var integrator_du: Float64
     var hs_constraint: HSConstraint
+    var arc_length: ArcLength
     var integrator_targets_offset: Int
     var integrator_targets_count: Int
 
@@ -1046,6 +1048,7 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
         self.has_integrator_du = False
         self.integrator_du = 0.0
         self.hs_constraint = HSConstraint()
+        self.arc_length = ArcLength()
         self.integrator_targets_offset = 0
         self.integrator_targets_count = 0
 
@@ -1915,7 +1918,15 @@ def integrator_type_tag(integrator_name: String) -> Int:
         return IntegratorTypeTag.AlphaOS
     if integrator_name == "AlphaOSGeneralized":
         return IntegratorTypeTag.AlphaOSGeneralized
+    if integrator_name == "ArcLength":
+        return IntegratorTypeTag.ArcLength
+    if integrator_name == "ArcLength1":
+        return IntegratorTypeTag.ArcLength1
     return IntegratorTypeTag.Unknown
+
+
+def is_arc_length_integrator(tag: Int) -> Bool:
+    return tag == IntegratorTypeTag.ArcLength or tag == IntegratorTypeTag.ArcLength1
 
 
 def is_single_update_integrator(tag: Int) -> Bool:
@@ -2731,6 +2742,12 @@ def parse_analysis_input_from_native(
             _json_get_float(doc, integrator_index, "psi_u", 1.0),
             _json_get_float(doc, integrator_index, "psi_f", 1.0),
             _json_get_float(doc, integrator_index, "u_ref", 1.0),
+        )
+    if is_arc_length_integrator(analysis.integrator_tag):
+        var length = _json_get_float(doc, integrator_index, "arc_length", 0.0)
+        var alpha = _json_get_float(doc, integrator_index, "alpha", 1.0)
+        analysis.arc_length = ArcLength(
+            length * length, alpha * alpha, analysis.integrator_tag == IntegratorTypeTag.ArcLength1
         )
     var targets_index = _json_key(doc, integrator_index, "targets")
     if _json_has_value(doc, targets_index):

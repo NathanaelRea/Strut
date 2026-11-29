@@ -3538,3 +3538,44 @@ def test_reject_invalid_transient_integrator(
     script.write_text(f"integrator {command}\n", encoding="utf-8")
     with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
         tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+@pytest.mark.parametrize("integrator", ["ArcLength", "ArcLength1"])
+def test_convert_arc_length(integrator, tmp_path):
+    script = tmp_path / "arc.tcl"
+    script.write_text(
+        "model basic -ndm 2 -ndf 2\n"
+        "node 1 0 0\nnode 2 0 1\nfix 1 1 1\n"
+        "uniaxialMaterial Elastic 1 100.0\n"
+        "element corotTruss 1 1 2 1.0 1\n"
+        "timeSeries Linear 1\npattern Plain 1 1 { load 2 0.0 1.0 }\n"
+        f"integrator {integrator} 0.125 0.5\nanalysis Static\nanalyze 4\n",
+        encoding="utf-8",
+    )
+
+    case = tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+    assert case["analysis"]["stages"][0]["analysis"]["integrator"] == {
+        "type": integrator,
+        "arc_length": 0.125,
+        "alpha": 0.5,
+    }
+
+
+@pytest.mark.parametrize("integrator", ["ArcLength", "ArcLength1"])
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ("0.125", "expects arcLength alpha"),
+        ("0.125 x", "expects numeric arcLength and alpha"),
+        ("0.125 0.5 -det", "expects arcLength alpha"),
+        ("0.125 0.5 -numIter 4", "expects arcLength alpha"),
+        ("0.125 0.5 -expon 0.5", "expects arcLength alpha"),
+        ("0.125 0.5 -minLambda 0.1", "expects arcLength alpha"),
+        ("0.125 0.5 -maxLambda 0.3", "expects arcLength alpha"),
+    ],
+)
+def test_reject_invalid_arc_length_arguments(integrator, args, expected, tmp_path):
+    script = tmp_path / "arc.tcl"
+    script.write_text(f"integrator {integrator} {args}\n", encoding="utf-8")
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=expected):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)

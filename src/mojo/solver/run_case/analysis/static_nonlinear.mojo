@@ -52,6 +52,7 @@ from solver.profile import (
 from solver.simd_contiguous import dot_float64_contiguous, sum_sq_float64_contiguous
 from solver.run_case.input_types import (
     AnalysisInput,
+    is_arc_length_integrator,
     ElementLoadInput,
     ElementInput,
     MaterialInput,
@@ -3139,7 +3140,11 @@ def run_static_nonlinear_displacement_control(
         )
 
     var hs_active = analysis.integrator_tag == IntegratorTypeTag.HSConstraint
+    var arc_active = is_arc_length_integrator(analysis.integrator_tag)
+    var path_active = hs_active or arc_active
     var hs = analysis.hs_constraint
+    var arc = analysis.arc_length
+    var integrator_name = analysis.integrator_type
     var write_hs_window_times = (
         hs_active
         and progress_stage_number == progress_stage_count
@@ -3151,8 +3156,8 @@ def run_static_nonlinear_displacement_control(
         or (hs.force_weight == 0.0 and hs.displacement_weight == 0.0)
     ):
         abort("HSConstraint requires a positive arc length and valid weights")
-    if hs_active and len(pattern_element_loads) != 0:
-        abort("HSConstraint currently requires a nodal reference load")
+    if path_active and len(pattern_element_loads) != 0:
+        abort(integrator_name + " currently requires a nodal reference load")
     var load_scale_derivative = 1.0
     if ts_index >= 0:
         var ts = time_series[ts_index]
@@ -3162,7 +3167,7 @@ def run_static_nonlinear_displacement_control(
     var control_idx = 0
     var control_free = -1
     var control_row: List[Float64] = []
-    if not hs_active:
+    if not path_active:
         if analysis.integrator_node < 0 or analysis.integrator_dof < 0:
             abort("DisplacementControl requires node and dof")
         var control_node = analysis.integrator_node
@@ -3202,7 +3207,7 @@ def run_static_nonlinear_displacement_control(
     if du_target_iters < 1:
         du_target_iters = 1
     var du_last_iters = du_target_iters
-    if analysis.step_retry_enabled or hs_active:
+    if analysis.step_retry_enabled or path_active:
         max_cutbacks = 0
     var bulk_retry_attempt_count = retry_attempt_count
     if analysis.step_retry_continue_after_failure and retry_attempt_count > 1:
@@ -3218,7 +3223,7 @@ def run_static_nonlinear_displacement_control(
     if analysis.has_integrator_max_du and analysis.integrator_max_du < 0.0:
         abort("DisplacementControl max_du must be >= 0")
 
-    var has_explicit_targets = not hs_active and analysis.integrator_targets_count > 0
+    var has_explicit_targets = not path_active and analysis.integrator_targets_count > 0
     var target_disps: List[Float64] = []
     var current_du_step = 0.0
     var du_min_mag = 0.0
@@ -3231,7 +3236,7 @@ def run_static_nonlinear_displacement_control(
         if len(target_disps) == 0:
             abort("DisplacementControl targets must not be empty")
         steps = len(target_disps)
-    elif not hs_active:
+    elif not path_active:
         if not analysis.has_integrator_du:
             abort("DisplacementControl requires du or targets")
         var du_step = analysis.integrator_du
@@ -3249,14 +3254,14 @@ def run_static_nonlinear_displacement_control(
             du_last_iters = session.displacement_iterations
 
     var load_factor = analysis.start_time
-    var hs_previous_increment = session.hs_increment
+    var path_previous_increment = session.path_increment
     var has_pattern_reference_load = False
     for i in range(free_count):
         if abs(F_pattern_free[i]) > 0.0:
             has_pattern_reference_load = True
             break
-    if hs_active and not has_pattern_reference_load:
-        abort("HSConstraint reference load is zero")
+    if path_active and not has_pattern_reference_load:
+        abort(integrator_name + " reference load is zero")
     if (
         not has_pattern_reference_load
         and len(pattern_element_loads) == 0
@@ -3277,25 +3282,25 @@ def run_static_nonlinear_displacement_control(
     # Live Tcl supplies the committed domain time. Independent batch stages
     # may restart pseudo-time while carrying the prior displacement state.
     var establish_reference = (
-        not hs_active
+        not path_active
         and (session.enabled or getenv("STRUT_TCL_REPLAY") != "")
         and len(pattern_element_loads) == 0
         and len(session.displacement_reference) != free_count
     )
-    if not hs_active and len(session.displacement_reference) == free_count:
+    if not path_active and len(session.displacement_reference) == free_count:
         _copy_nonlinear_vector(aug_load_column_free, session.displacement_reference)
     else:
         for i in range(free_count):
             aug_load_column_free[i] = -load_scale_derivative * F_pattern_free[i]
-    var hs_reference: List[Float64] = []
-    var hs_prior: List[Float64] = []
-    var has_session_hs_reference = len(session.hs_reference) == free_count
-    if hs_active:
-        if session.enabled and has_session_hs_reference:
-            hs_reference = session.hs_reference.copy()
+    var path_reference: List[Float64] = []
+    var path_displacement: List[Float64] = []
+    var has_session_path_reference = len(session.path_reference) == free_count
+    if path_active:
+        if session.enabled and has_session_path_reference:
+            path_reference = session.path_reference.copy()
         else:
-            hs_reference.resize(free_count, 0.0)
-        hs_prior.resize(free_count, 0.0)
+            path_reference.resize(free_count, 0.0)
+        path_displacement.resize(free_count, 0.0)
     var aug_rhs_solve: List[Float64] = []
     aug_rhs_solve.resize(free_count, 0.0)
     var aug_load_solve: List[Float64] = []
@@ -3505,7 +3510,7 @@ def run_static_nonlinear_displacement_control(
             )
 
         var target: Float64
-        if hs_active:
+        if path_active:
             target = 0.0
         elif has_explicit_targets:
             target = target_disps[step]
@@ -3530,13 +3535,13 @@ def run_static_nonlinear_displacement_control(
         var displacement_updates = 0
         var failure_status = -3
         # Even a zero increment takes a predictor and equilibrium corrections.
-        var zero_increment = not hs_active and not has_explicit_targets and current_du_step == 0.0
+        var zero_increment = not path_active and not has_explicit_targets and current_du_step == 0.0
         while True:
-            var remaining = hs.length if hs_active else target - u[control_idx]
+            var remaining = target - u[control_idx]
             # `min_du` is the cutback floor, not the target-reached tolerance.
             # Using it here skips exact-size displacement steps whenever
             # `remaining == min_du`, which is common for fixed-increment pushover.
-            if abs(remaining) <= target_tol and not zero_increment:
+            if not path_active and abs(remaining) <= target_tol and not zero_increment:
                 break
 
             _copy_nonlinear_vector(u_base, u)
@@ -3587,6 +3592,7 @@ def run_static_nonlinear_displacement_control(
                             retry_krylov_max_dims[attempt]
                         )
 
+                    var path_step_load = 0.0
                     var relative_disp_test = retry_relative_disp_tests[attempt]
                     var first_disp_norm = 0.0
                     var tangent_initialized = False
@@ -4056,7 +4062,9 @@ def run_static_nonlinear_displacement_control(
 
                         for i in range(free_count):
                             rhs_aug[i] = R_f[i]
-                        rhs_aug[free_count] = 0.0 if hs_active else attempt_target - u[control_idx]
+                        rhs_aug[free_count] = (
+                            0.0 if path_active else attempt_target - u[control_idx]
+                        )
 
                         if do_profile:
                             var t_solve_nl_start = Int(perf_counter_ns())
@@ -4105,48 +4113,73 @@ def run_static_nonlinear_displacement_control(
                         tangent_factored = True
                         # Bordered solve of the augmented DisplacementControl
                         # system with the factorized reduced tangent.
-                        if hs_active:
+                        var path_s0 = 0.0
+                        if path_active:
+                            var path_line_search = (
+                                iteration_algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
+                            )
                             if (
                                 is_bfgs(iteration_algorithm_tag)
                                 or iteration_algorithm_tag == AnalysisAlgorithmTag.Broyden
                                 or iteration_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
-                                or iteration_algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
+                                or (hs_active and path_line_search)
                             ):
-                                abort("HSConstraint supports Newton and ModifiedNewton algorithms")
+                                abort(integrator_name + " does not support the selected algorithm")
                             if (
                                 step == 0
                                 and attempt == 0
                                 and is_predictor
-                                and not (session.enabled and has_session_hs_reference)
+                                and not (session.enabled and has_session_path_reference)
                             ):
                                 for i in range(free_count):
-                                    hs_reference[i] = R_f[i] - aug_load_column_free[i]
-                            solve(backend, hs_reference, aug_load_solve)
-                            var lambda_step = load_factor - lambda_base
+                                    path_reference[i] = R_f[i] - aug_load_column_free[i]
+                            solve(backend, path_reference, aug_load_solve)
                             var delta_lambda: Optional[Float64]
                             if is_predictor:
-                                delta_lambda = hs.predict(
-                                    aug_load_solve, hs_reference, hs_previous_increment
-                                )
+                                if hs_active:
+                                    delta_lambda = hs.predict(
+                                        aug_load_solve, path_reference, path_previous_increment
+                                    )
+                                else:
+                                    delta_lambda = arc.predict(
+                                        aug_load_solve, path_previous_increment
+                                    )
                                 for i in range(free_count):
                                     aug_rhs_solve[i] = 0.0
+                                    path_displacement[i] = 0.0
                             else:
-                                for i in range(free_count):
-                                    hs_prior[i] = u[free[i]] - u_base[free[i]]
                                 solve(backend, R_f, aug_rhs_solve)
-                                delta_lambda = hs.correct(
-                                    aug_load_solve,
-                                    aug_rhs_solve,
-                                    hs_prior,
-                                    hs_reference,
-                                    lambda_step,
-                                )
+                                if hs_active:
+                                    for i in range(free_count):
+                                        path_displacement[i] = u[free[i]] - u_base[free[i]]
+                                    delta_lambda = hs.correct(
+                                        aug_load_solve,
+                                        aug_rhs_solve,
+                                        path_displacement,
+                                        path_reference,
+                                        load_factor - lambda_base,
+                                    )
+                                else:
+                                    delta_lambda = arc.correct(
+                                        aug_load_solve,
+                                        aug_rhs_solve,
+                                        path_displacement,
+                                        path_step_load,
+                                    )
+                                    if path_line_search:
+                                        path_s0 = -dot_float64_contiguous(
+                                            aug_rhs_solve, R_f, free_count
+                                        )
                             solved = Bool(delta_lambda)
                             if solved:
                                 var dl = delta_lambda.value()
+                                path_step_load += dl
+                                if arc_active:
+                                    path_previous_increment = path_step_load
                                 sol_aug[free_count] = dl
                                 for i in range(free_count):
                                     sol_aug[i] = aug_rhs_solve[i] + dl * aug_load_solve[i]
+                                    path_displacement[i] += sol_aug[i]
                         else:
                             if is_predictor:
                                 # DisplacementControl::newStep advances in
@@ -4290,7 +4323,7 @@ def run_static_nonlinear_displacement_control(
                                 ):
                                     break
 
-                        if not hs_active and len(control_row) == 0:
+                        if not path_active and len(control_row) == 0:
                             # A slaved control DOF is met through control_row
                             # in the augmented solve instead.
                             sol_aug[control_free] = rhs_aug[free_count]
@@ -4312,7 +4345,7 @@ def run_static_nonlinear_displacement_control(
                             var abs_val = abs(value)
                             if abs_val > max_u:
                                 max_u = abs_val
-                        if not hs_active:
+                        if not path_active:
                             u[control_idx] = attempt_target
                         load_factor += sol_aug[free_count] * update_eta
                         if session.enabled and adaptive_du and not is_predictor:
@@ -4415,20 +4448,49 @@ def run_static_nonlinear_displacement_control(
                                 penalty.subtract_force(u, updated_rhs_aug, free)
                         if line_search:
                             var line_search_tol = _default_line_search_tol(attempt_line_search_eta)
-                            var s0 = -dot_float64_contiguous(sol_aug, rhs_aug, free_count + 1)
+                            var search_size = free_count if path_active else free_count + 1
+                            var s0 = path_s0 if arc_active else -dot_float64_contiguous(
+                                sol_aug, rhs_aug, search_size
+                            )
+                            var probe_converged = False
+                            if arc_active:
+                                if attempt_test_mode == 1:
+                                    probe_converged = (
+                                        sqrt(sum_sq_float64_contiguous(sol_aug, free_count))
+                                        <= attempt_tol
+                                    )
+                                elif checks_residual:
+                                    probe_converged = (
+                                        sqrt(sum_sq_float64_contiguous(updated_rhs_aug, free_count))
+                                        <= attempt_tol
+                                    )
+                                elif check_energy:
+                                    probe_converged = (
+                                        0.5
+                                        * abs(
+                                            dot_float64_contiguous(
+                                                sol_aug, updated_rhs_aug, free_count
+                                            )
+                                        )
+                                        <= attempt_tol
+                                    )
                             var probe_norm = 0.0
-                            if abs(s0) > 0.0 and (
-                                attempt_test_mode != NonlinearTestTypeTag.RelativeNormDispIncr
-                                or not relative_disp_test.accepts(
-                                    relative_disp_test.norm(sol_aug, free_count),
-                                    probe_norm,
-                                    1,
-                                    10,
-                                    attempt_tol,
+                            if (
+                                not probe_converged
+                                and abs(s0) > 0.0
+                                and (
+                                    attempt_test_mode != NonlinearTestTypeTag.RelativeNormDispIncr
+                                    or not relative_disp_test.accepts(
+                                        relative_disp_test.norm(sol_aug, free_count),
+                                        probe_norm,
+                                        1,
+                                        10,
+                                        attempt_tol,
+                                    )
                                 )
                             ):
                                 var s = -dot_float64_contiguous(
-                                    sol_aug, updated_rhs_aug, free_count + 1
+                                    sol_aug, updated_rhs_aug, search_size
                                 )
                                 var r0 = abs(s / s0)
                                 var r = r0
@@ -4442,9 +4504,32 @@ def run_static_nonlinear_displacement_control(
                                     if eta == eta_prev:
                                         break
                                     var delta_eta = eta - eta_prev
-                                    for i in range(free_count):
-                                        u[free[i]] += delta_eta * sol_aug[i]
-                                    load_factor += delta_eta * sol_aug[free_count]
+                                    if arc_active:
+                                        # The line search borrows the SOE solution. Each integrator
+                                        # update replaces that direction with the projected increment.
+                                        for i in range(free_count):
+                                            aug_rhs_solve[i] = delta_eta * sol_aug[i]
+                                        var dl = arc.correct(
+                                            aug_load_solve,
+                                            aug_rhs_solve,
+                                            path_displacement,
+                                            path_step_load,
+                                        )
+                                        if not dl:
+                                            break
+                                        path_step_load += dl.value()
+                                        path_previous_increment = path_step_load
+                                        load_factor += dl.value()
+                                        for i in range(free_count):
+                                            sol_aug[i] = (
+                                                aug_rhs_solve[i] + dl.value() * aug_load_solve[i]
+                                            )
+                                            path_displacement[i] += sol_aug[i]
+                                            u[free[i]] += sol_aug[i]
+                                    else:
+                                        for i in range(free_count):
+                                            u[free[i]] += delta_eta * sol_aug[i]
+                                        load_factor += delta_eta * sol_aug[free_count]
                                     if has_transformation_mpc:
                                         _enforce_mpc_values(
                                             u,
@@ -4532,7 +4617,7 @@ def run_static_nonlinear_displacement_control(
                                         )
                                         penalty.subtract_force(u, updated_rhs_aug, free)
                                     s = dot_float64_contiguous(
-                                        sol_aug, updated_rhs_aug, free_count + 1
+                                        sol_aug, updated_rhs_aug, search_size
                                     )
                                     r = abs(s / s0)
                                     eta_prev = eta
@@ -4634,14 +4719,14 @@ def run_static_nonlinear_displacement_control(
                     fiber_section2d_revert_trial_runtime_all(fiber_section_defs)
                     fiber_section3d_revert_trial_runtime_all(fiber_section3d_defs)
                     if hs_active:
-                        hs_previous_increment = load_factor - lambda_base
+                        path_previous_increment = load_factor - lambda_base
                     elif adaptive_du:
                         du_last_iters = displacement_updates
                     load_factor = lambda_base
                     session.fail(step, lambda_base, status=failure_status)
                     break
-                if hs_active:
-                    abort("static_nonlinear did not converge (HSConstraint)")
+                if path_active:
+                    abort("static_nonlinear did not converge (" + integrator_name + ")")
                 if failure_status == -2:
                     abort("static_nonlinear did not converge (DisplacementControl predictor)")
                 abort("static_nonlinear did not converge (DisplacementControl)")
@@ -4765,15 +4850,16 @@ def run_static_nonlinear_displacement_control(
                 force_beam_column2d_scratch.u_local,
             )
 
-            if hs_active:
-                hs_previous_increment = load_factor - lambda_base
+            if path_active:
+                if hs_active:
+                    path_previous_increment = load_factor - lambda_base
                 break
             if zero_increment:
                 break
 
         if session.failed:
             break
-        if not has_explicit_targets and adaptive_du:
+        if not path_active and not has_explicit_targets and adaptive_du:
             if step_converged_iters < 1:
                 step_converged_iters = du_target_iters
             du_last_iters = step_converged_iters
@@ -5399,9 +5485,9 @@ def run_static_nonlinear_displacement_control(
         progress_last_ns,
     )
     if session.enabled:
-        if hs_active:
-            session.hs_increment = hs_previous_increment
-            session.hs_reference = hs_reference^
+        if path_active:
+            session.path_increment = path_previous_increment
+            session.path_reference = path_reference^
         elif adaptive_du:
             session.displacement_increment = current_du_step
             session.displacement_iterations = du_last_iters

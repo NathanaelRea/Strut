@@ -10,6 +10,13 @@ from pathlib import Path
 from time import time
 from typing import Any, Optional
 
+_STATIC_PATH_INTEGRATORS = {
+    "DisplacementControl",
+    "HSConstraint",
+    "ArcLength",
+    "ArcLength1",
+}
+
 _BRICK_TYPES = {"stdBrick", "bbarBrick", "SSPbrick", "Brick8N", "Brick27N"}
 _SOLID_NODE_COUNTS = {
     "stdBrick": 8,
@@ -5921,10 +5928,9 @@ class TclStrutBuilder:
             for tag, pattern in self.plain_patterns.items()
             if pattern is primary or tag not in self.constant_patterns
         ]
-        displacement_control = stage["analysis"]["integrator"]["type"] in {
-            "DisplacementControl",
-            "HSConstraint",
-        }
+        displacement_control = (
+            stage["analysis"]["integrator"]["type"] in _STATIC_PATH_INTEGRATORS
+        )
         if len(active) > 1:
             primary = next(
                 (pattern for pattern in active if pattern.get("sp_constraints")),
@@ -6613,6 +6619,19 @@ class TclStrutBuilder:
             if len(args) > 7:
                 integrator["extra_args"] = list(args[7:])
             self.integrator = integrator
+            return ""
+        if args[0] in {"ArcLength", "ArcLength1"}:
+            if len(args) != 3:
+                raise self._error(
+                    f"{args[0]} expects arcLength alpha", "integrator", args
+                )
+            try:
+                length, alpha = map(float, args[1:])
+            except ValueError as exc:
+                raise self._error(
+                    f"{args[0]} expects numeric arcLength and alpha", "integrator", args
+                ) from exc
+            self.integrator = {"type": args[0], "arc_length": length, "alpha": alpha}
             return ""
         raise self._error(f"unsupported integrator `{args[0]}`", "integrator", args)
 

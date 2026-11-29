@@ -53,6 +53,7 @@ from solver.run_case.analysis.transient_linear import run_transient_linear
 from solver.run_case.analysis.transient_nonlinear import run_transient_nonlinear
 from solver.run_case.analysis.modal_eigen import run_modal_eigen
 from solver.run_case.input_types import (
+    is_arc_length_integrator,
     AnalysisInput,
     uses_default_newmark,
     CaseInput,
@@ -622,6 +623,7 @@ def run_case_input(
         elif (
             integrator_tag == IntegratorTypeTag.DisplacementControl
             or integrator_tag == IntegratorTypeTag.HSConstraint
+            or is_arc_length_integrator(integrator_tag)
         ):
             var penalty_sp = _build_penalty_sp(
                 state.penalty_sp_dofs, root_sp_constraints, id_to_index, typed_nodes, ndf
@@ -1064,7 +1066,7 @@ def run_case_input(
                 ):
                     continue
                 if op == "loadConst":
-                    step_result.hs_reference.clear()
+                    step_result.path_reference.clear()
                     F_const = committed_const_F.copy()
                     const_element_loads = committed_const_element_loads.copy()
                     if stage_pattern_type_tag == PatternTypeTag.Plain:
@@ -1131,7 +1133,7 @@ def run_case_input(
                         if not _json_get_bool(command, root, "resume_integrator", False):
                             step_result.reset_static_integrator()
                         elif _json_get_bool(command, root, "refresh_static_reference", False):
-                            step_result.hs_reference.clear()
+                            step_result.path_reference.clear()
                             step_result.displacement_reference.clear()
                         session_stage = stage
                         session_stage.pattern.has_pattern = False
@@ -1692,10 +1694,11 @@ def run_case_input(
                 elif (
                     stage_integrator_tag == IntegratorTypeTag.DisplacementControl
                     or stage_integrator_tag == IntegratorTypeTag.HSConstraint
+                    or is_arc_length_integrator(stage_integrator_tag)
                 ):
                     if len(stage_plain_loads) > 0:
                         abort(
-                            "DisplacementControl and HSConstraint require proportional Plain"
+                            "Static path-following integrators require proportional Plain"
                             " pattern loads"
                         )
                     var stage_disp_steps = stage_analysis.steps

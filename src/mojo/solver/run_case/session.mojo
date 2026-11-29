@@ -132,8 +132,8 @@ struct SessionProgress(Movable):
     var displacement_increment: Float64
     var displacement_iterations: Int
     var displacement_reference: List[Float64]
-    var hs_increment: Float64
-    var hs_reference: List[Float64]
+    var path_increment: Float64
+    var path_reference: List[Float64]
 
     # The staged dispatcher binds these borrows only for the duration of a
     # command. These fields are dereferenced only once bound. Model fields the drivers mutate are supplied by the caller.
@@ -165,8 +165,8 @@ struct SessionProgress(Movable):
         self.displacement_increment = 0.0
         self.displacement_iterations = 0
         self.displacement_reference = []
-        self.hs_increment = 0.0
-        self.hs_reference = []
+        self.path_increment = 0.0
+        self.path_reference = []
         self.model = SessionBorrow[RunCaseState].unsafe_dangling()
         self.const_F = SessionBorrow[List[Float64]].unsafe_dangling()
         self.pattern_F = SessionBorrow[List[Float64]].unsafe_dangling()
@@ -179,8 +179,8 @@ struct SessionProgress(Movable):
         self.displacement_increment = 0.0
         self.displacement_iterations = 0
         self.displacement_reference.clear()
-        self.hs_increment = 0.0
-        self.hs_reference.clear()
+        self.path_increment = 0.0
+        self.path_reference.clear()
 
     def bind_loads(
         mut self,

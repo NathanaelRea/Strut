@@ -91,6 +91,7 @@ Minimum required fields (v1.0):
   - `static_nonlinear` integrator options:
     - Load control: `{ type: "LoadControl" }` (default)
     - Displacement control: `{ type: "DisplacementControl", node, dof, du? | targets?, cutback?, max_cutbacks?, min_du? }`
+    - Arc-length control: `{ type: "ArcLength" | "ArcLength1", arc_length, alpha? }`. Use proportional Plain nodal loads with a Linear time series.
     - `algorithm`: `"Newton"` (default), `"ModifiedNewton"`, `"ModifiedNewtonInitial"`, `"Broyden"`, `"BFGS"`, `"KrylovNewton"`, or `"NewtonLineSearch"`
     - `test_type`: `"NormUnbalance"` (default), `"NormDispIncr"`, `"NormUnbalance"`, or `"EnergyIncr"`
     - optional fallback controls:
@@ -313,8 +314,8 @@ recorder set starts a new driver on the committed domain. Tcl controls
 convergence fallbacks one call at a time, including when it switches back to
 the starting algorithm and test.
 
-HSConstraint retains its reference load and last load increment when Tcl changes
-the solution algorithm. Adaptive DisplacementControl retains its step size
+HSConstraint, ArcLength, and ArcLength1 retain their reference load and last
+load increment when Tcl changes the solution algorithm. Adaptive DisplacementControl retains its step size
 and iteration count until Tcl replaces the integrator.
 
 Unsupported operations, including prescribed support motions, switch the

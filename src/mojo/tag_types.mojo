@@ -107,6 +107,8 @@ struct IntegratorTypeTag:
     comptime KRAlphaExplicit = 16
     comptime AlphaOS = 17
     comptime AlphaOSGeneralized = 18
+    comptime ArcLength = 19
+    comptime ArcLength1 = 20
 
 
 struct PatternTypeTag:

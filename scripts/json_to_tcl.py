@@ -2466,6 +2466,11 @@ def main():
                                     "}",
                                 ]
                             )
+                    elif integrator_type in {"ArcLength", "ArcLength1"}:
+                        arc = integrator["arc_length"]
+                        alpha = integrator.get("alpha", 1.0)
+                        f.write(f"integrator {integrator_type} {arc} {alpha}\n")
+                        f.write("analysis Static\n")
                     elif integrator_type == "HSConstraint":
                         arc = integrator["arc_length"]
                         psi_u = integrator.get("psi_u", 1.0)
@@ -2738,6 +2743,11 @@ def main():
                             "}",
                         ]
                     )
+            elif integrator_type in {"ArcLength", "ArcLength1"}:
+                arc = integrator["arc_length"]
+                alpha = integrator.get("alpha", 1.0)
+                f.write(f"integrator {integrator_type} {arc} {alpha}\n")
+                f.write("analysis Static\n")
             elif integrator_type == "HSConstraint":
                 arc = integrator["arc_length"]
                 psi_u = integrator.get("psi_u", 1.0)
