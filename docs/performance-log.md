@@ -143,11 +143,12 @@ Open:
 | 2026-11-28 | Write Float64 recorder rows through a bounded stack buffer, using the same formatter. Append whole chunks to the recorder string. | 500,000-row microbenchmark 346.2 → 126.1 ms at 1t, under load. Bounds-checked writer matches `String(Float64)` for more than one million generated values. Moment-frame string reallocations 1,183,582 → 853 with all recorder changes. | kept |
 | 2026-11-28 | Resolve active transient recorder indices once per stage, skip unsampled steps, write selected element DOFs directly, and reuse the nodal row buffer. | Soil recorder cadence no longer scans all entries when the next sample is in the future. Moment-frame row-copy allocation site 943,650 calls → 0. Zero-tolerance A/B and file bytes agree on the soil column and moment frame. | kept |
 | 2026-11-28 | Reuse current raw internal forces for compatible reaction recorders, current Bilin hinge responses and elastic PDelta end forces. Return PDelta force scratch in a fixed-width array. | Final moment-frame allocation count across these recorder changes 258.17 → 50.13 per committed step at 1t. The old PDelta force scratch site made 1,227,746 allocations and disappeared from the native assembly path. Four cases passed a bounds-checked byte comparison. | kept |
+| 2026-11-28 | Recorder changes together against `64cc5a7`. | Three alternating 1t pairs. `mrf_dynamic_concentrated` median 1.266 → 0.766 s (−39.5%, load 1.99–2.15). `total_stress_single` 5.531 → 4.938 s (−10.7%, load 1.69–2.06). All 4,527 recorder files byte-identical. | kept |
 
 Open:
 
 - `mrf_panel_zone_pushover` is 1.32 s against 1.05 s in OpenSees with one BLAS thread. `mrf_pushover_distributed` is 89 ms against 43 ms, and `mrf_pushover_concentrated` 71 ms against 51 ms.
-- Remaining per-step allocations: 2D PDelta force scratch (64 per step on the MRF model), `assemble_internal_forces_typed_soa` residual and local storage, `add_uniform_excitation_load`, the coupled Krylov QR helper, and deep copies of Parallel-material child states on rollback.
+- Remaining per-step allocations: `assemble_internal_forces_typed_soa` residual and local storage, `add_uniform_excitation_load`, the coupled Krylov QR helper, and deep copies of Parallel-material child states on rollback.
 - `corotational02_05_test05_prism_linear` barely moved and is 6.2 ms against 3.7 ms in OpenSees: its transformation is on the linear element path, which the corotational rewrite did not touch.
 
 ### Sparse factorization and large models
