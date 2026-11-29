@@ -337,6 +337,12 @@ def _set_trial_component(
         state.sig_t = response[0]
         state.tangent_t = response[1]
         return
+    if mat_def.mat_type == UniMaterialTypeTag.Pinching4:
+        var response = state.pinching4[0].evaluate(eps, state.eps_c, state.sig_c)
+        state.eps_t = eps
+        state.sig_t = response[0]
+        state.tangent_t = response[1]
+        return
     abort("unsupported uniaxial material")
 
 
@@ -627,6 +633,8 @@ def _commit_point[keep_fatigue_stress: Bool = False](mut state: UniMaterialPoint
         state.multilinear.commit(state.eps_t, state.sig_t)
     if state.material_type == UniMaterialTypeTag.ElasticPPGap:
         state.gap_history[0].commit(state.eps_t, state.sig_t)
+    if state.material_type == UniMaterialTypeTag.Pinching4:
+        state.pinching4[0].commit()
     state.wall_history.commit()
     if len(state.imk_peak_history) != 0:
         state.imk_peak_history[0] = state.imk_peak_history[1]
@@ -668,6 +676,8 @@ def _revert_point(mut state: UniMaterialPointState):
         return
     if state.ratchet:
         state.ratchet.value().revert()
+    if state.material_type == UniMaterialTypeTag.Pinching4:
+        state.pinching4[0].revert()
     state.wall_history.revert()
     if len(state.imk_peak_history) != 0:
         state.imk_peak_history[1] = state.imk_peak_history[0]

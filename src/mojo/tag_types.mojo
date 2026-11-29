@@ -191,6 +191,7 @@ struct UniMaterialTypeTag:
     comptime ElasticMultiLinear = 28
     comptime MultiLinear = 29
     comptime ElasticPPGap = 30
+    comptime Pinching4 = 31
 
 
 struct NonlinearAlgorithmMode:

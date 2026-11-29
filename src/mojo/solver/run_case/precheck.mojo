@@ -127,6 +127,7 @@ def _is_supported_uniaxial_material(type_name: String) -> Bool:
         or type_name == "ElasticMultiLinear"
         or type_name == "MultiLinear"
         or type_name == "ElasticPPGap"
+        or type_name == "Pinching4"
     )
 
 

@@ -1268,6 +1268,11 @@ def main():
                     + suffix
                     + "\n"
                 )
+            elif mat["type"] == "Pinching4":
+                values = " ".join(map(str, params["values"]))
+                f.write(
+                    f"uniaxialMaterial Pinching4 {mat['id']} {values} {params['damage']}\n"
+                )
             elif mat["type"] in {"InitStrainMaterial", "InitStressMaterial"}:
                 key = "epsInit" if mat["type"] == "InitStrainMaterial" else "sigInit"
                 f.write(

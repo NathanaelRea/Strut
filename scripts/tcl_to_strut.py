@@ -1159,6 +1159,12 @@ class TclStrutBuilder:
             return values[0] * (1.0 + (values[23] if len(values) == 24 else 0.0))
         if mat_type == "Hysteretic":
             return params["values"][0] / params["values"][1]
+        if mat_type == "Pinching4":
+            values = params["values"]
+            positive = values[0] / values[1]
+            return (
+                max(positive, values[8] / values[9]) if len(values) == 38 else positive
+            )
         if mat_type == "ConcreteCM":
             return float(params["Ec"])
         if mat_type in {"Concrete01", "Concrete02"}:
@@ -3614,6 +3620,31 @@ class TclStrutBuilder:
                 )
             mat_type = "InitStrainMaterial"
             params = {"material": int(args[2]), "epsInit": float(args[3])}
+        elif mat_type == "Pinching4":
+            if len(args) not in {30, 41}:
+                raise self._error(
+                    "Pinching4 expects 27 symmetric or 38 asymmetric numbers and damage mode",
+                    "uniaxialMaterial",
+                    args,
+                )
+            if args[-1] in {"cycle", "Cycle", "DamageCycle", "damageCycle"}:
+                mode = "cycle"
+            elif args[-1] in {"energy", "Energy", "DamageEnergy", "damageEnergy"}:
+                mode = "energy"
+            else:
+                raise self._error(
+                    "Pinching4 expects cycle or energy damage", "uniaxialMaterial", args
+                )
+            values = list(map(float, args[2:-1]))
+            if any(v <= 0.0 for v in values[1:8:2]) or (
+                len(values) == 38 and any(v >= 0.0 for v in values[9:16:2])
+            ):
+                raise self._error(
+                    "Pinching4 expects positive strains on the positive envelope and negative strains on the negative envelope",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = {"values": values, "damage": mode}
         elif mat_type in {"InitStress", "InitStressMaterial"}:
             if len(args) != 4 or int(args[2]) not in self.materials_by_id:
                 raise self._error(

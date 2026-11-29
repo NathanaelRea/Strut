@@ -66,6 +66,7 @@ def append_component(
     leaf.fatigue = child.fatigue
     leaf.strain_limits = child.strain_limits
     leaf.points = child.points
+    leaf.parameters = child.parameters
     var descendants = len(child.components.value()[]) if child.components else 0
     components.append(ParallelComponent(leaf, factor, descendants))
     if child.components:

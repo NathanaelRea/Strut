@@ -14,6 +14,7 @@ from materials.uniaxial.concrete_cm import ConcreteCMHistory, ConcreteCMParamete
 from materials.uniaxial.steel_mpf import SteelMPFHistory, SteelMPFParameters
 from materials.uniaxial.wall_history import WallMaterialHistory
 from materials.uniaxial.elastic_pp_gap import ElasticPPGapHistory, ElasticPPGapParameters
+from materials.uniaxial.pinching4 import Pinching4History
 from materials.uniaxial.multilinear import MultilinearHistory, StressStrainPoint
 from materials.uniaxial.min_max import MinMaxHistory, StrainLimits
 from materials.uniaxial.ops import initialize_composite_response
@@ -115,6 +116,7 @@ struct UniMaterialDefinition[Components: MaterialExtension](
     var fatigue: FatigueParameters
     var strain_limits: Optional[StrainLimits]
     var points: Optional[ArcPointer[List[StressStrainPoint]]]
+    var parameters: Optional[ArcPointer[List[Float64]]]
     var components: Self.Components
 
     @always_inline
@@ -155,6 +157,7 @@ struct UniMaterialDefinition[Components: MaterialExtension](
         self.fatigue = FatigueParameters()
         self.strain_limits = None
         self.points = None
+        self.parameters = None
         self.components = Self.Components()
 
     def __init__(out self, mat_type: Int, p0: Float64, p1: Float64, p2: Float64, p3: Float64):
@@ -177,6 +180,7 @@ struct UniMaterialDefinition[Components: MaterialExtension](
         self.fatigue = FatigueParameters()
         self.strain_limits = None
         self.points = None
+        self.parameters = None
         self.components = Self.Components()
 
     def __init__(
@@ -214,6 +218,7 @@ struct UniMaterialDefinition[Components: MaterialExtension](
         self.fatigue = FatigueParameters()
         self.strain_limits = None
         self.points = None
+        self.parameters = None
         self.components = Self.Components()
 
     def elastic_pp_gap_params(self) -> ElasticPPGapParameters:
@@ -375,6 +380,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
     var initial_stress_strain: Float64
     var multilinear: MultilinearHistory
     var gap_history: List[ElasticPPGapHistory]
+    var pinching4: List[Pinching4History]
 
     def __init__(out self):
         self.eps_c = 0.0
@@ -443,6 +449,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.initial_stress_strain = 0.0
         self.multilinear = MultilinearHistory()
         self.gap_history = []
+        self.pinching4 = []
 
     def __init__(out self, mat_def: UniMaterialDefinition):
         self.eps_c = 0.0
@@ -521,7 +528,10 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.initial_stress_strain = 0.0
         self.multilinear = MultilinearHistory()
         self.gap_history = []
+        self.pinching4 = []
         self.fatigue.params = mat_def.fatigue
+        if mat_def.mat_type == UniMaterialTypeTag.Pinching4:
+            self.pinching4.append(Pinching4History(mat_def.parameters.value()[], mat_def.p1 != 0.0))
         if mat_def.mat_type == UniMaterialTypeTag.MultiLinear:
             self.multilinear = MultilinearHistory(mat_def.points.value()[])
         elif mat_def.mat_type == UniMaterialTypeTag.ElasticMultiLinear:
@@ -537,6 +547,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.retain_trial_tangent = (
             mat_def.mat_type == UniMaterialTypeTag.Hysteretic
             or mat_def.mat_type == UniMaterialTypeTag.ElasticPP
+            or mat_def.mat_type == UniMaterialTypeTag.Pinching4
         )
         self.retain_trial_response = (
             mat_def.mat_type == UniMaterialTypeTag.ElasticBilin
@@ -740,6 +751,10 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.series_input = existing.series_input
         self.initial_stress_strain = existing.initial_stress_strain
         self.multilinear = existing.multilinear
+        if len(self.pinching4) != len(existing.pinching4):
+            self.pinching4 = existing.pinching4.copy()
+        elif len(self.pinching4) > 0:
+            self.pinching4[0] = existing.pinching4[0]
         if len(self.gap_history) != len(existing.gap_history):
             self.gap_history = existing.gap_history.copy()
         elif len(self.gap_history) > 0:
@@ -784,6 +799,7 @@ def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
         or mat_def.mat_type == UniMaterialTypeTag.InitStress
         or mat_def.mat_type == UniMaterialTypeTag.ElasticMultiLinear
         or mat_def.mat_type == UniMaterialTypeTag.MultiLinear
+        or mat_def.mat_type == UniMaterialTypeTag.Pinching4
     ):
         return mat_def.p0
     if (

@@ -774,6 +774,21 @@ def test_convert_piecewise_uniaxial_material_rejects_invalid_arguments(
         builder._cmd_uniaxial_material(material_type, "1", *arguments.split())
 
 
+@pytest.mark.parametrize(
+    "mode, expected", [("Cycle", "cycle"), ("DamageEnergy", "energy")]
+)
+def test_convert_pinching4_damage_modes(tmp_path: Path, mode, expected):
+    builder = tcl_to_strut.TclStrutBuilder(tmp_path / "pinching4.tcl", REPO_ROOT)
+    values = "10 .007 14 .02 13 .04 7 .08 .45 .35 .1 .15 .13 1 1.1 .5 .08 .10 1 .9 .3 .1 .25 1.1 1 .45 10"
+    builder._cmd_uniaxial_material("Pinching4", "1", *values.split(), mode)
+    assert builder.materials_by_id[1]["params"] == {
+        "damage": expected,
+        "values": list(map(float, values.split())),
+    }
+    with pytest.raises(tcl_to_strut.TclToStrutError, match="expects cycle or energy"):
+        builder._cmd_uniaxial_material("Pinching4", "2", *values.split(), "other")
+
+
 @pytest.mark.parametrize("material_type", ["InitStress", "InitStressMaterial"])
 def test_convert_init_stress_material(tmp_path: Path, material_type):
     builder = tcl_to_strut.TclStrutBuilder(tmp_path / "init-stress.tcl", REPO_ROOT)

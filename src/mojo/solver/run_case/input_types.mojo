@@ -18,6 +18,7 @@ from elements.catenary_cable import CatenaryCable
 from elements.mvlem import MVLEMFiber, MVLEMGeometry
 from json_native import JsonDocument, JsonValueTag
 from materials.uniaxial.core import UniMaterialDef
+from materials.uniaxial.pinching4 import Pinching4History
 from materials.uniaxial.multilinear import StressStrainPoint, elastic_multilinear_response
 from strut_io import CaseSourceInfo, read_text_native
 from solver.time_series import TimeSeriesInput, find_time_series_input
@@ -2061,6 +2062,27 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
         if _json_get_bool(doc, params, "damage", False):
             definition.p4 = 1.0
         return definition^
+    if kind == "Pinching4":
+        var values_node = _json_key(doc, params, "values")
+        var count = _json_expect_array_len(doc, values_node, "Pinching4 values")
+        if count != 27 and count != 38:
+            raise Error("Pinching4 expects 27 symmetric or 38 asymmetric numeric parameters")
+        var values = List[Float64](capacity=count)
+        for i in range(count):
+            values.append(_json_number_value(doc, doc.array_item(values_node, i), "Pinching4"))
+        var mode = _json_get_string(doc, params, "damage", "")
+        if mode != "cycle" and mode != "energy":
+            raise Error("Pinching4 damage must be cycle or energy")
+        var history = Pinching4History(values, mode == "cycle")
+        var definition = UniMaterialDef(
+            UniMaterialTypeTag.Pinching4,
+            history.initial_tangent,
+            1.0 if mode == "cycle" else 0.0,
+            0.0,
+            0.0,
+        )
+        definition.parameters = ArcPointer(values^)
+        return definition^
     if kind == "Hardening":
         var modulus = _required_material_param(doc, params, "E")
         var yield_stress = _required_material_param(doc, params, "sigmaY")
@@ -3504,6 +3526,7 @@ def parse_case_input_native_from_source(
                 or parsed.type == "ElasticMultiLinear"
                 or parsed.type == "MultiLinear"
                 or parsed.type == "ElasticPPGap"
+                or parsed.type == "Pinching4"
             ):
                 parsed.direct_uniaxial_def = read_small_material_def(doc, params, parsed.type)
                 if parsed.type == "ElasticMultiLinear":
