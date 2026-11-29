@@ -23,8 +23,10 @@ from sections.thermal_profile2d import ThermalProfile2d
 
 from materials.fsam import FSAMInput
 from elements.catenary_cable import CatenaryCable
-from elements.bearing_state import BearingLaw
+from elements.bearing_state import BearingLaw, TriplePendulumParameters
 from elements.friction_model import FrictionModel, FrictionModelTag
+from elements.multi_fp_2d import MultiFP2dParameters, MultiFPGeometry
+from elements.rubber_bearing import RubberBearingParameters
 from elements.mvlem import MVLEMFiber, MVLEMGeometry
 from json_native import JsonDocument, JsonValueTag
 from materials.uniaxial.core import UniMaterialDef
@@ -674,6 +676,10 @@ struct ElementInput(Copyable, Movable):
     var cable: CatenaryCable
     var bearing: BearingLaw
     var friction: FrictionModel
+    var triple_pendulum: TriplePendulumParameters
+    var pendulum_friction: List[FrictionModel]
+    var rubber_bearing: List[RubberBearingParameters]
+    var multi_fp: List[MultiFP2dParameters]
     var wall: MVLEMGeometry
     var wall_internal_node_start: Int
     var has_shear_dist: Bool
@@ -799,6 +805,10 @@ struct ElementInput(Copyable, Movable):
         self.cable = CatenaryCable()
         self.bearing = BearingLaw()
         self.friction = FrictionModel()
+        self.triple_pendulum = TriplePendulumParameters()
+        self.pendulum_friction = []
+        self.rubber_bearing = []
+        self.multi_fp = []
         self.wall = MVLEMGeometry()
         self.wall_internal_node_start = -1
         self.has_shear_dist = False
@@ -1539,6 +1549,10 @@ struct CaseInput(Movable):
         self.recorders = []
 
 
+def is_rubber_bearing(type_name: String) -> Bool:
+    return type_name == "ElastomericX" or type_name == "LeadRubberX" or type_name == "HDR"
+
+
 def element_type_tag(type_name: String) -> Int:
     if type_name == "elasticBeamColumn2d":
         return ElementTypeTag.ElasticBeamColumn2d
@@ -1568,6 +1582,9 @@ def element_type_tag(type_name: String) -> Int:
         or type_name == "flatSliderBearing"
         or type_name == "singleFPBearing"
         or type_name == "RJWatsonEqsBearing"
+        or type_name == "TripleFrictionPendulum"
+        or is_rubber_bearing(type_name)
+        or type_name == "MultiFP2d"
     ):
         return ElementTypeTag.Bearing
     if type_name == "twoNodeLink":
@@ -3537,6 +3554,64 @@ def parse_stage_input_from_native(
     return stage^
 
 
+def _parse_multi_fp_geometry(doc: JsonDocument, elem: Int, key: String) raises -> MultiFPGeometry:
+    var items = _json_require_key(doc, elem, key)
+    if _json_expect_array_len(doc, items, key) != 3:
+        abort("MultiFP2d requires three entries in " + key)
+    var geometry = MultiFPGeometry(fill=0)
+    for i in range(3):
+        geometry[i] = _json_number_value(doc, doc.array_item(items, i), key)
+    return geometry^
+
+
+def _parse_rubber_bearing(
+    doc: JsonDocument, elem: Int, element_type: String
+) raises -> RubberBearingParameters:
+    var p = RubberBearingParameters()
+    p.hdr = element_type == "HDR"
+    p.lead_core = element_type == "LeadRubberX"
+    p.shear_modulus = _required_material_param(doc, elem, "Gr")
+    p.bulk_modulus = _required_material_param(doc, elem, "Kbulk")
+    p.inner_diameter = _required_material_param(doc, elem, "D1")
+    p.outer_diameter = _required_material_param(doc, elem, "D2")
+    p.shim_thickness = _required_material_param(doc, elem, "ts")
+    p.rubber_thickness = _required_material_param(doc, elem, "tr")
+    p.layers = _required_material_param(doc, elem, "n")
+    p.cover = _json_get_float(doc, elem, "tc", p.cover)
+    p.cavitation_parameter = _json_get_float(doc, elem, "kc", p.cavitation_parameter)
+    p.damage_index = _json_get_float(doc, elem, "PhiM", p.damage_index)
+    p.strength_degradation = _json_get_float(doc, elem, "ac", p.strength_degradation)
+    if p.hdr:
+        p.layers = Float64(Int(p.layers))
+        p.cavitation = True
+        p.buckling = True
+        p.axial_variation = True
+        var names = ["a1", "a2", "a3", "b1", "b2", "b3", "c1", "c2", "c3", "c4"]
+        for i in range(10):
+            p.hdr_coefficients[i] = _required_material_param(doc, elem, names[i])
+    else:
+        p.yield_force = _required_material_param(doc, elem, "qd")
+        p.post_yield_ratio = _required_material_param(doc, elem, "alpha")
+        p.damping = _json_get_float(doc, elem, "cd", p.damping)
+        p.cavitation = _json_get_bool(doc, elem, "cavitation", False)
+        p.buckling = _json_get_bool(doc, elem, "buckling", False)
+        p.shear_variation = _json_get_bool(doc, elem, "shear_stiffness_variation", False)
+        p.axial_variation = _json_get_bool(doc, elem, "vertical_stiffness_variation", False)
+        if p.lead_core:
+            p.heating = _json_get_bool(doc, elem, "lead_heating", False)
+            p.lead_density = _json_get_float(doc, elem, "lead_density", p.lead_density)
+            p.lead_specific_heat = _json_get_float(
+                doc, elem, "lead_specific_heat", p.lead_specific_heat
+            )
+            p.steel_conductivity = _json_get_float(
+                doc, elem, "steel_conductivity", p.steel_conductivity
+            )
+            p.steel_diffusivity = _json_get_float(
+                doc, elem, "steel_diffusivity", p.steel_diffusivity
+            )
+    return p^
+
+
 def _parse_friction_model(doc: JsonDocument, model: Int) raises -> FrictionModel:
     var kind = _json_get_string(doc, model, "type", "")
     var tag = 0
@@ -4534,7 +4609,59 @@ def parse_case_input_native_from_source(
                 )
             parsed.has_shear_dist = shear_dist_count > 0
         parsed.type_tag = element_type_tag(parsed.type)
-        if parsed.type_tag == ElementTypeTag.Bearing:
+        if parsed.type == "TripleFrictionPendulum":
+            var lengths = _json_require_key(doc, elem, "effective_lengths")
+            var limits = _json_require_key(doc, elem, "displacement_limits")
+            var ids = _json_require_key(doc, elem, "friction_models")
+            if (
+                _json_expect_array_len(doc, lengths, "effective_lengths") != 3
+                or _json_expect_array_len(doc, limits, "displacement_limits") != 3
+                or _json_expect_array_len(doc, ids, "friction_models") != 3
+            ):
+                abort("TripleFrictionPendulum requires three lengths, limits, and friction models")
+            for i in range(3):
+                parsed.triple_pendulum.lengths[i] = _json_number_value(
+                    doc, doc.array_item(lengths, i), "effective length"
+                )
+                parsed.triple_pendulum.limits[i] = _json_number_value(
+                    doc, doc.array_item(limits, i), "displacement limit"
+                )
+                var id = _json_int_value(doc, doc.array_item(ids, i), "friction model")
+                var found = False
+                for j in range(len(friction_ids)):
+                    if friction_ids[j] == id:
+                        parsed.pendulum_friction.append(friction_models[j].copy())
+                        found = True
+                        break
+                if not found:
+                    abort("TripleFrictionPendulum friction model not found: " + String(id))
+            parsed.triple_pendulum.weight = _required_material_param(doc, elem, "weight")
+            parsed.triple_pendulum.yield_displacement = _required_material_param(doc, elem, "uy")
+            parsed.triple_pendulum.tension_stiffness = _required_material_param(doc, elem, "kvt")
+            parsed.triple_pendulum.minimum_vertical_force = _required_material_param(
+                doc, elem, "minFv"
+            )
+            parsed.triple_pendulum.tolerance = _required_material_param(doc, elem, "tol")
+        elif parsed.type == "MultiFP2d":
+            var weight = _required_material_param(doc, elem, "weight")
+            parsed.do_rayleigh = True
+            if parsed.material_count == 0:
+                parsed.multi_fp.append(
+                    MultiFP2dParameters(
+                        _parse_multi_fp_geometry(doc, elem, "radii"),
+                        _parse_multi_fp_geometry(doc, elem, "heights"),
+                        _parse_multi_fp_geometry(doc, elem, "outside_diameters"),
+                        _parse_multi_fp_geometry(doc, elem, "inside_diameters"),
+                        _parse_multi_fp_geometry(doc, elem, "friction_coefficients"),
+                        _required_material_param(doc, elem, "vertical_stiffness"),
+                        weight,
+                    )
+                )
+            else:
+                parsed.multi_fp.append(MultiFP2dParameters(weight))
+        elif is_rubber_bearing(parsed.type):
+            parsed.rubber_bearing.append(_parse_rubber_bearing(doc, elem, parsed.type))
+        elif parsed.type_tag == ElementTypeTag.Bearing:
             parsed.bearing.stiffness = _required_material_param(doc, elem, "kInit")
             parsed.bearing.iterations = _json_get_int(doc, elem, "maxIter", 25)
             parsed.bearing.tolerance = _json_get_float(doc, elem, "tol", 1e-12)

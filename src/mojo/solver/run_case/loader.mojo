@@ -1,4 +1,6 @@
-from elements.bearing_state import BearingHistory, BEARING_EPSILON
+from elements.bearing_state import BearingHistory, BEARING_EPSILON, TriplePendulumHistory
+from elements.multi_fp_2d import MultiFP2dHistory
+from elements.rubber_bearing import RubberBearingHistory
 from solver.run_case.analysis.penalty import PenaltyMPRows
 from sections.beam_aggregator import (
     axial_bending_components,
@@ -2096,29 +2098,49 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             for d in range(3):
                 _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
                 _set_elem_dof(elem, d + 3, node_dof_index(elem.node_index_2, d + 1, ndf))
+        elif elem.type == "MultiFP2d":
+            if ndm != 2 or (ndf != 2 and ndf != 3) or elem.node_count != 2:
+                abort("MultiFP2d requires two 2D nodes with two or three DOFs each")
+            if elem.material_count != 0 and elem.material_count != 2:
+                abort("MultiFP2d requires two materials in its -material form")
+            elem.dof_count = 2 * ndf
+            for d in range(ndf):
+                _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
+                _set_elem_dof(elem, d + ndf, node_dof_index(elem.node_index_2, d + 1, ndf))
         elif elem.type_tag == ElementTypeTag.Bearing:
             if not ((ndm == 2 and ndf == 3) or (ndm == 3 and ndf == 6)) or elem.node_count != 2:
                 abort("bearing requires two 2D/3-DOF or 3D/6-DOF nodes")
-            if elem.type == "RJWatsonEqsBearing":
-                if elem.material_count != ndf:
-                    abort("RJWatsonEqsBearing requires axial, shear, and rotational materials")
-            elif elem.material_count != (2 if ndm == 2 else 4):
-                abort("bearing requires axial and rotational materials")
-            if elem.has_orient_x != elem.has_orient_y and (ndm == 2 or elem.has_orient_x):
-                abort("invalid bearing orientation")
-            if not elem.has_orient_x:
-                ref first = typed_nodes[elem.node_index_1]
-                ref last = typed_nodes[elem.node_index_2]
-                var dx = last.x - first.x
-                var dy = last.y - first.y
-                var dz = last.z - first.z
-                if sqrt(dx * dx + dy * dy + dz * dz) <= BEARING_EPSILON:
-                    abort("coincident bearing nodes require both orientation vectors")
-                if ndm == 3 and not elem.has_orient_y:
-                    elem.has_orient_y = True
-                    elem.orient_y_1 = 0.0
-                    elem.orient_y_2 = 1.0
-                    elem.orient_y_3 = 0.0
+            if elem.type == "TripleFrictionPendulum":
+                if ndm != 3 or elem.material_count != 4:
+                    abort("TripleFrictionPendulum requires 3D/6-DOF nodes and four materials")
+            else:
+                var rubber = len(elem.rubber_bearing) != 0
+                if rubber:
+                    if ndm != 3 or elem.material_count != 0:
+                        abort(
+                            elem.type
+                            + " requires 3D/6-DOF nodes and defines its own material response"
+                        )
+                elif elem.type == "RJWatsonEqsBearing":
+                    if elem.material_count != ndf:
+                        abort("RJWatsonEqsBearing requires axial, shear, and rotational materials")
+                elif elem.material_count != (2 if ndm == 2 else 4):
+                    abort("bearing requires axial and rotational materials")
+                if elem.has_orient_x != elem.has_orient_y and (ndm == 2 or elem.has_orient_x):
+                    abort("invalid bearing orientation")
+                if not elem.has_orient_x:
+                    ref first = typed_nodes[elem.node_index_1]
+                    ref last = typed_nodes[elem.node_index_2]
+                    var dx = last.x - first.x
+                    var dy = last.y - first.y
+                    var dz = last.z - first.z
+                    if sqrt(dx * dx + dy * dy + dz * dz) <= BEARING_EPSILON:
+                        abort("coincident bearing nodes require both orientation vectors")
+                    if ndm == 3 and not elem.has_orient_y:
+                        elem.has_orient_y = True
+                        elem.orient_y_1 = -1.0 if rubber else 0.0
+                        elem.orient_y_2 = 0.0 if rubber else 1.0
+                        elem.orient_y_3 = 0.0
             elem.dof_count = 2 * ndf
             for d in range(ndf):
                 _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
@@ -2709,6 +2731,35 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 uniaxial_states.append(panel_state^)
                 uniaxial_state_defs.append(-1)
             used_nonelastic_uniaxial = True
+        elif len(elem.rubber_bearing) != 0:
+            elem_uniaxial_offsets[e] = len(elem_uniaxial_state_ids)
+            elem_uniaxial_counts[e] = 1
+            var rubber = RubberBearingHistory(elem.rubber_bearing[0])
+            var history = BearingHistory(rubber.initial_tangent[1])
+            history.rubber.append(rubber^)
+            var state = UniMaterialState()
+            state.bearing_history.append(history^)
+            elem_uniaxial_state_ids.append(len(uniaxial_states))
+            uniaxial_states.append(state^)
+            uniaxial_state_defs.append(-1)
+            used_nonelastic_uniaxial = True
+        elif elem.type == "MultiFP2d" and elem.material_count == 0:
+            elem_uniaxial_offsets[e] = len(elem_uniaxial_state_ids)
+            elem_uniaxial_counts[e] = 2
+            var history = BearingHistory()
+            history.multi_fp.append(MultiFP2dHistory(elem.multi_fp[0]))
+            var lateral = UniMaterialState()
+            lateral.bearing_history.append(history^)
+            elem_uniaxial_state_ids.append(len(uniaxial_states))
+            uniaxial_states.append(lateral^)
+            uniaxial_state_defs.append(-1)
+            var stiffness = elem.multi_fp[0].vertical_stiffness
+            var vertical = UniMaterialDef(UniMaterialTypeTag.ENT, stiffness, 0.0, 0.0, 0.0)
+            elem_uniaxial_state_ids.append(len(uniaxial_states))
+            uniaxial_states.append(UniMaterialState(vertical))
+            uniaxial_state_defs.append(len(uniaxial_defs))
+            uniaxial_defs.append(vertical^)
+            used_nonelastic_uniaxial = True
         elif elem.type_tag == ElementTypeTag.Bearing:
             elem_uniaxial_offsets[e] = len(elem_uniaxial_state_ids)
             elem_uniaxial_counts[e] = elem.material_count
@@ -2723,7 +2774,14 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 var def_index = uniaxial_def_by_id[mat_id]
                 var state = UniMaterialState(uniaxial_defs[def_index])
                 if m == 0:
-                    state.bearing_history.append(BearingHistory(elem.bearing.stiffness))
+                    var history = BearingHistory(elem.bearing.stiffness)
+                    if elem.type == "TripleFrictionPendulum":
+                        history.triple.append(
+                            TriplePendulumHistory(elem.triple_pendulum, elem.pendulum_friction)
+                        )
+                    if elem.type == "MultiFP2d":
+                        history.multi_fp.append(MultiFP2dHistory(elem.multi_fp[0]))
+                    state.bearing_history.append(history^)
                 elem_uniaxial_state_ids.append(len(uniaxial_states))
                 uniaxial_states.append(state^)
                 uniaxial_state_defs.append(def_index)

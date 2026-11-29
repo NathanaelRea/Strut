@@ -27,6 +27,27 @@ def _run_live(tmp_path, script):
     return out
 
 
+def test_session_survives_bearing_local_iteration_failure(tmp_path):
+    fixture = (
+        ROOT / "tests/fixtures/strut_parity/elem_bearing_local_iteration_retry.tcl"
+    )
+    out = _run_live(tmp_path, fixture)
+    assert (out / "__strut_query_analyze.out").read_text().split() == [
+        "0",
+        "-3",
+        "0",
+        "0",
+        "-2",
+        "0",
+        "0",
+        "-3",
+        "0",
+    ]
+    for domain in range(2, 5):
+        rows = (out / f"__strut_domains/{domain}/disp.out").read_text().splitlines()
+        assert len(rows) == 25
+
+
 def test_static_initialize_and_record_sample_the_committed_state(tmp_path):
     script = tmp_path / "record.tcl"
     script.write_text(

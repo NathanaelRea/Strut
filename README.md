@@ -44,7 +44,7 @@ uv run scripts/run_tcl.py Example_1.tcl
 | | Supported |
 | --- | --- |
 | Beam-columns | `elasticBeamColumn`, `forceBeamColumn`, `dispBeamColumn`, `beamWithHinges`, `forceBeamColumnCBDI`, `dispBeamColumnThermal` in 2D and 3D |
-| Seismic isolation bearings | `elastomericBearingPlasticity`, `elastomericBearingBoucWen`, `flatSliderBearing`, `singleFPBearing`, and `RJWatsonEqsBearing` (2D and 3D). Friction models include `Coulomb`, `VelDependent`, `VelPressureDep`, `VelNormalFrcDep`, and `VelDepMultiLinear`. |
+| Seismic isolation bearings | `elastomericBearingPlasticity`, `elastomericBearingBoucWen`, `flatSliderBearing`, `singleFPBearing`, and `RJWatsonEqsBearing` in 2D and 3D. `MultiFP2d` in 2D. `TripleFrictionPendulum`, `ElastomericX`, `LeadRubberX`, and `HDR` in 3D. Friction models include `Coulomb`, `VelDependent`, `VelPressureDep`, `VelNormalFrcDep`, and `VelDepMultiLinear`. |
 | Trusses, links, and springs | `truss`, `corotTruss`, `twoNodeLink`, `zeroLength`, `zeroLengthSection`, `CoupledZeroLength`, `CatenaryCable`, `BeamContact2D` |
 | Walls | `MVLEM`, `SFI_MVLEM` |
 | Shells | `ShellMITC4`, `ShellDKGQ`, `ShellDKGT`, `ShellNLDKGQ`, `ASDShellQ4` |
@@ -64,7 +64,7 @@ uv run scripts/run_tcl.py Example_1.tcl
 
 Hand-derived strain histories verify `TensionOnly` because the pinned OpenSees 3.8.0 Tcl executable rejects the command.
 
-Not yet: `BFGS -secant` with LoadControl, `TripleFrictionPendulum`, `ElastomericX`, `LeadRubberX`, `HDR`, arc-length integrators, variants such as `CentralDifferenceAlternative`, `CentralDifferenceNoDamping`, `AlphaOS_TP`, and `AlphaOSGeneralized_TP`, and `HystereticSM` limit-state recorders. OpenSees has many more element and material types than this list. Strut reports an unsupported command with a clear error instead of skipping it.
+Not yet: `BFGS -secant` with LoadControl, `TripleFrictionPendulumX` (the pinned OpenSees 3.8.0 binary crashes), `elastomericBearingUFRP` (the 3.8.0 factory rejects its documented arguments), `FPBearingPTV`, arc-length integrators, variants such as `CentralDifferenceAlternative`, `CentralDifferenceNoDamping`, `AlphaOS_TP`, and `AlphaOSGeneralized_TP`, and `HystereticSM` limit-state recorders. OpenSees has many more element and material types than this list. Strut reports an unsupported command with a clear error instead of skipping it.
 
 ## Choosing a backend
 

@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_elem_lead_rubber_x_uniform",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_lead_rubber_x_uniform.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0"
+}

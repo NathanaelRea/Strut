@@ -735,6 +735,8 @@ def assemble_internal_forces_typed_soa(
     mut force_beam_column3d_scratch: Frame3dAssemblyScratch,
     v: List[Float64] = List[Float64](),
     dt: Float64 = 0.0,
+    domain_time: Optional[Float64] = None,
+    update_bearing: Bool = True,
 ) raises -> List[Float64]:
     var total_dofs = node_count * ndf
     # No tangent is needed here, so element matrices go to a sink that drops
@@ -820,6 +822,8 @@ def assemble_internal_forces_typed_soa(
         runtime_metrics,
         v,
         dt,
+        domain_time=domain_time,
+        update_bearing=update_bearing,
     )
     return F_int^
 
@@ -2252,6 +2256,8 @@ def assemble_global_stiffness_and_internal_native_soa[
     dt: Float64 = 0.0,
     initial_wall_tangent: Bool = False,
     initial_element_tangent: Bool = False,
+    domain_time: Optional[Float64] = None,
+    update_bearing: Bool = True,
 ) raises:
     _zero_vector(F_int)
     backend.zero_matrix()
@@ -2614,6 +2620,8 @@ def assemble_global_stiffness_and_internal_native_soa[
             elem_load_pool,
             load_scale,
             initial_tangent=initial_element_tangent,
+            update_bearing=update_bearing,
+            domain_time=domain_time,
         )
         _profile_scope_close(
             do_profile,

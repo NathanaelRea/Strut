@@ -152,3 +152,117 @@ def test_friction_model_reports_invalid_arguments(tmp_path, command, message):
     path.write_text(source)
     with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
         tcl_to_strut.convert_tcl_to_case(path, REPO_ROOT)
+
+
+def test_triple_friction_pendulum_positional_order():
+    source = (
+        REPO_ROOT
+        / "tests/fixtures/strut_parity/elem_triple_friction_pendulum_cyclic.tcl"
+    )
+    bearing = tcl_to_strut.convert_tcl_to_case(source, REPO_ROOT)["elements"][0]
+    assert bearing["materials"] == [1, 2, 2, 2]
+    assert bearing["friction_models"] == [1, 2, 3]
+    assert bearing["effective_lengths"] == [0.35, 1.55, 2.6]
+    assert bearing["displacement_limits"] == [0.02, 0.065, 0.12]
+    assert bearing["weight"] == 300
+    assert bearing["uy"] == 0.001
+    assert bearing["kvt"] == 0.01
+    assert bearing["minFv"] == 0.03
+    assert bearing["tol"] == 1e-9
+
+
+@pytest.mark.parametrize(
+    "old,new,message",
+    [
+        ("0.001 0.01", "-uy 0.001 0.01", "expects tag iNode"),
+        ("1 2 3 1 2 2 2", "1 2 30 1 2 2 2", "frictionModel 30 not found"),
+    ],
+)
+def test_triple_friction_pendulum_invalid_arguments(tmp_path, old, new, message):
+    source = (
+        REPO_ROOT
+        / "tests/fixtures/strut_parity/elem_triple_friction_pendulum_cyclic.tcl"
+    )
+    path = tmp_path / "invalid_triple_pendulum.tcl"
+    path.write_text(source.read_text().replace(old, new))
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        tcl_to_strut.convert_tcl_to_case(path, REPO_ROOT)
+
+
+@pytest.mark.parametrize(
+    "kind,fixture",
+    [
+        ("ElastomericX", "elem_elastomeric_x_cyclic.tcl"),
+        ("LeadRubberX", "elem_lead_rubber_x_uniform.tcl"),
+        ("HDR", "elem_hdr_cyclic.tcl"),
+    ],
+)
+def test_rubber_bearing_factory_order(kind, fixture):
+    element = tcl_to_strut.convert_tcl_to_case(FIXTURES / fixture, REPO_ROOT)[
+        "elements"
+    ][0]
+    assert element["type"] == kind
+    assert element["orient"] == {"x": [0.0, 0.0, 1.0], "y": [-0.9, -0.4, 0.0]}
+    assert [element[key] for key in ("D1", "D2", "ts", "tr", "n", "tc")] == [
+        0.075,
+        0.56,
+        0.0027,
+        0.008,
+        15.0,
+        0.015,
+    ]
+    assert element["shearDist"] == [0.4]
+    if kind == "HDR":
+        assert [element[key] for key in ("a1", "b2", "c4")] == [800.0, 160.0, 0.35]
+    else:
+        for flag in (
+            "cavitation",
+            "buckling",
+            "shear_stiffness_variation",
+            "vertical_stiffness_variation",
+        ):
+            assert element[flag] is True
+    if kind == "LeadRubberX":
+        assert element["lead_heating"] is True
+        assert element["lead_density"] == 11200.0
+        assert element["steel_diffusivity"] == 1.41e-5
+
+
+def test_rubber_bearing_rejects_partial_orientation(tmp_path):
+    path = tmp_path / "partial_orientation.tcl"
+    path.write_text(
+        "model basic -ndm 3 -ndf 6\n"
+        "node 1 0 0 0\nnode 2 0 0 0.3\n"
+        "element ElastomericX 1 1 2 70 0.125 600 1600000 0.075 0.56 0.0027 0.008 15 0 0 1\n"
+    )
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match="six orientation components"
+    ):
+        tcl_to_strut.convert_tcl_to_case(path, REPO_ROOT)
+
+
+def test_multi_fp_2d_factory_forms():
+    elements = tcl_to_strut.convert_tcl_to_case(
+        FIXTURES / "elem_multi_fp_2d_cyclic.tcl", REPO_ROOT
+    )["elements"]
+    triple, materials = elements
+    assert triple["type"] == materials["type"] == "MultiFP2d"
+    assert triple["radii"] == [1, 2, 3]
+    assert triple["friction_coefficients"] == [0.02, 0.04, 0.06]
+    assert triple["vertical_stiffness"] == 20000
+    assert materials["materials"] == [1, 2]
+    assert triple["weight"] == materials["weight"] == 300
+
+
+def test_multi_fp_2d_rejects_unknown_material(tmp_path):
+    path = tmp_path / "invalid_multi_fp.tcl"
+    path.write_text(
+        "model basic -ndm 2 -ndf 2\n"
+        "node 1 0 0\nnode 2 0 0.4\n"
+        "uniaxialMaterial ENT 1 25000\n"
+        "element MultiFP2d 1 1 2 -material 2 1 300\n"
+    )
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match="MultiFP2d material 2 not found"
+    ):
+        tcl_to_strut.convert_tcl_to_case(path, REPO_ROOT)
