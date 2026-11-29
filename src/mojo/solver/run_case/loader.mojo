@@ -1511,6 +1511,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "ModIMKPinching"
             or mat_type == "Bilin02"
             or mat_type == "RambergOsgoodSteel"
+            or mat_type == "ViscoelasticGap"
             or mat_type == "BarSlip"
             or mat_type == "Concrete07"
             or mat_type == "ConfinedConcrete01"

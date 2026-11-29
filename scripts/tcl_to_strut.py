@@ -1250,6 +1250,8 @@ class TclStrutBuilder:
             return params["values"][1]
         if mat_type == "RambergOsgoodSteel":
             return params["E0"]
+        if mat_type == "ViscoelasticGap":
+            return 0.0
         if mat_type == "BarSlip":
             fc, fy, elastic, _, _, diameter, _, bars, width, depth = params["values"]
             fc = abs(fc)
@@ -4354,6 +4356,12 @@ class TclStrutBuilder:
                     args,
                 )
             params = dict(zip(("Fy", "E0", "a", "n"), map(float, args[2:6])))
+        elif mat_type == "ViscoelasticGap":
+            if len(args) < 5:
+                raise self._error(
+                    "ViscoelasticGap expects K C gap", "uniaxialMaterial", args
+                )
+            params = dict(zip(("K", "C", "gap"), map(float, args[2:5]), strict=True))
         elif mat_type == "BarSlip":
             if len(args) not in (14, 16):
                 raise self._error(

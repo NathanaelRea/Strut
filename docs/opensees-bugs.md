@@ -130,3 +130,10 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect:** Envelope initialization replaces the constructor's strength damage limit with a bond-dependent value even in the no-damage mode. When energy capacity is reached, the update can apply that replacement limit.
 - **Strut:** reproduces the limit overwrite for all modes.
 - **Tests:** `strut_parity_material_bar_slip` covers the cyclic envelope and linear strength damage.
+
+## ViscoelasticGap can pull while the gap is still closed
+
+- **Source:** `material/uniaxial/ViscoelasticGap.cpp:131–160` and `ViscoelasticGap.h:55–65`.
+- **Effect:** The spring and velocity term are summed without a force sign check. A high positive opening rate can produce positive force before the gap opens. The material also inherits a zero damping tangent despite its rate-dependent force.
+- **Strut:** reproduces the force sum, the closed-gap stiffness, and the zero damping tangent.
+- **Tests:** `strut_parity_material_viscoelastic_gap` exercises repeated impact and separation.

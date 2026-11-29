@@ -7,7 +7,7 @@ from materials import (
     UniMaterialDef,
     UniMaterialState,
     uniaxial_commit,
-    uniaxial_set_trial_strain,
+    uniaxial_set_trial_strain_rate,
 )
 from solver.run_case.input_types import (
     MaterialInput,
@@ -97,6 +97,7 @@ def _parse_material_input(doc: JsonDocument, material_index: Int) raises -> Mate
         or parsed.type == "ModIMKPinching"
         or parsed.type == "Bilin02"
         or parsed.type == "RambergOsgoodSteel"
+        or parsed.type == "ViscoelasticGap"
         or parsed.type == "BarSlip"
         or parsed.type == "Concrete07"
         or parsed.type == "ConfinedConcrete01"
@@ -202,6 +203,7 @@ def make_uniaxial_def(material: MaterialInput) raises -> UniMaterialDef:
         or mat_type == "ModIMKPinching"
         or mat_type == "Bilin02"
         or mat_type == "RambergOsgoodSteel"
+        or mat_type == "ViscoelasticGap"
         or mat_type == "BarSlip"
         or mat_type == "Concrete07"
         or mat_type == "ConfinedConcrete01"
@@ -304,6 +306,14 @@ def run_material_path() raises:
     if strain_history < 0 or doc.node_tag(strain_history) != JsonValueTag.Array:
         abort("material_path requires strain_history array")
 
+    var rates = _json_key(doc, root, "strain_rate_history")
+    if rates >= 0 and (
+        doc.node_tag(rates) != JsonValueTag.Array
+        or doc.node_len(rates) != doc.node_len(strain_history)
+    ):
+        abort("strain_rate_history must match strain_history")
+    var dt = _json_get_float(doc, root, "dt", 0.0)
+
     var material = _parse_material_input(doc, material_index)
     var mat_def = make_uniaxial_def(material)
     var state = UniMaterialState(mat_def)
@@ -315,7 +325,10 @@ def run_material_path() raises:
             doc.array_item(strain_history, i),
             "strain_history",
         )
-        uniaxial_set_trial_strain(mat_def, state, strain)
+        var rate = 0.0
+        if rates >= 0:
+            rate = _json_number_value(doc, doc.array_item(rates, i), "strain_rate_history")
+        uniaxial_set_trial_strain_rate(mat_def, state, strain, rate, dt)
         out = out + String(strain) + "," + String(state.sig_t) + "\n"
         uniaxial_commit(state)
 

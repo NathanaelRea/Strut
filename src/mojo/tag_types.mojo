@@ -240,6 +240,7 @@ struct UniMaterialTypeTag:
     comptime ConfinedConcrete01 = 46
     comptime Concrete07 = 47
     comptime BarSlip = 48
+    comptime ViscoelasticGap = 49
 
 
 struct NonlinearAlgorithmMode:

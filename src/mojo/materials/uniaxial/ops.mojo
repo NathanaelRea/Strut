@@ -526,6 +526,13 @@ def _set_trial_with_rate(
 ):
     if mat_def.mat_type == UniMaterialTypeTag.Elastic:
         uniaxial_set_trial_strain_elastic(mat_def, state, eps, strain_rate)
+    elif mat_def.mat_type == UniMaterialTypeTag.ViscoelasticGap:
+        state.eps_t = eps
+        state.sig_t = 0.0
+        state.tangent_t = 0.0
+        if eps < mat_def.p2:
+            state.sig_t = mat_def.p0 * (eps - mat_def.p2) + mat_def.p1 * strain_rate
+            state.tangent_t = mat_def.p0
     elif mat_def.mat_type == UniMaterialTypeTag.ViscousDamper:
         uniaxial_set_trial_strain_viscous_damper(mat_def, state, eps, strain_rate, dt)
     elif mat_def.mat_type == UniMaterialTypeTag.ElasticMultiLinear:

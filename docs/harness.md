@@ -37,6 +37,7 @@ Minimum required fields (v1.0):
   - `ElasticMultiLinear` takes equally sized `params.strains` and `params.stresses` lists with at least two points. `params.eta` defaults to zero.
   - `MultiLinear` takes `params.strains` in increasing positive order and the corresponding `params.stresses`. It uses the supplied points to form the symmetric initial backbone.
   - `ElasticPPGap` takes `params.E`, `params.Fy`, and `params.gap`. Optional `params.eta` sets the post-yield stiffness ratio and `params.damage` enables gap growth without recentering.
+  - `ViscoelasticGap` takes `K`, `C`, and `gap`. OpenSees converts a positive gap to a negative gap. The material applies its spring and rate-dependent forces while the gap is closed.
   - `ElasticBilin` takes `E1P`, `E2P`, and `eps2P`, plus the optional group `E1N`, `E2N`, and `eps2N`. The Tcl alias `ElasticBilinear` uses the same schema.
   - `Pinching4` takes `params.values` in OpenSees argument order, with 27 values for symmetric or 38 values for asymmetric behavior. Set `params.damage` to `cycle` or `energy`.
   - `BarSlip` takes `params.values` as ten numbers in OpenSees order, `fc fy Es fu Eh db ld nb width depth`. Set `params.bond` to `strong` or `weak`, and `params.location` to `beamtop`, `beambottom`, or `column`. The optional pair `params.damage` and `params.unit` selects one of `nodamage`, `damage1`, and `damage2`, with units `mpa`, `psi`, `pa`, `psf`, `ksi`, or `ksf`.
@@ -539,3 +540,7 @@ displacement is checked in its original units and sign.
 - OpenSees reference outputs are cached by JSON content hash in `tests/validation/<case>/reference/.ref_hash`. Set `STRUT_REFRESH_REFERENCE=1` to regenerate.
 - Benchmarks use `scripts/run_benchmarks.py`. The latest run is written to `benchmark/results/` (`benchmark/results-profile/` when `--profile`), and summary snapshots are archived in `benchmark/archive/` (both ignored by git). Runs with `--profile` default to `--no-archive`.
 - `scripts/run_benchmarks.py` is compute-only and does not run parity comparisons; run `uv run run_tests.py` first when you need correctness gates.
+
+## Prescribed material paths
+
+The material path runner reads a single `material` definition and a `strain_history` array. For rate-dependent materials, supply a `strain_rate_history` array of the same length. The optional fixed step `dt` is used by materials that integrate their response in time.

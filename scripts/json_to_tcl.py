@@ -986,16 +986,20 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
                 f.write(
                     f"recorder Node {precision_flag}-file {filename} {sampling}-node {node_id} -dof {' '.join(str(d) for d in dofs)} disp\n"
                 )
-        elif rec_type == "node_acceleration":
+        elif rec_type in {"node_acceleration", "node_velocity"}:
             dofs = rec["dofs"]
-            output = rec.get("output", "node_accel")
+            acceleration = rec_type == "node_acceleration"
+            output = rec.get(
+                "output", "node_accel" if acceleration else "node_velocity"
+            )
+            response = "accel" if acceleration else "vel"
             time_series_flag = ""
             if "time_series" in rec:
                 time_series_flag = f"-timeSeries {int(rec['time_series'])} "
             for node_id in rec["nodes"]:
                 filename = f"{output}_node{node_id}.out"
                 f.write(
-                    f"recorder Node {precision_flag}-file {filename} {sampling}{time_series_flag}-node {node_id} -dof {' '.join(str(d) for d in dofs)} accel\n"
+                    f"recorder Node {precision_flag}-file {filename} {sampling}{time_series_flag}-node {node_id} -dof {' '.join(str(d) for d in dofs)} {response}\n"
                 )
         elif rec_type == "element_force":
             output = rec.get("output", "element_force")
@@ -1441,6 +1445,11 @@ def main():
                 values = [params[key] for key in ("Fy", "E0", "a", "n")]
                 f.write(
                     f"uniaxialMaterial RambergOsgoodSteel {mat['id']} {_format_list(values)}\n"
+                )
+            elif mat["type"] == "ViscoelasticGap":
+                values = [params[key] for key in ("K", "C", "gap")]
+                f.write(
+                    f"uniaxialMaterial ViscoelasticGap {mat['id']} {_format_list(values)}\n"
                 )
             elif mat["type"] == "BarSlip":
                 tokens = [

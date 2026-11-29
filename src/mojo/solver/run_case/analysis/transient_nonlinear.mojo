@@ -1,3 +1,4 @@
+from materials.uniaxial.core import uni_mat_needs_trial_rate
 from solver.run_case.nonlinear_acceleration import (
     AccelerationOptions,
     apply_tangent_weights,
@@ -186,7 +187,6 @@ from tag_types import (
     NonlinearTestTypeTag,
     PatternTypeTag,
     RecorderTypeTag,
-    UniMaterialTypeTag,
 )
 
 
@@ -1429,10 +1429,10 @@ def run_transient_nonlinear(
         abort("Penalty coefficients must be positive")
     var has_coupled_elements = shell_cache.has_coupled_elements()
     var has_soil_materials = shell_cache.has_soil_materials()
-    var has_viscous_damper = False
+    var has_rate_material = False
     for i in range(len(uniaxial_defs)):
-        if uniaxial_defs[i].mat_type == UniMaterialTypeTag.ViscousDamper:
-            has_viscous_damper = True
+        if uni_mat_needs_trial_rate(uniaxial_defs[i]):
+            has_rate_material = True
             break
 
     var has_bearings_using_trial_velocity = False
@@ -1440,7 +1440,7 @@ def run_transient_nonlinear(
         if element.friction.kind != 0 or len(element.rubber_bearing) != 0:
             has_bearings_using_trial_velocity = True
             break
-    var needs_trial_velocity = has_viscous_damper or has_bearings_using_trial_velocity
+    var needs_trial_velocity = has_rate_material or has_bearings_using_trial_velocity
     var incremental_newmark = not standard_newmark or (
         needs_trial_velocity or has_soil_materials or (ndm == 3 and ndf == 6)
     )

@@ -997,6 +997,21 @@ def uni_mat_is_elastic(mat_def: UniMaterialDef) -> Bool:
     )
 
 
+def uni_mat_needs_trial_rate(mat_def: UniMaterialDef) -> Bool:
+    if (
+        mat_def.mat_type == UniMaterialTypeTag.ViscousDamper
+        or mat_def.mat_type == UniMaterialTypeTag.ViscoelasticGap
+    ):
+        return True
+    if mat_def.components:
+        ref definitions = mat_def.components.value()[]
+        for i in range(len(definitions)):
+            var tag = definitions[i].definition.mat_type
+            if tag == UniMaterialTypeTag.ViscousDamper or tag == UniMaterialTypeTag.ViscoelasticGap:
+                return True
+    return False
+
+
 def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
     if (
         mat_def.mat_type == UniMaterialTypeTag.IMKBilin
@@ -1007,6 +1022,8 @@ def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
         return mat_def.p0
     if mat_def.mat_type == UniMaterialTypeTag.RambergOsgoodSteel:
         return mat_def.p1
+    if mat_def.mat_type == UniMaterialTypeTag.ViscoelasticGap:
+        return 0.0
     if mat_def.mat_type == UniMaterialTypeTag.Concrete07:
         return mat_def.p2
     if mat_def.mat_type == UniMaterialTypeTag.ConfinedConcrete01:

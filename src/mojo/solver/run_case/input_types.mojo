@@ -2350,6 +2350,14 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
             _required_material_param(doc, params, "a"),
             _required_material_param(doc, params, "n"),
         )
+    if kind == "ViscoelasticGap":
+        return UniMaterialDef(
+            UniMaterialTypeTag.ViscoelasticGap,
+            _required_material_param(doc, params, "K"),
+            _required_material_param(doc, params, "C"),
+            -abs(_required_material_param(doc, params, "gap")),
+            0.0,
+        )
     if kind == "BarSlip":
         var inputs = _read_material_values(doc, params, kind, 10)
         var bond = _json_get_string(doc, params, "bond", "")
@@ -4280,6 +4288,7 @@ def parse_case_input_native_from_source(
                 or parsed.type == "ModIMKPinching"
                 or parsed.type == "Bilin02"
                 or parsed.type == "RambergOsgoodSteel"
+                or parsed.type == "ViscoelasticGap"
                 or parsed.type == "BarSlip"
                 or parsed.type == "Concrete07"
                 or parsed.type == "ConfinedConcrete01"

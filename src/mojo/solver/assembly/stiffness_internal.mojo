@@ -1,3 +1,4 @@
+from materials.uniaxial.core import uni_mat_needs_trial_rate
 from std.collections import List
 from std.math import hypot, sqrt
 from std.os import abort
@@ -2449,7 +2450,11 @@ def assemble_global_stiffness_and_internal_native_soa[
                 PROFILE_FRAME_UNIAXIAL_TRIAL_UPDATE,
                 t0,
             )
-            uniaxial_set_trial_strain(mat_def, state, eps)
+            if len(v) != 0 and uni_mat_needs_trial_rate(mat_def):
+                var rate = ((v[d2] - v[d0]) * c + (v[d3] - v[d1]) * s) / L
+                uniaxial_set_trial_strain_rate(mat_def, state, eps, rate, dt)
+            else:
+                uniaxial_set_trial_strain(mat_def, state, eps)
             _profile_scope_close(
                 do_profile,
                 events,
@@ -2491,7 +2496,11 @@ def assemble_global_stiffness_and_internal_native_soa[
                 PROFILE_FRAME_UNIAXIAL_TRIAL_UPDATE,
                 t0,
             )
-            uniaxial_set_trial_strain(mat_def, state, eps)
+            if len(v) != 0 and uni_mat_needs_trial_rate(mat_def):
+                var rate = ((v[d3] - v[d0]) * l + (v[d4] - v[d1]) * m + (v[d5] - v[d2]) * n) / L
+                uniaxial_set_trial_strain_rate(mat_def, state, eps, rate, dt)
+            else:
+                uniaxial_set_trial_strain(mat_def, state, eps)
             _profile_scope_close(
                 do_profile,
                 events,
@@ -2561,6 +2570,8 @@ def assemble_global_stiffness_and_internal_native_soa[
             backend,
             F_int,
             initial_element_tangent,
+            v=v,
+            dt=dt,
         )
         _profile_scope_close(
             do_profile,
@@ -3833,6 +3844,7 @@ def assemble_link_stiffness_native[
             elem_free_pool,
             sink,
             F_scratch,
+            reuse_rate_response=True,
         )
     for idx in range(len(two_node_link_elem_indices)):
         var e = two_node_link_elem_indices[idx]
