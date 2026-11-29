@@ -143,13 +143,7 @@ def continuum_nodes(kind: String) -> Int:
         return 9
     if kind == "Brick27N":
         return 27
-    if (
-        kind == "quad3d"
-        or kind == "enhancedQuad"
-        or kind == "bbarQuad"
-        or kind == "SSPquad"
-        or kind == "fourNodeQuad"
-    ):
+    if kind == "quad3d" or kind == "enhancedQuad" or kind == "bbarQuad" or kind == "SSPquad":
         return 4
     return 0
 
