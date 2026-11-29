@@ -233,6 +233,17 @@ struct ContinuumAssemblyCache(Movable):
                 return True
         return False
 
+    def stress_density_material(self, element: Int) -> Int:
+        if self.contains(element):
+            ref soil = self.entries[self.index_by_element[element]].element.soil
+            if (
+                soil
+                and soil.value().pm4sand_definition
+                and (soil.value().pm4sand_definition.value().density_model)
+            ):
+                return soil.value().material
+        return -1
+
     def update_pm4sand_stage(mut self, stage: Int, silt: Bool):
         for i in self.nonlinear:
             ref soil = self.entries[i].element.soil

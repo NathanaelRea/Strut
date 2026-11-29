@@ -3106,6 +3106,21 @@ class TclStrutBuilder:
                 }
             )
             return ""
+        if material_type in {"stressDensity", "StressDensity"}:
+            if len(args) not in {19, 28}:
+                raise self._error(
+                    "stressDensity expects tag and 17 or 26 numerical arguments",
+                    "nDMaterial",
+                    args,
+                )
+            self._upsert_material(
+                {
+                    "id": tag,
+                    "type": "stressDensity",
+                    "params": {"values": list(map(float, args[2:]))},
+                }
+            )
+            return ""
         if material_type in {"PM4Sand", "PM4Silt"}:
             required = 6 if material_type == "PM4Sand" else 7
             if not required <= len(args) <= required + 24:
@@ -8678,6 +8693,12 @@ class TclStrutBuilder:
 
     def _cmd_set_parameter(self, *args: str) -> str:
         if (
+            len(args) >= 3
+            and args[0] in {"-val", "-value"}
+            and args[-1] in {"poissonRatio", "materialState"}
+        ):
+            return self._set_nd_soil_parameter(args, material_tag=False)
+        if (
             len(args) >= 4
             and args[0] in {"-val", "-value"}
             and args[-2]
@@ -8689,6 +8710,7 @@ class TclStrutBuilder:
                 "poissonRatio",
                 "voidRatio",
                 "PostShake",
+                "Su_factor",
                 "materialState",
                 "Jacobian",
                 "stressCorrection",
@@ -8740,17 +8762,32 @@ class TclStrutBuilder:
             self.permeability_updates[element, args[-1][0]] = value
         return "0"
 
-    def _set_nd_soil_parameter(self, args: tuple[str, ...]) -> str:
-        name = args[-2]
-        material = int(args[-1])
+    def _set_nd_soil_parameter(
+        self, args: tuple[str, ...], material_tag: bool = True
+    ) -> str:
+        name = args[-2] if material_tag else args[-1]
+        material = int(args[-1]) if material_tag else None
         material_type = self.materials_by_id.get(material, {}).get("type")
-        if material_type not in {
+        supports_tag = material_type in {
             "PM4Sand",
             "PM4Silt",
             "ManzariDafalias",
             "SAniSandMS",
             "PressureDependMultiYield03",
-        }:
+            "stressDensity",
+        }
+        density_parameter = name in {"poissonRatio", "materialState"}
+        if (
+            material_tag
+            and not supports_tag
+            and not (
+                density_parameter
+                and any(
+                    item["type"] == "stressDensity"
+                    for item in self.materials_by_id.values()
+                )
+            )
+        ):
             raise self._error("unsupported nD material parameter", "setParameter", args)
         pdmy03_parameters = {"shearModulus", "bulkModulus", "frictionAngle", "cohesion"}
         if (material_type == "PressureDependMultiYield03") != (
@@ -8767,12 +8804,13 @@ class TclStrutBuilder:
             "PostShake",
         }:
             return "0"
-        selection = args[3:-2]
+        parameter_start = len(args) - (2 if material_tag else 1)
+        selection = args[3:parameter_start]
         point = 0
         if len(selection) > 2 and selection[-2] == "material":
             point = int(selection[-1])
             selection = selection[:-2]
-        if len(args) == 4:
+        if parameter_start == 2:
             ids = {e["id"] for e in self.elements}
         elif args[2] == "-eleRange" and len(selection) == 2:
             first, last = sorted(map(int, selection))
@@ -8782,7 +8820,16 @@ class TclStrutBuilder:
         else:
             raise self._error("expected -ele or -eleRange", "setParameter", args)
         for element in self.elements:
-            if element["id"] in ids and element.get("material") == material:
+            element_material = element.get("material")
+            element_material_type = self.materials_by_id.get(element_material, {}).get(
+                "type"
+            )
+            density_update = (
+                element_material_type == "stressDensity" and density_parameter
+            )
+            if element["id"] in ids and (
+                density_update or (supports_tag and element_material == material)
+            ):
                 element_type = element["type"]
                 if point and element_type in {"SSPquad", "SSPbrickUP"}:
                     continue
@@ -8791,19 +8838,19 @@ class TclStrutBuilder:
                         self.nd_material_parameters.append(
                             {
                                 "element": element["id"],
-                                "material": material,
+                                "material": element_material,
                                 "point": point,
                                 "name": name,
                                 "value": int(float(args[1])),
                             }
                         )
-                        if material_type in {"PM4Sand", "PM4Silt"}:
+                        if element_material_type in {"PM4Sand", "PM4Silt"}:
                             break
                 else:
                     self.nd_material_parameters.append(
                         {
                             "element": element["id"],
-                            "material": material,
+                            "material": element_material,
                             "point": point,
                             "name": name,
                             "value": float(args[1]),
@@ -8930,10 +8977,7 @@ class TclStrutBuilder:
         tag = int(flags["-material"])
         stage = int(flags["-stage"])
         material = self.materials_by_id.get(tag)
-        if material is None:
-            # OpenSees registers a domain parameter even when no element matches the tag.
-            return ""
-        if material["type"] not in {
+        stage_types = {
             "PressureIndependMultiYield",
             "PressureDependMultiYield",
             "PressureDependMultiYield02",
@@ -8943,7 +8987,34 @@ class TclStrutBuilder:
             "PM4Silt",
             "ManzariDafalias",
             "SAniSandMS",
-        }:
+            "stressDensity",
+        }
+        if any(
+            item["type"] == "stressDensity" for item in self.materials_by_id.values()
+        ):
+            for element in sorted(self.elements, key=lambda item: item["id"]):
+                if element["id"] in self.removed_elements:
+                    continue
+                element_material = element.get("material")
+                element_type = self.materials_by_id.get(element_material, {}).get(
+                    "type"
+                )
+                if element_type == "stressDensity":
+                    self.nd_material_parameters.append(
+                        {
+                            "material": element_material,
+                            "element": element["id"],
+                            "name": "updateMaterialStage",
+                            "value": stage,
+                        }
+                    )
+                    return ""
+                if element_material == tag and element_type in stage_types:
+                    break
+        if material is None:
+            # OpenSees registers a domain parameter even when no element matches the tag.
+            return ""
+        if material["type"] not in stage_types:
             raise self._error(
                 "unsupported material for updateMaterialStage",
                 "updateMaterialStage",

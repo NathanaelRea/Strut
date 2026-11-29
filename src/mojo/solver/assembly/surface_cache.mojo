@@ -762,6 +762,31 @@ struct SurfaceAssemblyCache(Movable):
                 return True
         return self.continuum.has_pm4sand_material(material)
 
+    def update_stress_density_stage(mut self, stage: Int):
+        var n = max(len(self.quad_index), len(self.continuum.index_by_element))
+        for element in range(n):
+            var material = self.continuum.stress_density_material(element)
+            if element < len(self.quad_index):
+                var quad = self.quad_index[element]
+                var up = self.up_quad_index[element]
+                if (
+                    quad >= 0
+                    and len(self.quads[quad].pm4sand) > 0
+                    and (self.quads[quad].pm4sand[0].density_model)
+                ):
+                    material = self.quads[quad].material
+                elif (
+                    up >= 0
+                    and len(self.up_quads[up].pm4sand) > 0
+                    and (self.up_quads[up].pm4sand[0].density_model)
+                ):
+                    material = self.up_quads[up].material
+            if material >= 0:
+                self.apply_pm4sand_parameter(
+                    element, material, -1, "updateMaterialStage", Float64(stage)
+                )
+                return
+
     def update_pm4sand_stage(mut self, material: Int, input_stage: Int, silt: Bool):
         if not self._has_pm4sand_material(material):
             return

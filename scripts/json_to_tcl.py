@@ -1726,7 +1726,14 @@ def main():
                 f.write(
                     f"nDMaterial {mat['type']} {mat['id']} {_format_list(values)}\n"
                 )
-            elif mat["type"] in {"PM4Sand", "PM4Silt", "ManzariDafalias", "SAniSandMS"}:
+            elif mat["type"] in {
+                "PM4Sand",
+                "PM4Silt",
+                "ManzariDafalias",
+                "SAniSandMS",
+                "stressDensity",
+                "StressDensity",
+            }:
                 values = list(params["values"])
                 if mat["type"] in {"ManzariDafalias", "SAniSandMS"}:
                     optional = 19 if mat["type"] == "SAniSandMS" else 18
@@ -2617,6 +2624,13 @@ def main():
                     and pattern_snapshot != previous_plain_pattern
                 ):
                     stage_pattern_type = stage_pattern.get("type", "Plain")
+                    if previous_plain_pattern is not None:
+                        previous_pattern = previous_plain_pattern[0]
+                        if previous_pattern.get("sp_constraints"):
+                            # Each stage supplies its complete active prescribed displacement set.
+                            f.write(
+                                f"remove loadPattern {previous_pattern.get('tag', 1)}\n"
+                            )
                     previous_plain_pattern = (
                         pattern_snapshot if stage_pattern_type == "Plain" else None
                     )

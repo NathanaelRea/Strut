@@ -13,7 +13,13 @@ from solver.run_case.analysis.hs_constraint import HSConstraint
 from solver.run_case.analysis.min_unbal_disp_norm import MinUnbalDispNorm
 from materials.sand_tensors import ManzariParameters, manzari_parameters
 from materials.sanisand_ms import sanisand_parameters
-from materials.pm4sand import PM4SandDefinition, pm4sand_definition, pm4silt_definition
+from materials.pm4sand import (
+    PM4SandDefinition,
+    pm4sand_definition,
+    pm4silt_definition,
+    stress_density_definition,
+)
+from materials.stress_density import stress_density_parameters
 from materials.pressure_depend_multi_yield import PressureDependMultiYieldDef
 from materials.pressure_depend_multi_yield_03 import PressureDependMultiYield03Parameters
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
@@ -4057,6 +4063,35 @@ def parse_case_input_native_from_source(
                 parsed.manzari = manzari_parameters(values)
                 parsed.soil_dimensions = 2
                 parsed.rho = values[17]
+                case_input.materials.append(parsed^)
+                continue
+            if parsed.type == "stressDensity" or parsed.type == "StressDensity":
+                parsed.type = "stressDensity"
+                var raw = _json_require_key(doc, params, "values")
+                var count = _json_expect_array_len(doc, raw, "stressDensity values")
+                if count != 17 and count != 26:
+                    abort("stressDensity requires 17 or 26 parameters")
+                var defaults: List[Float64] = [
+                    0.877,
+                    0.877,
+                    0.873,
+                    0.870,
+                    0.860,
+                    0.850,
+                    0.833,
+                    0.895,
+                    1.0,
+                ]
+                var values = Array[Float64, 26](fill=0.0)
+                for j in range(9):
+                    values[j + 17] = defaults[j]
+                for j in range(count):
+                    values[j] = _json_number_value(
+                        doc, doc.array_item(raw, j), "stressDensity value"
+                    )
+                parsed.pm4sand = stress_density_definition(stress_density_parameters(values))
+                parsed.rho = values[0]
+                parsed.soil_dimensions = 2
                 case_input.materials.append(parsed^)
                 continue
             if parsed.type == "PM4Silt":

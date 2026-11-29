@@ -173,3 +173,38 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect:** The `state` response normalizes the stress difference by a floor of 1e-10 before projecting the reversal direction. Early in the prescribed elastic confinement path, this can magnify tiny differences around the axis into differences of order 1e-4 in state column 24.
 - **Strut:** Preserves the same normalization and output layout, including the committed memory radii and reversal projection.
 - **Tests:** The enabled `strut_parity_geo_sanisand_ms_single_quad` and `strut_parity_geo_sanisand_ms_single_brick` cases compare displacement, stress, and strain through plastic cycles. The state recorder was used in the reference to check that the memory surface expands during those cycles.
+
+## stressDensity freezes the strain increment after the third trial
+
+- **Source:** `material/nD/stressDensityModel/stressDensity.cpp:611–673`.
+- **Effect:** The wrapper snapshots stress, strain increment, and selected history on each of the first three trials. It reuses the third snapshot for later iterations. An increment below 1e-10 on that third trial returns an elastic response without advancing the iteration counter. Constitutive history therefore depends on the element's nonlinear trial sequence.
+- **Strut:** Preserves the trial counter, the snapshots, the small-increment branch, and the live reversal-strain history.
+- **Tests:** The stressDensity cyclic cases exercise trial histories and stage transitions.
+
+## stressDensity material-stage updates ignore the requested material tag
+
+- **Source:** `material/nD/stressDensityModel/stressDensity.cpp:451–480` and `domain/component/MaterialStageParameter.cpp:60–81`.
+- **Effect:** A stressDensity point accepts a stage update without checking the material tag. Domain search ends at the first element that accepts the update. The stage is stored on the accepted points of that element.
+- **Strut:** Resolves the first accepting element in Tcl conversion and updates its selected points. Element-targeted parameter commands also work without the tag.
+- **Tests:** The enabled stressDensity cases activate the nonlinear stage and update Poisson's ratio.
+
+## SDM-UC uses a fixed pressure reference in the nonlinear integration
+
+- **Source:** `material/nD/stressDensityModel/SDM-UC.f:87–91` and `:1301–1338`, and `material/nD/stressDensityModel/stressDensity.cpp:691–725`.
+- **Effect:** The supplied atmospheric pressure controls the wrapper tangent. SDM-UC uses 98.1 for its nonlinear elastic terms regardless of that parameter. With the low critical-ratio branch, each internal substep also uses the total shear increment in the stress update.
+- **Strut:** Retains both behaviors.
+- **Tests:** The cyclic cases use the nonlinear reference pressure, with the same atmospheric pressure as in the published example.
+
+## stressDensity serialization overwrites nested-surface history
+
+- **Source:** `material/nD/stressDensityModel/stressDensity.cpp:318–329`.
+- **Effect:** The history loops repeatedly write the same vector slots while exporting different reversal points and centers.
+- **Strut:** Maintains the full local history per integration point.
+- **Tests:** Local continuum parity does not exercise OpenSees channel serialization.
+
+## stressDensity nested-surface comparisons are sensitive to roundoff
+
+- **Source:** `material/nD/stressDensityModel/SDM-UC.f:846–893` and `:995–1039`.
+- **Effect:** The reference switches between retaining, pushing, and popping loading surfaces by comparing nearly equal stress-plane radii with no tolerance. On some paths, roundoff changes the nested surface and later committed stresses.
+- **Strut:** Preserves the comparisons and the push and pop sequence. The enabled fixtures choose strain amplitudes where each solver follows the same sequence.
+- **Tests:** `strut_parity_geo_stress_density_single_*` uses amplitudes of 0.00007 in quad and quadUP, 0.00012 in SSPquad, and 0.00008 in 9_4_QuadUP. The strict harness thresholds are the defaults.

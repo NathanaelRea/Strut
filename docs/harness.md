@@ -316,6 +316,25 @@ six-stage Runge–Kutta scheme and tracks the center and radius of the
 memory surface. OpenSees does not implement the implicit or subdivided
 schemes for this material.
 
+### stressDensity plane-strain material
+
+Use `"type": "stressDensity"` with the numerical arguments in
+`params.values`. The pinned Tcl factory accepts the `stressDensity` and
+`StressDensity` spellings. Its 17 mandatory arguments are
+`rho eNot A n nu a1 b1 a2 b2 a3 b3 fd muNot muCyc sc M patm`.
+Append all nine optional arguments `ssl1 ssl2 ssl3 ssl4 ssl5 ssl6 ssl7 hsl pmin`
+to replace the default steady-state line. The pinned factory creates
+plane-strain points for `quad`, `SSPquad`, `quadUP`, and `9_4_QuadUP`.
+The [legacy OpenSees material reference](https://opensees.berkeley.edu/wiki/index.php/Stress_Density_Material)
+describes this constructor.
+
+Stage 1 enables SDM-UC integration. Other stages use the elastic
+tangent. Use `updateMaterialStage` to change the first element that
+accepts the parameter, or `setParameter` with `materialState` for
+supported element and point selections. `poissonRatio` can also change
+at a selected element or material point. In JSON, put these stage
+and parameter commands in `nd_material_parameters`.
+
 ## Harness Workflow
 
 1. JSON-authored cases use `scripts/json_to_tcl.py` to convert JSON models to deterministic Tcl when OpenSees reference generation is needed.

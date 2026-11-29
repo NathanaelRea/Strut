@@ -1,5 +1,6 @@
 from std.collections import Array
 from materials.pm4silt import PM4SiltProperties
+from materials.stress_density import StressDensityParameters, StressDensityState
 from std.math import abs, asin, exp, floor, log, pow, sin, sqrt
 
 # PM4Sand uses xx, yy, xy in a compression-positive convention.
@@ -347,6 +348,7 @@ struct PM4SandDefinition(ImplicitlyCopyable, Movable):
     var tangent_type: Int
     var tolerance: Float64
     var silt: Optional[PM4SiltProperties]
+    var density_model: Optional[StressDensityParameters]
 
 
 struct PM4SandState(ImplicitlyCopyable, Movable):
@@ -376,6 +378,7 @@ struct PM4SandState(ImplicitlyCopyable, Movable):
     var multiplier: Float64
     var split_increment: Bool
     var post_shake: Bool
+    var density_model: Optional[StressDensityState]
 
     def __init__(out self, definition: PM4SandDefinition):
         self.definition = definition
@@ -428,6 +431,9 @@ struct PM4SandState(ImplicitlyCopyable, Movable):
         self.multiplier = 0.0
         self.split_increment = False
         self.post_shake = False
+        self.density_model = None
+        if definition.density_model:
+            self.density_model = StressDensityState(definition.density_model.value())
 
     def initialize_from_commit(mut self, elastic_stage: Bool):
         var original = self.committed.stress
@@ -982,6 +988,11 @@ struct PM4SandState(ImplicitlyCopyable, Movable):
 
     def set_trial(mut self, external_strain: PM4SandTensor, elastic_stage: Bool):
         self.strain = -external_strain
+        if self.density_model:
+            ref density = self.density_model.value()
+            density.set_trial(external_strain)
+            self.trial.stress = -density.trial_stress
+            return
         self.trial = self.committed
         var strain = self.strain - self.committed_strain
         self.history.apparent_reversal = self.committed_history.apparent_reversal
@@ -1098,6 +1109,11 @@ struct PM4SandState(ImplicitlyCopyable, Movable):
         self.trial = point
 
     def commit(mut self, elastic_stage: Bool):
+        if self.density_model:
+            self.density_model.value().commit()
+            self.committed = self.trial
+            self.committed_strain = self.strain
+            return
         self._update_moduli(self.trial.stress, elastic_stage)
         self._refresh_tangent()
         self._refresh_secondary_tangent()
@@ -1176,10 +1192,18 @@ def pm4sand_definition(values: Array[Float64, 28]) -> PM4SandDefinition:
         Int(UInt8(Int(values[25]))),
         values[26],
         None,
+        None,
     )
 
 
 def pm4sand_parameter(mut state: PM4SandState, name: String, value: Float64, elastic_stage: Bool):
+    if state.density_model:
+        ref density = state.density_model.value()
+        if name == "updateMaterialStage" or name == "materialState":
+            density.stage = Int(value)
+        elif name == "poissonRatio":
+            density.parameters.poisson = value
+        return
     if name == "FirstCall":
         state.initialize_from_commit(elastic_stage)
     elif name == "IntegrationScheme":
@@ -1250,4 +1274,12 @@ def pm4silt_definition(values: Array[Float64, 29]) -> PM4SandDefinition:
         Int(UInt8(Int(values[26]))),
         values[27],
         silt,
+        None,
     )
+
+
+def stress_density_definition(parameters: StressDensityParameters) -> PM4SandDefinition:
+    # All constitutive operations for this material delegate to SDM-UC.
+    var definition = pm4sand_definition(Array[Float64, 28](fill=0.0))
+    definition.density_model = parameters
+    return definition

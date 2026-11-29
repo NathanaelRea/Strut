@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_stress_density_single_sspquad",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/stress_density_single_sspquad.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Confined stabilized plane-strain quad with two shear reversals. Updates the Poisson ratio before cycling with SDM-UC."
+}

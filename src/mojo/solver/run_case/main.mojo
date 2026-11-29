@@ -1217,7 +1217,9 @@ def run_case_input(
                     material.base_material if material.type
                     == "InitialStateAnalysisWrapper" else update.material
                 )
-                if material.pm4sand:
+                if material.type == "stressDensity":
+                    shell_cache.update_stress_density_stage(update.stage)
+                elif material.pm4sand:
                     shell_cache.update_pm4sand_stage(
                         update.material, update.stage, material.type == "PM4Silt"
                     )
@@ -1232,7 +1234,14 @@ def run_case_input(
                 var id = update.element
                 var element = elem_id_to_index[id] if 0 <= id and id < len(elem_id_to_index) else -1
                 if update.name == "updateMaterialStage" or update.name == "materialState":
-                    if material.manzari:
+                    if material.type == "stressDensity":
+                        if element < 0:
+                            shell_cache.update_stress_density_stage(Int(update.value))
+                        else:
+                            shell_cache.apply_pm4sand_parameter(
+                                element, update.material, update.point, update.name, update.value
+                            )
+                    elif material.manzari:
                         shell_cache.update_manzari_stage(
                             update.material,
                             Int(update.value),
