@@ -1,5 +1,7 @@
 # OpenSees parity harness triage
 
+Possible OpenSees bugs found during triage are tracked in [opensees-bugs.md](opensees-bugs.md).
+
 The baseline is `eac19873fc92e0a5ea507eab4c7087a92296d297` with OpenSees 3.8.0. This report covers the 63 cases that failed the baseline audit. Eleven now pass and 52 are disabled with per-case evidence in their manifests. Nine of the disabled cases previously compared no recorder output. The other 43 have outstanding solver or response support differences.
 
 The full suite passed 702 unit and schema checks and 226 parity tests, including 219 enabled cases and seven mega-tall slices. It ran under the shared heavy-run lock with one OpenBLAS and one OpenMP thread per process.
