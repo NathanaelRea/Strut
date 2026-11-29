@@ -1530,6 +1530,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "ContactMaterial2D"
             or mat_type == "PlaneStressUserMaterial"
             or mat_type == "ConcreteS"
+            or mat_type == "PlaneStress"
             or mat_type == "PlateFromPlaneStress"
             or mat_type == "PlateFiber"
             or mat_type == "PlateRebar"

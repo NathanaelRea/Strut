@@ -541,3 +541,10 @@ Strut currently supports rate-independent integration in `stdBrick` and
 `SSPquad` with either `PlaneStress` or `PlaneStrain`.
 Each integration point stores its own committed plastic strain and
 hardening variable.
+
+`LayeredShellSection` supports J2 layers directly and through a
+`PlateFiber` material. It also accepts `PlateFromPlaneStress` over a
+`PlaneStress` wrapper of J2. Both `PlaneStress` and `PlateFiber` accept
+`params.material` as the base nD material ID. `PlateFromPlaneStress`
+adds its `params.gmod` transverse shear modulus. J2 shell layers are
+rate independent.

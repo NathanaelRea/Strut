@@ -15,6 +15,7 @@ from elements.shell_nldkgq import ShellNLDKGQState
 from elements.tri31 import tri31_elastic_stiffness
 from materials import UniMaterialDef, UniMaterialState
 from materials.concrete_s import ConcreteSState
+from materials.j2_plasticity import J2PlateState
 from sections import LayeredShellSectionDef
 from solver.parallel import unsafe_untrack
 from solver.assembly.shell_cache import ShellAssemblyCache, ShellAssemblyEntry
@@ -37,6 +38,7 @@ struct _ShellComputeData(ImplicitlyCopyable):
     var definitions: Pointer[UniMaterialDef, ImmUntrackedOrigin]
     var states: Pointer[UniMaterialState, MutUntrackedOrigin]
     var concrete_states: Pointer[ConcreteSState, MutUntrackedOrigin]
+    var j2_states: Pointer[J2PlateState, MutUntrackedOrigin]
     var geometry: Pointer[Float64, ImmUntrackedOrigin]
     var elastic: Pointer[Float64, ImmUntrackedOrigin]
     var nonlinear: Pointer[ShellNLDKGQState, MutUntrackedOrigin]
@@ -62,6 +64,7 @@ struct _ShellComputeData(ImplicitlyCopyable):
                     self.definitions,
                     self.states,
                     self.concrete_states,
+                    self.j2_states,
                     u,
                     matrix,
                     force,
@@ -73,6 +76,7 @@ struct _ShellComputeData(ImplicitlyCopyable):
                     self.definitions,
                     self.states.unsafe_offset(entry.state_offset),
                     self.concrete_states.unsafe_offset(entry.concrete_offset),
+                    self.j2_states.unsafe_offset(entry.j2_offset),
                     u,
                     matrix,
                     force,
@@ -130,6 +134,7 @@ struct _ShellComputeData(ImplicitlyCopyable):
                 self.definitions,
                 self.states.unsafe_offset(entry.state_offset),
                 self.concrete_states.unsafe_offset(entry.concrete_offset),
+                self.j2_states.unsafe_offset(entry.j2_offset),
                 self.geometry.unsafe_offset(entry.offset),
                 u,
                 matrix,
@@ -294,6 +299,7 @@ def _assemble_shell_soa[
         unsafe_untrack(definitions.unsafe_ptr()),
         unsafe_untrack(states.unsafe_ptr()),
         unsafe_untrack(cache.concrete_states.unsafe_ptr()),
+        unsafe_untrack(cache.j2_states.unsafe_ptr()),
         unsafe_untrack(cache.layered_geometry.unsafe_ptr()),
         unsafe_untrack(cache.elastic_matrices.unsafe_ptr()),
         unsafe_untrack(cache.nonlinear.unsafe_ptr()),
@@ -781,6 +787,7 @@ def _assemble_surface_element(
             unsafe_untrack(uniaxial_defs.unsafe_ptr()),
             unsafe_untrack(uniaxial_states.unsafe_ptr()),
             unsafe_untrack(shell_cache.shell.concrete_states.unsafe_ptr()),
+            unsafe_untrack(shell_cache.shell.j2_states.unsafe_ptr()),
             unsafe_untrack(shell_cache.shell.layered_geometry.unsafe_ptr()),
             unsafe_untrack(shell_cache.shell.elastic_matrices.unsafe_ptr()),
             unsafe_untrack(shell_cache.shell.nonlinear.unsafe_ptr()),

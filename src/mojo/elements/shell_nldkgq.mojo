@@ -7,6 +7,7 @@ from elements.shell_discrete_kirchhoff import _dk_basis, discrete_kirchhoff_upda
 from elements.shell_mass import _shell_quad_mass_projected
 from materials import UniMaterialDef, UniMaterialState
 from materials.concrete_s import ConcreteSState
+from materials.j2_plasticity import J2PlateState
 from sections import LayeredShellSectionDef
 
 
@@ -79,6 +80,7 @@ struct ShellNLDKGQState(Copyable, Movable):
         definitions: Pointer[UniMaterialDef, _],
         states: MutPointer[UniMaterialState, _],
         concrete_states: MutPointer[ConcreteSState, _],
+        j2_states: MutPointer[J2PlateState, _],
         u: Pointer[Float64, _],
         matrix: MutPointer[Float64, _],
         force: MutPointer[Float64, _],
@@ -105,6 +107,7 @@ struct ShellNLDKGQState(Copyable, Movable):
             definitions,
             states,
             concrete_states,
+            j2_states,
             Pointer(to=geometry[0]),
             Pointer(to=du[0]),
             matrix,

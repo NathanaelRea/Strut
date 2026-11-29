@@ -71,6 +71,7 @@ def _is_supported_material_type(type_name: String) -> Bool:
         or type_name == "InitialStateAnalysisWrapper"
         or type_name == "ContactMaterial2D"
         or type_name == "Viscous"
+        or type_name == "PlaneStress"
         or type_name == "PlateFromPlaneStress"
         or type_name == "PlateFiber"
         or type_name == "PlateRebar"
@@ -358,10 +359,14 @@ def _precheck_layered_shell_sections(
                 var base_type = material_types_by_id[base_id]
                 if base_type == "PlaneStressUserMaterial":
                     _precheck_abort("PlaneStressUserMaterial requires the unreleased PSUMAT")
-                if base_type != "ElasticIsotropic" and base_type != "ConcreteS":
+                if (
+                    base_type != "ElasticIsotropic"
+                    and base_type != "ConcreteS"
+                    and base_type != "PlaneStress"
+                ):
                     _precheck_abort(
                         "LayeredShellSection currently supports PlateFromPlaneStress only over"
-                        " ElasticIsotropic or ConcreteS"
+                        " ElasticIsotropic, ConcreteS or PlaneStress"
                     )
                 continue
             if material_type == "PlateRebar":
@@ -373,7 +378,11 @@ def _precheck_layered_shell_sections(
                         "PlateRebar base material must be a supported uniaxial material"
                     )
                 continue
-            if material_type == "ElasticIsotropic" or material_type == "PlateFiber":
+            if (
+                material_type == "ElasticIsotropic"
+                or material_type == "PlateFiber"
+                or material_type == "J2Plasticity"
+            ):
                 continue
             if material_type == "PlaneStressUserMaterial":
                 _precheck_abort("PlaneStressUserMaterial requires the unreleased PSUMAT")

@@ -378,6 +378,7 @@ def _material_dependency_ids(material):
         "TensionOnly",
         "InitStrainMaterial",
         "InitStressMaterial",
+        "PlaneStress",
         "PlateFiber",
         "PlateFromPlaneStress",
         "PlateRebar",
@@ -1731,6 +1732,10 @@ def main():
                 prop_text = " ".join(str(value) for value in props)
                 f.write(
                     f"nDMaterial PlaneStressUserMaterial {mat['id']} {nstatevs} {nprops} {prop_text}\n"
+                )
+            elif mat["type"] == "PlaneStress":
+                f.write(
+                    f"nDMaterial PlaneStress {mat['id']} {int(params['material'])}\n"
                 )
             elif mat["type"] == "PlateFiber":
                 material = int(params["material"])

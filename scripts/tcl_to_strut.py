@@ -3352,6 +3352,13 @@ class TclStrutBuilder:
                 }
             )
             return ""
+        if material_type == "PlaneStress":
+            if len(args) != 3:
+                raise self._error("PlaneStress expects tag matTag", "nDMaterial", args)
+            self._upsert_material(
+                {"id": tag, "type": "PlaneStress", "params": {"material": int(args[2])}}
+            )
+            return ""
         if material_type == "PlateFiber":
             if len(args) != 3:
                 raise self._error("PlateFiber expects `tag matTag`", "nDMaterial", args)
