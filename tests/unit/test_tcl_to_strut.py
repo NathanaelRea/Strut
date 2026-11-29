@@ -638,7 +638,7 @@ def test_convert_multiple_support_pattern_downgrades_to_none_with_parity_disable
     assert all(recorder.get("parity") is False for recorder in case["recorders"])
 
 
-def test_convert_hardening_uniaxial_material_maps_to_steel01(tmp_path: Path):
+def test_convert_hardening_uniaxial_material_preserves_parameters(tmp_path: Path):
     script = tmp_path / "hardening_material.tcl"
     script.write_text(
         "\n".join(
@@ -647,7 +647,7 @@ def test_convert_hardening_uniaxial_material_maps_to_steel01(tmp_path: Path):
                 "node 1 0 0",
                 "node 2 1 0",
                 "fix 1 1 1",
-                "uniaxialMaterial Hardening 1 29000.0 60.0 0.0 1000.0",
+                "uniaxialMaterial Hardening 1 29000.0 60.0 2000.0 1000.0 0.25",
                 "element truss 1 1 2 1.0 1",
                 "timeSeries Linear 1",
                 "pattern Plain 1 1 {",
@@ -664,12 +664,17 @@ def test_convert_hardening_uniaxial_material_maps_to_steel01(tmp_path: Path):
 
     case = tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
 
-    assert case["materials"][0]["type"] == "Steel01"
-    assert case["materials"][0]["params"]["Fy"] == pytest.approx(60.0)
-    assert case["materials"][0]["params"]["E0"] == pytest.approx(29000.0)
-    assert case["materials"][0]["params"]["b"] == pytest.approx(
-        1000.0 / (29000.0 + 1000.0)
-    )
+    assert case["materials"][0] == {
+        "id": 1,
+        "type": "Hardening",
+        "params": {
+            "E": 29000.0,
+            "sigmaY": 60.0,
+            "Hiso": 2000.0,
+            "Hkin": 1000.0,
+            "eta": 0.25,
+        },
+    }
 
 
 def test_convert_load_ignores_oversized_numeric_tail_beyond_model_ndf(tmp_path: Path):
