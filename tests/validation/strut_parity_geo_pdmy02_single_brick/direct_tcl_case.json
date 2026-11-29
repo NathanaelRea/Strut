@@ -7,6 +7,6 @@
   "parity_tolerance": {},
   "parity_tolerance_by_category": {},
   "parity_tolerance_by_recorder": {},
-  "disabled_reason": "Strut loader limitation: src/mojo/solver/run_case/loader.mojo:2152 aborts with 'unsupported continuum element material: PressureDependMultiYield02' on stdBrick (only SSPbrickUP supports 3D PDMY02). OpenSees 3.8.0 completes all 108 steps cleanly.",
-  "notes": "Single stdBrick with PressureDependMultiYield02 (disabled pending stdBrick multi-yield soil support in Strut loader)."
+  "disabled_reason": "Strut supports the material and completes all 108 steps. The first plastic shear step after the hold differs in vertical displacement by 1.705e-7. Removing only the four zero-increment hold steps passes strict parity. Perturbing the OpenSees confining loads by one ULP changes that step's vertical displacement by up to 5.2e-8, consistent with the sensitive zero-increment load-reversal test in PressureDependMultiYield02.cpp:2085–2097.",
+  "notes": "Single brick with PressureDependMultiYield02 under staged confinement, a plastic hold, then cyclic shear."
 }

@@ -39,7 +39,9 @@ loadConst -time 0.0
 
 # Stage 2: Switch to plastic stage under held confinement
 updateMaterialStage -material 1 -stage 1
-analyze 4
+if {![info exists skipPlasticHold]} {
+    analyze 4
+}
 
 # Stage 3: Cyclic horizontal shear under displacement control
 timeSeries Linear 2

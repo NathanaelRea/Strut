@@ -570,6 +570,7 @@ struct SurfaceAssemblyCache(Movable):
         )
 
     def update_material_stage(mut self, material: Int, stage: Int):
+        self.continuum.update_material_stage(material, stage)
         for i in range(len(self.quads)):
             if self.quads[i].material == material:
                 self.quads[i].stage = stage

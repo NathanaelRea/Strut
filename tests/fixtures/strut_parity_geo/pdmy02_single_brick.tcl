@@ -49,7 +49,9 @@ loadConst -time 0.0
 
 # Stage 2: Plastic gravity stage
 updateMaterialStage -material 1 -stage 1
-analyze 4
+if {![info exists skipPlasticHold]} {
+    analyze 4
+}
 
 # Stage 3: Cyclic shear in X under displacement control
 timeSeries Linear 2
