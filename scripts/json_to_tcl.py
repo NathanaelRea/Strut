@@ -2332,6 +2332,8 @@ def main():
                     line += f" -mass {mass}"
                 f.write(line + "\n")
             elif elem["type"] in {
+                "FourNodeTetrahedron",
+                "TenNodeTetrahedron",
                 "stdBrick",
                 "bbarBrick",
                 "SSPbrick",
@@ -2350,6 +2352,10 @@ def main():
                 body = _format_list([elem.get("body_x", 0.0), elem.get("body_y", 0.0)])
                 if kind in {"stdBrick", "bbarBrick", "SSPbrick"}:
                     options = f"{material} {body} {elem.get('body_z', 0.0)}"
+                elif kind in {"FourNodeTetrahedron", "TenNodeTetrahedron"}:
+                    options = f"{material} {body} {elem.get('body_z', 0.0)}"
+                    if elem.get("do_init_disp"):
+                        options += " -doInitDisp 1"
                 elif kind == "bbarQuad":
                     options = f"{elem['thickness']} {material}"
                 else:

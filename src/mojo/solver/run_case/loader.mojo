@@ -2273,10 +2273,18 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             if elem.material < 0:
                 abort("continuum element material not found")
             ref material = typed_materials_by_id[elem.material]
+            var supports_3d_soil = (
+                elem.type == "stdBrick"
+                or elem.type == "FourNodeTetrahedron"
+                or elem.type == "TenNodeTetrahedron"
+            )
             if material.drucker_prager:
                 ref definition = material.drucker_prager.value()
-                if elem.type != "stdBrick" or definition.bulk <= 0.0 or definition.shear <= 0.0:
-                    abort("DruckerPrager requires stdBrick and positive elastic moduli")
+                if not supports_3d_soil or definition.bulk <= 0.0 or definition.shear <= 0.0:
+                    abort(
+                        "DruckerPrager requires a supported 3D continuum and positive elastic"
+                        " moduli"
+                    )
             elif material.pimy_index >= 0 or material.pdmy_index >= 0:
                 if material.type == "InitialStateAnalysisWrapper" or not (
                     (
@@ -2284,9 +2292,12 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                         and elem.formulation == "PlaneStrain"
                         and material.soil_dimensions == 2
                     )
-                    or (elem.type == "stdBrick" and material.soil_dimensions == 3)
+                    or (supports_3d_soil and material.soil_dimensions == 3)
                 ):
-                    abort("continuum soil material requires PlaneStrain SSPquad or 3D stdBrick")
+                    abort(
+                        "continuum soil material requires PlaneStrain SSPquad or a supported 3D"
+                        " continuum"
+                    )
             elif material.type != "ElasticIsotropic" and (
                 material.type != "ElasticCrossAnisotropic" or ndm != 3 or elem.type == "quad3d"
             ):

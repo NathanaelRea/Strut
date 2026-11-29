@@ -64,6 +64,7 @@ Minimum required fields (v1.0):
     - `params.layers`: list of `straight` layers:
       - `{ type: "straight", material, num_bars, bar_area, y_start, z_start, y_end, z_end }`
 - `elements`: list of `{ id, type, nodes, section, geomTransf }`
+  - `FourNodeTetrahedron` and `TenNodeTetrahedron` require `ndm=3`, `ndf=3`, a 3D `material` tag, and the corresponding number of `nodes`. Ten-node connectivity lists the corners first and midsides in the order 1–2, 2–3, 3–1, 1–4, 3–4, 2–4. Optional `body_x`, `body_y`, and `body_z` specify body force per unit volume.
   - `ASDShellT3` requires `ndm=3`, `ndf=6`, three corner `nodes`, and a shell `section`. Set `geomTransf` to `Corotational` for a rotating frame. Optional `local_x` supplies the three components of the section axis. The `reduced_integration` and `nonlinear_drilling` booleans map to the Tcl switches of the same purpose. Nonlinear drilling is used with reduced integration.
   - `ShellNLDKGT` requires `ndm=3` and `ndf=6`. Supply `id`, `type: "ShellNLDKGT"`, `section`, and three corner `nodes`. The element updates its frame from the trial positions and retains four independent section histories.
   - `ShellMITC9` requires `ndm=3` and `ndf=6`. Supply `id`, `type: "ShellMITC9"`, `section`, and nine `nodes` in OpenSees order (four corners, the four successive edge midpoints, then the center). The element uses nine Gauss points with independent layered section histories and consistent translational mass.

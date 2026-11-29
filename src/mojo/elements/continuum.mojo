@@ -1,3 +1,4 @@
+from elements.continuum_tetrahedron import tetrahedron_quadrature
 from std.collections import Array, List
 from dense_linalg import lu_factorize_into, lu_solve_into
 from std.math import sqrt
@@ -117,6 +118,10 @@ comptime GAUSS_3 = 0.7745966692414834
 
 
 def continuum_nodes(kind: String) -> Int:
+    if kind == "FourNodeTetrahedron":
+        return 4
+    if kind == "TenNodeTetrahedron":
+        return 10
     if (
         kind == "quad8n"
         or kind == "stdBrick"
@@ -141,6 +146,8 @@ def continuum_dimension(kind: String) -> Int:
         or kind == "SSPbrick"
         or kind == "Brick8N"
         or kind == "Brick27N"
+        or kind == "FourNodeTetrahedron"
+        or kind == "TenNodeTetrahedron"
         or kind == "quad3d"
     ):
         return 3
@@ -277,6 +284,21 @@ def _points(
     thickness: Float64,
 ) -> List[ContinuumPoint]:
     var points: List[ContinuumPoint] = []
+    if kind == "FourNodeTetrahedron" or kind == "TenNodeTetrahedron":
+        var simplex = tetrahedron_quadrature(coords)
+        for i in range(len(simplex)):
+            ref p = simplex[i]
+            points.append(
+                ContinuumPoint(
+                    p.weight,
+                    p.shape.copy(),
+                    Jacobian(fill=0.0),
+                    Jacobian(fill=0.0),
+                    p.determinant,
+                    ContinuumVector(0.0),
+                )
+            )
+        return points^
     if dim == 2:
         var order = 9 if len(coords) > 4 else 4
         var g = GAUSS_3 if order == 9 else GAUSS_2
@@ -822,7 +844,9 @@ def prepare_continuum(
             average[a] += point.weight * point.shape[a]
     for a in range(count):
         average[a] /= volume
-    var center = _point(coords, axes, dim, 0.0, 0.0, 0.0, 1.0)
+    var center = points[0].copy()
+    if ssp or enhanced:
+        center = _point(coords, axes, dim, 0.0, 0.0, 0.0, 1.0)
     if ssp_quad:
         volume = 4.0 * thickness * center.determinant
     var ssp_linear = _ssp_brick_linear_jacobian(coords) if ssp_brick else ContinuumVector(0.0)

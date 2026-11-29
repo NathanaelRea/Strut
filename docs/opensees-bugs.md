@@ -67,6 +67,20 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** ShellMITC9 parity uses nodal displacements and reactions. Whole-element section recorder parity is unavailable.
 - **Tests:** the pinned binary completes `strut_parity_elem_shell_mitc9_nonlinear` with the nodal recorders.
 
+## TenNodeTetrahedron scales its determinant before quadrature
+
+- **Source:** `element/tetrahedron/TenNodeTetrahedron.cpp:223–229`, `:1273–1285`, and `:2122–2133` use a determinant divided by six and Gauss weights of 1/24. The gradients at `:2134–2185` use corner-only cofactors with the quadratic determinant.
+- **Effect:** an affine element integrates stiffness, mass, and body force over one sixth of the physical volume. On curved elements the gradients also retain the affine corner cofactors.
+- **Strut:** reproduces the quadrature scaling and the corner cofactors.
+- **Tests:** `strut_parity_elem_ten_node_tetrahedron_cyclic` exercises a curved midside, body force, and cyclic plastic response.
+
+## TenNodeTetrahedron writes all-point responses into a six-entry vector
+
+- **Source:** `element/tetrahedron/TenNodeTetrahedron.cpp:1844–1883` allocates six entries and writes 24 when handling `stresses` or `strains`.
+- **Effect:** the whole-element response can write out of bounds.
+- **Strut:** uses the integration-point recorder form.
+- **Tests:** `strut_parity_elem_ten_node_tetrahedron_cyclic` records point four with `material 4 stress` and `material 4 strain`.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

@@ -25,6 +25,7 @@ _STATIC_PATH_INTEGRATORS = {
     "EQPath",
 }
 
+_TETRAHEDRON_TYPES = {"FourNodeTetrahedron", "TenNodeTetrahedron"}
 _BRICK_TYPES = {"stdBrick", "bbarBrick", "SSPbrick", "Brick8N", "Brick27N"}
 _BEARING_TYPES = {
     "elastomericBearingPlasticity",
@@ -40,6 +41,8 @@ _BEARING_TYPES = {
     "MultiFPB2d",
 }
 _SOLID_NODE_COUNTS = {
+    "FourNodeTetrahedron": 4,
+    "TenNodeTetrahedron": 10,
     "stdBrick": 8,
     "bbarBrick": 8,
     "SSPbrick": 8,
@@ -53,6 +56,8 @@ _SOLID_NODE_COUNTS = {
     "quad3d": 4,
 }
 _SOLID_INTEGRATION_POINTS = {
+    "FourNodeTetrahedron": 1,
+    "TenNodeTetrahedron": 4,
     "stdBrick": 8,
     "bbarBrick": 8,
     "SSPbrick": 1,
@@ -5163,7 +5168,12 @@ class TclStrutBuilder:
 
     def _cmd_solid_element(self, element_type: str, args: tuple[str, ...]) -> str:
         model = self._require_model("element", args)
-        dimension = 3 if element_type in _BRICK_TYPES or element_type == "quad3d" else 2
+        dimension = (
+            3
+            if element_type in _BRICK_TYPES | _TETRAHEDRON_TYPES
+            or element_type == "quad3d"
+            else 2
+        )
         count = _SOLID_NODE_COUNTS[element_type]
         if model != {"ndm": dimension, "ndf": dimension} or len(args) < count + 3:
             raise self._error(
@@ -5186,6 +5196,16 @@ class TclStrutBuilder:
             element["material"] = int(options[0])
             for name, value in zip(("body_x", "body_y", "body_z", "rho"), options[1:]):
                 element[name] = float(value)
+        elif element_type in _TETRAHEDRON_TYPES:
+            element["material"] = int(options[0])
+            for name, value in zip(("body_x", "body_y", "body_z"), options[1:4]):
+                element[name] = float(value)
+            if len(options) > 4:
+                if len(options) != 6 or options[4] != "-doInitDisp":
+                    raise self._error(
+                        f"unsupported {element_type} option", "element", args
+                    )
+                element["do_init_disp"] = bool(int(options[5]))
         elif element_type == "bbarQuad":
             if len(options) not in {1, 2}:
                 raise self._error(
