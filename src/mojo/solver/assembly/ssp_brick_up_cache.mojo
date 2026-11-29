@@ -7,6 +7,8 @@ from elements.ssp_brick_up import (
     SpatialVector,
     SSPBrickUPGeometry,
 )
+from materials.manzari_dafalias import ManzariState
+from elements.manzari_response import manzari_record, manzari_trial
 from materials.multi_yield import SoilTangent, SoilVector
 from materials.pressure_depend_multi_yield import (
     PressureDependMultiYieldDef,
@@ -40,6 +42,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
     var stage: Int
     var pdmy_definition: Int
     var pdmy: List[PressureDependMultiYieldState]
+    var manzari: Optional[ManzariState]
     var geometry: SSPBrickUPGeometry
     var elastic_tangent: SoilTangent
     var density: Float64
@@ -62,11 +65,15 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
     ):
         self.element = element
         self.material = elem.material
-        self.stage = 0
+        self.stage = 1 if material.manzari else 0
         self.pdmy_definition = material.pdmy_index
         self.pdmy = []
+        self.manzari = None
         self.elastic_tangent = SoilTangent(fill=0.0)
-        if self.pdmy_definition >= 0:
+        if material.manzari:
+            self.manzari = ManzariState(material.manzari.value())
+            self.elastic_tangent = self.manzari.value().tangent(initial=True)
+        elif self.pdmy_definition >= 0:
             self.pdmy.append(PressureDependMultiYieldState(definitions[self.pdmy_definition]))
             self.elastic_tangent = self.pdmy[0].tangent(
                 definitions[self.pdmy_definition], 0, 3, True
@@ -165,7 +172,12 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         var strain = self.geometry.strain(u)
         var tangent = self.elastic_tangent
         var stress: SoilVector
-        if self.pdmy_definition >= 0:
+        if self.manzari:
+            ref state = self.manzari.value()
+            stress = manzari_trial(state, strain, self.stage)
+            if form_tangent:
+                tangent = state.tangent()
+        elif self.pdmy_definition >= 0:
             ref definition = definitions[self.pdmy_definition]
             self.pdmy[0].set_trial_strain(definition, self.stage, strain)
             stress = self.pdmy[0].stress_t.vector()
@@ -184,6 +196,8 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         u: BrickUPVector,
         definitions: List[PressureDependMultiYieldDef],
     ) -> List[Float64]:
+        if self.manzari:
+            return manzari_record(self.manzari.value(), want_stress, False)
         var result: List[Float64] = []
         var response: SoilVector
         if self.pdmy_definition >= 0:
@@ -204,5 +218,7 @@ struct SSPBrickUPAssemblyEntry(Copyable, Movable):
         return result^
 
     def commit(mut self):
-        if self.pdmy_definition >= 0:
+        if self.manzari:
+            self.manzari.value().commit(self.stage == 0)
+        elif self.pdmy_definition >= 0:
             self.pdmy[0].commit(self.stage)

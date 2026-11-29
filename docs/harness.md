@@ -239,6 +239,25 @@ their committed effective stress. An optional one-based `point` selects a
 material point on `quad`, `quadUP`, or `9_4_QuadUP`. Omitting it updates
 all points in the selected element.
 
+### ManzariDafalias soil material
+
+Use `"type": "ManzariDafalias"` and place its numerical constructor
+arguments in `params.values`. The required values, in order, are
+`G0 nu e_init Mc c lambda_c e0 ksi P_atm m h0 Ch nb A0 nd z_max cz rho`.
+Optional values are `IntScheme TanType JacoType TolF TolR`, with defaults
+`1 0 1 1e-7 1e-7`. The element selects the plane-strain or 3D form.
+Use the plane-strain quadrilaterals listed for PM4Sand or a 3D
+`stdBrick` or `SSPbrickUP`.
+
+Staged analyses use the same ordered `nd_material_parameters` format.
+`updateMaterialStage` applies a class-wide stage and runs the
+elastic-to-plastic initialization on the first element that accepts the
+material tag. `materialState` can run initialization at an element or
+point selected by `setParameter` where the element accepts that command.
+Other element updates include `IntegrationScheme`, `Jacobian`,
+`refShearModulus`, `ShearModulus`, `poissonRatio`, `voidRatio`, and
+`stressCorrection`.
+
 ## Harness Workflow
 
 1. JSON-authored cases use `scripts/json_to_tcl.py` to convert JSON models to deterministic Tcl when OpenSees reference generation is needed.

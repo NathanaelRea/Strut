@@ -1,4 +1,6 @@
 from std.collections import List
+from materials.manzari_dafalias import ManzariState
+from elements.manzari_response import manzari_parameter
 from materials.pm4sand import PM4SandState, pm4sand_parameter
 from elements.continuum import (
     pm4sand_continuum_tangent,
@@ -120,22 +122,34 @@ struct ContinuumAssemblyCache(Movable):
             if mat.drucker_prager:
                 tangent = mat.drucker_prager.value().elastic_tangent()
             var soil: Optional[ContinuumSoil] = None
-            if mat.pm4sand:
+            if mat.manzari:
+                var initial = ManzariState(mat.manzari.value())
+                tangent = continuum_soil_tangent(initial.tangent(initial=True), components)
+                soil = ContinuumSoil(
+                    elem.material, 1, None, None, [], [], None, [], mat.manzari, []
+                )
+            elif mat.pm4sand:
                 var initial = PM4SandState(mat.pm4sand.value())
                 tangent = continuum_soil_tangent(pm4sand_continuum_tangent(initial), components)
-                soil = ContinuumSoil(elem.material, 0, None, None, [], [], mat.pm4sand, [])
+                soil = ContinuumSoil(
+                    elem.material, 0, None, None, [], [], mat.pm4sand, [], None, []
+                )
             elif mat.pimy_index >= 0:
                 ref definition = pimy[mat.pimy_index]
                 var initial = PressureIndependMultiYieldState(definition).initial_tangent()
                 tangent = continuum_soil_tangent(initial, components)
-                soil = ContinuumSoil(elem.material, 0, definition.copy(), None, [], [], None, [])
+                soil = ContinuumSoil(
+                    elem.material, 0, definition.copy(), None, [], [], None, [], None, []
+                )
             elif mat.pdmy_index >= 0:
                 ref definition = pdmy[mat.pdmy_index]
                 var initial = PressureDependMultiYieldState(definition)
                 tangent = continuum_soil_tangent(
                     initial.tangent(definition, 0, 3, initial=True), components
                 )
-                soil = ContinuumSoil(elem.material, 0, None, definition.copy(), [], [], None, [])
+                soil = ContinuumSoil(
+                    elem.material, 0, None, definition.copy(), [], [], None, [], None, []
+                )
             var density = elem.quad_density if elem.quad_density != 0.0 else mat.rho
             var body = ContinuumVector(
                 elem.quad_body_x, elem.quad_body_y, elem.continuum_body_z, 0.0
@@ -166,6 +180,31 @@ struct ContinuumAssemblyCache(Movable):
     def commit(mut self):
         for i in self.nonlinear:
             self.entries[i].element.commit()
+
+    def matching_manzari(self, element: Int, material: Int) -> Bool:
+        if self.contains(element):
+            ref soil = self.entries[self.index_by_element[element]].element.soil
+            return soil and soil.value().manzari_definition and soil.value().material == material
+        return False
+
+    def broadcast_manzari_stage(mut self, stage: Int):
+        for i in self.nonlinear:
+            ref soil = self.entries[i].element.soil
+            if soil and soil.value().manzari_definition:
+                soil.value().stage = stage
+
+    def apply_manzari_parameter(
+        mut self, element: Int, material: Int, point: Int, name: String, value: Float64
+    ):
+        if not self.matching_manzari(element, material):
+            return
+        ref soil = self.entries[self.index_by_element[element]].element.soil.value()
+        for i in range(len(soil.manzari)):
+            if point < 0 or point == i:
+                if name == "stage":
+                    soil.manzari[i].elastic_to_plastic()
+                else:
+                    manzari_parameter(soil.manzari[i], name, value)
 
     def has_pm4sand_material(self, material: Int) -> Bool:
         for i in self.nonlinear:

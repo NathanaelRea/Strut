@@ -1,3 +1,5 @@
+from materials.manzari_dafalias import ManzariParameters, ManzariState
+from elements.manzari_response import manzari_record, manzari_trial
 from materials.pm4sand import PM4SandDefinition, PM4SandState, PM4SandTensor
 from elements.pm4sand_plane import pm4sand_plane_tangent
 from std.collections import Array, List
@@ -394,8 +396,12 @@ struct ContinuumSoil(Copyable, Movable):
     var dependent: List[PressureDependMultiYieldState]
     var pm4sand_definition: Optional[PM4SandDefinition]
     var pm4sand: List[PM4SandState]
+    var manzari_definition: Optional[ManzariParameters]
+    var manzari: List[ManzariState]
 
     def commit(mut self):
+        for i in range(len(self.manzari)):
+            self.manzari[i].commit(self.stage == 0)
         for i in range(len(self.pm4sand)):
             self.pm4sand[i].commit(self.stage == 0)
         for i in range(len(self.independent)):
@@ -404,6 +410,8 @@ struct ContinuumSoil(Copyable, Movable):
             self.dependent[i].commit(self.stage)
 
     def record(self, point: Int, stress: Bool, dimensions: Int, components: Int) -> List[Float64]:
+        if self.manzari_definition:
+            return manzari_record(self.manzari[point], stress, dimensions == 2)
         if self.pm4sand_definition:
             ref state = self.pm4sand[point]
             var response = -(
@@ -546,7 +554,12 @@ struct ContinuumElement(Copyable, Movable):
                     strain[component] += B[j * self.dofs + a] * u[a]
             var stress = SoilVector(fill=0.0)
             var tangent = SoilTangent(fill=0.0)
-            if soil.pm4sand_definition:
+            if soil.manzari_definition:
+                ref state = soil.manzari[p]
+                stress = manzari_trial(state, strain, soil.stage)
+                if form_tangent:
+                    tangent = state.tangent()
+            elif soil.pm4sand_definition:
                 ref state = soil.pm4sand[p]
                 state.set_trial(
                     PM4SandTensor(strain[0], strain[1], strain[3], 0.0), soil.stage == 0
@@ -612,7 +625,11 @@ struct ContinuumElement(Copyable, Movable):
                 result.append(trial.stress[i] if stress else trial.strain[i])
             return result^
         if state:
-            abort("material state recorder requires DruckerPrager")
+            if self.soil and self.soil.value().manzari_definition:
+                return manzari_record(
+                    self.soil.value().manzari[point], stress, self.components == 3, True
+                )
+            abort("material state recorder requires a supported material")
         if self.soil:
             return self.soil.value().record(
                 point, stress, 2 if self.components == 3 else 3, components
@@ -967,7 +984,9 @@ def prepare_continuum(
     if soil:
         ref material = soil.value()
         for _ in range(len(strains)):
-            if material.pm4sand_definition:
+            if material.manzari_definition:
+                material.manzari.append(ManzariState(material.manzari_definition.value()))
+            elif material.pm4sand_definition:
                 material.pm4sand.append(PM4SandState(material.pm4sand_definition.value()))
             elif material.pimy:
                 material.independent.append(PressureIndependMultiYieldState(material.pimy.value()))

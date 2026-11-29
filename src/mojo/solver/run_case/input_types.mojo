@@ -11,6 +11,7 @@ from solver.run_case.analysis.arc_length import ArcLength
 from solver.run_case.analysis.eq_path import EQPath
 from solver.run_case.analysis.hs_constraint import HSConstraint
 from solver.run_case.analysis.min_unbal_disp_norm import MinUnbalDispNorm
+from materials.manzari_dafalias import ManzariParameters, manzari_parameters
 from materials.pm4sand import PM4SandDefinition, pm4sand_definition
 from materials.pressure_depend_multi_yield import PressureDependMultiYieldDef
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
@@ -368,6 +369,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var rho: Float64
     var drucker_prager: Optional[DruckerPragerDefinition]
     var pm4sand: Optional[PM4SandDefinition]
+    var manzari: Optional[ManzariParameters]
     var cross_anisotropic: Array[Float64, 5]
     var viscous_coefficient: Float64
     var elastic_negative_modulus: Optional[Float64]
@@ -453,6 +455,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.rho = 0.0
         self.drucker_prager = None
         self.pm4sand = None
+        self.manzari = None
         self.cross_anisotropic = Array[Float64, 5](fill=0.0)
         self.viscous_coefficient = 0.0
         self.elastic_negative_modulus = None
@@ -536,6 +539,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.rho = copy.rho
         self.drucker_prager = copy.drucker_prager
         self.pm4sand = copy.pm4sand
+        self.manzari = copy.manzari
         self.cross_anisotropic = copy.cross_anisotropic.copy()
         self.viscous_coefficient = copy.viscous_coefficient
         self.elastic_negative_modulus = copy.elastic_negative_modulus
@@ -4014,6 +4018,25 @@ def parse_case_input_native_from_source(
             var parsed = MaterialInput()
             parsed.id = _json_get_int(doc, mat, "id", -1)
             parsed.type = _json_get_string(doc, mat, "type", "")
+            if parsed.type == "ManzariDafalias":
+                var raw = _json_require_key(doc, params, "values")
+                var count = _json_expect_array_len(doc, raw, "ManzariDafalias values")
+                if count < 18 or count > 23:
+                    abort("ManzariDafalias requires 18 parameters and at most 5 optional values")
+                var values = Array[Float64, 23](fill=0.0)
+                values[18] = 1.0
+                values[20] = 1.0
+                values[21] = 1e-7
+                values[22] = 1e-7
+                for j in range(count):
+                    values[j] = _json_number_value(
+                        doc, doc.array_item(raw, j), "ManzariDafalias value"
+                    )
+                parsed.manzari = manzari_parameters(values)
+                parsed.soil_dimensions = 2
+                parsed.rho = values[17]
+                case_input.materials.append(parsed^)
+                continue
             if parsed.type == "PM4Sand":
                 var raw = _json_require_key(doc, params, "values")
                 var count = _json_expect_array_len(doc, raw, "PM4Sand values")

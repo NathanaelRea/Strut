@@ -1219,18 +1219,32 @@ def run_case_input(
                 )
                 if material.pm4sand:
                     shell_cache.update_pm4sand_stage(update.material, update.stage)
+                elif material.manzari:
+                    shell_cache.update_manzari_stage(update.material, update.stage)
                 else:
                     shell_cache.update_material_stage(stage_material, update.stage)
             for update in stage.nd_material_parameters:
-                if update.name == "updateMaterialStage" or update.name == "materialState":
-                    shell_cache.update_pm4sand_stage(update.material, Int(update.value))
-                    continue
+                ref material = typed_materials_by_id[update.material]
                 var id = update.element
-                if id < 0 or id >= len(elem_id_to_index) or elem_id_to_index[id] < 0:
+                var element = elem_id_to_index[id] if 0 <= id and id < len(elem_id_to_index) else -1
+                if update.name == "updateMaterialStage" or update.name == "materialState":
+                    if material.manzari:
+                        shell_cache.update_manzari_stage(
+                            update.material, Int(update.value), element, update.point
+                        )
+                    else:
+                        shell_cache.update_pm4sand_stage(update.material, Int(update.value))
+                    continue
+                if element < 0:
                     abort("nD material update references a missing element")
-                shell_cache.apply_pm4sand_parameter(
-                    elem_id_to_index[id], update.material, update.point, update.name, update.value
-                )
+                if material.manzari:
+                    shell_cache.apply_manzari_parameter(
+                        element, update.material, update.point, update.name, update.value
+                    )
+                else:
+                    shell_cache.apply_pm4sand_parameter(
+                        element, update.material, update.point, update.name, update.value
+                    )
             for update in stage.permeability_updates:
                 var id = update.element
                 if id < 0 or id >= len(elem_id_to_index) or elem_id_to_index[id] < 0:

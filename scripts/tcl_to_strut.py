@@ -3090,6 +3090,21 @@ class TclStrutBuilder:
             raise self._error("nDMaterial expects type and tag", "nDMaterial", args)
         material_type = args[0]
         tag = int(args[1])
+        if material_type == "ManzariDafalias":
+            if not 20 <= len(args) <= 25:
+                raise self._error(
+                    "ManzariDafalias expects tag, 18 parameters and up to 5 optional values",
+                    "nDMaterial",
+                    args,
+                )
+            self._upsert_material(
+                {
+                    "id": tag,
+                    "type": material_type,
+                    "params": {"values": list(map(float, args[2:]))},
+                }
+            )
+            return ""
         if material_type == "PM4Sand":
             if not 6 <= len(args) <= 30:
                 raise self._error(
@@ -8611,8 +8626,8 @@ class TclStrutBuilder:
 
     def _cmd_set_parameter(self, *args: str) -> str:
         if (
-            len(args) >= 6
-            and args[0] == "-value"
+            len(args) >= 4
+            and args[0] in {"-val", "-value"}
             and args[-2]
             in {
                 "FirstCall",
@@ -8623,9 +8638,11 @@ class TclStrutBuilder:
                 "voidRatio",
                 "PostShake",
                 "materialState",
+                "Jacobian",
+                "stressCorrection",
             }
         ):
-            return self._set_pm4sand_parameter(args)
+            return self._set_nd_soil_parameter(args)
         if (
             len(args) < 5
             or args[0] != "-value"
@@ -8667,30 +8684,37 @@ class TclStrutBuilder:
             self.permeability_updates[element, args[-1][0]] = value
         return "0"
 
-    def _set_pm4sand_parameter(self, args: tuple[str, ...]) -> str:
+    def _set_nd_soil_parameter(self, args: tuple[str, ...]) -> str:
         name = args[-2]
         material = int(args[-1])
-        if self.materials_by_id.get(material, {}).get("type") != "PM4Sand":
-            raise self._error("parameter requires PM4Sand", "setParameter", args)
+        material_type = self.materials_by_id.get(material, {}).get("type")
+        if material_type not in {"PM4Sand", "ManzariDafalias"}:
+            raise self._error("unsupported nD material parameter", "setParameter", args)
+        if material_type == "PM4Sand" and name in {"Jacobian", "stressCorrection"}:
+            return "0"
+        if material_type == "ManzariDafalias" and name in {"FirstCall", "PostShake"}:
+            return "0"
         selection = args[3:-2]
         point = 0
         if len(selection) > 2 and selection[-2] == "material":
             point = int(selection[-1])
             selection = selection[:-2]
-        if args[2] == "-eleRange" and len(selection) == 2:
-            first, last = map(int, selection)
+        if len(args) == 4:
+            ids = {e["id"] for e in self.elements}
+        elif args[2] == "-eleRange" and len(selection) == 2:
+            first, last = sorted(map(int, selection))
             ids = {e["id"] for e in self.elements if first <= e["id"] <= last}
-        elif args[2] in {"-ele", "-element"}:
+        elif args[2] in {"-ele", "-eles", "-element"}:
             ids = set(map(int, selection))
         else:
             raise self._error("expected -ele or -eleRange", "setParameter", args)
         for element in self.elements:
             if element["id"] in ids and element.get("material") == material:
                 element_type = element["type"]
-                if point and element_type == "SSPquad":
+                if point and element_type in {"SSPquad", "SSPbrickUP"}:
                     continue
                 if name == "materialState":
-                    if point or element_type != "fourNodeQuad":
+                    if point or element_type not in {"fourNodeQuad", "stdBrick"}:
                         self.nd_material_parameters.append(
                             {
                                 "element": element["id"],
@@ -8700,7 +8724,8 @@ class TclStrutBuilder:
                                 "value": int(float(args[1])),
                             }
                         )
-                        break
+                        if material_type == "PM4Sand":
+                            break
                 else:
                     self.nd_material_parameters.append(
                         {
@@ -8841,13 +8866,14 @@ class TclStrutBuilder:
             "PressureDependMultiYield02",
             "InitialStateAnalysisWrapper",
             "PM4Sand",
+            "ManzariDafalias",
         }:
             raise self._error(
                 "unsupported material for updateMaterialStage",
                 "updateMaterialStage",
                 args,
             )
-        if material["type"] == "PM4Sand":
+        if material["type"] in {"PM4Sand", "ManzariDafalias"}:
             if any(
                 e.get("material") == tag and e["id"] not in self.removed_elements
                 for e in self.elements

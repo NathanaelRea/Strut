@@ -1686,9 +1686,9 @@ def main():
                 nu = params["nu"]
                 rho = params.get("rho", 0.0)
                 f.write(f"nDMaterial ElasticIsotropic {mat['id']} {E} {nu} {rho}\n")
-            elif mat["type"] == "PM4Sand":
+            elif mat["type"] in {"PM4Sand", "ManzariDafalias"}:
                 f.write(
-                    f"nDMaterial PM4Sand {mat['id']} {_format_list(params['values'])}\n"
+                    f"nDMaterial {mat['type']} {mat['id']} {_format_list(params['values'])}\n"
                 )
             elif mat["type"] == "DruckerPrager":
                 keys = (

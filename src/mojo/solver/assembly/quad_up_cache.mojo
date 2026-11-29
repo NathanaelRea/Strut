@@ -1,6 +1,8 @@
 from std.collections import List
 from std.os import abort
 
+from materials.manzari_dafalias import ManzariState
+from elements.manzari_response import manzari_record, manzari_trial
 from materials.pm4sand import PM4SandState, PM4SandTensor, pm4sand_parameter
 from elements.pm4sand_plane import pm4sand_plane_tangent
 from elements.quad4 import PlaneMatrix, quad4_elastic_tangent, quad4_plane_tangent
@@ -41,6 +43,7 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
     var pimy: List[PressureIndependMultiYieldState]
     var pdmy: List[PressureDependMultiYieldState]
     var pm4sand: List[PM4SandState]
+    var manzari: List[ManzariState]
     var elastic_tangent: PlaneMatrix
     var external_force: QuadUPVector
     var mass: List[Float64]
@@ -62,8 +65,9 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
     ):
         self.element = element
         self.material = elem.material
-        self.stage = 0
+        self.stage = 1 if material.manzari else 0
         self.pm4sand = []
+        self.manzari = []
         self.nodes = elem.node_count
         self.dofs = elem.dof_count
         var x = QuadUPShape(fill=0.0)
@@ -85,7 +89,10 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
         self.pdmy = []
         self.elastic_tangent = PlaneMatrix(fill=0.0)
         self.initial_stiffness = []
-        if material.pm4sand:
+        if material.manzari:
+            for _ in range(len(self.solid_points)):
+                self.manzari.append(ManzariState(material.manzari.value()))
+        elif material.pm4sand:
             for _ in range(len(self.solid_points)):
                 self.pm4sand.append(PM4SandState(material.pm4sand.value()))
         elif self.pimy_definition >= 0:
@@ -218,6 +225,11 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                 stress[3] = t[2]
                 if form_tangent:
                     tangent = pm4sand_plane_tangent(state)
+            elif len(self.manzari) != 0:
+                ref state = self.manzari[i]
+                stress = manzari_trial(state, strain, self.stage)
+                if form_tangent:
+                    tangent = quad4_plane_tangent(state.tangent())
             elif self.pimy_definition >= 0:
                 ref definition = pimy_definitions[self.pimy_definition]
                 ref state = self.pimy[i]
@@ -249,6 +261,8 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                 pm4sand_parameter(self.pm4sand[i], name, value, self.stage == 0)
 
     def commit(mut self):
+        for i in range(len(self.manzari)):
+            self.manzari[i].commit(self.stage == 0)
         for i in range(len(self.pm4sand)):
             self.pm4sand[i].commit(self.stage == 0)
         for i in range(len(self.pimy)):
@@ -274,7 +288,11 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
             var point = self.solid_points[i]
             var current = self.elastic_tangent
             var initial = self.elastic_tangent
-            if len(self.pm4sand) != 0:
+            if len(self.manzari) != 0:
+                current = quad4_plane_tangent(self.manzari[i].tangent())
+                if initialize:
+                    initial = quad4_plane_tangent(self.manzari[i].tangent(initial=True))
+            elif len(self.pm4sand) != 0:
                 current = pm4sand_plane_tangent(self.pm4sand[i])
                 if initialize:
                     initial = pm4sand_plane_tangent(self.pm4sand[i], initial=True)
@@ -312,6 +330,8 @@ struct QuadUPAssemblyEntry(Copyable, Movable):
                 state.committed.stress + state.offset
             ) if want_stress else -state.committed_strain
             return [value[0], value[1], value[2]]
+        if len(self.manzari) != 0:
+            return manzari_record(self.manzari[point], want_stress, True)
         if self.pimy_definition >= 0:
             ref state = self.pimy[point]
             if want_stress:

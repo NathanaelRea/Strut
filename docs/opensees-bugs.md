@@ -82,3 +82,38 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect:** A nonnegative plastic multiplier leaves the predictor or corrector's fabric increment at its previous substep value if the corresponding dilation test fails. At the minimum substep, accepting a step above the error tolerance updates stress and backstress while leaving fabric alone.
 - **Strut:** reproduces both branches.
 - **Tests:** the `strut_parity_geo_pm4sand_single_*` cases cover the Modified Euler method as part of the default integration scheme.
+
+## ManzariDafalias substep wrappers pass uninitialized elastic moduli
+
+- **Source:** `material/nD/UWmaterials/ManzariDafalias.cpp:1028–1118` and `:1129–1200`. The strain-limited wrapper also falls through to Forward Euler for schemes 7 and 8.
+- **Effect:** Strain-limited schemes 7–9 and energy-limited schemes 0 and 4 can enter substeps with uninitialized local shear and bulk moduli. In the pinned plane-strain quad, all five nominal schemes stopped during the plastic confinement stage with a NaN convergence norm. Scheme 6 reinitializes these moduli inside Runge–Kutta and completed the cycle.
+- **Strut:** executes the defined branches and rejects a subdivision that would use uninitialized moduli.
+- **Tests:** observed using the loading sequence of `strut_parity_geo_manzari_single_quad` with the indicated optional constructor argument.
+
+## ManzariDafalias Forward Euler shadows its stress-ratio tensor
+
+- **Source:** `material/nD/UWmaterials/ManzariDafalias.cpp:1230–1242`.
+- **Effect:** The conditional declaration writes a new local vector. The stress-ratio tensor used in the plastic multiplier and tangent remains zero.
+- **Strut:** reproduces the zero stress-ratio vector for Forward Euler.
+- **Tests:** a strain replay of `strut_parity_geo_manzari_single_quad` configured with scheme 5 agreed with the OpenSees stress path within 5.2e-10.
+
+## ManzariDafalias Tcl stressCorrection reads an unset integer slot
+
+- **Source:** `material/nD/UWmaterials/ManzariDafalias.cpp:767–770`, `domain/component/ElementStateParameter.cpp:83–120`, and `domain/component/Parameter.cpp:192–200`.
+- **Effect:** Tcl sends the requested value in `Information.theDouble`, but the model uses `theInt`. Inspection of the pinned executable showed zero in the integer slot for both requested values 0 and 1, so both disabled correction.
+- **Strut:** reproduces the pinned Tcl and staged JSON behavior by disabling correction when this parameter is supplied.
+- **Tests:** measured with the cyclic quad setup. Enabled fixtures use the default correction flag.
+
+## ManzariDafalias Runge–Kutta 45 skips two backstress increments
+
+- **Source:** `material/nD/UWmaterials/ManzariDafalias.cpp:1746–1750`, `:1831–1843`, and `:1851–1863`.
+- **Effect:** The third and fourth stage backstress increments are initialized to zero and never assigned. Both increments are subsequently used in the predictors and the error estimate.
+- **Strut:** preserves those zero increments.
+- **Tests:** the scheme 45 variant of the quad loading sequence failed convergence in OpenSees on the first shear loading leg, after 10 steps.
+
+## ManzariDafalias shares the stage, but initializes only the selected copies
+
+- **Source:** `material/nD/UWmaterials/ManzariDafalias.cpp:58`, `:732–746`, `:4750–4772`, and `domain/component/MaterialStageParameter.cpp:58–80`.
+- **Effect:** The static stage applies to all tags, while `Elastic2Plastic()` runs only on the copies reached by the stage parameter. The domain-wide command stops at the first matching element. Other copies can keep a different initial stress projection or critical stress ratio.
+- **Strut:** applies the shared stage in the domain and initializes the selected element copies.
+- **Tests:** the `strut_parity_geo_manzari_single_*` cases each switch one element from elastic confinement to elastoplastic shear.
