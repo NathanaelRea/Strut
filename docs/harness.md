@@ -34,6 +34,7 @@ Minimum required fields (v1.0):
   - `Series` takes a list of material tags in `params.materials`. The optional `params.maxIterations` and `params.tolerance` fields default to `1` and `1e-10`.
   - `InitStrainMaterial` takes the base material tag in `params.material` and the initial strain in `params.epsInit`.
   - `InitStressMaterial` takes the base material tag in `params.material` and the target initial stress in `params.sigInit`.
+  - `ElasticMultiLinear` takes equally sized `params.strains` and `params.stresses` lists with at least two points. `params.eta` defaults to zero.
 - `sections`: list of `{ id, type, params }`
   - Elastic: `ElasticSection2d`, `ElasticSection3d`, `ElasticMembranePlateSection`
   - Fiber (infrastructure): `FiberSection2d`, `FiberSection3d`
