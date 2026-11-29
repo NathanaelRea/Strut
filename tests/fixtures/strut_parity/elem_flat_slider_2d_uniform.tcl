@@ -23,6 +23,7 @@ foreach tag {2 3 4 5} {
 element zeroLength 6 3 2 -mat 3 -dir 1
 
 recorder Node -precision 16 -file disp.out -node 2 -dof 1 2 3 disp
+recorder Node -precision 16 -file vel.out -node 2 -dof 1 2 3 vel
 recorder Element -precision 16 -file force.out -ele 1 2 3 4 5 force
 recorder Element -precision 16 -file localForce.out -ele 1 2 3 4 5 localForce
 recorder Element -precision 16 -file basicForce.out -ele 1 2 3 4 5 basicForce
