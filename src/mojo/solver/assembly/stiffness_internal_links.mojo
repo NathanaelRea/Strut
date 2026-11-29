@@ -298,6 +298,7 @@ def _coupled_zero_length_system(
     u: List[Float64],
     material: UniMaterialDef,
     mut state: UniMaterialState,
+    initial_tangent: Bool = False,
 ) -> Tuple[_LinkVector, _LinkFlatMatrix]:
     var first = _elem_dir(element, 0) - 1
     var second = _elem_dir(element, 1) - 1
@@ -307,16 +308,17 @@ def _coupled_zero_length_system(
     var residual = _LinkVector(fill=0.0)
     var stiffness = _LinkFlatMatrix(fill=0.0)
     var count = element.dof_count
+    var tangent = uni_mat_initial_tangent(material) if initial_tangent else state.tangent_t
     for axis in range(2):
         var i = first if axis == 0 else second
         var j = i + ndf
         var component = force[0] if axis == 0 else force[1]
         residual[i] = -component
         residual[j] = component
-        stiffness[i * count + i] = state.tangent_t
-        stiffness[j * count + j] = state.tangent_t
-        stiffness[i * count + j] = -state.tangent_t
-        stiffness[j * count + i] = -state.tangent_t
+        stiffness[i * count + i] = tangent
+        stiffness[j * count + j] = tangent
+        stiffness[i * count + j] = -tangent
+        stiffness[j * count + i] = -tangent
     return (residual^, stiffness^)
 
 
@@ -432,6 +434,7 @@ def _assemble_zero_length_element_native[
             u,
             uniaxial_defs[uniaxial_state_defs[index]],
             uniaxial_states[index],
+            initial_tangent,
         )
         ref residual = system[0]
         ref tangent = system[1]

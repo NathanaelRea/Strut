@@ -121,8 +121,11 @@ Minimum required fields (v1.0):
   - Nonlinear uniaxial materials require `static_nonlinear` or `transient_nonlinear`.
   - `modal_eigen` requires `num_modes >= 1` and positive nodal masses on free DOFs.
   - `static_nonlinear` integrator options:
-    - Load control: `{ type: "LoadControl" }` (default)
-    - Displacement control: `{ type: "DisplacementControl", node, dof, du? | targets?, cutback?, max_cutbacks?, min_du? }`
+    - Load control: `{ type: "LoadControl", step?, num_iter?, min_step?, max_step? }` (default). Adaptive bounds are signed.
+    - Displacement control: `{ type: "DisplacementControl", node, dof, du? | targets?, num_iter?, min_du?, max_du?, initial_tangent?, signed_bounds?, cutback?, max_cutbacks? }`. `initial_tangent` uses the initial stiffness for the predictor. With `signed_bounds`, the adaptive displacement increment is clamped to the signed interval `[min_du, max_du]`. The Tcl converter sets this when it reads the positional adaptive arguments.
+    - Minimum unbalanced displacement norm: `{ type: "MinUnbalDispNorm", step, num_iter?, min_step?, max_step?, use_determinant? }`. The bounds default to `step` and `num_iter` defaults to 1. Tcl requires all three adaptive arguments before `-det` or `-determinant`.
+    - Equilibrium path: `{ type: "EQPath", arc_length, method }`. Tcl takes `EQPath arcLength method` with methods 1 through 9.
+    - Arc-length control: `{ type: "ArcLength" | "ArcLength1", arc_length, alpha? }`. Use proportional Plain nodal loads with a Linear time series.
     - `algorithm`: `"Newton"` (default), `"ModifiedNewton"`, `"ModifiedNewtonInitial"`, `"Broyden"`, `"BFGS"`, `"KrylovNewton"`, `"NewtonLineSearch"`, `"SecantNewton"`, `"RaphsonNewton"`, `"PeriodicNewton"`, `"ExpressNewton"`, or `"NewtonHallM"`
     - `test_type` selects a nonlinear convergence test from the list below.
     - optional fallback controls:
@@ -357,8 +360,14 @@ recorder set starts a new driver on the committed domain. Tcl controls
 convergence fallbacks one call at a time, including when it switches back to
 the starting algorithm and test.
 
-HSConstraint retains its reference load and last load increment when Tcl changes
-the solution algorithm. Adaptive DisplacementControl retains its step size
+HSConstraint, ArcLength, and ArcLength1 retain their reference load and last
+load increment when Tcl changes the solution algorithm. MinUnbalDispNorm also
+retains its predictor size, update count, and determinant sign. In a
+Tcl-converted batch, a stage carries `resume_static_path: true` when it uses
+the same integrator object as the previous stage, and `false` when Tcl
+replaced it. Both start at the preceding stage's committed time unless
+`start_time` is provided. `refresh_static_reference: true` recomputes the
+reference load after a pattern change. Adaptive DisplacementControl retains its step size
 and iteration count until Tcl replaces the integrator.
 
 Unsupported operations, including prescribed support motions, switch the

@@ -676,6 +676,7 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
             "pending_time_reset",
             "pending_initialize",
             "load_control_has_run",
+            "static_path_has_run",
             "pattern_removed",
             "uniform_excitation_count_since_analyze",
             "permeability_updates",
@@ -892,7 +893,7 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
         if self._session_disabled:
             return None
         integrator = self.integrator["type"]
-        static_control = integrator in {"DisplacementControl", "HSConstraint"}
+        static_control = integrator in tcl_to_strut._STATIC_PATH_INTEGRATORS
         resume_integrator = self.integrator is self._session_static_integrator
         if (
             merged
@@ -927,7 +928,7 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
         pattern = stage.get("pattern", {})
         if (
             integrator
-            not in {"LoadControl", "DisplacementControl", "HSConstraint", "Newmark"}
+            not in {"LoadControl", "Newmark", *tcl_to_strut._STATIC_PATH_INTEGRATORS}
             or constraints == "Penalty"
             or (
                 self._session_constraints is not None
@@ -1251,8 +1252,16 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
         failed, self._failed_load_control = self._failed_load_control, None
         if failed is not None and self.integrator is failed[0]:
             integrator, increment, iterations = failed
-            target_iters = integrator.get("num_iter", 1)
-            retry_increment = increment * target_iters / max(1, iterations)
+            target_iters = integrator.get("num_iter", 1) or 1
+            ratio = (
+                target_iters / iterations
+                if iterations
+                else math.copysign(math.inf, target_iters)
+            )
+            retry_increment = increment * ratio
+            if math.isinf(retry_increment):
+                bound = "min_step" if retry_increment < 0 else "max_step"
+                retry_increment = integrator.get(bound, integrator["step"])
             self.integrator = {
                 **integrator,
                 "step": retry_increment,
@@ -1271,7 +1280,7 @@ class InteractiveTclRunner(tcl_to_strut.TclStrutBuilder):
         if len(self.analysis_stages) > previous_stages:
             analysis = self.analysis_stages[-1]["analysis"]
             integrator = analysis.get("integrator", {}).get("type")
-            if integrator in {"LoadControl", "DisplacementControl", "HSConstraint"}:
+            if integrator in {"LoadControl", *tcl_to_strut._STATIC_PATH_INTEGRATORS}:
                 analysis.setdefault("start_time", previous_time)
         if len(args) == 2:
             analysis = self.analysis_stages[-1]["analysis"]

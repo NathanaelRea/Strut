@@ -4154,3 +4154,145 @@ def test_convert_newton_hall_options(tmp_path):
         tcl_to_strut.TclToStrutError, match="NewtonHallM requires an initial factor"
     ):
         tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+@pytest.mark.parametrize("integrator", ["ArcLength", "ArcLength1"])
+def test_convert_arc_length(integrator, tmp_path):
+    script = tmp_path / "arc.tcl"
+    script.write_text(
+        "model basic -ndm 2 -ndf 2\n"
+        "node 1 0 0\nnode 2 0 1\nfix 1 1 1\n"
+        "uniaxialMaterial Elastic 1 100.0\n"
+        "element corotTruss 1 1 2 1.0 1\n"
+        "timeSeries Linear 1\npattern Plain 1 1 { load 2 0.0 1.0 }\n"
+        f"integrator {integrator} 0.125 0.5\nanalysis Static\nanalyze 4\n",
+        encoding="utf-8",
+    )
+
+    case = tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+    assert case["analysis"]["stages"][0]["analysis"]["integrator"] == {
+        "type": integrator,
+        "arc_length": 0.125,
+        "alpha": 0.5,
+    }
+
+
+@pytest.mark.parametrize("integrator", ["ArcLength", "ArcLength1"])
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ("0.125", "expects arcLength alpha"),
+        ("0.125 x", "expects numeric arcLength and alpha"),
+        ("0.125 0.5 -det", "expects arcLength alpha"),
+        ("0.125 0.5 -numIter 4", "expects arcLength alpha"),
+        ("0.125 0.5 -expon 0.5", "expects arcLength alpha"),
+        ("0.125 0.5 -minLambda 0.1", "expects arcLength alpha"),
+        ("0.125 0.5 -maxLambda 0.3", "expects arcLength alpha"),
+    ],
+)
+def test_reject_invalid_arc_length_arguments(integrator, args, expected, tmp_path):
+    script = tmp_path / "arc.tcl"
+    script.write_text(f"integrator {integrator} {args}\n", encoding="utf-8")
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=expected):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+@pytest.mark.parametrize("flag", ["-det", "-determinant"])
+def test_convert_min_unbal_disp_norm(flag, tmp_path):
+    script = tmp_path / "min.tcl"
+    script.write_text(
+        "model basic -ndm 2 -ndf 2\n"
+        "node 1 0 0\nnode 2 0 1\nfix 1 1 1\n"
+        "uniaxialMaterial Elastic 1 100.0\n"
+        "element corotTruss 1 1 2 1.0 1\n"
+        "timeSeries Linear 1\npattern Plain 1 1 { load 2 0.0 1.0 }\n"
+        f"integrator MinUnbalDispNorm 0.2 4 0.1 0.5 {flag}\n"
+        "analysis Static\nanalyze 2\n",
+        encoding="utf-8",
+    )
+
+    case = tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+    analysis = case["analysis"]["stages"][0]["analysis"]
+    assert analysis["system"] == "ProfileSPD"
+    assert analysis["integrator"] == {
+        "type": "MinUnbalDispNorm",
+        "step": 0.2,
+        "num_iter": 4,
+        "min_step": 0.1,
+        "max_step": 0.5,
+        "use_determinant": True,
+    }
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        ("0.125 -det", "requires Jd minLambda maxLambda before -det"),
+        ("0.125 3 0.1", "expects dlambda1"),
+        ("0.125 1.5 0.1 0.2", "invalid MinUnbalDispNorm integrator arguments"),
+        ("0.125 3 0.1 0.2 -unknown", "expects dlambda1"),
+    ],
+)
+def test_reject_invalid_min_unbal_disp_norm_arguments(args, message, tmp_path):
+    script = tmp_path / "min.tcl"
+    script.write_text(f"integrator MinUnbalDispNorm {args}\n", encoding="utf-8")
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+@pytest.mark.parametrize("parameters", ["", " 4 -0.05 -0.005"])
+def test_convert_displacement_control_initial_tangent(parameters, tmp_path):
+    script = tmp_path / "control.tcl"
+    script.write_text(
+        "model basic -ndm 2 -ndf 2\n"
+        "node 1 0 0\nnode 2 0 1\nfix 1 1 1\n"
+        "uniaxialMaterial Elastic 1 100.0\n"
+        "element corotTruss 1 1 2 1.0 1\n"
+        "timeSeries Linear 1\npattern Plain 1 1 { load 2 0.0 1.0 }\n"
+        f"integrator DisplacementControl 2 2 -0.01{parameters} -initial\n"
+        "analysis Static\nanalyze 2\n",
+        encoding="utf-8",
+    )
+
+    case = tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+    integrator = case["analysis"]["stages"][0]["analysis"]["integrator"]
+    assert integrator["initial_tangent"] is True
+    if parameters:
+        assert integrator["signed_bounds"] is True
+        assert integrator["num_iter"] == 4
+        assert integrator["min_du"] == -0.05
+        assert integrator["max_du"] == -0.005
+
+
+@pytest.mark.parametrize(
+    ("integrator", "args"),
+    [
+        ("LoadControl", "0.1 -numIter 3"),
+        ("DisplacementControl", "2 2 0.1 -numIter 3 -dUmin 0.05 -dUmax 0.2"),
+        ("DisplacementControl", "2 2 0.1 -dUmin 0.05"),
+        ("DisplacementControl", "2 2 0.1 -dUmax 0.2"),
+    ],
+)
+def test_reject_named_adaptive_control_arguments(integrator, args, tmp_path):
+    script = tmp_path / "control.tcl"
+    script.write_text(f"integrator {integrator} {args}\n", encoding="utf-8")
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match=f"unsupported {integrator} option"
+    ):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        ("0.125", "expects arcLength method"),
+        ("0.125 2.5", "invalid EQPath integrator arguments"),
+        ("0.125 10", "method must be between 1 and 9"),
+        ("0.125 1 -det", "expects arcLength method"),
+    ],
+)
+def test_reject_invalid_eq_path_arguments(args, expected, tmp_path):
+    script = tmp_path / "eq.tcl"
+    script.write_text(f"integrator EQPath {args}\n", encoding="utf-8")
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=expected):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
