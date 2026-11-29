@@ -109,6 +109,7 @@ struct IntegratorTypeTag:
     comptime AlphaOSGeneralized = 18
     comptime ArcLength = 19
     comptime ArcLength1 = 20
+    comptime MinUnbalDispNorm = 21
 
 
 struct PatternTypeTag:

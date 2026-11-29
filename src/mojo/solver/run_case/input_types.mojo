@@ -1,6 +1,7 @@
 from solver.run_case.nonlinear_convergence import RelativeNormDispIncrOptions
 from solver.run_case.analysis.arc_length import ArcLength
 from solver.run_case.analysis.hs_constraint import HSConstraint
+from solver.run_case.analysis.min_unbal_disp_norm import MinUnbalDispNorm
 from materials.pressure_depend_multi_yield import PressureDependMultiYieldDef
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
 from materials.pressure_independ_multi_yield import PressureIndependMultiYieldDef
@@ -969,6 +970,7 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
     var integrator_du: Float64
     var hs_constraint: HSConstraint
     var arc_length: ArcLength
+    var min_unbal_disp_norm: MinUnbalDispNorm
     var integrator_targets_offset: Int
     var integrator_targets_count: Int
 
@@ -1049,6 +1051,7 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
         self.integrator_du = 0.0
         self.hs_constraint = HSConstraint()
         self.arc_length = ArcLength()
+        self.min_unbal_disp_norm = MinUnbalDispNorm()
         self.integrator_targets_offset = 0
         self.integrator_targets_count = 0
 
@@ -1922,6 +1925,8 @@ def integrator_type_tag(integrator_name: String) -> Int:
         return IntegratorTypeTag.ArcLength
     if integrator_name == "ArcLength1":
         return IntegratorTypeTag.ArcLength1
+    if integrator_name == "MinUnbalDispNorm":
+        return IntegratorTypeTag.MinUnbalDispNorm
     return IntegratorTypeTag.Unknown
 
 
@@ -2748,6 +2753,15 @@ def parse_analysis_input_from_native(
         var alpha = _json_get_float(doc, integrator_index, "alpha", 1.0)
         analysis.arc_length = ArcLength(
             length * length, alpha * alpha, analysis.integrator_tag == IntegratorTypeTag.ArcLength1
+        )
+    if analysis.integrator_tag == IntegratorTypeTag.MinUnbalDispNorm:
+        var num_iter = analysis.integrator_num_iter
+        analysis.min_unbal_disp_norm = MinUnbalDispNorm(
+            analysis.integrator_step,
+            1 if num_iter == 0 else num_iter,
+            analysis.integrator_min_step,
+            analysis.integrator_max_step,
+            _json_get_bool(doc, integrator_index, "use_determinant", False),
         )
     var targets_index = _json_key(doc, integrator_index, "targets")
     if _json_has_value(doc, targets_index):

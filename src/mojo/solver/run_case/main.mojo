@@ -624,6 +624,7 @@ def run_case_input(
             integrator_tag == IntegratorTypeTag.DisplacementControl
             or integrator_tag == IntegratorTypeTag.HSConstraint
             or is_arc_length_integrator(integrator_tag)
+            or integrator_tag == IntegratorTypeTag.MinUnbalDispNorm
         ):
             var penalty_sp = _build_penalty_sp(
                 state.penalty_sp_dofs, root_sp_constraints, id_to_index, typed_nodes, ndf
@@ -1695,6 +1696,7 @@ def run_case_input(
                     stage_integrator_tag == IntegratorTypeTag.DisplacementControl
                     or stage_integrator_tag == IntegratorTypeTag.HSConstraint
                     or is_arc_length_integrator(stage_integrator_tag)
+                    or stage_integrator_tag == IntegratorTypeTag.MinUnbalDispNorm
                 ):
                     if len(stage_plain_loads) > 0:
                         abort(

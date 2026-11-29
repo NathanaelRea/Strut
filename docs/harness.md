@@ -91,6 +91,7 @@ Minimum required fields (v1.0):
   - `static_nonlinear` integrator options:
     - Load control: `{ type: "LoadControl" }` (default)
     - Displacement control: `{ type: "DisplacementControl", node, dof, du? | targets?, cutback?, max_cutbacks?, min_du? }`
+    - Minimum unbalanced displacement norm: `{ type: "MinUnbalDispNorm", step, num_iter?, min_step?, max_step?, use_determinant? }`. The bounds default to `step` and `num_iter` defaults to 1. Tcl requires all three adaptive arguments before `-det` or `-determinant`.
     - Arc-length control: `{ type: "ArcLength" | "ArcLength1", arc_length, alpha? }`. Use proportional Plain nodal loads with a Linear time series.
     - `algorithm`: `"Newton"` (default), `"ModifiedNewton"`, `"ModifiedNewtonInitial"`, `"Broyden"`, `"BFGS"`, `"KrylovNewton"`, or `"NewtonLineSearch"`
     - `test_type`: `"NormUnbalance"` (default), `"NormDispIncr"`, `"NormUnbalance"`, or `"EnergyIncr"`
@@ -315,7 +316,8 @@ convergence fallbacks one call at a time, including when it switches back to
 the starting algorithm and test.
 
 HSConstraint, ArcLength, and ArcLength1 retain their reference load and last
-load increment when Tcl changes the solution algorithm. Adaptive DisplacementControl retains its step size
+load increment when Tcl changes the solution algorithm. MinUnbalDispNorm also
+retains its predictor size, update count, and determinant sign. Adaptive DisplacementControl retains its step size
 and iteration count until Tcl replaces the integrator.
 
 Unsupported operations, including prescribed support motions, switch the

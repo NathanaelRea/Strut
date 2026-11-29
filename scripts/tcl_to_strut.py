@@ -15,6 +15,7 @@ _STATIC_PATH_INTEGRATORS = {
     "HSConstraint",
     "ArcLength",
     "ArcLength1",
+    "MinUnbalDispNorm",
 }
 
 _BRICK_TYPES = {"stdBrick", "bbarBrick", "SSPbrick", "Brick8N", "Brick27N"}
@@ -6633,6 +6634,37 @@ class TclStrutBuilder:
                 ) from exc
             self.integrator = {"type": args[0], "arc_length": length, "alpha": alpha}
             return ""
+        if args[0] == "MinUnbalDispNorm":
+            use_determinant = args[-1] in {"-det", "-determinant"}
+            values = args[1:-1] if use_determinant else args[1:]
+            if use_determinant and len(values) != 4:
+                raise self._error(
+                    "MinUnbalDispNorm requires Jd minLambda maxLambda before -det",
+                    "integrator",
+                    args,
+                )
+            if len(values) not in {1, 4}:
+                raise self._error(
+                    "MinUnbalDispNorm expects dlambda1 ?Jd minLambda maxLambda? ?-det?",
+                    "integrator",
+                    args,
+                )
+            try:
+                integrator = {"type": args[0], "step": float(values[0])}
+                if len(values) == 4:
+                    integrator.update(
+                        num_iter=int(values[1]),
+                        min_step=float(values[2]),
+                        max_step=float(values[3]),
+                    )
+                if use_determinant:
+                    integrator["use_determinant"] = True
+            except ValueError as exc:
+                raise self._error(
+                    "invalid MinUnbalDispNorm integrator arguments", "integrator", args
+                ) from exc
+            self.integrator = integrator
+            return ""
         raise self._error(f"unsupported integrator `{args[0]}`", "integrator", args)
 
     def _cmd_analysis(self, *args: str) -> str:
@@ -6861,6 +6893,12 @@ class TclStrutBuilder:
                 analysis["system"] = self.system_handler
                 if self.system_options:
                     analysis["system_options"] = list(self.system_options)
+            if (
+                self.system_handler is None
+                and self.integrator["type"] == "MinUnbalDispNorm"
+                and self.integrator.get("use_determinant")
+            ):
+                analysis["system"] = "ProfileSPD"
             if self.numberer_handler is not None:
                 analysis["numberer"] = self.numberer_handler
             if step_retry is not None and step_retry.attempts:

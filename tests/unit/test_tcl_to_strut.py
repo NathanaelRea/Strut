@@ -3579,3 +3579,46 @@ def test_reject_invalid_arc_length_arguments(integrator, args, expected, tmp_pat
     script.write_text(f"integrator {integrator} {args}\n", encoding="utf-8")
     with pytest.raises(tcl_to_strut.TclToStrutError, match=expected):
         tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+@pytest.mark.parametrize("flag", ["-det", "-determinant"])
+def test_convert_min_unbal_disp_norm(flag, tmp_path):
+    script = tmp_path / "min.tcl"
+    script.write_text(
+        "model basic -ndm 2 -ndf 2\n"
+        "node 1 0 0\nnode 2 0 1\nfix 1 1 1\n"
+        "uniaxialMaterial Elastic 1 100.0\n"
+        "element corotTruss 1 1 2 1.0 1\n"
+        "timeSeries Linear 1\npattern Plain 1 1 { load 2 0.0 1.0 }\n"
+        f"integrator MinUnbalDispNorm 0.2 4 0.1 0.5 {flag}\n"
+        "analysis Static\nanalyze 2\n",
+        encoding="utf-8",
+    )
+
+    case = tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+    analysis = case["analysis"]["stages"][0]["analysis"]
+    assert analysis["system"] == "ProfileSPD"
+    assert analysis["integrator"] == {
+        "type": "MinUnbalDispNorm",
+        "step": 0.2,
+        "num_iter": 4,
+        "min_step": 0.1,
+        "max_step": 0.5,
+        "use_determinant": True,
+    }
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        ("0.125 -det", "requires Jd minLambda maxLambda before -det"),
+        ("0.125 3 0.1", "expects dlambda1"),
+        ("0.125 1.5 0.1 0.2", "invalid MinUnbalDispNorm integrator arguments"),
+        ("0.125 3 0.1 0.2 -unknown", "expects dlambda1"),
+    ],
+)
+def test_reject_invalid_min_unbal_disp_norm_arguments(args, message, tmp_path):
+    script = tmp_path / "min.tcl"
+    script.write_text(f"integrator MinUnbalDispNorm {args}\n", encoding="utf-8")
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)

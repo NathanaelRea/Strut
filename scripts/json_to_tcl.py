@@ -227,6 +227,25 @@ def _load_control_integrator_line(integrator, default_step):
     return " ".join(words)
 
 
+def _min_unbal_disp_norm_integrator_line(integrator):
+    step = float(integrator["step"])
+    use_determinant = integrator.get("use_determinant", False)
+    words = ["integrator", "MinUnbalDispNorm", str(step)]
+    if use_determinant or any(
+        key in integrator for key in ("num_iter", "min_step", "max_step")
+    ):
+        words.extend(
+            (
+                str(int(integrator.get("num_iter", 1))),
+                str(float(integrator.get("min_step", step))),
+                str(float(integrator.get("max_step", step))),
+            )
+        )
+    if use_determinant:
+        words.append("-det")
+    return " ".join(words)
+
+
 def _displacement_control_integrator_line(integrator, node, dof, du_token):
     words = [
         "integrator",
@@ -2466,6 +2485,9 @@ def main():
                                     "}",
                                 ]
                             )
+                    elif integrator_type == "MinUnbalDispNorm":
+                        f.write(_min_unbal_disp_norm_integrator_line(integrator) + "\n")
+                        f.write("analysis Static\n")
                     elif integrator_type in {"ArcLength", "ArcLength1"}:
                         arc = integrator["arc_length"]
                         alpha = integrator.get("alpha", 1.0)
@@ -2743,6 +2765,9 @@ def main():
                             "}",
                         ]
                     )
+            elif integrator_type == "MinUnbalDispNorm":
+                f.write(_min_unbal_disp_norm_integrator_line(integrator) + "\n")
+                f.write("analysis Static\n")
             elif integrator_type in {"ArcLength", "ArcLength1"}:
                 arc = integrator["arc_length"]
                 alpha = integrator.get("alpha", 1.0)

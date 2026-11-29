@@ -1,3 +1,4 @@
+from solver.run_case.analysis.min_unbal_disp_norm import MinUnbalDispNormState
 from solver.assembly.frame3d_scratch import Frame3dAssemblyScratch
 from json_native import JsonDocument, parse_json_native
 from sections import FiberSection2dDef, FiberSection3dDef
@@ -133,6 +134,7 @@ struct SessionProgress(Movable):
     var displacement_iterations: Int
     var displacement_reference: List[Float64]
     var path_increment: Float64
+    var min_unbal_state: Optional[MinUnbalDispNormState]
     var path_reference: List[Float64]
 
     # The staged dispatcher binds these borrows only for the duration of a
@@ -166,6 +168,7 @@ struct SessionProgress(Movable):
         self.displacement_iterations = 0
         self.displacement_reference = []
         self.path_increment = 0.0
+        self.min_unbal_state = None
         self.path_reference = []
         self.model = SessionBorrow[RunCaseState].unsafe_dangling()
         self.const_F = SessionBorrow[List[Float64]].unsafe_dangling()
@@ -180,6 +183,7 @@ struct SessionProgress(Movable):
         self.displacement_iterations = 0
         self.displacement_reference.clear()
         self.path_increment = 0.0
+        self.min_unbal_state = None
         self.path_reference.clear()
 
     def bind_loads(

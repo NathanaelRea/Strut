@@ -27,6 +27,7 @@ from solver.run_case.linear_solver_backend import (
     initialize_structure,
     refactor_from_pattern_if_needed,
     refactor_loaded_if_needed,
+    static_determinant_sign,
     solve,
 )
 from solver.sparse_pattern import (
@@ -3141,9 +3142,15 @@ def run_static_nonlinear_displacement_control(
 
     var hs_active = analysis.integrator_tag == IntegratorTypeTag.HSConstraint
     var arc_active = is_arc_length_integrator(analysis.integrator_tag)
-    var path_active = hs_active or arc_active
+    var min_unbal_active = analysis.integrator_tag == IntegratorTypeTag.MinUnbalDispNorm
+    var project_line_search = arc_active or min_unbal_active
+    var path_active = hs_active or project_line_search
     var hs = analysis.hs_constraint
     var arc = analysis.arc_length
+    var min_unbal = analysis.min_unbal_disp_norm
+    var min_unbal_state = min_unbal.initial_state()
+    if min_unbal_active and session.min_unbal_state:
+        min_unbal_state = session.min_unbal_state.value()
     var integrator_name = analysis.integrator_type
     var write_hs_window_times = (
         hs_active
@@ -4140,6 +4147,13 @@ def run_static_nonlinear_displacement_control(
                                     delta_lambda = hs.predict(
                                         aug_load_solve, path_reference, path_previous_increment
                                     )
+                                elif min_unbal_active:
+                                    var determinant_sign = static_determinant_sign(
+                                        backend
+                                    ) if min_unbal.use_determinant else 1.0
+                                    delta_lambda = min_unbal.predict(
+                                        min_unbal_state, path_previous_increment, determinant_sign
+                                    )
                                 else:
                                     delta_lambda = arc.predict(
                                         aug_load_solve, path_previous_increment
@@ -4159,6 +4173,8 @@ def run_static_nonlinear_displacement_control(
                                         path_reference,
                                         load_factor - lambda_base,
                                     )
+                                elif min_unbal_active:
+                                    delta_lambda = min_unbal.correct(aug_load_solve, aug_rhs_solve)
                                 else:
                                     delta_lambda = arc.correct(
                                         aug_load_solve,
@@ -4166,15 +4182,15 @@ def run_static_nonlinear_displacement_control(
                                         path_displacement,
                                         path_step_load,
                                     )
-                                    if path_line_search:
-                                        path_s0 = -dot_float64_contiguous(
-                                            aug_rhs_solve, R_f, free_count
-                                        )
+                                if path_line_search:
+                                    path_s0 = -dot_float64_contiguous(
+                                        aug_rhs_solve, R_f, free_count
+                                    )
                             solved = Bool(delta_lambda)
                             if solved:
                                 var dl = delta_lambda.value()
                                 path_step_load += dl
-                                if arc_active:
+                                if project_line_search:
                                     path_previous_increment = path_step_load
                                 sol_aug[free_count] = dl
                                 for i in range(free_count):
@@ -4449,11 +4465,11 @@ def run_static_nonlinear_displacement_control(
                         if line_search:
                             var line_search_tol = _default_line_search_tol(attempt_line_search_eta)
                             var search_size = free_count if path_active else free_count + 1
-                            var s0 = path_s0 if arc_active else -dot_float64_contiguous(
+                            var s0 = path_s0 if project_line_search else -dot_float64_contiguous(
                                 sol_aug, rhs_aug, search_size
                             )
                             var probe_converged = False
-                            if arc_active:
+                            if project_line_search:
                                 if attempt_test_mode == 1:
                                     probe_converged = (
                                         sqrt(sum_sq_float64_contiguous(sol_aug, free_count))
@@ -4504,12 +4520,14 @@ def run_static_nonlinear_displacement_control(
                                     if eta == eta_prev:
                                         break
                                     var delta_eta = eta - eta_prev
-                                    if arc_active:
+                                    if project_line_search:
                                         # The line search borrows the SOE solution. Each integrator
                                         # update replaces that direction with the projected increment.
                                         for i in range(free_count):
                                             aug_rhs_solve[i] = delta_eta * sol_aug[i]
-                                        var dl = arc.correct(
+                                        var dl = min_unbal.correct(
+                                            aug_load_solve, aug_rhs_solve
+                                        ) if min_unbal_active else arc.correct(
                                             aug_load_solve,
                                             aug_rhs_solve,
                                             path_displacement,
@@ -4616,6 +4634,11 @@ def run_static_nonlinear_displacement_control(
                                             no_series_data,
                                         )
                                         penalty.subtract_force(u, updated_rhs_aug, free)
+                                    if (
+                                        min_unbal_active
+                                        and not force_beam_column2d_scratch.compatibility_failed
+                                    ):
+                                        min_unbal_state.updates += 1
                                     s = dot_float64_contiguous(
                                         sol_aug, updated_rhs_aug, search_size
                                     )
@@ -4625,6 +4648,8 @@ def run_static_nonlinear_displacement_control(
                                     sol_aug[i] *= eta_prev
                         if force_beam_column2d_scratch.compatibility_failed:
                             break
+                        if min_unbal_active and not is_predictor:
+                            min_unbal_state.updates += 1
                         if iteration_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
                             krylov_history.push(krylov_base_sol_aug, sol_aug, free_count + 1)
                         var disp_incr_norm = sqrt(sum_sq_float64_contiguous(sol_aug, free_count))
@@ -5488,6 +5513,8 @@ def run_static_nonlinear_displacement_control(
         if path_active:
             session.path_increment = path_previous_increment
             session.path_reference = path_reference^
+            if min_unbal_active:
+                session.min_unbal_state = min_unbal_state
         elif adaptive_du:
             session.displacement_increment = current_du_step
             session.displacement_iterations = du_last_iters
