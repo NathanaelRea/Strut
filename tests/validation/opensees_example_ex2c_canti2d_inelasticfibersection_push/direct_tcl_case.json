@@ -2,6 +2,6 @@
   "name": "opensees_example_ex2c_canti2d_inelasticfibersection_push",
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_2c_nonlinear_cantilever_column_inelastic_uniaxial_materials_in_fiber_section/Ex2c.Canti2D.InelasticFiberSection.Push.tcl",
   "tcl_source_version": "3.7.1",
-  "enabled": false,
-  "disabled_reason": "Both engines record 20 rows. The final section 5 moment difference is 5.422e-4, above the 1.302e-10 near-zero floor. Tip moment residuals are -7.337e-5 in OpenSees and +1.445e-5 in Strut. Section moment minus end moment is -4.949e-4 in OpenSees and -4.058e-5 in Strut. Tightening only OpenSees' element compatibility tolerance to 1e-16 reduces its final section residual to 2.86e-12 and changes the history."
+  "enabled": true,
+  "parity_mode": "step"
 }

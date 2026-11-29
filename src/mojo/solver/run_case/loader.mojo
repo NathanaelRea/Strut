@@ -7,6 +7,7 @@ from sections.beam_aggregator import (
 from std.collections import Array, List
 from elements.continuum import continuum_dimension
 from elements.force_beam_column2d import force_beam_column2d_fiber_state_count
+from elements.force_beam_column_cbdi import CBDI_2D_STATE_SIZE
 from elements.force_beam_column3d import force_beam_column3d_fiber_state_count
 from sections.plate_fiber import elastic_plate_fiber_base
 from elements.shell_mass import ShellMass, shell_quad_mass, shell_triangle_mass
@@ -2634,7 +2635,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             if sec.type == "FiberSection2d" or sec.hinge_radau.is_defined():
                 force_basic_counts[e] = force_beam_column2d_fiber_state_count(elem.num_int_pts)
             elif sec.type == "ElasticSection2d":
-                force_basic_counts[e] = 3
+                force_basic_counts[e] = CBDI_2D_STATE_SIZE if elem.cbdi.enabled() else 3
             else:
                 abort(beam_col_type + " requires FiberSection2d or ElasticSection2d")
             for _ in range(force_basic_counts[e]):

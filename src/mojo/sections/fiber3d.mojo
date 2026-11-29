@@ -1328,6 +1328,7 @@ def _fiber_section3d_runtime_apply_concrete02_group_simd[
     count: Int,
     mat_def: UniMaterialParams,
     committed_in_trial_bank: Bool,
+    has_trial: Bool,
     eps0: Float64,
     kappa_y: Float64,
     kappa_z: Float64,
@@ -1385,6 +1386,9 @@ def _fiber_section3d_runtime_apply_concrete02_group_simd[
         swap(ecmin_c_ptr, ecmin_t_ptr)
         swap(dept_c_ptr, dept_t_ptr)
 
+    var previous_stress_ptr = sig_t_ptr if has_trial else sig_c_ptr
+    var previous_tangent_ptr = tan_t_ptr if has_trial else tan_c_ptr
+
     var acc_n = SIMD[DType.float64, width](0.0)
     var acc_my = SIMD[DType.float64, width](0.0)
     var acc_mz_neg = SIMD[DType.float64, width](0.0)
@@ -1408,7 +1412,8 @@ def _fiber_section3d_runtime_apply_concrete02_group_simd[
             strain,
             eps_c_ptr.unsafe_load[width=width, alignment=1](slot),
             sig_c_ptr.unsafe_load[width=width, alignment=1](slot),
-            tan_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            previous_stress_ptr.unsafe_load[width=width, alignment=1](slot),
+            previous_tangent_ptr.unsafe_load[width=width, alignment=1](slot),
             ecmin_c_ptr.unsafe_load[width=width, alignment=1](slot),
             dept_c_ptr.unsafe_load[width=width, alignment=1](slot),
             fc,
@@ -2919,7 +2924,7 @@ def fiber_section3d_set_trial_instance(
 
     if sec_def.concrete02_padded_count > 0:
         var committed_in_trial_bank = sec_def.runtime_c2_committed_in_trial_bank[inst]
-        # Every group overwrites its full trial range from the committed bank.
+        var has_trial = sec_def.runtime_c2_has_trial[inst]
         sec_def.runtime_c2_has_trial[inst] = True
         var slot_start = inst * sec_def.concrete02_instance_stride
         if sec_def.concrete02_single_definition:
@@ -2931,6 +2936,7 @@ def fiber_section3d_set_trial_instance(
                 sec_def.concrete02_padded_count,
                 mat_def,
                 committed_in_trial_bank,
+                has_trial,
                 eps0,
                 kappa_y,
                 kappa_z,
@@ -2955,6 +2961,7 @@ def fiber_section3d_set_trial_instance(
                     sec_def.concrete02_group_padded_counts[g],
                     mat_def,
                     committed_in_trial_bank,
+                    has_trial,
                     eps0,
                     kappa_y,
                     kappa_z,

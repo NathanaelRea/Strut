@@ -21,7 +21,25 @@ def main() raises:
         params[i] = atof(args[4 + i])
     var model = args[1]
     var tag = UniMaterialTypeTag.Hysteretic if model == "Hysteretic" else UniMaterialTypeTag.Bilin
-    var material = UniMaterialDef(tag, params)
+    var material: UniMaterialDef
+    if model == "Concrete02":
+        tag = UniMaterialTypeTag.Concrete02
+        material = UniMaterialDef(
+            tag,
+            params[0],
+            params[1],
+            params[2],
+            params[3],
+            params[4],
+            params[5],
+            params[6],
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        )
+    else:
+        material = UniMaterialDef(tag, params)
     if model == "ElasticPP":
         tag = UniMaterialTypeTag.ElasticPP
         material = UniMaterialDef(tag, params[0], params[1], params[2], params[3])

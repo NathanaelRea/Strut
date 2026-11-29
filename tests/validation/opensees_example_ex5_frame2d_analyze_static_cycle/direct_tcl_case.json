@@ -8,5 +8,5 @@
     "Ex5.Frame2D.analyze.Static.Cycle.tcl"
   ],
   "replay_tcl": "live",
-  "disabled_reason": "Both engines record 780 displacement rows. At analyze call 55 with Newton and EnergyIncr, OpenSees returns -3 and Strut returns 0. The script's SSEle1sec1.out fiber recorder is also unsupported."
+  "disabled_reason": "Both engines record 780 rows and match all 786 analyze statuses. The published SSEle1sec1.out fiber stress-strain recorder is unsupported. Among the comparable histories, the RBase.out component 10 differs by 1.206e-5 at row 22."
 }

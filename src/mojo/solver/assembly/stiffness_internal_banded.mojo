@@ -228,6 +228,7 @@ def assemble_global_stiffness_banded_frame2d_typed(
                     or sec.hinge_radau.is_defined()
                     or elem.geom_tag == GeomTransfTag.Corotational
                 ):
+                    var state_offset = max(0, force_basic_offsets[e])
                     _ = elastic_beam_column2d_global_tangent_and_internal(
                         e,
                         node1.x,
@@ -247,6 +248,7 @@ def assemble_global_stiffness_banded_frame2d_typed(
                         force_beam_column2d_scratch,
                         k_global6,
                         f_dummy,
+                        Span(force_basic_q)[state_offset : state_offset + force_basic_counts[e]],
                     )
                 else:
                     var geom = elem.geom_transf
@@ -619,6 +621,7 @@ def assemble_global_stiffness_banded_frame2d_soa(
                 or sec.hinge_radau.is_defined()
                 or geom_tag == GeomTransfTag.Corotational
             ):
+                var state_offset = max(0, force_basic_offsets[e])
                 _ = elastic_beam_column2d_global_tangent_and_internal(
                     e,
                     x1,
@@ -638,6 +641,7 @@ def assemble_global_stiffness_banded_frame2d_soa(
                     force_beam_column2d_scratch,
                     k_global6,
                     f_dummy,
+                    Span(force_basic_q)[state_offset : state_offset + force_basic_counts[e]],
                 )
             else:
                 if geom_tag == GeomTransfTag.Linear:

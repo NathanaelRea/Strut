@@ -65,9 +65,76 @@ The nine frame histories still fail strict parity at the original convergence to
 | Multiple-support sine | `9.768e-9` | `5.946e-8` |
 | Uniform sine | | `2.319e-7` |
 
-Ex2c's free-tip section recorder has a peak reference moment of `0.013020292572264225`, giving a near-zero floor of `1.302e-10`. Its final moment difference is `5.422e-4`. Both engines read the accepted section resultants. OpenSees delegates to the section response in `SRC/element/forceBeamColumn/ForceBeamColumn2d.cpp:3126` and accepts the last compatibility iteration by work at `:1541`. The tip's applied moment is zero. OpenSees and Strut have final free-equation residual norms of `7.378e-5` and `1.585e-5`, with tip-moment residuals of `-7.337e-5` and `+1.445e-5`. Subtracting each element's tip end moment from the corresponding section moment leaves section equilibrium residuals of `-4.949e-4` and `-4.058e-5`. The difference in the nodal moments contributes `8.782e-5` to the final gap and the difference in the section residuals contributes `4.543e-4`. Tightening only OpenSees' element compatibility tolerance from `1e-12` to `1e-16` changes its final section moment to `1.187e-5` and reduces its final section residual to `2.86e-12`. The stock script remains disabled.
+Ex2c's free-tip section recorder has a peak reference moment of `0.013020292572264225`, giving a near-zero floor of `1.302e-10`. Its final moment difference is `5.422e-4`. Both engines read the accepted section resultants. OpenSees delegates to the section response in `SRC/element/forceBeamColumn/ForceBeamColumn2d.cpp:3126` and accepts the last compatibility iteration by work at `:1541`. The tip's applied moment is zero. OpenSees and Strut have final free-equation residual norms of `7.378e-5` and `1.585e-5`, with tip-moment residuals of `-7.337e-5` and `+1.445e-5`. Subtracting each element's tip end moment from the corresponding section moment leaves section equilibrium residuals of `-4.949e-4` and `-4.058e-5`. The difference in the nodal moments contributes `8.782e-5` to the final gap and the difference in the section residuals contributes `4.543e-4`. Tightening only OpenSees' element compatibility tolerance from `1e-12` to `1e-16` changes its final section moment to `1.187e-5` and reduces its final section residual to `2.86e-12`. Superseded: the Concrete02 trial-state fix in the static follow-up below resolves this difference, and the case is enabled.
 
 For the viscous damper, OpenSees default ARPACK and explicit `-genBandArpack` first return `80.568157657877038` and `alphaM=0.35903906786393491`. A fifth identical call in the same domain returns `80.568157657877023` and `alphaM=0.35903906786393486`. ARPACK requests its starting vector with `info=0` and uses the analysis linear solver for shift-invert in `SRC/system_of_eqn/eigenSOE/ArpackSolver.cpp:205` and `:248`. Selecting BandGeneral before the first eigen call yields `80.568120933073857`. FullGenLapack yields `80.568106912912782` and changes OpenSees' displacement history by `7.849e-7`. The corresponding flags in Strut's Tcl frontend all use its independent massless-DOF condensation and symmetric eigensolver. They return `80.5682373046875` and cannot select OpenSees' arithmetic. With the stock OpenSees coefficient injected into Strut for diagnosis, the peak displacement difference is `2.193e-11` and the acceleration history still differs by up to `2.468e-4`. The case remains disabled.
+
+## Static analysis follow-up
+
+Static assembly now reuses the force-beam trial state when the integrator has
+already evaluated the displacement. OpenSees applies the next load without
+updating the elements in `SRC/analysis/integrator/LoadControl.cpp:130`.
+`LoadControl.cpp:148` updates them after a displacement correction. The
+DisplacementControl predictor forms its tangent before updating the domain
+(`SRC/analysis/integrator/DisplacementControl.cpp:226` and `:288`).
+Newton updates the domain and forms the unbalance before testing convergence
+(`SRC/analysis/algorithm/equiSolnAlgo/NewtonRaphson.cpp:193`). Strut was
+recomputing the loaded force-beam trial state before the first correction and
+again on subsequent tangent and commit assemblies. The condensed 3D
+Transformation gravity path retains its existing assembly sequence.
+
+- Ex5 and Ex6 previously took three iterations at the final gravity step
+  while OpenSees took four. With the updated sequence, Ex5 Push matches all
+  818 analyze statuses and Ex6 Push matches all 102. Their iteration counts
+  at call boundaries and all available recorder histories match. Ex5 Push
+  call 59 converges in one iteration with an energy of `8.8285153e-9` in Strut
+  and `8.8285152e-9` in OpenSees. Ex6 Push call 12 converges in four iterations
+  with final energies of `7.0980636e-12` and `7.0980644e-12`, respectively.
+  Both published pushover fixtures require the fiber stress-strain recorder.
+- Ex5 Cycle now matches all 786 statuses. OpenSees exits call 443 when
+  element 111 runs out of compatibility subdivisions
+  (`SRC/element/forceBeamColumn/ForceBeamColumn2d.cpp:1606`). Strut now checks
+  for that failure during DisplacementControl updates. The following
+  initial-tangent retry took 548 iterations on both engines in the instrumented
+  run. The base reaction and other recorder rows still exceed strict tolerances.
+- Ex6 Cycle now matches the gravity iteration count and converges at call 32.
+  The Strut and OpenSees energy norms at iteration three are `4.825e-8` and
+  `8.374e-9`, respectively. Strut needs a fourth iteration. With only its
+  numberer changed, OpenSees itself changes its iteration count at call 33,
+  its status at call 455, and its transverse displacement history by up to
+  `8.000e-3`. Using FullGeneral with RCM changes that history by up to
+  `6.779e-2`. The retained trial stress fix also affects this cyclic path.
+  The final branch first differs in status at call 456 and issues 781 calls
+  to OpenSees' 780. Both engines still commit 780 steps.
+- Ex7's live and history runs both failed lateral step 22 when Strut's automatic
+  cutbacks were off. Batch and history runs could subdivide the displacement
+  within a recorder step. With trial-state reuse, live Ex7 completes all 100
+  lateral steps. The sixth energy norm at step 22 is `2.269e-12` in Strut
+  and `3.007e-13` in OpenSees with a limit of `1e-8`. Ex8 completes all
+  3,360 lateral steps and both cycles retain matching analyze statuses and
+  commit counts. Changing only OpenSees' Ex7 system to FullGeneral moves the
+  final section 1 torque from `-3.325e-3` to `5.799e-3`. Changing only its Ex8
+  numberer to Plain moves the corresponding torque from `-2.005e-3` to
+  `-4.847e-3`. Both runs retain the original statuses.
+- Ex2c and Ex3 now record global forces from their existing element 1 and
+  pass strict comparison. Their free-end section moments differed because
+  Concrete02 replaced the last trial stress and tangent with committed values
+  when the trial strain returned to the committed strain. OpenSees retains
+  both trial values and resets the other history variables
+  (`SRC/material/uniaxial/Concrete02.cpp:179`). A material probe applies
+  `-0.001` and then zero strain before committing. OpenSees retains stress
+  `-3` and tangent `2,000` at zero strain. The scalar and fiber paths now
+  apply the same rule. Ex3 retains all 62 recorded rows and 30 analyze statuses.
+- AISC25 now passes the original six-iteration test and all 64 analyzes. The
+  2D CBDI kernel uses the preceding trial basic force and tangent for its
+  force predictor and local corrections, then publishes the new tangent
+  (`SRC/element/forceBeamColumn/ForceBeamColumnCBDI2d.cpp:853`, `:1162`,
+  and `:1184`). It uses the element work tolerance and iteration limit. The
+  active OpenSees loop has no subdivision. Strut stores the force, displacement,
+  and tangent together so a rejected global step restores the same state
+  (`ForceBeamColumnCBDI2d.cpp:485`). At call 37 the fifth correction norm
+  is `1.292e-16` in Strut and `7.708e-20` in OpenSees, below the published
+  `1e-12` limit. Calls 37–40 take 5, 5, 5, and 6 iterations.
 
 ## Audited cases
 

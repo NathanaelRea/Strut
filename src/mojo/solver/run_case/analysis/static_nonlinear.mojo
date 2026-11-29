@@ -1254,6 +1254,7 @@ def run_static_nonlinear_load_control(
     var has_pattern_element_loads = len(
         pattern_element_loads
     ) > 0 or has_plain_pattern_element_loads(additional_plain_loads)
+    var reuse_loaded_beam_state = len(const_element_loads) > 0 or has_pattern_element_loads
     var F_step = List[Float64]()
     var mpc_force_work = List[Float64]()
     var u_base = List[Float64]()
@@ -1490,6 +1491,18 @@ def run_static_nonlinear_load_control(
                         frame_assemble_stiffness,
                         asm_start_us,
                     )
+                # LoadControl::newStep changes the load without updating elements.
+                # EnergyIncr assembles the trial state after each correction.
+                var reuse_trial_state = (
+                    len(prescribed_dofs) == 0 if iter_idx == 0 else attempt_test_mode == 3
+                )
+                if reuse_loaded_beam_state:
+                    force_beam_column2d_scratch.reuse_trial_state = reuse_trial_state
+                    # The condensed 3D gravity assembly evaluates the force state
+                    # with its transformed displacements.
+                    force_beam_column3d_scratch.set_reuse_trial_state(
+                        reuse_trial_state and not has_transformation_mpc
+                    )
                 if use_native_tangent_assembly:
                     assemble_global_stiffness_and_internal_native_soa(
                         typed_nodes,
@@ -1700,6 +1713,9 @@ def run_static_nonlinear_load_control(
                             mpc_coeff_pool,
                             mpc_force_work,
                         )
+                if reuse_loaded_beam_state:
+                    force_beam_column2d_scratch.reuse_trial_state = False
+                    force_beam_column3d_scratch.set_reuse_trial_state(False)
                 if use_penalty and refresh_tangent:
                     for slot in range(len(penalty.stiffness)):
                         sparse_assembler.values[slot] += penalty.stiffness[slot]
@@ -3430,6 +3446,7 @@ def run_static_nonlinear_displacement_control(
     reset_force_beam_column2d_scratch(force_beam_column2d_scratch)
     reset_frame3d_assembly_scratch(force_beam_column3d_scratch)
     var has_pattern_element_loads = len(pattern_element_loads) > 0
+    var reuse_loaded_beam_state = len(const_element_loads) > 0 or has_pattern_element_loads
     var F_step = List[Float64]()
     var mpc_force_work = List[Float64]()
     var u_base = List[Float64]()
@@ -3689,6 +3706,20 @@ def run_static_nonlinear_displacement_control(
                                 PROFILE_FRAME_UNIAXIAL_COPY_RESET,
                                 (t_reset_end - t0) // 1000,
                             )
+                        force_beam_column2d_scratch.compatibility_failed = False
+                        if reuse_loaded_beam_state:
+                            # The predictor takes the committed tangent. EnergyIncr
+                            # and line search have already evaluated the last correction.
+                            var reuse_trial_state = is_predictor or (
+                                iter_idx > 1
+                                and (
+                                    attempt_test_mode == 3
+                                    or iteration_algorithm_tag
+                                    == AnalysisAlgorithmTag.NewtonLineSearch
+                                )
+                            )
+                            force_beam_column2d_scratch.reuse_trial_state = reuse_trial_state
+                            force_beam_column3d_scratch.set_reuse_trial_state(reuse_trial_state)
                         if use_native_tangent_assembly:
                             assemble_global_stiffness_and_internal_native_soa(
                                 typed_nodes,
@@ -3920,6 +3951,14 @@ def run_static_nonlinear_displacement_control(
                                 frame_kff_extract,
                                 kff_start_us,
                             )
+                        if reuse_loaded_beam_state:
+                            force_beam_column2d_scratch.reuse_trial_state = False
+                            force_beam_column3d_scratch.set_reuse_trial_state(False)
+                        # An incompatible element fails the integrator update.
+                        if force_beam_column2d_scratch.compatibility_failed:
+                            if iter_idx <= 1:
+                                failure_status = -2
+                            break
                         if use_penalty and refresh_tangent:
                             for slot in range(len(penalty.stiffness)):
                                 sparse_assembler.values[slot] += penalty.stiffness[slot]
@@ -4363,6 +4402,8 @@ def run_static_nonlinear_displacement_control(
                                 control_idx,
                                 updated_rhs_aug,
                             )
+                            if force_beam_column2d_scratch.compatibility_failed:
+                                break
                             if use_penalty:
                                 penalty.update_targets(
                                     load_factor,
@@ -4497,6 +4538,8 @@ def run_static_nonlinear_displacement_control(
                                     eta_prev = eta
                                 for i in range(free_count + 1):
                                     sol_aug[i] *= eta_prev
+                        if force_beam_column2d_scratch.compatibility_failed:
+                            break
                         if iteration_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
                             krylov_history.push(krylov_base_sol_aug, sol_aug, free_count + 1)
                         var disp_incr_norm = sqrt(sum_sq_float64_contiguous(sol_aug, free_count))
@@ -4614,6 +4657,18 @@ def run_static_nonlinear_displacement_control(
                     ndm,
                     ndf,
                 )
+            if reuse_loaded_beam_state:
+                var accepted_test = retry_test_modes[step_accepted_attempt]
+                var reuse_trial_state = (
+                    accepted_test == 2
+                    or accepted_test == 3
+                    or (
+                        retry_algorithm_tags[step_accepted_attempt]
+                        == AnalysisAlgorithmTag.NewtonLineSearch
+                    )
+                )
+                force_beam_column2d_scratch.reuse_trial_state = reuse_trial_state
+                force_beam_column3d_scratch.set_reuse_trial_state(reuse_trial_state)
             committed_F_int = assemble_internal_forces_typed_soa(
                 typed_nodes,
                 typed_elements,
@@ -4671,6 +4726,9 @@ def run_static_nonlinear_displacement_control(
                 force_beam_column2d_scratch,
                 force_beam_column3d_scratch,
             )
+            if reuse_loaded_beam_state:
+                force_beam_column2d_scratch.reuse_trial_state = False
+                force_beam_column3d_scratch.set_reuse_trial_state(False)
             if do_profile:
                 var t_commit_start = Int(perf_counter_ns())
                 var commit_start_us = (t_commit_start - t0) // 1000

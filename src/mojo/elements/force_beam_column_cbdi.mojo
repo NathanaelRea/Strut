@@ -1,6 +1,10 @@
 from elements.beam_integration import BeamIntegrationCache, beam_integration_rule
 from elements.utils import _ensure_zero_matrix
 from linalg import gaussian_elimination, lu_factorize_into, lu_solve_into
+from std.math import sqrt
+
+
+comptime CBDI_2D_STATE_SIZE = 15
 
 
 @fieldwise_init
@@ -75,6 +79,7 @@ def cbdi_elastic_basic_state(
     settings: CbdiSettings,
     mut q: List[Float64],
     mut tangent: List[List[Float64]],
+    previous_tangent: List[List[Float64]] = List[List[Float64]](),
 ):
     var n = quadrature.num_int_pts
     var basic_size = len(target)
@@ -99,12 +104,15 @@ def cbdi_elastic_basic_state(
     section_rhs.resize(n, 0.0)
     transverse.resize(n, 0.0)
     basic_rhs.resize(basic_size, 0.0)
+    increment.resize(basic_size, 0.0)
 
     # For an elastic section and a fixed axial force the section equilibrium
     # equations are linear in curvature. Differentiate that system to obtain
     # the basic flexibility used in the compatibility iteration.
     var axial_flexibility = length / axial_rigidity
-    q[0] = target[0] / axial_flexibility
+    var incremental = len(previous_tangent) != 0
+    if not incremental:
+        q[0] = target[0] / axial_flexibility
     for iteration in range(settings.max_iters):
         _ensure_zero_matrix(flexibility, basic_size, basic_size)
         for i in range(basic_size):
@@ -162,23 +170,90 @@ def cbdi_elastic_basic_state(
                     flexibility[i_end][column] += weight * (x - 1.0) * d_curvature
                     flexibility[j_end][column] += weight * x * d_curvature
 
-        lu_factorize_into(flexibility, basic_pivots)
-        lu_solve_into(flexibility, basic_pivots, basic_rhs, basic_work, increment)
+        if incremental:
+            for i in range(basic_size):
+                increment[i] = 0.0
+                for j in range(basic_size):
+                    increment[i] += previous_tangent[i][j] * basic_rhs[j]
+        else:
+            lu_factorize_into(flexibility, basic_pivots)
+            lu_solve_into(flexibility, basic_pivots, basic_rhs, basic_work, increment)
         var residual_work = 0.0
         var relative_correction = 0.0
         for i in range(basic_size):
             residual_work += basic_rhs[i] * increment[i]
             relative_correction = max(relative_correction, abs(increment[i]) / max(1.0, abs(q[i])))
         if (
-            abs(residual_work) < settings.tolerance and relative_correction < 8.0e-15
+            abs(residual_work) < settings.tolerance
+            and (incremental or relative_correction < 8.0e-15)
         ) or iteration + 1 == settings.max_iters:
             break
         for i in range(basic_size):
             q[i] += increment[i]
 
+    if incremental:
+        lu_factorize_into(flexibility, basic_pivots)
     for column in range(basic_size):
         for i in range(basic_size):
             basic_rhs[i] = 1.0 if i == column else 0.0
         lu_solve_into(flexibility, basic_pivots, basic_rhs, basic_work, increment)
         for i in range(basic_size):
             tangent[i][column] = increment[i]
+
+
+def cbdi_elastic_2d_update[
+    origin: Origin[mut=True]
+](
+    length: Float64,
+    ea: Float64,
+    ei: Float64,
+    quadrature: BeamIntegrationCache,
+    target: List[Float64],
+    settings: CbdiSettings,
+    state: Span[Float64, origin],
+    update: Bool,
+    has_element_loads: Bool,
+    mut q: List[Float64],
+    mut tangent: List[List[Float64]],
+):
+    # The force-beam state vector saves these values together on a retry.
+    # The first three entries are also the basic-force recorder values.
+    _ensure_zero_matrix(tangent, 3, 3)
+    q.resize(3, 0.0)
+    var initial = state[6] == 0.0
+    if initial:
+        tangent[0][0] = ea / length
+        tangent[1][1] = 4.0 * ei / length
+        tangent[2][2] = tangent[1][1]
+        tangent[1][2] = 2.0 * ei / length
+        tangent[2][1] = tangent[1][2]
+    else:
+        for i in range(3):
+            q[i] = state[i]
+            for j in range(3):
+                tangent[i][j] = state[6 + 3 * i + j]
+    if not update:
+        return
+
+    var dv: List[Float64] = [target[i] - state[3 + i] for i in range(3)]
+    var dv_norm = sqrt(dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2])
+    for i in range(3):
+        state[3 + i] = target[i]
+    if not initial and not has_element_loads and dv_norm <= 2.220446049250313e-16:
+        return
+
+    # ForceBeamColumnCBDI2d::update uses the prior tangent to predict the
+    # trial force and to correct compatibility, then publishes a new tangent.
+    for i in range(3):
+        for j in range(3):
+            q[i] += tangent[i][j] * dv[j]
+    var previous_tangent = tangent.copy()
+    var loads: List[List[Float64]] = []
+    _ensure_zero_matrix(loads, 2, quadrature.num_int_pts)
+    cbdi_elastic_basic_state(
+        length, ea, [ei], quadrature, loads, target, settings, q, tangent, previous_tangent
+    )
+    for i in range(3):
+        state[i] = q[i]
+        for j in range(3):
+            state[6 + 3 * i + j] = tangent[i][j]
