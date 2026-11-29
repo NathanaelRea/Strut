@@ -208,6 +208,45 @@ All of the kept rows together against d6b1cf5, with `scripts/ab_compare.py` (rep
 | 2026-11-27 | `--e2e`: wall time from the Tcl script to results for both engines, including live cases. | 33 interactive cases are measured for the first time. | kept |
 | 2026-11-27 | Pin OpenSees to one BLAS and OpenMP thread, and record it in `metadata.json` and the Markdown header. | See "Measuring" above. | kept |
 
+### Element sweeps and recorders on `5c6fc05`
+
+The baseline is the unmodified Mojo 1.2.0 CPU build of `5c6fc05`. The combined build applies both performance branches to that revision.
+
+| Date | Change | Result | Status |
+| --- | --- | --- | --- |
+| 2026-11-29 | Unroll quad4 strain interpolation and plane tangent extraction. Use a force-only accepted-state sweep in default Newmark soil analyses without bearings, reaction output or committed-stiffness damping. | Soil tangent / force-only sweeps changed from 18,018 / 0 to 9,978 / 8,040 at one thread. All 4,492 recorder files matched byte for byte. | kept |
+| 2026-11-29 | Reuse bit-identical 2D and 3D fiber trials until commit or revert. | Bounds-checked builds recompute the force and tangent on each cache hit. | kept |
+| 2026-11-29 | Reuse the serial 2D fiber force and matrix buffers while retaining parallel worker state and failure propagation. | Ex5 recorder files matched at one and eight threads. | kept |
+| 2026-11-29 | Store 3D Concrete02 strain history as section deformation and keep the previous trial stress and tangent for near-zero increments. | The synthetic RC frame and 3D parity cases matched the baseline bytes. | kept |
+| 2026-11-29 | Skip Steel02 powers when zero isotropic hardening or a unit second base gives an exact result. | Ex5, Ex8 and the synthetic RC frame matched the baseline bytes. | kept |
+| 2026-11-29 | Reuse ConcreteS principal stresses and skip damage evaluation when it leaves stress unchanged. | ConcreteS and the seven mega-tall slices matched the baseline bytes. | kept |
+| 2026-11-29 | Format recorder rows in a bounded stack buffer, including contact force rows. | The bounds-checked formatter test compares more than one million Float64 bit patterns with the former formatting path. | kept |
+| 2026-11-29 | Plan active transient recorders once per stage, skip dispatch before the earliest deadline, and emit selected DOFs directly. | Recorder histories matched, including the soil column's 4,492 files. | kept |
+| 2026-11-29 | Reuse compatible Newmark reaction probes and Bilin hinge responses and retain elastic P-Delta end forces in stack-width storage. | Across the combined changes, the moment frame made 275.18 → 63.12 Mojo aligned allocations per committed step at one thread. All 35 recorder files matched. | kept |
+| 2026-11-29 | Publish committed recorder rows on demand in live Tcl sessions. | Tests read the committed prefix across failed and retried steps and read explicit static `record` samples from an open channel. | kept |
+| 2026-11-29 | Apply the accepted-state force-only shortcut outside the default Newmark soil path. | The rebase keeps tangent assembly for other integrators, bearings and frame-only stages. Reaction probe reuse also excludes damped Elastic materials and uses main's nonlinear shell reaction handling. | broader routing dropped |
+| 2026-11-29 | Combine the element-sweep and recorder changes on `5c6fc05`. | Strut-to-Strut validation matched across 432 current cases, including seven tower slices and all 107 cases added in #25, plus 32 additional cases from the previous performance branches. | kept |
+
+The work counts use the release executables at one thread. An allocator interposer counted calls to the Mojo aligned allocator over all 34,960 moment-frame steps. Debugger breakpoints counted entries into the tangent and force-only assembly specializations on the soil column.
+
+The solver-ready inputs passed A/B at zero relative and absolute tolerance. The 33 cases requiring native Tcl replay matched through that entry point. The two disabled Ex5 and Ex8 OpenSees comparisons reproduced their documented discrepancies in the pinned baseline. The bounds-checked candidate and baseline produced the same 40 recorder files for those two cases.
+
+The timing table uses analysis seconds with recorders enabled. Each cell reports median / minimum from accepted `headroom run --quiet` samples. The six shorter workloads use three alternating pairs.
+
+| Workload | Threads | Baseline (s) | Combined (s) | Median ratio | 1-minute load |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ex5 dynamic | 1 | 0.239 / 0.229 | 0.156 / 0.130 | 1.53× | 0.64–1.12 |
+| Ex8 pushover | 1 | 4.226 / 4.203 | 3.064 / 3.046 | 1.38× | 0.56–1.15 |
+| Soil column | 1 | 5.584 / 5.559 | 3.316 / 3.285 | 1.68× | 0.75–1.25 |
+| Synthetic 3D fiber frame | 1 | 1.209 / 1.187 | 0.879 / 0.873 | 1.38× | 0.58–0.91 |
+| Moment frame | 1 | 1.424 / 1.423 | 0.911 / 0.909 | 1.56× | 0.61–1.03 |
+| Mega-tall slice | 1 | 0.857 / 0.846 | 0.739 / 0.729 | 1.16× | 1.82–2.97 |
+| Mega-tall, 40 steps | 1 | 58.300 / 58.228 | 54.690 / 54.594 | 1.07× | 1.18–1.79 |
+
+The tower row uses the two accepted one-thread pairs. Foreground activity prevented completing the third one-thread pair and the quiet eight-thread series. The one-thread timing difference is below 10% and remains unattributed pending code-placement controls.
+
+The six shorter workloads and the 40-step tower matched the baseline recorder bytes on both one and eight threads. The 40-step inputs wrote 371 matched files. The all-node variants matched 1,448 slice files and 27,591 tower files at one thread.
+
 ## Earlier work
 
 These landed before this log existed and were not re-measured for it. Their pull requests and commits hold the numbers.

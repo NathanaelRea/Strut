@@ -227,6 +227,12 @@ uv run scripts/run_benchmarks.py --engine both --no-batch --strut-single-thread 
 
 Expect about 15 minutes, nearly all of it OpenSees.
 
+For a CPU comparison between Strut revisions, feed the generated 40-step JSON
+to each solver binary with recorders enabled. The
+[paired CPU results](../docs/performance-log.md#element-sweeps-and-recorders-on-5c6fc05)
+record analysis time and one-minute load from quiet runs, alongside byte
+comparisons of all 371 files at one and eight threads.
+
 **Mega-tall Mojo GPU spike.** Run the same 10 gravity and 30 earthquake steps
 with eight CPU threads and with the experimental Mojo GPU numeric LDLᵀ
 factorization.
