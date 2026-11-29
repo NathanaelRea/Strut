@@ -112,3 +112,22 @@ def j2_trial(
             tangent[6 * i + j] = (mat.bulk if i < 3 and j < 3 else 0.0) + two_shear * deviator_entry
             tangent[6 * i + j] += c2 * product + c3 * (deviator_entry - product)
     return J2Trial(history^, strain.copy(), stress^, tangent^)
+
+
+def j2_plane_stress_trial(mat: J2Definition, committed: J2History, strain: J2Vector) -> J2Trial:
+    var full_strain = strain.copy()
+    var tolerance = 1.0e-8 * mat.sig0
+    var trial = j2_trial(mat, committed, full_strain)
+    for iteration in range(26):
+        if iteration > 0:
+            trial = j2_trial(mat, committed, full_strain)
+        full_strain[2] -= trial.stress[2] / trial.tangent[14]
+        if abs(trial.stress[2]) <= tolerance:
+            break
+    trial.strain[2] = full_strain[2]
+    for row in [0, 1, 3]:
+        for col in [0, 1, 3]:
+            trial.tangent[6 * row + col] -= (
+                trial.tangent[6 * row + 2] * trial.tangent[12 + col] / trial.tangent[14]
+            )
+    return trial^

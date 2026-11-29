@@ -3,6 +3,7 @@ from elements.continuum import (
     ContinuumElement,
     ContinuumSoil,
     continuum_soil_tangent,
+    continuum_plane_tangent,
     ContinuumVector,
     isotropic_continuum_tangent,
     prepare_continuum,
@@ -117,7 +118,11 @@ struct ContinuumAssemblyCache(Movable):
                     abort("ElasticCrossAnisotropic requires positive moduli")
                 tangent = cross_anisotropic_tangent(p[0], p[1], p[2], p[3], p[4])
             if mat.j2:
-                tangent = j2_trial(mat.j2.value(), J2History(), J2Vector(fill=0.0)).tangent.copy()
+                var initial = j2_trial(mat.j2.value(), J2History(), J2Vector(fill=0.0))
+                tangent = (
+                    continuum_plane_tangent(initial.tangent) if components
+                    == 3 else initial.tangent.copy()
+                )
             if mat.drucker_prager:
                 tangent = mat.drucker_prager.value().elastic_tangent()
             var soil: Optional[ContinuumSoil] = None
@@ -141,12 +146,20 @@ struct ContinuumAssemblyCache(Movable):
                 body *= density
             self.index_by_element[i] = len(self.entries)
             var solid = prepare_continuum(
-                elem.type, coords, elem.thickness, density, body, elem.quad_pressure, tangent, soil^
+                elem.type,
+                coords,
+                elem.thickness,
+                density,
+                body,
+                elem.quad_pressure,
+                tangent,
+                soil^,
+                Bool(mat.j2),
             )
             if mat.drucker_prager:
                 solid.set_drucker_prager(mat.drucker_prager.value())
             if mat.j2:
-                solid.set_j2(mat.j2.value())
+                solid.set_j2(mat.j2.value(), elem.formulation == "PlaneStress")
             if solid.is_nonlinear():
                 self.nonlinear.append(len(self.entries))
             max_dofs = max(max_dofs, solid.dofs)

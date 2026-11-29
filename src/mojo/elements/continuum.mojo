@@ -1,7 +1,13 @@
 from std.collections import Array, List
 from dense_linalg import lu_factorize_into, lu_solve_into
 from std.math import sqrt
-from materials.j2_plasticity import J2Definition, J2History, J2Trial, j2_trial
+from materials.j2_plasticity import (
+    J2Definition,
+    J2History,
+    J2Trial,
+    j2_plane_stress_trial,
+    j2_trial,
+)
 from materials.drucker_prager import (
     DruckerPragerDefinition,
     DruckerPragerHistory,
@@ -439,6 +445,16 @@ def continuum_soil_tangent(tangent: SoilTangent, components: Int) -> ContinuumTa
     return result^
 
 
+def continuum_plane_tangent(tangent: ContinuumTangent) -> ContinuumTangent:
+    var result = ContinuumTangent(fill=0.0)
+    for i in range(3):
+        var row = 3 if i == 2 else i
+        for j in range(3):
+            var col = 3 if j == 2 else j
+            result[6 * i + j] = tangent[6 * row + col]
+    return result^
+
+
 @fieldwise_init
 struct ContinuumElement(Copyable, Movable):
     var dofs: Int
@@ -450,6 +466,7 @@ struct ContinuumElement(Copyable, Movable):
     var strains: List[List[Float64]]
     var tangent: ContinuumTangent
     var weights: List[Float64]
+    var j2_plane_stress: Bool
     var j2: Optional[J2Definition]
     var j2_committed: List[J2History]
     var j2_trials: List[J2Trial]
@@ -463,7 +480,8 @@ struct ContinuumElement(Copyable, Movable):
     def is_nonlinear(self) -> Bool:
         return Bool(self.j2) or Bool(self.drucker_prager) or Bool(self.soil)
 
-    def set_j2(mut self, definition: J2Definition):
+    def set_j2(mut self, definition: J2Definition, plane_stress: Bool):
+        self.j2_plane_stress = plane_stress
         self.j2 = definition
         self.j2_committed.resize(len(self.strains), J2History())
 
@@ -487,24 +505,40 @@ struct ContinuumElement(Copyable, Movable):
         var force = self.body_force.copy()
         for i in range(self.dofs):
             force[i] = -force[i]
+            if len(self.stabilization) > 0:
+                for j in range(self.dofs):
+                    force[i] += self.stabilization[i * self.dofs + j] * u[j]
         if tangent:
-            for i in range(len(self.stiffness)):
-                self.stiffness[i] = 0.0
+            if len(self.stabilization) > 0:
+                self.stiffness = self.stabilization.copy()
+            else:
+                for i in range(len(self.stiffness)):
+                    self.stiffness[i] = 0.0
         self.trial.clear()
-        self.j2_trials.clear()
+        var plane = self.components == 3
         for p in range(len(self.strains)):
             ref B = self.strains[p]
             var strain = DruckerPragerVector(fill=0.0)
-            for i in range(6):
+            for i in range(self.components):
+                var component = 3 if plane and i == 2 else i
                 for j in range(self.dofs):
-                    strain[i] += B[i * self.dofs + j] * u[j]
+                    strain[component] += B[i * self.dofs + j] * u[j]
             var stress: DruckerPragerVector
             var material_tangent: ContinuumTangent
             if self.j2:
-                var trial = j2_trial(self.j2.value(), self.j2_committed[p], strain)
+                if self.j2_plane_stress and p < len(self.j2_trials):
+                    strain[2] = self.j2_trials[p].strain[2]
+                var trial = j2_plane_stress_trial(
+                    self.j2.value(), self.j2_committed[p], strain
+                ) if self.j2_plane_stress else j2_trial(
+                    self.j2.value(), self.j2_committed[p], strain
+                )
                 stress = trial.stress.copy()
                 material_tangent = trial.tangent.copy()
-                self.j2_trials.append(trial^)
+                if p < len(self.j2_trials):
+                    self.j2_trials[p] = trial^
+                else:
+                    self.j2_trials.append(trial^)
             else:
                 var trial = drucker_prager_trial(
                     self.drucker_prager.value(), self.committed[p], strain
@@ -513,11 +547,14 @@ struct ContinuumElement(Copyable, Movable):
                 material_tangent = trial.tangent.copy()
                 self.trial.append(trial^)
             var weight = self.weights[p]
-            for i in range(6):
+            for i in range(self.components):
+                var component = 3 if plane and i == 2 else i
                 for j in range(self.dofs):
-                    force[j] += weight * B[i * self.dofs + j] * stress[i]
+                    force[j] += weight * B[i * self.dofs + j] * stress[component]
             if tangent:
-                _add_energy(self.stiffness, B, material_tangent, self.dofs, 6, weight)
+                if plane:
+                    material_tangent = continuum_plane_tangent(material_tangent)
+                _add_energy(self.stiffness, B, material_tangent, self.dofs, self.components, weight)
         self.trial_force = force.copy()
         return force^
 
@@ -595,8 +632,9 @@ struct ContinuumElement(Copyable, Movable):
                 abort("J2Plasticity recorder has no trial response")
             ref trial = self.j2_trials[point]
             var result: List[Float64] = []
-            for i in range(6):
-                result.append(trial.stress[i] if stress else trial.strain[i])
+            for i in range(self.components):
+                var component = 3 if self.components == 3 and i == 2 else i
+                result.append(trial.stress[component] if stress else trial.strain[component])
             return result^
         if self.drucker_prager:
             if point >= len(self.trial):
@@ -805,6 +843,7 @@ def prepare_continuum(
     pressure: Float64,
     tangent: ContinuumTangent,
     var soil: Optional[ContinuumSoil] = None,
+    stabilize_nonlinear: Bool = False,
 ) -> ContinuumElement:
     var ndf = continuum_dimension(kind)
     var axes: Array[Int, 3] = [0, 1, 2]
@@ -952,7 +991,7 @@ def prepare_continuum(
 
     var stabilization: List[Float64] = []
     if ssp_quad:
-        if soil:
+        if soil or stabilize_nonlinear:
             stabilization = _zeros(width * width)
             _add_quad_stabilization(stabilization, coords, center, tangent, thickness)
             for j in range(len(K)):
@@ -978,6 +1017,7 @@ def prepare_continuum(
         strains^,
         tangent.copy(),
         weights^,
+        False,
         None,
         [],
         [],

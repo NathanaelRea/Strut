@@ -537,6 +537,7 @@ The `J2Plasticity` nD material accepts `K` (bulk modulus), `G` (shear
 modulus), `sig0` (initial yield stress), `sigInf` (saturation stress),
 `delta` (saturation rate), `H` (linear hardening modulus) and optional
 `eta` (viscosity, default zero) in the material's `params` object.
-Strut currently supports rate-independent integration in `stdBrick`.
+Strut currently supports rate-independent integration in `stdBrick` and
+`SSPquad` with either `PlaneStress` or `PlaneStrain`.
 Each integration point stores its own committed plastic strain and
 hardening variable.

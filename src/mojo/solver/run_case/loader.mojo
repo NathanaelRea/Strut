@@ -2271,8 +2271,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             ref material = typed_materials_by_id[elem.material]
             if material.j2:
                 ref definition = material.j2.value()
-                if elem.type != "stdBrick" or definition.bulk <= 0.0 or definition.shear <= 0.0:
-                    abort("J2Plasticity requires stdBrick and positive elastic moduli")
+                if elem.type != "stdBrick" and elem.type != "SSPquad":
+                    abort("J2Plasticity requires stdBrick or SSPquad")
+                if definition.bulk <= 0.0 or definition.shear <= 0.0:
+                    abort("J2Plasticity requires positive elastic moduli")
                 if definition.eta != 0.0:
                     abort("J2Plasticity currently requires zero viscosity")
             elif material.drucker_prager:

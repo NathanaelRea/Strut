@@ -59,4 +59,14 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
   reduces the converged plastic multiplier by a factor of `1 - 1e-8`.
   This leaves the updated stress slightly off the converged yield surface.
   Strut applies the same factor before updating plastic strain, hardening
-  and the tangent. Affected case: `strut_parity_geo_j2_plasticity_brick`.
+  and the tangent. Affected parity cases are `strut_parity_geo_j2_plasticity_brick`
+  and `strut_parity_geo_j2_plasticity_sspquad`.
+
+- **J2PlaneStress initial tangent and thickness iteration.** In
+  `SRC/material/nD/J2PlaneStress.cpp`, `getInitialTangent` selects the
+  in-plane entries of the 3D tangent without condensation. SSPquad uses these
+  entries for stabilization. In `setTrialStrain`, the final update of the
+  thickness strain occurs after the final stress evaluation. Strut uses the
+  same initial entries and retains the updated thickness strain as the
+  starting value for the next trial. Affected parity case is
+  `strut_parity_geo_j2_plasticity_sspquad`.
