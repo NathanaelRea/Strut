@@ -14,7 +14,7 @@ uniaxialMaterial Elastic 3 9000.0
 uniaxialMaterial Elastic 4 6500.0
 uniaxialMaterial Elastic 5 120.0
 frictionModel VelPressureDep 1 0.065 0.14 0.1 0.02 0.0001 7.0
-element singleFPBearing 1 1 2 1 2.6 1700.0 -P 1 -Mz 2 -orient 0.0 1.0 0.0 -1.0 0.0 0.0 -shearDist 0.32 -iter 40 2.0e-13 -inclVertDisp
+element singleFPBearing 1 1 2 1 2.6 1700.0 -P 1 -Mz 2 -orient 0.0 1.0 0.0 -1.0 0.0 0.0 -iter 40 2.0e-13 -inclVertDisp
 element zeroLength 2 3 2 -mat 5 -dir 1
 
 recorder Node -precision 16 -file disp.out -node 2 -dof 1 2 3 disp

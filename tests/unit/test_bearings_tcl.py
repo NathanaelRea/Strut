@@ -77,6 +77,17 @@ def test_single_fp_bearing_material_and_orientation_order():
     assert bearing["tol"] == 2.0e-13
 
 
+def test_planar_single_fp_bearing_reports_unsupported_shear_distance(tmp_path):
+    source = (FIXTURES / "elem_single_fp_2d.tcl").read_text()
+    path = tmp_path / "planar_single_fp.tcl"
+    path.write_text(source.replace("-iter 40", "-shearDist 0.32 -iter 40"))
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError,
+        match="unsupported 2D singleFPBearing option `-shearDist`",
+    ):
+        tcl_to_strut.convert_tcl_to_case(path, REPO_ROOT)
+
+
 @pytest.mark.parametrize(
     ("ndm", "materials"), [(2, [1, 6, 2]), (3, [1, 6, 7, 3, 4, 2])]
 )

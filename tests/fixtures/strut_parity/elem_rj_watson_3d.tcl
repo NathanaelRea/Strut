@@ -18,7 +18,7 @@ uniaxialMaterial Elastic 5 120.0
 frictionModel Coulomb 1 0.09
 uniaxialMaterial Steel01 6 8.0 160.0 0.08
 uniaxialMaterial Steel01 7 5.0 130.0 0.06
-element RJWatsonEqsBearing 1 1 2 1 1600.0 -Vz 7 -P 1 -Vy 6 -T 3 -My 4 -Mz 2 -orient 0.0 0.0 1.0 0.8 0.6 0.0 -shearDist 0.32 -iter 40 2.0e-13 -kFactUplift 1.0e-10
+element RJWatsonEqsBearing 1 1 2 1 1600.0 -P 1 -Vy 6 -Vz 7 -T 3 -My 4 -Mz 2 -orient 0.0 0.0 1.0 0.8 0.6 0.0 -shearDist 0.32 -iter 40 2.0e-13 -kFactUplift 1.0e-10
 element zeroLength 2 3 2 -mat 5 5 -dir 1 2
 element zeroLength 3 4 1 -mat 4 4 -dir 5 6
 

@@ -14,7 +14,7 @@ uniaxialMaterial Elastic 3 9000.0
 uniaxialMaterial Elastic 4 6500.0
 uniaxialMaterial Elastic 5 120.0
 frictionModel Coulomb 1 0.09
-element flatSliderBearing 1 1 2 1 1600.0 -P 1 -T 3 -My 4 -Mz 2 -orient 0.0 0.0 1.0 0.8 0.6 0.0 -shearDist 0.32 -iter 40 2.0e-13 -kFactUplift 1.0e-10
+element flatSliderBearing 1 1 2 1 1600.0 -P 1 -T 3 -My 4 -Mz 2 -orient 0.0 0.0 1.0 0.8 0.6 0.0 -shearDist 0.32 -iter 40 2.0e-13
 element zeroLength 2 3 2 -mat 5 5 -dir 1 2
 
 recorder Node -precision 16 -file disp.out -node 2 -dof 1 2 3 4 5 6 disp

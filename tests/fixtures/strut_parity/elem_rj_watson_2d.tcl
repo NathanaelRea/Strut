@@ -17,7 +17,7 @@ uniaxialMaterial Elastic 4 6500.0
 uniaxialMaterial Elastic 5 120.0
 frictionModel VelPressureDep 1 0.065 0.14 0.1 0.02 0.0001 7.0
 uniaxialMaterial Steel01 6 8.0 160.0 0.08
-element RJWatsonEqsBearing 1 1 2 1 1700.0 -Vy 6 -P 1 -Mz 2 -orient 0.0 1.0 0.0 -1.0 0.0 0.0 -shearDist 0.32 -iter 40 2.0e-13 -kFactUplift 1.0e-10
+element RJWatsonEqsBearing 1 1 2 1 1700.0 -P 1 -Vy 6 -Mz 2 -orient 0.0 1.0 0.0 -1.0 0.0 0.0 -shearDist 0.32 -iter 40 2.0e-13 -kFactUplift 1.0e-10
 element zeroLength 2 3 2 -mat 5 -dir 1
 element zeroLength 3 4 1 -mat 4 -dir 3
 

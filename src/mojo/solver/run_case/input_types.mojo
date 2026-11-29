@@ -4061,8 +4061,11 @@ def parse_case_input_native_from_source(
                 if parsed.friction.kind == 0:
                     abort("bearing friction model not found")
                 if not parsed.has_shear_dist:
-                    parsed.shear_dist_1 = 1.0 if parsed.type == "RJWatsonEqsBearing" else 0.0
-                parsed.bearing.uplift_factor = _json_get_float(doc, elem, "kFactUplift", 1e-12)
+                    parsed.shear_dist_1 = 0.0
+                var uplift_default = 1e-6 if parsed.type == "singleFPBearing" else 1e-12
+                parsed.bearing.uplift_factor = _json_get_float(
+                    doc, elem, "kFactUplift", uplift_default
+                )
                 if parsed.type == "singleFPBearing":
                     parsed.bearing.radius = _required_material_param(doc, elem, "Reff")
                     parsed.bearing.include_vertical = _json_get_bool(

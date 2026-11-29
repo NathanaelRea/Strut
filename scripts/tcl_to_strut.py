@@ -5232,9 +5232,7 @@ class TclStrutBuilder:
             )
         materials: dict[str, int] = {}
         iterate = kind != "elastomericBearingPlasticity"
-        uplift = kind in {"singleFPBearing", "RJWatsonEqsBearing"} or (
-            kind == "flatSliderBearing" and ndm == 3
-        )
+        uplift = kind in {"singleFPBearing", "RJWatsonEqsBearing"}
         seen: set[str] = set()
         idx = end
         while idx < len(args):
@@ -5275,6 +5273,13 @@ class TclStrutBuilder:
                     raise self._error(
                         f"{kind} material flags must precede -orient", "element", args
                     )
+            elif flag == "-shearDist" and kind == "singleFPBearing" and ndm == 2:
+                raise self._error(
+                    "unsupported 2D singleFPBearing option `-shearDist`: "
+                    "OpenSees 3.8.0 uses the default shear distance",
+                    "element",
+                    args,
+                )
             elif flag in {"-shearDist", "-mass"} or (flag == "-kFactUplift" and uplift):
                 if idx == len(args):
                     raise self._error(f"{kind} {flag} expects a value", "element", args)
@@ -5300,6 +5305,12 @@ class TclStrutBuilder:
                 )
         if missing := [flag for flag in required if flag not in materials]:
             raise self._error(f"{kind} requires {' '.join(missing)}", "element", args)
+        if args[end : end + 2 * len(required) : 2] != required:
+            raise self._error(
+                f"{kind} requires material flags in order {' '.join(required)}",
+                "element",
+                args,
+            )
         element["materials"] = [materials[flag] for flag in required]
         self.elements.append(element)
         return ""
