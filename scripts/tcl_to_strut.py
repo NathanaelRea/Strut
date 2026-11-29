@@ -1250,6 +1250,43 @@ class TclStrutBuilder:
             return params["values"][1]
         if mat_type == "RambergOsgoodSteel":
             return params["E0"]
+        if mat_type == "BarSlip":
+            fc, fy, elastic, _, _, diameter, _, bars, width, depth = params["values"]
+            fc = abs(fc)
+            unit = params.get("unit", "psi" if fc >= 1000 else "mpa")
+            multipliers = {
+                "mpa": (1.8, 2.2, 145.0),
+                "psi": (10.0, 13.0, 1.0)
+                if params["bond"] == "weak"
+                else (21.0, 26.0, 1.0),
+                "pa": (56.92, 69.57, 0.000145),
+                "psf": (252.0, 312.0, 0.00694),
+                "ksi": (0.66, 0.82, 1000.0),
+                "ksf": (7.92, 9.84, 6.94),
+            }
+            tension, compression, to_psi = multipliers[unit]
+            area = math.pi * diameter**2 / 4.0
+            steel_area = area * int(bars)
+            lever_arm = 0.75 if params["location"] == "column" else 0.85
+            beta1 = 0.85 - min(max((to_psi * fc - 4000.0) * 0.05 / 1000.0, 0.0), 0.2)
+            factor = 1 + (0.85 * fc * depth * width * 2 * (1 - lever_arm)) / (
+                elastic
+                * steel_area
+                * 0.003
+                * beta1
+                * (1 - 0.1 * depth * beta1 / (2 * depth * (1 - lever_arm)))
+            )
+            return (
+                2
+                * elastic
+                * math.sqrt(fc)
+                / fy
+                * math.pi
+                * diameter
+                / area
+                * steel_area
+                * max(tension, compression * factor)
+            )
         if mat_type == "Concrete07":
             return params["Ec"]
         if mat_type == "ConfinedConcrete01":
@@ -4317,6 +4354,46 @@ class TclStrutBuilder:
                     args,
                 )
             params = dict(zip(("Fy", "E0", "a", "n"), map(float, args[2:6])))
+        elif mat_type == "BarSlip":
+            if len(args) not in (14, 16):
+                raise self._error(
+                    "BarSlip expects 10 numeric parameters, bond and location, then optional damage and unit",
+                    "uniaxialMaterial",
+                    args,
+                )
+            bond = args[12].lower()
+            location = args[13].lower()
+            if location in ("beam", "beamtop"):
+                location = "beamtop"
+            elif location in ("beambot", "beambottom"):
+                location = "beambottom"
+            if bond not in ("strong", "weak") or location not in (
+                "beamtop",
+                "beambottom",
+                "column",
+            ):
+                raise self._error(
+                    "Invalid BarSlip bond or location", "uniaxialMaterial", args
+                )
+            params = {
+                "values": list(map(float, args[2:12])),
+                "bond": bond,
+                "location": location,
+            }
+            if len(args) == 16:
+                damage, unit = (token.lower() for token in args[14:])
+                if damage not in ("nodamage", "damage1", "damage2") or unit not in (
+                    "mpa",
+                    "psi",
+                    "pa",
+                    "psf",
+                    "ksi",
+                    "ksf",
+                ):
+                    raise self._error(
+                        "Invalid BarSlip damage or unit", "uniaxialMaterial", args
+                    )
+                params.update(damage=damage, unit=unit)
         elif mat_type == "Concrete07":
             if len(args) < 10:
                 raise self._error(

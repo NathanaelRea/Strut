@@ -35,6 +35,7 @@ from json_native import JsonDocument, JsonValueTag
 from solver.run_case.confined_concrete_input import read_confined_concrete
 from materials.uniaxial.core import UniMaterialDef
 from materials.uniaxial.reinforcing_steel import ReinforcingSteelHistory
+from materials.uniaxial.bar_slip import bar_slip_backbone
 from materials.uniaxial.pinching4 import Pinching4History
 from materials.uniaxial.multilinear import StressStrainPoint, elastic_multilinear_response
 from strut_io import CaseSourceInfo, read_text_native
@@ -2349,6 +2350,42 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
             _required_material_param(doc, params, "a"),
             _required_material_param(doc, params, "n"),
         )
+    if kind == "BarSlip":
+        var inputs = _read_material_values(doc, params, kind, 10)
+        var bond = _json_get_string(doc, params, "bond", "")
+        if bond != "strong" and bond != "weak":
+            raise Error("BarSlip bond must be strong or weak")
+        var location = _json_get_string(doc, params, "location", "")
+        if location != "beamtop" and location != "beambottom" and location != "column":
+            raise Error("BarSlip location must be beamtop, beambottom, or column")
+        var damage = _json_get_string(doc, params, "damage", "damage1")
+        var damage_mode = 1
+        if damage == "nodamage":
+            damage_mode = 0
+        elif damage == "damage2":
+            damage_mode = 2
+        elif damage != "damage1":
+            raise Error("Unknown BarSlip damage mode")
+        var unit = _json_get_string(doc, params, "unit", "")
+        var units: List[String] = ["", "mpa", "psi", "pa", "psf", "ksi", "ksf"]
+        var unit_code = -1
+        for i in range(len(units)):
+            if units[i] == unit:
+                unit_code = i
+                break
+        if unit_code < 0:
+            raise Error("Unknown BarSlip unit")
+        if unit_code == 0 and _json_has_key(doc, params, "damage"):
+            raise Error("BarSlip requires explicit units with a damage option")
+        var values = bar_slip_backbone(
+            inputs, bond == "weak", location == "column", damage_mode, unit_code
+        )
+        var history = Pinching4History(values, False, damage_mode)
+        var definition = UniMaterialDef(
+            UniMaterialTypeTag.BarSlip, history.initial_tangent, 0.0, Float64(damage_mode), 0.0
+        )
+        definition.parameters = ArcPointer(values^)
+        return definition^
     if kind == "Concrete07":
         return UniMaterialDef(
             UniMaterialTypeTag.Concrete07,
@@ -4243,6 +4280,7 @@ def parse_case_input_native_from_source(
                 or parsed.type == "ModIMKPinching"
                 or parsed.type == "Bilin02"
                 or parsed.type == "RambergOsgoodSteel"
+                or parsed.type == "BarSlip"
                 or parsed.type == "Concrete07"
                 or parsed.type == "ConfinedConcrete01"
                 or parsed.type == "Steel02Fatigue"

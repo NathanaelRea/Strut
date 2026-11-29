@@ -239,6 +239,7 @@ struct UniMaterialTypeTag:
     comptime Steel02Fatigue = 45
     comptime ConfinedConcrete01 = 46
     comptime Concrete07 = 47
+    comptime BarSlip = 48
 
 
 struct NonlinearAlgorithmMode:

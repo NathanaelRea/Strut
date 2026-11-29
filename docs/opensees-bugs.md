@@ -123,3 +123,10 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect:** The spalled branch marks the material cracked without assigning the local tensile stress used immediately afterward to compute tensile secant stiffness.
 - **Strut:** supplies the trial history's tensile maximum stress as the deterministic value on this branch.
 - **Tests:** `strut_parity_material_concrete07` verifies cracking and reversal over the fixture's strain range.
+
+## BarSlip overwrites the selected strength damage limit
+
+- **Source:** `material/uniaxial/BarSlipMaterial.cpp:193–211`, `:466`, and `:1655–1666`.
+- **Effect:** Envelope initialization replaces the constructor's strength damage limit with a bond-dependent value even in the no-damage mode. When energy capacity is reached, the update can apply that replacement limit.
+- **Strut:** reproduces the limit overwrite for all modes.
+- **Tests:** `strut_parity_material_bar_slip` covers the cyclic envelope and linear strength damage.

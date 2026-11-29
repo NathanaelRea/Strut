@@ -654,6 +654,10 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
             self.concrete04 = [history, history]
         if mat_def.mat_type == UniMaterialTypeTag.ReinforcingSteel:
             self.reinforcing_steel.append(ReinforcingSteelHistory(mat_def.parameters.value()[]))
+        if mat_def.mat_type == UniMaterialTypeTag.BarSlip:
+            self.pinching4.append(
+                Pinching4History(mat_def.parameters.value()[], False, Int(mat_def.p2))
+            )
         if mat_def.mat_type == UniMaterialTypeTag.Pinching4:
             self.pinching4.append(Pinching4History(mat_def.parameters.value()[], mat_def.p1 != 0.0))
         if mat_def.mat_type == UniMaterialTypeTag.MultiLinear:
@@ -675,6 +679,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
             or mat_def.mat_type == UniMaterialTypeTag.HystereticSM
             or mat_def.mat_type == UniMaterialTypeTag.ElasticPP
             or mat_def.mat_type == UniMaterialTypeTag.Pinching4
+            or mat_def.mat_type == UniMaterialTypeTag.BarSlip
         )
         self.retain_trial_response = (
             mat_def.mat_type == UniMaterialTypeTag.ElasticBilin
@@ -1034,6 +1039,7 @@ def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
         or mat_def.mat_type == UniMaterialTypeTag.ElasticMultiLinear
         or mat_def.mat_type == UniMaterialTypeTag.MultiLinear
         or mat_def.mat_type == UniMaterialTypeTag.Pinching4
+        or mat_def.mat_type == UniMaterialTypeTag.BarSlip
         or mat_def.mat_type == UniMaterialTypeTag.ReinforcingSteel
     ):
         return mat_def.p0

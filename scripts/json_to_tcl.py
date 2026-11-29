@@ -1442,6 +1442,15 @@ def main():
                 f.write(
                     f"uniaxialMaterial RambergOsgoodSteel {mat['id']} {_format_list(values)}\n"
                 )
+            elif mat["type"] == "BarSlip":
+                tokens = [
+                    *map(str, params["values"]),
+                    params["bond"],
+                    params["location"],
+                ]
+                if "unit" in params:
+                    tokens.extend((params.get("damage", "damage1"), params["unit"]))
+                f.write(f"uniaxialMaterial BarSlip {mat['id']} {' '.join(tokens)}\n")
             elif mat["type"] == "Concrete07":
                 keys = ("fpc", "epsc0", "Ec", "fpt", "epst0", "xcrp", "xcrn", "r")
                 values = [params[key] for key in keys]

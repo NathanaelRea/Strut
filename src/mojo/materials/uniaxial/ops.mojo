@@ -374,7 +374,10 @@ def _set_trial_component(
         state.sig_t = response[0]
         state.tangent_t = response[1]
         return
-    if mat_def.mat_type == UniMaterialTypeTag.Pinching4:
+    if (
+        mat_def.mat_type == UniMaterialTypeTag.Pinching4
+        or mat_def.mat_type == UniMaterialTypeTag.BarSlip
+    ):
         var response = state.pinching4[0].evaluate(eps, state.eps_c, state.sig_c)
         state.eps_t = eps
         state.sig_t = response[0]
@@ -782,7 +785,10 @@ def _commit_point[keep_fatigue_stress: Bool = False](mut state: UniMaterialPoint
         state.multilinear.commit(state.eps_t, state.sig_t)
     if state.material_type == UniMaterialTypeTag.ElasticPPGap:
         state.gap_history[0].commit(state.eps_t, state.sig_t)
-    if state.material_type == UniMaterialTypeTag.Pinching4:
+    if (
+        state.material_type == UniMaterialTypeTag.Pinching4
+        or state.material_type == UniMaterialTypeTag.BarSlip
+    ):
         state.pinching4[0].commit()
     if state.material_type == UniMaterialTypeTag.ReinforcingSteel:
         state.reinforcing_steel[0].commit()
@@ -863,7 +869,10 @@ def _revert_point(mut state: UniMaterialPointState):
         state.steel02_fatigue[0].revert()
     if state.ratchet:
         state.ratchet.value().revert()
-    if state.material_type == UniMaterialTypeTag.Pinching4:
+    if (
+        state.material_type == UniMaterialTypeTag.Pinching4
+        or state.material_type == UniMaterialTypeTag.BarSlip
+    ):
         state.pinching4[0].revert()
     if state.material_type == UniMaterialTypeTag.ReinforcingSteel:
         state.reinforcing_steel[0].revert()
