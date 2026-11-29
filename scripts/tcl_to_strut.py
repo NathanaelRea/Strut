@@ -1344,6 +1344,8 @@ class TclStrutBuilder:
         if not args:
             raise self._error("algorithm type is required", "algorithm", args)
         name = args[0]
+        if name == "NewtonHall":
+            return "NewtonHallM"
         if name == "ModifiedNewton" and len(args) > 1 and args[1] == "-initial":
             return "ModifiedNewtonInitial"
         if name == "Newton" and len(args) > 1 and args[1] == "-initial":
@@ -1381,6 +1383,44 @@ class TclStrutBuilder:
                 raise self._error(
                     f"unsupported BFGS option `{token}`", "algorithm", args
                 )
+        return options
+
+    def _newton_hall_options(self, args: tuple[str, ...]) -> dict[str, Any]:
+        if not args:
+            raise self._error(
+                "NewtonHallM requires an initial factor", "algorithm", args
+            )
+        try:
+            options: dict[str, Any] = {
+                "initialFactor": self.interp.tk.getdouble(args[0])
+            }
+        except (ValueError, tkinter.TclError):
+            raise self._error(
+                "invalid NewtonHallM initial factor", "algorithm", args
+            ) from None
+        tokens = iter(args[1:])
+        for flag in tokens:
+            method = flag.lower()
+            if method not in {"-exp", "-sigmoid", "-constant"}:
+                raise self._error(
+                    f"unsupported NewtonHallM option `{flag}`", "algorithm", args
+                )
+            try:
+                first = self.interp.tk.getdouble(next(tokens))
+                if method == "-exp":
+                    options["alpha"] = first
+                elif method == "-sigmoid":
+                    options.update(
+                        method="sigmoid",
+                        alpha=first,
+                        c=self.interp.tk.getdouble(next(tokens)),
+                    )
+                else:
+                    options.update(method="constant", c=first)
+            except (ValueError, tkinter.TclError, StopIteration):
+                raise self._error(
+                    f"invalid NewtonHallM {flag} arguments", "algorithm", args
+                ) from None
         return options
 
     def _express_newton_options(self, args: tuple[str, ...]) -> dict[str, Any]:
@@ -2132,6 +2172,10 @@ class TclStrutBuilder:
             )
         if algorithm_args[0] == "ExpressNewton":
             settings["fallback_acceleration_options"] = self._express_newton_options(
+                algorithm_args[1:]
+            )
+        if settings["fallback_algorithm"] == "NewtonHallM":
+            settings["fallback_acceleration_options"] = self._newton_hall_options(
                 algorithm_args[1:]
             )
         if algorithm_args[0] == "KrylovNewton":
@@ -6644,6 +6688,9 @@ class TclStrutBuilder:
             raise self._error("algorithm type is required", "algorithm", args)
         self.algorithm_name = self._normalize_algorithm_name(args)
         self.algorithm_options = None
+        if self.algorithm_name == "NewtonHallM":
+            self.algorithm_options = self._newton_hall_options(args[1:])
+            return ""
         if len(args) > 1:
             options: dict[str, Any] = {"raw_args": list(args[1:])}
             if args[0] in {"ModifiedNewton", "Newton"} and "-initial" in args[1:]:

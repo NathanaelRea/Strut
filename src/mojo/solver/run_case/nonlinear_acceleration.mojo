@@ -1,3 +1,4 @@
+from std.math import exp
 from tag_types import AnalysisAlgorithmTag
 from std.collections import List
 
@@ -9,6 +10,12 @@ struct NewtonTangent:
     comptime Initial = 1
     comptime NoTangent = 2
     comptime Reuse = 3
+
+
+struct HallMethod:
+    comptime Exponential = 0
+    comptime Sigmoid = 1
+    comptime Constant = 2
 
 
 struct AccelerationOptions(ImplicitlyCopyable, Movable):
@@ -23,6 +30,9 @@ struct AccelerationOptions(ImplicitlyCopyable, Movable):
     var factor_once: Bool
     var initial_weight: Float64
     var current_weight: Float64
+    var hall_method: Int
+    var hall_alpha: Float64
+    var hall_midpoint: Float64
 
     def __init__(out self):
         self.increment = NewtonTangent.Current
@@ -36,6 +46,24 @@ struct AccelerationOptions(ImplicitlyCopyable, Movable):
         self.factor_once = False
         self.initial_weight = 0.0
         self.current_weight = 1.0
+        self.hall_method = HallMethod.Constant
+        self.hall_alpha = 0.01
+        self.hall_midpoint = 100.0
+
+    def tangent_weights(self, iteration: Int) -> Tuple[Float64, Float64]:
+        var i_weight = self.initial_weight
+        var c_weight = self.current_weight
+        if self.hall_method == HallMethod.Exponential:
+            i_weight *= exp(-self.hall_alpha * Float64(iteration))
+            c_weight = 1.0 - i_weight
+        elif self.hall_method == HallMethod.Sigmoid:
+            var initial = 1.0 / (1.0 + exp(-self.hall_alpha * self.hall_midpoint))
+            var weight = 1.0 / (
+                1.0 + exp(self.hall_alpha * (Float64(iteration) - self.hall_midpoint))
+            )
+            i_weight = i_weight * weight / initial
+            c_weight = 1.0 - i_weight
+        return (i_weight, c_weight)
 
     def uses_initial(self) -> Bool:
         return (
@@ -153,3 +181,7 @@ def apply_tangent_weights(
         if initial_weight != 0.0:
             value += (initial[slot] - constraint) * initial_weight
         values[slot] = value + constraint
+
+
+def is_weighted_newton(tag: Int) -> Bool:
+    return tag == AnalysisAlgorithmTag.ExpressNewton or tag == AnalysisAlgorithmTag.NewtonHallM

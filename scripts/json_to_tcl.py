@@ -624,6 +624,20 @@ def _algorithm_cmd(algorithm_name, cfg):
             " -factorOnce" if algorithm_options.get("factorOnce", False) else ""
         )
         return f"ExpressNewton {iterations} {multiplier} -{tangent}Tangent{factor_once}"
+    if algorithm_name in {"NewtonHallM", "NewtonHall"}:
+        if "initialFactor" not in algorithm_options:
+            raise ValueError("NewtonHallM requires algorithm_options.initialFactor")
+        initial = float(algorithm_options["initialFactor"])
+        method = algorithm_options.get("method", "exp")
+        alpha = float(algorithm_options.get("alpha", 0.01))
+        c = float(algorithm_options.get("c", 100.0))
+        if method == "exp":
+            return f"NewtonHallM {initial} -exp {alpha}"
+        if method == "sigmoid":
+            return f"NewtonHallM {initial} -sigmoid {alpha} {c}"
+        if method == "constant":
+            return f"NewtonHallM {initial} -constant {c}"
+        raise ValueError(f"unsupported NewtonHallM method: {method}")
     return algorithm_name
 
 
@@ -639,6 +653,8 @@ _NONLINEAR_ALGORITHMS = (
     "RaphsonNewton",
     "PeriodicNewton",
     "ExpressNewton",
+    "NewtonHallM",
+    "NewtonHall",
 )
 
 

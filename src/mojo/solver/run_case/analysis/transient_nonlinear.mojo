@@ -2,6 +2,7 @@ from solver.run_case.nonlinear_acceleration import (
     AccelerationOptions,
     apply_tangent_weights,
     is_accelerated_newton,
+    is_weighted_newton,
     NewtonTangent,
     SecantHistory,
 )
@@ -969,7 +970,7 @@ def _transient_nonlinear_algorithm_mode(
         or algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
         or algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
         or is_accelerated_newton(algorithm_tag)
-        or algorithm_tag == AnalysisAlgorithmTag.ExpressNewton
+        or is_weighted_newton(algorithm_tag)
     ):
         # These algorithms still use Newton tangents, but add their own
         # per-iteration correction logic below.
@@ -1714,7 +1715,7 @@ def run_transient_nonlinear(
     )
     var has_weighted_newton = False
     for tag in retry_algorithm_tags:
-        if tag == AnalysisAlgorithmTag.ExpressNewton:
+        if is_weighted_newton(tag):
             has_weighted_newton = True
             break
     var need_current_damp_tangent = (
@@ -2838,15 +2839,17 @@ def run_transient_nonlinear(
                             copy_values(mats.k_tangent, acceleration_initial)
                         else:
                             copy_values(mats.k_tangent, mats.assembler.values)
-                        if express:
+                        if is_weighted_newton(attempt_algorithm_tag):
+                            var weights = acceleration_options.tangent_weights(iteration)
                             apply_tangent_weights(
                                 mats.k_tangent,
                                 acceleration_initial,
                                 no_tangent_constraints,
-                                acceleration_options.initial_weight,
-                                acceleration_options.current_weight,
+                                weights[0],
+                                weights[1],
                             )
-                            express_tangent_formed[attempt] = True
+                            if express:
+                                express_tangent_formed[attempt] = True
                         if need_current_damp_tangent:
                             copy_values(mats.k_damp, mats.k_current_damp)
                         tangent_initialized = True

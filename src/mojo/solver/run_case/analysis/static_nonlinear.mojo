@@ -2,6 +2,7 @@ from solver.run_case.nonlinear_acceleration import (
     AccelerationOptions,
     apply_tangent_weights,
     is_accelerated_newton,
+    is_weighted_newton,
     NewtonTangent,
     SecantHistory,
 )
@@ -151,7 +152,7 @@ def _static_nonlinear_algorithm_mode(algorithm_tag: Int, algorithm: String, labe
         or algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
         or algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
         or is_accelerated_newton(algorithm_tag)
-        or algorithm_tag == AnalysisAlgorithmTag.ExpressNewton
+        or is_weighted_newton(algorithm_tag)
     ):
         # These algorithms still use Newton tangents, but add their own
         # per-iteration correction logic below.
@@ -929,10 +930,10 @@ def run_static_nonlinear_load_control(
     var primary_broyden_count = retry_broyden_counts[0]
     var primary_line_search = retry_line_search_options[0]
     var primary_krylov_max_dim = default_krylov_max_dim(retry_krylov_max_dims[0])
-    var chain_has_express = False
+    var chain_has_weighted_newton = False
     for tag in retry_algorithm_tags:
-        if tag == AnalysisAlgorithmTag.ExpressNewton:
-            chain_has_express = True
+        if is_weighted_newton(tag):
+            chain_has_weighted_newton = True
             break
     var chain_has_modified_newton_initial = False
     for i in range(retry_attempt_count):
@@ -985,7 +986,7 @@ def run_static_nonlinear_load_control(
         and integrator_tag == IntegratorTypeTag.LoadControl
         and primary_algorithm_mode != NonlinearAlgorithmMode.ModifiedNewtonInitial
         and not chain_has_modified_newton_initial
-        and not chain_has_express
+        and not chain_has_weighted_newton
     )
     var bw_nl = 0
     if use_banded_loadcontrol:
@@ -1017,7 +1018,7 @@ def run_static_nonlinear_load_control(
         use_banded_loadcontrol
         or not native_direct_backend_available
         or chain_has_modified_newton_initial
-        or chain_has_express
+        or chain_has_weighted_newton
     )
     var sparse_pattern = SparsePattern()
     var sparse_assembler = SparseAssembler(ElementScatterMap(), 0)
@@ -1508,7 +1509,7 @@ def run_static_nonlinear_load_control(
                     native_direct_backend_available
                     and attempt_algorithm_mode != NonlinearAlgorithmMode.ModifiedNewtonInitial
                     and not acceleration_options.uses_initial()
-                    and not express
+                    and not is_weighted_newton(attempt_algorithm_tag)
                 )
                 var use_native_tangent_assembly = use_native_direct_solve and refresh_tangent
                 var use_native_internal_force_only = (
@@ -1800,15 +1801,17 @@ def run_static_nonlinear_load_control(
                                 copy_values(K_ff_values, K_init_values)
                             elif not use_native_direct_solve:
                                 copy_values(K_ff_values, sparse_assembler.values)
-                            if express:
+                            if is_weighted_newton(attempt_algorithm_tag):
+                                var weights = acceleration_options.tangent_weights(iter_idx)
                                 apply_tangent_weights(
                                     K_ff_values,
                                     K_init_values,
                                     penalty.stiffness,
-                                    acceleration_options.initial_weight,
-                                    acceleration_options.current_weight,
+                                    weights[0],
+                                    weights[1],
                                 )
-                                express_tangent_formed[attempt] = True
+                                if express:
+                                    express_tangent_formed[attempt] = True
                             tangent_initialized = True
                             tangent_factored = False
                         else:
@@ -3076,10 +3079,10 @@ def run_static_nonlinear_displacement_control(
     var primary_broyden_count = retry_broyden_counts[0]
     var primary_line_search = retry_line_search_options[0]
     var primary_krylov_max_dim = default_krylov_max_dim(retry_krylov_max_dims[0])
-    var chain_has_express = False
+    var chain_has_weighted_newton = False
     for tag in retry_algorithm_tags:
-        if tag == AnalysisAlgorithmTag.ExpressNewton:
-            chain_has_express = True
+        if is_weighted_newton(tag):
+            chain_has_weighted_newton = True
             break
     var chain_has_modified_newton_initial = False
     for i in range(retry_attempt_count):
@@ -3141,7 +3144,7 @@ def run_static_nonlinear_displacement_control(
         not native_direct_backend_available
         or chain_has_modified_newton_initial
         or chain_uses_tangent_scratch
-        or chain_has_express
+        or chain_has_weighted_newton
     )
     var free_index_native: List[Int] = []
     free_index_native.resize(total_dofs, -1)
@@ -3744,7 +3747,7 @@ def run_static_nonlinear_displacement_control(
                         var use_native_direct_solve = (
                             native_direct_backend_available
                             and not acceleration_options.uses_initial()
-                            and not express
+                            and not is_weighted_newton(attempt_algorithm_tag)
                             and not uses_tangent_scratch
                         )
                         var use_native_tangent_assembly = (
@@ -4077,15 +4080,17 @@ def run_static_nonlinear_displacement_control(
                                     copy_values(K_ff_values, K_init_values)
                                 elif not use_native_direct_solve:
                                     copy_values(K_ff_values, sparse_assembler.values)
-                                if express and not is_predictor:
+                                if is_weighted_newton(iteration_algorithm_tag):
+                                    var weights = acceleration_options.tangent_weights(iter_idx - 1)
                                     apply_tangent_weights(
                                         K_ff_values,
                                         K_init_values,
                                         penalty.stiffness,
-                                        acceleration_options.initial_weight,
-                                        acceleration_options.current_weight,
+                                        weights[0],
+                                        weights[1],
                                     )
-                                    express_tangent_formed[attempt] = True
+                                    if express:
+                                        express_tangent_formed[attempt] = True
                                 tangent_initialized = True
                                 tangent_factored = False
                             else:
@@ -4240,7 +4245,7 @@ def run_static_nonlinear_displacement_control(
                                 or iteration_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
                                 or iteration_algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
                                 or accelerated
-                                or express
+                                or is_weighted_newton(iteration_algorithm_tag)
                             ):
                                 abort("HSConstraint supports Newton and ModifiedNewton algorithms")
                             if (

@@ -3606,3 +3606,20 @@ def test_convert_express_newton_options(tmp_path):
         tcl_to_strut.TclToStrutError, match="unsupported ExpressNewton option"
     ):
         tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+def test_convert_newton_hall_options(tmp_path):
+    case = _convert_direct_tcl_manifest("strut_parity_analysis_newton_hall_m_static")
+    analyses = [stage["analysis"] for stage in case["analysis"]["stages"]]
+    assert [analysis["algorithm"] for analysis in analyses] == ["NewtonHallM"] * 3
+    assert analyses[0]["algorithm_options"]["initialFactor"] == 0.15
+    assert analyses[0]["algorithm_options"]["alpha"] == 0.25
+    assert analyses[1]["algorithm_options"]["method"] == "sigmoid"
+    assert analyses[1]["algorithm_options"]["c"] == 2.5
+    assert analyses[2]["algorithm_options"]["method"] == "constant"
+    script = tmp_path / "case.tcl"
+    script.write_text("wipe\nmodel basic -ndm 1 -ndf 1\nalgorithm NewtonHallM\n")
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match="NewtonHallM requires an initial factor"
+    ):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)

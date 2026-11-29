@@ -1,6 +1,8 @@
 from solver.run_case.nonlinear_acceleration import (
     AccelerationOptions,
+    HallMethod,
     is_accelerated_newton,
+    is_weighted_newton,
     NewtonTangent,
 )
 from solver.run_case.nonlinear_line_search import LineSearchKind, LineSearchOptions
@@ -1864,6 +1866,8 @@ def analysis_algorithm_tag(algorithm_name: String) -> Int:
         return AnalysisAlgorithmTag.PeriodicNewton
     if algorithm_name == "ExpressNewton":
         return AnalysisAlgorithmTag.ExpressNewton
+    if algorithm_name == "NewtonHallM" or algorithm_name == "NewtonHall":
+        return AnalysisAlgorithmTag.NewtonHallM
     return AnalysisAlgorithmTag.Unknown
 
 
@@ -2222,6 +2226,23 @@ def _acceleration_options(doc: JsonDocument, tag: Int, index: Int) raises -> Acc
             options.current_weight = multiplier
         else:
             abort("ExpressNewton tangent must be initial or current")
+        return options
+    if tag == AnalysisAlgorithmTag.NewtonHallM:
+        var initial = _json_key(doc, index, "initialFactor")
+        if initial < 0:
+            abort("NewtonHallM requires algorithm_options.initialFactor")
+        options.initial_weight = _json_number_value(doc, initial, "initialFactor")
+        var method = _json_get_string(doc, index, "method", "exp")
+        options.hall_alpha = _json_get_float(doc, index, "alpha", 0.01)
+        if method == "exp":
+            options.hall_method = HallMethod.Exponential
+        elif method == "sigmoid":
+            options.hall_method = HallMethod.Sigmoid
+            options.hall_midpoint = _json_get_float(doc, index, "c", 100.0)
+        elif method == "constant":
+            options.current_weight = _json_get_float(doc, index, "c", 100.0)
+        else:
+            abort("unsupported NewtonHallM method: " + method)
         return options
     options.increment = _acceleration_tangent(_json_get_string(doc, index, "increment", "current"))
     options.iterate = _acceleration_tangent(_json_get_string(doc, index, "iterate", "current"))
@@ -2782,9 +2803,8 @@ def parse_analysis_input_from_native(
                 attempt.line_search = _line_search_options(
                     doc, attempt_index, attempt_algorithm_options_index
                 )
-            if (
-                is_accelerated_newton(attempt.algorithm_tag)
-                or attempt.algorithm_tag == AnalysisAlgorithmTag.ExpressNewton
+            if is_accelerated_newton(attempt.algorithm_tag) or is_weighted_newton(
+                attempt.algorithm_tag
             ):
                 attempt.acceleration = _acceleration_options(
                     doc, attempt.algorithm_tag, attempt_algorithm_options_index
@@ -2831,9 +2851,8 @@ def parse_analysis_input_from_native(
         primary_attempt.line_search = _line_search_options(
             doc, analysis_index, primary_algorithm_options_index
         )
-    if (
-        is_accelerated_newton(primary_attempt.algorithm_tag)
-        or primary_attempt.algorithm_tag == AnalysisAlgorithmTag.ExpressNewton
+    if is_accelerated_newton(primary_attempt.algorithm_tag) or is_weighted_newton(
+        primary_attempt.algorithm_tag
     ):
         primary_attempt.acceleration = _acceleration_options(
             doc, primary_attempt.algorithm_tag, primary_algorithm_options_index
