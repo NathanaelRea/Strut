@@ -4484,6 +4484,9 @@ def parse_case_input_native_from_source(
             parsed.section = _json_get_int(doc, elem, "section", -1)
         if _json_has_key(doc, elem, "material"):
             parsed.material = _json_get_int(doc, elem, "material", -1)
+        if parsed.type == "zeroLengthND":
+            parsed.material_1 = _json_get_int(doc, elem, "uniaxial_material", -1)
+            parsed.material_count = 1 if parsed.material_1 >= 0 else 0
         var mat_ids = _json_key(doc, elem, "materials")
         if _json_has_value(doc, mat_ids):
             var material_count = _json_expect_array_len(doc, mat_ids, "element materials")

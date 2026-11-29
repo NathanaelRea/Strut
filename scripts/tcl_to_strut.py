@@ -1876,6 +1876,7 @@ class TclStrutBuilder:
             "zeroLength",
             "CoupledZeroLength",
             "zeroLengthSection",
+            "zeroLengthND",
             "twoNodeLink",
             "MVLEM",
             "SFI_MVLEM",
@@ -5336,6 +5337,33 @@ class TclStrutBuilder:
         if not args:
             raise self._error("element type is required", "element", args)
         element_type = self._normalize_alias("element", args[0])
+        if element_type == "zeroLengthND":
+            if len(args) not in {5, 6, 12, 13}:
+                raise self._error(
+                    "zeroLengthND expects tag iNode jNode nDMatTag ?uniMatTag? ?-orient x1 x2 x3 y1 y2 y3?",
+                    "element",
+                    args,
+                )
+            tag, i_node, j_node, material = map(int, args[1:5])
+            element = {
+                "id": tag,
+                "type": element_type,
+                "nodes": [i_node, j_node],
+                "material": material,
+            }
+            index = 5
+            if len(args) in {6, 13}:
+                material_id = int(args[5])
+                if material_id in self.materials_by_id:
+                    element["uniaxial_material"] = material_id
+                index += 1
+            if index < len(args):
+                if args[index] != "-orient":
+                    raise self._error("zeroLengthND expects -orient", "element", args)
+                values = list(map(float, args[index + 1 :]))
+                element["orient"] = {"x": values[:3], "y": values[3:]}
+            self.elements.append(element)
+            return ""
         if element_type == "BeamContact2D":
             if len(args) not in {10, 11}:
                 raise self._error(

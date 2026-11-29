@@ -119,6 +119,8 @@ from tag_types import (
 def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Bool:
     for e in range(len(elements)):
         var elem = elements[e].copy()
+        if elem.type == "zeroLengthND":
+            return True
         if (
             elem.type_tag == ElementTypeTag.ZeroLength
             or elem.type_tag == ElementTypeTag.TwoNodeLink
@@ -714,6 +716,12 @@ def run_transient_linear(
             False,
             mats.assembler,
             F_link_scratch,
+        )
+        shell_cache.continuum.add_zero_length_nd_stiffness(
+            typed_elements,
+            elem_dof_offsets,
+            elem_free_pool,
+            mats.assembler,
         )
         swap(mats.assembler.values, mats.k_link_all)
         swap(mats.assembler.values, mats.k_link_rayleigh)

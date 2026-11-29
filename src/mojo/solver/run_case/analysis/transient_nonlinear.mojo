@@ -195,6 +195,8 @@ from tag_types import (
 def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Bool:
     for e in range(len(elements)):
         var elem = elements[e].copy()
+        if elem.type == "zeroLengthND":
+            return True
         if (
             elem.type_tag == ElementTypeTag.ZeroLength
             or elem.type_tag == ElementTypeTag.TwoNodeLink
@@ -1162,6 +1164,7 @@ def _assemble_link_filter_pair(
     mut mats: TransientSparseMatrices,
     typed_nodes: List[NodeInput],
     typed_elements: List[ElementInput],
+    shell_cache: SurfaceAssemblyCache,
     zero_length_elem_indices: List[Int],
     two_node_link_elem_indices: List[Int],
     ndf: Int,
@@ -1200,6 +1203,12 @@ def _assemble_link_filter_pair(
         False,
         mats.assembler,
         F_link_scratch,
+    )
+    shell_cache.continuum.add_zero_length_nd_stiffness(
+        typed_elements,
+        elem_dof_offsets,
+        elem_free_pool,
+        mats.assembler,
     )
     swap(mats.assembler.values, mats.k_link_all)
     var support_link_all = mats.assembler.support_values.copy()
@@ -2008,6 +2017,7 @@ def run_transient_nonlinear(
             mats,
             typed_nodes,
             typed_elements,
+            shell_cache,
             zero_length_elem_indices,
             two_node_link_elem_indices,
             ndf,
@@ -2883,6 +2893,7 @@ def run_transient_nonlinear(
                         mats,
                         typed_nodes,
                         typed_elements,
+                        shell_cache,
                         zero_length_elem_indices,
                         two_node_link_elem_indices,
                         ndf,
@@ -3875,6 +3886,7 @@ def run_transient_nonlinear(
                         mats,
                         typed_nodes,
                         typed_elements,
+                        shell_cache,
                         zero_length_elem_indices,
                         two_node_link_elem_indices,
                         ndf,

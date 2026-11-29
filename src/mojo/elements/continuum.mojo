@@ -1,3 +1,4 @@
+from materials import UniMaterialDef, UniMaterialState, uniaxial_commit, uniaxial_set_trial_strain
 from std.collections import Array, List
 from dense_linalg import lu_factorize_into, lu_solve_into
 from std.math import sqrt
@@ -117,6 +118,8 @@ comptime GAUSS_3 = 0.7745966692414834
 
 
 def continuum_nodes(kind: String) -> Int:
+    if kind == "zeroLengthND":
+        return 2
     if (
         kind == "quad8n"
         or kind == "stdBrick"
@@ -439,6 +442,13 @@ def continuum_soil_tangent(tangent: SoilTangent, components: Int) -> ContinuumTa
 
 
 @fieldwise_init
+struct ContinuumPointSpring(Copyable, Movable):
+    var definition: UniMaterialDef
+    var state: UniMaterialState
+    var initial_stiffness: List[Float64]
+
+
+@fieldwise_init
 struct ContinuumElement(Copyable, Movable):
     var dofs: Int
     var components: Int
@@ -455,21 +465,59 @@ struct ContinuumElement(Copyable, Movable):
     var trial_force: List[Float64]
     var soil: Optional[ContinuumSoil]
     var stabilization: List[Float64]
+    var parallel_spring: Optional[ContinuumPointSpring]
 
     def is_nonlinear(self) -> Bool:
-        return Bool(self.drucker_prager) or Bool(self.soil)
+        return Bool(self.drucker_prager) or Bool(self.soil) or Bool(self.parallel_spring)
 
     def set_drucker_prager(mut self, definition: DruckerPragerDefinition):
         self.drucker_prager = definition
         self.committed.resize(len(self.strains), DruckerPragerHistory())
 
+    def set_parallel_spring(mut self, definition: UniMaterialDef):
+        self.parallel_spring = ContinuumPointSpring(
+            definition.copy(), UniMaterialState(definition), self.stiffness.copy()
+        )
+
     def commit(mut self):
+        if self.parallel_spring:
+            uniaxial_commit(self.parallel_spring.value().state)
         if self.soil:
             self.soil.value().commit()
         for p in range(len(self.trial)):
             self.committed[p] = self.trial[p].history
 
     def evaluate(mut self, u: List[Float64], tangent: Bool) -> List[Float64]:
+        if not self.parallel_spring:
+            return self.evaluate_continuum(u, tangent)
+        ref spring = self.parallel_spring.value()
+        var force: List[Float64]
+        if self.soil or self.drucker_prager:
+            force = self.evaluate_continuum(u, tangent)
+        else:
+            force = _zeros(self.dofs)
+            for i in range(self.dofs):
+                for j in range(self.dofs):
+                    force[i] += spring.initial_stiffness[i * self.dofs + j] * u[j]
+            if tangent:
+                self.stiffness = spring.initial_stiffness.copy()
+        ref B = self.strains[0]
+        var offset = 2 * self.dofs
+        var deformation = 0.0
+        for i in range(self.dofs):
+            deformation += B[offset + i] * u[i]
+        uniaxial_set_trial_strain(spring.definition, spring.state, deformation)
+        for i in range(self.dofs):
+            force[i] += B[offset + i] * spring.state.sig_t
+            if tangent:
+                for j in range(self.dofs):
+                    self.stiffness[i * self.dofs + j] += (
+                        B[offset + i] * spring.state.tangent_t * B[offset + j]
+                    )
+        self.trial_force = force.copy()
+        return force^
+
+    def evaluate_continuum(mut self, u: List[Float64], tangent: Bool) -> List[Float64]:
         if self.soil:
             return self.evaluate_soil(u, tangent)
         if not self.drucker_prager:
@@ -954,4 +1002,42 @@ def prepare_continuum(
         [],
         soil^,
         stabilization^,
+        None,
+    )
+
+
+def prepare_constitutive_point(
+    dofs: Int,
+    components: Int,
+    var strain_operator: List[Float64],
+    tangent: ContinuumTangent,
+    var soil: Optional[ContinuumSoil],
+) -> ContinuumElement:
+    var stiffness = _zeros(dofs * dofs)
+    _add_energy(stiffness, strain_operator, tangent, dofs, components, 1.0)
+    if soil:
+        ref material = soil.value()
+        if material.pimy:
+            material.independent.append(PressureIndependMultiYieldState(material.pimy.value()))
+        else:
+            material.dependent.append(PressureDependMultiYieldState(material.pdmy.value()))
+    var strains: List[List[Float64]] = []
+    strains.append(strain_operator^)
+    return ContinuumElement(
+        dofs,
+        components,
+        stiffness^,
+        [],
+        _zeros(dofs),
+        _zeros(dofs),
+        strains^,
+        tangent.copy(),
+        [1.0],
+        None,
+        [],
+        [],
+        [],
+        soil^,
+        [],
+        None,
     )

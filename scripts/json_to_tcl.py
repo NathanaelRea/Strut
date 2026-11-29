@@ -2258,6 +2258,21 @@ def main():
                 f.write(
                     "element CoupledZeroLength " + " ".join(map(str, values)) + "\n"
                 )
+            elif elem["type"] == "zeroLengthND":
+                n1, n2 = elem["nodes"]
+                values = [elem["id"], n1, n2, elem["material"]]
+                if "uniaxial_material" in elem:
+                    values.append(elem["uniaxial_material"])
+                orient = elem.get("orient")
+                if orient:
+                    values.extend(
+                        (
+                            "-orient",
+                            *orient.get("x", (1, 0, 0)),
+                            *orient.get("y", (0, 1, 0)),
+                        )
+                    )
+                f.write("element zeroLengthND " + " ".join(map(str, values)) + "\n")
             elif elem["type"] == "zeroLength":
                 n1, n2 = elem["nodes"]
                 mats = " ".join(str(mid) for mid in elem["materials"])

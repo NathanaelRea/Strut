@@ -122,6 +122,29 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** Reproduces the 2D strain and derivative independently.
 - **Tests:** `strut_parity_elem_mixed_beam_column_geom_2d`.
 
+## ZeroLengthND reads orientation rows past its 3×3 matrix
+
+- **Source:** `element/zeroLength/ZeroLengthND.cpp:1000–1017`, using
+  the column-major indexing in `matrix/Matrix.h:187–216`.
+- **Effect:** A 3D material with six components reads indices intended for
+  rows 3 through 5 from a matrix with three rows. The first two columns
+  alias the following column. The last column reads outside the matrix.
+- **Strut:** Reproduces the observed pinned-binary mapping by using those
+  aliased entries and zero for the three out-of-allocation values.
+- **Tests:** `strut_parity_elem_zero_length_nd_3d` rotates the element
+  and exercises the mapped stiffness under cyclic loading.
+
+## ZeroLengthND in 2D shares its third strain row with the optional spring
+
+- **Source:** `element/zeroLength/ZeroLengthND.cpp:1024–1041` and
+  `:1063–1074`.
+- **Effect:** The 2D uniaxial option replaces the third row's rotational
+  coefficient with zero. For an order-three plane-strain material, this
+  changes the ND shear mapping as well as defining the spring mapping.
+- **Strut:** Applies the same row to both material responses.
+- **Tests:** `strut_parity_elem_zero_length_nd_2d` uses a tilted orientation
+  and a cyclic uniaxial spring.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

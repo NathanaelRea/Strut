@@ -2268,6 +2268,36 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     _set_elem_dof(
                         elem, quad_up_displacement_dof(j) + d, node_dof_index(node, d + 1, ndf)
                     )
+        elif elem.type == "zeroLengthND":
+            if not ((ndm == 2 and ndf == 3) or (ndm == 3 and ndf == 6)):
+                abort("zeroLengthND requires 2D/3DOF or 3D/6DOF nodes")
+            if elem.material < 0 or elem.material >= len(typed_materials_by_id):
+                abort("zeroLengthND nD material not found")
+            ref material = typed_materials_by_id[elem.material]
+            if material.pimy_index >= 0 or material.pdmy_index >= 0:
+                if (
+                    material.soil_dimensions != ndm
+                    or material.type == "InitialStateAnalysisWrapper"
+                ):
+                    abort("zeroLengthND requires a soil material of the matching dimension")
+            elif not (
+                material.type == "ElasticIsotropic"
+                or (
+                    ndm == 3
+                    and (
+                        material.type == "ElasticCrossAnisotropic" or Bool(material.drucker_prager)
+                    )
+                )
+            ):
+                abort("unsupported zeroLengthND material: " + material.type)
+            if elem.material_1 >= 0 and (
+                elem.material_1 >= len(uniaxial_def_by_id)
+                or uniaxial_def_by_id[elem.material_1] < 0
+            ):
+                abort("zeroLengthND uniaxial material not found")
+            elem.formulation = "PlaneStrain" if ndm == 2 else ""
+            elem.dof_count = 2 * ndf
+            continuum_indices.append(i)
         elif elem.type_tag == ElementTypeTag.Continuum:
             if ndm != continuum_dimension(elem.type) or ndf != ndm:
                 abort(elem.type + " requires matching solid model dimensions")
@@ -3068,6 +3098,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         elem_dof_pool,
         shell_cache.pimy_definitions,
         shell_cache.pdmy_definitions,
+        uniaxial_defs,
+        uniaxial_def_by_id,
     )
     shell_cache.shell.prepare(
         shell_elem_indices,

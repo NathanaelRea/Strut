@@ -254,6 +254,15 @@ coordinate transformations support PDelta and Corotational response.
 Set `mixed_geom_nonlinear: true` for internal `-geomNonlinear` with elastic
 sections. The current implementation requires the default Rayleigh behavior.
 
+### zeroLengthND
+
+Use `{type: "zeroLengthND", id, nodes: [i, j], material}` with a compatible
+nD material. The element takes plane-strain material in 2D with three DOFs
+per node and three-dimensional material in 3D with six DOFs per node.
+Set `uniaxial_material` for Tcl's optional uniaxial tag. Set `orient.x`
+and `orient.y` for Tcl's six-value `-orient` option. The global force
+recorder reports both nodes' force vectors in DOF order.
+
 ## Harness Workflow
 
 1. JSON-authored cases use `scripts/json_to_tcl.py` to convert JSON models to deterministic Tcl when OpenSees reference generation is needed.

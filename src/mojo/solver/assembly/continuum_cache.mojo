@@ -1,3 +1,5 @@
+from elements.zero_length_nd import prepare_zero_length_nd
+from materials import UniMaterialDef
 from std.collections import List
 from elements.continuum import (
     ContinuumElement,
@@ -87,6 +89,8 @@ struct ContinuumAssemblyCache(Movable):
         dof_pool: List[Int],
         pimy: List[PressureIndependMultiYieldDef],
         pdmy: List[PressureDependMultiYieldDef],
+        uniaxial_defs: List[UniMaterialDef],
+        uniaxial_def_by_id: List[Int],
     ):
         if len(indices) == 0:
             return
@@ -105,6 +109,8 @@ struct ContinuumAssemblyCache(Movable):
             var components = (
                 3 if elem.dof_count == 2 * elem.node_count or elem.type == "quad3d" else 6
             )
+            if elem.type == "zeroLengthND":
+                components = 3 if elem.dof_count == 6 else 6
             if elem.type == "bbarQuad":
                 components = 6
             var tangent = isotropic_continuum_tangent(
@@ -137,9 +143,22 @@ struct ContinuumAssemblyCache(Movable):
             if elem.type == "Brick8N" or elem.type == "Brick27N":
                 body *= density
             self.index_by_element[i] = len(self.entries)
-            var solid = prepare_continuum(
-                elem.type, coords, elem.thickness, density, body, elem.quad_pressure, tangent, soil^
-            )
+            var solid: ContinuumElement
+            if elem.type == "zeroLengthND":
+                solid = prepare_zero_length_nd(elem, tangent, soil^)
+                if elem.material_1 >= 0:
+                    solid.set_parallel_spring(uniaxial_defs[uniaxial_def_by_id[elem.material_1]])
+            else:
+                solid = prepare_continuum(
+                    elem.type,
+                    coords,
+                    elem.thickness,
+                    density,
+                    body,
+                    elem.quad_pressure,
+                    tangent,
+                    soil^,
+                )
             if mat.drucker_prager:
                 solid.set_drucker_prager(mat.drucker_prager.value())
             if solid.is_nonlinear():
@@ -258,6 +277,24 @@ struct ContinuumAssemblyCache(Movable):
                 for a in range(dofs):
                     for b in range(dofs):
                         K[entry.dofs[a]][entry.dofs[b]] += entry.element.stiffness[a * dofs + b]
+
+    def add_zero_length_nd_stiffness(
+        self,
+        elements: List[ElementInput],
+        free_offsets: List[Int],
+        free_pool: List[Int],
+        mut sink: SparseAssembler,
+    ):
+        for i in range(len(self.entries)):
+            ref entry = self.entries[i]
+            if elements[entry.index].type == "zeroLengthND":
+                sink.add_element_matrix_flat(
+                    entry.index,
+                    free_pool,
+                    free_offsets[entry.index],
+                    entry.element.dofs,
+                    entry.element.stiffness,
+                )
 
     def accumulate_lumped_mass(self, mut mass: List[Float64], mut rayleigh: List[Float64]):
         for i in range(len(self.entries)):
