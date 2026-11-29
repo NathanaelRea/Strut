@@ -184,6 +184,22 @@ OPEN_SEES_COMMAND_ALIASES = {
 }
 
 
+_TRANSIENT_INTEGRATOR_ARGUMENTS = {
+    "HHT": (("alpha_f",), ("alpha_f", "gamma", "beta")),
+    # OpenSees passes the last two Tcl arguments straight to its beta, gamma constructor.
+    "GeneralizedAlpha": (
+        ("alpha_m", "alpha_f"),
+        ("alpha_m", "alpha_f", "beta", "gamma"),
+    ),
+    "TRBDF2": ((),),
+    "Bathe": ((),),
+    "BackwardEuler": ((), ("option",)),
+    "Houbolt": ((),),
+    "WilsonTheta": (("theta",),),
+    "Collocation": (("theta",), ("theta", "beta", "gamma")),
+}
+
+
 _SUPPORTED_SYSTEM_NAMES = frozenset(
     {
         "BandGeneral",
@@ -6493,15 +6509,47 @@ class TclStrutBuilder:
             self.integrator = integrator
             return ""
         if args[0] == "Newmark":
-            if len(args) != 3:
-                raise self._error("Newmark expects gamma and beta", "integrator", args)
-            self.integrator = {
+            if len(args) not in {3, 5}:
+                raise self._error(
+                    "Newmark expects gamma beta ?-form D|V|A?", "integrator", args
+                )
+            integrator = {
                 "type": "Newmark",
                 "gamma": float(args[1]),
                 "beta": float(args[2]),
             }
+            if len(args) == 5:
+                if args[3] != "-form" or args[4][:1].upper() not in {"D", "V", "A"}:
+                    raise self._error("Newmark expects -form D|V|A", "integrator", args)
+                form = args[4][0].upper()
+                if form != "D":
+                    integrator["form"] = form
+            self.integrator = integrator
             self.transient_eigen_initialized = False
             return ""
+        if args[0] in _TRANSIENT_INTEGRATOR_ARGUMENTS:
+            variants = _TRANSIENT_INTEGRATOR_ARGUMENTS[args[0]]
+            values = args[1:]
+            for keys in variants:
+                if len(keys) == len(values):
+                    try:
+                        params = {
+                            key: int(value) if key == "option" else float(value)
+                            for key, value in zip(keys, values, strict=True)
+                        }
+                    except ValueError as exc:
+                        raise self._error(
+                            f"invalid {args[0]} integrator arguments",
+                            "integrator",
+                            args,
+                        ) from exc
+                    self.integrator = {"type": args[0], **params}
+                    self.transient_eigen_initialized = False
+                    return ""
+            expected = " or ".join(
+                " ".join(keys) or "no arguments" for keys in variants
+            )
+            raise self._error(f"{args[0]} expects {expected}", "integrator", args)
         if args[0] == "HSConstraint":
             if not 2 <= len(args) <= 5:
                 raise self._error(
@@ -6863,10 +6911,18 @@ class TclStrutBuilder:
                 raise self._error(
                     "transient analyze expects `analyze steps dt`", "analyze", args
                 )
-            if self.integrator is None or self.integrator.get("type") != "Newmark":
+            if self.integrator is None or self.integrator["type"] not in {
+                "Newmark",
+                *_TRANSIENT_INTEGRATOR_ARGUMENTS,
+            }:
                 raise self._error(
-                    "transient analysis requires Newmark", "analyze", args
+                    "transient analysis requires a transient integrator",
+                    "analyze",
+                    args,
                 )
+            standard_newmark = (
+                self.integrator["type"] == "Newmark" and "form" not in self.integrator
+            )
             stage = {
                 "analysis": {
                     "type": "transient_linear"
@@ -6914,7 +6970,9 @@ class TclStrutBuilder:
                 stage["pattern"] = {"type": "None"}
                 stage["loads"] = []
                 stage["element_loads"] = []
-            if self.algorithm_name and self.algorithm_name != "Linear":
+            if self.algorithm_name and (
+                self.algorithm_name != "Linear" or not standard_newmark
+            ):
                 stage["analysis"]["algorithm"] = self.algorithm_name
             if self.algorithm_options is not None:
                 stage["analysis"]["algorithm_options"] = dict(self.algorithm_options)

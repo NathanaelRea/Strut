@@ -54,6 +54,7 @@ from solver.run_case.analysis.transient_nonlinear import run_transient_nonlinear
 from solver.run_case.analysis.modal_eigen import run_modal_eigen
 from solver.run_case.input_types import (
     AnalysisInput,
+    uses_default_newmark,
     CaseInput,
     ElementLoadInput,
     ElementInput,
@@ -729,15 +730,19 @@ def run_case_input(
         else:
             abort("unsupported static_nonlinear integrator: " + integrator_type)
     elif (
-        analysis_type_tag == AnalysisTypeTag.TransientLinear
-        or (
-            analysis_type_tag == AnalysisTypeTag.TransientNonlinear
-            and supports_linear_transient_fast_path
-            and len(analysis.supplemental.support_motions) == 0
-            and analysis.constraints_tag != ConstraintHandlerTag.Penalty
-            and len(analysis.supplemental.modal_damping) == 0
+        (
+            analysis_type_tag == AnalysisTypeTag.TransientLinear
+            or (
+                analysis_type_tag == AnalysisTypeTag.TransientNonlinear
+                and supports_linear_transient_fast_path
+                and len(analysis.supplemental.support_motions) == 0
+                and analysis.constraints_tag != ConstraintHandlerTag.Penalty
+                and len(analysis.supplemental.modal_damping) == 0
+            )
         )
-    ) and not rayleigh.has_regional_damping():
+        and not rayleigh.has_regional_damping()
+        and uses_default_newmark(analysis)
+    ):
         run_transient_linear(
             analysis,
             transient_state,
@@ -841,7 +846,8 @@ def run_case_input(
             step_result,
         )
     elif analysis_type_tag == AnalysisTypeTag.TransientNonlinear or (
-        analysis_type_tag == AnalysisTypeTag.TransientLinear and rayleigh.has_regional_damping()
+        analysis_type_tag == AnalysisTypeTag.TransientLinear
+        and (rayleigh.has_regional_damping() or not uses_default_newmark(analysis))
     ):
         var penalty_sp = _build_penalty_sp(
             state.penalty_sp_dofs, root_sp_constraints, id_to_index, typed_nodes, ndf
@@ -1807,15 +1813,19 @@ def run_case_input(
                 else:
                     abort("unsupported static_nonlinear integrator: " + stage_integrator_type)
             elif (
-                stage_type_tag == AnalysisTypeTag.TransientLinear
-                or (
-                    stage_type_tag == AnalysisTypeTag.TransientNonlinear
-                    and supports_linear_transient_fast_path
-                    and len(stage_analysis.supplemental.support_motions) == 0
-                    and not stage_is_penalty
-                    and len(stage_analysis.supplemental.modal_damping) == 0
+                (
+                    stage_type_tag == AnalysisTypeTag.TransientLinear
+                    or (
+                        stage_type_tag == AnalysisTypeTag.TransientNonlinear
+                        and supports_linear_transient_fast_path
+                        and len(stage_analysis.supplemental.support_motions) == 0
+                        and not stage_is_penalty
+                        and len(stage_analysis.supplemental.modal_damping) == 0
+                    )
                 )
-            ) and not stage_rayleigh.has_regional_damping():
+                and not stage_rayleigh.has_regional_damping()
+                and uses_default_newmark(stage_analysis)
+            ):
                 run_transient_linear(
                     stage_analysis,
                     transient_state,
@@ -1933,7 +1943,10 @@ def run_case_input(
                         )
             elif stage_type_tag == AnalysisTypeTag.TransientNonlinear or (
                 stage_type_tag == AnalysisTypeTag.TransientLinear
-                and stage_rayleigh.has_regional_damping()
+                and (
+                    stage_rayleigh.has_regional_damping()
+                    or not uses_default_newmark(stage_analysis)
+                )
             ):
                 var penalty_sp = _build_penalty_sp(
                     state.penalty_sp_dofs, stage_sp_constraints, id_to_index, typed_nodes, ndf

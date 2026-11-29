@@ -92,6 +92,13 @@ struct IntegratorTypeTag:
     comptime DisplacementControl = 2
     comptime Newmark = 3
     comptime HSConstraint = 4
+    comptime HHT = 5
+    comptime GeneralizedAlpha = 6
+    comptime TRBDF2 = 7
+    comptime BackwardEuler = 8
+    comptime Houbolt = 9
+    comptime WilsonTheta = 10
+    comptime Collocation = 11
 
 
 struct PatternTypeTag:

@@ -3410,3 +3410,77 @@ analyze 1 0.25
     assert [
         float(value) for value in (output / "accel_node1.out").read_text().split()
     ] == [32.0, 600.0, 14.0]
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        (
+            "Newmark 0.5 0 -form acceleration",
+            {"type": "Newmark", "gamma": 0.5, "beta": 0.0, "form": "A"},
+        ),
+        (
+            "Newmark 0.6 0.3 -form V",
+            {"type": "Newmark", "gamma": 0.6, "beta": 0.3, "form": "V"},
+        ),
+        ("HHT 0.8", {"type": "HHT", "alpha_f": 0.8}),
+        ("HHT 0.8 0.7 0.3", {"type": "HHT", "alpha_f": 0.8, "gamma": 0.7, "beta": 0.3}),
+        (
+            "GeneralizedAlpha 0.9 0.8 0.3 0.6",
+            {
+                "type": "GeneralizedAlpha",
+                "alpha_m": 0.9,
+                "alpha_f": 0.8,
+                "beta": 0.3,
+                "gamma": 0.6,
+            },
+        ),
+        ("TRBDF2", {"type": "TRBDF2"}),
+        ("Bathe", {"type": "Bathe"}),
+        ("BackwardEuler 1", {"type": "BackwardEuler", "option": 1}),
+        ("Houbolt", {"type": "Houbolt"}),
+        ("WilsonTheta 1.4", {"type": "WilsonTheta", "theta": 1.4}),
+        (
+            "Collocation 1.1 0.32 0.6",
+            {"type": "Collocation", "theta": 1.1, "beta": 0.32, "gamma": 0.6},
+        ),
+    ],
+)
+def test_convert_transient_integrator(tmp_path: Path, command: str, expected: dict):
+    script = tmp_path / "integrator.tcl"
+    script.write_text(
+        f"""model BasicBuilder -ndm 2 -ndf 2
+node 1 0 0
+timeSeries Linear 1
+pattern Plain 1 1 {{ load 1 1 0 }}
+algorithm Linear
+integrator {command}
+analysis Transient
+analyze 2 0.01
+""",
+        encoding="utf-8",
+    )
+    case = tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+    analysis = case["analysis"]["stages"][0]["analysis"]
+    assert analysis["type"] == "transient_linear"
+    assert analysis["algorithm"] == "Linear"
+    assert analysis["integrator"] == expected
+
+
+@pytest.mark.parametrize(
+    ("command", "message"),
+    [
+        ("Newmark 0.5 0.25 -form x", "Newmark expects -form"),
+        ("HHT 0.8 0.6", "HHT expects"),
+        ("GeneralizedAlpha x 0.8", "invalid GeneralizedAlpha integrator arguments"),
+        ("BackwardEuler 0.5", "invalid BackwardEuler integrator arguments"),
+        ("Bathe 0.01", "Bathe expects no arguments"),
+    ],
+)
+def test_reject_invalid_transient_integrator(
+    tmp_path: Path, command: str, message: str
+):
+    script = tmp_path / "integrator.tcl"
+    script.write_text(f"integrator {command}\n", encoding="utf-8")
+    with pytest.raises(tcl_to_strut.TclToStrutError, match=message):
+        tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)

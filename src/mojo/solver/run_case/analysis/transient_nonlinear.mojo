@@ -12,6 +12,7 @@ from solver.assembly.shell_mass import (
     shell_excitation_mass,
 )
 from solver.run_case.analysis.transient_state import TransientState
+from solver.run_case.analysis.transient_integrator import TransientIntegrator
 from std.algorithm import vectorize
 from std.collections import Dict, List
 from elements import (
@@ -97,6 +98,7 @@ from solver.simd_indexed import (
 )
 from solver.run_case.input_types import (
     AnalysisInput,
+    uses_default_newmark,
     DampingInput,
     ElementLoadInput,
     ElementInput,
@@ -160,7 +162,7 @@ from tag_types import (
     ConstraintHandlerTag,
     NumbererTag,
     ElementTypeTag,
-    IntegratorTypeTag,
+    AnalysisTypeTag,
     NonlinearAlgorithmMode,
     NonlinearTestTypeTag,
     PatternTypeTag,
@@ -966,7 +968,7 @@ def _update_post_step_newmark_simd(
 def _transient_nonlinear_algorithm_mode(
     algorithm_tag: Int, algorithm: String, label: String
 ) -> Int:
-    if algorithm_tag == AnalysisAlgorithmTag.Newton:
+    if algorithm_tag == AnalysisAlgorithmTag.Newton or algorithm == "Linear":
         return NonlinearAlgorithmMode.Newton
     if algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton:
         return NonlinearAlgorithmMode.ModifiedNewton
@@ -1407,14 +1409,13 @@ def run_transient_nonlinear(
     var primary_line_search_eta = retry_line_search_etas[0]
     var primary_krylov_max_dim = default_krylov_max_dim(retry_krylov_max_dims[0])
 
-    var integrator_tag = analysis.integrator_tag
-    if integrator_tag == IntegratorTypeTag.Unknown:
-        integrator_tag = IntegratorTypeTag.Newmark
-    if integrator_tag != IntegratorTypeTag.Newmark:
-        abort("transient_nonlinear only supports Newmark integrator")
+    var standard_newmark = uses_default_newmark(analysis)
+    var one_correction = not standard_newmark and (
+        analysis.type_tag == AnalysisTypeTag.TransientLinear or analysis.algorithm == "Linear"
+    )
     var gamma = analysis.integrator_gamma
     var beta = analysis.integrator_beta
-    if beta <= 0.0:
+    if standard_newmark and beta <= 0.0:
         abort("Newmark beta must be > 0")
 
     var use_penalty = analysis.constraints_tag == ConstraintHandlerTag.Penalty
@@ -1429,7 +1430,9 @@ def run_transient_nonlinear(
             has_viscous_damper = True
             break
 
-    var incremental_newmark = has_viscous_damper or has_soil_materials or (ndm == 3 and ndf == 6)
+    var incremental_newmark = not standard_newmark or (
+        has_viscous_damper or has_soil_materials or (ndm == 3 and ndf == 6)
+    )
     var use_opensees_numbering = (
         has_coupled_elements or has_soil_materials
     ) and analysis.numberer_tag == NumbererTag.RCM
@@ -1700,6 +1703,10 @@ def run_transient_nonlinear(
     var a1 = gamma / (beta * dt)
     var a2 = 1.0 / (beta * dt)
     var a3 = 1.0 / (2.0 * beta) - 1.0
+    var integration = TransientIntegrator(analysis, free_count)
+    var tangent_u = 1.0
+    var tangent_v = a1
+    var tangent_a = a0
     var beta_sum = rayleigh_beta_k + rayleigh_beta_k_init + rayleigh_beta_k_comm
     var need_comm_tangent = rayleigh_beta_k_comm != 0.0
     var need_link_rayleigh_filter = beta_sum != 0.0 and _has_nonparticipating_link_for_rayleigh(
@@ -2332,9 +2339,14 @@ def run_transient_nonlinear(
         copy_float64_contiguous(u_n, u_f, free_count)
         copy_float64_contiguous(v_n, v_f, free_count)
         copy_float64_contiguous(a_n, a_f, free_count)
-        # Displacement-form Newmark starts with the committed displacement.
-        # The trial acceleration and velocity follow from that displacement.
-        copy_float64_contiguous(u_f, u_n, free_count)
+        if standard_newmark:
+            copy_float64_contiguous(u_f, u_n, free_count)
+        else:
+            integration.predict(u_n, v_n, a_n, u_f, v_trial, a_trial)
+            var coefficients = integration.tangent()
+            tangent_u = coefficients[0]
+            tangent_v = coefficients[1]
+            tangent_a = coefficients[2]
         _scatter_free_vector_to_full(free, u_f, u)
         if has_transformation_mpc:
             if do_profile:
@@ -2371,7 +2383,7 @@ def run_transient_nonlinear(
             _copy_uniaxial_states(uniaxial_states_base, uniaxial_states)
 
         var committed_time = t
-        t += dt
+        t += dt if standard_newmark else integration.time_fraction * dt
         if len(mats.supports.dofs) > 0:
             mats.supports.update(t, time_series, time_series_values, time_series_times)
             if not use_penalty:
@@ -2542,7 +2554,10 @@ def run_transient_nonlinear(
             var broyden_prev_residual: List[Float64] = []
             var has_broyden_prev_residual = False
             krylov_history.reset()
-            if incremental_newmark:
+            if not standard_newmark:
+                if attempt > 0:
+                    integration.predict(u_n, v_n, a_n, u_f, v_trial, a_trial)
+            elif incremental_newmark:
                 for i in range(free_count):
                     a_trial[i] = -a3 * a_n[i] - a2 * v_n[i]
                     v_trial[i] = (1.0 - gamma / beta) * v_n[i] + dt * (
@@ -2881,6 +2896,8 @@ def run_transient_nonlinear(
                     swap(a_trial, predictor_a)
                 if (
                     attempt_test_mode == 2
+                    and not one_correction
+                    and (standard_newmark or iteration > 0)
                     and not bfgs
                     and (not broyden or len(broyden_history_z) > 0)
                 ):
@@ -2931,7 +2948,9 @@ def run_transient_nonlinear(
                             frame_factorize,
                             solve_start_us,
                         )
-                    mats.load_effective(backend, a0, a1, has_zero_length_dampers)
+                    mats.load_effective(
+                        backend, tangent_a, tangent_v, has_zero_length_dampers, tangent_u
+                    )
                     if not try_factorize_loaded(backend, runtime_metrics):
                         break
                     k_eff_initialized = True
@@ -2966,14 +2985,16 @@ def run_transient_nonlinear(
                         if attempt_algorithm_tag == AnalysisAlgorithmTag.BFGSSecant:
                             mats.k_effective.resize(len(secant_mass), 0.0)
                             for slot in range(len(secant_mass)):
-                                var value = a1 * (rayleigh_alpha_m * secant_mass[slot])
-                                value += a0 * secant_mass[slot]
+                                var value = tangent_v * (rayleigh_alpha_m * secant_mass[slot])
+                                value += tangent_a * secant_mass[slot]
                                 if len(mats.penalty.stiffness) > 0:
                                     value += mats.penalty.stiffness[slot]
                                 mats.k_effective[slot] = value
                             load_pattern_values(backend, mats.pattern, mats.k_effective)
                         else:
-                            mats.load_effective(backend, a0, a1, has_zero_length_dampers)
+                            mats.load_effective(
+                                backend, tangent_a, tangent_v, has_zero_length_dampers, tangent_u
+                            )
                         if not try_factorize_loaded(backend, runtime_metrics):
                             break
                         k_eff_initialized = True
@@ -3100,11 +3121,26 @@ def run_transient_nonlinear(
                 var disp_incr_norm = sqrt(sum_sq_float64_contiguous(test_update, free_count))
                 var energy_incr = 0.0
 
-                for i in range(free_count):
-                    u_f[i] += du_f[i]
-                    if incremental_newmark:
-                        v_trial[i] += a1 * du_f[i]
-                        a_trial[i] += a0 * du_f[i]
+                if standard_newmark:
+                    for i in range(free_count):
+                        u_f[i] += du_f[i]
+                        if incremental_newmark:
+                            v_trial[i] += a1 * du_f[i]
+                            a_trial[i] += a0 * du_f[i]
+                else:
+                    integration.apply_correction(du_f, 1.0, u_f, v_trial, a_trial)
+                if one_correction:
+                    reaction_internal_current = False
+                    converged = True
+                    if do_profile and not iter_closed:
+                        _append_event(
+                            events,
+                            events_need_comma,
+                            "C",
+                            frame_nonlinear_iter,
+                            (Int(perf_counter_ns()) - t0) // 1000,
+                        )
+                    break
                 _scatter_free_vector_to_full(free, u_f, u)
                 if has_transformation_mpc:
                     if do_profile:
@@ -3285,12 +3321,15 @@ def run_transient_nonlinear(
                             if eta == eta_prev:
                                 break
                             var delta_eta = eta - eta_prev
-                            for i in range(free_count):
-                                var delta = delta_eta * du_f[i]
-                                u_f[i] += delta
-                                if incremental_newmark:
-                                    v_trial[i] += a1 * delta
-                                    a_trial[i] += a0 * delta
+                            if standard_newmark:
+                                for i in range(free_count):
+                                    var delta = delta_eta * du_f[i]
+                                    u_f[i] += delta
+                                    if incremental_newmark:
+                                        v_trial[i] += a1 * delta
+                                        a_trial[i] += a0 * delta
+                            else:
+                                integration.apply_correction(du_f, delta_eta, u_f, v_trial, a_trial)
                             _scatter_free_vector_to_full(free, u_f, u)
                             if has_transformation_mpc:
                                 _enforce_mpc_values(
@@ -3519,6 +3558,9 @@ def run_transient_nonlinear(
                 + ")"
             )
 
+        if not standard_newmark:
+            integration.commit(u_n, v_n, a_n, u_f, v_trial, a_trial)
+            reaction_internal_current = False
         if incremental_newmark:
             copy_float64_contiguous(v_f, v_trial, free_count)
             copy_float64_contiguous(a_f, a_trial, free_count)
@@ -3576,7 +3618,8 @@ def run_transient_nonlinear(
                 )
 
         if (
-            need_comm_tangent
+            not standard_newmark
+            or need_comm_tangent
             or has_viscous_damper
             or has_soil_materials
             or len(shell_cache.continuum.nonlinear) > 0
@@ -3722,6 +3765,8 @@ def run_transient_nonlinear(
             )
         if len(mats.updating_shell_masses) > 0:
             _update_nonlinear_shell_mass(mats, shell_cache, u)
+        if not standard_newmark:
+            t += (1.0 - integration.time_fraction) * dt
         _uniaxial_commit_active_states(uniaxial_states, elem_uniaxial_state_ids)
         shell_cache.commit()
         force_beam_column3d_scratch.commit_corotational()

@@ -226,6 +226,7 @@ struct TransientSparseMatrices(Movable):
         a0: Float64,
         a1: Float64,
         include_zero_length_damp: Bool,
+        stiffness_scale: Float64 = 1.0,
     ):
         """Form K_eff slot-wise and load it into the solver backend."""
         var nnz = self.pattern.nnz()
@@ -234,9 +235,9 @@ struct TransientSparseMatrices(Movable):
         if len(self.k_tangent) != nnz or len(self.mass) != nnz:
             abort("transient sparse matrices not initialized")
         for s in range(nnz):
-            var value = self.k_tangent[s]
+            var value = stiffness_scale * self.k_tangent[s]
             if include_zero_length_damp:
-                value += self.k_zero_length_damp[s]
+                value += stiffness_scale * self.k_zero_length_damp[s]
             if self.has_effective_damping:
                 value += a1 * self.damping_value(s)
             value += a0 * self.mass[s]

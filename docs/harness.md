@@ -96,9 +96,13 @@ Minimum required fields (v1.0):
     - optional fallback controls:
       - `fallback_algorithm: "Newton" | "ModifiedNewton" | "ModifiedNewtonInitial"`
       - `fallback_test_type`, `fallback_tol`, `fallback_rel_tol`, `fallback_max_iters`
-  - `transient_linear` requires `dt > 0` and supports `integrator: { type: "Newmark", gamma?, beta? }`
+  - Both transient analysis types require `dt > 0`. `transient_linear` applies one correction per step.
+  - Transient integrator options
+    - `{ type: "Newmark", gamma?, beta?, form?: "D" | "V" | "A" }`. The default is displacement form.
+    - `{ type: "HHT", alpha_f, gamma?, beta? }` and `{ type: "GeneralizedAlpha", alpha_m, alpha_f, gamma?, beta? }`. Canonical JSON names the coefficients. The OpenSees 3.8.0 Tcl parser passes GeneralizedAlpha's optional coefficients in beta, gamma order.
+    - `{ type: "TRBDF2" | "Bathe" | "Houbolt" }` and `{ type: "BackwardEuler", option?: 0 | 1 }`. Bathe is a Tcl alias for TRBDF2. BackwardEuler option 1 uses two-point acceleration.
+    - `{ type: "WilsonTheta", theta }` and `{ type: "Collocation", theta, beta?, gamma? }`.
   - `transient_nonlinear` requires `dt > 0` and supports:
-    - `integrator: { type: "Newmark", gamma?, beta? }`
     - `algorithm`: accepts the same algorithms as `static_nonlinear`
     - `test_type: "NormUnbalance"` (default), `"NormDispIncr"`, `"NormUnbalance"`, or `"EnergyIncr"`
     - optional fallback controls:

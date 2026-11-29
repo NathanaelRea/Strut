@@ -942,6 +942,11 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
     var displacement_limit: Optional[Float64]
     var integrator_gamma: Float64
     var integrator_beta: Float64
+    var integrator_form: String
+    var integrator_alpha_f: Float64
+    var integrator_alpha_m: Float64
+    var integrator_theta: Float64
+    var integrator_euler_option: Int
     var integrator_num_iter: Int
     var has_integrator_num_iter: Bool
     var integrator_step: Float64
@@ -1015,6 +1020,11 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
         self.displacement_limit = None
         self.integrator_gamma = 0.5
         self.integrator_beta = 0.25
+        self.integrator_form = "D"
+        self.integrator_alpha_f = 1.0
+        self.integrator_alpha_m = 1.0
+        self.integrator_theta = 1.0
+        self.integrator_euler_option = 0
         self.integrator_num_iter = 1
         self.has_integrator_num_iter = False
         self.integrator_step = 1.0
@@ -1872,7 +1882,28 @@ def integrator_type_tag(integrator_name: String) -> Int:
         return IntegratorTypeTag.HSConstraint
     if integrator_name == "Newmark":
         return IntegratorTypeTag.Newmark
+    if integrator_name == "HHT":
+        return IntegratorTypeTag.HHT
+    if integrator_name == "GeneralizedAlpha":
+        return IntegratorTypeTag.GeneralizedAlpha
+    if integrator_name == "TRBDF2" or integrator_name == "Bathe":
+        return IntegratorTypeTag.TRBDF2
+    if integrator_name == "BackwardEuler":
+        return IntegratorTypeTag.BackwardEuler
+    if integrator_name == "Houbolt":
+        return IntegratorTypeTag.Houbolt
+    if integrator_name == "WilsonTheta":
+        return IntegratorTypeTag.WilsonTheta
+    if integrator_name == "Collocation":
+        return IntegratorTypeTag.Collocation
     return IntegratorTypeTag.Unknown
+
+
+def uses_default_newmark(analysis: AnalysisInput) -> Bool:
+    return (
+        analysis.integrator_tag == IntegratorTypeTag.Unknown
+        or analysis.integrator_tag == IntegratorTypeTag.Newmark
+    ) and analysis.integrator_form == "D"
 
 
 def pattern_type_tag(type_name: String) -> Int:
@@ -2554,8 +2585,37 @@ def parse_analysis_input_from_native(
         doc, integrator_index, "type", default_integrator_type
     )
     analysis.integrator_tag = integrator_type_tag(analysis.integrator_type)
-    analysis.integrator_gamma = _json_get_float(doc, integrator_index, "gamma", 0.5)
-    analysis.integrator_beta = _json_get_float(doc, integrator_index, "beta", 0.25)
+    analysis.integrator_form = _json_get_string(doc, integrator_index, "form", "D")
+    analysis.integrator_alpha_f = _json_get_float(doc, integrator_index, "alpha_f", 1.0)
+    analysis.integrator_alpha_m = _json_get_float(doc, integrator_index, "alpha_m", 1.0)
+    analysis.integrator_theta = _json_get_float(doc, integrator_index, "theta", 1.0)
+    analysis.integrator_euler_option = _json_get_int(doc, integrator_index, "option", 0)
+    var default_gamma = 0.5
+    var default_beta = 0.25
+    if (
+        analysis.integrator_tag == IntegratorTypeTag.HHT
+        or analysis.integrator_tag == IntegratorTypeTag.GeneralizedAlpha
+    ):
+        var alpha_difference = analysis.integrator_alpha_m - analysis.integrator_alpha_f
+        default_gamma = 0.5 + alpha_difference
+        var beta_base = 1.0 + alpha_difference
+        default_beta = 0.25 * beta_base * beta_base
+    elif analysis.integrator_tag == IntegratorTypeTag.Collocation:
+        var theta = analysis.integrator_theta
+        default_beta = (
+            -6.018722044382699e2 * theta**9.0
+            + 6.618777151634235e3 * theta**8.0
+            - 3.231561059595987e4 * theta**7.0
+            + 9.195359004558867e4 * theta**6.0
+            - 1.680788908312227e5 * theta**5.0
+            + 2.047005794710718e5 * theta**4.0
+            - 1.661421563528177e5 * theta**3.0
+            + 8.667950092619179e4 * theta**2.0
+            - 2.638652989051994e4 * theta
+            + 3.572862280471971e3
+        )
+    analysis.integrator_gamma = _json_get_float(doc, integrator_index, "gamma", default_gamma)
+    analysis.integrator_beta = _json_get_float(doc, integrator_index, "beta", default_beta)
     analysis.has_integrator_num_iter = _json_has_key(
         doc, integrator_index, "num_iter"
     ) or _json_has_key(doc, integrator_index, "numIter")
