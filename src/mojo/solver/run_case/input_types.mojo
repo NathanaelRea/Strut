@@ -1838,6 +1838,8 @@ def analysis_algorithm_tag(algorithm_name: String) -> Int:
         return AnalysisAlgorithmTag.ModifiedNewtonInitial
     if algorithm_name == "Broyden":
         return AnalysisAlgorithmTag.Broyden
+    if algorithm_name == "BFGS":
+        return AnalysisAlgorithmTag.BFGS
     if algorithm_name == "NewtonLineSearch":
         return AnalysisAlgorithmTag.NewtonLineSearch
     if algorithm_name == "KrylovNewton":
@@ -2149,6 +2151,19 @@ def _json_get_array_item(
     return doc.array_item(array_index, item_index)
 
 
+def _algorithm_options_tag(doc: JsonDocument, tag: Int, options_index: Int) raises -> Int:
+    if tag != AnalysisAlgorithmTag.BFGS:
+        return tag
+    var tangent = _json_get_string(doc, options_index, "tangent", "current")
+    if tangent == "initial":
+        return AnalysisAlgorithmTag.BFGSInitial
+    if tangent == "secant":
+        return AnalysisAlgorithmTag.BFGSSecant
+    if tangent != "current":
+        abort("unsupported BFGS tangent: " + tangent)
+    return tag
+
+
 def _relative_disp_test_options(
     doc: JsonDocument, index: Int, defaults: RelativeNormDispIncrOptions
 ) raises -> RelativeNormDispIncrOptions:
@@ -2456,14 +2471,21 @@ def parse_analysis_input_from_native(
     analysis.start_time = _json_get_float(doc, analysis_index, "start_time", 0.0)
     analysis.has_start_time = _json_has_key(doc, analysis_index, "start_time")
     analysis.algorithm = _json_get_string(doc, analysis_index, "algorithm", "Newton")
-    analysis.algorithm_tag = analysis_algorithm_tag(analysis.algorithm)
+    analysis.algorithm_tag = _algorithm_options_tag(
+        doc,
+        analysis_algorithm_tag(analysis.algorithm),
+        _json_key(doc, analysis_index, "algorithm_options"),
+    )
     analysis.max_iters = _json_get_int(doc, analysis_index, "max_iters", 20)
     analysis.tol = _json_get_float(doc, analysis_index, "tol", 1.0e-10)
     if _json_has_key(doc, analysis_index, "rel_tol"):
         abort("analysis rel_tol is unsupported")
     analysis.test_type = _json_get_string(doc, analysis_index, "test_type", "NormUnbalance")
     analysis.test_type_tag = nonlinear_test_type_tag(analysis.test_type)
-    if analysis.test_type_tag == NonlinearTestTypeTag.RelativeNormDispIncr:
+    if (
+        analysis.test_type_tag == NonlinearTestTypeTag.RelativeNormDispIncr
+        or analysis.algorithm == "BFGS"
+    ):
         analysis.relative_disp_test = _relative_disp_test_options(
             doc, analysis_index, analysis.relative_disp_test
         )
@@ -2626,13 +2648,22 @@ def parse_analysis_input_from_native(
             attempt.algorithm = _json_get_string(
                 doc, attempt_index, "algorithm", analysis.algorithm
             )
-            attempt.algorithm_tag = analysis_algorithm_tag(attempt.algorithm)
+            attempt.algorithm_tag = _algorithm_options_tag(
+                doc, analysis_algorithm_tag(attempt.algorithm), attempt_algorithm_options_index
+            )
             attempt.broyden_count = _json_get_int(
                 doc,
                 attempt_index,
                 "broyden_count",
                 _json_get_int(doc, attempt_algorithm_options_index, "max_iters", 0),
             )
+            if attempt.algorithm == "BFGS":
+                attempt.broyden_count = _json_get_int(
+                    doc,
+                    attempt_index,
+                    "bfgs_count",
+                    _json_get_int(doc, attempt_algorithm_options_index, "max_iters", -1),
+                )
             attempt.line_search_eta = _json_get_float(
                 doc,
                 attempt_index,
@@ -2649,7 +2680,10 @@ def parse_analysis_input_from_native(
                 doc, attempt_index, "test_type", analysis.test_type
             )
             attempt.test_type_tag = nonlinear_test_type_tag(attempt.test_type)
-            if attempt.test_type_tag == NonlinearTestTypeTag.RelativeNormDispIncr:
+            if (
+                attempt.test_type_tag == NonlinearTestTypeTag.RelativeNormDispIncr
+                or attempt.algorithm == "BFGS"
+            ):
                 attempt.relative_disp_test = _relative_disp_test_options(
                     doc, attempt_index, analysis.relative_disp_test
                 )
@@ -2667,6 +2701,13 @@ def parse_analysis_input_from_native(
     primary_attempt.broyden_count = _json_get_int(
         doc, primary_algorithm_options_index, "max_iters", 0
     )
+    if analysis.algorithm == "BFGS":
+        primary_attempt.broyden_count = _json_get_int(
+            doc,
+            analysis_index,
+            "bfgs_count",
+            _json_get_int(doc, primary_algorithm_options_index, "max_iters", -1),
+        )
     primary_attempt.line_search_eta = _json_get_float(
         doc, primary_algorithm_options_index, "alpha", 1.0
     )

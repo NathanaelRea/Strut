@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_analysis_algo_bfgs_newmark",
+  "entry_tcl": "tests/fixtures/strut_parity/analysis_bfgs_newmark.tcl",
+  "tcl_source_version": "3.8.0",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true
+}

@@ -109,6 +109,9 @@ struct AnalysisAlgorithmTag:
     comptime Broyden = 4
     comptime NewtonLineSearch = 5
     comptime KrylovNewton = 6
+    comptime BFGS = 7
+    comptime BFGSInitial = 8
+    comptime BFGSSecant = 9
 
 
 struct NonlinearTestTypeTag:
