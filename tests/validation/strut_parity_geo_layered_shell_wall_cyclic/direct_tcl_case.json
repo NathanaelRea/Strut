@@ -7,5 +7,5 @@
   "parity_tolerance": {},
   "parity_tolerance_by_category": {},
   "parity_tolerance_by_recorder": {},
-  "notes": "2-panel ShellMITC4 RC wall with 8-layer LayeredShell + PlateFromPlaneStress(ConcreteS) + orthogonal PlateRebar(Steel02) under axial compression and cyclic in-plane displacement (disp, reaction)."
+  "notes": "Two-panel layered ShellMITC4 wall with orthogonal rebar under axial compression and cyclic shear. Checks displacements, reactions, global forces and Gauss-point stresses."
 }

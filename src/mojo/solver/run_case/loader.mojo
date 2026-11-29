@@ -2852,6 +2852,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         elem_uniaxial_state_ids.append(state_id)
 
     var shell_cache = SurfaceAssemblyCache()
+    for e in range(len(typed_elements)):
+        if typed_elements[e].type_tag == ElementTypeTag.SFIMVLEM:
+            shell_cache.sfi_wall_indices.append(e)
     swap(shell_cache.pimy_definitions, input.pimy_definitions)
     swap(shell_cache.pdmy_definitions, input.pdmy_definitions)
     shell_cache.prepare_quads(

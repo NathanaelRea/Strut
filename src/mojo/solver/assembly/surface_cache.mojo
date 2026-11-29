@@ -210,6 +210,7 @@ struct QuadAssemblyEntry(Copyable, Movable):
 struct SurfaceAssemblyCache(Movable):
     var shell: ShellAssemblyCache
     var continuum: ContinuumAssemblyCache
+    var sfi_wall_indices: List[Int]
     var quad_work: ParallelElementWork
     var quads: List[QuadAssemblyEntry]
     var contacts: List[BeamContact2D]
@@ -226,6 +227,7 @@ struct SurfaceAssemblyCache(Movable):
     def __init__(out self):
         self.shell = ShellAssemblyCache()
         self.continuum = ContinuumAssemblyCache()
+        self.sfi_wall_indices = []
         self.quad_work = ParallelElementWork()
         self.quads = []
         self.contacts = []

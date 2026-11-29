@@ -5387,6 +5387,39 @@ class TclStrutBuilder:
                     "Element recorder response is required", "recorder", args
                 )
             kind = remainder[0]
+            if all(element_by_id[elem]["type"] == "shell" for elem in elements):
+                point = 0
+                response = kind
+                if (
+                    kind in {"material", "Material", "section"}
+                    and len(remainder) == 3
+                    and remainder[2]
+                    in {"force", "forces", "deformation", "deformations"}
+                ):
+                    point = int(remainder[1])
+                    if not 1 <= point <= 4:
+                        raise self._error(
+                            "invalid ShellMITC4 Gauss point", "recorder", args
+                        )
+                    response = (
+                        "stresses" if remainder[2] in {"force", "forces"} else "strains"
+                    )
+                if response in {"stresses", "strains"}:
+                    for elem_id in elements:
+                        self._append_recorder(
+                            {
+                                "type": "quad_stress"
+                                if response == "stresses"
+                                else "quad_strain",
+                                "elements": [elem_id],
+                                "integration_point": point,
+                                "output": output,
+                                "raw_path": raw_file,
+                                "include_time": include_time,
+                                **sampling,
+                            }
+                        )
+                    return ""
             if kind in {"stress", "stresses", "strain", "strains"} and all(
                 element_by_id[elem]["type"] in {"SSPbrickUP", "SSPquad"}
                 for elem in elements
@@ -5438,8 +5471,28 @@ class TclStrutBuilder:
             if kind.lower() in {"rcpanel", "rc_panel", "sheardef", "curvature"} and all(
                 element_by_id[elem_id]["type"] == "SFI_MVLEM" for elem_id in elements
             ):
-                # Keep the panel diagnostics in the source model. The wall
-                # comparison uses nodal displacement and global force.
+                response = kind.lower()
+                panel = 1
+                if response in {"rcpanel", "rc_panel"}:
+                    if len(remainder) != 3 or int(remainder[1]) < 1:
+                        raise self._error(
+                            "RCPanel requires a panel and response", "recorder", args
+                        )
+                    panel = int(remainder[1])
+                    response = remainder[2].lower()
+                for elem_id in elements:
+                    self._append_recorder(
+                        {
+                            "type": "sfi_wall_response",
+                            "elements": [elem_id],
+                            "panel": panel,
+                            "response": response,
+                            "output": output,
+                            "raw_path": raw_file,
+                            "include_time": include_time,
+                            **sampling,
+                        }
+                    )
                 return ""
             if kind.removesuffix("s") in {
                 "force",
@@ -5458,7 +5511,7 @@ class TclStrutBuilder:
                     "masterforce": "contact_primary_force",
                     "primaryforce": "contact_primary_force",
                 }[kind.removesuffix("s")]
-            elif kind in {"force", "forces", "globalForce"}:
+            elif kind in {"force", "forces", "globalForce", "globalForces"}:
                 rec_type = "element_force"
             elif kind == "localForce":
                 rec_type = "element_local_force"

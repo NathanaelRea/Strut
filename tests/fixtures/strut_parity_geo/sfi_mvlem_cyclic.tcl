@@ -27,6 +27,7 @@ element SFI_MVLEM 1 1 2 4 0.4 -thick 6.0 6.0 6.0 6.0 -width 8.0 12.0 12.0 8.0 -m
 element SFI_MVLEM 2 2 3 4 0.4 -thick 6.0 6.0 6.0 6.0 -width 8.0 12.0 12.0 8.0 -mat 7 6 6 7
 
 recorder Node -file disp.out -time -node 2 3 -dof 1 2 3 disp
+recorder Element -file curvature.out -time -ele 1 2 Curvature
 recorder Element -file force_e1.out -time -ele 1 globalForce
 recorder Element -file force_e2.out -time -ele 2 globalForce
 

@@ -136,6 +136,8 @@ from solver.run_case.helpers import (
     _flush_envelope_outputs,
     _format_values_line,
     _has_recorder_type,
+    _solid_response_for_recorder,
+    _refresh_sfi_reactions,
     _output_buffer_index,
     _section_response_for_recorder,
     _select_element_recorder_dofs,
@@ -1947,6 +1949,7 @@ def run_transient_nonlinear(
             or rec.type_tag == RecorderTypeTag.QuadStress
             or rec.type_tag == RecorderTypeTag.QuadStrain
             or rec.type_tag == RecorderTypeTag.QuadState
+            or rec.type_tag == RecorderTypeTag.SfiWallResponse
             or rec.type_tag == RecorderTypeTag.ElementLocalForce
             or rec.type_tag == RecorderTypeTag.ElementBasicForce
             or rec.type_tag == RecorderTypeTag.ElementDeformation
@@ -3271,6 +3274,7 @@ def run_transient_nonlinear(
             or has_viscous_damper
             or has_soil_materials
             or len(shell_cache.continuum.nonlinear) > 0
+            or len(shell_cache.sfi_wall_indices) > 0
         ):
             if not reaction_internal_current:
                 if do_profile:
@@ -3510,6 +3514,7 @@ def run_transient_nonlinear(
         if record_any_element_force:
             for i in range(elem_count):
                 elem_force_cached[i] = False
+        var sfi_reactions_updated = False
         for r in range(len(recorders)):
             var rec = recorders[r]
             if not transient_state.should_sample(rec, r, t):
@@ -3569,20 +3574,27 @@ def run_transient_nonlinear(
                 rec.type_tag == RecorderTypeTag.QuadStress
                 or rec.type_tag == RecorderTypeTag.QuadStrain
                 or rec.type_tag == RecorderTypeTag.QuadState
+                or rec.type_tag == RecorderTypeTag.SfiWallResponse
             ):
                 var elem_index_offset = recorder_element_index_offsets[r]
                 var elem_file_index_offset = recorder_element_file_index_offsets[r]
                 for eidx in range(rec.element_count):
                     var elem_index = recorder_element_indices[elem_index_offset + eidx]
-                    var values = shell_cache.record_quad(
+                    var values = _solid_response_for_recorder(
                         elem_index,
-                        rec.integration_point,
-                        rec.type_tag == RecorderTypeTag.QuadStress,
-                        rec.stress_components,
+                        typed_elements[elem_index],
+                        rec,
                         elem_dof_offsets[elem_index],
                         elem_dof_pool,
                         u,
-                        rec.type_tag == RecorderTypeTag.QuadState,
+                        shell_cache,
+                        typed_nodes,
+                        typed_sections_by_id,
+                        layered_shell_section_defs,
+                        uniaxial_defs,
+                        uniaxial_states,
+                        elem_uniaxial_offsets,
+                        elem_uniaxial_state_ids,
                     )
                     _append_output_at_index(
                         transient_output_buffers,
@@ -3643,7 +3655,8 @@ def run_transient_nonlinear(
                                 force_basic_offsets,
                                 force_basic_counts,
                                 force_basic_q,
-                                shell_cache.continuum,
+                                shell_cache,
+                                layered_shell_section_defs,
                             )
                         elem_force_cached[elem_index] = True
                     var out_values = _select_element_recorder_dofs(
@@ -3737,6 +3750,24 @@ def run_transient_nonlinear(
             elif rec.type_tag == RecorderTypeTag.NodeReaction:
                 if not record_reactions:
                     abort("internal error: reaction recorder flag mismatch")
+                if not sfi_reactions_updated and len(shell_cache.sfi_wall_indices) > 0:
+                    var reassembled_reactions = not use_solver_internal_for_reaction
+                    if use_solver_internal_for_reaction:
+                        F_int_reaction = F_int.copy()
+                        use_solver_internal_for_reaction = False
+                    _refresh_sfi_reactions(
+                        shell_cache.sfi_wall_indices,
+                        typed_elements,
+                        elem_uniaxial_offsets,
+                        elem_uniaxial_state_ids,
+                        uniaxial_states,
+                        F_int_reaction,
+                        reassembled_reactions,
+                    )
+                    if record_any_element_force:
+                        for e in shell_cache.sfi_wall_indices:
+                            elem_force_cached[e] = False
+                    sfi_reactions_updated = True
                 var node_dof_index_offset = recorder_node_dof_index_offsets[r]
                 var node_file_index_offset = recorder_node_file_index_offsets[r]
                 for nidx in range(rec.node_count):
@@ -3817,7 +3848,8 @@ def run_transient_nonlinear(
                                 force_basic_offsets,
                                 force_basic_counts,
                                 force_basic_q,
-                                shell_cache.continuum,
+                                shell_cache,
+                                layered_shell_section_defs,
                             )
                         elem_force_cached[elem_index] = True
                     var file_index = recorder_element_file_indices[elem_file_index_offset + eidx]

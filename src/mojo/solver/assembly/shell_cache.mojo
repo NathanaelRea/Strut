@@ -15,10 +15,13 @@ from elements.shell4 import (
     SHELL4_DOFS,
     SHELL4_GEOMETRY_SIZE,
     SHELL4_MATRIX_SIZE,
+    SHELL4_POINT_SIZE,
     SHELL4_SCRATCH_SIZE,
     compact_shell_matrix,
     elastic_membrane_plate_tangent,
+    shell4_dot_row,
     shell4_integrate_tangent,
+    shell4_layered_stiffness_and_residual,
     shell4_mindlin_stiffness,
     shell4_precompute_geometry,
 )
@@ -26,7 +29,9 @@ from elements.shell_mass import ShellMass
 from elements.shell_nldkgq import ShellNLDKGQState
 from materials.concrete_s import ConcreteSState
 from std.os import abort
-from sections import LayeredShellSectionDef
+from materials import UniMaterialDef, UniMaterialState
+from sections import LayeredShellSectionDef, layered_shell_set_trial_from_offset
+from solver.assembly.stiffness_internal_shared import _elem_dof
 from solver.assembly.parallel_elements import ParallelElementWork
 from solver.run_case.input_types import ElementInput, NodeInput, SectionInput
 from tag_types import GeomTransfTag
@@ -303,3 +308,119 @@ struct ShellAssemblyCache(Movable):
                     compact_shell_matrix(matrix, elem.dof_count)
                 elastic_offset += SHELL4_MATRIX_SIZE
         self.work.prepare_scratch()
+
+    def record_mitc4(
+        mut self,
+        index: Int,
+        elem: ElementInput,
+        nodes: List[NodeInput],
+        sections: List[SectionInput],
+        layered_sections: List[LayeredShellSectionDef],
+        uniaxial_defs: List[UniMaterialDef],
+        mut uniaxial_states: List[UniMaterialState],
+        u: List[Float64],
+        point: Int = -1,
+        stress: Bool = False,
+        force: Bool = False,
+    ) -> List[Float64]:
+        if elem.type != "shell" or point < -1 or point >= 4:
+            abort("invalid ShellMITC4 recorder response")
+        var entry = self.entries[self.entry_by_element[index]]
+        var local = Array[Float64, SHELL4_DOFS](fill=0.0)
+        for a in range(SHELL4_DOFS):
+            local[a] = u[_elem_dof(elem, a)]
+        var displacement = Pointer(to=local[0])
+        var values: List[Float64] = []
+        if force:
+            if entry.section < 0:
+                var matrix = self.elastic_matrices.unsafe_ptr().unsafe_offset(entry.offset)
+                for row in range(SHELL4_DOFS):
+                    values.append(
+                        shell4_dot_row(matrix.unsafe_offset(row * SHELL4_DOFS), displacement)
+                    )
+            else:
+                var local_force = Array[Float64, SHELL4_DOFS](fill=0.0)
+                var scratch = Array[Float64, SHELL4_SCRATCH_SIZE](fill=0.0)
+                shell4_layered_stiffness_and_residual[False](
+                    layered_sections[entry.section],
+                    uniaxial_defs.unsafe_ptr(),
+                    uniaxial_states.unsafe_ptr().unsafe_offset(entry.state_offset),
+                    self.concrete_states.unsafe_ptr().unsafe_offset(entry.concrete_offset),
+                    self.layered_geometry.unsafe_ptr().unsafe_offset(entry.offset),
+                    displacement,
+                    self.work.matrices.unsafe_ptr(),
+                    Pointer(to=local_force[0]),
+                    Pointer(to=scratch[0]),
+                )
+                for a in range(SHELL4_DOFS):
+                    values.append(local_force[a])
+            return values^
+
+        var elastic_geometry = Array[Float64, SHELL4_GEOMETRY_SIZE](fill=0.0)
+        var elastic_tangent = Array[Float64, 64](fill=0.0)
+        if entry.section < 0:
+            ref n1 = nodes[elem.node_index_1]
+            ref n2 = nodes[elem.node_index_2]
+            ref n3 = nodes[elem.node_index_3]
+            ref n4 = nodes[elem.node_index_4]
+            shell4_precompute_geometry(
+                [n1.x, n2.x, n3.x, n4.x],
+                [n1.y, n2.y, n3.y, n4.y],
+                [n1.z, n2.z, n3.z, n4.z],
+                Pointer(to=elastic_geometry[0]),
+            )
+            if stress:
+                ref section = sections[elem.section]
+                if section.type == "PlateFiber":
+                    elastic_tangent = elastic_plate_fiber_section_tangent(
+                        section.E, section.nu, section.h
+                    )
+                else:
+                    elastic_tangent = elastic_membrane_plate_tangent(
+                        section.E, section.nu, section.h, section.plate_mod
+                    )
+        var start = 0 if point < 0 else point
+        var end = 4 if point < 0 else point + 1
+        for gp in range(start, end):
+            var strain = Array[Float64, 8](fill=0.0)
+            var resultants = Array[Float64, 8](fill=0.0)
+            var offset = gp * SHELL4_POINT_SIZE
+            for row in range(8):
+                if entry.section < 0:
+                    strain[row] = shell4_dot_row(
+                        Pointer(to=elastic_geometry[0]).unsafe_offset(offset + row * SHELL4_DOFS),
+                        displacement,
+                    )
+                else:
+                    strain[row] = shell4_dot_row(
+                        self.layered_geometry.unsafe_ptr().unsafe_offset(
+                            entry.offset + offset + row * SHELL4_DOFS
+                        ),
+                        displacement,
+                    )
+            if not stress:
+                for row in range(8):
+                    values.append(strain[row])
+            elif entry.section < 0:
+                for row in range(8):
+                    for col in range(8):
+                        resultants[row] += elastic_tangent[8 * row + col] * strain[col]
+                    values.append(resultants[row])
+            else:
+                ref section = layered_sections[entry.section]
+                layered_shell_set_trial_from_offset[False](
+                    section,
+                    uniaxial_defs.unsafe_ptr(),
+                    uniaxial_states.unsafe_ptr().unsafe_offset(
+                        entry.state_offset + gp * len(section.rebars)
+                    ),
+                    self.concrete_states.unsafe_ptr().unsafe_offset(
+                        entry.concrete_offset + gp * len(section.concretes)
+                    ),
+                    Pointer(to=strain[0]),
+                    Pointer(to=resultants[0]),
+                    Pointer(to=elastic_tangent[0]),
+                )
+                for row in range(8):
+                    values.append(resultants[row])
+        return values^

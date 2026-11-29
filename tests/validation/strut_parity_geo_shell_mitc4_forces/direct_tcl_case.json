@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_shell_mitc4_forces",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/shell_mitc4_forces.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Single ShellMITC4 under combined membrane and bending loads. Checks global forces and both aggregate and individual Gauss-point section responses."
+}

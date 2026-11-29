@@ -101,6 +101,8 @@ from solver.run_case.helpers import (
     _flush_envelope_outputs,
     _format_values_line,
     _has_recorder_type,
+    _solid_response_for_recorder,
+    _refresh_sfi_reactions,
     _section_response_for_recorder,
     _sync_force_beam_column2d_committed_basic_states,
     _write_run_progress_throttled,
@@ -2219,6 +2221,7 @@ def run_static_nonlinear_load_control(
             force_basic_q,
             force_beam_column2d_scratch.u_local,
         )
+        var sfi_reactions_updated = False
         for r in range(len(recorders)):
             var rec = recorders[r]
             if rec.delta_t > 0.0:
@@ -2282,21 +2285,28 @@ def run_static_nonlinear_load_control(
                 rec.type_tag == RecorderTypeTag.QuadStress
                 or rec.type_tag == RecorderTypeTag.QuadStrain
                 or rec.type_tag == RecorderTypeTag.QuadState
+                or rec.type_tag == RecorderTypeTag.SfiWallResponse
             ):
                 for eidx in range(rec.element_count):
                     var elem_id = recorder_elements_pool[rec.element_offset + eidx]
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var e = elem_id_to_index[elem_id]
-                    var values = shell_cache.record_quad(
+                    var values = _solid_response_for_recorder(
                         e,
-                        rec.integration_point,
-                        rec.type_tag == RecorderTypeTag.QuadStress,
-                        rec.stress_components,
+                        typed_elements[e],
+                        rec,
                         elem_dof_offsets[e],
                         elem_dof_pool,
                         u,
-                        rec.type_tag == RecorderTypeTag.QuadState,
+                        shell_cache,
+                        typed_nodes,
+                        typed_sections_by_id,
+                        layered_shell_section_defs,
+                        uniaxial_defs,
+                        uniaxial_states,
+                        elem_uniaxial_offsets,
+                        elem_uniaxial_state_ids,
                     )
                     _append_output(
                         static_output_files,
@@ -2386,7 +2396,8 @@ def run_static_nonlinear_load_control(
                             force_basic_offsets,
                             force_basic_counts,
                             force_basic_q,
-                            shell_cache.continuum,
+                            shell_cache,
+                            layered_shell_section_defs,
                         )
                     var line = _format_values_line(f_elem)
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
@@ -2515,6 +2526,17 @@ def run_static_nonlinear_load_control(
                         _format_values_line(values),
                     )
             elif rec.type_tag == RecorderTypeTag.NodeReaction:
+                if not sfi_reactions_updated and len(shell_cache.sfi_wall_indices) > 0:
+                    _refresh_sfi_reactions(
+                        shell_cache.sfi_wall_indices,
+                        typed_elements,
+                        elem_uniaxial_offsets,
+                        elem_uniaxial_state_ids,
+                        uniaxial_states,
+                        F_int_reaction,
+                        record_updated_shell_reactions,
+                    )
+                    sfi_reactions_updated = True
                 for nidx in range(rec.node_count):
                     var node_id = recorder_nodes_pool[rec.node_offset + nidx]
                     var i = id_to_index[node_id]
@@ -2596,7 +2618,8 @@ def run_static_nonlinear_load_control(
                             force_basic_offsets,
                             force_basic_counts,
                             force_basic_q,
-                            shell_cache.continuum,
+                            shell_cache,
+                            layered_shell_section_defs,
                         )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     _update_envelope(
@@ -4455,8 +4478,11 @@ def run_static_nonlinear_displacement_control(
                 (t_reset_end - t0) // 1000,
             )
         var F_int_reaction: List[Float64] = []
+        var reassemble_reactions = (
+            len(committed_F_int) != total_dofs or len(shell_cache.shell.nonlinear) > 0
+        )
         if has_reaction_recorder:
-            if len(committed_F_int) == total_dofs and len(shell_cache.shell.nonlinear) == 0:
+            if not reassemble_reactions:
                 F_int_reaction = committed_F_int^
             else:
                 F_int_reaction = assemble_internal_forces_typed_soa(
@@ -4517,6 +4543,7 @@ def run_static_nonlinear_displacement_control(
                     force_beam_column3d_scratch,
                 )
 
+        var sfi_reactions_updated = False
         for r in range(len(recorders)):
             var rec = recorders[r]
             if (
@@ -4557,22 +4584,58 @@ def run_static_nonlinear_displacement_control(
                 rec.type_tag == RecorderTypeTag.QuadStress
                 or rec.type_tag == RecorderTypeTag.QuadStrain
                 or rec.type_tag == RecorderTypeTag.QuadState
+                or rec.type_tag == RecorderTypeTag.SfiWallResponse
             ):
                 for eidx in range(rec.element_count):
                     var elem_id = recorder_elements_pool[rec.element_offset + eidx]
                     if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
                         abort("recorder element not found")
                     var e = elem_id_to_index[elem_id]
-                    var values = shell_cache.record_quad(
+                    var values = _solid_response_for_recorder(
                         e,
-                        rec.integration_point,
-                        rec.type_tag == RecorderTypeTag.QuadStress,
-                        rec.stress_components,
+                        typed_elements[e],
+                        rec,
                         elem_dof_offsets[e],
                         elem_dof_pool,
                         u,
-                        rec.type_tag == RecorderTypeTag.QuadState,
+                        shell_cache,
+                        typed_nodes,
+                        typed_sections_by_id,
+                        layered_shell_section_defs,
+                        uniaxial_defs,
+                        uniaxial_states,
+                        elem_uniaxial_offsets,
+                        elem_uniaxial_state_ids,
                     )
+                    _append_output(
+                        static_output_files,
+                        static_output_buffers,
+                        rec.output + "_ele" + String(elem_id) + ".out",
+                        _format_values_line(values),
+                    )
+            elif (
+                rec.type_tag == RecorderTypeTag.ContactSecondaryForce
+                or rec.type_tag == RecorderTypeTag.ContactFrictionForce
+                or rec.type_tag == RecorderTypeTag.ContactScalarForce
+                or rec.type_tag == RecorderTypeTag.ContactPrimaryForce
+            ):
+                for eidx in range(rec.element_count):
+                    var elem_id = recorder_elements_pool[rec.element_offset + eidx]
+                    if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
+                        abort("recorder element not found")
+                    var e = elem_id_to_index[elem_id]
+                    if typed_elements[e].type_tag != ElementTypeTag.BeamContact2D:
+                        abort("contact force recorder requires BeamContact2D")
+                    ref contact = shell_cache.contacts[shell_cache.contact_index[e]]
+                    var values: List[Float64]
+                    if rec.type_tag == RecorderTypeTag.ContactSecondaryForce:
+                        values = contact.secondary_force()
+                    elif rec.type_tag == RecorderTypeTag.ContactFrictionForce:
+                        values = contact.friction_force()
+                    elif rec.type_tag == RecorderTypeTag.ContactScalarForce:
+                        values = contact.contact_force()
+                    else:
+                        values = contact.primary_force()
                     _append_output(
                         static_output_files,
                         static_output_buffers,
@@ -4632,7 +4695,8 @@ def run_static_nonlinear_displacement_control(
                             force_basic_offsets,
                             force_basic_counts,
                             force_basic_q,
-                            shell_cache.continuum,
+                            shell_cache,
+                            layered_shell_section_defs,
                         )
                     var line = _format_values_line(f_elem)
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
@@ -4761,6 +4825,17 @@ def run_static_nonlinear_displacement_control(
                         _format_values_line(values),
                     )
             elif rec.type_tag == RecorderTypeTag.NodeReaction:
+                if not sfi_reactions_updated and len(shell_cache.sfi_wall_indices) > 0:
+                    _refresh_sfi_reactions(
+                        shell_cache.sfi_wall_indices,
+                        typed_elements,
+                        elem_uniaxial_offsets,
+                        elem_uniaxial_state_ids,
+                        uniaxial_states,
+                        F_int_reaction,
+                        reassemble_reactions,
+                    )
+                    sfi_reactions_updated = True
                 for nidx in range(rec.node_count):
                     var node_id = recorder_nodes_pool[rec.node_offset + nidx]
                     var i = id_to_index[node_id]
@@ -4842,7 +4917,8 @@ def run_static_nonlinear_displacement_control(
                             force_basic_offsets,
                             force_basic_counts,
                             force_basic_q,
-                            shell_cache.continuum,
+                            shell_cache,
+                            layered_shell_section_defs,
                         )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     _update_envelope(
