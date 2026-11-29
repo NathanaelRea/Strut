@@ -481,7 +481,7 @@ struct ContinuumElement(Copyable, Movable):
         return Bool(self.j2) or Bool(self.drucker_prager) or Bool(self.soil)
 
     def set_j2(mut self, definition: J2Definition, plane_stress: Bool):
-        self.j2_plane_stress = plane_stress
+        self.j2_plane_stress = self.components == 3 and plane_stress
         self.j2 = definition
         self.j2_committed.resize(len(self.strains), J2History())
 
