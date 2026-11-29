@@ -108,13 +108,13 @@ Open:
 | 2026-11-28 | Skip SIMD Steel02 reversal powers with zero isotropic hardening and the second power when its base is one and the exponent is finite. | Byte-identical Ex5 in the combined build and full bounds-checked suite passed. Isolated timing unmeasured. | kept |
 | 2026-11-28 | ConcreteS reuses principal stresses when there is no compressive correction and skips the damage exponential when it cannot change the stress. | Full bounds-checked suite passed, including the ConcreteS material paths and mega-tall slices. Isolated timing unmeasured. | kept |
 
-Known limit: the 3D fiber sweep stops scaling at 4 threads. On the 768-element synthetic frame, tangent compute takes 1024 / 576 / 400 / 386 ms at 1 / 2 / 4 / 8 threads. The fiber state it touches is 183 MB against 96 MB of L3; with a quarter of the concrete fibers the same sweep scales 4.8x on 8 threads. Workers are busy (83% of region wall time) and dispatch is microseconds, so this is memory traffic, not scheduling.
+The November 27 3D fiber sweep stopped scaling at 4 threads. On the 768-element synthetic frame, tangent compute took 1024 / 576 / 400 / 386 ms at 1 / 2 / 4 / 8 threads. The fiber state it touched was 183 MB against 96 MB of L3. Using a quarter of the concrete fibers gave 4.8x scaling on 8 threads. Workers were busy (83% of region wall time) and dispatch took microseconds, which pointed to memory traffic.
 
 Open:
 
-- A smaller fiber state: committed and trial strain are derivable from the section deformation, and material parameters are per material, not per fiber. Estimated 10 to 25%; not built.
-- Steel02's Menegotto-Pinto powers (`simd_exp` and `simd_log`, 19% of Ex8 pushover at 1t) run for every vector with an active lane.
-- 2D force-based frames still allocate 11 times per element evaluation (693 per step on Ex5).
+- The Concrete02 3D strain arrays are now stored as section deformation. Material parameter tables and separation of hot and cold history fields remain open.
+- Steel02's Menegotto-Pinto powers (`simd_exp` and `simd_log`, 19% of the Ex8 pushover baseline at 1t) still run when any SIMD lane needs them after the exact shortcuts.
+- The 2D force-based frame baseline allocated 11 times per element evaluation (693 per step on Ex5). Warm serial evaluations now reuse the output buffers. The remaining allocation rate is unmeasured.
 
 ### Per-step overhead on small models
 
