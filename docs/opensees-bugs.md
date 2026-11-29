@@ -39,6 +39,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** reproduced.
 - **Tests:** `strut_parity_analysis_arc_length1_line_search_probe` and the other `ArcLength1` cases pass.
 
+## ShellMITC9 whole-element section recorder changes vector size
+
+- **Source:** `element/shell/ShellMITC9.cpp:481–506` allocates 72 response entries for `stresses` and `strains`. Lines 518–556 pass back an 84-entry vector with 72 entries filled.
+- **Effect:** the pinned 3.8.0 binary aborts with a heap allocator error when the cyclic ShellMITC9 model records whole-element strains and stresses alongside forces.
+- **Strut:** ShellMITC9 parity uses nodal displacements and reactions. Whole-element section recorder parity is unavailable.
+- **Tests:** the pinned binary completes `strut_parity_elem_shell_mitc9_nonlinear` with the nodal recorders.
+
 ## Commands the pinned binary rejects or crashes on
 
 Strut does not implement these. The converter reports them as unsupported.

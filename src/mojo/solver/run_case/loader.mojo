@@ -40,6 +40,7 @@ from materials.uniaxial.parallel import (
     make_single_child_def,
 )
 from materials.uniaxial.min_max import StrainLimits
+from solver.assembly.shell_cache import shell9_points
 from solver.assembly.surface_cache import SurfaceAssemblyCache
 from solver.dof import node_dof_index, require_dof_in_range
 from elements.quad_up import quad_up_displacement_dof
@@ -719,6 +720,8 @@ def _find_damping_input(dampings: List[DampingInput], tag: Int) -> Int:
 
 
 def _elem_dof(elem: ElementInput, idx: Int) -> Int:
+    if idx >= 24 and elem.type == "ShellMITC9":
+        return 6 * elem.extra_node_indices[idx // 6 - 4] + idx % 6
     if elem.type_tag == ElementTypeTag.SFIMVLEM and idx >= 6:
         return node_dof_index(elem.wall_internal_node_start + idx - 6, 1, 3)
     if idx == 0:
@@ -2372,6 +2375,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             if ndm != 3 or ndf != 6:
                 abort("shell requires ndm=3, ndf=6")
             var expected_nodes = 3 if elem.type == "ShellDKGT" else 4
+            if elem.type == "ShellMITC9":
+                expected_nodes = 9
             if elem.node_count != expected_nodes:
                 abort("incorrect node count for shell element")
             if elem.section < 0 or elem.section >= len(typed_sections_by_id):
@@ -2392,7 +2397,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
                 _set_elem_dof(elem, d + 6, node_dof_index(elem.node_index_2, d + 1, ndf))
                 _set_elem_dof(elem, d + 12, node_dof_index(elem.node_index_3, d + 1, ndf))
-                if expected_nodes == 4:
+                if expected_nodes >= 4:
                     _set_elem_dof(elem, d + 18, node_dof_index(elem.node_index_4, d + 1, ndf))
         else:
             abort("unsupported element type: " + elem.type)
@@ -3019,7 +3024,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         if sec_index < 0 or sec_index >= len(layered_shell_section_defs):
             abort("LayeredShellSection definition not found")
         shell_elem_instance_offsets[e] = layered_shell_instance_counts[sec_index]
-        layered_shell_instance_counts[sec_index] += 4
+        layered_shell_instance_counts[sec_index] += 9 if elem.type == "ShellMITC9" else 4
     var first_shell_rebar_state = len(uniaxial_states)
     if layered_shell_runtime_alloc_instances(
         layered_shell_section_defs,
@@ -3191,6 +3196,21 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 abort("LayeredShellSection definition not found")
             rho_area = layered_shell_section_defs[sec_index].rho_area
         if rho_area == 0.0:
+            continue
+        if elem.type == "ShellMITC9":
+            var dofs: List[Int] = []
+            var weights: List[Float64] = []
+            weights.resize(81, 0.0)
+            var points = shell9_points(elem, typed_nodes)
+            for i in range(9):
+                dofs.append(_elem_dof(elem, 6 * i))
+                for j in range(9):
+                    for gp in range(9):
+                        ref point = points[gp]
+                        weights[9 * i + j] += (
+                            point.volume * rho_area * point.shape[i] * point.shape[j]
+                        )
+            shell_cache.shell.masses.append(ShellMass(e, dofs^, weights^, rho_area))
             continue
 
         var n1 = typed_nodes[elem.node_index_1]

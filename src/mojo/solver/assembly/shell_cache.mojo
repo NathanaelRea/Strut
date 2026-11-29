@@ -1,5 +1,15 @@
 """Geometry and workspace owned by one loaded model."""
 
+from elements.shell_mitc9 import (
+    SHELL9_DOFS,
+    SHELL9_POINTS,
+    SHELL9_GEOMETRY_SIZE,
+    ShellMITC9Point,
+    shell_mitc9_geometry,
+    pack_shell9_geometry,
+    shell9_response,
+)
+
 from elements.shell_asd_q4 import asd_shell_elastic_geometry
 from elements.shell_asd_transform import (
     ASDFrame,
@@ -129,9 +139,22 @@ struct ShellAssemblyCache(Movable):
         var layered_count = 0
         var elastic_count = 0
         var concrete_state_count = 0
+        var extra_geometry = 0
+        var extra_matrix = 0
+        var max_dofs = SHELL4_DOFS
         for e in shell_indices:
             if elements[e].type != "shell":
                 self.has_alternative_shells = True
+            if elements[e].type == "ShellMITC9":
+                max_dofs = SHELL9_DOFS
+                if sections[elements[e].section].type == "LayeredShellSection":
+                    extra_geometry += SHELL9_GEOMETRY_SIZE
+                    concrete_state_count += SHELL9_POINTS * len(
+                        layered_sections[section_index[elements[e].section]].concretes
+                    )
+                else:
+                    extra_matrix += SHELL9_DOFS * SHELL9_DOFS
+                continue
             if (
                 elements[e].type != "ASDShellQ4"
                 and sections[elements[e].section].type == "LayeredShellSection"
@@ -149,13 +172,14 @@ struct ShellAssemblyCache(Movable):
                     elastic_count += 1
         # One allocation: growing per element reallocates and copies every state each time.
         self.concrete_states.reserve(len(self.concrete_states) + concrete_state_count)
-        self.layered_geometry.resize(layered_count * SHELL4_GEOMETRY_SIZE, 0.0)
-        self.elastic_matrices.resize(elastic_count * SHELL4_MATRIX_SIZE, 0.0)
+        self.layered_geometry.resize(layered_count * SHELL4_GEOMETRY_SIZE + extra_geometry, 0.0)
+        self.elastic_matrices.resize(elastic_count * SHELL4_MATRIX_SIZE + extra_matrix, 0.0)
+        var matrix_size = max_dofs * max_dofs
         self.work = ParallelElementWork(
-            min(_BATCH_SIZE, len(shell_indices)),
-            SHELL4_MATRIX_SIZE,
-            SHELL4_DOFS,
-            SHELL4_DOFS + SHELL4_SCRATCH_SIZE,
+            min(_BATCH_SIZE * SHELL4_MATRIX_SIZE // matrix_size, len(shell_indices)),
+            matrix_size,
+            max_dofs,
+            max_dofs + SHELL4_SCRATCH_SIZE,
             _MINIMUM_WORK,
         )
 
@@ -165,6 +189,64 @@ struct ShellAssemblyCache(Movable):
         for e in shell_indices:
             ref elem = elements[e]
             ref sec = sections[elem.section]
+            if elem.type == "ShellMITC9":
+                self.work.plan.append(512)
+                var points = shell9_points(elem, nodes)
+                self.entry_by_element[e] = len(self.entries)
+                if sec.type == "LayeredShellSection":
+                    var section = section_index[elem.section]
+                    ref definition = layered_sections[section]
+                    var state_offset = section_state_offsets[section] + element_instance_offsets[
+                        e
+                    ] * len(definition.rebars)
+                    var concrete_offset = len(self.concrete_states)
+                    self.concrete_states.resize(
+                        concrete_offset + SHELL9_POINTS * len(definition.concretes),
+                        ConcreteSState(),
+                    )
+                    pack_shell9_geometry(
+                        points, self.layered_geometry.unsafe_ptr().unsafe_offset(layer_offset)
+                    )
+                    self.entries.append(
+                        ShellAssemblyEntry(
+                            section,
+                            layer_offset,
+                            state_offset,
+                            concrete_offset,
+                            SHELL9_DOFS,
+                            -1,
+                            -1,
+                        )
+                    )
+                    layer_offset += SHELL9_GEOMETRY_SIZE
+                else:
+                    var definition = LayeredShellSectionDef()
+                    if sec.type == "PlateFiber":
+                        definition.elastic_tangent = elastic_plate_fiber_section_tangent(
+                            sec.E, sec.nu, sec.h
+                        )
+                    else:
+                        definition.elastic_tangent = elastic_membrane_plate_tangent(
+                            sec.E, sec.nu, sec.h, sec.plate_mod
+                        )
+                    definition.drill_stiffness = definition.elastic_tangent[18]
+                    var packed = Array[Float64, SHELL9_GEOMETRY_SIZE](fill=0.0)
+                    pack_shell9_geometry(points, Pointer(to=packed[0]))
+                    shell9_response[True, True](
+                        definition,
+                        Pointer[UniMaterialDef, ImmUntrackedOrigin].unsafe_dangling(),
+                        Pointer[UniMaterialState, MutUntrackedOrigin].unsafe_dangling(),
+                        Pointer[ConcreteSState, MutUntrackedOrigin].unsafe_dangling(),
+                        Pointer(to=packed[0]),
+                        Pointer[Float64, ImmUntrackedOrigin].unsafe_dangling(),
+                        self.elastic_matrices.unsafe_ptr().unsafe_offset(elastic_offset),
+                        Pointer[Float64, MutUntrackedOrigin].unsafe_dangling(),
+                    )
+                    self.entries.append(
+                        ShellAssemblyEntry(-1, elastic_offset, 0, 0, SHELL9_DOFS, -1, -1)
+                    )
+                    elastic_offset += SHELL9_DOFS * SHELL9_DOFS
+                continue
             if elem.type != "ASDShellQ4" and sec.type == "LayeredShellSection":
                 ref definition = layered_sections[section_index[elem.section]]
                 self.work.plan.append(32 + 8 * (len(definition.concretes) + len(definition.rebars)))
@@ -424,3 +506,15 @@ struct ShellAssemblyCache(Movable):
                 for row in range(8):
                     values.append(resultants[row])
         return values^
+
+
+def shell9_points(elem: ElementInput, nodes: List[NodeInput]) -> List[ShellMITC9Point]:
+    var x: List[Float64] = []
+    var y: List[Float64] = []
+    var z: List[Float64] = []
+    for i in range(9):
+        ref node = nodes[_elem_dof(elem, 6 * i) // 6]
+        x.append(node.x)
+        y.append(node.y)
+        z.append(node.z)
+    return shell_mitc9_geometry(x, y, z)

@@ -2373,6 +2373,7 @@ def main():
                 "ShellDKGT",
                 "ShellDKGQ",
                 "ShellNLDKGQ",
+                "ShellMITC9",
                 "ASDShellQ4",
             }:
                 shell_type = "ShellMITC4" if elem["type"] == "shell" else elem["type"]

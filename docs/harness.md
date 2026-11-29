@@ -64,6 +64,7 @@ Minimum required fields (v1.0):
     - `params.layers`: list of `straight` layers:
       - `{ type: "straight", material, num_bars, bar_area, y_start, z_start, y_end, z_end }`
 - `elements`: list of `{ id, type, nodes, section, geomTransf }`
+  - `ShellMITC9` requires `ndm=3` and `ndf=6`. Supply `id`, `type: "ShellMITC9"`, `section`, and nine `nodes` in OpenSees order (four corners, the four successive edge midpoints, then the center). The element uses nine Gauss points with independent layered section histories and consistent translational mass.
   - The elastomeric plasticity, elastomeric Bouc-Wen, flat-slider, single-FP, and RJWatson bearings connect two 2D/3-DOF or 3D/6-DOF nodes. They take `kInit` and a `materials` array. The first four types use material order `P, Mz` (2D) or `P, T, My, Mz` (3D). Optional fields are `orient: {x?, y}`, `shearDist: [ratio]`, `doRayleigh`, and `mass`. The 2D orientation requires both axes when supplied. Coincident end nodes require both axes in either dimension.
     - `elastomericBearingPlasticity` requires `qd`, `alpha1`, `alpha2`, and `mu`.
     - `elastomericBearingBoucWen` also requires `eta`, `beta`, and `gamma`. Its local Newton iteration uses `maxIter` and `tol` (Tcl `-iter maxIter tol`), which default to 25 and `1e-12`. OpenSees rejects an update that reaches the iteration cap, even when the final correction is below tolerance.

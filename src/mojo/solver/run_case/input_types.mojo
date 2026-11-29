@@ -1630,6 +1630,7 @@ def element_type_tag(type_name: String) -> Int:
         or type_name == "ShellDKGT"
         or type_name == "ShellDKGQ"
         or type_name == "ShellNLDKGQ"
+        or type_name == "ShellMITC9"
         or type_name == "ASDShellQ4"
     ):
         return ElementTypeTag.Shell
@@ -4432,6 +4433,9 @@ def parse_case_input_native_from_source(
                 expected = 8
             if node_count != expected:
                 abort(parsed.type + " has an invalid node count")
+        elif parsed.type == "ShellMITC9":
+            if node_count != 9:
+                abort("ShellMITC9 requires nine nodes")
         elif solid_nodes > 0:
             if node_count != solid_nodes:
                 abort(parsed.type + " has an invalid node count")

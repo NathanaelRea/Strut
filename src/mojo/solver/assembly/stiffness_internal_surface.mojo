@@ -1,3 +1,4 @@
+from elements.shell_mitc9 import SHELL9_DOFS, shell9_response
 from std.collections import Array, List
 from elements.quad4 import QuadMatrix, QuadVector
 from elements.quad_up import QuadUPVector
@@ -125,6 +126,19 @@ struct _ShellComputeData(ImplicitlyCopyable):
                     stiffness.unsafe_offset(row * SHELL4_DOFS), u
                 )
         else:
+            comptime if not standard:
+                if entry.dof_count == SHELL9_DOFS:
+                    shell9_response[tangent](
+                        self.section_defs[unsafe_offset=entry.section],
+                        self.definitions,
+                        self.states.unsafe_offset(entry.state_offset),
+                        self.concrete_states.unsafe_offset(entry.concrete_offset),
+                        self.geometry.unsafe_offset(entry.offset),
+                        u,
+                        matrix,
+                        force,
+                    )
+                    return
             shell4_layered_stiffness_and_residual[tangent](
                 self.section_defs[unsafe_offset=entry.section],
                 self.definitions,
@@ -208,7 +222,7 @@ def _compute_shell[
         scratch,
         matrix,
         force,
-        scratch.unsafe_offset(SHELL4_DOFS),
+        scratch.unsafe_offset(max(dof_count, SHELL4_DOFS)),
     )
 
 
@@ -787,8 +801,8 @@ def _assemble_surface_element(
             unsafe_untrack(shell_cache.shell.corotational.unsafe_ptr()),
         )
         var entry = shell_cache.shell.entries[shell_cache.shell.entry_by_element[e]]
-        var dof_map = Array[Int, SHELL4_DOFS](fill=0)
-        var scratch = Array[Float64, SHELL4_DOFS + SHELL4_SCRATCH_SIZE](fill=0.0)
+        var dof_map = Array[Int, SHELL9_DOFS](fill=0)
+        var scratch = Array[Float64, SHELL9_DOFS + SHELL4_SCRATCH_SIZE](fill=0.0)
         for a in range(entry.dof_count):
             dof_map[a] = _elem_dof(elem, a)
             scratch[a] = u[dof_map[a]]
@@ -800,7 +814,7 @@ def _assemble_surface_element(
             displacement,
             matrix,
             force,
-            unsafe_untrack(displacement.unsafe_offset(SHELL4_DOFS)),
+            unsafe_untrack(displacement.unsafe_offset(max(entry.dof_count, SHELL4_DOFS))),
         )
         var tangent = data.elastic.unsafe_offset(
             entry.offset

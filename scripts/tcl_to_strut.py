@@ -5927,12 +5927,15 @@ class TclStrutBuilder:
             "ShellDKGT",
             "ShellDKGQ",
             "ShellNLDKGQ",
+            "ShellMITC9",
             "ASDShellQ4",
         }:
             model = self._require_model("element", args)
             if int(model["ndm"]) != 3 or int(model["ndf"]) != 6:
                 raise self._error("shell requires ndm=3 and ndf=6", "element", args)
             node_count = 3 if element_type == "ShellDKGT" else 4
+            if element_type == "ShellMITC9":
+                node_count = 9
             if len(args) < node_count + 3 or (
                 len(args) > node_count + 3 and element_type != "ASDShellQ4"
             ):

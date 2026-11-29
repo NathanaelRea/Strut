@@ -3,6 +3,9 @@
 from std.collections import Array, List
 from std.math import sqrt
 from elements.utils import _cross, _dot, _normalize
+from materials import UniMaterialDef, UniMaterialState
+from materials.concrete_s import ConcreteSState
+from sections import LayeredShellSectionDef, layered_shell_set_trial_from_offset
 
 
 comptime SHELL9_DOFS = 54
@@ -100,3 +103,90 @@ def shell_mitc9_geometry(
                 point.drill[r] = -n * g3[axis]
         result.append(point^)
     return result^
+
+
+comptime SHELL9_POINT_SIZE = 9 * SHELL9_DOFS + 1
+comptime SHELL9_GEOMETRY_SIZE = SHELL9_POINTS * SHELL9_POINT_SIZE
+
+
+def pack_shell9_geometry(points: List[ShellMITC9Point], dest: MutPointer[Float64, _]):
+    for gp in range(SHELL9_POINTS):
+        ref point = points[gp]
+        var row = dest.unsafe_offset(gp * SHELL9_POINT_SIZE)
+        for i in range(8 * SHELL9_DOFS):
+            row[unsafe_offset=i] = point.b[i]
+        for i in range(SHELL9_DOFS):
+            row[unsafe_offset=8 * SHELL9_DOFS + i] = point.drill[i]
+        row[unsafe_offset=SHELL9_POINT_SIZE - 1] = point.volume
+
+
+def _shell9_dot(row: Pointer[Float64, _], u: Pointer[Float64, _]) -> Float64:
+    var value = 0.0
+    for i in range(SHELL9_DOFS):
+        value += row[unsafe_offset=i] * u[unsafe_offset=i]
+    return value
+
+
+def shell9_response[
+    tangent: Bool, elastic: Bool = False
+](
+    sec: LayeredShellSectionDef,
+    definitions: Pointer[UniMaterialDef, _],
+    states: MutPointer[UniMaterialState, _],
+    concrete: MutPointer[ConcreteSState, _],
+    geometry: Pointer[Float64, _],
+    u: Pointer[Float64, _],
+    matrix: MutPointer[Float64, _],
+    force: MutPointer[Float64, _],
+):
+    comptime if tangent:
+        for i in range(SHELL9_DOFS * SHELL9_DOFS):
+            matrix[unsafe_offset=i] = 0.0
+    comptime if not elastic:
+        for i in range(SHELL9_DOFS):
+            force[unsafe_offset=i] = 0.0
+    for gp in range(SHELL9_POINTS):
+        var point = geometry.unsafe_offset(gp * SHELL9_POINT_SIZE)
+        var drill = point.unsafe_offset(8 * SHELL9_DOFS)
+        var volume = point[unsafe_offset=SHELL9_POINT_SIZE - 1]
+        var strain = Array[Float64, 8](fill=0.0)
+        var stress = Array[Float64, 8](fill=0.0)
+        var d = Array[Float64, 64](fill=0.0)
+        comptime if elastic:
+            d = sec.elastic_tangent.copy()
+        else:
+            for r in range(8):
+                strain[r] = _shell9_dot(point.unsafe_offset(r * SHELL9_DOFS), u)
+            layered_shell_set_trial_from_offset[tangent](
+                sec,
+                definitions,
+                states.unsafe_offset(gp * len(sec.rebars)),
+                concrete.unsafe_offset(gp * len(sec.concretes)),
+                Pointer(to=strain[0]),
+                Pointer(to=stress[0]),
+                Pointer(to=d[0]),
+            )
+        var tau = 0.0
+        comptime if not elastic:
+            tau = sec.drill_stiffness * _shell9_dot(drill, u)
+        for i in range(SHELL9_DOFS):
+            var left = Array[Float64, 8](fill=0.0)
+            var residual = tau * drill[unsafe_offset=i]
+            for r in range(8):
+                var sign = -1.0 if 3 <= r and r < 6 else 1.0
+                var b = sign * point[unsafe_offset=r * SHELL9_DOFS + i]
+                comptime if not elastic:
+                    residual += b * stress[r]
+                comptime if tangent:
+                    for c in range(8):
+                        left[c] += b * d[8 * r + c]
+            comptime if not elastic:
+                force[unsafe_offset=i] += residual * volume
+            comptime if tangent:
+                for j in range(SHELL9_DOFS):
+                    var stiffness = (
+                        sec.drill_stiffness * drill[unsafe_offset=i] * drill[unsafe_offset=j]
+                    )
+                    for c in range(8):
+                        stiffness += left[c] * point[unsafe_offset=c * SHELL9_DOFS + j]
+                    matrix[unsafe_offset=i * SHELL9_DOFS + j] += stiffness * volume

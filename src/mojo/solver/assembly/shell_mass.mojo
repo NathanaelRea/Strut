@@ -18,7 +18,7 @@ def add_shell_mass_sparse(
         for i in range(mass.node_count):
             for j in range(mass.node_count):
                 for d in range(3):
-                    matrix[(6 * i + d) * ndof + 6 * j + d] = mass.weights[4 * i + j]
+                    matrix[(6 * i + d) * ndof + 6 * j + d] = mass.weight(i, j)
         assembler.add_element_matrix_flat(mass.element, unused_free_pool, 0, ndof, matrix)
         matrix.clear()
     swap(assembler.values, values)
@@ -37,9 +37,9 @@ def add_shell_excitation_mass(masses: List[ShellMass], mut diagonal: List[Float6
         for i in range(mass.node_count):
             var row_sum = 0.0
             for j in range(mass.node_count):
-                row_sum += mass.weights[4 * i + j]
+                row_sum += mass.weight(i, j)
             for d in range(3):
-                diagonal[mass.dofs[i] + d] += scale * row_sum
+                diagonal[mass.node_dof(i) + d] += scale * row_sum
 
 
 def add_shell_mass_reduced(
@@ -53,10 +53,10 @@ def add_shell_mass_reduced(
     for mass in masses:
         for i in range(mass.node_count):
             for j in range(mass.node_count):
-                var weight = mass.weights[4 * i + j]
+                var weight = mass.weight(i, j)
                 for d in range(3):
-                    var row = mass.dofs[i] + d
-                    var col = mass.dofs[j] + d
+                    var row = mass.node_dof(i) + d
+                    var col = mass.node_dof(j) + d
                     for a in range(offsets[row], offsets[row + 1]):
                         var free_a = free_index[dofs[a]]
                         if free_a < 0:
