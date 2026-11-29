@@ -398,6 +398,7 @@ def _set_composite_child(
         eps,
         strain_rate,
         dt,
+        children[index].initial_stress_strain,
     )
     children[index].eps_t = response[0]
     children[index].sig_t = response[1]
@@ -458,6 +459,7 @@ def _composite_response(
     eps: Float64,
     strain_rate: Float64,
     dt: Float64,
+    initial_stress_strain: Float64,
 ) -> Tuple[Float64, Float64, Float64]:
     if material.mat_type == UniMaterialTypeTag.Series:
         return _series_response(material, definitions, children, start, end, previous, eps, dt)
@@ -467,6 +469,11 @@ def _composite_response(
     if material.mat_type == UniMaterialTypeTag.InitStrain:
         _set_composite_child(definitions, children, start, eps + material.p1, strain_rate, dt)
         return (eps, children[start].sig_t, children[start].tangent_t)
+    if material.mat_type == UniMaterialTypeTag.InitStress:
+        _set_composite_child(
+            definitions, children, start, eps + initial_stress_strain, strain_rate, dt
+        )
+        return (children[start].eps_t, children[start].sig_t, children[start].tangent_t)
     var stress = 0.0
     var tangent = 0.0
     var i = start
@@ -490,7 +497,33 @@ def initialize_composite_response(
     if material.mat_type == UniMaterialTypeTag.InitStrain:
         _set_composite_child(definitions, children, start, material.p1, 0.0, 0.0)
         _commit_composite_children(children, start, end)
-        _refresh_initial_offset_response(state, children[start].sig_t, children[start].tangent_t)
+        _refresh_initial_offset_response(state, children[start])
+    elif material.mat_type == UniMaterialTypeTag.InitStress:
+        var target = material.p1
+        var tolerance = 1.0e-12 if target == 0.0 else abs(target) * 1.0e-12
+        var residual = target
+        var offset = 0.0
+        # OpenSees runs up to 101 trials before accepting the last offset.
+        for _ in range(101):
+            offset += residual / children[start].tangent_t
+            _set_composite_child(definitions, children, start, offset, 0.0, 0.0)
+            residual = target - children[start].sig_t
+            if not (abs(residual) > tolerance):
+                break
+        state.initial_stress_strain = offset
+        if abs(residual) < tolerance:
+            _set_composite_child(definitions, children, start, offset, 0.0, 0.0)
+            _commit_composite_children(children, start, end)
+        else:
+            print(
+                "WARNING: InitStressMaterial could not reach",
+                target,
+                "using",
+                children[start].sig_t,
+            )
+        _refresh_initial_offset_response(state, children[start])
+    elif material.mat_type == UniMaterialTypeTag.TensionOnly:
+        state.sync_tension_only(children[start].tension_only_response())
     elif material.mat_type == UniMaterialTypeTag.Parallel:
         var i = start
         while i < end:
@@ -515,7 +548,16 @@ def _set_trial_material(
     ref children = state.components.value()
     var previous = (state.eps_t, state.sig_t, state.tangent_t)
     var response = _composite_response(
-        mat_def.params(), definitions, children, 0, len(definitions), previous, eps, strain_rate, dt
+        mat_def.params(),
+        definitions,
+        children,
+        0,
+        len(definitions),
+        previous,
+        eps,
+        strain_rate,
+        dt,
+        state.initial_stress_strain,
     )
     state.eps_t = response[0]
     state.sig_t = response[1]
@@ -706,7 +748,7 @@ def uniaxial_commit[keep_fatigue_stress: Bool = False](mut state: UniMaterialSta
             _commit_composite_children(children, 0, len(children))
         if state.material_type == UniMaterialTypeTag.TensionOnly:
             state.sync_tension_only(children[0].tension_only_response())
-        _refresh_initial_offset_response(state, children[0].sig_t, children[0].tangent_t)
+        _refresh_initial_offset_response(state, children[0])
 
 
 def _commit_composite_children(mut children: List[UniMaterialLeafState], start: Int, end: Int):
@@ -720,20 +762,22 @@ def _commit_composite_children(mut children: List[UniMaterialLeafState], start: 
             if tension_only:
                 var response = children[i + 1].tension_only_response()
                 children[i].sync_tension_only(response)
-            var stress = children[i + 1].sig_t
-            var tangent = children[i + 1].tangent_t
-            _refresh_initial_offset_response(children[i], stress, tangent)
+            var child = children[i + 1]
+            _refresh_initial_offset_response(children[i], child)
         i = next
 
 
-def _refresh_initial_offset_response(
-    mut state: UniMaterialPointState, stress: Float64, tangent: Float64
-):
-    if state.material_type == UniMaterialTypeTag.InitStrain and (
-        not state.min_max or not state.min_max.value().trial_failed
+def _refresh_initial_offset_response(mut state: UniMaterialPointState, child: UniMaterialLeafState):
+    if state.min_max and state.min_max.value().trial_failed:
+        return
+    if state.material_type == UniMaterialTypeTag.InitStress:
+        state.eps_t = child.eps_t
+    if (
+        state.material_type == UniMaterialTypeTag.InitStrain
+        or state.material_type == UniMaterialTypeTag.InitStress
     ):
-        state.sig_t = stress
-        state.tangent_t = tangent
+        state.sig_t = child.sig_t
+        state.tangent_t = child.tangent_t
 
 
 def _revert_composite_children(
@@ -750,9 +794,8 @@ def _revert_composite_children(
             ):
                 var response = children[i + 1].tension_only_response()
                 children[i].sync_tension_only(response)
-            var stress = children[i + 1].sig_t
-            var tangent = children[i + 1].tangent_t
-            _refresh_initial_offset_response(children[i], stress, tangent)
+            var child = children[i + 1]
+            _refresh_initial_offset_response(children[i], child)
         if material_type == UniMaterialTypeTag.Series:
             ref child = children[i]
             child.series_input = SeriesComponentHistory(
@@ -771,7 +814,7 @@ def uniaxial_revert_trial(mut state: UniMaterialState):
             not state.min_max or not state.min_max.value().trial_failed
         ):
             state.sync_tension_only(children[0].tension_only_response())
-        _refresh_initial_offset_response(state, children[0].sig_t, children[0].tangent_t)
+        _refresh_initial_offset_response(state, children[0])
 
 
 def uniaxial_commit_all(mut states: List[UniMaterialState]):

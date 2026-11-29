@@ -686,6 +686,22 @@ def test_convert_init_strain_material(tmp_path: Path, material_type):
         builder._cmd_uniaxial_material(material_type, "4", "8", "0.01")
 
 
+@pytest.mark.parametrize("material_type", ["InitStress", "InitStressMaterial"])
+def test_convert_init_stress_material(tmp_path: Path, material_type):
+    builder = tcl_to_strut.TclStrutBuilder(tmp_path / "init-stress.tcl", REPO_ROOT)
+    builder._cmd_uniaxial_material("Steel02", "1", "10", "1000", "0.04")
+    builder._cmd_uniaxial_material(material_type, "3", "1", "10.8")
+    assert builder.materials_by_id[3] == {
+        "id": 3,
+        "type": "InitStressMaterial",
+        "params": {"material": 1, "sigInit": 10.8},
+    }
+    with pytest.raises(
+        tcl_to_strut.TclToStrutError, match="expects tag existingMaterial sigInit"
+    ):
+        builder._cmd_uniaxial_material(material_type, "4", "8", "0.01")
+
+
 def test_convert_hardening_uniaxial_material_preserves_parameters(tmp_path: Path):
     script = tmp_path / "hardening_material.tcl"
     script.write_text(

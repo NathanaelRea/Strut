@@ -3646,6 +3646,8 @@ def parse_case_input_native_from_source(
                 parsed.parallel_components = components^
             elif parsed.type == "InitStrainMaterial":
                 parsed.initial_offset = _required_material_param(doc, params, "epsInit")
+            elif parsed.type == "InitStressMaterial":
+                parsed.initial_offset = _required_material_param(doc, params, "sigInit")
             case_input.materials.append(parsed^)
 
     var elements_raw = _json_require_key(doc, root, "elements")

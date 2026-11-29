@@ -187,6 +187,7 @@ struct UniMaterialTypeTag:
     comptime Series = 24
     comptime TensionOnly = 25
     comptime InitStrain = 26
+    comptime InitStress = 27
 
 
 struct NonlinearAlgorithmMode:

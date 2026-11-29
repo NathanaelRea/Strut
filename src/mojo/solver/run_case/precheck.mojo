@@ -123,6 +123,7 @@ def _is_supported_uniaxial_material(type_name: String) -> Bool:
         or type_name == "Series"
         or type_name == "TensionOnly"
         or type_name == "InitStrainMaterial"
+        or type_name == "InitStressMaterial"
     )
 
 

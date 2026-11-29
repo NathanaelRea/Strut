@@ -352,6 +352,7 @@ def _material_dependency_ids(material):
         "MinMax",
         "TensionOnly",
         "InitStrainMaterial",
+        "InitStressMaterial",
         "PlateFiber",
         "PlateFromPlaneStress",
         "PlateRebar",
@@ -1243,10 +1244,11 @@ def main():
                     + suffix
                     + "\n"
                 )
-            elif mat["type"] == "InitStrainMaterial":
+            elif mat["type"] in {"InitStrainMaterial", "InitStressMaterial"}:
+                key = "epsInit" if mat["type"] == "InitStrainMaterial" else "sigInit"
                 f.write(
-                    f"uniaxialMaterial InitStrainMaterial {mat['id']} "
-                    f"{params['material']} {params['epsInit']}\n"
+                    f"uniaxialMaterial {mat['type']} {mat['id']} "
+                    f"{params['material']} {params[key]}\n"
                 )
             elif mat["type"] in {"Steel01", "Steel01Thermal"}:
                 fy = params["Fy"]

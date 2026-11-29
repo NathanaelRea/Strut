@@ -363,6 +363,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
     var material_type: Int
     var descendants: Int
     var series_input: SeriesComponentHistory
+    var initial_stress_strain: Float64
 
     def __init__(out self):
         self.eps_c = 0.0
@@ -428,6 +429,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.material_type = UniMaterialTypeTag.Elastic
         self.descendants = 0
         self.series_input = SeriesComponentHistory(0.0, 0.0, 0.0)
+        self.initial_stress_strain = 0.0
 
     def __init__(out self, mat_def: UniMaterialDefinition):
         self.eps_c = 0.0
@@ -503,6 +505,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.material_type = mat_def.mat_type
         self.descendants = 0
         self.series_input = SeriesComponentHistory(0.0, 0.0, 0.0)
+        self.initial_stress_strain = 0.0
         self.fatigue.params = mat_def.fatigue
 
         var tangent = (
@@ -707,6 +710,7 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.material_type = existing.material_type
         self.descendants = existing.descendants
         self.series_input = existing.series_input
+        self.initial_stress_strain = existing.initial_stress_strain
         self.wall_history = existing.wall_history
         self.min_max = existing.min_max
         self.coupled_force = existing.coupled_force
@@ -740,6 +744,7 @@ def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
         or mat_def.mat_type == UniMaterialTypeTag.Series
         or mat_def.mat_type == UniMaterialTypeTag.TensionOnly
         or mat_def.mat_type == UniMaterialTypeTag.InitStrain
+        or mat_def.mat_type == UniMaterialTypeTag.InitStress
     ):
         return mat_def.p0
     if (
