@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts.mojo_target import mojo_include_args
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RUN_MATERIAL_COMPARE_PATH = (
@@ -110,8 +112,7 @@ def hinge_engines(tmp_path_factory):
             "run",
             "mojo",
             "build",
-            "-I",
-            "src/mojo",
+            *mojo_include_args(),
             "tests/mojo/uniaxial_hinge_path.mojo",
             "-o",
             str(driver),

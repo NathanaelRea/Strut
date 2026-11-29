@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from scripts.mojo_target import mojo_target_args
+from scripts.mojo_target import mojo_include_args, mojo_target_args
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -53,8 +53,7 @@ def concrete_s_engines(tmp_path_factory):
             "mojo",
             "build",
             *mojo_target_args(),
-            "-I",
-            str(ROOT / "src/mojo"),
+            *mojo_include_args(),
             str(ROOT / "tests/mojo/concrete_s_path.mojo"),
             "-o",
             str(driver),

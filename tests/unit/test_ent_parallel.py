@@ -1,3 +1,4 @@
+from scripts.mojo_target import mojo_include_args
 import json
 import subprocess
 from pathlib import Path
@@ -53,8 +54,7 @@ uniaxialMaterial Parallel 6 5 2 4 4 -factors 1 0.75 1 -0.25
             "uv",
             "run",
             "mojo",
-            "-I",
-            "src/mojo",
+            *mojo_include_args(),
             "tests/mojo/ent_parallel_path.mojo",
             *map(str, STRAINS),
         ],

@@ -893,6 +893,7 @@ struct AnalysisConstraintsInput(ImplicitlyCopyable, Movable):
 
 struct AnalysisInput(ImplicitlyCopyable, Movable):
     var supplemental: AnalysisConstraintsInput
+    var gpu_requested: Bool
     var type: String
     var type_tag: Int
     var constraints: String
@@ -964,6 +965,7 @@ struct AnalysisInput(ImplicitlyCopyable, Movable):
     var integrator_targets_count: Int
 
     def __init__(out self):
+        self.gpu_requested = False
         self.type = "static_linear"
         self.type_tag = AnalysisTypeTag.StaticLinear
         self.constraints = "Plain"

@@ -7,7 +7,7 @@ from std.os import abort
 from elements.shell4 import SHELL4_GEOMETRY_SIZE, SHELL4_POINT_SIZE
 from elements.shell_asd_transform import ASDFrame, ASDPoints
 from elements.utils import _zero_matrix
-from linalg import lu_factorize_into, lu_solve_into
+from dense_linalg import lu_factorize_into, lu_solve_into
 
 
 comptime _Four = Array[Float64, 4]

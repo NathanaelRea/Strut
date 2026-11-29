@@ -28,9 +28,15 @@ from std.math import fma, isfinite, sqrt
 from std.memory import unsafe_memset_zero
 from std.memory.alloc import unsafe_alloc
 from std.atomic import Atomic, Ordering
+from std.os import abort, getenv
+from solver.cholmod_order import nested_dissection_order
+from solver.linear_trace import LinearTrace
+from solver.panel_update import PanelUpdate
 from solver.simd_contiguous import FLOAT64_SIMD_WIDTH
 from std.sys import CompilationTarget, num_performance_cores
 from std.ffi import external_call
+from std.time import perf_counter_ns
+from strut_gpu import GpuLdlt, gpu_build_enabled, require_gpu_backend
 
 
 struct SparseOrdering:
@@ -1635,17 +1641,6 @@ def _factor_blocked_panel(
     return negative
 
 
-struct _PanelUpdate(ImplicitlyCopyable, Movable):
-    var source: Int
-    var first: Int
-    var split: Int
-
-    def __init__(out self, source: Int, first: Int, split: Int):
-        self.source = source
-        self.first = first
-        self.split = split
-
-
 struct _PanelJob(ImplicitlyCopyable, Movable):
     var first: Int
     var end: Int
@@ -1701,7 +1696,7 @@ struct _NumericPanels(ImplicitlyCopyable):
     var compact_input: Bool
     var compact_scatter: Bool
     var updates_ptr: Pointer[Int, MutUntrackedOrigin]
-    var updates: Pointer[_PanelUpdate, MutUntrackedOrigin]
+    var updates: Pointer[PanelUpdate, MutUntrackedOrigin]
     var work: Pointer[Int, MutUntrackedOrigin]
     var cuts: Pointer[Int32, MutUntrackedOrigin]
     var lane_stride: Int
@@ -2042,7 +2037,7 @@ struct SparseLDLT(Movable):
     var _pool: _WorkerPool
     var _indices: List[Int]
     var _updates_ptr: List[Int]
-    var _updates: List[_PanelUpdate]
+    var _updates: List[PanelUpdate]
     var _panel_work: List[Int]
     var _row_cuts: List[Int32]
     var _panel_post: List[Int]
@@ -2058,6 +2053,10 @@ struct SparseLDLT(Movable):
     var _mode: Int
     var _analyzed: Bool
     var _valid: Bool
+    var _gpu: Optional[GpuLdlt]
+    var gpu_requested: Bool
+    var _time_numeric: Bool
+    var _trace: LinearTrace
 
     def __init__(out self, threads: Int = 0):
         self._threads = max(1, num_performance_cores() if threads == 0 else threads)
@@ -2104,6 +2103,13 @@ struct SparseLDLT(Movable):
         self._mode = SparseFactorMode.Supernodal
         self._analyzed = False
         self._valid = False
+        self._gpu = None
+        self.gpu_requested = False
+        self._time_numeric = getenv("STRUT_LDLT_TIMING") == "1"
+        self._trace = LinearTrace()
+
+    def uses_gpu(self) -> Bool:
+        return Bool(self._gpu)
 
     def factor_nnz(self) -> Int:
         """Number of structural entries in L, including its unit diagonal."""
@@ -2144,13 +2150,17 @@ struct SparseLDLT(Movable):
         if mode != SparseFactorMode.Supernodal and mode != SparseFactorMode.Simplicial:
             raise Error("unknown sparse LDLT factorization mode")
 
-        var custom_order = len(permutation) > 0
+        var requested_order = permutation.copy()
+        var order_library = getenv("STRUT_LDLT_NESDIS")
+        if order_library != "" and len(requested_order) == 0 and n >= 256:
+            requested_order = nested_dissection_order(order_library, n, col_ptr, row_idx)
+        var custom_order = len(requested_order) > 0
         if custom_order:
-            if len(permutation) != n:
+            if len(requested_order) != n:
                 raise Error("sparse LDLT permutation length does not match the dimension")
             var seen = _ints(n)
             for j in range(n):
-                var col = permutation[j]
+                var col = requested_order[j]
                 if col < 0 or col >= n or seen[col] != 0:
                     raise Error("invalid sparse LDLT permutation")
                 seen[col] = 1
@@ -2161,7 +2171,7 @@ struct SparseLDLT(Movable):
         self._mode = mode
         var graph = _adjacency(n, col_ptr, row_idx)
         var symbolic = _choose_symbolic(
-            graph, len(row_idx), ordering, permutation, dense_multiplier
+            graph, len(row_idx), ordering, requested_order, dense_multiplier
         )
         symbolic.apply_postorder()
         self._order = symbolic.order.copy()
@@ -2186,13 +2196,37 @@ struct SparseLDLT(Movable):
         self._mark = _ints(n)
         self._reach = _ints(n)
         self._active_threads = 1
+        self._gpu = None
+        if self.gpu_requested:
+            require_gpu_backend()
+            if mode != SparseFactorMode.Supernodal:
+                raise Error("GPU LDLT requires supernodal factorization")
         if mode == SparseFactorMode.Supernodal:
-            if n >= 256 and self._flops >= _MIN_PARALLEL_WORK:
+            if not self.gpu_requested and n >= 256 and self._flops >= _MIN_PARALLEL_WORK:
                 self._active_threads = self._threads
             self._schedule_panels()
-            self._pool.start(self._active_threads)
+            if not self.gpu_requested:
+                self._pool.start(self._active_threads)
         self._factor.resize(self._col_start[n], 0.0)
+
+        comptime if gpu_build_enabled():
+            if self.gpu_requested:
+                if not self._matrix_input.compact or not self._scatter.compact:
+                    raise Error("GPU LDLT requires compact offsets")
+                if len(row_idx) >= 2_147_483_647 or len(self._factor) >= 2_147_483_647:
+                    raise Error("GPU LDLT requires signed 32-bit indexing")
+                self._gpu = GpuLdlt(
+                    self._panel_start,
+                    self._panel_row_ptr,
+                    self._panel_rows,
+                    self._col_start,
+                    self._updates_ptr,
+                    self._updates,
+                    self._matrix_input.narrow,
+                    self._scatter.narrow,
+                )
         self._analyzed = True
+        self._trace.pattern(n, col_ptr, row_idx)
 
     def _install_pattern(mut self, col_ptr: List[Int], row_idx: List[Int]):
         var simple = self._mode == SparseFactorMode.Simplicial
@@ -2314,6 +2348,7 @@ struct SparseLDLT(Movable):
 
     def factorize(mut self, values: List[Float64]) -> Bool:
         """Replace the numeric factor. Return False if a pivot is unsafe."""
+        var start = Int(perf_counter_ns()) if self._time_numeric else 0
         self._negative = 0
         self._valid = False
         if not self._analyzed or len(values) != len(self._scale_row):
@@ -2337,11 +2372,32 @@ struct SparseLDLT(Movable):
                 largest = max(largest, magnitude)
                 scale[unsafe_offset=j] = max(scale[unsafe_offset=j], magnitude)
             scale[unsafe_offset=i] = largest
-        if self._mode == SparseFactorMode.Simplicial:
-            self._valid = self._factorize_simplicial(values)
-        else:
-            self._valid = self._factorize_supernodal(values)
+        self._valid = self._factorize_numeric(values)
+        if self._time_numeric:
+            print(
+                "LDLT numeric us:",
+                (Int(perf_counter_ns()) - start) // 1000,
+                "negative pivots:",
+                self._negative,
+            )
+        if self._valid:
+            self._trace.tangent(values)
         return self._valid
+
+    def _factorize_numeric(mut self, values: List[Float64]) -> Bool:
+        comptime if gpu_build_enabled():
+            if self._gpu:
+                try:
+                    if not self._gpu.value().factorize(values, self._scale, self._factor):
+                        return False
+                except error:
+                    abort("Mojo GPU factorization failed. " + String(error))
+                for j in range(len(self._order)):
+                    self._negative += Int(self._factor[self._col_start[j]] < 0.0)
+                return True
+        if self._mode == SparseFactorMode.Simplicial:
+            return self._factorize_simplicial(values)
+        return self._factorize_supernodal(values)
 
     @always_inline
     def _accept_pivot(mut self, k: Int, pivot: Float64) -> Bool:
@@ -2454,7 +2510,7 @@ struct SparseLDLT(Movable):
                 first = split
         for s in range(count):
             self._updates_ptr[s + 1] += self._updates_ptr[s]
-        self._updates.resize(self._updates_ptr[count], _PanelUpdate(0, 0, 0))
+        self._updates.resize(self._updates_ptr[count], PanelUpdate(0, 0, 0))
         var cursor = self._updates_ptr.copy()
         for s in range(count - 1, -1, -1):
             var first = row_ptr[unsafe_offset=s]
@@ -2467,7 +2523,7 @@ struct SparseLDLT(Movable):
                     and Int(rows[unsafe_offset=split]) < panels[unsafe_offset=target + 1]
                 ):
                     split += 1
-                self._updates[cursor[target]] = _PanelUpdate(s, first, split)
+                self._updates[cursor[target]] = PanelUpdate(s, first, split)
                 cursor[target] += 1
                 first = split
         self._indices.resize(self._active_threads * (len(self._order) + 2 * self._max_front), 0)
@@ -2760,3 +2816,4 @@ struct SparseLDLT(Movable):
                 y[unsafe_offset=j] = pivot_rhs
         for i in range(n):
             output[unsafe_offset=order[unsafe_offset=i]] = y[unsafe_offset=i]
+        self._trace.solution(rhs, x)

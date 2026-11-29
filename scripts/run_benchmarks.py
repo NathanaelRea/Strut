@@ -3880,8 +3880,11 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    from heavy_lock import heavy_job
+
     try:
-        main()
+        with heavy_job("run_benchmarks"):
+            main()
     except SystemExit:
         raise
     except Exception:

@@ -74,6 +74,7 @@ def ensure_built(
             "build",
             *target_args,
             *mojo_target.mojo_build_args(),
+            *mojo_target.mojo_include_args(),
             *extra_args,
             str(entry),
             "-o",

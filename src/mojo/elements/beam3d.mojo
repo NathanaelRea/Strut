@@ -7,7 +7,7 @@ from elements.utils import (
     _normalize,
     _zero_matrix,
 )
-from linalg import matmul, transpose
+from dense_linalg import matmul, transpose
 
 
 def beam3d_local_stiffness(
