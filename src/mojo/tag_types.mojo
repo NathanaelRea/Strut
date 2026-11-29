@@ -105,6 +105,8 @@ struct IntegratorTypeTag:
     comptime NewmarkExplicit = 14
     comptime HHTExplicit = 15
     comptime KRAlphaExplicit = 16
+    comptime AlphaOS = 17
+    comptime AlphaOSGeneralized = 18
 
 
 struct PatternTypeTag:

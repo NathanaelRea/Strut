@@ -203,10 +203,14 @@ _TRANSIENT_INTEGRATOR_ARGUMENTS = {
     "NewmarkExplicit": (("gamma",),),
     "HHTExplicit": (("alpha_f",), ("alpha_f", "gamma")),
     "KRAlphaExplicit": (("rho_inf",),),
+    "AlphaOS": (("alpha_f",), ("alpha_f", "beta", "gamma")),
+    "AlphaOSGeneralized": (("rho_inf",), ("alpha_m", "alpha_f", "beta", "gamma")),
 }
 
 
-_STAGED_EXPLICIT_INTEGRATORS = frozenset({"HHTExplicit", "KRAlphaExplicit"})
+_STAGED_EXPLICIT_INTEGRATORS = frozenset(
+    {"HHTExplicit", "KRAlphaExplicit", "AlphaOS", "AlphaOSGeneralized"}
+)
 
 _SINGLE_UPDATE_INTEGRATORS = _STAGED_EXPLICIT_INTEGRATORS | {
     "CentralDifference",

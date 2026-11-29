@@ -1911,6 +1911,10 @@ def integrator_type_tag(integrator_name: String) -> Int:
         return IntegratorTypeTag.HHTExplicit
     if integrator_name == "KRAlphaExplicit":
         return IntegratorTypeTag.KRAlphaExplicit
+    if integrator_name == "AlphaOS":
+        return IntegratorTypeTag.AlphaOS
+    if integrator_name == "AlphaOSGeneralized":
+        return IntegratorTypeTag.AlphaOSGeneralized
     return IntegratorTypeTag.Unknown
 
 
@@ -1921,6 +1925,8 @@ def is_single_update_integrator(tag: Int) -> Bool:
         or tag == IntegratorTypeTag.NewmarkExplicit
         or tag == IntegratorTypeTag.HHTExplicit
         or tag == IntegratorTypeTag.KRAlphaExplicit
+        or tag == IntegratorTypeTag.AlphaOS
+        or tag == IntegratorTypeTag.AlphaOSGeneralized
     )
 
 
@@ -2625,12 +2631,16 @@ def parse_analysis_input_from_native(
     if (
         analysis.integrator_tag == IntegratorTypeTag.HHT
         or analysis.integrator_tag == IntegratorTypeTag.GeneralizedAlpha
+        or analysis.integrator_tag == IntegratorTypeTag.AlphaOS
     ):
         var alpha_difference = analysis.integrator_alpha_m - analysis.integrator_alpha_f
         default_gamma = 0.5 + alpha_difference
         var beta_base = 1.0 + alpha_difference
         default_beta = 0.25 * beta_base * beta_base
-    elif analysis.integrator_tag == IntegratorTypeTag.KRAlphaExplicit:
+    elif analysis.integrator_tag == IntegratorTypeTag.KRAlphaExplicit or (
+        analysis.integrator_tag == IntegratorTypeTag.AlphaOSGeneralized
+        and _json_has_key(doc, integrator_index, "rho_inf")
+    ):
         var rho = _json_get_float(doc, integrator_index, "rho_inf", 1.0)
         if rho == -1.0:
             abort("transient integrator rho_inf must differ from -1")

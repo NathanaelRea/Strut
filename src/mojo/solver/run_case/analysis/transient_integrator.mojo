@@ -35,6 +35,9 @@ struct TransientIntegrator(Movable):
     var update_element_disp: Bool
     var kr_velocity_correction: List[Float64]
     var kr_predictor_acceleration: List[Float64]
+    var operator_split: Bool
+    var operator_split_predictor: List[Float64]
+    var operator_split_error: List[Float64]
     var same_dt_steps: Int
     var u_previous: List[Float64]
     var u_older: List[Float64]
@@ -61,6 +64,15 @@ struct TransientIntegrator(Movable):
         self.update_element_disp = analysis.integrator_update_element_disp
         self.kr_velocity_correction = []
         self.kr_predictor_acceleration = []
+        self.operator_split = (
+            self.tag == IntegratorTypeTag.AlphaOS
+            or self.tag == IntegratorTypeTag.AlphaOSGeneralized
+        )
+        self.operator_split_predictor = []
+        self.operator_split_error = []
+        if self.operator_split:
+            self.operator_split_predictor.resize(size, 0.0)
+            self.operator_split_error.resize(size, 0.0)
         if self.tag == IntegratorTypeTag.KRAlphaExplicit:
             self.kr_velocity_correction.resize(size, 0.0)
             self.kr_predictor_acceleration.resize(size, 0.0)
@@ -84,10 +96,12 @@ struct TransientIntegrator(Movable):
             or self.tag == IntegratorTypeTag.GeneralizedAlpha
             or self.tag == IntegratorTypeTag.HHTExplicit
             or self.tag == IntegratorTypeTag.KRAlphaExplicit
+            or self.operator_split
         ):
             self.displacement_weight = analysis.integrator_alpha_f
             self.mass_weight = analysis.integrator_alpha_m if (
                 self.tag == IntegratorTypeTag.GeneralizedAlpha
+                or self.tag == IntegratorTypeTag.AlphaOSGeneralized
                 or self.tag == IntegratorTypeTag.KRAlphaExplicit
             ) else 1.0
             self.time_fraction = self.displacement_weight
@@ -188,9 +202,11 @@ struct TransientIntegrator(Movable):
     ):
         var dt = self.dt
         var gamma = self.gamma
+        var beta = self.beta
         if (
             self.tag == IntegratorTypeTag.NewmarkExplicit
             or self.tag == IntegratorTypeTag.HHTExplicit
+            or self.operator_split
         ) and gamma == 0.0:
             abort("transient integrator gamma must be nonzero")
         self.du = 0.0
@@ -225,9 +241,18 @@ struct TransientIntegrator(Movable):
                 ] + self.displacement_weight * self.full_v[i]
                 a[i] = self.kr_predictor_acceleration[i]
         else:
-            self.dv = gamma * dt
+            var displacement_predictor = 0.5
+            if self.operator_split:
+                if beta == 0.0:
+                    abort("operator-splitting integrator beta must be nonzero")
+                displacement_predictor -= beta
+                self.du = 1.0
+                self.dv = gamma / (beta * dt)
+                self.da = 1.0 / (beta * dt * dt)
+            else:
+                self.dv = gamma * dt
             for i in range(len(u)):
-                var u_predicted = u_n[i] + dt * v_n[i] + (0.5 * dt * dt) * a_n[i]
+                var u_predicted = u_n[i] + dt * v_n[i] + (displacement_predictor * dt * dt) * a_n[i]
                 var v_predicted = v_n[i] + (dt * (1.0 - gamma)) * a_n[i]
                 u[i] = u_predicted
                 v[i] = v_predicted
@@ -235,11 +260,20 @@ struct TransientIntegrator(Movable):
                 if len(self.full_u) > 0:
                     self.full_u[i] = u_predicted
                     self.full_v[i] = v_predicted
-                    u[i] = (1.0 - self.displacement_weight) * u_n[i]
-                    u[i] += self.displacement_weight * u_predicted
+                    var u_base = u_n[i]
+                    if self.operator_split:
+                        if self.same_dt_steps == 0:
+                            self.operator_split_predictor[i] = u_n[i]
+                        u_base = self.operator_split_predictor[i]
+                        self.operator_split_error[i] = u_n[i] - u_base
+                    u[i] = (
+                        1.0 - self.displacement_weight
+                    ) * u_base + self.displacement_weight * u_predicted
                     v[i] = (1.0 - self.displacement_weight) * v_n[
                         i
                     ] + self.displacement_weight * v_predicted
+                    if self.tag == IntegratorTypeTag.AlphaOSGeneralized:
+                        a[i] = (1.0 - self.mass_weight) * a_n[i]
 
     def correct_single_update(
         mut self,
@@ -264,6 +298,8 @@ struct TransientIntegrator(Movable):
                 v[i] += (self.dt * 0.125) * (3.0 * a[i] + a_n[i])
         elif len(self.full_u) > 0:
             for i in range(len(u)):
+                if self.operator_split:
+                    self.operator_split_predictor[i] = self.full_u[i]
                 self.full_u[i] += self.du * correction[i]
                 self.full_v[i] += self.dv * correction[i]
                 self.full_a[i] = self.da * correction[i]

@@ -220,6 +220,18 @@ struct TransientSparseMatrices(Movable):
                 sum += self.mass[s] * a[self.pattern.col_index[s]]
             self.inertia_force[i] = sum
 
+    def subtract_stiffness_force(
+        self,
+        displacement: List[Float64],
+        scale: Float64,
+        mut residual: List[Float64],
+    ):
+        for i in range(self.pattern.n):
+            var force = 0.0
+            for s in range(self.pattern.row_start[i], self.pattern.row_start[i + 1]):
+                force += self.k_tangent[s] * displacement[self.pattern.col_index[s]]
+            residual[i] -= scale * force
+
     @always_inline
     def effective_value(
         self,

@@ -105,6 +105,8 @@ Minimum required fields (v1.0):
     - `{ type: "CentralDifference" | "ExplicitDifference" }` and `{ type: "NewmarkExplicit", gamma }`. `Explicitdifference` is also accepted.
     - `{ type: "HHTExplicit", alpha_f, gamma?, update_element_disp? }` uses `gamma = 0.5` by default.
     - `{ type: "KRAlphaExplicit", rho_inf, update_element_disp? }`.
+    - `{ type: "AlphaOS", alpha_f, beta?, gamma?, update_element_disp? }` derives omitted coefficients from `alpha_f`.
+    - `{ type: "AlphaOSGeneralized", rho_inf, update_element_disp? }` or `{ type: "AlphaOSGeneralized", alpha_m, alpha_f, beta, gamma, update_element_disp? }`.
     - The single-update methods use `algorithm: "Linear"`. They also accept `system: "Diagonal"`, which discards off-diagonal entries. The optional boolean `update_element_disp` defaults to `false`. Setting it to `true` makes the elements update with the full displacement at commit, matching Tcl's `-updateElemDisp`.
   - `transient_nonlinear` requires `dt > 0` and supports:
     - `algorithm`: accepts the same algorithms as `static_nonlinear`

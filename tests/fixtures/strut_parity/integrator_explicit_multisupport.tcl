@@ -5,6 +5,8 @@ foreach {system method} {
     SparseGeneral {NewmarkExplicit 0.6}
     UmfPack {HHTExplicit 0.85}
     FullGeneral {KRAlphaExplicit 0.65}
+    BandGeneral {AlphaOS 0.85}
+    UmfPack {AlphaOSGeneralized 0.65}
 } {
     wipe
     set name [lindex $method 0]

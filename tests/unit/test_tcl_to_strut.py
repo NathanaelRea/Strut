@@ -3466,6 +3466,28 @@ analyze 1 0.25
                 "update_element_disp": True,
             },
         ),
+        (
+            "AlphaOS 0.85 0.33 0.65 -updateElemDisp",
+            {
+                "type": "AlphaOS",
+                "alpha_f": 0.85,
+                "beta": 0.33,
+                "gamma": 0.65,
+                "update_element_disp": True,
+            },
+        ),
+        ("AlphaOSGeneralized 0.65", {"type": "AlphaOSGeneralized", "rho_inf": 0.65}),
+        (
+            "AlphaOSGeneralized 0.8 0.6 0.36 0.7 -updateElemDisp",
+            {
+                "type": "AlphaOSGeneralized",
+                "alpha_m": 0.8,
+                "alpha_f": 0.6,
+                "beta": 0.36,
+                "gamma": 0.7,
+                "update_element_disp": True,
+            },
+        ),
     ],
 )
 def test_convert_transient_integrator(tmp_path: Path, command: str, expected: dict):
@@ -3505,6 +3527,8 @@ analyze 2 0.01
         ("NewmarkExplicit", "NewmarkExplicit expects"),
         ("HHTExplicit 0.85 -unknown", "invalid HHTExplicit integrator arguments"),
         ("KRAlphaExplicit x", "invalid KRAlphaExplicit integrator arguments"),
+        ("AlphaOS 0.85 0.6 0.3 -unknown", "AlphaOS expects"),
+        ("AlphaOSGeneralized 0.8 0.6 0.36", "AlphaOSGeneralized expects"),
     ],
 )
 def test_reject_invalid_transient_integrator(

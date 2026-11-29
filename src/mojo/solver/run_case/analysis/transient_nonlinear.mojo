@@ -2924,6 +2924,10 @@ def run_transient_nonlinear(
                     u_f,
                     R_f,
                 )
+                if integration.operator_split and integration.displacement_weight < 1.0:
+                    mats.subtract_stiffness_force(
+                        integration.operator_split_error, 1.0 - integration.displacement_weight, R_f
+                    )
                 if use_imposed_predictor:
                     swap(v_trial, predictor_v)
                     swap(a_trial, predictor_a)
