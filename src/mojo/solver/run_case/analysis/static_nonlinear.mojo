@@ -3127,8 +3127,11 @@ def run_static_nonlinear_displacement_control(
     sol_aug.resize(aug_size, 0.0)
     var aug_load_column_free: List[Float64] = []
     aug_load_column_free.resize(free_count, 0.0)
+    # Live Tcl supplies the committed domain time. Independent batch stages
+    # may restart pseudo-time while carrying the prior displacement state.
     var establish_reference = (
         not hs_active
+        and (session.enabled or getenv("STRUT_TCL_REPLAY") != "")
         and len(pattern_element_loads) == 0
         and len(session.displacement_reference) != free_count
     )

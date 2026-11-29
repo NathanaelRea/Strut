@@ -8,5 +8,5 @@
     "Ex6.genericFrame2D.analyze.Static.Cycle.tcl"
   ],
   "replay_tcl": "live",
-  "disabled_reason": "Both engines record 780 displacement rows. At analyze call 32 with Newton and EnergyIncr, OpenSees converges in three iterations and Strut returns -3. The script's SSEle1sec1.out fiber recorder is also unsupported."
+  "disabled_reason": "Both engines record 780 displacement rows. At analyze call 32 with Newton and EnergyIncr, OpenSees converges in three iterations and Strut returns -3. The script's SSEle1sec1.out fiber recorder is also unsupported. Changing OpenSees from RCM to Plain changes its own first later status at call 455 and its displacement history by up to 8.000e-3."
 }
