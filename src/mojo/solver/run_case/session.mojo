@@ -38,6 +38,34 @@ from std.sys._libc import close, dup, fclose, fdopen, FILE_ptr
 comptime SessionBorrow[T: AnyType] = Pointer[T, ImmUntrackedOrigin]
 
 
+@fieldwise_init
+struct SessionQuery(Movable):
+    var operation: String
+    var tag: Int
+    var element_response: String
+    var material_stress: Bool
+    var section: Int
+
+
+struct SessionResponse(Movable):
+    var error: String
+    var values: List[Float64]
+    var node_dofs: Int
+    var time: Optional[Float64]
+
+    def __init__(
+        out self,
+        var error: String = "",
+        var values: List[Float64] = [],
+        node_dofs: Int = 0,
+        var time: Optional[Float64] = None,
+    ):
+        self.error = error^
+        self.values = values^
+        self.node_dofs = node_dofs
+        self.time = time^
+
+
 struct SessionProtocol(Movable):
     var input: FILE_ptr
     var line: Optional[Pointer[UInt8, MutUntrackedOrigin]]
@@ -406,33 +434,91 @@ struct SessionProgress(Movable):
         mut frame3d: Frame3dAssemblyScratch,
     ) raises -> Bool:
         var root = command.root_index
+        var request = SessionQuery(
+            operation=op,
+            tag=_json_get_int(command, root, "node" if op == "node" else "element", -1),
+            element_response=_json_get_string(command, root, "kind", ""),
+            material_stress=_json_get_bool(command, root, "material_stress", False),
+            section=_json_get_int(command, root, "section", 1),
+        )
+        var response = self.query(
+            request,
+            replay_time,
+            committed_pattern_scale,
+            u,
+            v,
+            a,
+            uniaxial_states,
+            force_basic_q,
+            fiber_section_defs,
+            fiber_section3d_defs,
+            shell_cache,
+            frame3d,
+        )
+        if not response:
+            return False
+        ref result = response.unsafe_value()
+        if result.error != "":
+            self.protocol.reply('{"error":"' + result.error + '"}')
+        elif result.time:
+            self.protocol.reply('{"time":' + String(result.time.unsafe_value()) + "}")
+        else:
+            var reply = '{"values":'
+            if result.node_dofs > 0:
+                reply += "["
+                for field in range(3):
+                    if field > 0:
+                        reply += ","
+                    append_session_values(
+                        reply, result.values, field * result.node_dofs, result.node_dofs
+                    )
+                reply += "]"
+            else:
+                append_session_values(reply, result.values, 0, len(result.values))
+            self.protocol.reply(reply + "}")
+        return True
+
+    def query(
+        self,
+        request: SessionQuery,
+        replay_time: Float64,
+        committed_pattern_scale: Float64,
+        u: List[Float64],
+        v: List[Float64],
+        a: List[Float64],
+        mut uniaxial_states: List[UniMaterialState],
+        mut force_basic_q: List[Float64],
+        mut fiber_section_defs: List[FiberSection2dDef],
+        mut fiber_section3d_defs: List[FiberSection3dDef],
+        mut shell_cache: SurfaceAssemblyCache,
+        mut frame3d: Frame3dAssemblyScratch,
+    ) raises -> Optional[SessionResponse]:
+        var op = request.operation
+        if op == "time":
+            return SessionResponse(time=replay_time)
         ref model = self.model[]
         if op == "node":
-            var node = _json_get_int(command, root, "node", -1)
+            var node = request.tag
             if node < 0 or node >= len(model.id_to_index) or model.id_to_index[node] < 0:
-                self.protocol.reply('{"error":"unknown node"}')
-                return True
-            var reply = '{"values":'
-            append_session_node(
-                reply,
-                model.id_to_index[node],
-                model.ndf,
-                u,
-                v,
-                a,
-            )
-            self.protocol.reply(reply + "}")
-            return True
+                return SessionResponse(error="unknown node")
+            var start = model.id_to_index[node] * model.ndf
+            var values: List[Float64] = []
+            for component in range(model.ndf):
+                values.append(u[start + component])
+            for component in range(model.ndf):
+                values.append(v[start + component])
+            for component in range(model.ndf):
+                values.append(a[start + component])
+            return SessionResponse(values=values^, node_dofs=model.ndf)
         if op == "element":
-            var tag = _json_get_int(command, root, "element", -1)
+            var tag = request.tag
             if tag < 0 or tag >= len(model.elem_id_to_index) or model.elem_id_to_index[tag] < 0:
-                self.protocol.reply('{"error":"unknown element"}')
-                return True
+                return SessionResponse(error="unknown element")
             var elem_index = model.elem_id_to_index[tag]
             ref elem = model.typed_elements[elem_index]
-            var kind = _json_get_string(command, root, "kind", "")
-            var material_stress = _json_get_bool(command, root, "material_stress", False)
-            var sec_no = _json_get_int(command, root, "section", 1)
+            var kind = request.element_response
+            var material_stress = request.material_stress
+            var sec_no = request.section
             var want_defo = kind == "section_deformation"
             var active_loads = build_active_element_load_state(
                 self.const_element_loads[],
@@ -561,12 +647,8 @@ struct SessionProgress(Movable):
                     want_defo,
                 )
             else:
-                self.protocol.reply('{"error":"unknown element response"}')
-                return True
-            var reply = '{"values":'
-            append_session_values(reply, values, 0, len(values))
-            self.protocol.reply(reply + "}")
-            return True
+                return SessionResponse(error="unknown element response")
+            return SessionResponse(values=values^)
         if op == "reactions":
             var active_loads = build_active_element_load_state(
                 self.const_element_loads[],
@@ -652,14 +734,8 @@ struct SessionProgress(Movable):
             )
             for i in range(len(forces)):
                 forces[i] -= external[i]
-            var reply = '{"values":'
-            append_session_values(reply, forces, 0, len(forces))
-            self.protocol.reply(reply + "}")
-            return True
-        if op == "time":
-            self.protocol.reply('{"time":' + String(replay_time) + "}")
-            return True
-        return False
+            return SessionResponse(values=forces^)
+        return None
 
     def result(self, steps: Int, time: Float64, extra: String) -> String:
         if self.failed:
