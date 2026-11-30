@@ -114,6 +114,7 @@ def test_report_traces_nested_and_later_blockers(tmp_path):
     entry = tmp_path / "input.tcl"
     entry.write_text(
         MODEL + "if {1} {section Fiber 1 {}}\n"
+        "load 2 1 0\n"
         "recorder Node -file disp.out -node 2 -dof 1 incrDisp\n"
         "recorder Node -binary disp.out -node 2 -dof 1 disp\nanalyze 4\n"
     )

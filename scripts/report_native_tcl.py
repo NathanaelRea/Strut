@@ -84,6 +84,11 @@ foreach name [info commands ::*] {
                 chan puts stderr "STRUT_TCL_BLOCKER $value"
                 return 0
             }
+            # An earlier skipped operation can leave the native builder
+            # without the domain or analysis state this command requires.
+            if {[regexp {^(load: load (expects a node inside pattern Plain|node not found)|analyze: (static analysis requires an integrator|analysis type must be set before analyze)|fix: node -?[0-9]+ not found)$} $value]} {
+                return 0
+            }
             return -options $options $value
         }
         return $value
