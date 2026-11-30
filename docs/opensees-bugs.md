@@ -1184,3 +1184,10 @@ nodal loading.
 - **Effect:** the reported material force can fall below the floor-limited magnitude, including at zero velocity for a positive exponent.
 - **Strut:** the supported linear Viscous material reports the signed relative velocity times its coefficient, including zero at rest.
 - **Tests:** `strut_parity_pm4sand_quadup_column_shaking` records the dashpot force through consolidation and base shaking.
+
+## Transformation support motions added after an eigen analysis
+
+- **Source** `SRC/analysis/handler/TransformationConstraintHandler.cpp` enumerates domain and load-pattern SP constraints together. `SRC/analysis/dof_grp/TransformationDOF_Group.cpp`, in `addSP_Constraint`, stores one SP pointer per DOF. `SRC/domain/constraints/ImposedMotionSP.cpp`, in `applyConstraint`, writes nodal velocity and acceleration and leaves displacement application to the handler.
+- **Effect** Ex7's multiple-support script fixes its support DOFs, initializes the transient analysis with `eigen`, and adds imposed motions to those DOFs afterward. The pinned Tcl run keeps the support displacement zero at the first transient step. Adding the motion before initializing the handler yields a nonzero prescribed support displacement instead.
+- **Strut** retains the pre-motion eigen command in the staged data and emits it before the support pattern in generated Tcl. The solver retains the original fixed-displacement treatment for this case.
+- **Cases** `opensees_example_ex7_frame3d_analyze_dynamic_eq_multiplesupport`. The original and generated Tcl histories pass the harness's parser check with the initialization order preserved.

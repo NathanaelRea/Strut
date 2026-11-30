@@ -629,6 +629,8 @@ class TclStrutBuilder:
         self.uniform_excitation_count_since_analyze = 0
         self.has_complex_transient_excitation = False
         self.transient_eigen_initialized = False
+        self.transient_eigen_args: tuple[str, ...] = ()
+        self.support_motion_eigen: dict[int, tuple[str, ...]] = {}
         self.ground_motion_series: dict[int, dict[str, int | float]] | None = None
         self.imposed_motion_patterns: dict[int, list[dict[str, int | float]]] = {}
         self.active_imposed_motions: list[dict[str, int | float]] | None = None
@@ -3146,6 +3148,7 @@ class TclStrutBuilder:
         self.asd_boundary_updates.clear()
         self.prescribed_pressures.clear()
         self.imposed_motion_patterns.clear()
+        self.support_motion_eigen.clear()
         self.last_eigenvalues.clear()
         self.modal_damping = None
         self.node_displacements.clear()
@@ -9529,6 +9532,8 @@ class TclStrutBuilder:
             try:
                 self._eval_tcl(args[2], "pattern", args)
                 self.imposed_motion_patterns[tag] = self.active_imposed_motions
+                if self.transient_eigen_initialized:
+                    self.support_motion_eigen[tag] = self.transient_eigen_args
             finally:
                 self.ground_motion_series = None
                 self.active_imposed_motions = None
@@ -10655,6 +10660,16 @@ class TclStrutBuilder:
                 # still sets the nodal velocity and acceleration at each step.
                 stage["analysis"]["support_motions"] = motions
                 stage["analysis"]["type"] = "transient_nonlinear"
+            eigen_args = next(
+                (
+                    self.support_motion_eigen[tag]
+                    for tag in self.imposed_motion_patterns
+                    if tag in self.support_motion_eigen
+                ),
+                (),
+            )
+            if eigen_args and "support_motions" in stage["analysis"]:
+                stage["analysis"]["support_motion_eigen"] = list(eigen_args)
         if self.constant_patterns:
             constant_loads, constant_element_loads = self._constant_pattern_loads(
                 stage.get("pattern", {}).get("tag")
@@ -11314,6 +11329,7 @@ class TclStrutBuilder:
             self.constant_patterns.pop(tag, None)
             removed_plain = self.plain_patterns.pop(tag, None)
             self.imposed_motion_patterns.pop(tag, None)
+            self.support_motion_eigen.pop(tag, None)
             if (
                 self.current_pattern is not None
                 and "excitations" in self.current_pattern
@@ -11526,6 +11542,7 @@ class TclStrutBuilder:
         self.last_standard_eigen = standard
         if self.analysis_type != "Static":
             self.transient_eigen_initialized = True
+            self.transient_eigen_args = args
         if num_modes == 1:
             return str(values[0])
         return " ".join(str(value) for value in values)
