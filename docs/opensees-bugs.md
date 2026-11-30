@@ -457,6 +457,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** Stores the source on each material so an unused TimeSeries definition cannot alter an attached spring.
 - **Tests:** Strict attached and TimeSeries cases run independently. A local Strut probe verified byte-for-byte identical attached histories after adding the otherwise unused TimeSeries definition for each family.
 
+## InitialStateAnalysis leaves a freed parameter in the domain
+
+- **Source** `tcl/commands.cpp:8632–8660`, `domain/component/InitialStateParameter.cpp:30–36`, and `domain/domain/Domain.cpp:865–893`.
+- **Effect** The Tcl command registers a temporary parameter with tag zero and deletes it while the domain still holds its pointer. The pinned binary segfaulted in the excavation probe when the script ran without the compatibility rewrite.
+- **Strut** The Tcl importer records the initial-state transition directly. The excavation harness inserts `remove parameter 0` after each transition in the script used by both engines.
+- **Tests** `opensees_example_excavation` reaches and completes the excavation stages with the rewrite.
+
 ## InitialStateAnalysis off leaves an active Newmark integrator's history intact
 
 - **Source:** `domain/domain/Domain.cpp:2214–2244` and `analysis/integrator/Newmark.cpp:211–251`.
