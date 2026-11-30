@@ -73,6 +73,7 @@ analyze 1
         "element zeroLength 2 1 2 -mat 1 -dir 1 -dampMats 1",
         "element zeroLength 2 1 2 -mat 1 -dir 1 -damp 3 -doRayleigh 0",
         "element zeroLengthSection 2 1 2 1",
+        "element zeroLengthSection 2 1 2 1 -orient .8 .6 0 -.6 .8 0 -doRayleigh 1",
         "element CoupledZeroLength 2 1 2 1 2 1",
         "element CoupledZeroLength 2 1 2 1 2 1 1",
         "element twoNodeLink 2 1 2 -mat 1 -dir 1",

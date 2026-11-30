@@ -472,6 +472,17 @@ def link(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, kind: String) raises
     set_element_nodes(s, element, integers(interp, w, 3, 5))
     if kind == "zeroLengthSection":
         element.section = integer(interp, w, 5)
+        var i = 6
+        while i < n:
+            var option = word(w, i)
+            i += 1
+            if option == "-orient":
+                require(i + 6 <= n, "zeroLengthSection six-component orientation")
+                read_orientation(element, doubles(interp, w, i, i + 6), True)
+                i += 6
+            elif option == "-doRayleigh" and i < n:
+                element.do_rayleigh = integer(interp, w, i) != 0
+                i += 1
     elif kind == "CoupledZeroLength":
         expect(n in [8, 9], kind + " expects directions and material")
         element.dir_count = 2
