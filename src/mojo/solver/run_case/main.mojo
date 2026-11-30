@@ -100,6 +100,7 @@ from solver.run_case.load_state import (
 )
 from materials.uniaxial.core import CoupledForceHistory, UniMaterialState
 from solver.run_case.loader import (
+    _remap_compact_index_or_abort,
     load_case_state_from_input,
     remap_fiber_recorder_materials,
     resolve_uniform_excitations,
@@ -1171,6 +1172,16 @@ def run_case_input(
                         step_result.acknowledge(error="missing stage")
                         continue
                     stage = command.stage.take()
+                    for i in range(len(stage.material_stages)):
+                        ref update = stage.material_stages[i]
+                        update.material = _remap_compact_index_or_abort(
+                            update.material, state.material_index_by_raw_id, "staged material"
+                        )
+                    for i in range(len(stage.nd_material_parameters)):
+                        ref update = stage.nd_material_parameters[i]
+                        update.material = _remap_compact_index_or_abort(
+                            update.material, state.material_index_by_raw_id, "staged nD material"
+                        )
                     if op == "analyze":
                         if not command.resume_integrator:
                             step_result.reset_static_integrator()
@@ -1184,6 +1195,11 @@ def run_case_input(
                         session_stage.element_loads = []
                         session_stage.time_series = []
                         session_stage.rayleigh.has_rayleigh = False
+                        session_stage.nd_material_parameters.clear()
+                        session_stage.material_stages.clear()
+                        session_stage.cyc_liq_cp_stage = None
+                        session_stage.cyc_liq_cpsp_stage = None
+                        session_stage.j2_cyclic_bounding_surface_stage = None
                 step_result.begin(command.observation_tags, stage.analysis.steps)
             else:
                 stage = stages[stage_idx + 1]

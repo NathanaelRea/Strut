@@ -52,6 +52,7 @@ from .arguments import (
 from .commands.damping import handle as damping
 from .commands.sections import handle as sections
 from .commands.nd_materials import handle as nd_materials
+from .commands.parameters import handle as parameters
 from .commands.friction import handle as friction
 from .commands.environment import handle as environment
 from .commands.analysis import handle as analysis
@@ -319,6 +320,7 @@ struct TclSession:
         for series in input.time_series:
             self.known_series.add(series.tag)
         builder.input.elements = input.elements.copy()
+        builder.input.materials = input.materials.copy()
         builder.input.analysis = analysis_settings
         builder.input.pattern = current_pattern^
         builder.input.loads = current_loads^
@@ -334,7 +336,6 @@ struct TclSession:
             and builder.analysis_state.static_analysis
             and builder.analysis_state.linear_algorithm
         ):
-            builder.input.materials = input.materials.copy()
             builder.input.mp_constraints = input.mp_constraints.copy()
         self.open_constraints = input.analysis.constraints
         self.equivalent_plain_constraints = (
@@ -1640,6 +1641,7 @@ def _run_tcl_session_script(
         _register(interp, context, _builder_callback[transforms], ["geomTransf"])
         _register(interp, context, _builder_callback[materials], ["uniaxialMaterial"])
         _register(interp, context, _builder_callback[nd_materials], ["nDMaterial"])
+        _register(interp, context, _builder_callback[parameters, True], ["updateMaterialStage"])
         _register(
             interp, context, _builder_callback[sections], ["section", "patch", "layer", "fiber"]
         )

@@ -1,18 +1,16 @@
+from .nd_materials import material_has_persistent_stage, update_nd_material_stage
 from std.math import isfinite
 from engine_api.case_builder import CaseBuilder
 from solver.run_case.input_types import MaterialStageInput, PermeabilityUpdate
 
 
 def update_material_stage(mut self: CaseBuilder, tag: Int, stage: Int) raises:
+    if update_nd_material_stage(self, tag, stage):
+        return
     for material in self.input.materials:
         if material.id != tag:
             continue
-        if material.type not in [
-            "PressureIndependMultiYield",
-            "PressureDependMultiYield",
-            "PressureDependMultiYield02",
-            "InitialStateAnalysisWrapper",
-        ]:
+        if not material_has_persistent_stage(material.type):
             raise Error("unsupported material for updateMaterialStage")
         for i in range(len(self.analysis_state.material_stages)):
             if self.analysis_state.material_stages[i].material == tag:

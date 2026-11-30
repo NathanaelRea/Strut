@@ -7,7 +7,7 @@ from engine_api.case_builder import CaseBuilder
 from engine_api.builder.materials import add_material
 from materials.pressure_depend_multi_yield import PressureDependMultiYieldDef
 from materials.pressure_independ_multi_yield import PressureIndependMultiYieldDef
-from solver.run_case.input_types import MaterialInput
+from solver.run_case.input_types import MaterialInput, NDMaterialParameterUpdate
 
 
 def add_nd_material(mut builder: CaseBuilder, material: MaterialInput) raises:
@@ -219,3 +219,105 @@ def add_pm4sand(
     material.rho = values[3]
     material.soil_dimensions = 2
     add_nd_material(builder, material)
+
+
+def material_has_persistent_stage(kind: String) -> Bool:
+    return kind in [
+        "PressureIndependMultiYield",
+        "PressureDependMultiYield",
+        "PressureDependMultiYield02",
+        "PressureDependMultiYield03",
+        "InitialStateAnalysisWrapper",
+        "FluidSolidPorous",
+        "PyLiq1",
+        "TzLiq1",
+        "stressDensity",
+    ]
+
+
+def update_nd_material_stage(mut builder: CaseBuilder, tag: Int, stage: Int) raises -> Bool:
+    var point_materials = ["PM4Sand", "PM4Silt", "ManzariDafalias", "SAniSandMS"]
+    var material_kinds: Dict[Int, String] = {}
+    var has_stress_density = False
+    for material in builder.input.materials:
+        material_kinds[material.id] = material.type
+        has_stress_density = has_stress_density or material.type == "stressDensity"
+
+    ref updates = builder.analysis_state.nd_material_stages
+    if has_stress_density:
+        # OpenSees stops at the first element that accepts the update.
+        var first: Optional[Int] = None
+        var density_material = -1
+        for element in builder.input.elements:
+            if (
+                (first and element.id >= first.value())
+                or element.id in builder.analysis_state.removed_elements
+                or element.material not in material_kinds
+            ):
+                continue
+            var kind = material_kinds[element.material]
+            if kind == "stressDensity":
+                first = element.id
+                density_material = element.material
+            elif element.material == tag and (
+                material_has_persistent_stage(kind) or kind in point_materials
+            ):
+                first = element.id
+                density_material = -1
+        if density_material >= 0:
+            updates.pending.append(
+                NDMaterialParameterUpdate(
+                    first.value(), density_material, -1, "updateMaterialStage", Float64(stage)
+                )
+            )
+            return True
+
+    if tag not in material_kinds:
+        return True
+    var kind = material_kinds[tag]
+    if kind in point_materials:
+        for element in builder.input.elements:
+            if (
+                element.material == tag
+                and element.id not in builder.analysis_state.removed_elements
+            ):
+                updates.pending.append(
+                    NDMaterialParameterUpdate(-1, tag, -1, "updateMaterialStage", Float64(stage))
+                )
+                break
+    elif kind in ["CycLiqCP", "CycLiqCPSP", "J2CyclicBoundingSurface"]:
+        for element in builder.input.elements:
+            if element.material != tag or element.type not in [
+                "tri6n",
+                "FourNodeTetrahedron",
+                "TenNodeTetrahedron",
+                "stdBrick",
+                "bbarBrick",
+                "SSPbrick",
+                "SSPquad",
+                "enhancedQuad",
+                "bbarQuad",
+                "quad8n",
+                "quad9n",
+                "quad3d",
+                "fourNodeQuad",
+                "quadUP",
+                "bbarQuadUP",
+                "SSPquadUP",
+                "9_4_QuadUP",
+                "SSPbrickUP",
+                "brickUP",
+                "bbarBrickUP",
+                "20_8_BrickUP",
+            ]:
+                continue
+            if kind == "CycLiqCP":
+                updates.cyc_liq_cp = stage
+            elif kind == "CycLiqCPSP":
+                updates.cyc_liq_cpsp = stage
+            else:
+                updates.j2_cyclic_bounding_surface = stage
+            break
+    else:
+        return kind in ["MultiYieldSurfaceClay", "BoundingCamClay"]
+    return True

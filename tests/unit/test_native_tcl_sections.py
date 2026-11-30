@@ -8,7 +8,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
-from report_native_tcl import ROOT, assert_case_input_matches
+from report_native_tcl import (
+    ROOT,
+    assert_case_input_matches,
+    assert_interactive_matches,
+)
 from solver_runner import find_solver
 
 
@@ -266,3 +270,57 @@ def test_section_family_fallback(tmp_path, command, message):
     )
     assert proc.returncode == 78
     assert proc.stderr.strip() == f"native Tcl fallback: {message}"
+
+
+@pytest.mark.parametrize(
+    "fixture",
+    [
+        "cyc_liq_cp_brick",
+        "cyc_liq_cpsp_quadup",
+        "j2_cyclic_bounding_surface_quad",
+        "liq_springs_porous",
+        "pdmy03_single_curve",
+        "pm4sand_single_quad",
+        "stress_density_single_quad",
+    ],
+)
+def test_native_material_stage_inputs(tmp_path, fixture):
+    source = ROOT / "tests/fixtures/strut_parity_geo" / f"{fixture}.tcl"
+    entry = tmp_path / "stage.tcl"
+    entry.write_text(
+        "\n".join(
+            line
+            for line in source.read_text().splitlines()
+            if not line.startswith("setParameter ")
+        )
+        + "\n"
+    )
+    solver = find_solver(ROOT)
+    dump = tmp_path / "native.txt"
+    subprocess.run(
+        [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
+    )
+    assert_case_input_matches(solver, entry, dump)
+
+
+def test_native_interactive_material_stage(tmp_path):
+    fixture = ROOT / "tests/fixtures/strut_parity_geo/pdmy03_single_curve.tcl"
+    source = tmp_path / "script"
+    source.mkdir()
+    entry = source / "case.tcl"
+    entry.write_text(fixture.read_text().split("# Stage 3:")[0] + "wipe\n")
+    solver = find_solver(ROOT)
+    output = tmp_path / "native"
+    subprocess.run(
+        [
+            solver,
+            "--interactive-tcl",
+            entry,
+            "--output",
+            output,
+            "--replay-mode",
+            "domains",
+        ],
+        check=True,
+    )
+    assert_interactive_matches(solver, entry, output, "domains")

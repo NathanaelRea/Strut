@@ -1,3 +1,4 @@
+from .nd_materials_state import same_nd_material_stages
 from engine_api.builder.analysis_state import AnalysisState
 from solver.run_case.input_types import nonlinear_test_type_tag
 from std.math import abs, isfinite
@@ -101,6 +102,11 @@ def analyze(
                 or stage.analysis.integrator_signed_bounds
                 or stage.analysis.integrator_initial_tangent
             )
+            if integrator_tag == IntegratorTypeTag.DisplacementControl:
+                for material in self.input.materials:
+                    if material.type in ["CycLiqCP", "CycLiqCPSP"]:
+                        stage.has_resume_static_path = True
+                        break
             stage.resume_static_path = (
                 stage.has_resume_static_path and self.analysis_state.static_path_has_run
             )
@@ -185,6 +191,7 @@ def analyze(
         stage.analysis.type_tag = AnalysisTypeTag.TransientNonlinear
     stage.sample_before = self.analysis_state.pending_samples.copy()
     stage.material_stages = self.analysis_state.material_stages.copy()
+    self.analysis_state.nd_material_stages.snapshot(stage)
     stage.permeability_updates = self.analysis_state.permeability_updates.copy()
     stage.contact_friction = self.analysis_state.pending_contact_friction
     if self.analysis_state.initial_state_reset:
@@ -275,7 +282,7 @@ def can_merge_analysis_stage(
     for recorder in self.input.recorders:
         if recorder.end_stage == count or recorder.start_stage == count + 1:
             return False
-    return same_stage_settings(previous, stage)
+    return same_nd_material_stages(previous, stage) and same_stage_settings(previous, stage)
 
 
 def finish_static_analysis(mut self: CaseBuilder) raises:

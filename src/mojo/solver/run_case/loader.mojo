@@ -234,6 +234,7 @@ struct RunCaseState(Movable):
     var recorder_modes_pool: List[Int]
     var recorder_sections_pool: List[Int]
     var recorder_material_by_id: List[Int]
+    var material_index_by_raw_id: List[Int]
     var recorders: List[RecorderInput]
 
     def __init__(out self):
@@ -349,6 +350,7 @@ struct RunCaseState(Movable):
         self.recorder_modes_pool = []
         self.recorder_sections_pool = []
         self.recorder_material_by_id = []
+        self.material_index_by_raw_id = []
         self.recorders = []
 
 
@@ -4877,6 +4879,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         var compact = material_index_by_raw_id[raw_id]
         if compact >= 0:
             state.recorder_material_by_id[raw_id] = uniaxial_def_by_id[compact]
+    state.material_index_by_raw_id = material_index_by_raw_id^
     remap_fiber_recorder_materials(input.recorders, state.recorder_material_by_id)
     swap(state.recorders, input.recorders)
     _write_run_progress(progress_path, "loading", analysis_type, 0, 0, 6, load_step_count)

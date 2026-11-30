@@ -1,3 +1,4 @@
+from .nd_materials_state import NDMaterialStageState
 from solver.run_case.input_types import (
     AnalysisInput,
     RayleighInput,
@@ -16,6 +17,7 @@ struct AnalysisState:
     var recorder_tags: List[Int]
     var recorder_pools_need_compaction: Bool
     var material_stages: List[MaterialStageInput]
+    var nd_material_stages: NDMaterialStageState
     var permeability_parameters: Dict[Int, Tuple[Int, String]]
     var permeability_updates: List[PermeabilityUpdate]
     var prescribed_pressures: List[PrescribedPressureInput]
@@ -66,6 +68,7 @@ struct AnalysisState:
         self.recorder_tags = []
         self.recorder_pools_need_compaction = False
         self.material_stages = []
+        self.nd_material_stages = NDMaterialStageState()
         self.permeability_parameters = {}
         self.permeability_updates = []
         self.prescribed_pressures = []
