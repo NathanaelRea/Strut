@@ -27,11 +27,24 @@ def handle(
     elif command == "parameter":
         require(n == 5 and word(w, 2) == "element", "parameter argument form")
         var name = word(w, 4)
-        require(name in ["hPerm", "vPerm"], "parameter " + name)
-        var tag = integer(interp, w, 1)
-        define_permeability_parameter(
-            s, tag, integer(interp, w, 3), "x" if name == "hPerm" else "y"
+        require(
+            name
+            in [
+                "hPerm",
+                "vPerm",
+                "xPerm",
+                "yPerm",
+                "zPerm",
+                "pressure",
+                "rho",
+                "stage",
+                "Vp",
+                "Vs",
+            ],
+            "parameter " + name,
         )
+        var tag = integer(interp, w, 1)
+        define_permeability_parameter(s, tag, integer(interp, w, 3), name)
         result(interp, String(tag))
     elif command == "updateParameter":
         require(n == 3, "updateParameter argument form")
@@ -42,7 +55,10 @@ def handle(
             return
         require(n >= 6 and word(w, 1) == "-value", "setParameter argument form")
         var name = word(w, n - 1)
-        require(name in ["xPerm", "yPerm", "zPerm", "friction"], "setParameter " + name)
+        require(
+            name in ["xPerm", "yPerm", "zPerm", "friction", "stage", "G", "v", "rho"],
+            "setParameter " + name,
+        )
         var selection = word(w, 3)
         var ids: List[Int] = []
         if selection == "-eleRange":

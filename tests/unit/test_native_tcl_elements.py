@@ -8,7 +8,12 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
-from report_native_tcl import ROOT, assert_case_input_matches
+from report_native_tcl import (
+    ROOT,
+    assert_case_input_matches,
+    assert_interactive_matches,
+    staged_case,
+)
 from solver_runner import find_solver
 
 
@@ -486,7 +491,16 @@ analyze 1
 
 def test_tagged_beam_integration_reports_fallback(tmp_path):
     entry = tmp_path / "unsupported.tcl"
-    entry.write_text("beamIntegration FixedLocation 1 2 1 1 .1 .9\n")
+    entry.write_text(
+        """model basic -ndm 2 -ndf 3
+node 1 0 0
+node 2 1 0
+section Elastic 1 1000 1 1
+geomTransf Linear 1
+beamIntegration UserDefined 1 2 1 1 .1 .9 .5 .5
+element forceBeamColumn 1 1 2 1 1
+"""
+    )
     result = subprocess.run(
         [
             find_solver(ROOT),
@@ -501,5 +515,167 @@ def test_tagged_beam_integration_reports_fallback(tmp_path):
     assert result.returncode == 78
     assert (
         result.stderr
-        == "native Tcl fallback: beamIntegration: unsupported beamIntegration rule FixedLocation\n"
+        == "native Tcl fallback: element: unsupported forceBeamColumn custom integration\n"
     )
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "panel",
+        "springs",
+        "short_damage",
+        "recorders",
+        "large_displacement_1",
+        "large_displacement_2",
+        "hysteretic_energy",
+        "park_ang",
+        "mehanny",
+    ],
+)
+def test_native_joint2d_input(tmp_path, form):
+    source = ROOT / "tests" / "fixtures" / "strut_parity" / f"elem_joint2d_{form}.tcl"
+    compare_input(tmp_path, source.read_text())
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "hinge_radau",
+        "hinge_radau_two",
+        "hinge_midpoint",
+        "hinge_endpoint",
+        "user_hinge",
+        "fixed_location",
+        "low_order",
+        "concentrated_curvature",
+        "concentrated_plasticity",
+    ],
+)
+def test_native_hinge_integration(tmp_path, form):
+    fixtures = ROOT / "tests" / "fixtures" / "strut_parity"
+    entry = (fixtures / f"elem_mixed_beam_column_{form}.tcl").read_text()
+    common = (fixtures / "elem_mixed_beam_column_quadrature_common.tcl").read_text()
+    compare_input(
+        tmp_path,
+        entry.replace("source elem_mixed_beam_column_quadrature_common.tcl", common),
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "elem_beam_with_hinges_3d",
+        "section_generic1d_cyclic",
+        "elem_elastic_timoshenko_2d",
+        "elem_elastic_timoshenko_3d",
+        "elem_elastic_timoshenko_mass_2d",
+        "elem_elastic_timoshenko_consistent_mass",
+        "elem_pile_toe_3d",
+        "elem_four_node_tetrahedron_cyclic",
+        "elem_ten_node_tetrahedron_cyclic",
+        "elem_tri6n_cyclic",
+        "elem_mixed_quad_cyclic",
+        "elem_zero_length_contact_2d",
+        "elem_zero_length_contact_3d_plane",
+        "elem_zero_length_contact_3d_radial",
+        "elem_zero_length_contact_nts2d_long",
+        "elem_zero_length_contact_nts2d_short",
+        "elem_zero_length_interface_2d_mixed",
+        "elem_zero_length_interface_2d_two_sided",
+        "geo_bbarbrickup_drucker_prager_cyclic",
+        "geo_bbarbrickup_lumped_cyclic",
+        "geo_bbarquadup_elastic_cyclic",
+        "geo_bbarquadup_pimy_cyclic",
+        "geo_brick20up_pimy_cyclic",
+        "geo_brickup_drucker_prager_cyclic",
+        "geo_brickup_lumped_cyclic",
+    ],
+)
+def test_native_additional_element_forms(tmp_path, case):
+    compare_fixture_input(tmp_path, case)
+
+
+def compare_fixture_input(tmp_path, case):
+    manifest = (
+        ROOT / "tests" / "validation" / f"strut_parity_{case}" / "direct_tcl_case.json"
+    )
+    entry = staged_case(manifest, tmp_path / "bundle")
+    solver = find_solver(ROOT)
+    dump = tmp_path / "native.txt"
+    subprocess.run(
+        [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
+    )
+    assert_case_input_matches(solver, entry, dump)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "elem_mvlem_3d_cyclic",
+        "elem_sfi_mvlem_3d_cyclic",
+        "elem_sfi_mvlem_3d_cracking",
+        "geo_asd_boundary_2d_free_field_cyclic",
+        "geo_asd_boundary_2d_pimy_cyclic",
+        "geo_asd_boundary_3d_corner_cyclic",
+        "geo_asd_boundary_3d_drucker_prager_cyclic",
+        "geo_lysmertriangle_drucker_prager_cyclic",
+        "geo_pml2d_12_pimy_cyclic",
+        "geo_pml2d_3_pimy_cyclic",
+        "geo_pml2d_5_pimy_cyclic",
+        "geo_pml2d_pimy_cyclic",
+        "geo_pml2d_viscous_pimy_cyclic",
+        "geo_pml3d_drucker_prager_cyclic",
+    ],
+)
+def test_native_absorbing_elements_and_walls(tmp_path, case):
+    compare_fixture_input(tmp_path, case)
+
+
+@pytest.mark.parametrize("dimension", [2, 3])
+def test_native_beam_fiber_response(tmp_path, dimension):
+    ndf = 3 if dimension == 2 else 6
+    extra_coordinate = " 0" if dimension == 3 else ""
+    extra_dofs = " 0 0 0" if dimension == 3 else ""
+    orientation = " 0 0 1" if dimension == 3 else ""
+    torsion = " -GJ 1000" if dimension == 3 else ""
+    compare_input(
+        tmp_path,
+        f"""
+model basic -ndm {dimension} -ndf {ndf}
+node 1 0 0{extra_coordinate}
+node 2 1 0{extra_coordinate}
+fix 1 {" ".join(["1"] * ndf)}
+uniaxialMaterial Elastic 1 1000
+section Fiber 1{torsion} {{ fiber 0 0 1 1 }}
+geomTransf Linear 1{orientation}
+element forceBeamColumn 1 1 2 3 1 1
+recorder Element -file fiber.out -ele 1 section 1 fiber 0 0 1 stressStrain
+timeSeries Linear 1
+pattern Plain 1 1 {{ load 2 1 0 0{extra_dofs} }}
+integrator LoadControl 1
+analysis Static
+analyze 1
+""",
+    )
+
+
+def test_native_live_beam_fiber_response(tmp_path):
+    case = "opensees_example_ex5_frame2d_analyze_static_push"
+    manifest = ROOT / "tests" / "validation" / case / "direct_tcl_case.json"
+    entry = staged_case(manifest, tmp_path / "bundle")
+    solver = find_solver(ROOT)
+    output = tmp_path / "native"
+    subprocess.run(
+        [
+            solver,
+            "--interactive-tcl",
+            entry,
+            "--output",
+            output,
+            "--replay-mode",
+            "live",
+        ],
+        check=True,
+    )
+    assert_interactive_matches(solver, entry, output, "live")

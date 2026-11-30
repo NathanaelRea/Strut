@@ -113,6 +113,18 @@ def add_section_truss(
     for i in range(len(self.input.sections)):
         ref section = self.input.sections[i]
         if section.id == section_tag:
+            if (
+                section.type in ["AggregatorSection2d", "AggregatorSection3d"]
+                and section.axial_material >= 0
+                and section.flexural_material < 0
+                and section.moment_y_material < 0
+                and section.torsion_material < 0
+                and section.shear_y_material < 0
+                and section.shear_z_material < 0
+                and section.base_section < 0
+            ):
+                add_truss(self, tag, a, b, 1.0, section.axial_material, kind)
+                return
             if section.type not in ["ElasticSection2d", "ElasticSection3d"]:
                 raise Error("unsupported " + kind + " section type " + section.type)
             var area = section.A

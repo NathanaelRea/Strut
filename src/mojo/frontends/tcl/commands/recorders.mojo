@@ -1,3 +1,5 @@
+from .joint2d import joint2d_response
+from engine_api.builder.joint2d import has_joint_center
 from engine_api.builder.recorders import sample_displacement_recorders
 from tag_types import RecorderTypeTag
 from solver.run_case.input_types import RecorderInput
@@ -38,13 +40,26 @@ def output_stem(path: String) -> String:
 
 
 def solid_points(kind: String) -> Int:
-    if kind in ["SSPbrick", "SSPbrickUP", "SSPquad", "SSPquadUP"]:
+    if kind == "tri6n":
+        return 3
+    if kind in ["SSPbrick", "SSPbrickUP", "SSPquad", "SSPquadUP", "FourNodeTetrahedron"]:
         return 1
-    if kind in ["stdBrick", "bbarBrick"]:
+    if kind in ["stdBrick", "bbarBrick", "brickUP", "bbarBrickUP"]:
         return 8
     if kind in ["quad8n", "quad9n", "9_4_QuadUP"]:
         return 9
-    if kind in ["enhancedQuad", "bbarQuad", "quad3d", "fourNodeQuad", "quad", "quadUP"]:
+    if kind == "20_8_BrickUP":
+        return 27
+    if kind in [
+        "enhancedQuad",
+        "bbarQuad",
+        "quad3d",
+        "fourNodeQuad",
+        "quad",
+        "quadUP",
+        "bbarQuadUP",
+        "TenNodeTetrahedron",
+    ]:
         return 4
     return 0
 
@@ -350,18 +365,28 @@ def handle(
         if response == "accel":
             rec.time_series_tag = series
         for node in nodes:
-            if family == "EnvelopeNode" or node in s.nodes:
+            var joint_center = has_joint_center(s, node)
+            if joint_center:
+                for dof in dofs:
+                    require(dof <= 3, "Joint2D center recorder DOF above three")
+            if family == "EnvelopeNode" or node in s.nodes or joint_center:
                 add_node_recorder(s, rec, node, dofs)
         return
 
     require(family in ["Element", "EnvelopeElement"], "recorder type " + family)
     var selected: List[Int] = []
     var kinds: List[String] = []
+    var all_surface_contact = True
+    var all_pile_toe = True
+    var all_absorbing = True
+    var all_force_fiber = True
     var all_contact = True
     var all_asd_contact = True
     var all_beam_column_joint = True
+    var all_joint2d = True
     var all_zero_length_nd = True
     var all_mvlem = True
+    var all_mvlem_3d = True
     var all_sfi = True
     var any_multi_fp = False
     var all_truss = True
@@ -372,11 +397,29 @@ def handle(
                 selected.append(id)
                 kinds.append(element.type)
                 all_contact = all_contact and element.type == "BeamContact2D"
+                all_surface_contact = all_surface_contact and element.type in [
+                    "zeroLengthContactNTS2D",
+                    "zeroLengthInterface2D",
+                ]
+                all_pile_toe = all_pile_toe and element.type == "PileToe3D"
                 all_asd_contact = all_asd_contact and element.type == "zeroLengthContactASDimplex"
                 all_beam_column_joint = all_beam_column_joint and element.type == "beamColumnJoint"
+                all_joint2d = all_joint2d and element.type == "Joint2D"
                 all_zero_length_nd = all_zero_length_nd and element.type == "zeroLengthND"
                 all_mvlem = all_mvlem and element.type == "MVLEM"
-                all_sfi = all_sfi and element.type == "SFI_MVLEM"
+                all_mvlem_3d = all_mvlem_3d and element.type == "MVLEM_3D"
+                all_sfi = all_sfi and element.type in ["SFI_MVLEM", "SFI_MVLEM_3D"]
+                all_absorbing = all_absorbing and element.type in [
+                    "ASDAbsorbingBoundary2D",
+                    "ASDAbsorbingBoundary3D",
+                ]
+                var fiber_beam = False
+                if element.type == "forceBeamColumn" + String(s.dimension) + "d":
+                    for section in s.input.sections:
+                        if section.id == element.section:
+                            fiber_beam = section.type == "FiberSection" + String(s.dimension) + "d"
+                            break
+                all_force_fiber = all_force_fiber and fiber_beam
                 any_multi_fp = any_multi_fp or element.type == "MultiFP2d"
                 all_truss = all_truss and element.type == "truss"
                 all_axial = all_axial and element.type in ["truss", "corotTruss"]
@@ -395,7 +438,14 @@ def handle(
             contact = String(
                 StringSlice(unsafe_from_utf8=response.as_bytes()[: response.byte_length() - 1])
             )
-        if len(selected) > 0 and all_zero_length_nd and response == "material":
+        var asd_response = response
+        if n - i == 3 and response in ["material", "integrPoint"] and word(w, i + 1) == "1":
+            asd_response = word(w, i + 2)
+        if len(selected) > 0 and all_absorbing and asd_response in ["stage", "G", "v", "rho", "E"]:
+            rec.type_tag = RecorderTypeTag.ASDResponse
+            rec.asd_response = asd_response^
+            dofs = []
+        elif len(selected) > 0 and all_zero_length_nd and response == "material":
             require(n - i in [2, 3], "zeroLengthND material recorder response form")
             rec.type_tag = RecorderTypeTag.ContinuumResponse
             rec.continuum_response = "material"
@@ -407,7 +457,25 @@ def handle(
             dofs = []
         elif continuum_response(rec, kinds, w, i, n):
             dofs = []
+        elif len(selected) > 0 and all_joint2d and joint2d_response(rec, interp, w, i, n):
+            dofs = []
         elif len(selected) > 0 and all_beam_column_joint and joint_response(rec, w, i, n):
+            dofs = []
+        elif (
+            len(selected) > 0
+            and all_mvlem_3d
+            and response.lower()
+            in [
+                "curvature",
+                "fiber_strain",
+                "fiber_stress_concrete",
+                "fiber_stress_steel",
+                "shear_force_deformation",
+                "sheardef",
+            ]
+        ):
+            rec.type_tag = RecorderTypeTag.SfiWallResponse
+            rec.wall_response = response.lower()
             dofs = []
         elif all_sfi and response.lower() in ["rcpanel", "rc_panel", "sheardef", "curvature"]:
             rec.type_tag = RecorderTypeTag.SfiWallResponse
@@ -434,7 +502,16 @@ def handle(
                 rec.type_tag = RecorderTypeTag.ContactScalarForce
             else:
                 rec.type_tag = RecorderTypeTag.ContactPrimaryForce
-        elif response in ["force", "forces", "globalForce", "globalForces"]:
+        elif len(selected) > 0 and all_pile_toe and response in ["reaction", "reactions"]:
+            rec.type_tag = RecorderTypeTag.ElementForce
+        elif (
+            len(selected) > 0
+            and all_surface_contact
+            and response in ["pressure", "gap", "stiff", "stiffness", "localForce", "localForces"]
+        ):
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = response
+        elif response in ["force", "forces", "forceG", "forcesG", "globalForce", "globalForces"]:
             rec.type_tag = RecorderTypeTag.ElementForce
         elif any_multi_fp:
             require(False, "MultiFP2d recorder response " + response)
@@ -502,16 +579,27 @@ def handle(
             section = Int(word(w, i + 1))
             var kind = word(w, i + 2)
             if kind == "fiber":
-                return
-            if kind in ["force", "forces"]:
+                if n - i != 7 or word(w, i + 6) != "stressStrain" or not all_force_fiber:
+                    return
+                rec.type_tag = RecorderTypeTag.SectionFiberStressStrain
+                rec.fiber_y = number(interp, w, i + 3)
+                rec.fiber_z = number(interp, w, i + 4) if s.dimension == 3 else 0.0
+                rec.fiber_material = integer(interp, w, i + 5)
+            elif kind in ["force", "forces"]:
                 rec.type_tag = RecorderTypeTag.SectionForce
             elif kind in ["deformation", "deformations"]:
                 rec.type_tag = RecorderTypeTag.SectionDeformation
             require(
                 rec.type_tag != RecorderTypeTag.Unknown, "Element section recorder response " + kind
             )
-            rec.delta_t = 0.0
+            if rec.type_tag != RecorderTypeTag.SectionFiberStressStrain:
+                rec.delta_t = 0.0
             dofs = []
     require(rec.type_tag != RecorderTypeTag.Unknown, family + " recorder response " + response)
     for id in selected:
-        add_element_recorder(s, rec, id, dofs, section)
+        var solver_section = section
+        if section and id in s.elements_state.uniform_elastic_hinges_3d:
+            var point = section.value()
+            require(point in [1, 6], "3D beamWithHinges interior section recorder")
+            solver_section = 1 if point == 1 else 3
+        add_element_recorder(s, rec, id, dofs, solver_section)

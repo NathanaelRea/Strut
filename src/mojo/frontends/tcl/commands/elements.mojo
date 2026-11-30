@@ -1,3 +1,9 @@
+from .absorbing_elements import absorbing_boundary, lysmer_triangle, pml_element
+from std.utils import StaticTuple
+from .contact_elements import contact_element, pile_toe
+from .beam_integration import define_hinge_integration, define_user_hinge, define_moment_integration
+from engine_api.builder.beam_integration import hinge_quadrature
+from .joint2d import damage_model, joint2d
 from elements.mvlem import MVLEMFiber
 from elements.multi_fp_2d import MultiFP2dParameters, MultiFPGeometry
 from elements.rubber_bearing import RubberBearingParameters
@@ -39,6 +45,9 @@ from elements.force_beam_column_cbdi import CbdiSettings
 def handle(
     mut s: CaseBuilder, mut in_pattern: Bool, interp: Raw, command: String, n: Int, w: Words
 ) raises:
+    if command == "damageModel":
+        damage_model(s, interp, n, w)
+        return
     if command == "beamIntegration":
         define_beam_integration(s, interp, n, w)
         return
@@ -51,12 +60,44 @@ def handle(
             elastic_beam(s, interp, n, w)
             return
         var kind = word(w, 1)
+        if kind in ["Joint2D", "Joint2d", "joint2D"]:
+            joint2d(s, interp, n, w)
+            return
         if kind == "nonlinearBeamColumn":
             kind = "forceBeamColumn"
         if kind in ["zeroLength", "zeroLengthSection", "CoupledZeroLength", "twoNodeLink"]:
             link(s, interp, n, w, kind)
             return
-        if kind in ["SSPbrickUP", "quadUP", "9_4_QuadUP"]:
+        if kind in ["ASDAbsorbingBoundary2D", "ASDAbsorbingBoundary3D"]:
+            absorbing_boundary(s, interp, n, w, kind)
+            return
+        if kind == "LysmerTriangle":
+            lysmer_triangle(s, interp, n, w)
+            return
+        if kind.upper() in ["PML", "PMLVISCOUS", "PML2D_12", "PML2D_3", "PML2D_5"]:
+            pml_element(s, interp, n, w, kind.upper())
+            return
+        if kind == "mixedQuad":
+            kind = "bbarQuad"
+        if kind in ["ElasticTimoshenkoBeam", "elasticTimoshenkoBeam"]:
+            timoshenko_beam(s, interp, n, w)
+            return
+        if kind in [
+            "zeroLengthContact2D",
+            "zeroLengthContact3D",
+            "zeroLengthContactNTS2D",
+            "zeroLengthInterface2D",
+        ]:
+            require(n >= 3, kind + " element tag")
+            contact_element(s, interp, n, w, kind)
+            return
+        if kind in ["PileToe3D", "PileToe3d"]:
+            pile_toe(s, interp, n, w)
+            return
+        if kind in ["brickUP", "bbarBrickUP", "20_8_BrickUP"]:
+            brick_up(s, interp, n, w, kind)
+            return
+        if kind in ["SSPbrickUP", "quadUP", "9_4_QuadUP", "bbarQuadUP"]:
             soil(s, interp, n, w, kind)
             return
         if kind in ["SSPquadUP", "SSPQuadUP"]:
@@ -103,7 +144,7 @@ def handle(
         if kind in ["HDR", "LeadRubberX", "ElastomericX"]:
             rubber_bearing(s, interp, n, w, kind)
             return
-        if kind in ["MVLEM", "SFI_MVLEM"]:
+        if kind in ["MVLEM", "SFI_MVLEM", "MVLEM_3D", "SFI_MVLEM_3D"]:
             wall(s, interp, n, w, kind)
             return
         if kind == "BeamContact2D":
@@ -249,6 +290,25 @@ def define_beam_integration(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) r
     var rule = word(w, 1)
     if rule == "NewtoCotes":
         rule = "NewtonCotes"
+    expect(n >= 3, "beamIntegration expects a tag")
+    var tag = integer(interp, w, 2)
+    expect(tag not in s.elements_state.beam_integrations, "duplicate beamIntegration tag")
+    if rule in [
+        "HingeRadau",
+        "HingeRadauTwo",
+        "HingeMidpoint",
+        "HingeEndpoint",
+        "ConcentratedCurvature",
+        "ConcentratedPlasticity",
+    ]:
+        define_hinge_integration(s, interp, n, w, rule^, tag)
+        return
+    if rule in ["FixedLocation", "LowOrder"]:
+        define_moment_integration(s, interp, n, w, tag, rule == "FixedLocation")
+        return
+    if rule == "UserHinge":
+        define_user_hinge(s, interp, n, w, tag)
+        return
     var custom = rule in ["UserDefined", "MidDistance"]
     require(
         custom
@@ -257,7 +317,6 @@ def define_beam_integration(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) r
         "beamIntegration rule " + rule,
     )
     expect(n >= 5, "beamIntegration expects a tag and section data")
-    var tag = integer(interp, w, 2)
     var points: List[Int] = []
     var quadrature = BeamPointQuadrature()
     if custom:
@@ -293,7 +352,6 @@ def define_beam_integration(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) r
         expect(n - 4 == count, "beamIntegration section tags do not match the point count")
         require(count <= 20, "beamIntegration point count")
         points = integers(interp, w, 4, n)
-    expect(tag not in s.elements_state.beam_integrations, "duplicate beamIntegration tag")
     s.elements_state.beam_integrations[tag] = (rule^, points^, quadrature)
 
 
@@ -330,6 +388,10 @@ def integrated_beam(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, kind: Str
         element.integration = definition[0]
         sections = definition[1].copy()
         quadrature = definition[2]
+        if integration_tag.value() in s.elements_state.hinge_integrations:
+            quadrature = hinge_quadrature(
+                s, element, s.elements_state.hinge_integrations[integration_tag.value()]
+            )
         element.section = sections[0]
         element.num_int_pts = len(sections)
         if not (mixed or elastic_force):
@@ -421,6 +483,12 @@ def solid_properties(
             element.quad_body_x = number(interp, w, start + 1)
             element.quad_body_y = number(interp, w, start + 2)
             element.continuum_body_z = number(interp, w, start + 3)
+    elif kind in ["FourNodeTetrahedron", "TenNodeTetrahedron"]:
+        require(options in [1, 2, 3, 4], kind + " material or load form")
+        element.material = integer(interp, w, start)
+        element.quad_body_x = optional_number(interp, w, n, start + 1, 0.0)
+        element.quad_body_y = optional_number(interp, w, n, start + 2, 0.0)
+        element.continuum_body_z = optional_number(interp, w, n, start + 3, 0.0)
     elif kind == "bbarQuad":
         require(options in [1, 2], kind + " thickness/material form")
         element.material = integer(interp, w, n - 1)
@@ -1107,10 +1175,11 @@ def beam_contact(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:
 
 
 def wall(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, kind: String) raises:
-    var sfi = kind == "SFI_MVLEM"
-    var start = 7 if sfi else 8
+    var spatial = kind in ["MVLEM_3D", "SFI_MVLEM_3D"]
+    var sfi = kind in ["SFI_MVLEM", "SFI_MVLEM_3D"]
+    var start = 8 if spatial or not sfi else 7
     expect(n >= start, kind + " expects tag, nodes, panel count and geometry options")
-    var count = integer(interp, w, start - 2)
+    var count = integer(interp, w, start - (1 if spatial else 2))
     expect(count > 0 and (not sfi or count <= 999), kind + " invalid panel count")
     var options: List[String] = ["-width", "-thick"]
     if sfi:
@@ -1120,10 +1189,38 @@ def wall(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, kind: String) raises
         options.append("-matConcrete")
         options.append("-matSteel")
         options.append("-matShear")
+    var element = ElementInput()
+    element.id = integer(interp, w, 2)
+    element.type = kind
+    element.do_rayleigh = True
+    if spatial:
+        element.wall.c = 0.4
+        element.wall3d_thickness_modifier = 0.63
+        element.wall3d_poisson = 0.25
+        set_element_nodes(s, element, integers(interp, w, 3, 7))
+    else:
+        var first = 3 if sfi else 4
+        set_element_nodes(s, element, integers(interp, w, first, first + 2))
+        element.wall.c = number(interp, w, start - 1)
     var offsets: Dict[String, Int] = {}
     var i = start
     while i < n:
         var flag = word(w, i)
+        if spatial and flag in ["-CoR", "-ThickMod", "-Poisson", "-Density", "-Eave"]:
+            require(i + 1 < n and (sfi or flag != "-Eave"), kind + " option " + flag)
+            var value = number(interp, w, i + 1)
+            if flag == "-CoR":
+                element.wall.c = value
+            elif flag == "-ThickMod":
+                element.wall3d_thickness_modifier = value
+            elif flag == "-Poisson":
+                element.wall3d_poisson = value
+            elif flag == "-Density":
+                element.rho = value
+            else:
+                element.wall3d_modulus = value
+            i += 2
+            continue
         require(flag in options, kind + " option " + flag)
         expect(flag not in offsets, kind + " repeated option " + flag)
         var size = 1 if flag == "-matShear" else count
@@ -1131,15 +1228,9 @@ def wall(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, kind: String) raises
         offsets[flag] = i + 1
         i += size + 1
     expect(len(offsets) == len(options), kind + " missing panel options")
-    var element = ElementInput()
-    element.id = integer(interp, w, 2)
-    element.type = kind
-    var first = 3 if sfi else 4
-    set_element_nodes(s, element, integers(interp, w, first, first + 2))
-    element.do_rayleigh = True
-    element.wall.c = number(interp, w, start - 1)
     if not sfi:
-        _ = number(interp, w, 3)
+        if not spatial:
+            _ = number(interp, w, 3)
         element.material = integer(interp, w, offsets["-matShear"])
     for j in range(count):
         var width = number(interp, w, offsets["-width"] + j)
@@ -1155,7 +1246,9 @@ def wall(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, kind: String) raises
 
 
 def hinge_beam(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:
-    require(s.dimension != 3, "3D beamWithHinges recorder compatibility")
+    if s.dimension == 3:
+        spatial_hinge_beam(s, interp, n, w)
+        return
     require(s.dimension == 2 and s.dofs == 3, "beamWithHinges model dimension or DOFs")
     var transform_index = 12
     expect(
@@ -1212,6 +1305,66 @@ def hinge_beam(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:
     append_element(s, element^)
 
 
+def spatial_hinge_beam(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:
+    require(s.dofs == 6 and n >= 16, "3D beamWithHinges argument form")
+    var first = integer(interp, w, 5)
+    var last = integer(interp, w, 7)
+    require(
+        number(interp, w, 6) >= 0.0 and number(interp, w, 8) >= 0.0,
+        "3D beamWithHinges hinge lengths",
+    )
+    var e = number(interp, w, 9)
+    var a = number(interp, w, 10)
+    var iz = number(interp, w, 11)
+    var iy = number(interp, w, 12)
+    var g = number(interp, w, 13)
+    var j = number(interp, w, 14)
+    var found = 0
+    for section in s.input.sections:
+        if section.id == first or section.id == last:
+            require(
+                section.type == "ElasticSection3d"
+                and section.E == e
+                and section.G == g
+                and section.A == a
+                and section.Iy == iy
+                and section.Iz == iz
+                and section.J == j
+                and section.shear_rigidity_y == 0.0
+                and section.shear_rigidity_z == 0.0,
+                "3D beamWithHinges requires identical elastic interior and end sections",
+            )
+            found += 1
+    expect(found == (1 if first == last else 2), "3D beamWithHinges section not found")
+    var element = ElementInput()
+    var tag = integer(interp, w, 2)
+    element.id = tag
+    element.type = "forceBeamColumn3d"
+    element.do_rayleigh = True
+    element.section = first
+    element.integration = "Lobatto"
+    element.num_int_pts = 3
+    set_element_nodes(s, element, integers(interp, w, 3, 5))
+    apply_beam_transform(s, element, integer(interp, w, 15))
+    require(element.geom_transf == "Linear", "3D beamWithHinges transformation")
+    var i = 16
+    while i < n:
+        var option = word(w, i)
+        if option == "-mass":
+            require(i + 1 < n, "3D beamWithHinges mass option")
+            element.rho = number(interp, w, i + 1)
+            i += 2
+        elif option == "-iter":
+            require(i + 2 < n, "3D beamWithHinges iteration option")
+            _ = integer(interp, w, i + 1)
+            _ = number(interp, w, i + 2)
+            i += 3
+        else:
+            require(False, "3D beamWithHinges option " + option)
+    append_element(s, element^)
+    s.elements_state.uniform_elastic_hinges_3d.add(tag)
+
+
 def block(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, spatial: Bool) raises:
     var command = "block3D" if spatial else "block2D"
     var base = 4 if spatial else 3
@@ -1237,6 +1390,15 @@ def block(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, spatial: Bool) rais
         count = 8
     else:
         require(s.dimension in [2, 3], command + " model dimension")
+        if kind in ["ASDAbsorbingBoundary2D", "ASDAbsorbingBoundary3D"]:
+            absorbing_boundary(s, interp, n, w, kind)
+            return
+        if kind == "LysmerTriangle":
+            lysmer_triangle(s, interp, n, w)
+            return
+        if kind.upper() in ["PML", "PMLVISCOUS", "PML2D_12", "PML2D_3", "PML2D_5"]:
+            pml_element(s, interp, n, w, kind.upper())
+            return
         if kind == "mixedQuad":
             kind = "bbarQuad"
         elif kind in ["shell", "Shell", "shellMITC4", "ShellMITC4"]:
@@ -1295,3 +1457,102 @@ def block(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, spatial: Bool) rais
             order.append(point)
         points[point] = doubles(interp, coordinates[1], i + 1, i + row)
     add_block(s, element, points^, order, (nx, ny, nz), first_node, first_element, count)
+
+
+def brick_up(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, kind: String) raises:
+    var count = 20 if kind == "20_8_BrickUP" else 8
+    var start = 3 + count
+    var end = start + 6
+    require(n >= end, kind + " arguments")
+    var element = ElementInput()
+    element.id = integer(interp, w, 2)
+    element.type = kind
+    var nodes = integers(interp, w, 3, start)
+    set_element_nodes(s, element, nodes)
+    if count == 8:
+        element.solid_extra_nodes = None
+        for i in range(4, count):
+            element.extra_nodes[i - 4] = nodes[i]
+    element.material = integer(interp, w, start)
+    element.up_bulk = number(interp, w, start + 1)
+    element.quad_density = number(interp, w, start + 2)
+    element.up_perm_x = number(interp, w, start + 3)
+    element.up_perm_y = number(interp, w, start + 4)
+    element.up_perm_z = number(interp, w, start + 5)
+    var body = StaticTuple[Float64, 3](fill=0.0)
+    var axis = 0
+    for i in range(end, n):
+        if word(w, i) == "-lumped":
+            require(count == 8, kind + " lumped mass")
+            element.up_lumped_mass = True
+        else:
+            require(axis < 3, kind + " body acceleration form")
+            body[axis] = number(interp, w, i)
+            axis += 1
+    element.quad_body_x = body[0]
+    element.quad_body_y = body[1]
+    element.up_body_z = body[2]
+    append_element(s, element^)
+
+
+def timoshenko_beam(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:
+    var spatial = s.dimension == 3
+    require(s.dimension in [2, 3] and n >= 7, "ElasticTimoshenkoBeam argument form")
+    var suffix = "3d" if spatial else "2d"
+    var section_type = "ElasticSection" + suffix
+    var start = 5
+    while start < n and word(w, start) not in ["-mass", "-cMass", "-geomNonlinear"]:
+        start += 1
+    var section = SectionInput()
+    section.type = section_type
+    if start == 7:
+        var section_tag = integer(interp, w, 5)
+        var found = False
+        for candidate in s.input.sections:
+            if candidate.id == section_tag:
+                require(candidate.type == section_type, "ElasticTimoshenkoBeam section type")
+                section = candidate.copy()
+                found = True
+                break
+        expect(found, "ElasticTimoshenkoBeam section not found")
+        if section.G == 0.0:
+            section.G = 1.0
+        if section.shear_rigidity_y == 0.0:
+            section.shear_rigidity_y = section.G * section.A
+        if spatial and section.shear_rigidity_z == 0.0:
+            section.shear_rigidity_z = section.G * section.A
+    else:
+        require(start == (14 if spatial else 11), "ElasticTimoshenkoBeam property form")
+        section.E = number(interp, w, 5)
+        section.G = number(interp, w, 6)
+        section.A = number(interp, w, 7)
+        if spatial:
+            section.J = number(interp, w, 8)
+            section.Iy = number(interp, w, 9)
+            section.Iz = number(interp, w, 10)
+            section.shear_rigidity_y = section.G * number(interp, w, 11)
+            section.shear_rigidity_z = section.G * number(interp, w, 12)
+        else:
+            section.I = number(interp, w, 8)
+            section.shear_rigidity_y = section.G * number(interp, w, 9)
+    var element = ElementInput()
+    element.type = "elasticBeamColumn" + suffix
+    element.id = integer(interp, w, 2)
+    set_element_nodes(s, element, integers(interp, w, 3, 5))
+    apply_beam_transform(s, element, integer(interp, w, start - 1))
+    section.timoshenko = True
+    while start < n:
+        var option = word(w, start)
+        if option == "-geomNonlinear":
+            section.timoshenko_geom_nonlinear = True
+        elif option == "-mass":
+            expect(start + 1 < n, "ElasticTimoshenkoBeam -mass expects a value")
+            start += 1
+            element.rho = number(interp, w, start)
+        elif option == "-cMass":
+            element.use_cmass = True
+        else:
+            require(False, "ElasticTimoshenkoBeam option " + option)
+        start += 1
+    element.section = add_hinge_section(s, section^)
+    append_element(s, element^)

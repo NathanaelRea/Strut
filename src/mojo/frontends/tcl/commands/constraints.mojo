@@ -1,3 +1,4 @@
+from engine_api.builder.joint2d import fix_joint_center
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.constraints import (
     add_equal_dof,
@@ -31,6 +32,8 @@ def handle(
     expect(s.dimension > 0 and n >= 2, command + " expects a model and fixities")
     if command == "fix":
         var tag = integer(interp, w, 1)
+        if tag not in s.nodes and fix_joint_center(s, tag, integers(interp, w, 2, n)):
+            return
         expect(tag in s.nodes, "node " + String(tag) + " not found")
         expect(n - 2 == s.nodes[tag].ndf, "fix argument count does not match node ndf")
         fix_node(s, tag, integers(interp, w, 2, n))

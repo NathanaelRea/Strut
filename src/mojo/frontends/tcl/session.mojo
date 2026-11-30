@@ -931,14 +931,17 @@ struct _TclSessionScript:
                 if (
                     rec.type_tag == RecorderTypeTag.SectionForce
                     or rec.type_tag == RecorderTypeTag.SectionDeformation
+                    or rec.type_tag == RecorderTypeTag.SectionFiberStressStrain
                 ):
                     require(rec.section_count == 1, "interactive multi-section recorder")
                     var section = self.builder.input.recorder_sections_pool[rec.section_offset]
                     filename += "_sec" + String(section)
-                    group.category = (
-                        "section_force" if rec.type_tag
-                        == RecorderTypeTag.SectionForce else "section_deformation"
-                    )
+                    if rec.type_tag == RecorderTypeTag.SectionForce:
+                        group.category = "section_force"
+                    elif rec.type_tag == RecorderTypeTag.SectionDeformation:
+                        group.category = "section_deformation"
+                    else:
+                        group.category = "section_fiber_stress_strain"
                 elif rec.type_tag == RecorderTypeTag.ElementBasicForce:
                     group.category = "element_basic_force"
                 elif rec.type_tag == RecorderTypeTag.ElementLocalForce:
@@ -1650,7 +1653,7 @@ def _run_tcl_session_script(
             interp,
             context,
             _builder_callback[elements],
-            ["element", "beamIntegration", "block2D", "block3D"],
+            ["element", "beamIntegration", "block2D", "block3D", "damageModel"],
         )
         _register(interp, context, _builder_callback[damping, True], ["rayleigh", "region"])
         _register(

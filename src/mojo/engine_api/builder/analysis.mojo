@@ -193,6 +193,9 @@ def analyze(
     stage.material_stages = self.analysis_state.material_stages.copy()
     self.analysis_state.nd_material_stages.snapshot(stage)
     stage.permeability_updates = self.analysis_state.permeability_updates.copy()
+    stage.quad_up_parameter_updates = self.analysis_state.quad_up_parameter_updates.copy()
+    stage.asd_boundary_updates = self.analysis_state.asd_boundary_updates.copy()
+    stage.lysmer_updates = self.analysis_state.lysmer_updates.copy()
     stage.contact_friction = self.analysis_state.pending_contact_friction
     if self.analysis_state.initial_state_reset:
         stage.has_initial_state_reset = True
@@ -211,6 +214,9 @@ def analyze(
     append_analysis_stage(self, stage^)
     self.analysis_state.pending_samples.clear()
     self.analysis_state.permeability_updates.clear()
+    self.analysis_state.quad_up_parameter_updates.clear()
+    self.analysis_state.asd_boundary_updates.clear()
+    self.analysis_state.lysmer_updates.clear()
     self.analysis_state.initial_state_reset = None
     self.analysis_state.preserve_newmark_on_initial_state_reset = False
     self.analysis_state.pending_contact_friction = None
@@ -263,6 +269,9 @@ def can_merge_analysis_stage(
         or len(stage.removed_elements) > 0
         or len(stage.sample_before) > 0
         or len(stage.permeability_updates) > 0
+        or len(stage.quad_up_parameter_updates) > 0
+        or len(stage.asd_boundary_updates) > 0
+        or len(stage.lysmer_updates) > 0
         or stage.has_initial_state_reset
         or Bool(stage.contact_friction)
         or (self.analysis_state.pending_initialize != self.analysis_state.previous_initialize)

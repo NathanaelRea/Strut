@@ -139,6 +139,10 @@ def test_analysis_settings(tmp_path, settings):
     [
         "eleLoad -ele 1 -type -beamUniform -2",
         "eleLoad -ele 1 -type -beamUniform -2 3",
+        "eleLoad -ele 1 -type -beamPoint -2 .4",
+        "eleLoad -ele 1 -type -beamPoint -2 .4 3",
+        "eleLoad -ele 1 -type -selfWeight 1 2",
+        "eleLoad -ele 1 -type -SelfWeight 1 2 3",
         "eleLoad -ele 1 -type -beamThermal 10 -1 20 1",
         "eleLoad -ele 1 -type -beamThermal 10 -2 20 -1 30 0 40 1 50 2",
         "eleLoad -ele 1 -type -beamThermal 1 -4 2 -3 3 -2 4 -1 5 0 6 1 7 2 8 3 9 4",
@@ -443,6 +447,8 @@ timeSeries Path 2 -dt .1 -values {0 1 0 -1 0}
 pattern Plain 1 1 {
     eleLoad -ele 1 -type -beamUniform 2 3
     eleLoad -ele 1 -type -beamUniform 2 3 4
+    eleLoad -ele 1 -type -beamPoint 2 3 .4
+    eleLoad -ele 1 -type -beamPoint 2 3 .4 4
 }
 integrator LoadControl .25
 analysis Static
