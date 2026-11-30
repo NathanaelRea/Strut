@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_elem_sfi_mvlem_3d_cracking",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_sfi_mvlem_3d_cracking.tcl",
+  "tcl_source_version": "3.8.0",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true
+}

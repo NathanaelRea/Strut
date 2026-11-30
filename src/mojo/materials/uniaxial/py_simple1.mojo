@@ -26,6 +26,7 @@ struct _PyParams(Copyable, Movable):
         p2: Float64,
         p3: Float64,
         p4: Float64,
+        simple2: Bool,
     ):
         var soil_type = Int(p0)
         var pult = p1
@@ -53,9 +54,9 @@ struct _PyParams(Copyable, Movable):
             elast = 0.35
             far_tang = pult / (8.0 * (elast**2.0) * y50)
         elif soil_type == 2:
-            yref = 0.5 * y50
+            yref = (1.1 if simple2 else 0.5) * y50
             np = 2.0
-            elast = 0.2
+            elast = 0.33 if simple2 else 0.2
             far_tang = 0.542 * pult / y50
         else:
             abort("PySimple1 only accepts soilType of 1 or 2")
@@ -73,9 +74,9 @@ struct _PyParams(Copyable, Movable):
 
 
 def py_simple1_initial_tangent(
-    p0: Float64, p1: Float64, p2: Float64, p3: Float64, p4: Float64
+    p0: Float64, p1: Float64, p2: Float64, p3: Float64, p4: Float64, simple2: Bool = False
 ) -> Float64:
-    var p = _PyParams(p0, p1, p2, p3, p4)
+    var p = _PyParams(p0, p1, p2, p3, p4, simple2)
     var nf_tang = p.nf_krig
     var drag_tang = (p.pult * p.drag) * (p.y50 / 2.0) * ((p.y50 / 2.0) ** -2.0)
     var close_yleft = -p.y50 / 100.0
@@ -97,8 +98,9 @@ def py_simple1_init_state(
     p3: Float64,
     p4: Float64,
     mut s: PyTzQzState,
+    simple2: Bool = False,
 ) -> Float64:
-    var p = _PyParams(p0, p1, p2, p3, p4)
+    var p = _PyParams(p0, p1, p2, p3, p4, simple2)
     s = PyTzQzState()
     s.py_reference_power = p.yref**p.np
 
@@ -354,8 +356,11 @@ def py_simple1_set_trial(
     mut tangent_t: Float64,
     mut s: PyTzQzState,
     newy: Float64,
+    simple2: Bool = False,
+    strain_rate: Float64 = 0.0,
+    committed_strain: Float64 = 0.0,
 ):
-    var p = _PyParams(p0, p1, p2, p3, p4)
+    var p = _PyParams(p0, p1, p2, p3, p4, simple2)
     var ty = eps_t
     var tp = s.t_p_raw
     var ttangent = tangent_t
@@ -423,7 +428,19 @@ def py_simple1_set_trial(
     s.t_p_raw = tp
     eps_t = ty
     tangent_t = ttangent
-    if _abs(tp) >= (1.0 - _PY_TOLERANCE) * p.pult:
-        sig_t = (1.0 - _PY_TOLERANCE) * p.pult * tp / _abs(tp)
-    else:
-        sig_t = tp
+    var force = tp
+    var limit = (1.0 - _PY_TOLERANCE) * p.pult
+    if simple2:
+        var ratio = py_dashpot_ratio(s, ty, committed_strain)
+        force += p.dashpot * strain_rate * ratio
+        s.t_damp_tangent = 0.0 if _abs(force) >= limit else max(
+            s.t_far_tang * 1.0e-12, p.dashpot * ratio
+        )
+    sig_t = limit * force / _abs(force) if _abs(force) >= limit else force
+
+
+def py_dashpot_ratio(s: PyTzQzState, strain: Float64, committed_strain: Float64) -> Float64:
+    if strain != committed_strain:
+        return min(1.0, max(0.0, (s.t_far_y - s.c_far_y) / (strain - committed_strain)))
+    var far_flexibility = 1.0 / s.t_far_tang
+    return far_flexibility / (far_flexibility + 1.0 / s.t_nf_tang + 1.0 / s.t_gap_tang)

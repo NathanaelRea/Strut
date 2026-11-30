@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_wf_section_2d_nd",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/wf_section_2d_nd.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Wide-flange section integration with cyclic yielding under displacement control."
+}

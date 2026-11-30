@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_geo_liq_springs_sspquadup_wrapper_restart",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/liq_springs_sspquadup_wrapper_restart.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0"
+}

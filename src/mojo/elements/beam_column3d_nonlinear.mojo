@@ -4,7 +4,12 @@ from std.os import abort
 
 from elements.beam_loads import beam3d_basic_fixed_end_and_reactions
 from elements.beam_integration import beam_integration_cache_ensure, beam_integration_rule
+from elements.nd_beam_column import nd_disp_beam_response
+from elements.corotational3d import Corotational3dTrial
+from sections.nd_fiber import SectionVector
 from elements.force_beam_column3d import (
+    _force_beam_column3d_basic_state,
+    nd_beam3d_basic_to_global,
     Beam3dMat3,
     Beam3dMat12,
     Beam3dVec10,
@@ -337,7 +342,7 @@ def beam_column3d_fiber_global_tangent_and_internal(
         abort("beamColumn3d element state count mismatch")
 
     var local_state_offset = elem_state_offset - sec_def.runtime_state_offset_base
-    if (
+    if not sec_def.nd_section and (
         local_state_offset < 0
         or local_state_offset + elem_state_count > sec_def.runtime_state_count
     ):
@@ -361,6 +366,73 @@ def beam_column3d_fiber_global_tangent_and_internal(
             abort("zero-length element")
         inv_L = 1.0 / L
     var inv_L2 = inv_L * inv_L
+
+    if sec_def.nd_section:
+        _element_rotation_into_static(
+            x1,
+            y1,
+            z1,
+            x2,
+            y2,
+            z2,
+            u_elem_global,
+            "Linear",
+            has_vecxz,
+            vecxz_x,
+            vecxz_y,
+            vecxz_z,
+            scratch.R,
+        )
+        _beam3d_transform_u_global_to_local_static(scratch.R, u_elem_global, scratch.u_local)
+        var corotational = Optional[Corotational3dTrial]()
+        var displacement = _force_beam_column3d_basic_state(scratch.u_local, inv_L)
+        var basic: SectionVector = [
+            displacement[0],
+            displacement[1],
+            displacement[2],
+            displacement[3],
+            displacement[4],
+            displacement[5],
+        ]
+        if geom_transf == "Corotational":
+            var state = scratch.corotational_trial(elem_index, u_elem_global)
+            corotational = Corotational3dTrial(scratch.R, L, u_elem_global, state)
+            for i in range(6):
+                basic[i] = corotational.value().basic[i]
+        beam_integration_cache_ensure(scratch.integration_cache, integration, num_int_pts)
+        var result = nd_disp_beam_response(
+            sec_def.nd_section.value(),
+            elem_state_offset,
+            L,
+            scratch.integration_cache.xis,
+            scratch.integration_cache.weights,
+            basic,
+        )
+        var fixed = beam3d_basic_fixed_end_and_reactions(
+            element_loads,
+            elem_load_offsets,
+            elem_load_pool,
+            elem_index,
+            load_scale,
+            L,
+        )
+        comptime for i in range(5):
+            result.force[i] += fixed[i]
+        nd_beam3d_basic_to_global(
+            inv_L,
+            geom_transf,
+            result,
+            corotational,
+            fixed[5],
+            fixed[6],
+            fixed[7],
+            fixed[8],
+            fixed[9],
+            scratch,
+            k_global_out,
+            f_global_out,
+        )
+        return
 
     if geom_transf == "Corotational":
         _element_rotation_into_static(

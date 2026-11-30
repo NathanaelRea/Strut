@@ -1,3 +1,4 @@
+from solver.assembly.frame_mass import add_frame_mass_reduced
 from solver.assembly.shell_mass import add_shell_mass_reduced
 from std.algorithm import vectorize
 from std.collections import List
@@ -374,6 +375,14 @@ def run_modal_eigen(
         )
         add_shell_mass_reduced(
             shell_cache.shell.masses,
+            free_index,
+            mpc_row_offsets,
+            mpc_dof_pool,
+            mpc_coeff_pool,
+            M_ff,
+        )
+        add_frame_mass_reduced(
+            shell_cache.frame_masses,
             free_index,
             mpc_row_offsets,
             mpc_dof_pool,

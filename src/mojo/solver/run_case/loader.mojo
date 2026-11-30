@@ -1,3 +1,11 @@
+from elements.mixed_beam_section import MixedPointFiber, MixedPointSection
+from elements.mixed_beam_column import mixed_beam_history_size
+from solver.run_case.joint2d_input import expand_joint2d_center_nodes
+from elements.elastic_timoshenko_mass import timoshenko_consistent_mass
+from solver.assembly.frame_mass import FrameMass
+from elements.shell_asd_t3 import ASDT3SecStif
+from elements.mvlem_3d import MVLEM3DGeometry, WallCornerPoints, WallPoint, prepare_wall3d_height
+from std.bit import count_trailing_zeros
 from elements.bearing_state import BearingHistory, BEARING_EPSILON, TriplePendulumHistory
 from elements.multi_fp_2d import MultiFP2dHistory
 from elements.rubber_bearing import RubberBearingHistory
@@ -12,7 +20,9 @@ from elements.continuum import continuum_dimension
 from elements.force_beam_column2d import force_beam_column2d_fiber_state_count
 from elements.force_beam_column_cbdi import CBDI_2D_STATE_SIZE
 from elements.force_beam_column3d import force_beam_column3d_fiber_state_count
+from sections.nd_fiber_input import nd_fiber_from_input
 from sections.plate_fiber import elastic_plate_fiber_base
+from sections.shell_layered import plate_fiber_section_definition
 from elements.shell_mass import ShellMass, shell_quad_mass, shell_triangle_mass
 from materials.uniaxial.core import CoupledForceHistory
 from elements import (
@@ -40,6 +50,7 @@ from materials.uniaxial.parallel import (
     make_single_child_def,
 )
 from materials.uniaxial.min_max import StrainLimits
+from solver.assembly.shell_cache import shell9_points
 from solver.assembly.surface_cache import SurfaceAssemblyCache
 from solver.dof import node_dof_index, require_dof_in_range
 from elements.quad_up import quad_up_displacement_dof
@@ -460,6 +471,8 @@ def _element_supports_linear_transient_fast_path(
         or (
             elem.type_tag == ElementTypeTag.Shell
             and elem.type != "ShellNLDKGQ"
+            and elem.type != "ShellNLDKGT"
+            and elem.type != "ASDShellT3"
             and (elem.type != "ASDShellQ4" or elem.geom_tag != GeomTransfTag.Corotational)
         )
     ):
@@ -616,7 +629,12 @@ def _node_constraint(node: NodeInput, idx: Int) -> Int:
         return node.constraint_4
     if idx == 4:
         return node.constraint_5
-    return node.constraint_6
+    if idx == 5:
+        return node.constraint_6
+    var bits = node.extra_constraints
+    for _ in range(6, idx):
+        bits &= bits - 1
+    return 1 + Int(count_trailing_zeros(bits))
 
 
 def _elem_node(elem: ElementInput, idx: Int) -> Int:
@@ -719,6 +737,14 @@ def _find_damping_input(dampings: List[DampingInput], tag: Int) -> Int:
 
 
 def _elem_dof(elem: ElementInput, idx: Int) -> Int:
+    if idx >= 24 and elem.type == "ShellMITC9":
+        return 6 * elem.extra_node_indices[idx // 6 - 4] + idx % 6
+    if elem.type_tag == ElementTypeTag.SFIMVLEM3D and idx >= 24:
+        return 6 * (elem.wall_internal_node_start + idx - 24)
+    if elem.pml_dofs:
+        return elem.pml_dofs.value()[idx]
+    if elem.variable_dofs:
+        return elem.variable_dofs.value()[idx]
     if elem.type_tag == ElementTypeTag.SFIMVLEM and idx >= 6:
         return node_dof_index(elem.wall_internal_node_start + idx - 6, 1, 3)
     if idx == 0:
@@ -769,6 +795,8 @@ def _elem_dof(elem: ElementInput, idx: Int) -> Int:
         return elem.dof_23
     if idx == 23:
         return elem.dof_24
+    if idx >= 32 and elem.type_tag == ElementTypeTag.SSPBrickUP:
+        return elem.brick_up_midside_dof(idx)
     return elem.extra_dofs[idx - 24]
 
 
@@ -791,6 +819,16 @@ def _element_accepts_beam_load(elem: ElementInput, ndm: Int, ndf: Int) -> Bool:
 def _validate_element_load_for_element(
     load: ElementLoadInput, elem: ElementInput, ndm: Int, ndf: Int
 ):
+    if load.type_tag == ElementLoadTypeTag.SelfWeight:
+        if (
+            elem.type != "SSPquadUP"
+            and elem.type != "bbarQuadUP"
+            and elem.type != "brickUP"
+            and elem.type != "bbarBrickUP"
+            and elem.type != "20_8_BrickUP"
+        ):
+            abort("selfWeight requires a supported u-p element")
+        return
     if load.type_tag == ElementLoadTypeTag.BeamThermal:
         if (
             ndm != 2
@@ -868,15 +906,25 @@ def _build_element_load_index(
             abort("element load refers to unknown element")
         var elem_index = elem_id_to_index[elem_id]
         _validate_element_load_for_element(load, typed_elements[elem_index], ndm, ndf)
+        if (
+            load.type_tag == ElementLoadTypeTag.BeamPoint
+            and typed_elements[elem_index].ignore_beam_point_load
+        ):
+            continue
         elem_load_offsets[elem_index + 1] += 1
     for e in range(elem_count):
         elem_load_offsets[e + 1] += elem_load_offsets[e]
 
-    elem_load_pool.resize(len(element_loads), -1)
+    elem_load_pool.resize(elem_load_offsets[elem_count], -1)
     var next_slot = elem_load_offsets.copy()
     for i in range(len(element_loads)):
         var load = element_loads[i]
         var elem_index = elem_id_to_index[load.element]
+        if (
+            load.type_tag == ElementLoadTypeTag.BeamPoint
+            and typed_elements[elem_index].ignore_beam_point_load
+        ):
+            continue
         var slot = next_slot[elem_index]
         elem_load_pool[slot] = i
         next_slot[elem_index] += 1
@@ -889,7 +937,13 @@ def _accumulate_beam_element_lumped_mass(
     ndf: Int,
     mut m_total: List[Float64],
 ):
-    if rho == 0.0:
+    if (
+        rho == 0.0
+        # Catenary mass uses the unstretched length in its own assembly pass.
+        or elem.type_tag == ElementTypeTag.CatenaryCable
+        or elem.type_tag == ElementTypeTag.MVLEM3D
+        or elem.type_tag == ElementTypeTag.SFIMVLEM3D
+    ):
         return
     if (
         elem.type_tag == ElementTypeTag.DispBeamColumn2d
@@ -975,6 +1029,8 @@ def _resolve_composite_definition(
         material.type == "MinMax"
         or material.type == "TensionOnly"
         or material.type == "InitStrainMaterial"
+        or material.type == "Damper"
+        or material.type == "DamperMaterial"
         or material.type == "InitStressMaterial"
     ):
         if material.base_material < 0:
@@ -987,6 +1043,8 @@ def _resolve_composite_definition(
             add_strain_limits(
                 definition.strain_limits, StrainLimits(material.strain_min, material.strain_max)
             )
+        elif material.type == "Damper" or material.type == "DamperMaterial":
+            definition = make_single_child_def(UniMaterialTypeTag.Damper, definition)
         elif material.type == "TensionOnly":
             definition = make_single_child_def(UniMaterialTypeTag.TensionOnly, definition)
         else:
@@ -1022,7 +1080,36 @@ def _resolve_composite_definition(
     return index
 
 
+def _allocate_mixed_section_fiber_states(
+    points: List[MixedPointSection],
+    num_int_pts: Int,
+    trial_only: Bool,
+    definitions: List[UniMaterialDef],
+    mut states: List[UniMaterialState],
+    mut state_definitions: List[Int],
+    mut state_ids: List[Int],
+    mut force_beam_has_nonelastic: Bool,
+    mut used_nonelastic_uniaxial: Bool,
+) -> Int:
+    if len(points) != num_int_pts:
+        abort("mixedBeamColumn section count must match integration point count")
+    var start = len(state_ids)
+    for point in points:
+        for fiber in point.fibers:
+            var definition = definitions[fiber.material]
+            state_ids.append(len(states))
+            var state = UniMaterialState(definition)
+            state.trial_only = trial_only
+            states.append(state^)
+            state_definitions.append(fiber.material)
+            if not uni_mat_is_elastic(definition):
+                force_beam_has_nonelastic = True
+                used_nonelastic_uniaxial = True
+    return len(state_ids) - start
+
+
 def load_case_state_from_input(var input: CaseInput, progress_path: String) raises -> RunCaseState:
+    expand_joint2d_center_nodes(input)
     var state = RunCaseState()
     var ndm = input.model.ndm
     var ndf = input.model.ndf
@@ -1049,14 +1136,16 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
     var is_3d_truss = ndm == 3 and ndf == 3
     var is_3d_shell = ndm == 3 and ndf == 6
     var is_3d_soil = ndm == 3 and ndf == 4
+    var is_pml_width = (ndm == 2 and (ndf == 5 or ndf == 12)) or (ndm == 3 and ndf == 9)
     if (
         not (ndm == 1 and ndf == 1)
         and not is_2d
         and not is_3d_truss
         and not is_3d_shell
         and not is_3d_soil
+        and not is_pml_width
     ):
-        abort("only ndm=1 ndf=1, ndm=2 ndf=2/3, and ndm=3 ndf=3/4/6 supported")
+        abort("unsupported model dimension and DOF count")
 
     var node_count = len(typed_nodes)
     var node_ids: List[Int] = []
@@ -1082,6 +1171,11 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         _ensure_id_slot(material_index_by_raw_id, raw_id)
         material_index_by_raw_id[raw_id] = i
     for i in range(len(input.stages)):
+        ref nd_updates = input.stages[i].nd_material_parameters
+        for j in range(len(nd_updates)):
+            nd_updates[j].material = _remap_compact_index_or_abort(
+                nd_updates[j].material, material_index_by_raw_id, "staged nD material"
+            )
         ref updates = input.stages[i].material_stages
         for j in range(len(updates)):
             updates[j].material = _remap_compact_index_or_abort(
@@ -1129,6 +1223,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
     typed_materials_by_id.resize(len(materials), MaterialInput())
     for i in range(len(materials)):
         typed_materials_by_id[i] = materials[i]
+    var porous_atmospheric = 101.0
+    for material in materials:
+        if material.type == "FluidSolidPorous":
+            porous_atmospheric = material.porous_atmospheric
     for i in range(len(materials)):
         ref wrapper = typed_materials_by_id[i]
         if wrapper.type == "InitialStateAnalysisWrapper":
@@ -1140,6 +1238,26 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             wrapper.pimy_index = base.pimy_index
             wrapper.pdmy_index = base.pdmy_index
             wrapper.rho = base.rho
+        elif wrapper.type == "FluidSolidPorous":
+            if wrapper.base_material < 0 or (
+                wrapper.soil_dimensions != 2 and wrapper.soil_dimensions != 3
+            ):
+                abort("FluidSolidPorous requires a soil material and nd=2 or nd=3")
+            ref base = materials[wrapper.base_material]
+            if base.pressure_dependent_elastic:
+                if wrapper.soil_dimensions != 3:
+                    abort("FluidSolidPorous requires a 3D wrapper for PressureDependentElastic3D")
+                wrapper.pressure_dependent_elastic = base.pressure_dependent_elastic
+                wrapper.E = base.E
+                wrapper.nu = base.nu
+            elif base.soil_dimensions != wrapper.soil_dimensions or (
+                base.pimy_index < 0 and base.pdmy_index < 0
+            ):
+                abort("FluidSolidPorous requires a matching multi-yield soil material")
+            wrapper.rho = base.rho
+            wrapper.pimy_index = base.pimy_index
+            wrapper.pdmy_index = base.pdmy_index
+            wrapper.porous_atmospheric = porous_atmospheric
 
     var section_index_by_raw_id: List[Int] = []
     section_index_by_raw_id.resize(10000, -1)
@@ -1191,10 +1309,32 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             sec.plate_fiber_material = _remap_compact_index_or_abort(
                 sec.plate_fiber_material, material_index_by_raw_id, "plate fiber material"
             )
-            var material = elastic_plate_fiber_base(sec.plate_fiber_material, typed_materials_by_id)
-            sec.E = material.E
-            sec.nu = material.nu
-            sec.rho = material.rho
+            if sec.plate_fiber_material < 0:
+                abort("PlateFiber material not found")
+            var material = typed_materials_by_id[sec.plate_fiber_material]
+            var wrapped = material.type == "PlateFiber"
+            if wrapped:
+                if material.base_material < 0:
+                    abort("PlateFiber base material not found")
+                material = typed_materials_by_id[material.base_material]
+            if material.j2 or (
+                wrapped
+                and (
+                    material.type == "ElasticOrthotropic"
+                    or material.type == "PlasticDamageConcrete3d"
+                    or material.type == "ASDConcrete3D"
+                )
+            ):
+                sec.type = "LayeredShellSection"
+            else:
+                material = elastic_plate_fiber_base(sec.plate_fiber_material, typed_materials_by_id)
+                sec.E = material.E
+                sec.nu = material.nu
+                sec.rho = material.rho
+        for point in range(sec.mixed_point_count):
+            sec.mixed_sections[point] = _remap_compact_index_or_abort(
+                sec.mixed_sections[point], section_index_by_raw_id, "mixedBeamColumn section"
+            )
         sec.id = i
         sections[i] = sec
     var typed_sections_by_id: List[SectionInput] = []
@@ -1225,11 +1365,13 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             )
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
             uniaxial_defs.append(mat_def)
-        elif mat_type == "PySimple1" or mat_type == "TzSimple1" or mat_type == "QzSimple1":
+        elif mat_type in ("PySimple1", "PySimple2", "TzSimple1", "QzSimple1"):
             var tag = UniMaterialTypeTag.PySimple1
             var p3 = mat.soil_drag_or_suction
             var p4 = mat.soil_dashpot
-            if mat_type == "TzSimple1":
+            if mat_type == "PySimple2":
+                tag = UniMaterialTypeTag.PySimple2
+            elif mat_type == "TzSimple1":
                 tag = UniMaterialTypeTag.TzSimple1
                 p3 = mat.soil_dashpot
                 p4 = 0.0
@@ -1262,6 +1404,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "Series"
             or mat_type == "TensionOnly"
             or mat_type == "InitStrainMaterial"
+            or mat_type == "Damper"
+            or mat_type == "DamperMaterial"
             or mat_type == "InitStressMaterial"
         ):
             continue
@@ -1286,7 +1430,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 UniMaterialTypeTag.Steel01Thermal if mat_type
                 == "Steel01Thermal" else UniMaterialTypeTag.Steel01
             )
-            var mat_def = UniMaterialDef(tag, Fy, E0, b, 0.0)
+            var mat_def = UniMaterialDef(tag, Fy, E0, b, mat.a1)
+            mat_def.p4 = mat.a2 if mat.has_a2 else 1.0
+            mat_def.p5 = mat.a3
+            mat_def.p6 = mat.a4 if mat.has_a4 else 1.0
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
             uniaxial_defs.append(mat_def)
         elif mat_type == "HystereticSmooth" or mat_type == "HystereticAsym":
@@ -1508,7 +1655,27 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "Concrete04"
             or mat_type == "Concrete06"
             or mat_type == "Steel4"
+            or mat_type == "ModIMKPinching"
+            or mat_type == "Bilin02"
+            or mat_type == "BilinearOilDamper"
+            or mat_type == "CoulombDamper"
+            or mat_type == "Hertzdamp"
+            or mat_type == "Maxwell"
+            or mat_type == "MaxwellMaterial"
+            or mat_type == "HertzDamp"
+            or mat_type == "ViscoelasticGap"
+            or mat_type == "BarSlip"
+            or mat_type == "Concrete07"
+            or mat_type == "ConfinedConcrete01"
+            or mat_type == "Steel02Fatigue"
+            or mat_type == "SteelBRB"
+            or mat_type == "SteelMP"
             or mat_type == "BoucWen"
+            or mat_type == "PySimple3"
+            or mat_type == "PyLiq1"
+            or mat_type == "TzLiq1"
+            or mat_type == "QbSandCPT"
+            or mat_type == "TzSandCPT"
             or mat_type == "SelfCentering"
             or mat_type == "HystereticSM"
             or mat_type == "IMKBilin"
@@ -1520,15 +1687,35 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             mat_type == "Fatigue"
             or mat_type == "ElasticIsotropic"
             or mat_type == "FSAM"
-            or mat_type == "ElasticCrossAnisotropic"
+            or mat_type == "ElasticOrthotropic"
+            or mat_type == "J2Plasticity"
+            or mat_type == "PlasticDamageConcrete3d"
+            or mat_type == "ASDConcrete3D"
+            or mat_type == "PlasticDamageConcretePlaneStress"
             or mat_type == "DruckerPrager"
+            or mat_type == "PM4Sand"
+            or mat_type == "PM4Silt"
+            or mat_type == "stressDensity"
+            or mat_type == "ManzariDafalias"
+            or mat_type == "SAniSandMS"
             or mat_type == "PressureIndependMultiYield"
+            or mat_type == "MultiYieldSurfaceClay"
+            or mat_type == "BoundingCamClay"
+            or mat_type == "J2CyclicBoundingSurface"
+            or mat_type == "PressureDependentElastic3D"
+            or mat_type == "CycLiqCP"
+            or mat_type == "CycLiqCPSP"
+            or mat_type == "FluidSolidPorous"
             or mat_type == "PressureDependMultiYield"
             or mat_type == "PressureDependMultiYield02"
+            or mat_type == "PressureDependMultiYield03"
             or mat_type == "InitialStateAnalysisWrapper"
+            or mat_type == "FluidSolidPorous"
             or mat_type == "ContactMaterial2D"
-            or mat_type == "PlaneStressUserMaterial"
             or mat_type == "ConcreteS"
+            or mat_type == "BeamFiber"
+            or mat_type == "BeamFiber2d"
+            or mat_type == "PlaneStress"
             or mat_type == "PlateFromPlaneStress"
             or mat_type == "PlateFiber"
             or mat_type == "PlateRebar"
@@ -1557,6 +1744,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or materials[i].type == "Series"
             or materials[i].type == "TensionOnly"
             or materials[i].type == "InitStrainMaterial"
+            or materials[i].type == "Damper"
+            or materials[i].type == "DamperMaterial"
             or materials[i].type == "InitStressMaterial"
         ):
             _ = _resolve_composite_definition(i, materials, uniaxial_defs, uniaxial_def_by_id)
@@ -1579,7 +1768,29 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         var sec = sections[i]
         var sec_type = sec.type
         var sid = sec.id
-        if sec_type == "FiberSection2d":
+        if sec.mixed_point_count > 0:
+            continue
+        if sec.nd_fiber:
+            var nd_section = nd_fiber_from_input(
+                sec,
+                fiber_patches,
+                fiber_layers,
+                section_fibers,
+                typed_materials_by_id,
+            )
+            if sec_type == "FiberSection2d":
+                var definition = FiberSection2dDef()
+                definition.fiber_count = len(nd_section.cells)
+                definition.nd_section = nd_section^
+                fiber_section_defs.append(definition^)
+                fiber_section_index_by_id[sid] = len(fiber_section_defs) - 1
+            else:
+                var definition = FiberSection3dDef()
+                definition.fiber_count = len(nd_section.cells)
+                definition.nd_section = nd_section^
+                fiber_section3d_defs.append(definition^)
+                fiber_section3d_index_by_id[sid] = len(fiber_section3d_defs) - 1
+        elif sec_type == "FiberSection2d":
             _ensure_id_slot(fiber_section_index_by_id, sid)
             append_fiber_section2d_from_input(
                 sec,
@@ -1592,6 +1803,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 fiber_section_cells,
             )
             fiber_section_index_by_id[sid] = len(fiber_section_defs) - 1
+            ref fiber = fiber_section_defs[fiber_section_index_by_id[sid]]
+            fiber.mixed = sec.mixed_fiber
+            fiber.mixed_geom_nonlinear = sec.mixed_geom_nonlinear
         elif sec_type == "FiberSection3d":
             _ensure_id_slot(fiber_section3d_index_by_id, sid)
             append_fiber_section3d_from_input(
@@ -1607,6 +1821,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             fiber_section3d_index_by_id[sid] = len(fiber_section3d_defs) - 1
             ref fiber = fiber_section3d_defs[fiber_section3d_index_by_id[sid]]
             ref mapped = typed_sections_by_id[sid]
+            fiber.mixed = sec.mixed_fiber
+            fiber.mixed_geom_nonlinear = sec.mixed_geom_nonlinear
             fiber.added_shear_flexibility_y = fiber_aggregated_shear_flexibility(
                 mapped.shear_y_material, uniaxial_defs, uniaxial_def_by_id
             )
@@ -1615,14 +1831,107 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             )
         elif sec_type == "LayeredShellSection":
             _ensure_id_slot(layered_shell_section_index_by_id, sid)
-            append_layered_shell_section_from_input(
-                layered_shell_section_defs,
-                sec,
-                shell_layers,
-                typed_materials_by_id,
-                uniaxial_def_by_id,
-            )
+            if sec.plate_fiber_material >= 0:
+                ref plate = typed_materials_by_id[sec.plate_fiber_material]
+                var wrapped = plate.type == "PlateFiber"
+                var material = plate.base_material if wrapped else sec.plate_fiber_material
+                layered_shell_section_defs.append(
+                    plate_fiber_section_definition(sec, typed_materials_by_id[material], wrapped)
+                )
+            else:
+                append_layered_shell_section_from_input(
+                    layered_shell_section_defs,
+                    sec,
+                    shell_layers,
+                    typed_materials_by_id,
+                    uniaxial_def_by_id,
+                )
             layered_shell_section_index_by_id[sid] = len(layered_shell_section_defs) - 1
+
+    for sec in sections:
+        if sec.mixed_point_count == 0:
+            continue
+        if (not sec.mixed_fiber and not sec.elastic_force) or (
+            sec.type != "FiberSection2d" and sec.type != "FiberSection3d"
+        ):
+            abort(
+                "beam integration section set requires a dimensioned mixed or elastic force beam"
+                " section"
+            )
+        var sid = sec.id
+        var is_3d = sec.type == "FiberSection3d"
+        var order = 3 if is_3d else 2
+        var points: List[MixedPointSection] = []
+        var state_offset = 0
+        var has_nonelastic = False
+        for point_index in range(sec.mixed_point_count):
+            var point_id = sec.mixed_sections[point_index]
+            if point_id < 0:
+                abort("mixedBeamColumn integration section not found")
+            var source = typed_sections_by_id[point_id]
+            if source.mixed_point_count > 0:
+                abort("mixedBeamColumn integration section must reference a base section")
+            var point = MixedPointSection(order, source.G * source.J, state_offset)
+            if sec.elastic_force:
+                point.shear_y = source.shear_rigidity_y
+                point.shear_z = source.shear_rigidity_z
+            if (is_3d and source.type == "ElasticSection3d") or (
+                not is_3d and source.type == "ElasticSection2d"
+            ):
+                point.initial_tangent[0][0] = source.E * source.A
+                point.initial_tangent[1][1] = source.E * (source.Iz if is_3d else source.I)
+                if is_3d:
+                    point.initial_tangent[2][2] = source.E * source.Iy
+            elif is_3d and source.type == "FiberSection3d":
+                ref definition = fiber_section3d_defs[fiber_section3d_index_by_id[point_id]]
+                for f in range(definition.fiber_count):
+                    var fiber = fiber_section3d_cells[definition.fiber_offset + f]
+                    var material = uniaxial_defs[fiber.def_index]
+                    point.add_fiber(
+                        MixedPointFiber(
+                            fiber.y - definition.y_bar,
+                            fiber.z - definition.z_bar,
+                            fiber.area,
+                            fiber.def_index,
+                        ),
+                        material,
+                    )
+                    has_nonelastic = has_nonelastic or not uni_mat_is_elastic(material)
+            elif not is_3d and source.type == "FiberSection2d":
+                ref definition = fiber_section_defs[fiber_section_index_by_id[point_id]]
+                for f in range(definition.fiber_count):
+                    var fiber = fiber_section_cells[definition.fiber_offset + f]
+                    var material = uniaxial_defs[fiber.def_index]
+                    point.add_fiber(
+                        MixedPointFiber(
+                            fiber.y - definition.y_bar, 0.0, fiber.area, fiber.def_index
+                        ),
+                        material,
+                    )
+                    has_nonelastic = has_nonelastic or not uni_mat_is_elastic(material)
+            else:
+                abort("mixedBeamColumn integration section dimensions must match the element")
+            state_offset += len(point.fibers)
+            points.append(point^)
+        if is_3d:
+            var definition = FiberSection3dDef()
+            definition.mixed = sec.mixed_fiber
+            definition.elastic_force_points = sec.elastic_force
+            definition.mixed_geom_nonlinear = sec.mixed_geom_nonlinear
+            definition.mixed_points = points^
+            definition.mixed_quadrature = sec.mixed_quadrature
+            definition.has_nonelastic = has_nonelastic
+            fiber_section3d_index_by_id[sid] = len(fiber_section3d_defs)
+            fiber_section3d_defs.append(definition^)
+        else:
+            var definition = FiberSection2dDef()
+            definition.mixed = sec.mixed_fiber
+            definition.elastic_force_points = sec.elastic_force
+            definition.mixed_geom_nonlinear = sec.mixed_geom_nonlinear
+            definition.mixed_points = points^
+            definition.mixed_quadrature = sec.mixed_quadrature
+            fiber_section_index_by_id[sid] = len(fiber_section_defs)
+            fiber_section_defs.append(definition^)
 
     # Resolve hinge ends after all fiber layouts and aggregator bases exist.
     for i in range(len(sections)):
@@ -1704,6 +2013,24 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         _ensure_id_slot(elem_id_to_index, eid)
         elem_id_to_index[eid] = i
 
+    for i in range(len(uniaxial_defs)):
+        ref definition = uniaxial_defs[i]
+        if (
+            definition.mat_type == UniMaterialTypeTag.PyLiq1
+            or definition.mat_type == UniMaterialTypeTag.TzLiq1
+        ):
+            if definition.p8 < 0.0:
+                definition.p6 = Float64(
+                    _remap_compact_index_or_abort(
+                        Int(definition.p6), elem_id_to_index, "adjacent soil element"
+                    )
+                )
+                definition.p7 = Float64(
+                    _remap_compact_index_or_abort(
+                        Int(definition.p7), elem_id_to_index, "adjacent soil element"
+                    )
+                )
+
     for i in range(elem_count):
         var elem = typed_elements[i].copy()
         if elem.section >= 0:
@@ -1714,7 +2041,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             elem.material = _remap_compact_index_or_abort(
                 elem.material, material_index_by_raw_id, "material"
             )
-        if elem.type_tag == ElementTypeTag.MVLEM:
+        if elem.type_tag == ElementTypeTag.MVLEM or elem.type_tag == ElementTypeTag.MVLEM3D:
             for j in range(len(elem.wall.fibers)):
                 ref fiber = elem.wall.fibers[j]
                 fiber.concrete = _remap_compact_index_or_abort(
@@ -1727,12 +2054,18 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     material_index_by_raw_id,
                     "MVLEM steel material",
                 )
-        if elem.type_tag == ElementTypeTag.SFIMVLEM:
+        if elem.type_tag == ElementTypeTag.SFIMVLEM or elem.type_tag == ElementTypeTag.SFIMVLEM3D:
             for j in range(len(elem.wall.fibers)):
                 ref panel = elem.wall.fibers[j]
                 panel.concrete = _remap_compact_index_or_abort(
                     panel.concrete, material_index_by_raw_id, "SFI_MVLEM panel material"
                 )
+        for j in range(len(elem.joint_materials)):
+            elem.joint_materials[j] = _remap_compact_index_or_abort(
+                elem.joint_materials[j],
+                material_index_by_raw_id,
+                "joint spring material",
+            )
         for m in range(elem.material_count):
             _set_elem_material(
                 elem,
@@ -1761,6 +2094,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         var elem = typed_elements[i].copy()
         if elem.type_tag == ElementTypeTag.Unknown:
             abort("unsupported element type: " + elem.type)
+
+        if elem.type_tag == ElementTypeTag.FourNodeQuad and elem.material >= 0:
+            if typed_materials_by_id[elem.material].type == "PlasticDamageConcretePlaneStress":
+                elem.type_tag = ElementTypeTag.Continuum
 
         if elem.node_1 >= len(id_to_index) or id_to_index[elem.node_1] < 0:
             abort("element node not found")
@@ -1796,6 +2133,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 abort("section not found")
             if sec.type != "ElasticSection2d":
                 abort("elasticBeamColumn2d requires ElasticSection2d")
+            if sec.timoshenko and elem.rho < 0.0:
+                elem.rho = 0.0
             if (
                 elem.geom_tag != GeomTransfTag.Linear
                 and elem.geom_tag != GeomTransfTag.PDelta
@@ -1831,6 +2170,11 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             if elem.section < 0 or elem.section >= len(typed_sections_by_id):
                 abort(beam_col_type + " section not found")
             var sec = typed_sections_by_id[elem.section]
+            if elem.integration == "Custom" and sec.mixed_quadrature.count != elem.num_int_pts:
+                abort("custom beam integration requires matching point data")
+            if (sec.mixed_elastic or sec.mixed_fiber) and elem.num_int_pts > 10:
+                abort("mixedBeamColumn supports at most 10 integration points")
+
             if sec.id < 0:
                 abort(beam_col_type + " section not found")
             if sec.hinge_radau.is_defined():
@@ -1846,6 +2190,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 typed_sections_by_id[elem.section] = sec
                 if sec.type != "FiberSection2d" and sec.type != "ElasticSection2d":
                     abort(beam_col_type + " requires FiberSection2d or ElasticSection2d")
+            elem.exclude_frame_rayleigh = (
+                sec.mixed_elastic or sec.mixed_fiber
+            ) and not elem.do_rayleigh
+            elem.ignore_beam_point_load = sec.mixed_elastic or sec.mixed_fiber
             elem.dof_count = 6
             if elem.cbdi.enabled():
                 if sec.type != "ElasticSection2d" or sec.shear_rigidity_y != 0.0:
@@ -1887,7 +2235,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             if sec.type != "FiberSection2d" and sec.type != "ElasticSection2d":
                 abort("dispBeamColumn2d requires FiberSection2d or ElasticSection2d")
             if elem.geom_tag == GeomTransfTag.Corotational and (
-                sec.type != "ElasticSection2d" or sec.shear_rigidity_y == 0.0
+                (sec.type != "ElasticSection2d" or sec.shear_rigidity_y == 0.0) and not sec.nd_fiber
             ):
                 abort("Corotational dispBeamColumn2d requires an elastic shear section")
             elem.dof_count = 6
@@ -1915,6 +2263,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 abort("section not found")
             if sec.type != "ElasticSection3d":
                 abort("elasticBeamColumn3d requires ElasticSection3d")
+            if sec.timoshenko and elem.rho < 0.0:
+                elem.rho = 0.0
             if elem.section < len(fiber_section_index_by_id):
                 if fiber_section_index_by_id[elem.section] >= 0:
                     abort(
@@ -1947,6 +2297,11 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             if elem.section < 0 or elem.section >= len(typed_sections_by_id):
                 abort(beam_col_type + " section not found")
             var sec = typed_sections_by_id[elem.section]
+            if elem.integration == "Custom" and sec.mixed_quadrature.count != elem.num_int_pts:
+                abort("custom beam integration requires matching point data")
+            if (sec.mixed_elastic or sec.mixed_fiber) and elem.num_int_pts > 10:
+                abort("mixedBeamColumn supports at most 10 integration points")
+
             if sec.id < 0:
                 abort(beam_col_type + " section not found")
             if sec.type == "AggregatorSection3d":
@@ -1959,7 +2314,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 typed_sections_by_id[elem.section] = sec
             if sec.type != "ElasticSection3d" and sec.type != "FiberSection3d":
                 abort(beam_col_type + " requires ElasticSection3d or FiberSection3d")
-            if sec.type == "FiberSection3d" and (sec.G <= 0.0 or sec.J <= 0.0):
+            if sec.type == "FiberSection3d" and not sec.nd_fiber and (sec.G <= 0.0 or sec.J <= 0.0):
                 abort(beam_col_type + " with FiberSection3d requires positive G and J")
             if elem.cbdi.enabled() and (
                 elem.type_tag != ElementTypeTag.ForceBeamColumn3d
@@ -1968,6 +2323,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 or sec.shear_rigidity_z != 0.0
             ):
                 abort("forceBeamColumnCBDI requires an elastic section without shear")
+            elem.exclude_frame_rayleigh = (
+                sec.mixed_elastic or sec.mixed_fiber
+            ) and not elem.do_rayleigh
             elem.dof_count = 12
             for d in range(6):
                 _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
@@ -2045,6 +2403,73 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             for d in range(ndf):
                 _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
                 _set_elem_dof(elem, d + ndf, node_dof_index(elem.node_index_2, d + 1, ndf))
+        elif elem.type_tag == ElementTypeTag.MVLEM3D or elem.type_tag == ElementTypeTag.SFIMVLEM3D:
+            var sfi = elem.type_tag == ElementTypeTag.SFIMVLEM3D
+            if ndm != 3 or ndf != 6 or elem.node_count != 4:
+                abort(elem.type + " requires four 3D, 6-DOF nodes")
+            if len(elem.wall.fibers) == 0 or (sfi and len(elem.wall.fibers) > 999):
+                abort(elem.type + " has an invalid fiber count")
+            # OpenSees swaps the last two user nodes in its constructor.
+            swap(elem.node_index_3, elem.node_index_4)
+            var points = WallCornerPoints(fill=WallPoint(0.0))
+            for n in range(4):
+                var node = _elem_node(elem, n)
+                ref position = typed_nodes[node]
+                points[n] = WallPoint(position.x, position.y, position.z, 0.0)
+                for d in range(6):
+                    _set_elem_dof(elem, n * 6 + d, node_dof_index(node, d + 1, ndf))
+            elem.dof_count = 24
+            var area = elem.wall.set_height(prepare_wall3d_height(points))
+            var modulus = elem.wall3d_modulus
+            if modulus <= 0.0:
+                modulus = 0.0
+                for fiber in elem.wall.fibers:
+                    var material = fiber.concrete
+                    if sfi:
+                        ref panel = typed_materials_by_id[material]
+                        if not panel.fsam:
+                            abort("SFI_MVLEM_3D requires an FSAM material for each panel")
+                        material = _remap_compact_index_or_abort(
+                            panel.fsam.value().concrete,
+                            material_index_by_raw_id,
+                            "FSAM concrete material",
+                        )
+                    if material >= len(uniaxial_def_by_id) or uniaxial_def_by_id[material] < 0:
+                        abort(elem.type + " requires a uniaxial concrete material")
+                    modulus += (
+                        uni_mat_initial_tangent(uniaxial_defs[uniaxial_def_by_id[material]])
+                        * (fiber.concrete_area + fiber.steel_area)
+                        / area
+                    )
+            elem.wall3d.append(
+                MVLEM3DGeometry(
+                    points,
+                    elem.wall,
+                    modulus,
+                    elem.wall3d_poisson,
+                    elem.wall3d_thickness_modifier,
+                    elem.rho,
+                    compare_edge_lengths=not sfi,
+                )
+            )
+            if sfi:
+                elem.wall_internal_node_start = len(typed_nodes)
+                elem.dof_count += len(elem.wall.fibers)
+                ref axes = elem.wall3d[0].axes
+                var width = 0.0
+                for fiber in elem.wall.fibers:
+                    width += fiber.width
+                var x0 = (points[0] * axes[0]).reduce_add()
+                var y = (0.5 * (points[0] + points[2]) * axes[1]).reduce_add()
+                var z = (points[0] * axes[2]).reduce_add()
+                for j in range(len(elem.wall.fibers)):
+                    var tag = -(elem.id * 1000 + j + 1)
+                    var x = x0 + elem.wall.fibers[j].center + 0.5 * width
+                    var point = axes[0] * x + axes[1] * y + axes[2] * z
+                    var node = NodeInput(tag, point[0], point[1], point[2], True)
+                    node.ndf = 1
+                    typed_nodes.append(node)
+                    node_ids.append(tag)
         elif elem.type_tag == ElementTypeTag.MVLEM or elem.type_tag == ElementTypeTag.SFIMVLEM:
             if ndm != 2 or ndf != 3 or elem.node_count != 2:
                 abort("MVLEM requires two 2D, 3-DOF nodes")
@@ -2183,6 +2608,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     sec.type != "FiberSection2d"
                     and sec.type != "ElasticSection2d"
                     and sec.type != "AggregatorSection2d"
+                    and not sec.elliptical
+                    and not sec.iso2spring
                 ):
                     abort(
                         "zeroLengthSection (2D) requires FiberSection2d, ElasticSection2d, or"
@@ -2203,6 +2630,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     sec.type != "FiberSection3d"
                     and sec.type != "ElasticSection3d"
                     and sec.type != "AggregatorSection3d"
+                    and not sec.elliptical
+                    and not sec.iso2spring
                 ):
                     abort(
                         "zeroLengthSection (3D) requires FiberSection3d, ElasticSection3d, or"
@@ -2212,41 +2641,180 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 for d in range(6):
                     _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
                     _set_elem_dof(elem, d + 6, node_dof_index(elem.node_index_2, d + 1, ndf))
+        elif elem.type_tag == ElementTypeTag.PML and elem.pml_3d_properties:
+            if ndm != 3 or elem.node_count != 8:
+                abort(elem.type + " requires eight 3D nodes")
+            if (
+                elem.material < 0
+                or elem.material >= len(typed_materials_by_id)
+                or typed_materials_by_id[elem.material].type != "ElasticIsotropic"
+            ):
+                abort(elem.type + " requires an ElasticIsotropic material")
+            elem.dof_count = 72
+            var dofs: List[Int] = []
+            for j in range(8):
+                var node = _elem_node(elem, j)
+                if typed_nodes[node].ndf != 9:
+                    abort(elem.type + " requires nine DOFs at each node")
+                for d in range(9):
+                    dofs.append(node_dof_index(node, d + 1, ndf))
+            elem.pml_dofs = dofs^
+        elif elem.type_tag == ElementTypeTag.PML:
+            var condensed = elem.type == "PML2D_3" or elem.type == "PML2D_5"
+            var relocated = condensed or elem.type == "PML2D_12"
+            if ndm != 2 or elem.node_count != (5 if relocated else 4):
+                abort(elem.type + " requires four planar points and any required stress node")
+            var stress_width = 12
+            if condensed:
+                stress_width = 3 if elem.type == "PML2D_3" else 5
+                var xmin = typed_nodes[elem.node_index_1].x
+                var ymin = typed_nodes[elem.node_index_1].y
+                for j in range(1, 5):
+                    ref n = typed_nodes[_elem_node(elem, j)]
+                    xmin = min(xmin, n.x)
+                    ymin = min(ymin, n.y)
+                var order: List[Int] = []
+                order.resize(5, -1)
+                for j in range(5):
+                    var node = _elem_node(elem, j)
+                    ref n = typed_nodes[node]
+                    var left = abs(n.x - xmin) < 1.0e-4
+                    var bottom = abs(n.y - ymin) < 1.0e-4
+                    var slot = (1 if bottom else 0) if left else (
+                        2 if bottom else (3 if n.ndf == 2 else 4)
+                    )
+                    if order[slot] >= 0:
+                        abort(elem.type + " requires four corners and an upper-right stress node")
+                    order[slot] = node
+                for node in order:
+                    if node < 0:
+                        abort(elem.type + " requires four corners and an upper-right stress node")
+                elem.node_index_1 = order[0]
+                elem.node_index_2 = order[1]
+                elem.node_index_3 = order[2]
+                elem.node_index_4 = order[3]
+                elem.extra_node_indices[0] = order[4]
+            var index = 0
+            elem.dof_count = 8 + stress_width if relocated else 20
+            for j in range(elem.node_count):
+                var count = stress_width if j == 4 else (2 if relocated else 5)
+                var node = _elem_node(elem, j)
+                if typed_nodes[node].ndf != count:
+                    abort(elem.type + " node has an incompatible DOF count")
+                for d in range(count):
+                    _set_elem_dof(elem, index, node_dof_index(node, d + 1, ndf))
+                    index += 1
+        elif elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary:
+            var dimension = 2 if elem.type == "ASDAbsorbingBoundary2D" else 3
+            if ndm != dimension or ndf < dimension or elem.node_count != 1 << dimension:
+                abort(elem.type + " has an incompatible model dimension or node count")
+            elem.dof_count = dimension * elem.node_count
+            for j in range(elem.node_count):
+                var node = _elem_node(elem, j)
+                if typed_nodes[node].ndf < dimension:
+                    abort(elem.type + " requires translation DOFs at every node")
+                for d in range(dimension):
+                    _set_elem_dof(elem, dimension * j + d, node_dof_index(node, d + 1, ndf))
+        elif elem.type_tag == ElementTypeTag.LysmerTriangle:
+            if ndm != 3 or ndf != 3 or elem.node_count != 3:
+                abort("LysmerTriangle requires three 3D nodes with three DOFs each")
+            elem.dof_count = 9
+            for j in range(3):
+                var node = _elem_node(elem, j)
+                if typed_nodes[node].ndf != 3:
+                    abort("LysmerTriangle requires three DOFs at every node")
+                for d in range(3):
+                    _set_elem_dof(elem, 3 * j + d, node_dof_index(node, d + 1, ndf))
         elif elem.type_tag == ElementTypeTag.SSPBrickUP:
             if ndm != 3 or ndf != 4:
-                abort("SSPbrickUP requires ndm=3, ndf=4")
+                abort(elem.type + " requires ndm=3, ndf=4")
             if elem.material < 0 or elem.material >= len(typed_materials_by_id):
-                abort("SSPbrickUP material not found")
+                abort(elem.type + " material not found")
             ref mat = typed_materials_by_id[elem.material]
-            if mat.type != "ElasticIsotropic" and not (
-                mat.pdmy_index >= 0 and mat.soil_dimensions == 3
-            ):
-                abort("SSPbrickUP requires a supported three-dimensional soil material")
+            if elem.type == "SSPbrickUP":
+                if (
+                    mat.type != "ElasticIsotropic"
+                    and not mat.bounding_cam_clay
+                    and not mat.j2_cyclic_bounding_surface
+                    and not mat.cyc_liq_cp
+                    and not mat.cyc_liq_cpsp
+                    and not mat.pressure_dependent_elastic
+                    and not mat.manzari
+                    and not (
+                        (
+                            mat.pdmy_index >= 0
+                            or mat.type == "MultiYieldSurfaceClay"
+                            or mat.type == "FluidSolidPorous"
+                        )
+                        and mat.soil_dimensions == 3
+                    )
+                ):
+                    abort("SSPbrickUP requires a supported three-dimensional soil material")
+            else:
+                var supported_material = mat.type == "ElasticIsotropic" or (
+                    mat.pdmy_index >= 0 and mat.soil_dimensions == 3
+                )
+                if elem.type != "SSPbrickUP":
+                    supported_material = (
+                        supported_material
+                        or Bool(mat.drucker_prager)
+                        or (mat.pimy_index >= 0 and mat.soil_dimensions == 3)
+                    )
+                if not supported_material:
+                    abort(elem.type + " requires a supported three-dimensional material")
             if elem.up_bulk <= 0.0 or elem.up_void_ratio < 0.0 or elem.up_stabilization < 0.0:
                 abort(
-                    "SSPbrickUP requires positive fluid bulk modulus and nonnegative void ratio and"
+                    elem.type
+                    + " requires positive fluid bulk modulus and nonnegative void ratio and"
                     " stabilization"
                 )
             if elem.quad_density < 0.0 or min(elem.up_perm_x, elem.up_perm_y, elem.up_perm_z) < 0.0:
-                abort("SSPbrickUP requires nonnegative fluid density and permeabilities")
-            elem.dof_count = 32
-            for j in range(8):
+                abort(elem.type + " requires nonnegative fluid density and permeabilities")
+            elem.dof_count = 32 + 3 * (elem.node_count - 8)
+            if elem.solid_extra_nodes:
+                var nodes = elem.solid_extra_nodes.value().copy()
+                for n in range(len(nodes)):
+                    nodes[n] = _remap_compact_index_or_abort(nodes[n], id_to_index, "element node")
+                    if nodes[n] < 0:
+                        abort("element node not found")
+                elem.solid_extra_nodes = nodes^
+            for j in range(elem.node_count):
                 var node = _elem_node(elem, j)
-                if typed_nodes[node].ndf != 4:
-                    abort("SSPbrickUP requires four DOFs at each node")
-                for d in range(4):
-                    _set_elem_dof(elem, 4 * j + d, node_dof_index(node, d + 1, ndf))
+                var local_ndf = 4 if j < 8 else 3
+                if typed_nodes[node].ndf != local_ndf:
+                    abort(elem.type + " requires four DOFs at corners and three at midside nodes")
+                if j < 8:
+                    for d in range(4):
+                        _set_elem_dof(elem, 4 * j + d, node_dof_index(node, d + 1, ndf))
         elif elem.type_tag == ElementTypeTag.QuadUP:
             if ndm != 2 or ndf != 3:
                 abort(elem.type + " requires ndm=2, ndf=3")
             if elem.material < 0 or elem.material >= len(typed_materials_by_id):
                 abort("u-p quadrilateral material not found")
             ref mat = typed_materials_by_id[elem.material]
-            if mat.type == "InitialStateAnalysisWrapper":
-                abort("InitialStateAnalysisWrapper requires a fourNodeQuad")
-            if mat.type != "ElasticIsotropic" and mat.pimy_index < 0 and mat.pdmy_index < 0:
+            if mat.type == "InitialStateAnalysisWrapper" and elem.type != "SSPquadUP":
+                abort("InitialStateAnalysisWrapper requires a fourNodeQuad or SSPquadUP")
+            if (
+                mat.type != "ElasticIsotropic"
+                and not mat.bounding_cam_clay
+                and not mat.j2_cyclic_bounding_surface
+                and not mat.cyc_liq_cp
+                and not mat.cyc_liq_cpsp
+                and not mat.pm4sand
+                and not mat.manzari
+                and mat.pimy_index < 0
+                and mat.pdmy_index < 0
+            ):
                 abort("u-p quadrilateral requires ElasticIsotropic or a supported soil material")
-            if mat.type != "ElasticIsotropic" and mat.soil_dimensions != 2:
+            if (
+                mat.type != "ElasticIsotropic"
+                and not mat.bounding_cam_clay
+                and not mat.j2_cyclic_bounding_surface
+                and not mat.cyc_liq_cp
+                and not mat.cyc_liq_cpsp
+                and not mat.manzari
+                and mat.soil_dimensions != 2
+            ):
                 abort("u-p quadrilateral requires plane strain soil material")
             if elem.thickness <= 0.0 or elem.up_bulk <= 0.0:
                 abort("u-p quadrilateral requires positive thickness and fluid bulk modulus")
@@ -2262,28 +2830,128 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     _set_elem_dof(
                         elem, quad_up_displacement_dof(j) + d, node_dof_index(node, d + 1, ndf)
                     )
+        elif elem.type == "Joint2D":
+            for j in range(5):
+                var tag = elem.joint_materials[j]
+                if j < 4 and tag < 0:
+                    continue
+                if tag < 0 or tag >= len(uniaxial_def_by_id) or uniaxial_def_by_id[tag] < 0:
+                    abort("Joint2D spring requires a uniaxial material")
+            var nodes = elem.solid_extra_nodes.value().copy()
+            for n in range(len(nodes)):
+                nodes[n] = _remap_compact_index_or_abort(
+                    nodes[n], id_to_index, "Joint2D center node"
+                )
+            elem.solid_extra_nodes = nodes^
+            elem.dof_count = 18
+            continuum_indices.append(i)
+        elif elem.type == "beamColumnJoint":
+            if not ((ndm == 2 and ndf == 3) or (ndm == 3 and ndf == 6)):
+                abort("beamColumnJoint requires 2D/3DOF or 3D/6DOF nodes")
+            for j in range(len(elem.joint_materials)):
+                var tag = elem.joint_materials[j]
+                if tag < 0 or tag >= len(uniaxial_def_by_id) or uniaxial_def_by_id[tag] < 0:
+                    abort("beamColumnJoint requires 13 uniaxial materials")
+            elem.dof_count = 4 * ndf
+            continuum_indices.append(i)
+        elif elem.type == "zeroLengthND":
+            if not ((ndm == 2 and ndf == 3) or (ndm == 3 and ndf == 6)):
+                abort("zeroLengthND requires 2D/3DOF or 3D/6DOF nodes")
+            if elem.material < 0 or elem.material >= len(typed_materials_by_id):
+                abort("zeroLengthND nD material not found")
+            ref material = typed_materials_by_id[elem.material]
+            if material.pimy_index >= 0 or material.pdmy_index >= 0:
+                if (
+                    material.soil_dimensions != ndm
+                    or material.type == "InitialStateAnalysisWrapper"
+                ):
+                    abort("zeroLengthND requires a soil material of the matching dimension")
+            elif not (
+                material.type == "ElasticIsotropic" or (ndm == 3 and Bool(material.drucker_prager))
+            ):
+                abort("unsupported zeroLengthND material: " + material.type)
+            if elem.material_1 >= 0 and (
+                elem.material_1 >= len(uniaxial_def_by_id)
+                or uniaxial_def_by_id[elem.material_1] < 0
+            ):
+                abort("zeroLengthND uniaxial material not found")
+            elem.formulation = "PlaneStrain" if ndm == 2 else ""
+            elem.dof_count = 2 * ndf
+            continuum_indices.append(i)
         elif elem.type_tag == ElementTypeTag.Continuum:
-            if ndm != continuum_dimension(elem.type) or ndf != ndm:
+            if ndm != continuum_dimension(elem.type) or ndf < ndm:
                 abort(elem.type + " requires matching solid model dimensions")
             if elem.material < 0:
                 abort("continuum element material not found")
             ref material = typed_materials_by_id[elem.material]
-            if material.drucker_prager:
+            var supports_3d_soil = (
+                elem.type == "stdBrick"
+                or elem.type == "FourNodeTetrahedron"
+                or elem.type == "TenNodeTetrahedron"
+            )
+            if material.j2:
+                ref definition = material.j2.value()
+                if (
+                    elem.type != "stdBrick"
+                    and elem.type != "bbarBrick"
+                    and elem.type != "SSPbrick"
+                    and elem.type != "SSPquad"
+                ):
+                    abort("J2Plasticity requires stdBrick, bbarBrick, SSPbrick or SSPquad")
+                if definition.bulk <= 0.0 or definition.shear <= 0.0:
+                    abort("J2Plasticity requires positive elastic moduli")
+            elif material.asd_concrete:
+                if ndm != 3 or elem.type == "quad3d":
+                    abort("ASDConcrete3D requires a 3D continuum element")
+            elif material.concrete_damage:
+                if material.type == "PlasticDamageConcrete3d":
+                    if ndm != 3 or elem.type == "quad3d":
+                        abort("PlasticDamageConcrete3d requires a 3D continuum element")
+                elif ndm != 2 or elem.formulation != "PlaneStress":
+                    abort("PlasticDamageConcretePlaneStress requires a plane-stress element")
+            elif material.drucker_prager:
                 ref definition = material.drucker_prager.value()
-                if elem.type != "stdBrick" or definition.bulk <= 0.0 or definition.shear <= 0.0:
-                    abort("DruckerPrager requires stdBrick and positive elastic moduli")
+                if not supports_3d_soil or definition.bulk <= 0.0 or definition.shear <= 0.0:
+                    abort(
+                        "DruckerPrager requires a supported 3D continuum and positive elastic"
+                        " moduli"
+                    )
+            elif material.pressure_dependent_elastic:
+                if elem.type != "stdBrick":
+                    abort("PressureDependentElastic3D requires stdBrick")
+            elif (
+                material.bounding_cam_clay
+                or material.j2_cyclic_bounding_surface
+                or material.cyc_liq_cp
+                or material.cyc_liq_cpsp
+            ):
+                if elem.type != "stdBrick" and not (
+                    elem.type == "SSPquad" and elem.formulation == "PlaneStrain"
+                ):
+                    abort("soil material requires PlaneStrain SSPquad or stdBrick")
+            elif material.manzari:
+                if elem.type != "stdBrick" and (
+                    elem.type != "SSPquad" or elem.formulation != "PlaneStrain"
+                ):
+                    abort("ManzariDafalias requires stdBrick or PlaneStrain SSPquad")
+            elif material.pm4sand:
+                if elem.type != "SSPquad" or elem.formulation != "PlaneStrain":
+                    abort("PM4Sand requires PlaneStrain SSPquad")
             elif material.pimy_index >= 0 or material.pdmy_index >= 0:
                 if material.type == "InitialStateAnalysisWrapper" or not (
                     (
-                        elem.type == "SSPquad"
+                        (elem.type == "SSPquad" or elem.type == "tri6n")
                         and elem.formulation == "PlaneStrain"
                         and material.soil_dimensions == 2
                     )
-                    or (elem.type == "stdBrick" and material.soil_dimensions == 3)
+                    or (supports_3d_soil and material.soil_dimensions == 3)
                 ):
-                    abort("continuum soil material requires PlaneStrain SSPquad or 3D stdBrick")
+                    abort(
+                        "continuum soil material requires PlaneStrain SSPquad or a supported 3D"
+                        " continuum"
+                    )
             elif material.type != "ElasticIsotropic" and (
-                material.type != "ElasticCrossAnisotropic" or ndm != 3 or elem.type == "quad3d"
+                material.type != "ElasticOrthotropic" or ndm != 3 or elem.type == "quad3d"
             ):
                 abort("unsupported continuum element material: " + material.type)
             if ndm == 2 or elem.type == "quad3d":
@@ -2298,8 +2966,98 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     if nodes[n] < 0:
                         abort("element node not found")
                 elem.solid_extra_nodes = nodes^
-            elem.dof_count = ndf * elem.node_count
+            elem.dof_count = ndm * elem.node_count
             continuum_indices.append(i)
+        elif elem.type_tag == ElementTypeTag.ASDEmbeddedNode:
+            if ndm != 2 and ndm != 3:
+                abort("ASDEmbeddedNodeElement requires a planar or spatial model")
+            if ndm == 2 and elem.node_count == 5:
+                abort("ASDEmbeddedNodeElement tetrahedral support requires three dimensions")
+            var dofs: List[Int] = []
+            for j in range(elem.node_count):
+                var node = _elem_node(elem, j)
+                var count = typed_nodes[node].ndf
+                if (ndm == 2 and count != 2 and count != 3) or (
+                    ndm == 3 and count != 3 and count != 4 and count != 6
+                ):
+                    abort("unsupported node DOF count for ASDEmbeddedNodeElement")
+                for d in range(count):
+                    dofs.append(node_dof_index(node, d + 1, ndf))
+            elem.dof_count = len(dofs)
+            elem.variable_dofs = dofs^
+        elif elem.type_tag == ElementTypeTag.PileToe3D:
+            if ndm != 3 or typed_nodes[elem.node_index_1].ndf != 6:
+                abort("PileToe3D requires a spatial toe node with six DOFs")
+            if elem.geom_tag == GeomTransfTag.Unknown:
+                abort("PileToe3D requires a supported three-dimensional coordinate transformation")
+            # Only the toe node participates in the element equations.
+            elem.node_count = 1
+            elem.dof_count = 6
+            for d in range(6):
+                _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
+        elif elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex:
+            var count = 0
+            for node in [elem.node_index_1, elem.node_index_2]:
+                var dofs = typed_nodes[node].ndf
+                if ndm == 2:
+                    if dofs != 2 and dofs != 3:
+                        abort("planar zeroLengthContactASDimplex nodes require two or three DOFs")
+                elif ndm == 3:
+                    if dofs != 3 and dofs != 4 and dofs != 6:
+                        abort(
+                            "spatial zeroLengthContactASDimplex nodes require three, four, or six"
+                            " DOFs"
+                        )
+                else:
+                    abort("zeroLengthContactASDimplex requires two or three dimensions")
+                for d in range(dofs):
+                    _set_elem_dof(elem, count, node_dof_index(node, d + 1, ndf))
+                    count += 1
+            elem.dof_count = count
+        elif (
+            elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
+        ):
+            if ndm != 2:
+                abort("segment contact requires a planar model")
+            if elem.solid_extra_nodes:
+                var nodes = elem.solid_extra_nodes.value().copy()
+                for j in range(len(nodes)):
+                    nodes[j] = _remap_compact_index_or_abort(nodes[j], id_to_index, "contact node")
+                elem.solid_extra_nodes = nodes^
+            var dofs: List[Int] = []
+            for j in range(elem.node_count):
+                var node = _elem_node(elem, j)
+                var count = (
+                    elem.contact_secondary_dof if j
+                    < elem.contact_secondary_count else elem.contact_primary_dof
+                )
+                if typed_nodes[node].ndf != count:
+                    abort("segment contact node DOF count does not match its group")
+                for d in range(count):
+                    dofs.append(node_dof_index(node, d + 1, ndf))
+            elem.dof_count = len(dofs)
+            elem.variable_dofs = dofs^
+        elif elem.type_tag == ElementTypeTag.ZeroLengthContact3D:
+            if (
+                ndm != 3
+                or typed_nodes[elem.node_index_1].ndf != 3
+                or typed_nodes[elem.node_index_2].ndf != 3
+            ):
+                abort("zeroLengthContact3D requires three translational DOFs at each node")
+            elem.dof_count = 6
+            for d in range(3):
+                _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
+                _set_elem_dof(elem, d + 3, node_dof_index(elem.node_index_2, d + 1, ndf))
+        elif elem.type_tag == ElementTypeTag.ZeroLengthContact2D:
+            ref first = typed_nodes[elem.node_index_1]
+            ref second = typed_nodes[elem.node_index_2]
+            if ndm != 2 or first.ndf != second.ndf or (first.ndf != 2 and first.ndf != 3):
+                abort("zeroLengthContact2D requires planar nodes with matching DOFs")
+            elem.dof_count = 2 * first.ndf
+            for d in range(first.ndf):
+                _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
+                _set_elem_dof(elem, d + first.ndf, node_dof_index(elem.node_index_2, d + 1, ndf))
         elif elem.type_tag == ElementTypeTag.BeamContact2D:
             if ndm != 2 or ndf != 3 or elem.node_count != 4:
                 abort(
@@ -2345,7 +3103,15 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             var mat = typed_materials_by_id[elem.material]
             if mat.id < 0:
                 abort("material not found")
-            if mat.pimy_index >= 0 or mat.pdmy_index >= 0:
+            if (
+                mat.bounding_cam_clay
+                or mat.j2_cyclic_bounding_surface
+                or mat.cyc_liq_cp
+                or mat.cyc_liq_cpsp
+            ):
+                if is_triangle or elem.formulation != "PlaneStrain":
+                    abort("soil material requires PlaneStrain quad")
+            elif mat.pimy_index >= 0 or mat.pdmy_index >= 0 or mat.pm4sand or mat.manzari:
                 if is_triangle or elem.formulation != "PlaneStrain" or mat.soil_dimensions != 2:
                     abort("fourNodeQuad soil material requires 2D PlaneStrain")
             elif mat.type != "ElasticIsotropic":
@@ -2372,6 +3138,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             if ndm != 3 or ndf != 6:
                 abort("shell requires ndm=3, ndf=6")
             var expected_nodes = 3 if elem.type == "ShellDKGT" else 4
+            if elem.type == "ShellNLDKGT" or elem.type == "ASDShellT3":
+                expected_nodes = 3
+            elif elem.type == "ShellMITC9":
+                expected_nodes = 9
             if elem.node_count != expected_nodes:
                 abort("incorrect node count for shell element")
             if elem.section < 0 or elem.section >= len(typed_sections_by_id):
@@ -2392,7 +3162,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 _set_elem_dof(elem, d, node_dof_index(elem.node_index_1, d + 1, ndf))
                 _set_elem_dof(elem, d + 6, node_dof_index(elem.node_index_2, d + 1, ndf))
                 _set_elem_dof(elem, d + 12, node_dof_index(elem.node_index_3, d + 1, ndf))
-                if expected_nodes == 4:
+                if expected_nodes >= 4:
                     _set_elem_dof(elem, d + 18, node_dof_index(elem.node_index_4, d + 1, ndf))
         else:
             abort("unsupported element type: " + elem.type)
@@ -2414,9 +3184,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         var elem = typed_elements[e].copy()
         var offset = elem_dof_offsets[e]
         if elem.type_tag == ElementTypeTag.Continuum:
+            var dofs_per_node = elem.dof_count // elem.node_count
             for n in range(elem.node_count):
-                for d in range(ndf):
-                    elem_dof_pool[offset + n * ndf + d] = node_dof_index(
+                for d in range(dofs_per_node):
+                    elem_dof_pool[offset + n * dofs_per_node + d] = node_dof_index(
                         _elem_node(elem, n), d + 1, ndf
                     )
         else:
@@ -2546,6 +3317,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         elif (
             elem.type_tag == ElementTypeTag.TwoNodeLink
             or elem.type_tag == ElementTypeTag.MVLEM
+            or elem.type_tag == ElementTypeTag.MVLEM3D
+            or elem.type_tag == ElementTypeTag.SFIMVLEM3D
             or elem.type_tag == ElementTypeTag.SFIMVLEM
             or elem.type_tag == ElementTypeTag.CatenaryCable
             or elem.type_tag == ElementTypeTag.Bearing
@@ -2559,6 +3332,16 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or elem.type_tag == ElementTypeTag.QuadUP
             or elem.type_tag == ElementTypeTag.SSPBrickUP
             or elem.type_tag == ElementTypeTag.BeamContact2D
+            or elem.type_tag == ElementTypeTag.PML
+            or elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary
+            or elem.type_tag == ElementTypeTag.LysmerTriangle
+            or elem.type_tag == ElementTypeTag.ZeroLengthContact2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthContact3D
+            or elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex
+            or elem.type_tag == ElementTypeTag.PileToe3D
+            or elem.type_tag == ElementTypeTag.ASDEmbeddedNode
         ):
             quad_elem_indices.append(e)
         elif elem.type_tag == ElementTypeTag.Shell:
@@ -2650,7 +3433,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     mat_def
                 ):
                     used_nonelastic_uniaxial = True
-        elif elem.type_tag == ElementTypeTag.MVLEM:
+        elif elem.type_tag == ElementTypeTag.MVLEM or elem.type_tag == ElementTypeTag.MVLEM3D:
             elem_uniaxial_offsets[e] = len(elem_uniaxial_state_ids)
             var fiber_count = len(elem.wall.fibers)
             elem_uniaxial_counts[e] = 2 * fiber_count + 1
@@ -2673,7 +3456,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 uniaxial_state_defs.append(def_index)
                 if not uni_mat_is_elastic(mat_def):
                     used_nonelastic_uniaxial = True
-        elif elem.type_tag == ElementTypeTag.SFIMVLEM:
+        elif elem.type_tag == ElementTypeTag.SFIMVLEM or elem.type_tag == ElementTypeTag.SFIMVLEM3D:
             elem_uniaxial_offsets[e] = len(elem_uniaxial_state_ids)
             elem_uniaxial_counts[e] = len(elem.wall.fibers)
             for fiber in elem.wall.fibers:
@@ -2814,8 +3597,14 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             )
             if sec.type == "FiberSection2d" or sec.hinge_radau.is_defined():
                 force_basic_counts[e] = force_beam_column2d_fiber_state_count(elem.num_int_pts)
+                if sec.mixed_fiber or sec.mixed_point_count > 0:
+                    force_basic_counts[e] += mixed_beam_history_size(3, elem.num_int_pts)
             elif sec.type == "ElasticSection2d":
-                force_basic_counts[e] = CBDI_2D_STATE_SIZE if elem.cbdi.enabled() else 3
+                force_basic_counts[
+                    e
+                ] = (
+                    CBDI_2D_STATE_SIZE if elem.cbdi.enabled() else 6 if sec.mixed_geom_nonlinear else 3
+                )
             else:
                 abort(beam_col_type + " requires FiberSection2d or ElasticSection2d")
             for _ in range(force_basic_counts[e]):
@@ -2837,6 +3626,19 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     abort(beam_col_type + " fiber section not found")
                 ref sec_def = fiber_section_defs[sec_index]
                 var num_int_pts = elem.num_int_pts
+                if len(sec_def.mixed_points) != 0:
+                    elem_uniaxial_counts[e] = _allocate_mixed_section_fiber_states(
+                        sec_def.mixed_points,
+                        num_int_pts,
+                        sec_def.elastic_force_points,
+                        uniaxial_defs,
+                        uniaxial_states,
+                        uniaxial_state_defs,
+                        elem_uniaxial_state_ids,
+                        force_beam_has_nonelastic,
+                        used_nonelastic_uniaxial,
+                    )
+                    continue
                 var state_count = num_int_pts * sec_def.fiber_count
                 elem_uniaxial_offsets[e] = fiber_section2d_runtime_alloc_instances(
                     sec_def, num_int_pts
@@ -2844,6 +3646,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 elem_uniaxial_counts[e] = state_count
                 for _ in range(state_count):
                     elem_uniaxial_state_ids.append(-1)
+                if sec_def.nd_section and sec_def.nd_section.value().nonlinear:
+                    used_nonelastic_uniaxial = True
+                    force_beam_has_nonelastic = True
                 for i in range(sec_def.nonlinear_count):
                     var mat_def = sec_def.nonlinear_mat_defs[i]
                     if not uni_mat_is_elastic(mat_def):
@@ -2871,6 +3676,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 elem_uniaxial_counts[e] = state_count
                 for _ in range(state_count):
                     elem_uniaxial_state_ids.append(-1)
+                if sec_def.nd_section and sec_def.nd_section.value().nonlinear:
+                    used_nonelastic_uniaxial = True
+                    force_beam_has_nonelastic = True
                 for i in range(sec_def.nonlinear_count):
                     var mat_def = sec_def.nonlinear_mat_defs[i]
                     if not uni_mat_is_elastic(mat_def):
@@ -2899,12 +3707,30 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 var state_count = num_int_pts * sec_def.fiber_count
                 if elem.type_tag == ElementTypeTag.ForceBeamColumn3d:
                     force_basic_counts[e] = force_beam_column3d_fiber_state_count(num_int_pts)
+                    if sec.mixed_fiber or sec.mixed_point_count > 0:
+                        force_basic_counts[e] += mixed_beam_history_size(5, num_int_pts)
                     for _ in range(force_basic_counts[e]):
                         force_basic_q.append(0.0)
+                if len(sec_def.mixed_points) != 0:
+                    elem_uniaxial_counts[e] = _allocate_mixed_section_fiber_states(
+                        sec_def.mixed_points,
+                        num_int_pts,
+                        sec_def.elastic_force_points,
+                        uniaxial_defs,
+                        uniaxial_states,
+                        uniaxial_state_defs,
+                        elem_uniaxial_state_ids,
+                        force_beam_has_nonelastic,
+                        used_nonelastic_uniaxial,
+                    )
+                    continue
                 elem_uniaxial_offsets[e] = fiber_section3d_runtime_alloc_instances(
                     sec_def, num_int_pts
                 )
                 elem_uniaxial_counts[e] = state_count
+                if sec_def.nd_section and sec_def.nd_section.value().nonlinear:
+                    used_nonelastic_uniaxial = True
+                    force_beam_has_nonelastic = True
                 if sec_def.has_nonelastic:
                     used_nonelastic_uniaxial = True
                     if elem.type_tag == ElementTypeTag.ForceBeamColumn3d:
@@ -2917,7 +3743,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             var sec_id = elem.section
             elem_uniaxial_offsets[e] = len(elem_uniaxial_state_ids)
             var sec = typed_sections_by_id[sec_id]
-            if sec.type == "FiberSection2d":
+            if sec.elliptical or sec.iso2spring:
+                elem_uniaxial_counts[e] = 0
+                used_nonelastic_uniaxial = True
+            elif sec.type == "FiberSection2d":
                 var sec_index = fiber_section_index_by_id[sec_id]
                 if sec_index < 0 or sec_index >= len(fiber_section_defs):
                     abort("zeroLengthSection fiber section not found")
@@ -3019,7 +3848,12 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         if sec_index < 0 or sec_index >= len(layered_shell_section_defs):
             abort("LayeredShellSection definition not found")
         shell_elem_instance_offsets[e] = layered_shell_instance_counts[sec_index]
-        layered_shell_instance_counts[sec_index] += 4
+        var point_count = 4
+        if elem.type == "ShellMITC9":
+            point_count = 9
+        elif elem.type == "ASDShellT3":
+            point_count = 3
+        layered_shell_instance_counts[sec_index] += point_count
     var first_shell_rebar_state = len(uniaxial_states)
     if layered_shell_runtime_alloc_instances(
         layered_shell_section_defs,
@@ -3034,8 +3868,23 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         elem_uniaxial_state_ids.append(state_id)
 
     var shell_cache = SurfaceAssemblyCache()
+    shell_cache.coupled_sections.prepare(typed_elements, typed_sections_by_id)
+    for definition in uniaxial_defs:
+        if (
+            definition.mat_type == UniMaterialTypeTag.PyLiq1
+            or definition.mat_type == UniMaterialTypeTag.TzLiq1
+        ):
+            shell_cache.has_liquefied_springs = True
+            if definition.p8 >= 0.0 and not shell_cache.has_liq_stress_series:
+                shell_cache.liq_time_series = input.time_series.copy()
+                shell_cache.liq_series_values = input.time_series_values.copy()
+                shell_cache.liq_series_times = input.time_series_times.copy()
+                shell_cache.has_liq_stress_series = True
     for e in range(len(typed_elements)):
-        if typed_elements[e].type_tag == ElementTypeTag.SFIMVLEM:
+        if (
+            typed_elements[e].type_tag == ElementTypeTag.SFIMVLEM
+            or typed_elements[e].type_tag == ElementTypeTag.SFIMVLEM3D
+        ):
             shell_cache.sfi_wall_indices.append(e)
     swap(shell_cache.pimy_definitions, input.pimy_definitions)
     swap(shell_cache.pdmy_definitions, input.pdmy_definitions)
@@ -3046,6 +3895,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         typed_materials_by_id,
         elem_node_offsets,
         elem_node_pool,
+        ndm,
     )
     shell_cache.continuum.prepare(
         continuum_indices,
@@ -3058,6 +3908,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         elem_dof_pool,
         shell_cache.pimy_definitions,
         shell_cache.pdmy_definitions,
+        uniaxial_defs,
+        uniaxial_def_by_id,
     )
     shell_cache.shell.prepare(
         shell_elem_indices,
@@ -3068,7 +3920,23 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         layered_shell_section_index_by_id,
         layered_shell_section_uniaxial_offsets,
         shell_elem_instance_offsets,
+        uniaxial_defs,
     )
+    for e in shell_elem_indices:
+        ref elem = typed_elements[e]
+        if elem.type != "ASDShellT3" or elem.damping_tag < 0:
+            continue
+        var index = _find_damping_input(dampings, elem.damping_tag)
+        if index < 0:
+            abort("ASDShellT3 damping tag not found")
+        ref input = dampings[index]
+        ref entry = shell_cache.shell.entries[shell_cache.shell.entry_by_element[e]]
+        shell_cache.shell.asd_triangles[entry.asd_triangle_index].damping.append(
+            ASDT3SecStif(
+                input.beta, input.activate_time, input.deactivate_time, input.factor_ts_index
+            )
+        )
+        shell_cache.shell.has_damped_asd_t3 = True
 
     var total_dofs = node_count * ndf
     var F_total: List[Float64] = []
@@ -3106,16 +3974,69 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         M_total[idx] += mass.value
         M_rayleigh_total[idx] += mass.value
     for e in range(elem_count):
-        _accumulate_beam_element_lumped_mass(
-            typed_elements[e], typed_elements[e].rho, typed_nodes, ndf, M_total
+        ref mass_elem = typed_elements[e]
+        var timoshenko_with_mass = (
+            mass_elem.rho > 0.0
+            and (
+                mass_elem.type_tag == ElementTypeTag.ElasticBeamColumn2d
+                or mass_elem.type_tag == ElementTypeTag.ElasticBeamColumn3d
+            )
+            and typed_sections_by_id[mass_elem.section].timoshenko
         )
-        _accumulate_beam_element_lumped_mass(
-            typed_elements[e],
-            typed_elements[e].rho,
-            typed_nodes,
-            ndf,
-            M_rayleigh_total,
+        var beam_mass_without_excitation = (
+            mass_elem.rho != 0.0
+            and (
+                mass_elem.type_tag == ElementTypeTag.ForceBeamColumn2d
+                or mass_elem.type_tag == ElementTypeTag.ForceBeamColumn3d
+            )
+            and (
+                typed_sections_by_id[mass_elem.section].elastic_force
+                or typed_sections_by_id[mass_elem.section].mixed_elastic
+                or typed_sections_by_id[mass_elem.section].mixed_fiber
+            )
         )
+        if timoshenko_with_mass or beam_mass_without_excitation:
+            var dofs: List[Int] = []
+            for i in range(elem_dof_offsets[e], elem_dof_offsets[e + 1]):
+                dofs.append(elem_dof_pool[i])
+            var values: List[Float64] = []
+            if timoshenko_with_mass and mass_elem.use_cmass:
+                values = timoshenko_consistent_mass(
+                    mass_elem,
+                    typed_sections_by_id[mass_elem.section],
+                    typed_nodes[mass_elem.node_index_1],
+                    typed_nodes[mass_elem.node_index_2],
+                    len(dofs),
+                )
+            else:
+                ref a = typed_nodes[mass_elem.node_index_1]
+                ref b = typed_nodes[mass_elem.node_index_2]
+                var dx = b.x - a.x
+                var dy = b.y - a.y
+                var dz = b.z - a.z
+                var lump = 0.5 * mass_elem.rho * sqrt(dx * dx + dy * dy + dz * dz)
+                var width = len(dofs)
+                values.resize(width * width, 0.0)
+                for d in range(ndm):
+                    var other = d + width // 2
+                    values[d * width + d] = lump
+                    values[other * width + other] = lump
+            shell_cache.frame_masses.append(
+                FrameMass(
+                    e, dofs^, values^, timoshenko_with_mass, not mass_elem.exclude_frame_rayleigh
+                )
+            )
+        else:
+            _accumulate_beam_element_lumped_mass(
+                typed_elements[e], typed_elements[e].rho, typed_nodes, ndf, M_total
+            )
+            _accumulate_beam_element_lumped_mass(
+                typed_elements[e],
+                typed_elements[e].rho,
+                typed_nodes,
+                ndf,
+                M_rayleigh_total,
+            )
         if (
             typed_elements[e].type_tag == ElementTypeTag.TwoNodeLink
             or typed_elements[e].type_tag == ElementTypeTag.Bearing
@@ -3151,6 +4072,16 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             elem.type_tag == ElementTypeTag.QuadUP
             or elem.type_tag == ElementTypeTag.SSPBrickUP
             or elem.type_tag == ElementTypeTag.BeamContact2D
+            or elem.type_tag == ElementTypeTag.PML
+            or elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary
+            or elem.type_tag == ElementTypeTag.LysmerTriangle
+            or elem.type_tag == ElementTypeTag.ZeroLengthContact2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthContact3D
+            or elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
+            or elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex
+            or elem.type_tag == ElementTypeTag.PileToe3D
+            or elem.type_tag == ElementTypeTag.ASDEmbeddedNode
         ):
             continue
         if elem.type_tag == ElementTypeTag.Tri31:
@@ -3174,6 +4105,29 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             M_rayleigh_total[dof] += quad.mass[i]
 
     for e in range(elem_count):
+        ref elem = typed_elements[e]
+        if (
+            elem.type_tag == ElementTypeTag.MVLEM3D or elem.type_tag == ElementTypeTag.SFIMVLEM3D
+        ) and elem.wall3d[0].node_mass != 0.0:
+            var dofs = Array[Int, 4](fill=0)
+            var weights = Array[Float64, 16](fill=0.0)
+            for n in range(4):
+                dofs[n] = _elem_dof(elem, 6 * n)
+                weights[5 * n] = elem.wall3d[0].node_mass
+            shell_cache.shell.masses.append(
+                ShellMass(
+                    e,
+                    dofs^,
+                    weights^,
+                    4,
+                    0.0,
+                    Optional(elem.wall3d[0].mass_metric()),
+                    extra_dofs=elem.dof_count - 24,
+                )
+            )
+            shell_cache.shell.has_massive_wall = True
+
+    for e in range(elem_count):
         var elem = typed_elements[e].copy()
         if elem.type_tag != ElementTypeTag.Shell:
             continue
@@ -3191,6 +4145,21 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 abort("LayeredShellSection definition not found")
             rho_area = layered_shell_section_defs[sec_index].rho_area
         if rho_area == 0.0:
+            continue
+        if elem.type == "ShellMITC9":
+            var dofs: List[Int] = []
+            var weights: List[Float64] = []
+            weights.resize(81, 0.0)
+            var points = shell9_points(elem, typed_nodes)
+            for i in range(9):
+                dofs.append(_elem_dof(elem, 6 * i))
+                for j in range(9):
+                    for gp in range(9):
+                        ref point = points[gp]
+                        weights[9 * i + j] += (
+                            point.volume * rho_area * point.shape[i] * point.shape[j]
+                        )
+            shell_cache.shell.masses.append(ShellMass(e, dofs^, weights^, rho_area))
             continue
 
         var n1 = typed_nodes[elem.node_index_1]
@@ -3210,7 +4179,14 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             var cx = ay * bz - az * by
             var cy = az * bx - ax * bz
             var cz = ax * by - ay * bx
-            var weights = shell_triangle_mass(0.5 * sqrt(cx * cx + cy * cy + cz * cz), rho_area)
+            var area = 0.5 * sqrt(cx * cx + cy * cy + cz * cz)
+            if elem.type == "ASDShellT3":
+                for node in range(3):
+                    for d in range(3):
+                        M_total[dofs[node] + d] += rho_area * area / 3.0
+                        M_rayleigh_total[dofs[node] + d] += rho_area * area / 3.0
+                continue
+            var weights = shell_triangle_mass(area, rho_area)
             shell_cache.shell.masses.append(ShellMass(e, dofs^, weights^, 3, rho_area))
             continue
         var n4 = typed_nodes[elem.node_index_4]
@@ -3262,36 +4238,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         if root_uses_penalty:
             continue
         for j in range(node.constraint_count):
-            if j == 0:
-                var dof = node.constraint_1
-                require_dof_in_range(dof, ndf, "constraint")
-                var idx = node_dof_index(i, dof, ndf)
-                constrained[idx] = True
-            elif j == 1:
-                var dof = node.constraint_2
-                require_dof_in_range(dof, ndf, "constraint")
-                var idx = node_dof_index(i, dof, ndf)
-                constrained[idx] = True
-            elif j == 2:
-                var dof = node.constraint_3
-                require_dof_in_range(dof, ndf, "constraint")
-                var idx = node_dof_index(i, dof, ndf)
-                constrained[idx] = True
-            elif j == 3:
-                var dof = node.constraint_4
-                require_dof_in_range(dof, ndf, "constraint")
-                var idx = node_dof_index(i, dof, ndf)
-                constrained[idx] = True
-            elif j == 4:
-                var dof = node.constraint_5
-                require_dof_in_range(dof, ndf, "constraint")
-                var idx = node_dof_index(i, dof, ndf)
-                constrained[idx] = True
-            else:
-                var dof = node.constraint_6
-                require_dof_in_range(dof, ndf, "constraint")
-                var idx = node_dof_index(i, dof, ndf)
-                constrained[idx] = True
+            var dof = _node_constraint(node, j)
+            require_dof_in_range(dof, node.ndf, "constraint")
+            constrained[node_dof_index(i, dof, ndf)] = True
 
     _write_run_progress(progress_path, "loading", "case", 0, 0, 4, load_step_count)
 
@@ -3459,7 +4408,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
     for i in range(len(mp_constraints)):
         var mpc = mp_constraints[i]
         var mpc_type = mpc.type
-        if mpc_type != "equalDOF" and mpc_type != "rigidDiaphragm":
+        if mpc_type != "equalDOF" and mpc_type != "rigidDiaphragm" and mpc_type != "joint2d":
             abort("[load-fail] unsupported mp constraint type: " + mpc_type)
         var retained_node = mpc.retained_node
         var constrained_node = mpc.constrained_node
@@ -3533,11 +4482,14 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 for col in range(mpc.rigid_retained_dof_count):
                     var retained_dof_no = _mp_constraint_rigid_retained_dof(mpc, col)
                     require_dof_in_range(retained_dof_no, ndf, "rigidDiaphragm")
-                    var retained_dof = node_dof_index(retained_idx, retained_dof_no, ndf)
+                    var master = retained_idx
+                    if mpc_type == "joint2d" and retained_dof_no == 3:
+                        master = id_to_index[mpc.joint_rotation_node]
+                    var retained_dof = node_dof_index(master, retained_dof_no, ndf)
                     var coeff = _mp_constraint_rigid_matrix_entry(mpc, row, col)
                     if uses_penalty and coeff != 0.0:
                         require_dof_in_range(
-                            retained_dof_no, typed_nodes[retained_idx].ndf, "rigidDiaphragm"
+                            retained_dof_no, typed_nodes[master].ndf, "rigidDiaphragm"
                         )
                         state.penalty_mp_rows.dofs.append(retained_dof)
                         state.penalty_mp_rows.coefficients.append(coeff)
@@ -3627,7 +4579,15 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             mpc_dof_pool[base + 2] = mpc_row_dof_3[i]
             mpc_coeff_pool[base + 2] = mpc_row_coeff_3[i]
 
-    if not root_uses_penalty:
+    var joint2d_static = (
+        len(shell_cache.continuum.joint2d_arms) > 0
+        and (
+            analysis_type_tag == AnalysisTypeTag.StaticNonlinear
+            or analysis_type_tag == AnalysisTypeTag.Staged
+        )
+        and constraints_handler_tag == ConstraintHandlerTag.Transformation
+    )
+    if not root_uses_penalty and not joint2d_static:
         F_total = _collapse_vector_by_mpc(F_total, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool)
 
     var active_index_by_dof: List[Int] = []

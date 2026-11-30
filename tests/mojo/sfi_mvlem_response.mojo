@@ -68,8 +68,16 @@ def main() raises:
         after_reaction[0], -states[0].fsam[0].committed.stress[2] * wall.fibers[0].concrete_area
     )
     dofs[3] = -0.01
-    _ = sfi_mvlem_response(wall, dofs, 0, indices, states)
+    var rejected = sfi_mvlem_response(wall, dofs, 0, indices, states)
     uniaxial_revert_trial(states[0])
-    assert_almost_equal(states[0].fsam[0].trial.strain[2], 0.0006, atol=1e-15)
+    ref panel = states[0].fsam[0]
+    assert_equal(panel.crack_count, 1)
+    assert_almost_equal(panel.trial.strain[2], -0.001, atol=1e-15)
+    assert_equal(panel.trial_cracks[1].slip, panel.cracks[1].slip)
+    assert_equal(panel.trial_cracks[1].interlock, panel.cracks[1].interlock)
+    assert_equal(panel.trial.material_strain[5], panel.committed.material_strain[5])
+    var cached = sfi_mvlem_response(wall, dofs, 0, indices, states, update_materials=False)
+    assert_equal(cached.force[0], rejected.force[0])
+    assert_equal(cached.tangent[0][0], rejected.tangent[0][0])
     var restored = sfi_mvlem_recorded_force(wall, 0, indices, states)
     assert_equal(restored[0], after_reaction[0])

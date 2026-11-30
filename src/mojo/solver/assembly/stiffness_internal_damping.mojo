@@ -1,3 +1,4 @@
+from elements.corot_truss import CorotTrussChord, TrussVector
 from std.collections import List
 from std.os import abort
 from std.math import sqrt
@@ -14,6 +15,7 @@ from solver.assembly.stiffness_internal_shared import (
     _elem_damp_material,
     _elem_material,
     _elem_dir,
+    _elem_dof,
     _elem_dof_map,
     _zero_matrix,
     _zero_vector,
@@ -306,8 +308,16 @@ def _zero_flat_prefix(mut values: List[Float64], count: Int):
         values[i] = 0.0
 
 
+def _zero_length_trial_damping(elem: ElementInput, state: UniMaterialState) -> Float64:
+    if elem.do_rayleigh or elem.damp_material_count > 0:
+        return state.damping_tangent
+    if len(state.py_simple3) > 0:
+        return state.py_simple3[1].damping_tangent
+    return state.damping_tangent + state.py_tz_qz.t_damp_tangent
+
+
 def assemble_zero_length_damping_sparse[
-    S: ElementMatrixSink
+    S: ElementMatrixSink, trial_materials: Bool = False
 ](
     nodes: List[NodeInput],
     elements: List[ElementInput],
@@ -318,13 +328,39 @@ def assemble_zero_length_damping_sparse[
     elem_free_pool: List[Int],
     mut k_flat: List[Float64],
     mut sink: S,
+    uniaxial_states: List[UniMaterialState] = List[UniMaterialState](),
+    elem_uniaxial_offsets: List[Int] = List[Int](),
+    elem_uniaxial_state_ids: List[Int] = List[Int](),
+    u: List[Float64] = List[Float64](),
 ):
     """Constant uniaxial damping scattered into the transient matrix."""
     sink.zero_matrix()
     for e in range(len(elements)):
         var elem = elements[e].copy()
-        if elem.damp_material_count <= 0 and not elem.has_viscous_material:
-            continue
+        comptime if trial_materials:
+            if (
+                elem.type_tag != ElementTypeTag.Truss
+                and elem.type_tag != ElementTypeTag.ZeroLength
+                and elem.type_tag != ElementTypeTag.TwoNodeLink
+            ):
+                continue
+            var offset = elem_uniaxial_offsets[e]
+            var has_damping = False
+            var material_count = 1 if elem.type_tag == ElementTypeTag.Truss else elem.material_count
+            for i in range(material_count):
+                ref state = uniaxial_states[elem_uniaxial_state_ids[offset + i]]
+                var eta = (
+                    _zero_length_trial_damping(elem, state) if elem.type_tag
+                    == ElementTypeTag.ZeroLength else state.damping_tangent
+                )
+                if eta != 0.0:
+                    has_damping = True
+                    break
+            if not has_damping:
+                continue
+        else:
+            if elem.damp_material_count <= 0 and not elem.has_viscous_material:
+                continue
         var node1 = nodes[elem.node_index_1]
         var node2 = nodes[elem.node_index_2]
         var n = elem.dof_count
@@ -342,7 +378,22 @@ def assemble_zero_length_damping_sparse[
             for d in range(n // 2):
                 row[d] = -axis[d]
                 row[d + n // 2] = axis[d]
-            var eta = materials_by_id[elem.material].viscous_coefficient
+            var eta: Float64
+            comptime if trial_materials:
+                eta = uniaxial_states[
+                    elem_uniaxial_state_ids[elem_uniaxial_offsets[e]]
+                ].damping_tangent
+                if elem.type == "corotTruss":
+                    var reference = TrussVector(dx, dy, dz, 0.0)
+                    var displacement = TrussVector(0.0)
+                    for d in range(ndm):
+                        displacement[d] = u[_elem_dof(elem, n // 2 + d)] - u[_elem_dof(elem, d)]
+                    var chord = CorotTrussChord(reference, displacement)
+                    for d in range(ndm):
+                        row[d] = -chord.direction[d]
+                        row[n // 2 + d] = chord.direction[d]
+            else:
+                eta = materials_by_id[elem.material].viscous_coefficient
             _add_damping_row(row, eta * elem.area / length, n, k_flat)
             sink.add_element_matrix_flat(e, elem_free_pool, elem_free_offsets[e], n, k_flat)
             continue
@@ -373,11 +424,26 @@ def assemble_zero_length_damping_sparse[
                 for i in range(n):
                     for j in range(n):
                         row[i] += tlb[m][j] * tgl[j][i]
-                _add_damping_row(row, _linear_link_damping(elem, m, materials_by_id), n, k_flat)
+                var eta: Float64
+                comptime if trial_materials:
+                    eta = uniaxial_states[
+                        elem_uniaxial_state_ids[elem_uniaxial_offsets[e] + m]
+                    ].damping_tangent
+                else:
+                    eta = _linear_link_damping(elem, m, materials_by_id)
+                _add_damping_row(row, eta, n, k_flat)
         else:
             for m in range(elem.material_count):
                 var row = _zero_length_row(_elem_dir(elem, m), ndm, ndf, trans)
-                _add_damping_row(row, _linear_link_damping(elem, m, materials_by_id), n, k_flat)
+                var eta: Float64
+                comptime if trial_materials:
+                    eta = _zero_length_trial_damping(
+                        elem,
+                        uniaxial_states[elem_uniaxial_state_ids[elem_uniaxial_offsets[e] + m]],
+                    )
+                else:
+                    eta = _linear_link_damping(elem, m, materials_by_id)
+                _add_damping_row(row, eta, n, k_flat)
         sink.add_element_matrix_flat(e, elem_free_pool, elem_free_offsets[e], n, k_flat)
 
 

@@ -730,6 +730,7 @@ struct SessionProgress(Movable):
                     model.force_basic_counts,
                     force_basic_q,
                     frame3d,
+                    shell_cache,
                 )
             elif kind == "element_basic_force":
                 values = _element_basic_force_for_recorder(
@@ -787,6 +788,7 @@ struct SessionProgress(Movable):
                     model.force_basic_counts,
                     force_basic_q,
                     want_defo,
+                    shell_cache.coupled_sections,
                 )
             else:
                 return SessionResponse(error="unknown element response")
@@ -818,6 +820,8 @@ struct SessionProgress(Movable):
                     model.mpc_dof_pool,
                     model.mpc_coeff_pool,
                     external,
+                    shell_cache.frame_masses,
+                    frame_excitation_scale=1.0,
                 )
             var forces = assemble_internal_forces_typed_soa(
                 model.typed_nodes,

@@ -25,6 +25,7 @@ element zeroLengthSection 1 1 2 1
 
 recorder Node -precision 16 -file disp.out -node 2 -dof 1 4 5 6 disp
 recorder Node -precision 16 -file react.out -node 1 -dof 1 4 5 6 reaction
+recorder Element -precision 16 -file force.out -ele 1 force
 
 constraints Plain
 numberer Plain

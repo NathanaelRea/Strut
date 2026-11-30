@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_bbarquadup_pimy_cyclic",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/bbarquadup_pimy_cyclic.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Distorted bbarQuadUP with nonlinear PressureIndependMultiYield, cyclic loading, and staged fluid density, permeability, and edge pressure updates."
+}

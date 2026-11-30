@@ -341,7 +341,11 @@ def _normalized_recorder_outputs(recorder: dict):
         "quad_stress",
         "quad_strain",
         "quad_state",
+        "quad_pressure",
         "sfi_wall_response",
+        "continuum_response",
+        "mvlem_wall_response",
+        "asd_response",
         "contact_secondary_force",
         "contact_friction_force",
         "contact_scalar_force",
@@ -608,7 +612,11 @@ def _canonical_reference_ready(case_data: dict, reference_dir: Path) -> bool:
             "quad_stress",
             "quad_strain",
             "quad_state",
+            "quad_pressure",
             "sfi_wall_response",
+            "continuum_response",
+            "mvlem_wall_response",
+            "asd_response",
             "contact_secondary_force",
             "contact_friction_force",
             "contact_scalar_force",
@@ -731,6 +739,7 @@ def main():
         Path(direct_tcl_support.__file__),
         SCRIPT_DIR / "compare_case.py",
         SCRIPT_DIR / "json_to_tcl.py",
+        SCRIPT_DIR / "run_opensees.sh",
     ]
     override = os.getenv("OPENSEES_BIN")
     local_opensees = repo_root / ".build" / "opensees-linux" / "OpenSees"

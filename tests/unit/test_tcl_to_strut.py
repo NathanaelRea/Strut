@@ -454,6 +454,33 @@ analyze 1 0.01
     assert series_by_tag[1]["type"] == "Constant"
 
 
+def test_convert_stops_loop_waiting_on_stubbed_response(tmp_path: Path):
+    entry = tmp_path / "pushover.tcl"
+    # LoadControl gives no displacement prediction, so `nodeDisp` stays 0 and
+    # the loop would run fake steps until the memory cap. `catch` must not
+    # swallow the stop.
+    entry.write_text(
+        """model Basic -ndm 2 -ndf 2
+node 1 0 0
+node 2 1 0
+fix 1 1 1
+fix 2 0 1
+uniaxialMaterial Elastic 1 1000
+element truss 1 1 2 1 1
+pattern Plain 1 Linear {load 2 1 0}
+integrator LoadControl 1
+analysis Static
+set d 0.0
+while {$d < 1.0} {
+    catch {analyze 1; set d [nodeDisp 2 1]}
+}
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(tcl_to_strut.TclToStrutError, match="needs the live Tcl runner"):
+        tcl_to_strut.convert_tcl_to_case(entry, tmp_path)
+
+
 def test_convert_ex1a_builds_staged_case(tmp_path: Path):
     example_dir = _copy_committed_example(EX1A_BASIC_DIR, tmp_path)
     _write_synthetic_motion(example_dir / "A10000.tcl", seed=1, dt=0.005, npts=7990)
@@ -2747,7 +2774,7 @@ def test_convert_imports_layered_shell_materials_and_shellmitc4(tmp_path: Path):
                 "fix 1 1 1 1 1 1 1",
                 "fix 2 1 1 1 1 1 1",
                 "uniaxialMaterial Steel02 77997 4.0e8 1.99999995904e11 0 18.5 0.925 0.15",
-                "nDMaterial PlaneStressUserMaterial 73 40 7 50200000.0 3110000.0 -15060000.0 -0.0026421053 -0.0053963 0.0009002632 0.12",
+                "nDMaterial ConcreteS 73 1000.0 0.2 -30.0 3.0 2000.0",
                 "nDMaterial PlateFromPlaneStress 7399 73 0.15833333E+11",
                 "nDMaterial PlateRebar 77998 77997 90",
                 "nDMaterial PlateRebar 7798 77997 0",
@@ -2776,20 +2803,8 @@ def test_convert_imports_layered_shell_materials_and_shellmitc4(tmp_path: Path):
     assert case["materials"] == [
         {
             "id": 73,
-            "type": "PlaneStressUserMaterial",
-            "params": {
-                "nstatevs": 40,
-                "nprops": 7,
-                "props": [
-                    50200000.0,
-                    3110000.0,
-                    -15060000.0,
-                    -0.0026421053,
-                    -0.0053963,
-                    0.0009002632,
-                    0.12,
-                ],
-            },
+            "type": "ConcreteS",
+            "params": {"E": 1000.0, "nu": 0.2, "fc": -30.0, "ft": 3.0, "Es": 2000.0},
         },
         {
             "id": 7399,
@@ -4296,3 +4311,46 @@ def test_reject_invalid_eq_path_arguments(args, expected, tmp_path):
     script.write_text(f"integrator EQPath {args}\n", encoding="utf-8")
     with pytest.raises(tcl_to_strut.TclToStrutError, match=expected):
         tcl_to_strut.convert_tcl_to_case(script, REPO_ROOT)
+
+
+@pytest.mark.parametrize(
+    "fixture",
+    [
+        "pm4sand_single_quadup",
+        "pm4silt_single_quad9up",
+        "manzari_single_sspbrickup",
+    ],
+)
+def test_up_soil_elements_survive_tcl_json_round_trip(tmp_path, fixture):
+    source = REPO_ROOT / "tests/fixtures/strut_parity_geo" / f"{fixture}.tcl"
+    case = tcl_to_strut.convert_tcl_to_case(source, REPO_ROOT)
+    stages = case["analysis"]["stages"]
+    # Use the load-controlled stages to check element and material definitions.
+    case["analysis"]["stages"] = [
+        stage
+        for stage in stages
+        if stage["analysis"]["integrator"]["type"] == "LoadControl"
+    ]
+    json_path = tmp_path / "case.json"
+    json_path.write_text(json.dumps(case), encoding="utf-8")
+    tcl_path = tmp_path / "round_trip.tcl"
+    subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts/json_to_tcl.py"),
+            str(json_path),
+            str(tcl_path),
+        ],
+        check=True,
+    )
+
+    regenerated = tcl_to_strut.convert_tcl_to_case(tcl_path, REPO_ROOT)
+    assert regenerated["elements"] == case["elements"]
+    assert regenerated["materials"] == case["materials"]
+    assert regenerated["nodes"] == case["nodes"]
+    assert [
+        stage.get("nd_material_parameters", [])
+        for stage in regenerated["analysis"]["stages"]
+    ] == [
+        stage.get("nd_material_parameters", []) for stage in case["analysis"]["stages"]
+    ]

@@ -1,4 +1,4 @@
-"""Linear and polar-aligned corotational transformations for ASDShellQ4."""
+"""Linear and polar-aligned corotational transformations for ASD shells."""
 
 from std.collections import Array
 from std.math import atan2, cos, sin, sqrt, tan
@@ -41,10 +41,16 @@ def _rotate(axes: _Axes, a: ASDPoint) -> ASDPoint:
 struct ASDFrame(Copyable, Movable):
     var axes: _Axes
     var points: ASDPoints
+    var node_count: Int
 
-    def __init__(out self, points: ASDPoints, alpha: Float64 = 0.0):
+    def __init__(out self, points: ASDPoints, alpha: Float64 = 0.0, node_count: Int = 4):
+        self.node_count = node_count
         var center = 0.25 * (points[0] + points[1] + points[2] + points[3])
-        var normal = _unit(_cross(points[2] - points[0], points[3] - points[1]))
+        var diagonal = _cross(points[2] - points[0], points[3] - points[1])
+        if node_count == 3:
+            center = (points[0] + points[1] + points[2]) / 3.0
+            diagonal = _cross(points[1] - points[0], points[2] - points[0])
+        var normal = _unit(diagonal)
         var side = points[1] - points[0]
         var x = _unit(side - _dot(side, normal) * normal)
         var y = _cross(normal, x)
@@ -53,10 +59,11 @@ struct ASDFrame(Copyable, Movable):
         self.axes[1] = cos(alpha) * y - sin(alpha) * x
         self.axes[2] = normal
         self.points = ASDPoints(fill=ASDPoint(0.0))
-        for i in range(4):
+        for i in range(node_count):
             self.points[i] = _rotate(self.axes, points[i] - center)
 
     def __init__(out self, *, copy: Self):
+        self.node_count = copy.node_count
         self.axes = copy.axes.copy()
         self.points = copy.points.copy()
 
@@ -76,6 +83,11 @@ def _frame_rotation(ref_frame: ASDFrame, trial_frame: ASDFrame) -> Float64:
         - trial_frame.points[0]
         - trial_frame.points[1]
     )
+    if ref_frame.node_count == 3:
+        a = ref_frame.points[1] - ref_frame.points[0]
+        b = ref_frame.points[2] - ref_frame.points[0]
+        c = trial_frame.points[1] - trial_frame.points[0]
+        d = trial_frame.points[2] - trial_frame.points[0]
     # F is the center displacement map J_trial J_reference^-1. Its planar
     # polar rotation makes the local deformation gradient symmetric.
     var det = a[0] * b[1] - a[1] * b[0]
@@ -154,10 +166,13 @@ def _apply_axial_jacobian(v: ASDPoint, direction: ASDPoint) -> ASDPoint:
     return direction - 0.5 * spin + eta * _cross(v, spin)
 
 
-def _project_translations(mut values: _Vector):
+def _project_translations(mut values: _Vector, count: Int):
     for d in range(3):
-        var mean = 0.25 * (values[d] + values[6 + d] + values[12 + d] + values[18 + d])
-        for n in range(4):
+        var mean = values[d] + values[6 + d] + values[12 + d]
+        if count == 4:
+            mean += values[18 + d]
+        mean /= Float64(count)
+        for n in range(count):
             values[6 * n + d] -= mean
 
 
@@ -177,9 +192,11 @@ def _write_point(values: MutPointer[Float64, _], offset: Int, v: ASDPoint):
 
 def asd_linear_transformation(frame: ASDFrame, out_transform: MutPointer[Float64, _]):
     # The linear transformation includes the warpage correction W * T.
-    for n in range(4):
+    for n in range(frame.node_count):
         var p = 6 * n
-        var warp = frame.points[0][2] if n % 2 == 0 else -frame.points[0][2]
+        var warp = 0.0
+        if frame.node_count == 4:
+            warp = frame.points[0][2] if n % 2 == 0 else -frame.points[0][2]
         for i in range(3):
             for j in range(3):
                 out_transform[unsafe_offset=(p + i) * 24 + p + j] = frame.axes[i][j]
@@ -239,9 +256,9 @@ struct ASDCorotational(Copyable, Movable):
     var trial_r: ASDPoints
     var committed_r: ASDPoints
 
-    def __init__(out self, points: ASDPoints):
+    def __init__(out self, points: ASDPoints, node_count: Int = 4):
         self.points = points.copy()
-        self.reference = ASDFrame(points)
+        self.reference = ASDFrame(points, node_count=node_count)
         self.inverse_initial_rotation = _frame_quaternion(self.reference.axes)
         self.inverse_initial_rotation *= _Quaternion(-1.0, -1.0, -1.0, 1.0)
         self.trial_q = Array[_Quaternion, 4](fill=_Quaternion(0.0, 0.0, 0.0, 1.0))
@@ -270,17 +287,18 @@ struct ASDCorotational(Copyable, Movable):
         mut self, u: Pointer[Float64, _], local: MutPointer[Float64, _]
     ) -> ASDFrame:
         var positions = self.points.copy()
-        for i in range(4):
+        var count = self.reference.node_count
+        for i in range(count):
             var p = 6 * i
             positions[i] += _load_point(u, p)
             var rotation = _load_point(u, p + 3)
             var delta_q = _rotation_quaternion(rotation - self.trial_r[i])
             self.trial_q[i] = _quaternion_product(delta_q, self.trial_q[i])
             self.trial_r[i] = rotation
-        var initial_trial = ASDFrame(positions)
-        var frame = ASDFrame(positions, _frame_rotation(self.reference, initial_trial))
+        var initial_trial = ASDFrame(positions, node_count=count)
+        var frame = ASDFrame(positions, _frame_rotation(self.reference, initial_trial), count)
         var q = _frame_quaternion(frame.axes)
-        for i in range(4):
+        for i in range(count):
             var deformation_q = _quaternion_product(
                 _quaternion_product(q, self.trial_q[i]), self.inverse_initial_rotation
             )
@@ -301,10 +319,26 @@ def asd_corotational_response[
     var local_force = _Vector(fill=0.0)
     for i in range(24):
         local_force[i] = shell4_dot_row(local_stiffness.unsafe_offset(24 * i), local_u)
+    asd_corotational_transform[tangent](
+        frame, local_u, local_stiffness, local_force^, matrix, force
+    )
+
+
+def asd_corotational_transform[
+    tangent: Bool
+](
+    frame: ASDFrame,
+    local_u: Pointer[Float64, _],
+    local_stiffness: Pointer[Float64, _],
+    var local_force: _Vector,
+    matrix: MutPointer[Float64, _],
+    force: MutPointer[Float64, _],
+):
+    var count = frame.node_count
     # With the source's polar alignment the rotation-gradient matrix is
     # zero. The EICR projector therefore only removes mean translation.
-    _project_translations(local_force)
-    for i in range(24):
+    _project_translations(local_force, count)
+    for i in range(6 * count):
         var value = 0.0
         var first = (i // 3) * 3
         for j in range(3):
@@ -314,7 +348,7 @@ def asd_corotational_response[
     comptime if tangent:
         var left = _Matrix(fill=0.0)
         var right = _Matrix(fill=0.0)
-        for n in range(4):
+        for n in range(count):
             var p = n * 6
             var rotation = _load_point(local_u, p + 3)
             for j in range(3):
@@ -323,8 +357,9 @@ def asd_corotational_response[
                 for i in range(3):
                     left[(p + i + 3) * 24 + p + j + 3] = direction[i]
                     right[(p + i + 3) * 24 + p + j + 3] = axial[i]
-                    for m in range(4):
-                        var factor = 0.75 if m == n else -0.25
+                    var fraction = 1.0 / Float64(count)
+                    for m in range(count):
+                        var factor = 1.0 - fraction if m == n else -fraction
                         var index = (6 * m + i) * 24 + p + j
                         left[index] = factor * direction[i]
                         right[index] = left[index]

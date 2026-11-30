@@ -1,3 +1,6 @@
+from sections.nd_fiber import NDFiberSection
+from elements.beam_integration import BeamPointQuadrature
+from elements.mixed_beam_section import MixedPointSection
 from sections.patch_cells import (
     circ_cell_area_and_centroid,
     circ_layer_effective_angles,
@@ -41,6 +44,7 @@ from solver.run_case.input_types import (
     SectionInput,
 )
 from solver.simd_contiguous import (
+    FLOAT64_REDUCTION_WIDTH,
     FLOAT64_SIMD_WIDTH,
     load_float64_contiguous_simd,
     store_float64_contiguous_simd,
@@ -74,8 +78,14 @@ struct FiberCell(Defaultable, ImplicitlyCopyable, Movable):
 
 
 struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
+    var elastic_force_points: Bool
+    var mixed: Bool
+    var mixed_points: List[MixedPointSection]
+    var mixed_quadrature: BeamPointQuadrature
+    var mixed_geom_nonlinear: Bool
     var fiber_offset: Int
     var fiber_count: Int
+    var nd_section: Optional[NDFiberSection]
     var y_bar: Float64
     var elastic_count: Int
     var nonlinear_count: Int
@@ -206,8 +216,14 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
     var runtime_c2_dept_t: List[Float64]
 
     def __init__(out self):
+        self.elastic_force_points = False
+        self.mixed = False
+        self.mixed_points = []
+        self.mixed_quadrature = BeamPointQuadrature()
+        self.mixed_geom_nonlinear = False
         self.fiber_offset = 0
         self.fiber_count = 0
+        self.nd_section = None
         self.y_bar = 0.0
         self.elastic_count = 0
         self.nonlinear_count = 0
@@ -338,8 +354,14 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_c2_dept_t = []
 
     def __init__(out self, fiber_offset: Int, fiber_count: Int, y_bar: Float64):
+        self.elastic_force_points = False
+        self.mixed = False
+        self.mixed_points = []
+        self.mixed_quadrature = BeamPointQuadrature()
+        self.mixed_geom_nonlinear = False
         self.fiber_offset = fiber_offset
         self.fiber_count = fiber_count
+        self.nd_section = None
         self.y_bar = y_bar
         self.elastic_count = 0
         self.nonlinear_count = 0
@@ -470,8 +492,14 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_c2_dept_t = []
 
     def __init__(out self, *, copy: Self):
+        self.elastic_force_points = copy.elastic_force_points
+        self.mixed = copy.mixed
+        self.mixed_points = copy.mixed_points.copy()
+        self.mixed_quadrature = copy.mixed_quadrature
+        self.mixed_geom_nonlinear = copy.mixed_geom_nonlinear
         self.fiber_offset = copy.fiber_offset
         self.fiber_count = copy.fiber_count
+        self.nd_section = copy.nd_section
         self.y_bar = copy.y_bar
         self.elastic_count = copy.elastic_count
         self.nonlinear_count = copy.nonlinear_count
@@ -982,6 +1010,8 @@ def _fiber_section2d_runtime_init_concrete02_slot(
 def fiber_section2d_runtime_alloc_instances(
     mut sec_def: FiberSection2dDef, instance_count: Int
 ) -> Int:
+    if sec_def.nd_section:
+        return sec_def.nd_section.value().allocate(instance_count)
     if instance_count <= 0:
         return sec_def.runtime_state_offset_base + sec_def.runtime_state_count
     if sec_def.runtime_state_count == 0:
@@ -1032,6 +1062,11 @@ def fiber_section2d_runtime_alloc_instances(
 def _fiber_section2d_runtime_apply_steel01(
     mat_def: UniMaterialDef, mut sec_def: FiberSection2dDef, slot: Int, eps: Float64
 ):
+    # Steel01 restores the committed response before checking the strain increment.
+    # Re-evaluating a committed point on the yield surface can pick the elastic tangent.
+    if abs(eps - sec_def.runtime_eps_c[slot]) <= 2.220446049250313e-16:
+        _fiber_section2d_revert_steel01_slot(sec_def, slot)
+        return
     var Fy = mat_def.p0
     var E0 = mat_def.p1
     var b = mat_def.p2
@@ -1066,7 +1101,8 @@ def _fiber_section2d_runtime_apply_concrete01(
     var epscu = mat_def.p3
     var d_strain = eps - sec_def.runtime_eps_c[slot]
     sec_def.runtime_eps_t[slot] = eps
-    if _abs(d_strain) < 1.0e-14:
+    if _abs(d_strain) < 2.220446049250313e-16:
+        sec_def.runtime_eps_t[slot] = sec_def.runtime_eps_c[slot]
         sec_def.runtime_sig_t[slot] = sec_def.runtime_sig_c[slot]
         sec_def.runtime_tangent_t[slot] = sec_def.runtime_tangent_c[slot]
         sec_def.runtime_min_strain_t[slot] = sec_def.runtime_min_strain_c[slot]
@@ -1399,7 +1435,7 @@ def _fiber_section2d_apply_other_nonlinear_fallback_from_offset(
                 mat, state, strain, thermal.temperature_at(y_rel + sec_def.y_bar)
             )
         else:
-            uniaxial_set_trial_strain(mat, state, strain)
+            uniaxial_set_trial_strain[combined_response=True](mat, state, strain)
         var fs = state.sig_t * area
         var ks = state.tangent_t * area
         axial_force += fs
@@ -2766,7 +2802,7 @@ def _build_fiber_section2d_def(
             sec_def.concrete02_family_position_by_nonlinear_index.append(-1)
             if mat_def.strain_limits or mat_def.fatigue.enabled:
                 sec_def.other_nonlinear_indices.append(nonlinear_index)
-            elif mat_def.mat_type == UniMaterialTypeTag.Steel01:
+            elif mat_def.mat_type == UniMaterialTypeTag.Steel01 and not mat_def.steel01_isotropic():
                 sec_def.steel01_nonlinear_indices.append(nonlinear_index)
             elif mat_def.mat_type == UniMaterialTypeTag.Concrete01:
                 sec_def.concrete01_nonlinear_indices.append(nonlinear_index)
@@ -3706,12 +3742,16 @@ def fiber_section2d_init_states(
 
 
 def fiber_section2d_trial_resultants(
-    sec_def: FiberSection2dDef, section_state_offset: Int, eps0: Float64, kappa: Float64
+    sec_def: FiberSection2dDef,
+    section_state_offset: Int,
+    eps0: Float64,
+    kappa: Float64,
+    committed: Bool = False,
 ) -> List[Float64]:
     var local_offset = _fiber_section2d_runtime_local_offset(
         sec_def, section_state_offset, sec_def.fiber_count
     )
-    var elastic = _fiber_section2d_elastic_response_simd[FLOAT64_SIMD_WIDTH](
+    var elastic = _fiber_section2d_elastic_response_simd[FLOAT64_REDUCTION_WIDTH](
         sec_def.elastic_y_rel,
         sec_def.elastic_area,
         sec_def.elastic_modulus,
@@ -3727,17 +3767,19 @@ def fiber_section2d_trial_resultants(
         var stress: Float64
         if sec_def.steel02_family_position_by_nonlinear_index[i] >= 0:
             var slot = _fiber_section2d_runtime_steel02_slot(sec_def, local_offset, i)
-            stress = sec_def.runtime_s2_sig_t[slot]
+            stress = sec_def.runtime_s2_sig_c[slot] if committed else sec_def.runtime_s2_sig_t[slot]
         elif sec_def.concrete02_family_position_by_nonlinear_index[i] >= 0:
             var slot = _fiber_section2d_runtime_concrete02_slot(sec_def, local_offset, i)
-            stress = sec_def.runtime_c2_sig_t[slot]
+            stress = sec_def.runtime_c2_sig_c[slot] if committed else sec_def.runtime_c2_sig_t[slot]
         elif not mat.strain_limits and (
-            mat.mat_type == UniMaterialTypeTag.Steel01
+            (mat.mat_type == UniMaterialTypeTag.Steel01 and not mat.steel01_isotropic())
             or mat.mat_type == UniMaterialTypeTag.Concrete01
         ):
-            stress = sec_def.runtime_sig_t[local_offset + sec_def.elastic_count + i]
+            var slot = local_offset + sec_def.elastic_count + i
+            stress = sec_def.runtime_sig_c[slot] if committed else sec_def.runtime_sig_t[slot]
         else:
-            stress = sec_def.runtime_other_states[other_slot].sig_t
+            ref state = sec_def.runtime_other_states[other_slot]
+            stress = state.sig_c if committed else state.sig_t
             other_slot += 1
         var force = stress * sec_def.nonlinear_area[i]
         axial += force
@@ -3793,7 +3835,7 @@ def _fiber_section2d_evaluate_trial(
     kappa: Float64,
     thermal: ThermalProfile2d,
 ) -> FiberSection2dResponse:
-    var elastic_resp = _fiber_section2d_elastic_response_simd[FLOAT64_SIMD_WIDTH](
+    var elastic_resp = _fiber_section2d_elastic_response_simd[FLOAT64_REDUCTION_WIDTH](
         sec_def.elastic_y_rel,
         sec_def.elastic_area,
         sec_def.elastic_modulus,
@@ -3807,10 +3849,10 @@ def _fiber_section2d_evaluate_trial(
     var k12 = elastic_resp[3]
     var k22 = elastic_resp[4]
 
-    _fiber_section2d_apply_steel02_range[FLOAT64_SIMD_WIDTH](
+    _fiber_section2d_apply_steel02_range[FLOAT64_REDUCTION_WIDTH](
         sec_def, local_offset, eps0, kappa, axial_force, moment_z, k11, k12, k22
     )
-    _fiber_section2d_apply_concrete02_range[FLOAT64_SIMD_WIDTH](
+    _fiber_section2d_apply_concrete02_range[FLOAT64_REDUCTION_WIDTH](
         sec_def, local_offset, eps0, kappa, axial_force, moment_z, k11, k12, k22
     )
     _fiber_section2d_apply_steel01_family_from_offset(
@@ -3998,6 +4040,9 @@ def fiber_section2d_revert_trial_all(
 def fiber_section2d_commit_runtime_all(mut defs: List[FiberSection2dDef]):
     for s in range(len(defs)):
         ref sec_def = defs[s]
+        if sec_def.nd_section:
+            sec_def.nd_section.value().commit()
+            continue
         if sec_def.fiber_count <= 0:
             continue
         for inst in range(len(sec_def.trial_response)):
@@ -4030,6 +4075,9 @@ def fiber_section2d_commit_runtime_all(mut defs: List[FiberSection2dDef]):
 def fiber_section2d_revert_trial_runtime_all(mut defs: List[FiberSection2dDef]):
     for s in range(len(defs)):
         ref sec_def = defs[s]
+        if sec_def.nd_section:
+            sec_def.nd_section.value().revert()
+            continue
         if sec_def.fiber_count <= 0:
             continue
         for inst in range(len(sec_def.trial_response)):

@@ -1,3 +1,5 @@
+from elements.elastic_timoshenko import add_timoshenko_uniform_load
+from solver.assembly.frame_mass import add_frame_mass_sparse, clear_frame_excitation
 from solver.run_case.session import SessionProgress, transient_pattern_scale
 from solver.assembly.shell_mass import add_shell_mass_sparse, shell_excitation_mass
 from solver.run_case.analysis.transient_state import TransientRecorderPlan, TransientState
@@ -116,6 +118,14 @@ from tag_types import (
 def _has_nonparticipating_link_for_rayleigh(elements: List[ElementInput]) -> Bool:
     for e in range(len(elements)):
         var elem = elements[e].copy()
+        if elem.exclude_frame_rayleigh:
+            return True
+        if elem.type_tag == ElementTypeTag.PileToe3D:
+            return True
+        if elem.type_tag == ElementTypeTag.ASDEmbeddedNode:
+            return True
+        if elem.type == "zeroLengthND" or elem.type == "beamColumnJoint" or elem.type == "Joint2D":
+            return True
         if (
             elem.type_tag == ElementTypeTag.ZeroLength
             or elem.type_tag == ElementTypeTag.TwoNodeLink
@@ -145,6 +155,7 @@ def _has_zero_length_dampers(elements: List[ElementInput]) -> Bool:
 def _build_solver_load_vector_with_element_loads(
     typed_nodes: List[NodeInput],
     typed_elements: List[ElementInput],
+    sections: List[SectionInput],
     elem_dof_offsets: List[Int],
     elem_dof_pool: List[Int],
     active_element_loads: List[ElementLoadInput],
@@ -158,6 +169,34 @@ def _build_solver_load_vector_with_element_loads(
         if elem_load_offsets[elem_index] == elem_load_offsets[elem_index + 1]:
             continue
         var elem = typed_elements[elem_index].copy()
+        if (
+            elem.type_tag == ElementTypeTag.ElasticBeamColumn2d
+            or elem.type_tag == ElementTypeTag.ElasticBeamColumn3d
+        ) and sections[elem.section].timoshenko:
+            ref a = typed_nodes[elem.node_index_1]
+            ref b = typed_nodes[elem.node_index_2]
+            var offset = elem_dof_offsets[elem_index]
+            var width = elem_dof_offsets[elem_index + 1] - offset
+            var fixed: List[Float64] = []
+            fixed.resize(width, 0.0)
+            add_timoshenko_uniform_load(
+                active_element_loads,
+                elem_load_offsets,
+                elem_load_pool,
+                elem_index,
+                1.0,
+                b.x - a.x,
+                b.y - a.y,
+                b.z - a.z,
+                fixed,
+                elem.has_geom_vecxz,
+                elem.geom_vecxz_1,
+                elem.geom_vecxz_2,
+                elem.geom_vecxz_3,
+            )
+            for d in range(width):
+                dst[elem_dof_pool[offset + d]] -= fixed[d]
+            continue
         if elem.type_tag != ElementTypeTag.ElasticBeamColumn2d:
             abort(
                 "transient_linear solver load assembly supports active element loads "
@@ -437,6 +476,7 @@ def run_transient_linear(
     mut session: SessionProgress,
     additional_plain_loads: List[PlainPatternLoads] = [],
 ) raises:
+    clear_frame_excitation(shell_cache.frame_masses)
     var dt = analysis.dt
     if dt <= 0.0:
         abort("transient_linear requires dt > 0")
@@ -477,6 +517,13 @@ def run_transient_linear(
         pattern,
     )
     var mats = TransientSparseMatrices(pattern^, assembler^)
+    if rayleigh_beta_k != 0.0 or rayleigh_beta_k_init != 0.0 or rayleigh_beta_k_comm != 0.0:
+        for e in range(len(typed_elements)):
+            if typed_elements[e].exclude_frame_rayleigh:
+                mats.assembler.exclude_frame_from_damping(
+                    e, elem_dof_offsets[e + 1] - elem_dof_offsets[e]
+                )
+
     mats.mass = build_reduced_mass_values(
         mats.pattern,
         M_total,
@@ -502,8 +549,12 @@ def run_transient_linear(
         mats.assembler, mats.mass_rayleigh, elem_dof_offsets, elem_free_pool
     )
     add_shell_mass_sparse(shell_cache.shell.masses, mats.assembler, mats.mass)
+    add_frame_mass_sparse(shell_cache.frame_masses, mats.assembler, mats.mass)
     if rayleigh_alpha_m != 0.0:
         add_shell_mass_sparse(shell_cache.shell.masses, mats.assembler, mats.mass_rayleigh)
+        add_frame_mass_sparse(
+            shell_cache.frame_masses, mats.assembler, mats.mass_rayleigh, rayleigh_only=True
+        )
     var excitation_mass: List[Float64] = []
     if len(uniform_excitations) > 0:
         excitation_mass = shell_excitation_mass(shell_cache.shell.masses, M_total)
@@ -649,6 +700,7 @@ def run_transient_linear(
     var a0 = 1.0 / (beta * dt * dt)
     var a1 = gamma / (beta * dt)
     var beta_sum = rayleigh_beta_k + rayleigh_beta_k_init + rayleigh_beta_k_comm
+    mats.prepare_pile_toe_damping(shell_cache, elem_free_pool, elem_dof_offsets, beta_sum)
     var need_link_rayleigh_filter = beta_sum != 0.0 and _has_nonparticipating_link_for_rayleigh(
         typed_elements
     )
@@ -680,6 +732,30 @@ def run_transient_linear(
             mats.assembler,
             F_link_scratch,
         )
+        shell_cache.continuum.add_nonrayleigh_stiffness(
+            typed_elements,
+            elem_dof_offsets,
+            elem_free_pool,
+            mats.assembler,
+        )
+        mats.assembler.add_excluded_frame_tangents(elem_dof_offsets, elem_free_pool)
+        for e in shell_cache.pile_toe_elements:
+            mats.assembler.add_element_matrix_flat(
+                e,
+                elem_free_pool,
+                elem_dof_offsets[e],
+                6,
+                shell_cache.penalty_matrices[shell_cache.penalty_matrix_index[e]],
+            )
+        for e in shell_cache.zero_length_contact_elements:
+            if typed_elements[e].type_tag == ElementTypeTag.ASDEmbeddedNode:
+                mats.assembler.add_element_matrix_flat(
+                    e,
+                    elem_free_pool,
+                    elem_dof_offsets[e],
+                    typed_elements[e].dof_count,
+                    shell_cache.penalty_matrices[shell_cache.penalty_matrix_index[e]],
+                )
         swap(mats.assembler.values, mats.k_link_all)
         swap(mats.assembler.values, mats.k_link_rayleigh)
         assemble_link_stiffness_native(
@@ -892,6 +968,7 @@ def run_transient_linear(
                 mpc_dof_pool,
                 mpc_coeff_pool,
                 F_ext_step,
+                shell_cache.frame_masses,
             )
             if do_profile:
                 var t_ts_end = Int(perf_counter_ns())
@@ -1000,6 +1077,7 @@ def run_transient_linear(
         _build_solver_load_vector_with_element_loads(
             typed_nodes,
             typed_elements,
+            typed_sections_by_id,
             elem_dof_offsets,
             elem_dof_pool,
             active_element_load_state.element_loads,
@@ -1338,6 +1416,8 @@ def run_transient_linear(
                 or rec.type_tag == RecorderTypeTag.QuadStrain
                 or rec.type_tag == RecorderTypeTag.QuadState
                 or rec.type_tag == RecorderTypeTag.SfiWallResponse
+                or rec.type_tag == RecorderTypeTag.ContinuumResponse
+                or rec.type_tag == RecorderTypeTag.ASDResponse
             ):
                 for eidx in range(rec.element_count):
                     var elem_id = recorder_elements_pool[rec.element_offset + eidx]
@@ -1446,6 +1526,8 @@ def run_transient_linear(
                         force_basic_counts,
                         force_basic_q,
                         force_beam_column3d_scratch,
+                        shell_cache,
+                        rec.local_element_response,
                         velocity=v,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
@@ -1620,6 +1702,8 @@ def run_transient_linear(
                         force_basic_counts,
                         force_basic_q,
                         force_beam_column3d_scratch,
+                        shell_cache,
+                        rec.local_element_response,
                         velocity=v,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
@@ -1671,6 +1755,7 @@ def run_transient_linear(
                             force_basic_counts,
                             force_basic_q,
                             want_defo,
+                            shell_cache.coupled_sections,
                         )
                         var filename = (
                             rec.output + "_ele" + String(elem_id) + "_sec" + String(sec_no) + ".out"

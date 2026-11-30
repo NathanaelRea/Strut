@@ -60,3 +60,17 @@ Current limitation:
 - `forceBeamColumn3d` and `dispBeamColumn3d` section recorder outputs now follow the OpenSees 3D contract:
   - `section_force` (`N`, `Mz`, `My`, `T`)
   - `section_deformation` (`eps0`, `kappa_z`, `kappa_y`, `twist`)
+
+## Coupled nD fibers and section factories
+
+`NDFiberSection2d` returns axial force, bending moment about z, and
+transverse shear. `NDFiberSection3d` also returns bending about y,
+shear in the second transverse direction, and torsion. Both
+force- and displacement-based beam columns use the full section tangent.
+The nD material at each fiber has its own trial and committed history.
+
+`WFSection2d` generates flange and web fibers for a wide-flange
+profile. It accepts a uniaxial material or the Tcl `-nd alpha` option.
+`RCSection2d` generates the rectangular section's core, cover, and
+reinforcement fibers. Input keys and Tcl commands are listed in the
+[case harness guide](harness.md#ndfiber-beam-column-sections).

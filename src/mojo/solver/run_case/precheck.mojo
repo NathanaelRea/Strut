@@ -68,18 +68,39 @@ def _is_supported_material_type(type_name: String) -> Bool:
         type_name == "FSAM"
         or _is_supported_uniaxial_material(type_name)
         or type_name == "ElasticIsotropic"
-        or type_name == "ElasticCrossAnisotropic"
+        or type_name == "ElasticOrthotropic"
+        or type_name == "J2Plasticity"
+        or type_name == "PlasticDamageConcrete3d"
+        or type_name == "ASDConcrete3D"
+        or type_name == "PlasticDamageConcretePlaneStress"
         or type_name == "DruckerPrager"
         or type_name == "PressureIndependMultiYield"
+        or type_name == "MultiYieldSurfaceClay"
+        or type_name == "BoundingCamClay"
+        or type_name == "J2CyclicBoundingSurface"
+        or type_name == "PressureDependentElastic3D"
+        or type_name == "CycLiqCP"
+        or type_name == "CycLiqCPSP"
+        or type_name == "FluidSolidPorous"
         or type_name == "PressureDependMultiYield"
         or type_name == "PressureDependMultiYield02"
+        or type_name == "PressureDependMultiYield03"
+        or type_name == "PM4Sand"
+        or type_name == "PM4Silt"
+        or type_name == "stressDensity"
+        or type_name == "StressDensity"
+        or type_name == "ManzariDafalias"
+        or type_name == "SAniSandMS"
         or type_name == "InitialStateAnalysisWrapper"
+        or type_name == "FluidSolidPorous"
         or type_name == "ContactMaterial2D"
         or type_name == "Viscous"
+        or type_name == "BeamFiber"
+        or type_name == "BeamFiber2d"
+        or type_name == "PlaneStress"
         or type_name == "PlateFromPlaneStress"
         or type_name == "PlateFiber"
         or type_name == "PlateRebar"
-        or type_name == "PlaneStressUserMaterial"
         or type_name == "ConcreteS"
     )
 
@@ -90,6 +111,12 @@ def _is_supported_section_type(type_name: String) -> Bool:
         or type_name == "ElasticSection3d"
         or type_name == "FiberSection2d"
         or type_name == "FiberSection3d"
+        or type_name == "Elliptical2"
+        or type_name == "Iso2spring"
+        or type_name == "WFSection2d"
+        or type_name == "RCSection2d"
+        or type_name == "NDFiberSection2d"
+        or type_name == "NDFiberSection3d"
         or type_name == "AggregatorSection2d"
         or type_name == "AggregatorSection3d"
         or type_name == "HingeRadauSection2d"
@@ -116,8 +143,16 @@ def _is_supported_uniaxial_material(type_name: String) -> Bool:
         or type_name == "ModIMKPeakOriented"
         or type_name == "Hysteretic"
         or type_name == "PySimple1"
+        or type_name == "PySimple2"
+        or type_name == "PySimple3"
+        or type_name == "PyLiq1"
+        or type_name == "TzLiq1"
+        or type_name == "QbSandCPT"
+        or type_name == "TzSandCPT"
         or type_name == "TzSimple1"
         or type_name == "QzSimple1"
+        or type_name == "Damper"
+        or type_name == "DamperMaterial"
         or type_name == "ViscousDamper"
         or type_name == "Fatigue"
         or type_name == "HystereticSmooth"
@@ -138,6 +173,21 @@ def _is_supported_uniaxial_material(type_name: String) -> Bool:
         or type_name == "Concrete04"
         or type_name == "Concrete06"
         or type_name == "Steel4"
+        or type_name == "ModIMKPinching"
+        or type_name == "Bilin02"
+        or type_name == "BilinearOilDamper"
+        or type_name == "CoulombDamper"
+        or type_name == "Hertzdamp"
+        or type_name == "Maxwell"
+        or type_name == "MaxwellMaterial"
+        or type_name == "HertzDamp"
+        or type_name == "ViscoelasticGap"
+        or type_name == "BarSlip"
+        or type_name == "Concrete07"
+        or type_name == "ConfinedConcrete01"
+        or type_name == "Steel02Fatigue"
+        or type_name == "SteelBRB"
+        or type_name == "SteelMP"
         or type_name == "BoucWen"
         or type_name == "SelfCentering"
         or type_name == "HystereticSM"
@@ -370,19 +420,20 @@ def _precheck_layer_material(material_type: String, base_type: String, has_base:
     if material_type == "PlateFromPlaneStress":
         if not has_base:
             return
-        if base_type == "PlaneStressUserMaterial":
-            _precheck_abort("PlaneStressUserMaterial requires the unreleased PSUMAT")
-        if base_type != "ElasticIsotropic" and base_type != "ConcreteS":
+        if (
+            base_type != "ElasticIsotropic"
+            and base_type != "ConcreteS"
+            and base_type != "PlasticDamageConcretePlaneStress"
+            and base_type != "PlaneStress"
+        ):
             _precheck_abort(
                 "LayeredShellSection currently supports PlateFromPlaneStress only over"
-                " ElasticIsotropic or ConcreteS"
+                " ElasticIsotropic, ConcreteS or PlaneStress"
             )
     elif material_type == "PlateRebar":
         if has_base and not _is_supported_uniaxial_material(base_type):
             _precheck_abort("PlateRebar base material must be a supported uniaxial material")
-    elif material_type == "PlaneStressUserMaterial":
-        _precheck_abort("PlaneStressUserMaterial requires the unreleased PSUMAT")
-    elif material_type not in ["", "ElasticIsotropic", "PlateFiber"]:
+    elif material_type not in ["", "ElasticIsotropic", "PlateFiber", "J2Plasticity"]:
         _precheck_abort("unsupported LayeredShellSection material: " + material_type)
 
 

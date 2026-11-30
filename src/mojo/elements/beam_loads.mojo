@@ -30,6 +30,7 @@ def beam2d_section_load_response(
     load_scale: Float64,
     x: Float64,
     l: Float64,
+    include_point_loads: Bool = True,
 ) -> Tuple[Float64, Float64, Float64]:
     var axial = 0.0
     var moment_z = 0.0
@@ -55,7 +56,7 @@ def beam2d_section_load_response(
             axial += wa * (l - x)
             moment_z += wy * 0.5 * x * (x - l)
             shear_y += wy * (x - 0.5 * l)
-        elif load.type_tag == ElementLoadTypeTag.BeamPoint:
+        elif include_point_loads and load.type_tag == ElementLoadTypeTag.BeamPoint:
             var p = load.py * load_scale
             var n = load.px * load_scale
             var a_over_l = load.x
@@ -145,6 +146,7 @@ def beam2d_basic_fixed_end_and_reactions(
     elem_index: Int,
     load_scale: Float64,
     l: Float64,
+    include_point_loads: Bool = True,
 ) -> Tuple[Float64, Float64, Float64, Float64, Float64, Float64]:
     var q0_0 = 0.0
     var q0_1 = 0.0
@@ -179,7 +181,7 @@ def beam2d_basic_fixed_end_and_reactions(
             q0_0 -= 0.5 * p
             q0_1 -= m
             q0_2 += m
-        elif load.type_tag == ElementLoadTypeTag.BeamPoint:
+        elif include_point_loads and load.type_tag == ElementLoadTypeTag.BeamPoint:
             var p = load.py * load_scale
             var n = load.px * load_scale
             var a_over_l = load.x

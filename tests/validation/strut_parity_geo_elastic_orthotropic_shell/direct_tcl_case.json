@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_elastic_orthotropic_shell",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/elastic_orthotropic_shell.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "ElasticOrthotropic response under reversing load in a shell."
+}

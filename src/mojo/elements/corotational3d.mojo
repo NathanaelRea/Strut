@@ -524,3 +524,38 @@ def corotational3d_resisting_force_and_tangent(
 
             comptime for lane in range(3):
                 row[3 * block + lane] = entries[lane]
+
+
+def corotational3d_coupled_resisting_force_and_tangent(
+    trial: Corotational3dTrial,
+    q: Array[Float64, 6],
+    stiffness: Array[Float64, 36],
+    mut force: List[Float64],
+    mut tangent: List[List[Float64]],
+):
+    var jacobian = trial._jacobian()
+    var weighted = Array[_Vector, 24](fill=_Vector(0.0))
+    for a in range(6):
+        for block in range(4):
+            for b in range(6):
+                weighted[4 * a + block] += stiffness[6 * a + b] * jacobian[4 * b + block]
+    var global_stiffness = _Tangent(fill=_Vector(0.0))
+    for i in range(12):
+        var i_block = i // 3
+        var i_lane = i % 3
+        force[i] = 0.0
+        for a in range(6):
+            force[i] += q[a] * jacobian[4 * a + i_block][i_lane]
+        for block in range(4):
+            for a in range(6):
+                global_stiffness[4 * i + block] += (
+                    jacobian[4 * a + i_block][i_lane] * weighted[4 * a + block]
+                )
+    var load = StaticTuple[Float64, 6](fill=0.0)
+    for i in range(6):
+        load[i] = q[i]
+    trial.geometric_tangent(load, jacobian, global_stiffness)
+    for i in range(12):
+        for block in range(4):
+            for lane in range(3):
+                tangent[i][3 * block + lane] = global_stiffness[4 * i + block][lane]

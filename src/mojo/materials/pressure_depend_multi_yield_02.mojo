@@ -125,6 +125,7 @@ struct PressureDependMultiYield02History(ImplicitlyCopyable, Movable):
         rate: SoilTensor,
         sub_increment: SoilTensor,
         committed_pivot_rate: SoilVector,
+        contraction_multiplier: Float64 = 1.0,
     ) -> Float64:
         var previous_height = abs(previous.mean) + residual_pressure
         var trial_height = abs(trial.mean) + residual_pressure
@@ -186,4 +187,4 @@ struct PressureDependMultiYield02History(ImplicitlyCopyable, Movable):
             self.on_zone = 0
         if self.on_zone != -1:
             self.translate(material, strain, reversed, damage)
-        return -abs(potential)
+        return -abs(potential * contraction_multiplier)

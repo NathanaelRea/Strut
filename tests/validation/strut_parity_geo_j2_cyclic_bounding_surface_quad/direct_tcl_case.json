@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_j2_cyclic_bounding_surface_quad",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/j2_cyclic_bounding_surface_quad.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "PlaneStrain J2CyclicBoundingSurface quad with elastic loading and unloading, a plastic stage switch and cyclic simple shear."
+}

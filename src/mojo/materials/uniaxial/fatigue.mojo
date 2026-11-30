@@ -75,13 +75,13 @@ struct FatigueHistory(Defaultable, ImplicitlyCopyable, Movable):
         self.trial_strain = 0.0
         self.initial_tangent = 0.0
 
-    def _count_peak(mut self):
+    def _count_peak(mut self) -> Bool:
         var peak = self.previous_strain
         if not self.has_second_peak:
             self.second_peak = peak
             self.previous_range = abs(peak - self.first_peak)
             self.has_second_peak = True
-            return
+            return False
 
         if self.pending_cycle:
             var current_range = abs(peak - self.third_peak)
@@ -93,7 +93,7 @@ struct FatigueHistory(Defaultable, ImplicitlyCopyable, Movable):
             self.third_peak = 0.0
             self.previous_range = abs(self.second_peak - self.first_peak)
             self.pending_cycle = False
-            return
+            return True
 
         var current_range = abs(peak - self.second_peak)
         if current_range < self.previous_range:
@@ -104,15 +104,19 @@ struct FatigueHistory(Defaultable, ImplicitlyCopyable, Movable):
             self.first_peak = self.second_peak
             self.second_peak = peak
         self.previous_range = current_range
+        return not self.pending_cycle
 
     def commit(mut self, stress: Float64):
+        _ = self.commit_counting_cycles(stress)
+
+    def commit_counting_cycles(mut self, stress: Float64) -> Optional[Float64]:
         if (
             self.trial_strain >= self.params.max_strain
             or self.trial_strain <= self.params.min_strain
         ):
             self.failed = True
             self.damage = self.params.dmax
-            return
+            return None
 
         if not self.started:
             self.first_peak = self.trial_strain
@@ -122,10 +126,12 @@ struct FatigueHistory(Defaultable, ImplicitlyCopyable, Movable):
         var slope = self.trial_strain - self.previous_strain
         if slope == 0.0:
             slope = self.previous_slope
+        var counted: Optional[Float64] = None
         if (self.previous_slope > 0.0 and slope < 0.0) or (
             self.previous_slope < 0.0 and slope > 0.0
         ):
-            self._count_peak()
+            if self._count_peak():
+                counted = self.damage
             self.failed = self.damage >= self.params.dmax
 
         if not self.failed and stress > 0.0:
@@ -157,3 +163,4 @@ struct FatigueHistory(Defaultable, ImplicitlyCopyable, Movable):
 
         self.previous_slope = slope
         self.previous_strain = self.trial_strain
+        return counted

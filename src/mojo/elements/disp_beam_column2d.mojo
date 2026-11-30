@@ -4,6 +4,12 @@ from std.os import abort
 
 from elements.beam_loads import beam2d_basic_fixed_end_and_reactions, beam2d_thermal_load
 from elements.beam_integration import beam_integration_rule
+from elements.nd_beam_column import nd_disp_beam_response
+from elements.force_beam_column2d import (
+    force_beam_column2d_basic_displacement,
+    nd_beam2d_basic_to_global,
+)
+from sections.nd_fiber import SectionVector
 from elements.utils import (
     _beam2d_transform_force_local_to_global_in_place,
     _beam2d_transform_stiffness_local_to_global_in_place,
@@ -14,6 +20,7 @@ from elements.utils import (
 from materials import UniMaterialDef, UniMaterialState
 from solver.run_case.input_types import ElementLoadInput
 from sections.thermal_profile2d import ThermalProfile2d
+from sections.fiber2d import fiber_section2d_trial_resultants
 from sections import (
     FiberCell,
     FiberSection2dDef,
@@ -135,6 +142,7 @@ def disp_beam_column2d_global_tangent_and_internal(
     num_int_pts: Int,
     mut k_global_out: List[List[Float64]],
     mut f_global_out: List[Float64],
+    record_committed: Bool = False,
 ):
     var dx = x2 - x1
     var dy = y2 - y1
@@ -155,6 +163,40 @@ def disp_beam_column2d_global_tangent_and_internal(
     var xis: List[Float64] = []
     var weights: List[Float64] = []
     beam_integration_rule(integration, num_int_pts, xis, weights)
+    if sec_def.nd_section:
+        var displacement = force_beam_column2d_basic_displacement(
+            L, u_local, geom_transf == "Corotational"
+        )
+        var basic: SectionVector = [
+            displacement[0],
+            displacement[1],
+            displacement[2],
+            0.0,
+            0.0,
+            0.0,
+        ]
+        var result = nd_disp_beam_response(
+            sec_def.nd_section.value(),
+            elem_state_offset,
+            L,
+            xis,
+            weights,
+            basic,
+        )
+        var fixed_end = beam2d_basic_fixed_end_and_reactions(
+            element_loads,
+            elem_load_offsets,
+            elem_load_pool,
+            elem_index,
+            load_scale,
+            L,
+        )
+        comptime for j in range(3):
+            result.force[j] += fixed_end[j]
+        nd_beam2d_basic_to_global(
+            L, c, s, u_local, geom_transf, result, fixed_end, k_global_out, f_global_out
+        )
+        return
     var has_element_loads = (
         load_scale != 0.0
         and elem_index + 1 < len(elem_load_offsets)
@@ -182,15 +224,22 @@ def disp_beam_column2d_global_tangent_and_internal(
         var kappa = b1 * u_local[1] + b2 * u_local[2] + b4 * u_local[4] + b5 * u_local[5]
 
         var ip_state_offset = elem_state_offset + ip * fibers_per_section
-        var resp = _fiber_section2d_set_trial_from_offset(
-            sec_def,
-            uniaxial_states,
-            ip_state_offset,
-            fibers_per_section,
-            eps0,
-            kappa,
-            thermal,
-        )
+        var resp: FiberSection2dResponse
+        if record_committed:
+            var resultants = fiber_section2d_trial_resultants(
+                sec_def, ip_state_offset, eps0, kappa, committed=True
+            )
+            resp = FiberSection2dResponse(resultants[0], resultants[1], 0.0, 0.0, 0.0)
+        else:
+            resp = _fiber_section2d_set_trial_from_offset(
+                sec_def,
+                uniaxial_states,
+                ip_state_offset,
+                fibers_per_section,
+                eps0,
+                kappa,
+                thermal,
+            )
         var wL = weight * L
         if has_element_loads:
             var basic_weight = weight if thermal.count > 0 else wL

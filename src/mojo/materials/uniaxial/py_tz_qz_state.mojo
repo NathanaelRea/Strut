@@ -38,6 +38,7 @@ struct PyTzQzState(Defaultable, ImplicitlyCopyable, Movable):
     var c_far_tang: Float64
 
     # Trial internal state
+    var t_damp_tangent: Float64
     var t_p_raw: Float64
     var t_nf_pinr: Float64
     var t_nf_pinl: Float64
@@ -97,6 +98,7 @@ struct PyTzQzState(Defaultable, ImplicitlyCopyable, Movable):
         self.c_far_p = 0.0
         self.c_far_tang = 0.0
 
+        self.t_damp_tangent = 0.0
         self.t_p_raw = 0.0
         self.t_nf_pinr = 0.0
         self.t_nf_pinl = 0.0

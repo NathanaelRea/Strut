@@ -342,8 +342,8 @@ def test_json_to_tcl_emits_layered_shell_stack():
     case_data["materials"] = [
         {
             "id": 71,
-            "type": "PlaneStressUserMaterial",
-            "params": {"nstatevs": 40, "nprops": 3, "props": [1.0, 2.0, 3.0]},
+            "type": "ConcreteS",
+            "params": {"E": 1000.0, "nu": 0.2, "fc": -30.0, "ft": 3.0, "Es": 2000.0},
         },
         {
             "id": 7199,
@@ -370,7 +370,7 @@ def test_json_to_tcl_emits_layered_shell_stack():
     proc, text = _run_json_to_tcl(case_data)
 
     assert proc.returncode == 0, proc.stderr
-    assert "nDMaterial PlaneStressUserMaterial 71 40 3 1.0 2.0 3.0\n" in text
+    assert "nDMaterial ConcreteS 71 1000.0 0.2 -30.0 3.0 2000.0\n" in text
     assert "nDMaterial PlateFromPlaneStress 7199 71 15000000000.0\n" in text
     assert "section LayeredShell 8501 2 7199 0.02 7199 0.02\n" in text
     assert "element ShellMITC4 20076 1 2 3 4 8501\n" in text
@@ -386,8 +386,8 @@ def test_json_to_tcl_orders_material_dependencies_before_plate_rebar():
     case_data["materials"] = [
         {
             "id": 71,
-            "type": "PlaneStressUserMaterial",
-            "params": {"nstatevs": 40, "nprops": 3, "props": [1.0, 2.0, 3.0]},
+            "type": "ConcreteS",
+            "params": {"E": 1000.0, "nu": 0.2, "fc": -30.0, "ft": 3.0, "Es": 2000.0},
         },
         {
             "id": 7199,
@@ -417,7 +417,7 @@ def test_json_to_tcl_orders_material_dependencies_before_plate_rebar():
 
     assert proc.returncode == 0, proc.stderr
     assert text.index(
-        "nDMaterial PlaneStressUserMaterial 71 40 3 1.0 2.0 3.0\n"
+        "nDMaterial ConcreteS 71 1000.0 0.2 -30.0 3.0 2000.0\n"
     ) < text.index("nDMaterial PlateFromPlaneStress 7199 71 15000000000.0\n")
     assert text.index(
         "uniaxialMaterial Steel02 76997 345000000.0 199999995904.0 0.0 18.5 0.925 0.15\n"

@@ -10,6 +10,14 @@ from pathlib import Path
 from time import time
 from typing import Any, Optional
 
+# Static conversion stubs `nodeDisp`, so a loop such as
+# `while {$disp < $maxU} { analyze 1; set disp [nodeDisp 3 1] }` never sees
+# its exit value when the displacement cannot be predicted. It would run fake
+# steps until the memory cap, which took about a minute per case. Every case
+# that converts gets at most one repeated answer after an analyze; the runaway
+# cases get one on almost every step.
+STATIC_MAX_STALE_RESPONSE_QUERIES = 1000
+
 _BATCH_CONTINUATION_INTEGRATORS = {
     "ArcLength",
     "ArcLength1",
@@ -25,7 +33,23 @@ _STATIC_PATH_INTEGRATORS = {
     "EQPath",
 }
 
-_BRICK_TYPES = {"stdBrick", "bbarBrick", "SSPbrick", "Brick8N", "Brick27N"}
+_TETRAHEDRON_TYPES = {"FourNodeTetrahedron", "TenNodeTetrahedron"}
+
+_SSP_QUAD_UP_PARAMETERS = {
+    "pressureLowerSide",
+    "pressureRightSide",
+    "pressureUpperSide",
+    "pressureLeftSide",
+    "b1",
+    "b2",
+}
+
+_BBAR_QUAD_UP_PARAMETERS = {"rho", "pressure"}
+_ASD_BOUNDARY_ELEMENTS = {"ASDAbsorbingBoundary2D", "ASDAbsorbingBoundary3D"}
+_ASD_BOUNDARY_PARAMETERS = {"stage", "G", "v", "rho"}
+_LYSMER_PARAMETERS = {"stage", "rho", "Vp", "Vs"}
+
+_BRICK_TYPES = {"stdBrick", "bbarBrick", "SSPbrick"}
 _BEARING_TYPES = {
     "elastomericBearingPlasticity",
     "elastomericBearingBoucWen",
@@ -40,11 +64,12 @@ _BEARING_TYPES = {
     "MultiFPB2d",
 }
 _SOLID_NODE_COUNTS = {
+    "tri6n": 6,
+    "FourNodeTetrahedron": 4,
+    "TenNodeTetrahedron": 10,
     "stdBrick": 8,
     "bbarBrick": 8,
     "SSPbrick": 8,
-    "Brick8N": 8,
-    "Brick27N": 27,
     "SSPquad": 4,
     "enhancedQuad": 4,
     "bbarQuad": 4,
@@ -53,11 +78,12 @@ _SOLID_NODE_COUNTS = {
     "quad3d": 4,
 }
 _SOLID_INTEGRATION_POINTS = {
+    "tri6n": 3,
+    "FourNodeTetrahedron": 1,
+    "TenNodeTetrahedron": 4,
     "stdBrick": 8,
     "bbarBrick": 8,
     "SSPbrick": 1,
-    "Brick8N": 27,
-    "Brick27N": 27,
     "SSPquad": 1,
     "enhancedQuad": 4,
     "bbarQuad": 4,
@@ -66,8 +92,13 @@ _SOLID_INTEGRATION_POINTS = {
     "quad3d": 4,
     "fourNodeQuad": 4,
     "quadUP": 4,
+    "bbarQuadUP": 4,
+    "SSPquadUP": 1,
     "9_4_QuadUP": 9,
     "SSPbrickUP": 1,
+    "brickUP": 8,
+    "bbarBrickUP": 8,
+    "20_8_BrickUP": 27,
 }
 _BLOCK3D_COORDS = (
     (-1, -1, -1),
@@ -98,28 +129,16 @@ _BLOCK3D_COORDS = (
     (-1, 0, 0),
     (0, 0, 0),
 )
-_BRICK27_COORDS = tuple(
-    _BLOCK3D_COORDS[index]
-    for index in (
-        *range(16),
-        17,
-        18,
-        19,
-        20,
-        22,
-        23,
-        24,
-        25,
-        16,
-        21,
-        26,
-    )
-)
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from beam_quadrature import (
+    CUSTOM_BEAM_RULES,
+    custom_beam_quadrature,
+    custom_beam_sections,
+)
 from direct_tcl_support import read_tcl_text
 from tcl_case_types import (
     Analysis,
@@ -200,9 +219,12 @@ OPEN_SEES_COMMAND_ALIASES = {
         "corotTruss": "corotTruss",
         "ShellMITC4": "shell",
         "shellMITC4": "shell",
+        "SSPQuadUP": "SSPquadUP",
         "Truss": "truss",
+        "mixedQuad": "bbarQuad",
         "truss": "truss",
         "nonlinearBeamColumn": "forceBeamColumn",
+        "elasticTimoshenkoBeam": "ElasticTimoshenkoBeam",
         "forceBeamColumn": "forceBeamColumn",
     },
     "section": {
@@ -270,10 +292,60 @@ _SYSTEM_NAME_ALIASES = {
     "Umfpack": "UmfPack",
 }
 
+_JOINT2D_RESPONSES = {
+    "node": "internalNode",
+    "internalNode": "internalNode",
+    "size": "jointSize",
+    "jointSize": "jointSize",
+    "moment": "moment",
+    "force": "moment",
+    "defo": "deformation",
+    "deformations": "deformation",
+    "deformation": "deformation",
+    "defoANDforce": "deformationANDforce",
+    "deformationANDforce": "deformationANDforce",
+    "deformationsANDforces": "deformationANDforce",
+    "stiff": "stiffness",
+    "stiffness": "stiffness",
+    "plasticRotation": "plasticRotation",
+    "plasticDeformation": "plasticRotation",
+    "damage": "damage",
+    "damages": "damage",
+    "spring": "spring",
+    "material": "spring",
+    "energy": "energy",
+    "Energy": "energy",
+}
+
+_BEAM_COLUMN_JOINT_SPRINGS = (
+    "node1barslipl",
+    "node1barslipr",
+    "node1interfaceshear",
+    "node2barslipb",
+    "node2barslipt",
+    "node2interfaceshear",
+    "node3barslipl",
+    "node3barslipr",
+    "node3interfaceshear",
+    "node4barslipb",
+    "node4barslipt",
+    "node4interfaceshear",
+    "shearpanel",
+)
+
+_BEAM_COLUMN_JOINT_RESPONSES = {
+    "externaldisplacement": "externalDisplacement",
+    "internaldisplacement": "internalDisplacement",
+    "deformation": "deformation",
+}
+
 _BEAM_INTEGRATION_MIN_POINTS = {
     "Lobatto": 2,
     "Legendre": 1,
     "Radau": 1,
+    "Trapezoidal": 2,
+    "NewtonCotes": 2,
+    "CompositeSimpson": 3,
 }
 
 
@@ -519,9 +591,14 @@ class TclStrutBuilder:
         self.nodes: dict[int, dict[str, Any]] = {}
         self.node_ndfs: dict[int, int] = {}
         self.geom_transforms: dict[int, GeomTransformDef] = {}
+        self.beam_integrations: dict[
+            int, tuple[str, tuple[int, ...], tuple[str, ...]]
+        ] = {}
         self.friction_models: dict[int, dict[str, Any]] = {}
+        self.dampings: dict[int, dict[str, Any]] = {}
         self.materials: list[dict[str, Any]] = []
         self.materials_by_id: dict[int, dict[str, Any]] = {}
+        self.joint_damage_models: dict[int, dict[str, Any]] = {}
         self.material_ids_by_e: dict[float, int] = {}
         self.sections: list[dict[str, Any]] = []
         self.sections_by_id: dict[int, dict[str, Any]] = {}
@@ -571,14 +648,25 @@ class TclStrutBuilder:
         self.pending_time_reset = False
         self.initial_state_analysis = False
         self.pending_initial_state_reset: bool | None = None
+        self.preserve_newmark_on_initial_state_reset = False
         self.pending_node_removals: list[int] = []
         self.pending_element_removals: list[int] = []
         self.pending_contact_friction: bool | None = None
         self.removed_nodes: set[int] = set()
         self.removed_elements: set[int] = set()
         self.material_stages: dict[int, int] = {}
+        self.bounding_cam_clay_stage: int | None = None
+        self.cyc_liq_cp_stage: int | None = None
+        self.cyc_liq_cpsp_stage: int | None = None
+        self.j2_cyclic_bounding_surface_stage: int | None = None
+        self.soil_parameter_updates: list[dict] = []
         self.permeability_parameters: dict[int, tuple[int, str]] = {}
+        self.nd_material_parameters: list[dict] = []
+        self.element_parameters: dict[int, tuple[int, str]] = {}
         self.permeability_updates: dict[tuple[int, str], float] = {}
+        self.quad_up_parameter_updates: dict[tuple[int, str], float] = {}
+        self.asd_boundary_updates: list[dict[str, Any]] = []
+        self.lysmer_updates: dict[tuple[int, str], float] = {}
         self.active_pressure_motions: dict[int, dict[str, float]] | None = None
         self.prescribed_pressures: dict[tuple[int, int], dict[str, float]] = {}
         self.pending_recorders: list[int] = []
@@ -587,6 +675,13 @@ class TclStrutBuilder:
         self.modal_damping: dict[str, Any] | None = None
         self.last_standard_eigen = False
         self.last_error: Optional[TclToStrutError] = None
+        # None disables the guard; the live runner answers queries for real.
+        self.max_stale_response_queries: Optional[int] = None
+        self.analyze_calls = 0
+        self.stale_response_queries = 0
+        self.last_response_queries: dict[tuple[str, ...], tuple[int, str]] = {}
+        # Outer command wrappers overwrite last_error while the stop unwinds.
+        self.stop_error: Optional[TclToStrutError] = None
         self.pending_initialize = False
         self.step_retry_policies_by_location: dict[
             tuple[Path, int], StepRetryPolicy
@@ -639,10 +734,16 @@ class TclStrutBuilder:
             "frictionModel", self._wrap_command(self._cmd_friction_model)
         )
         self.interp.createcommand(
+            "damageModel", self._wrap_command(self._cmd_damage_model)
+        )
+        self.interp.createcommand(
             "uniaxialMaterial", self._wrap_command(self._cmd_uniaxial_material)
         )
         self.interp.createcommand(
             "geomTransf", self._wrap_command(self._cmd_geom_transf)
+        )
+        self.interp.createcommand(
+            "beamIntegration", self._wrap_command(self._cmd_beam_integration)
         )
         self.interp.createcommand("block2D", self._wrap_command(self._cmd_block_2d))
         self.interp.createcommand("block3D", self._wrap_command(self._cmd_block_3d))
@@ -709,6 +810,7 @@ class TclStrutBuilder:
             self.interp.createcommand(
                 command, self._wrap_command(self._cmd_imposed_motion)
             )
+        self.interp.createcommand("damping", self._wrap_command(self._cmd_damping))
         self.interp.createcommand("rayleigh", self._wrap_command(self._cmd_rayleigh))
         self.interp.createcommand("region", self._wrap_command(self._cmd_region))
         self.interp.createcommand("section", self._wrap_command(self._cmd_section))
@@ -768,6 +870,8 @@ class TclStrutBuilder:
         except TclToStrutError:
             raise
         except tkinter.TclError as exc:
+            if self.stop_error is not None:
+                raise self.stop_error from exc
             if self.last_error is not None:
                 raise self.last_error from exc
             location = self._current_location("eval", [])
@@ -865,6 +969,7 @@ class TclStrutBuilder:
                 for node_id in sorted(self.nodes)
             ],
             friction_models=list(self.friction_models.values()),
+            dampings=list(self.dampings.values()),
             materials=[Material(material) for material in self.materials],
             sections=[Section(section) for section in self.sections],
             elements=[Element(element) for element in self.elements],
@@ -943,6 +1048,7 @@ class TclStrutBuilder:
         allowed_commands = {
             "algorithm",
             "analysis",
+            "beamIntegration",
             "analyze",
             "close",
             "clock",
@@ -979,6 +1085,7 @@ class TclStrutBuilder:
             "layer",
             "mass",
             "modalDamping",
+            "damping",
             "model",
             "nDMaterial",
             "nodeEigenvector",
@@ -1014,6 +1121,7 @@ class TclStrutBuilder:
             "test",
             "timeSeries",
             "frictionModel",
+            "damageModel",
             "uniaxialMaterial",
             "updateMaterialStage",
             "updateParameter",
@@ -1110,6 +1218,11 @@ class TclStrutBuilder:
             params = section.get("params", {})
             if int(params.get("base_section", -1)) == section_id:
                 params["base_section"] = new_id
+            if "mixed_sections" in params:
+                params["mixed_sections"] = [
+                    new_id if tag == section_id else tag
+                    for tag in params["mixed_sections"]
+                ]
 
     def _upsert_section(
         self, entry: dict[str, Any], *, generated: bool = False
@@ -1225,7 +1338,10 @@ class TclStrutBuilder:
             )
         if mat_type in {"Steel01", "Steel02", "SteelMPF"}:
             return float(params["E0"])
-        if mat_type in {"Bilin", "ModIMKPeakOriented"}:
+        if mat_type == "ModIMKPinching":
+            values = params["values"]
+            return values[0] * (1.0 + (values[26] if len(values) == 27 else 0.0))
+        if mat_type in {"Bilin", "Bilin02", "ModIMKPeakOriented"}:
             values = params["values"]
             return values[0] * (1.0 + (values[23] if len(values) == 24 else 0.0))
         if mat_type == "Hysteretic":
@@ -1245,6 +1361,59 @@ class TclStrutBuilder:
             )
         if mat_type == "Steel4":
             return params["values"][1]
+        if mat_type == "ViscoelasticGap":
+            return 0.0
+        if mat_type == "BarSlip":
+            fc, fy, elastic, _, _, diameter, _, bars, width, depth = params["values"]
+            fc = abs(fc)
+            unit = params.get("unit", "psi" if fc >= 1000 else "mpa")
+            multipliers = {
+                "mpa": (1.8, 2.2, 145.0),
+                "psi": (10.0, 13.0, 1.0)
+                if params["bond"] == "weak"
+                else (21.0, 26.0, 1.0),
+                "pa": (56.92, 69.57, 0.000145),
+                "psf": (252.0, 312.0, 0.00694),
+                "ksi": (0.66, 0.82, 1000.0),
+                "ksf": (7.92, 9.84, 6.94),
+            }
+            tension, compression, to_psi = multipliers[unit]
+            area = math.pi * diameter**2 / 4.0
+            steel_area = area * int(bars)
+            lever_arm = 0.75 if params["location"] == "column" else 0.85
+            beta1 = 0.85 - min(max((to_psi * fc - 4000.0) * 0.05 / 1000.0, 0.0), 0.2)
+            factor = 1 + (0.85 * fc * depth * width * 2 * (1 - lever_arm)) / (
+                elastic
+                * steel_area
+                * 0.003
+                * beta1
+                * (1 - 0.1 * depth * beta1 / (2 * depth * (1 - lever_arm)))
+            )
+            return (
+                2
+                * elastic
+                * math.sqrt(fc)
+                / fy
+                * math.pi
+                * diameter
+                / area
+                * steel_area
+                * max(tension, compression * factor)
+            )
+        if mat_type == "Concrete07":
+            return params["Ec"]
+        if mat_type == "ConfinedConcrete01":
+            strength, elastic_modulus = params["args"][1:3]
+            factor = min(1.17, max(1.0, 1.17 - 0.17 * (abs(strength) - 20) / 80))
+            return factor * elastic_modulus
+        if mat_type == "Steel02Fatigue":
+            return params["values"][1]
+        if mat_type == "SteelBRB":
+            return params["E"]
+        if mat_type == "SteelMP":
+            return params["E0"]
+        if mat_type == "PySimple3":
+            return params["ke"]
         if mat_type == "BoucWen":
             alpha, stiffness = params["alpha"], params["k0"]
             return alpha * stiffness + (1.0 - alpha) * stiffness * params["A0"]
@@ -1269,8 +1438,12 @@ class TclStrutBuilder:
             epsc0 = float(params["epsc0"])
             if abs(epsc0) > 0.0:
                 return abs(2.0 * fpc / epsc0)
-        if mat_type == "ViscousDamper":
+        if mat_type in {"ViscousDamper", "BilinearOilDamper", "Hertzdamp", "Damper"}:
             return 0.0
+        if mat_type == "Maxwell":
+            return params["K"]
+        if mat_type == "CoulombDamper":
+            return params["Tangent"]
         if mat_type in {
             "Fatigue",
             "MinMax",
@@ -1865,11 +2038,14 @@ class TclStrutBuilder:
             width = 2 if ndm == 2 else 3
         elif elem_type in _BEARING_TYPES:
             width = 2 * ndf
+        elif elem_type in {"MVLEM_3D", "SFI_MVLEM_3D"}:
+            width = 24
         elif elem_type in {
             "corotTruss",
             "zeroLength",
             "CoupledZeroLength",
             "zeroLengthSection",
+            "zeroLengthND",
             "twoNodeLink",
             "MVLEM",
             "SFI_MVLEM",
@@ -1889,7 +2065,17 @@ class TclStrutBuilder:
 
     def _has_coupled_soil(self) -> bool:
         return any(
-            element["type"] in {"quadUP", "9_4_QuadUP", "SSPbrickUP"}
+            element["type"]
+            in {
+                "quadUP",
+                "9_4_QuadUP",
+                "SSPbrickUP",
+                "SSPquadUP",
+                "brickUP",
+                "bbarBrickUP",
+                "20_8_BrickUP",
+                "bbarQuadUP",
+            }
             for element in self.elements
         )
 
@@ -1910,10 +2096,24 @@ class TclStrutBuilder:
             return False
         if (
             self.last_stage.get("material_stages") != stage.get("material_stages")
+            or self.last_stage.get("bounding_cam_clay_stage")
+            != stage.get("bounding_cam_clay_stage")
+            or self.last_stage.get("cyc_liq_cp_stage") != stage.get("cyc_liq_cp_stage")
+            or self.last_stage.get("cyc_liq_cpsp_stage")
+            != stage.get("cyc_liq_cpsp_stage")
+            or self.last_stage.get("j2_cyclic_bounding_surface_stage")
+            != stage.get("j2_cyclic_bounding_surface_stage")
             or "contact_friction" in stage
         ):
             return False
-        if stage.get("permeability_updates"):
+        if (
+            stage.get("permeability_updates")
+            or stage.get("soil_parameter_updates")
+            or stage.get("nd_material_parameters")
+            or stage.get("quad_up_parameter_updates")
+            or stage.get("asd_boundary_updates")
+            or stage.get("lysmer_updates")
+        ):
             return False
         if "initial_state_reset" in stage:
             return False
@@ -2046,9 +2246,15 @@ class TclStrutBuilder:
         min_points = _BEAM_INTEGRATION_MIN_POINTS.get(integration)
         if min_points is None:
             raise self._error(
-                f"{element_type} supports integration Lobatto, Legendre, or Radau",
+                f"{element_type} has an unsupported beam integration rule",
                 "element",
                 args,
+            )
+        if integration == "NewtonCotes" and num_int_pts > 10:
+            raise self._error("NewtonCotes requires at most 10 points", "element", args)
+        if integration == "CompositeSimpson" and num_int_pts % 2 == 0:
+            raise self._error(
+                "CompositeSimpson requires an odd point count", "element", args
             )
         if num_int_pts < min_points:
             raise self._error(
@@ -2879,9 +3085,12 @@ class TclStrutBuilder:
         self.nodes.clear()
         self.node_ndfs.clear()
         self.geom_transforms.clear()
+        self.beam_integrations.clear()
         self.friction_models.clear()
+        self.dampings.clear()
         self.materials.clear()
         self.materials_by_id.clear()
+        self.joint_damage_models.clear()
         self.material_ids_by_e.clear()
         self.sections.clear()
         self.sections_by_id.clear()
@@ -2920,14 +3129,21 @@ class TclStrutBuilder:
         self.pending_time_reset = False
         self.initial_state_analysis = False
         self.pending_initial_state_reset = None
+        self.preserve_newmark_on_initial_state_reset = False
         self.pending_node_removals.clear()
         self.pending_element_removals.clear()
         self.pending_contact_friction = None
         self.removed_nodes.clear()
         self.removed_elements.clear()
         self.material_stages.clear()
+        self.soil_parameter_updates.clear()
         self.permeability_parameters.clear()
+        self.nd_material_parameters.clear()
+        self.element_parameters.clear()
         self.permeability_updates.clear()
+        self.quad_up_parameter_updates.clear()
+        self.lysmer_updates.clear()
+        self.asd_boundary_updates.clear()
         self.prescribed_pressures.clear()
         self.imposed_motion_patterns.clear()
         self.last_eigenvalues.clear()
@@ -3015,6 +3231,19 @@ class TclStrutBuilder:
         node_id = int(args[0])
         node = self.nodes.get(node_id)
         if node is None:
+            for element in self.elements:
+                if element["type"] == "Joint2D" and element["center_node"] == node_id:
+                    flags = [int(value) for value in args[1:]]
+                    if len(flags) != 4 or any(flag not in (0, 1) for flag in flags):
+                        raise self._error(
+                            "Joint2D center requires four binary fixities", "fix", args
+                        )
+                    element["center_fix"] = [
+                        max(old, new)
+                        for old, new in zip(element.get("center_fix", [0] * 4), flags)
+                    ]
+                    return ""
+        if node is None:
             raise self._error(f"node {node_id} not found", "fix", args)
         if len(args) != self.node_ndfs[node_id] + 1:
             raise self._error("fix argument count does not match node ndf", "fix", args)
@@ -3088,6 +3317,53 @@ class TclStrutBuilder:
             raise self._error("nDMaterial expects type and tag", "nDMaterial", args)
         material_type = args[0]
         tag = int(args[1])
+        if material_type in {"ManzariDafalias", "SAniSandMS"}:
+            required = 20 if material_type == "ManzariDafalias" else 21
+            if not required <= len(args) <= required + 5:
+                raise self._error(
+                    f"{material_type} expects tag, {required - 2} parameters and up to 5 optional values",
+                    "nDMaterial",
+                    args,
+                )
+            self._upsert_material(
+                {
+                    "id": tag,
+                    "type": material_type,
+                    "params": {"values": list(map(float, args[2:]))},
+                }
+            )
+            return ""
+        if material_type in {"stressDensity", "StressDensity"}:
+            if len(args) not in {19, 28}:
+                raise self._error(
+                    "stressDensity expects tag and 17 or 26 numerical arguments",
+                    "nDMaterial",
+                    args,
+                )
+            self._upsert_material(
+                {
+                    "id": tag,
+                    "type": "stressDensity",
+                    "params": {"values": list(map(float, args[2:]))},
+                }
+            )
+            return ""
+        if material_type in {"PM4Sand", "PM4Silt"}:
+            required = 6 if material_type == "PM4Sand" else 7
+            if not required <= len(args) <= required + 24:
+                raise self._error(
+                    f"{material_type} expects {required - 1} required arguments and up to 24 optional values",
+                    "nDMaterial",
+                    args,
+                )
+            self._upsert_material(
+                {
+                    "id": tag,
+                    "type": material_type,
+                    "params": {"values": list(map(float, args[2:]))},
+                }
+            )
+            return ""
         if material_type == "ContactMaterial2D":
             if len(args) != 6:
                 raise self._error(
@@ -3126,6 +3402,95 @@ class TclStrutBuilder:
                 }
             )
             return ""
+        if material_type == "ASDConcrete3D":
+            if len(args) < 4:
+                raise self._error(
+                    "ASDConcrete3D expects tag E nu and hardening data",
+                    "nDMaterial",
+                    args,
+                )
+            params: dict[str, Any] = {"E": float(args[2]), "nu": float(args[3])}
+            scalar_keys = {
+                "-rho": "rho",
+                "-fc": "fc",
+                "-ft": "ft",
+                "-Kc": "Kc",
+                "-eta": "eta",
+                "-cdf": "cdf",
+                "-implexAlpha": "implexAlpha",
+                "-autoRegularization": "lch_ref",
+            }
+            list_keys = {"-Te", "-Ts", "-Td", "-Ce", "-Cs", "-Cd"}
+            grouped = {
+                "-implexControl": ("implexErrorTolerance", "implexTimeReductionLimit"),
+                "-crackPlanes": ("nct", "ncc", "smoothingAngle"),
+            }
+            idx = 4
+            while idx < len(args):
+                option = args[idx]
+                idx += 1
+                if option in {"-implex", "-tangent"}:
+                    params[option[1:]] = True
+                elif option in scalar_keys and idx < len(args):
+                    params[scalar_keys[option]] = float(args[idx])
+                    idx += 1
+                elif option in grouped and idx + len(grouped[option]) <= len(args):
+                    for key in grouped[option]:
+                        params[key] = (
+                            int(args[idx])
+                            if key in {"nct", "ncc"}
+                            else float(args[idx])
+                        )
+                        idx += 1
+                elif option in list_keys and idx < len(args):
+                    values = []
+                    while idx < len(args):
+                        try:
+                            value = float(args[idx])
+                        except ValueError:
+                            break
+                        values.append(value)
+                        idx += 1
+                    if not values:
+                        values = list(map(float, self.interp.tk.splitlist(args[idx])))
+                        idx += 1
+                    params[option[1:]] = values
+                elif option in scalar_keys or option in list_keys or option in grouped:
+                    raise self._error(
+                        f"missing ASDConcrete3D arguments for {option}",
+                        "nDMaterial",
+                        args,
+                    )
+            self._upsert_material({"id": tag, "type": material_type, "params": params})
+            return ""
+        if material_type in {
+            "PlasticDamageConcrete",
+            "PlasticDamageConcrete3d",
+            "PlasticDamageConcretePlaneStress",
+        }:
+            if not 6 <= len(args) <= 10:
+                raise self._error(
+                    "PlasticDamageConcrete3d expects tag E nu ft fc ?beta Ap An Bn?",
+                    "nDMaterial",
+                    args,
+                )
+            keys = ("E", "nu", "ft", "fc", "beta", "Ap", "An", "Bn")
+            params = dict(zip(keys, map(float, args[2:])))
+            if material_type == "PlasticDamageConcrete":
+                material_type = "PlasticDamageConcrete3d"
+            self._upsert_material({"id": tag, "type": material_type, "params": params})
+            return ""
+        if material_type in {"J2Plasticity", "J2"}:
+            if len(args) not in {8, 9}:
+                raise self._error(
+                    "J2Plasticity expects tag K G sig0 sigInf delta H ?eta?",
+                    "nDMaterial",
+                    args,
+                )
+            keys = ("K", "G", "sig0", "sigInf", "delta", "H", "eta")
+            params = dict(zip(keys, map(float, args[2:])))
+            self._upsert_material({"id": tag, "type": "J2Plasticity", "params": params})
+            return ""
         if material_type == "DruckerPrager":
             keys = (
                 "bulk",
@@ -3149,17 +3514,18 @@ class TclStrutBuilder:
             params = dict(zip(keys, map(float, args[2:])))
             self._upsert_material({"id": tag, "type": material_type, "params": params})
             return ""
-        if material_type == "ElasticCrossAnisotropic":
-            if len(args) not in {7, 8}:
+        if material_type in {"ElasticOrthotropic", "ElasticOrthotropic3D"}:
+            if len(args) not in {11, 12}:
                 raise self._error(
-                    "ElasticCrossAnisotropic expects `tag Eh Ev nuhv nuhh Ghv ?rho?`",
+                    "ElasticOrthotropic expects tag Ex Ey Ez vxy vyz vzx Gxy Gyz Gzx ?rho?",
                     "nDMaterial",
                     args,
                 )
-            params = dict(
-                zip(("Eh", "Ev", "nuhv", "nuhh", "Ghv", "rho"), map(float, args[2:]))
+            keys = ("Ex", "Ey", "Ez", "vxy", "vyz", "vzx", "Gxy", "Gyz", "Gzx", "rho")
+            params = dict(zip(keys, map(float, args[2:])))
+            self._upsert_material(
+                {"id": tag, "type": "ElasticOrthotropic", "params": params}
             )
-            self._upsert_material({"id": tag, "type": material_type, "params": params})
             return ""
         if material_type in {"ElasticIsotropic", "ElasticIsotropic3D"}:
             if len(args) not in {4, 5}:
@@ -3175,10 +3541,127 @@ class TclStrutBuilder:
                 {"id": tag, "type": "ElasticIsotropic", "params": params}
             )
             return ""
-        if material_type == "PressureIndependMultiYield":
+        if material_type == "CycLiqCP":
+            keys = (
+                "G0",
+                "kappa",
+                "h",
+                "Mfc",
+                "dre1",
+                "Mdc",
+                "dre2",
+                "rdr",
+                "eta",
+                "dir",
+                "ein",
+                "rho",
+            )
+            if len(args) < 13:
+                raise self._error(
+                    "CycLiqCP requires tag, G0, kappa, h, Mfc, dre1, Mdc, dre2, rdr, eta, dir and ein",
+                    "nDMaterial",
+                    args,
+                )
+            self._upsert_material(
+                {
+                    "id": tag,
+                    "type": material_type,
+                    "params": dict(zip(keys, map(float, args[2:]))),
+                }
+            )
+            return ""
+        if material_type == "CycLiqCPSP":
+            keys = (
+                "G0",
+                "kappa",
+                "h",
+                "Mfc",
+                "dre1",
+                "dre2",
+                "rdr",
+                "eta",
+                "dir",
+                "lamdac",
+                "ksi",
+                "e0",
+                "nb",
+                "nd",
+                "ein",
+                "rho",
+            )
+            if len(args) < 17:
+                raise self._error(
+                    "CycLiqCPSP requires tag, G0, kappa, h, Mfc, dre1, dre2, rdr, eta, dir, lamdac, ksi, e0, nb, nd and ein",
+                    "nDMaterial",
+                    args,
+                )
+            self._upsert_material(
+                {
+                    "id": tag,
+                    "type": material_type,
+                    "params": dict(zip(keys, map(float, args[2:18]))),
+                }
+            )
+            return ""
+        if material_type == "PressureDependentElastic3D":
+            keys = (
+                "E",
+                "nu",
+                "rho",
+                "pressure_exponent",
+                "reference_pressure",
+                "cutoff_pressure",
+            )
+            if len(args) < 5:
+                raise self._error(
+                    "PressureDependentElastic3D expects tag, E, nu, rho and optional pressure parameters",
+                    "nDMaterial",
+                    args,
+                )
+            self._upsert_material(
+                {
+                    "id": tag,
+                    "type": material_type,
+                    "params": dict(zip(keys, map(float, args[2:]))),
+                }
+            )
+            return ""
+        if material_type == "J2CyclicBoundingSurface":
+            keys = ("G", "K", "su", "rho", "h", "m", "h0", "chi", "beta")
+            if len(args) != 11:
+                raise self._error(
+                    "J2CyclicBoundingSurface requires tag, G, K, su, rho, h, m, h0, chi and beta",
+                    "nDMaterial",
+                    args,
+                )
+            self._upsert_material(
+                {
+                    "id": tag,
+                    "type": material_type,
+                    "params": dict(zip(keys, map(float, args[2:]))),
+                }
+            )
+            return ""
+        if material_type == "BoundingCamClay":
+            keys = ("rho", "C", "bulk", "OCR", "mu_o", "alpha", "lambda", "h", "m")
+            if len(args) != 11:
+                raise self._error(
+                    "BoundingCamClay requires tag, rho, C, bulk, OCR, mu_o, alpha, lambda, h and m",
+                    "nDMaterial",
+                    args,
+                )
+            self._upsert_material(
+                {
+                    "id": tag,
+                    "type": material_type,
+                    "params": dict(zip(keys, map(float, args[2:]))),
+                }
+            )
+            return ""
+        if material_type in {"PressureIndependMultiYield", "MultiYieldSurfaceClay"}:
             if len(args) < 8:
                 raise self._error(
-                    "PressureIndependMultiYield requires tag, nd, rho, G, K, cohesion and peak strain",
+                    f"{material_type} requires tag, nd, rho, G, K, cohesion and peak strain",
                     "nDMaterial",
                     args,
                 )
@@ -3207,6 +3690,26 @@ class TclStrutBuilder:
                     params["reduction_curve"] = [float(value) for value in curve]
             self._upsert_material({"id": tag, "type": material_type, "params": params})
             return ""
+        if material_type == "FluidSolidPorous":
+            if not 5 <= len(args) <= 6:
+                raise self._error(
+                    "FluidSolidPorous expects tag nd soilMaterial bulkModulus atmPressure?",
+                    "nDMaterial",
+                    args,
+                )
+            params = {
+                "nd": int(args[2]),
+                "material": int(args[3]),
+                "bulkModulus": float(args[4]),
+            }
+            atmospheric = float(args[5]) if len(args) == 6 else 101.0
+            params["atmPressure"] = atmospheric
+            self._upsert_material({"id": tag, "type": material_type, "params": params})
+            # The OpenSees wrapper stores the most recently declared pressure globally.
+            for material in self.materials_by_id.values():
+                if material["type"] == "FluidSolidPorous":
+                    material["params"]["atmPressure"] = atmospheric
+            return ""
         if material_type == "InitialStateAnalysisWrapper":
             if len(args) != 4:
                 raise self._error(
@@ -3224,6 +3727,7 @@ class TclStrutBuilder:
                     "PressureIndependMultiYield",
                     "PressureDependMultiYield",
                     "PressureDependMultiYield02",
+                    "PressureDependMultiYield03",
                 }
             ):
                 raise self._error(
@@ -3240,6 +3744,55 @@ class TclStrutBuilder:
                     "params": {"material": base, "nd": 2},
                 }
             )
+            return ""
+        if material_type == "PressureDependMultiYield03":
+            required = (
+                "nd",
+                "rho",
+                "G",
+                "K",
+                "friction_angle",
+                "peak_shear_strain",
+                "reference_pressure",
+                "pressure_exponent",
+                "phase_angle",
+                "stress_path",
+                "contraction",
+                "contraction2",
+                "contraction3",
+                "contraction4",
+                "contraction5",
+                "dilate1",
+                "dilate2",
+                "dilate3",
+            )
+            optional = ("liquefy1", "liquefy2", "atmospheric_pressure", "cohesion")
+            end = 2 + len(required)
+            if len(args) < end:
+                raise self._error(
+                    "incomplete PressureDependMultiYield03 parameters",
+                    "nDMaterial",
+                    args,
+                )
+            params = dict(zip(required, map(float, args[2:end])))
+            params["nd"] = int(params["nd"])
+            if len(args) > end:
+                count = int(args[end])
+                curve_count = -count if -100 < count < 0 else 0
+                curve_end = end + 1 + 2 * curve_count
+                if not curve_end <= len(args) <= curve_end + len(optional):
+                    raise self._error(
+                        "invalid PressureDependMultiYield03 parameters or reduction curve",
+                        "nDMaterial",
+                        args,
+                    )
+                params["yield_surfaces"] = curve_count or count
+                if curve_count:
+                    params["reduction_curve"] = list(
+                        map(float, args[end + 1 : curve_end])
+                    )
+                params.update(zip(optional, map(float, args[curve_end:])))
+            self._upsert_material({"id": tag, "type": material_type, "params": params})
             return ""
         if material_type in {"PressureDependMultiYield", "PressureDependMultiYield02"}:
             variant_02 = material_type.endswith("02")
@@ -3314,31 +3867,24 @@ class TclStrutBuilder:
             params = dict(zip(("E", "nu", "fc", "ft", "Es"), map(float, args[2:])))
             self._upsert_material({"id": tag, "type": "ConcreteS", "params": params})
             return ""
-        if material_type == "PlaneStressUserMaterial":
-            if len(args) < 5:
-                raise self._error(
-                    "PlaneStressUserMaterial expects `tag nstatevs nprops prop1 ... propn`",
-                    "nDMaterial",
-                    args,
-                )
-            nstatevs = max(int(args[2]), 1)
-            nprops = max(int(args[3]), 1)
-            if len(args) != 4 + nprops:
-                raise self._error(
-                    "PlaneStressUserMaterial property count does not match nprops",
-                    "nDMaterial",
-                    args,
-                )
+        if material_type in {
+            "BeamFiber",
+            "BeamFiberMaterial",
+            "BeamFiber2d",
+            "BeamFiberMaterial2d",
+        }:
+            if len(args) != 3:
+                raise self._error("BeamFiber expects tag matTag", "nDMaterial", args)
+            kind = "BeamFiber2d" if material_type.endswith("2d") else "BeamFiber"
             self._upsert_material(
-                {
-                    "id": tag,
-                    "type": "PlaneStressUserMaterial",
-                    "params": {
-                        "nstatevs": nstatevs,
-                        "nprops": nprops,
-                        "props": [float(value) for value in args[4:]],
-                    },
-                }
+                {"id": tag, "type": kind, "params": {"material": int(args[2])}}
+            )
+            return ""
+        if material_type == "PlaneStress":
+            if len(args) != 3:
+                raise self._error("PlaneStress expects tag matTag", "nDMaterial", args)
+            self._upsert_material(
+                {"id": tag, "type": "PlaneStress", "params": {"material": int(args[2])}}
             )
             return ""
         if material_type == "PlateFiber":
@@ -3750,6 +4296,45 @@ class TclStrutBuilder:
         )
         return {"values": normalized}
 
+    def _cmd_damage_model(self, *args: str) -> str:
+        model, tag, *values = args
+        measure = ""
+        if model == "NormalizedPeak" and len(values) == 3:
+            measure = values.pop().lower()
+            if measure in {"plasticdefo", "plasticstrain", "plasticdeformation"}:
+                measure = "plastic"
+            elif measure == "totalenergy":
+                measure = "energy"
+            elif measure in {"strain", "defo"}:
+                measure = "deformation"
+            if measure not in {"force", "deformation", "plastic", "energy"}:
+                raise self._error("invalid NormalizedPeak measure", "damageModel", args)
+        elif (
+            model == "HystereticEnergy"
+            and len(values) == 2
+            or model == "ParkAng"
+            and len(values) == 3
+        ):
+            pass
+        elif model == "Mehanny" and len(values) in {5, 7, 9}:
+            values = [
+                *values,
+                *({5: ["0", "0", "1", "1"], 7: ["1", "1"], 9: []}[len(values)]),
+            ]
+        else:
+            raise self._error(
+                "unsupported Joint2D damage model or argument count",
+                "damageModel",
+                args,
+            )
+        self.joint_damage_models[int(tag)] = {
+            "model": model,
+            "measure": measure,
+            "parameters": [float(v) for v in values],
+            "tcl_args": list(args),
+        }
+        return ""
+
     def _cmd_uniaxial_material(self, *args: str) -> str:
         if len(args) < 2:
             raise self._error(
@@ -3973,11 +4558,14 @@ class TclStrutBuilder:
                 )
             params = dict(zip(keys[: len(args) - 2], map(float, args[2:]), strict=True))
         elif mat_type in {"Steel01", "Steel01Thermal"}:
-            if mat_type == "Steel01Thermal" and len(args) != 5:
+            counts = (5,) if mat_type == "Steel01Thermal" else (5, 9)
+            if len(args) not in counts:
                 raise self._error(
-                    "Steel01Thermal expects `tag Fy E0 b`", "uniaxialMaterial", args
+                    f"invalid {mat_type} arguments", "uniaxialMaterial", args
                 )
-            params = {"Fy": float(args[2]), "E0": float(args[3]), "b": float(args[4])}
+            params = dict(
+                zip(("Fy", "E0", "b", "a1", "a2", "a3", "a4"), map(float, args[2:]))
+            )
         elif mat_type == "Steel02":
             names = (
                 "Fy",
@@ -4001,7 +4589,15 @@ class TclStrutBuilder:
             params = dict(
                 zip(names[: len(args) - 2], map(float, args[2:]), strict=True)
             )
-        elif mat_type in {"Bilin", "Hysteretic", "ModIMKPeakOriented"}:
+        elif mat_type == "ModIMKPinching":
+            if len(args) - 2 not in (26, 27):
+                raise self._error(
+                    "ModIMKPinching expects 26 or 27 parameters",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = {"values": list(map(float, args[2:]))}
+        elif mat_type in {"Bilin", "Bilin02", "Hysteretic", "ModIMKPeakOriented"}:
             counts = (12, 13, 16, 17) if mat_type == "Hysteretic" else (23, 24)
             if len(args) - 2 not in counts:
                 raise self._error(
@@ -4010,9 +4606,56 @@ class TclStrutBuilder:
                     args,
                 )
             params = {"values": [float(value) for value in args[2:]]}
-        elif mat_type in {"PySimple1", "TzSimple1", "QzSimple1"}:
+        elif mat_type == "TzSandCPT":
+            if len(args) not in {10, 11}:
+                raise self._error(
+                    "TzSandCPT expects tag qc sigma D t h dz dcpt pa delta_f?",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(
+                zip(
+                    ("qc", "sigma", "D", "t", "h", "dz", "dcpt", "pa", "delta_f"),
+                    map(float, args[2:]),
+                )
+            )
+        elif mat_type == "QbSandCPT":
+            if len(args) != 6:
+                raise self._error(
+                    "QbSandCPT expects tag qp D t dcpt", "uniaxialMaterial", args
+                )
+            params = dict(zip(("qp", "D", "t", "dcpt"), map(float, args[2:])))
+        elif mat_type in {"PyLiq1", "TzLiq1"}:
+            names = (
+                ("soilType", "pult", "y50", "Cd", "c", "pRes")
+                if mat_type == "PyLiq1"
+                else ("tzType", "tult", "z50", "c")
+            )
+            if len(args) != len(names) + 4:
+                raise self._error(
+                    f"{mat_type} expects tag {' '.join(names)} and two soil elements or -timeSeries tag",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(zip(names, [int(args[2]), *map(float, args[3:-2])]))
+            if args[-2] == "-timeSeries":
+                params["timeSeries"] = int(args[-1])
+            else:
+                params.update(solidElem1=int(args[-2]), solidElem2=int(args[-1]))
+        elif mat_type == "PySimple3":
+            if not 4 <= len(args) - 2 <= 5:
+                raise self._error(
+                    "PySimple3 expects tag pult pyield ke C dashpot?",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(
+                zip(("pult", "pyield", "ke", "C", "dashpot"), map(float, args[2:]))
+            )
+        elif mat_type in {"PySimple1", "PySimple2", "TzSimple1", "QzSimple1"}:
             names, required = {
                 "PySimple1": (("soilType", "pult", "y50", "Cd", "c"), 4),
+                "PySimple2": (("soilType", "pult", "y50", "Cd", "c"), 4),
                 "TzSimple1": (("tzType", "tult", "z50", "c"), 3),
                 "QzSimple1": (("qzType", "qult", "z50", "suction", "c"), 3),
             }[mat_type]
@@ -4037,6 +4680,64 @@ class TclStrutBuilder:
                         args,
                     )
                 params[option[1:]] = float(value)
+        elif mat_type == "BilinearOilDamper":
+            if len(args) - 2 not in (2, 4, 5, 9):
+                raise self._error(
+                    "BilinearOilDamper expects 2, 4, 5, or 9 numeric parameters",
+                    "uniaxialMaterial",
+                    args,
+                )
+            keys = ("K", "C", "Fr", "p", "LGap", "NM", "RelTol", "AbsTol", "MaxHalf")
+            params = dict(zip(keys, map(float, args[2:])))
+        elif mat_type in {"Maxwell", "MaxwellMaterial"}:
+            if len(args) not in (6, 7):
+                raise self._error(
+                    "Maxwell expects K C alpha L and an optional -returnD",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(
+                zip(("K", "C", "alpha", "L"), map(float, args[2:6]), strict=True)
+            )
+            if len(args) == 7 and args[-1] in {"-returnD", "-D"}:
+                params["returnD"] = True
+            mat_type = "Maxwell"
+        elif mat_type in {"Hertzdamp", "HertzDamp"}:
+            if len(args) < 5:
+                raise self._error(
+                    "Hertzdamp expects Kh xiNorm gap and optional n",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = dict(zip(("Kh", "xiNorm", "gap", "n"), map(float, args[2:6])))
+            mat_type = "Hertzdamp"
+        elif mat_type == "CoulombDamper":
+            if len(args) < 4:
+                raise self._error(
+                    "CoulombDamper expects Tangent and FrictionForce",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = {"Tangent": float(args[2]), "FrictionForce": float(args[3])}
+            tokens = iter(args[4:])
+            for option in tokens:
+                if option == "-reduceFc":
+                    params["method"] = 2
+                elif option in {"-tol", "-numFlipped", "-dampOutTangent"}:
+                    value = next(tokens, None)
+                    if value is not None:
+                        params[option[1:]] = (
+                            int(value) if option == "-numFlipped" else float(value)
+                        )
+                        if option == "-dampOutTangent" and params["dampOutTangent"] > 0:
+                            params["method"] = 3
+        elif mat_type in {"Damper", "DamperMaterial"}:
+            if len(args) < 3:
+                raise self._error(
+                    "Damper expects tag and base material tag", "uniaxialMaterial", args
+                )
+            params = {"material": int(args[2])}
+            mat_type = "Damper"
         elif mat_type == "ViscousDamper":
             extra = args[2:]
             if len(extra) not in {3, 4, 8}:
@@ -4284,6 +4985,119 @@ class TclStrutBuilder:
                     initial_stress,
                 ]
             }
+        elif mat_type == "ViscoelasticGap":
+            if len(args) < 5:
+                raise self._error(
+                    "ViscoelasticGap expects K C gap", "uniaxialMaterial", args
+                )
+            params = dict(zip(("K", "C", "gap"), map(float, args[2:5]), strict=True))
+        elif mat_type == "BarSlip":
+            if len(args) not in (14, 16):
+                raise self._error(
+                    "BarSlip expects 10 numeric parameters, bond and location, then optional damage and unit",
+                    "uniaxialMaterial",
+                    args,
+                )
+            bond = args[12].lower()
+            location = args[13].lower()
+            if location in ("beam", "beamtop"):
+                location = "beamtop"
+            elif location in ("beambot", "beambottom"):
+                location = "beambottom"
+            if bond not in ("strong", "weak") or location not in (
+                "beamtop",
+                "beambottom",
+                "column",
+            ):
+                raise self._error(
+                    "Invalid BarSlip bond or location", "uniaxialMaterial", args
+                )
+            params = {
+                "values": list(map(float, args[2:12])),
+                "bond": bond,
+                "location": location,
+            }
+            if len(args) == 16:
+                damage, unit = (token.lower() for token in args[14:])
+                if damage not in ("nodamage", "damage1", "damage2") or unit not in (
+                    "mpa",
+                    "psi",
+                    "pa",
+                    "psf",
+                    "ksi",
+                    "ksf",
+                ):
+                    raise self._error(
+                        "Invalid BarSlip damage or unit", "uniaxialMaterial", args
+                    )
+                params.update(damage=damage, unit=unit)
+        elif mat_type == "Concrete07":
+            if len(args) < 10:
+                raise self._error(
+                    "Concrete07 expects fpc epsc0 Ec fpt epst0 xcrp xcrn r",
+                    "uniaxialMaterial",
+                    args,
+                )
+            keys = ("fpc", "epsc0", "Ec", "fpt", "epst0", "xcrp", "xcrn", "r")
+            params = dict(zip(keys, map(float, args[2:10]), strict=True))
+        elif mat_type == "ConfinedConcrete01":
+            if len(args) < 13:
+                raise self._error(
+                    "ConfinedConcrete01 requires section, concrete, and reinforcement arguments",
+                    "uniaxialMaterial",
+                    args,
+                )
+            tokens = [args[2]]
+            for token in args[3:]:
+                if tokens[-1] == "-maxNumIter":
+                    tokens.append(int(token))
+                    continue
+                try:
+                    tokens.append(float(token))
+                except ValueError:
+                    tokens.append(token)
+            params = {"args": tokens}
+        elif mat_type == "Steel02Fatigue":
+            if len(args) - 2 not in (9, 12, 16, 17):
+                raise self._error(
+                    "Steel02Fatigue expects 9, 12, 16, or 17 numeric parameters",
+                    "uniaxialMaterial",
+                    args,
+                )
+            params = {"values": list(map(float, args[2:]))}
+        elif mat_type == "SteelBRB":
+            if len(args) not in (12, 13):
+                raise self._error(
+                    "SteelBRB expects tag E sigmaY0 sigmaY_T alpha_T beta_T delta_T sigmaY_C alpha_C beta_C delta_C and optional Tol",
+                    "uniaxialMaterial",
+                    args,
+                )
+            keys = (
+                "E",
+                "sigmaY0",
+                "sigmaY_T",
+                "alpha_T",
+                "beta_T",
+                "delta_T",
+                "sigmaY_C",
+                "alpha_C",
+                "beta_C",
+                "delta_C",
+                "Tol",
+            )
+            params = dict(zip(keys, map(float, args[2:])))
+        elif mat_type == "SteelMP":
+            count = len(args) - 2
+            if count < 3 or 6 <= count < 8:
+                raise self._error(
+                    "SteelMP expects tag Fy E0 b and optional R0 cR1 cR2 a1 a2",
+                    "uniaxialMaterial",
+                    args,
+                )
+            keys = ("Fy", "E0", "b", "R0", "cR1", "cR2", "a1", "a2")
+            params = dict(
+                zip(keys, map(float, args[2:10] if count >= 8 else args[2:5]))
+            )
         elif mat_type == "BoucWen":
             if not 9 <= len(args) - 2 <= 11:
                 raise self._error(
@@ -4383,6 +5197,49 @@ class TclStrutBuilder:
         self._upsert_material({"id": tag, "type": mat_type, "params": params})
         return ""
 
+    def _cmd_beam_integration(self, *args: str) -> str:
+        if len(args) < 4:
+            raise self._error(
+                "beamIntegration requires a rule, tag, and sections",
+                "beamIntegration",
+                args,
+            )
+        integration, tag = args[:2]
+        if integration in CUSTOM_BEAM_RULES:
+            try:
+                sections = custom_beam_sections(integration, args[2:])
+            except (ValueError, IndexError) as exc:
+                raise self._error(str(exc), "beamIntegration", args) from exc
+            if not 1 <= len(sections) <= 20:
+                raise self._error(
+                    "custom beam integration needs 1 to 20 sections",
+                    "beamIntegration",
+                    args,
+                )
+            self.beam_integrations[int(tag)] = (
+                "Custom",
+                sections,
+                (integration, *args[2:]),
+            )
+            return ""
+        if integration == "NewtoCotes":
+            integration = "NewtonCotes"
+        if len(args) == 4:
+            section, count = map(int, args[2:])
+            sections = (section,) * count
+        else:
+            count = int(args[2])
+            sections = tuple(map(int, args[3:]))
+            if len(sections) != count:
+                raise self._error(
+                    "beamIntegration section count does not match its section tags",
+                    "beamIntegration",
+                    args,
+                )
+        self._validate_beam_integration("beamIntegration", integration, count, args)
+        self.beam_integrations[int(tag)] = (integration, sections, ())
+        return ""
+
     def _cmd_geom_transf(self, *args: str) -> str:
         if len(args) < 2:
             raise self._error("geomTransf expects type and tag", "geomTransf", args)
@@ -4446,11 +5303,104 @@ class TclStrutBuilder:
                 args,
             )
             return ""
-        if section_type == "Uniaxial" and len(args) == 4 and args[3] == "P":
+        if (
+            section_type in {"Uniaxial", "Generic1D", "Generic1d"}
+            and len(args) == 4
+            and args[3] == "P"
+        ):
             # Trusses read the axial material directly; aggregators still need
             # the section itself, so fall through to the generic handler.
             self.axial_section_materials[int(args[1])] = (1.0, int(args[2]))
-        if section_type in {"Fiber", "FiberThermal"}:
+        if section_type == "Iso2spring":
+            if len(args) not in {9, 10}:
+                raise self._error(
+                    "Iso2spring expects tag tol k1 Fy k2 kv hb Pe ?Po?", "section", args
+                )
+            keys = ("tol", "k1", "Fy", "k2", "kv", "hb", "Pe", "Po")
+            params = dict(zip(keys, map(float, args[2:])))
+            self._upsert_section(
+                {"id": int(args[1]), "type": "Iso2spring", "params": params}
+            )
+            return ""
+        if section_type in {"Elliptical", "Elliptical2"}:
+            if len(args) not in {9, 11}:
+                raise self._error(
+                    "Elliptical2 expects tag E1 E2 sigY1 sigY2 Hiso Hkin1 Hkin2 ?code1 code2?",
+                    "section",
+                    args,
+                )
+            keys = ("E1", "E2", "sigY1", "sigY2", "Hiso", "Hkin1", "Hkin2")
+            params: dict[str, Any] = dict(zip(keys, map(float, args[2:9])))
+            if len(args) == 11:
+                params.update(code1=args[9], code2=args[10])
+            self._upsert_section(
+                {"id": int(args[1]), "type": "Elliptical2", "params": params}
+            )
+            return ""
+        if section_type == "RCSection2d":
+            if len(args) != 14:
+                raise self._error(
+                    "RCSection2d expects tag coreTag coverTag steelTag h b cover Atop Abottom Aside nfcore nfcover nfs",
+                    "section",
+                    args,
+                )
+            materials = dict(
+                zip(("core", "cover_material", "steel"), map(int, args[2:5]))
+            )
+            dimensions = dict(
+                zip(
+                    ("h", "b", "cover", "Atop", "Abottom", "Aside"),
+                    map(float, args[5:11]),
+                )
+            )
+            counts = dict(zip(("nfcore", "nfcover", "nfs"), map(int, args[11:14])))
+            self._upsert_section(
+                {
+                    "id": int(args[1]),
+                    "type": "RCSection2d",
+                    "params": {**materials, **dimensions, **counts},
+                }
+            )
+            return ""
+        if section_type in {"WFSection2d", "WSection2d"}:
+            positional = []
+            flags: dict[str, Any] = {}
+            index = 1
+            while index < len(args):
+                token = args[index]
+                if token in {"-nd", "-GJ"}:
+                    if index + 1 == len(args):
+                        raise self._error(
+                            f"{section_type} {token} expects a value", "section", args
+                        )
+                    flags["alpha" if token == "-nd" else "GJ"] = float(args[index + 1])
+                    index += 2
+                elif token == "-warping":
+                    flags["warping"] = True
+                    index += 1
+                else:
+                    positional.append(token)
+                    index += 1
+            if len(positional) not in {8, 10}:
+                raise self._error(
+                    f"{section_type} expects tag matTag d tw bf tf nfdw nftf ?nfbf nftw?",
+                    "section",
+                    args,
+                )
+            section_tag, material = map(int, positional[:2])
+            dimensions = dict(zip(("d", "tw", "bf", "tf"), map(float, positional[2:6])))
+            counts = dict(
+                zip(("nfdw", "nftf", "nfbf", "nftw"), map(int, positional[6:]))
+            )
+            self._upsert_section(
+                {
+                    "id": section_tag,
+                    "type": "WFSection2d",
+                    "params": {"material": material, **dimensions, **counts, **flags},
+                }
+            )
+            return ""
+        if section_type in {"Fiber", "FiberThermal", "NDFiber"}:
             model = self._require_model("section", args)
             if section_type == "FiberThermal" and int(model["ndm"]) != 2:
                 raise self._error("FiberThermal requires a 2D model", "section", args)
@@ -4463,8 +5413,13 @@ class TclStrutBuilder:
             tag = int(args[1])
             body_index = 2
             torsion_gj: Optional[float] = None
+            no_centroid = False
             while body_index < len(args) - 1:
                 option = args[body_index]
+                if section_type == "NDFiber" and option == "-noCentroid":
+                    no_centroid = True
+                    body_index += 1
+                    continue
                 if option == "-GJ":
                     if body_index + 1 >= len(args) - 1:
                         raise self._error(
@@ -4499,6 +5454,12 @@ class TclStrutBuilder:
             section_output_type = (
                 "FiberSection3d" if int(model["ndm"]) == 3 else "FiberSection2d"
             )
+            if section_type == "NDFiber":
+                section_output_type = "ND" + section_output_type
+                if int(model["ndm"]) == 3 and torsion_gj is None:
+                    raise self._error(
+                        "3D NDFiber requires -GJ or -torsion", "section", args
+                    )
             self.current_section = PendingFiberSection(
                 id=tag,
                 section_type=section_output_type,
@@ -4516,6 +5477,11 @@ class TclStrutBuilder:
                         params["fibers"] = list(self.current_section.fibers)
                     if section_type == "FiberThermal":
                         params["thermal"] = True
+                    if section_type == "NDFiber":
+                        if no_centroid:
+                            params["no_centroid"] = True
+                        if torsion_gj is not None:
+                            params["GJ"] = torsion_gj
                     if self.current_section.section_type == "FiberSection3d":
                         if self.current_section.torsion_gj is not None:
                             # The runtime stores G and J separately but only uses the
@@ -5118,11 +6084,6 @@ class TclStrutBuilder:
         def node_tag(i: int, j: int, k: int) -> int:
             return start_node + i + (nx + 1) * (j + (ny + 1) * k)
 
-        step = 2 if element_type == "Brick27N" else 1
-        if nx % step or ny % step or nz % step:
-            raise self._error(
-                "Brick27N block3D subdivisions must be even", "block3D", args
-            )
         for k in range(nz + 1):
             for j in range(ny + 1):
                 for i in range(nx + 1):
@@ -5139,19 +6100,15 @@ class TclStrutBuilder:
                     self._cmd_node(str(node_tag(i, j, k)), *map(str, coords))
 
         corners = _BLOCK3D_COORDS[:8]
-        if element_type.startswith("Brick"):
-            corners = tuple((r, -s, -t) for r, s, t in corners)
-            if step == 2:
-                corners += tuple((r, -s, -t) for r, s, t in _BRICK27_COORDS[8:])
         tag = start_ele
-        for k in range(0, nz, step):
-            for j in range(0, ny, step):
-                for i in range(0, nx, step):
+        for k in range(nz):
+            for j in range(ny):
+                for i in range(nx):
                     nodes = [
                         node_tag(
-                            i + (r + 1) * step // 2,
-                            j + (s + 1) * step // 2,
-                            k + (t + 1) * step // 2,
+                            i + (r + 1) // 2,
+                            j + (s + 1) // 2,
+                            k + (t + 1) // 2,
                         )
                         for r, s, t in corners
                     ]
@@ -5163,7 +6120,12 @@ class TclStrutBuilder:
 
     def _cmd_solid_element(self, element_type: str, args: tuple[str, ...]) -> str:
         model = self._require_model("element", args)
-        dimension = 3 if element_type in _BRICK_TYPES or element_type == "quad3d" else 2
+        dimension = (
+            3
+            if element_type in _BRICK_TYPES | _TETRAHEDRON_TYPES
+            or element_type == "quad3d"
+            else 2
+        )
         count = _SOLID_NODE_COUNTS[element_type]
         if model != {"ndm": dimension, "ndf": dimension} or len(args) < count + 3:
             raise self._error(
@@ -5176,16 +6138,25 @@ class TclStrutBuilder:
         }
         options = args[2 + count :]
         if element_type in _BRICK_TYPES:
-            legacy = element_type.startswith("Brick")
-            if len(options) not in ({1, 5} if legacy else {1, 4}):
+            if len(options) not in {1, 4}:
                 raise self._error(
                     f"invalid body force or density arguments for {element_type}",
                     "element",
                     args,
                 )
             element["material"] = int(options[0])
-            for name, value in zip(("body_x", "body_y", "body_z", "rho"), options[1:]):
+            for name, value in zip(("body_x", "body_y", "body_z"), options[1:]):
                 element[name] = float(value)
+        elif element_type in _TETRAHEDRON_TYPES:
+            element["material"] = int(options[0])
+            for name, value in zip(("body_x", "body_y", "body_z"), options[1:4]):
+                element[name] = float(value)
+            if len(options) > 4:
+                if len(options) != 6 or options[4] != "-doInitDisp":
+                    raise self._error(
+                        f"unsupported {element_type} option", "element", args
+                    )
+                element["do_init_disp"] = bool(int(options[5]))
         elif element_type == "bbarQuad":
             if len(options) not in {1, 2}:
                 raise self._error(
@@ -5207,15 +6178,19 @@ class TclStrutBuilder:
                 material, formulation, thickness, *extra = options
                 keys = ("body_x", "body_y")
             else:
-                if len(options) not in (
-                    {3} if element_type == "enhancedQuad" else {3, 7}
-                ):
+                expected = {3} if element_type == "enhancedQuad" else {3, 7}
+                if element_type == "tri6n":
+                    # The Tcl factory ignores a partial optional group.
+                    expected.update({4, 5, 6})
+                if len(options) not in expected:
                     raise self._error(
                         f"invalid material or load arguments for {element_type}",
                         "element",
                         args,
                     )
                 thickness, formulation, material, *extra = options
+                if element_type == "tri6n" and len(extra) < 4:
+                    extra = []
                 keys = ("pressure", "rho", "body_x", "body_y")
             element.update(
                 material=int(material),
@@ -5315,6 +6290,437 @@ class TclStrutBuilder:
         if not args:
             raise self._error("element type is required", "element", args)
         element_type = self._normalize_alias("element", args[0])
+        if element_type in {"Joint2D", "joint2D"}:
+            damage_start = next(
+                (i for i, arg in enumerate(args) if arg.lower() == "-damage"), len(args)
+            )
+            properties, damage_args = args[:damage_start], args[damage_start + 1 :]
+            if len(properties) not in {9, 13} or len(damage_args) not in {
+                0,
+                1 if len(properties) == 9 else 5,
+            }:
+                raise self._error(
+                    "invalid Joint2D material or damage arguments", "element", args
+                )
+            mode = int(properties[-1])
+            if mode not in {0, 1, 2}:
+                raise self._error("invalid Joint2D LrgDsp", "element", args)
+            materials = [int(arg) for arg in properties[7:-1]]
+            if len(materials) == 1:
+                materials = [0, 0, 0, 0, *materials]
+            damage_tags = [int(arg) for arg in damage_args]
+            for tag in damage_tags:
+                if tag and tag not in self.joint_damage_models:
+                    raise self._error(
+                        "Joint2D damage model is undefined", "element", args
+                    )
+            # The short syntax resolves its damage tag in an inner scope and
+            # never passes that model to the joint constructor.
+            damage = (
+                [
+                    self.joint_damage_models.get(tag) if tag and material else None
+                    for tag, material in zip(damage_tags, materials)
+                ]
+                if len(damage_tags) == 5
+                else []
+            )
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": "Joint2D",
+                    "nodes": [int(arg) for arg in args[2:6]],
+                    "center_node": int(args[6]),
+                    "joint_materials": materials,
+                    "large_displacement": mode,
+                    "joint_damage": damage,
+                    "joint_damage_tags": damage_tags,
+                    "joint_damage_tcl": {
+                        str(tag): self.joint_damage_models[tag]["tcl_args"]
+                        for tag in damage_tags
+                        if tag
+                    },
+                }
+            )
+            return ""
+        if element_type == "beamColumnJoint":
+            if len(args) not in {19, 21}:
+                raise self._error(
+                    "beamColumnJoint expects an ID, four nodes, 13 uniaxial tags, and optional height and width factors",
+                    "element",
+                    args,
+                )
+            element = {
+                "id": int(args[1]),
+                "type": element_type,
+                "nodes": [int(arg) for arg in args[2:6]],
+                "joint_materials": [int(arg) for arg in args[6:19]],
+            }
+            if len(args) == 21:
+                element["height_factor"], element["width_factor"] = map(
+                    float, args[19:]
+                )
+            self.elements.append(element)
+            return ""
+        if element_type == "zeroLengthND":
+            if len(args) not in {5, 6, 12, 13}:
+                raise self._error(
+                    "zeroLengthND expects tag iNode jNode nDMatTag ?uniMatTag? ?-orient x1 x2 x3 y1 y2 y3?",
+                    "element",
+                    args,
+                )
+            tag, i_node, j_node, material = map(int, args[1:5])
+            element = {
+                "id": tag,
+                "type": element_type,
+                "nodes": [i_node, j_node],
+                "material": material,
+            }
+            index = 5
+            if len(args) in {6, 13}:
+                material_id = int(args[5])
+                if material_id in self.materials_by_id:
+                    element["uniaxial_material"] = material_id
+                index += 1
+            if index < len(args):
+                if args[index] != "-orient":
+                    raise self._error("zeroLengthND expects -orient", "element", args)
+                values = list(map(float, args[index + 1 :]))
+                element["orient"] = {"x": values[:3], "y": values[3:]}
+            self.elements.append(element)
+            return ""
+        if (
+            element_type.upper() in {"PML", "PMLVISCOUS", "PML3D", "PML3DVISCOUS"}
+            and self._require_model("element", args)["ndm"] == 3
+        ):
+            if len(args) < 19 or args[12].lower() not in {"general", "box"}:
+                raise self._error(
+                    "3D PML expects eight nodes, an elastic material, thickness, and a General or Box geometry",
+                    "element",
+                    args,
+                )
+            if args[12].lower() == "general" and args[12] != "General":
+                raise self._error("3D PML General is case-sensitive", "element", args)
+            entry = {
+                "id": int(args[1]),
+                "type": "PML3DVISCOUS",
+                "nodes": list(map(int, args[2:10])),
+                "material": int(args[10]),
+                "thickness": float(args[11]),
+                "mesh": args[12].capitalize(),
+                "geometry": list(map(float, args[13:19])),
+            }
+            options = {
+                "-newmark": ("newmark", 4),
+                "-cp": ("wave_speed", 1),
+                "-m": ("exponent", 1),
+                "-r": ("reflection", 1),
+                "-alphabeta": ("stretch", 2),
+            }
+            index = 19
+            while index < len(args):
+                flag = args[index].lower()
+                if flag not in options or (
+                    flag == "-alphabeta" and args[index] != flag
+                ):
+                    raise self._error(
+                        f"unknown 3D PML option {args[index]}", "element", args
+                    )
+                key, count = options[flag]
+                values = list(map(float, args[index + 1 : index + 1 + count]))
+                if len(values) != count:
+                    raise self._error(
+                        f"3D PML {flag} requires {count} values", "element", args
+                    )
+                entry[key] = values[0] if count == 1 else values
+                index += count + 1
+            self.elements.append(entry)
+            return ""
+        if (
+            element_type.upper() in {"PMLVISCOUS", "PML2DVISCOUS"}
+            and self._require_model("element", args)["ndm"] == 2
+        ):
+            if len(args) < 20:
+                raise self._error(
+                    "2D viscous PML expects four nodes, three Newmark values and eleven properties",
+                    "element",
+                    args,
+                )
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": "PML2DVISCOUS",
+                    "nodes": list(map(int, args[2:6])),
+                    "newmark": list(map(float, args[6:9])),
+                    "properties": list(map(float, args[9:20])),
+                }
+            )
+            return ""
+        if (
+            element_type.upper() in {"PML", "PML2D", "PML2D_12", "PML2D_3", "PML2D_5"}
+            and self._require_model("element", args)["ndm"] == 2
+        ):
+            type_name = (
+                "PML2D" if element_type.upper() == "PML" else element_type.upper()
+            )
+            condensed = type_name in {"PML2D_3", "PML2D_5"}
+            properties_start = 6 if type_name == "PML2D" else 7
+            required = 7 if condensed else 11
+            if len(args) < properties_start + required:
+                raise self._error(
+                    f"{type_name} requires {required} properties", "element", args
+                )
+            properties = list(
+                map(
+                    float,
+                    args[
+                        properties_start : properties_start + (10 if condensed else 11)
+                    ],
+                )
+            )
+            if condensed:
+                young, poisson, density = properties[:3]
+                defaults = (
+                    1.25,
+                    0.001,
+                    math.sqrt(young / (2 * (1 + poisson) * density)),
+                )
+                properties.extend(defaults[len(properties) - 7 :])
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": type_name,
+                    "nodes": list(map(int, args[2:properties_start])),
+                    "properties": properties,
+                }
+            )
+            return ""
+        if element_type in _ASD_BOUNDARY_ELEMENTS:
+            is_3d = element_type == "ASDAbsorbingBoundary3D"
+            fields = ("G", "v", "rho") if is_3d else ("G", "v", "rho", "thickness")
+            first_field = 10 if is_3d else 6
+            boundary_index = first_field + len(fields)
+            boundary_flags = set("BLRFK" if is_3d else "BLR")
+            if (
+                len(args) <= boundary_index
+                or not set(args[boundary_index]) & boundary_flags
+            ):
+                raise self._error(
+                    f"{element_type} expects id, nodes, {', '.join(fields)}, and boundary",
+                    "element",
+                    args,
+                )
+            boundary = args[boundary_index]
+            entry = {
+                "id": int(args[1]),
+                "type": element_type,
+                "nodes": list(map(int, args[2:first_field])),
+                **dict(zip(fields, map(float, args[first_field:boundary_index]))),
+                "boundary": boundary,
+            }
+            if "B" in boundary:
+                options = args[boundary_index + 1 :]
+                flags = {"-fx", "-fy", "-fz"} if is_3d else {"-fx", "-fy"}
+                for flag, tag in list(zip(options[::2], options[1::2]))[: len(flags)]:
+                    if (
+                        flag not in flags
+                        or flag[1:] in entry
+                        or int(tag) not in self.time_series_by_tag
+                    ):
+                        raise self._error(
+                            "invalid ASD base velocity series", "element", args
+                        )
+                    entry[flag[1:]] = int(tag)
+            self.elements.append(entry)
+            return ""
+        if element_type == "LysmerTriangle":
+            if len(args) not in {8, 9, 10}:
+                raise self._error(
+                    "LysmerTriangle expects id, three nodes, rho, Vp, Vs, optional length and stage",
+                    "element",
+                    args,
+                )
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": element_type,
+                    "nodes": list(map(int, args[2:5])),
+                    "rho": float(args[5]),
+                    "vp": float(args[6]),
+                    "vs": float(args[7]),
+                    "length": float(args[8]) if len(args) > 8 else 0.0,
+                    "stage": int(args[9]) if len(args) > 9 else 0,
+                }
+            )
+            return ""
+        if element_type == "ASDEmbeddedNodeElement":
+            if len(args) < 6:
+                raise self._error(
+                    "ASDEmbeddedNodeElement expects tag constrained R1 R2 R3 ?R4? ?-rot|-p? ?-K K? ?-KP KP?",
+                    "element",
+                    args,
+                )
+            element = {
+                "id": int(args[1]),
+                "type": element_type,
+                "nodes": list(map(int, args[2:6])),
+            }
+            for index, option in enumerate(args[6:], start=6):
+                if option == "-rot" or option == "-p":
+                    element[option[1:]] = True
+                elif option == "-K" or option == "-KP":
+                    if index + 1 == len(args):
+                        raise self._error(f"missing {option} value", "element", args)
+                    element[option[1:]] = float(args[index + 1])
+                elif index == 6:
+                    try:
+                        element["nodes"].append(int(option))
+                    except ValueError:
+                        pass
+            if element.get("rot") and element.get("p"):
+                raise self._error("cannot combine -rot and -p", "element", args)
+            self.elements.append(element)
+            return ""
+        if element_type in {"PileToe3D", "PileToe3d"}:
+            if len(args) != 8:
+                raise self._error(
+                    "PileToe3D expects tag toeNode beamNodeI beamNodeJ radius k transfTag",
+                    "element",
+                    args,
+                )
+            geom = self.geom_transforms.get(int(args[7]))
+            if geom is None or geom.vecxz is None:
+                raise self._error(
+                    "PileToe3D requires a 3D geometric transformation", "element", args
+                )
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": "PileToe3D",
+                    "nodes": list(map(int, args[2:5])),
+                    "radius": float(args[5]),
+                    "k": float(args[6]),
+                    "geomTransf": geom.geom_type,
+                    "vecxz": list(geom.vecxz),
+                }
+            )
+            return ""
+        if element_type == "zeroLengthContactASDimplex":
+            if len(args) < 7:
+                raise self._error(
+                    "zeroLengthContactASDimplex expects tag i j Kn Kt mu ?-orient x y z? ?-intType mode?",
+                    "element",
+                    args,
+                )
+            element = {
+                "id": int(args[1]),
+                "type": element_type,
+                "nodes": list(map(int, args[2:4])),
+                "Kn": float(args[4]),
+                "Kt": float(args[5]),
+                "mu": float(args[6]),
+            }
+            index = 7
+            while index < len(args):
+                option = args[index]
+                index += 1
+                if option == "-orient":
+                    if index + 3 > len(args):
+                        raise self._error(
+                            "contact orientation requires three components",
+                            "element",
+                            args,
+                        )
+                    element["orient"] = list(map(float, args[index : index + 3]))
+                    index += 3
+                elif option == "-intType":
+                    if index == len(args):
+                        raise self._error(
+                            "missing contact integration type", "element", args
+                        )
+                    element["intType"] = int(args[index])
+                    index += 1
+            self.elements.append(element)
+            return ""
+        if element_type in {"zeroLengthContactNTS2D", "zeroLengthInterface2D"}:
+            interface = element_type == "zeroLengthInterface2D"
+            nodes_option = 9 if interface else 6
+            if (
+                len(args) < nodes_option + 6
+                or args[2] != "-sNdNum"
+                or args[4] not in {"-pNdNum", "-mNdNum"}
+                or (interface and args[6] != "-dof")
+                or args[nodes_option] != "-Nodes"
+            ):
+                raise self._error(
+                    f"{element_type} expects tag -sNdNum count -pNdNum count "
+                    + ("-dof secondary primary " if interface else "")
+                    + "-Nodes tags Kn Kt phi",
+                    "element",
+                    args,
+                )
+            secondary, primary = int(args[3]), int(args[5])
+            start = nodes_option + 1
+            end = start + secondary + primary
+            if secondary < 0 or primary < 0 or len(args) != end + 3:
+                raise self._error("invalid contact node counts", "element", args)
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": element_type,
+                    "secondary_count": secondary,
+                    "nodes": list(map(int, args[start:end])),
+                    **(
+                        {"secondary_dof": int(args[7]), "primary_dof": int(args[8])}
+                        if interface
+                        else {}
+                    ),
+                    "Kn": float(args[end]),
+                    "Kt": float(args[end + 1]),
+                    "phi": float(args[end + 2]),
+                }
+            )
+            return ""
+        if element_type == "zeroLengthContact3D":
+            if len(args) < 9:
+                raise self._error(
+                    "zeroLengthContact3D expects tag i j Kn Kt friction cohesion dir ?originX originY?",
+                    "element",
+                    args,
+                )
+            direction = int(args[8])
+            element = {
+                "id": int(args[1]),
+                "type": element_type,
+                "nodes": [int(args[2]), int(args[3])],
+                "Kn": float(args[4]),
+                "Kt": float(args[5]),
+                "friction": float(args[6]),
+                "cohesion": float(args[7]),
+                "direction": direction,
+            }
+            if direction == 0 and len(args) >= 11:
+                element["origin"] = list(map(float, args[9:11]))
+            self.elements.append(element)
+            return ""
+        if element_type == "zeroLengthContact2D":
+            if len(args) != 10 or args[7] != "-normal":
+                raise self._error(
+                    "zeroLengthContact2D expects tag i j Kn Kt friction -normal Nx Ny",
+                    "element",
+                    args,
+                )
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": element_type,
+                    "nodes": [int(args[2]), int(args[3])],
+                    "Kn": float(args[4]),
+                    "Kt": float(args[5]),
+                    "friction": float(args[6]),
+                    "normal": [float(args[8]), float(args[9])],
+                }
+            )
+            return ""
         if element_type == "BeamContact2D":
             if len(args) not in {10, 11}:
                 raise self._error(
@@ -5439,14 +6845,17 @@ class TclStrutBuilder:
                 }
             )
             return ""
-        if element_type == "SFI_MVLEM":
-            if len(args) < 6:
+        if element_type in {"SFI_MVLEM", "SFI_MVLEM_3D"}:
+            spatial = element_type == "SFI_MVLEM_3D"
+            if len(args) < (7 if spatial else 6):
                 raise self._error(
-                    "SFI_MVLEM expects id iNode jNode m c and panel options",
+                    "SFI_MVLEM_3D expects id iNode jNode kNode lNode m and panel options"
+                    if spatial
+                    else "SFI_MVLEM expects id iNode jNode m c and panel options",
                     "element",
                     args,
                 )
-            count = int(args[4])
+            count = int(args[6] if spatial else args[4])
             if not 1 <= count <= 999:
                 raise self._error("invalid SFI_MVLEM panel count", "element", args)
             options = {
@@ -5455,9 +6864,25 @@ class TclStrutBuilder:
                 "-mat": ("material", int),
             }
             values = {}
-            i = 6
+            controls = {}
+            scalar_options = (
+                {
+                    "-CoR": "c",
+                    "-ThickMod": "thickness_modifier",
+                    "-Poisson": "poisson",
+                    "-Density": "density",
+                    "-Eave": "elastic_modulus",
+                }
+                if spatial
+                else {}
+            )
+            i = 7 if spatial else 6
             while i < len(args):
                 flag = args[i]
+                if flag in scalar_options and i + 1 < len(args):
+                    controls[scalar_options[flag]] = float(args[i + 1])
+                    i += 2
+                    continue
                 if flag not in options or i + count >= len(args):
                     raise self._error(
                         f"invalid SFI_MVLEM option `{flag}`", "element", args
@@ -5477,8 +6902,11 @@ class TclStrutBuilder:
                 {
                     "id": int(args[1]),
                     "type": element_type,
-                    "nodes": [int(args[2]), int(args[3])],
-                    "c": float(args[5]),
+                    "nodes": list(map(int, args[2:6]))
+                    if spatial
+                    else [int(args[2]), int(args[3])],
+                    "c": 0.4 if spatial else float(args[5]),
+                    **controls,
                     "panels": [
                         {name: data[k] for name, data in values.items()}
                         for k in range(count)
@@ -5486,14 +6914,17 @@ class TclStrutBuilder:
                 }
             )
             return ""
-        if element_type == "MVLEM":
+        if element_type in {"MVLEM", "MVLEM_3D"}:
+            spatial = element_type == "MVLEM_3D"
             if len(args) < 7:
                 raise self._error(
-                    "MVLEM expects id density iNode jNode m c and fiber options",
+                    "MVLEM_3D expects id iNode jNode kNode lNode m and fiber options"
+                    if spatial
+                    else "MVLEM expects id density iNode jNode m c and fiber options",
                     "element",
                     args,
                 )
-            count = int(args[5])
+            count = int(args[6] if spatial else args[5])
             if count <= 0:
                 raise self._error(
                     "MVLEM requires at least one macro-fiber", "element", args
@@ -5507,9 +6938,24 @@ class TclStrutBuilder:
                 "-matShear": ("shear_material", int),
             }
             values = {}
+            controls = {}
+            scalar_options = (
+                {
+                    "-CoR": "c",
+                    "-ThickMod": "thickness_modifier",
+                    "-Poisson": "poisson",
+                    "-Density": "density",
+                }
+                if spatial
+                else {}
+            )
             i = 7
             while i < len(args):
                 flag = args[i]
+                if flag in scalar_options and i + 1 < len(args):
+                    controls[scalar_options[flag]] = float(args[i + 1])
+                    i += 2
+                    continue
                 if flag not in options:
                     raise self._error(
                         f"unsupported MVLEM option `{flag}`", "element", args
@@ -5530,10 +6976,13 @@ class TclStrutBuilder:
             self.elements.append(
                 {
                     "id": int(args[1]),
-                    "type": "MVLEM",
-                    "nodes": [int(args[3]), int(args[4])],
-                    "density": float(args[2]),
-                    "c": float(args[6]),
+                    "type": element_type,
+                    "nodes": list(map(int, args[2:6]))
+                    if spatial
+                    else [int(args[3]), int(args[4])],
+                    "density": 0.0 if spatial else float(args[2]),
+                    "c": 0.4 if spatial else float(args[6]),
+                    **controls,
                     "shear_material": shear_material,
                     "fibers": [
                         {name: data[k] for name, data in values.items()}
@@ -5541,6 +6990,80 @@ class TclStrutBuilder:
                     ],
                 }
             )
+            return ""
+        if element_type == "ElasticTimoshenkoBeam":
+            model = self._require_model("element", args)
+            is_3d = model["ndm"] == 3
+            properties = (
+                ("E", "G", "A", "J", "Iy", "Iz", "Avy", "Avz")
+                if is_3d
+                else ("E", "G", "A", "I", "Avy")
+            )
+            suffix = "3d" if is_3d else "2d"
+            option_start = next(
+                (
+                    i
+                    for i in range(4, len(args))
+                    if args[i] in {"-mass", "-cMass", "-geomNonlinear"}
+                ),
+                len(args),
+            )
+            if option_start == 6:
+                section = self.sections_by_id.get(int(args[4]))
+                if section is None or section["type"] != f"ElasticSection{suffix}":
+                    raise self._error(
+                        f"ElasticTimoshenkoBeam requires ElasticSection{suffix}",
+                        "element",
+                        args,
+                    )
+                params = section["params"].copy()
+                params["G"] = params.get("G") or 1.0
+                for axis in ("y", "z") if is_3d else ("y",):
+                    key = f"shear_rigidity_{axis}"
+                    params[key] = params.get(key) or params["G"] * params["A"]
+            elif option_start == 5 + len(properties):
+                params = dict(
+                    zip(properties, map(float, args[4 : option_start - 1]), strict=True)
+                )
+                params["shear_rigidity_y"] = params["G"] * params.pop("Avy")
+                if is_3d:
+                    params["shear_rigidity_z"] = params["G"] * params.pop("Avz")
+            else:
+                raise self._error(
+                    "ElasticTimoshenkoBeam requires a section tag or explicit properties",
+                    "element",
+                    args,
+                )
+            options = self._parse_beam_options(
+                tuple(arg for arg in args[option_start:] if arg != "-geomNonlinear"),
+                command_args=args,
+            )
+            transf_tag = int(args[option_start - 1])
+            geom = self.geom_transforms.get(transf_tag)
+            if geom is None:
+                raise self._error(
+                    f"geomTransf tag {transf_tag} not defined", "element", args
+                )
+            params["timoshenko"] = True
+            params["timoshenko_geom_nonlinear"] = (
+                "-geomNonlinear" in args[option_start:]
+            )
+            section_id = self._next_free_section_id()
+            self._upsert_section(
+                {"id": section_id, "type": f"ElasticSection{suffix}", "params": params},
+                generated=True,
+            )
+            element = {
+                "id": int(args[1]),
+                "type": f"elasticBeamColumn{suffix}",
+                "nodes": [int(args[2]), int(args[3])],
+                "section": section_id,
+                "geomTransf": geom.geom_type,
+            }
+            if geom.vecxz is not None:
+                element["vecxz"] = list(geom.vecxz)
+            element.update(options)
+            self.elements.append(element)
             return ""
         if element_type == "elasticBeamColumn":
             model = self._require_model("element", args)
@@ -5609,16 +7132,22 @@ class TclStrutBuilder:
             return ""
         if element_type in {
             "forceBeamColumn",
+            "elasticForceBeamColumn",
+            "mixedBeamColumn",
             "forceBeamColumnCBDI",
             "dispBeamColumn",
             "dispBeamColumnThermal",
         }:
             model = self._require_model("element", args)
             cbdi = element_type == "forceBeamColumnCBDI"
+            elastic_force = element_type == "elasticForceBeamColumn"
+            mixed = element_type == "mixedBeamColumn"
+            if elastic_force:
+                args = tuple("-cMass" if arg == "-cmass" else arg for arg in args)
             thermal = element_type == "dispBeamColumnThermal"
             output_type = (
                 "forceBeamColumn"
-                if cbdi
+                if cbdi or elastic_force or mixed
                 else "dispBeamColumn"
                 if thermal
                 else element_type
@@ -5630,7 +7159,45 @@ class TclStrutBuilder:
             integration_args = (
                 tuple(self.interp.tk.splitlist(args[5])) if len(args) >= 6 else ()
             )
-            if len(integration_args) == 3:
+            mixed_geom_nonlinear = mixed and "-geomNonlinear" in args
+            if mixed_geom_nonlinear:
+                args = tuple(arg for arg in args if arg != "-geomNonlinear")
+            mixed_rayleigh = True
+            if mixed and "-doRayleigh" in args:
+                index = args.index("-doRayleigh")
+                if index + 1 >= len(args):
+                    raise self._error(
+                        "mixedBeamColumn -doRayleigh requires a value", "element", args
+                    )
+                mixed_rayleigh = int(args[index + 1]) == 1
+                args = args[:index] + args[index + 2 :]
+            custom_quadrature: tuple[str, ...] = ()
+            nonuniform_sections: tuple[int, ...] = ()
+            integration_tag = (
+                int(args[5])
+                if len(integration_args) == 1
+                and integration_args[0].lstrip("-").isdigit()
+                else None
+            )
+            if integration_tag in self.beam_integrations and (
+                len(args) == 6 or args[6].startswith("-")
+            ):
+                transf_tag = int(args[4])
+                integration, points, custom_quadrature = self.beam_integrations[
+                    integration_tag
+                ]
+                section_id = points[0]
+                num_int_pts = len(points)
+                if custom_quadrature or any(tag != section_id for tag in points):
+                    if not mixed and not elastic_force:
+                        raise self._error(
+                            f"{element_type} requires uniform integration sections",
+                            "element",
+                            args,
+                        )
+                    nonuniform_sections = points
+                options = self._parse_beam_options(args[6:], command_args=args)
+            elif len(integration_args) == 3:
                 transf_tag = int(args[4])
                 integration, section, points = integration_args
                 section_id = int(section)
@@ -5656,7 +7223,23 @@ class TclStrutBuilder:
                 section_id = int(args[5])
                 transf_tag = int(args[6])
                 options = self._parse_beam_options(args[7:], command_args=args)
-            self._validate_beam_integration(output_type, integration, num_int_pts, args)
+            if mixed and not (
+                integration_tag in self.beam_integrations
+                and (len(args) == 6 or args[6].startswith("-"))
+            ):
+                raise self._error(
+                    "mixedBeamColumn requires a beamIntegration tag", "element", args
+                )
+            if mixed and num_int_pts > 10:
+                raise self._error(
+                    "mixedBeamColumn supports at most 10 integration points",
+                    "element",
+                    args,
+                )
+            if not custom_quadrature:
+                self._validate_beam_integration(
+                    output_type, integration, num_int_pts, args
+                )
             geom = self.geom_transforms.get(transf_tag)
             if geom is None:
                 raise self._error(
@@ -5664,6 +7247,114 @@ class TclStrutBuilder:
                 )
             ndim = int(model["ndm"])
             output_type = f"{output_type}{ndim}d"
+            if elastic_force and not nonuniform_sections:
+                source = self.sections_by_id.get(section_id)
+                if source is not None and source["type"] == f"FiberSection{ndim}d":
+                    nonuniform_sections = (section_id,) * num_int_pts
+            if nonuniform_sections:
+                point_sections = [
+                    self.sections_by_id.get(tag) for tag in nonuniform_sections
+                ]
+                if any(
+                    section is None
+                    or section["type"]
+                    not in {f"ElasticSection{ndim}d", f"FiberSection{ndim}d"}
+                    or (mixed and section["params"].get("shear_rigidity_y"))
+                    or (mixed and section["params"].get("shear_rigidity_z"))
+                    for section in point_sections
+                ):
+                    raise self._error(
+                        f"{element_type} section type is unsupported by its integration rule",
+                        "element",
+                        args,
+                    )
+                first = point_sections[0]["params"]
+                section_id = self._next_free_section_id()
+                params = {
+                    ("mixed_fiber" if mixed else "elastic_force"): True,
+                    "mixed_sections": list(nonuniform_sections),
+                    "mixed_geom_nonlinear": mixed_geom_nonlinear,
+                }
+                if custom_quadrature:
+                    rule, *quadrature_args = custom_quadrature
+                    node_i, node_j = (self.nodes[int(tag)] for tag in args[2:4])
+                    length = math.sqrt(
+                        sum(
+                            (node_j.get(axis, 0.0) - node_i.get(axis, 0.0)) ** 2
+                            for axis in ("x", "y", "z")
+                        )
+                    )
+                    try:
+                        xi, shifts, weights = custom_beam_quadrature(
+                            rule, tuple(quadrature_args), length
+                        )
+                    except (ValueError, IndexError, ArithmeticError) as exc:
+                        raise self._error(str(exc), "element", args) from exc
+                    params.update(
+                        mixed_point_locations=xi,
+                        mixed_point_shifts=shifts,
+                        mixed_point_weights=weights,
+                        mixed_quadrature_tcl=[
+                            rule,
+                            *[float(word) for word in quadrature_args],
+                        ],
+                    )
+                if ndim == 3:
+                    params.update(G=first.get("G", 0.0), J=first.get("J", 0.0))
+                self._upsert_section(
+                    {
+                        "id": section_id,
+                        "type": f"FiberSection{ndim}d",
+                        "params": params,
+                    },
+                    generated=True,
+                )
+                options.pop("cMass", None)
+            elif elastic_force or mixed:
+                sec = self.sections_by_id.get(section_id)
+                if sec is None or sec["type"] not in (
+                    {f"ElasticSection{ndim}d", f"FiberSection{ndim}d"}
+                    if mixed
+                    else {f"ElasticSection{ndim}d"}
+                ):
+                    raise self._error(
+                        f"{element_type} section type is unsupported",
+                        "element",
+                        args,
+                    )
+                if mixed and (
+                    sec["params"].get("shear_rigidity_y")
+                    or sec["params"].get("shear_rigidity_z")
+                ):
+                    raise self._error(
+                        "mixedBeamColumn requires an elastic section without shear",
+                        "element",
+                        args,
+                    )
+                section_id = self._next_free_section_id()
+                self._upsert_section(
+                    {
+                        "id": section_id,
+                        "type": sec["type"],
+                        "params": {
+                            **sec["params"],
+                            (
+                                "mixed_fiber"
+                                if mixed and sec["type"].startswith("Fiber")
+                                else "mixed_elastic"
+                                if mixed
+                                else "elastic_force"
+                            ): True,
+                            **(
+                                {"mixed_geom_nonlinear": True}
+                                if mixed_geom_nonlinear
+                                else {}
+                            ),
+                        },
+                    },
+                    generated=True,
+                )
+                options.pop("cMass", None)
             element = {
                 "id": int(args[1]),
                 "type": output_type,
@@ -5673,6 +7364,8 @@ class TclStrutBuilder:
                 "integration": integration,
                 "num_int_pts": num_int_pts,
             }
+            if mixed and not mixed_rayleigh:
+                element["doRayleigh"] = False
             if ndim == 3 and geom.vecxz is not None:
                 element["vecxz"] = list(geom.vecxz)
             # The legacy OpenSees Tcl builder constructs ForceBeamColumn3d
@@ -5684,16 +7377,6 @@ class TclStrutBuilder:
             element.update(options)
             self.elements.append(element)
             return ""
-        if element_type == "fTruss":
-            model = self._require_model("element", args)
-            if model != {"ndm": 2, "ndf": 2} or len(args) != 6:
-                raise self._error(
-                    "fTruss expects tag iNode jNode A E in a 2D/2DOF model",
-                    "element",
-                    args,
-                )
-            material_id = self._register_material(float(args[5]))
-            return self._cmd_element("truss", *args[1:5], str(material_id))
         if element_type in {"truss", "corotTruss"}:
             if len(args) == 6:
                 area = float(args[4])
@@ -5714,6 +7397,79 @@ class TclStrutBuilder:
                     "nodes": [int(args[2]), int(args[3])],
                     "area": area,
                     "material": material_id,
+                }
+            )
+            return ""
+        if element_type == "SSPquadUP":
+            if len(args) < 14:
+                raise self._error(
+                    "SSPquadUP expects id, four nodes, material, thickness, fluid bulk modulus, "
+                    "fluid density, two permeabilities, void ratio, and stabilization",
+                    "element",
+                    args,
+                )
+            fields = (
+                "thickness",
+                "fluid_bulk",
+                "fluid_density",
+                "perm_x",
+                "perm_y",
+                "void_ratio",
+                "stabilization",
+            )
+            options = (
+                "body_x",
+                "body_y",
+                "pressure_upper",
+                "pressure_lower",
+                "pressure_left",
+                "pressure_right",
+            )
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": element_type,
+                    "nodes": [int(value) for value in args[2:6]],
+                    "material": int(args[6]),
+                    **dict(zip(fields, map(float, args[7:14]))),
+                    **(
+                        dict(zip(options, map(float, args[14:])))
+                        if len(args) in {16, 20}
+                        else {}
+                    ),
+                }
+            )
+            return ""
+        if element_type in {"brickUP", "bbarBrickUP", "20_8_BrickUP"}:
+            nodes = 20 if element_type == "20_8_BrickUP" else 8
+            material_index = nodes + 2
+            end = material_index + 6
+            if len(args) < end:
+                raise self._error(
+                    f"{element_type} expects id, {nodes} nodes, material, fluid bulk, fluid density, "
+                    "three permeabilities, and optional body accelerations",
+                    "element",
+                    args,
+                )
+            fields = ("fluid_bulk", "fluid_density", "perm_x", "perm_y", "perm_z")
+            options = args[end:]
+            lumped = "-lumped" in options
+            if nodes == 20 and lumped:
+                raise self._error(
+                    "20_8_BrickUP requires consistent mass", "element", args
+                )
+            factors = [value for value in options if value != "-lumped"]
+            self.elements.append(
+                {
+                    "id": int(args[1]),
+                    "type": element_type,
+                    "nodes": list(map(int, args[2:material_index])),
+                    "material": int(args[material_index]),
+                    **dict(zip(fields, map(float, args[material_index + 1 : end]))),
+                    **dict(
+                        zip(("body_x", "body_y", "body_z"), map(float, factors[:3]))
+                    ),
+                    "lumped_mass": lumped,
                 }
             )
             return ""
@@ -5747,7 +7503,7 @@ class TclStrutBuilder:
                 }
             )
             return ""
-        if element_type in {"quadUP", "9_4_QuadUP"}:
+        if element_type in {"quadUP", "9_4_QuadUP", "bbarQuadUP"}:
             node_count = 9 if element_type == "9_4_QuadUP" else 4
             required = node_count + 8
             options = ("body_x", "body_y")
@@ -5802,14 +7558,31 @@ class TclStrutBuilder:
             self.elements.append(element)
             return ""
         if element_type == "zeroLengthSection":
-            self.elements.append(
-                {
-                    "id": int(args[1]),
-                    "type": "zeroLengthSection",
-                    "nodes": [int(args[2]), int(args[3])],
-                    "section": int(args[4]),
-                }
-            )
+            element = {
+                "id": int(args[1]),
+                "type": "zeroLengthSection",
+                "nodes": [int(args[2]), int(args[3])],
+                "section": int(args[4]),
+            }
+            index = 5
+            while index < len(args):
+                if args[index] == "-orient":
+                    size = 6
+                    if index + size >= len(args):
+                        raise self._error(
+                            "zeroLengthSection orientation is incomplete",
+                            "element",
+                            args,
+                        )
+                    values = list(map(float, args[index + 1 : index + 1 + size]))
+                    element["orient"] = {"x": values[:3], "y": values[3:]}
+                    index += size + 1
+                elif args[index] == "-doRayleigh" and index + 1 < len(args):
+                    element["doRayleigh"] = bool(int(args[index + 1]))
+                    index += 2
+                else:
+                    index += 1
+            self.elements.append(element)
             return ""
         if element_type == "twoNodeLink":
             model = self._require_model("element", args)
@@ -5927,14 +7700,22 @@ class TclStrutBuilder:
             "ShellDKGT",
             "ShellDKGQ",
             "ShellNLDKGQ",
+            "ShellNLDKGT",
+            "ShellMITC9",
+            "ASDShellT3",
             "ASDShellQ4",
         }:
             model = self._require_model("element", args)
             if int(model["ndm"]) != 3 or int(model["ndf"]) != 6:
                 raise self._error("shell requires ndm=3 and ndf=6", "element", args)
-            node_count = 3 if element_type == "ShellDKGT" else 4
+            node_count = (
+                3 if element_type in {"ShellDKGT", "ShellNLDKGT", "ASDShellT3"} else 4
+            )
+            if element_type == "ShellMITC9":
+                node_count = 9
             if len(args) < node_count + 3 or (
-                len(args) > node_count + 3 and element_type != "ASDShellQ4"
+                len(args) > node_count + 3
+                and element_type not in {"ASDShellQ4", "ASDShellT3"}
             ):
                 raise self._error(
                     f"{element_type} expects an id, {node_count} nodes and a section tag",
@@ -5955,14 +7736,41 @@ class TclStrutBuilder:
                 flag = args[i]
                 if flag in {"-corotational", "-Corotational"}:
                     element["geomTransf"] = "Corotational"
-                elif flag == "-noeas":
+                elif element_type == "ASDShellT3" and flag == "-reducedIntegration":
+                    element["reduced_integration"] = True
+                elif element_type == "ASDShellT3" and flag == "-drillingNL":
+                    element["nonlinear_drilling"] = True
+                elif (
+                    element_type == "ASDShellT3"
+                    and flag == "-damp"
+                    and i + 1 < len(args)
+                ):
+                    i += 1
+                    damping = int(args[i])
+                    if damping not in self.dampings:
+                        raise self._error(
+                            "ASDShellT3 damping tag not found", "element", args
+                        )
+                    element["damp"] = damping
+                elif (
+                    element_type == "ASDShellT3"
+                    and flag == "-local"
+                    and i + 3 < len(args)
+                ):
+                    element["local_x"] = [float(value) for value in args[i + 1 : i + 4]]
+                    i += 3
+                elif flag == "-noeas" and element_type == "ASDShellQ4":
                     element["eas"] = False
-                elif flag == "-drillingStab" and i + 1 < len(args):
+                elif (
+                    flag == "-drillingStab"
+                    and element_type == "ASDShellQ4"
+                    and i + 1 < len(args)
+                ):
                     i += 1
                     element["drilling_stab"] = min(1.0, max(0.0, float(args[i])))
                 else:
                     raise self._error(
-                        f"unsupported ASDShellQ4 option `{flag}`", "element", args
+                        f"unsupported {element_type} option `{flag}`", "element", args
                     )
                 i += 1
             self.elements.append(element)
@@ -6512,7 +8320,18 @@ class TclStrutBuilder:
                     "reaction": "node_reaction",
                 }[kind]
                 for node_id in nodes:
-                    if node_id not in self.nodes:
+                    joint_center = any(
+                        element["type"] == "Joint2D"
+                        and element["center_node"] == node_id
+                        for element in self.elements
+                    )
+                    if joint_center and any(dof > 3 for dof in dofs):
+                        raise self._error(
+                            "Joint2D center node recorders support DOFs 1 through 3",
+                            "recorder",
+                            args,
+                        )
+                    if node_id not in self.nodes and not joint_center:
                         continue
                     recorder = {
                         "type": rec_type,
@@ -6627,10 +8446,139 @@ class TclStrutBuilder:
                     "Element recorder response is required", "recorder", args
                 )
             kind = remainder[0]
+            if (
+                kind == "material"
+                and elements
+                and all(element_by_id[e]["type"] == "zeroLengthND" for e in elements)
+            ):
+                if len(remainder) not in {2, 3}:
+                    raise self._error(
+                        "zeroLengthND material recorder requires a response",
+                        "recorder",
+                        args,
+                    )
+                material_response = remainder[1]
+                if material_response == "Tangent":
+                    material_response = "tangent"
+                for element in elements:
+                    recorder = {
+                        "type": "continuum_response",
+                        "elements": [element],
+                        "response": "material",
+                        "output": output,
+                        "raw_path": raw_file,
+                        "include_time": include_time,
+                        **sampling,
+                        "material_response": material_response,
+                    }
+                    if len(remainder) == 3:
+                        recorder["stress_components"] = int(remainder[2])
+                    if "precision" in options:
+                        recorder["precision"] = options["precision"]
+                    self._append_recorder(recorder)
+                return ""
             if elements and all(
-                element_by_id[elem]["type"] == "shell" for elem in elements
+                element_by_id[e]["type"] == "Joint2D" for e in elements
+            ):
+                joint_response = _JOINT2D_RESPONSES.get(kind.lstrip("-"))
+                if joint_response:
+                    for element in elements:
+                        recorder = {
+                            "type": "continuum_response",
+                            "elements": [element],
+                            "response": joint_response,
+                            "output": output,
+                            "raw_path": raw_file,
+                            "include_time": include_time,
+                            **sampling,
+                        }
+                        if joint_response == "spring":
+                            if len(remainder) != 3:
+                                raise self._error(
+                                    "Joint2D spring recorder requires a spring and response",
+                                    "recorder",
+                                    args,
+                                )
+                            recorder["component"] = int(remainder[1])
+                            recorder["material_response"] = remainder[2]
+                        if "precision" in options:
+                            recorder["precision"] = options["precision"]
+                        self._append_recorder(recorder)
+                    return ""
+            if elements and all(
+                element_by_id[e]["type"] == "beamColumnJoint" for e in elements
+            ):
+                joint_response = _BEAM_COLUMN_JOINT_RESPONSES.get(kind.lower())
+                component = None
+                if kind.lower() in _BEAM_COLUMN_JOINT_SPRINGS:
+                    joint_response = kind
+                    component = _BEAM_COLUMN_JOINT_SPRINGS.index(kind.lower()) + 1
+                    if len(remainder) != 2:
+                        raise self._error(
+                            "beamColumnJoint spring recorder requires a material response",
+                            "recorder",
+                            args,
+                        )
+                if joint_response:
+                    for element in elements:
+                        recorder = {
+                            "type": "continuum_response",
+                            "elements": [element],
+                            "response": joint_response,
+                            "output": output,
+                            "raw_path": raw_file,
+                            "include_time": include_time,
+                            **sampling,
+                        }
+                        if component is not None:
+                            recorder["component"] = component
+                            recorder["material_response"] = remainder[1]
+                        if "precision" in options:
+                            recorder["precision"] = options["precision"]
+                        self._append_recorder(recorder)
+                    return ""
+
+            if elements and all(
+                element_by_id[elem]["type"] in _ASD_BOUNDARY_ELEMENTS
+                for elem in elements
+            ):
+                response = kind
+                if (
+                    len(remainder) == 3
+                    and kind in {"material", "integrPoint"}
+                    and remainder[1] == "1"
+                ):
+                    response = remainder[2]
+                if response in _ASD_BOUNDARY_PARAMETERS | {"E"}:
+                    for elem_id in elements:
+                        self._append_recorder(
+                            {
+                                "type": "asd_response",
+                                "elements": [elem_id],
+                                "response": response,
+                                "output": output,
+                                "raw_path": raw_file,
+                                "include_time": include_time,
+                                **sampling,
+                            }
+                        )
+                    return
+            if elements and all(
+                element_by_id[elem]["type"]
+                in {
+                    "shell",
+                    "ShellMITC9",
+                    "ShellDKGT",
+                    "ShellDKGQ",
+                    "ShellNLDKGT",
+                    "ShellNLDKGQ",
+                    "ASDShellT3",
+                    "ASDShellQ4",
+                }
+                for elem in elements
             ):
                 point = 0
+                fiber = 0
                 response = kind
                 if (
                     kind in {"material", "Material", "section"}
@@ -6639,14 +8587,47 @@ class TclStrutBuilder:
                     in {"force", "forces", "deformation", "deformations"}
                 ):
                     point = int(remainder[1])
-                    if not 1 <= point <= 4:
+                    if any(
+                        not 1
+                        <= point
+                        <= {
+                            "ShellMITC9": 9,
+                            "ASDShellT3": 3,
+                        }.get(element_by_id[elem]["type"], 4)
+                        for elem in elements
+                    ):
                         raise self._error(
-                            "invalid ShellMITC4 Gauss point", "recorder", args
+                            "invalid shell recorder integration point", "recorder", args
                         )
                     response = (
                         "stresses" if remainder[2] in {"force", "forces"} else "strains"
                     )
+                if (
+                    kind in {"material", "Material", "section"}
+                    and len(remainder) == 5
+                    and remainder[2] in {"fiber", "Fiber"}
+                    and remainder[4] in {"stress", "strain"}
+                ):
+                    point = int(remainder[1])
+                    fiber = int(remainder[3])
+                    if point < 1 or fiber < 1:
+                        raise self._error(
+                            "shell section and fiber indices must be positive",
+                            "recorder",
+                            args,
+                        )
+                    response = remainder[4] + (
+                        "es" if remainder[4] == "stress" else "s"
+                    )
                 if response in {"stresses", "strains"}:
+                    if point == 0 and any(
+                        element_by_id[elem]["type"] == "ShellMITC9" for elem in elements
+                    ):
+                        raise self._error(
+                            "ShellMITC9 requires a point-specific section recorder",
+                            "recorder",
+                            args,
+                        )
                     for elem_id in elements:
                         self._append_recorder(
                             {
@@ -6655,6 +8636,7 @@ class TclStrutBuilder:
                                 else "quad_strain",
                                 "elements": [elem_id],
                                 "integration_point": point,
+                                **({"shell_fiber": fiber} if fiber else {}),
                                 "output": output,
                                 "raw_path": raw_file,
                                 "include_time": include_time,
@@ -6662,22 +8644,67 @@ class TclStrutBuilder:
                             }
                         )
                     return ""
-            if kind in {"stress", "stresses", "strain", "strains"} and all(
-                element_by_id[elem]["type"] in {"SSPbrickUP", "SSPquad"}
+            if kind in {"stress2D3", "strain2D3"} and all(
+                element_by_id[elem]["type"] == "SSPquadUP" for elem in elements
+            ):
+                remainder = (
+                    ("material", "1", "stress", "3")
+                    if kind == "stress2D3"
+                    else ("material", "1", "strain")
+                )
+                kind = "material"
+            if kind in {"stress", "stresses", "strain", "strains", "pressure"} and all(
+                element_by_id[elem]["type"]
+                in {"SSPbrick", "SSPbrickUP", "SSPquad", "SSPquadUP"}
                 for elem in elements
             ):
                 remainder = ("material", "1", *remainder)
                 kind = "material"
-            if kind in {"material", "integrPoint"} and len(remainder) in {3, 4}:
+            if kind in {"material", "integrPoint"} and len(remainder) >= 3:
                 point = int(remainder[1])
                 response = remainder[2]
-                if point < 1 or response not in {
-                    "stress",
-                    "stresses",
-                    "strain",
-                    "strains",
-                    "state",
-                }:
+                asd_responses = {
+                    "damage",
+                    "equivalentPlasticStrain",
+                    "equivalentTotalStrain",
+                    "crackWidth",
+                    "crackPattern",
+                    "crushPattern",
+                    "crackInfo",
+                    "crushInfo",
+                    "crackStrain",
+                    "crushStrain",
+                    "implexError",
+                    "time",
+                }
+                asd_aliases = {
+                    name[0].upper() + name[1:]: name for name in asd_responses
+                }
+                asd_aliases.update({"cw": "crackWidth"})
+                response = asd_aliases.get(response, response)
+                asd_response = response in asd_responses or response in {
+                    "Te",
+                    "Ts",
+                    "Tq",
+                    "Ce",
+                    "Cs",
+                    "Cq",
+                }
+                if point < 1 or (
+                    not asd_response
+                    and (
+                        len(remainder) > 4
+                        or response
+                        not in {
+                            "stress",
+                            "stresses",
+                            "strain",
+                            "strains",
+                            "state",
+                            "pressure",
+                        }
+                    )
+                ):
                     raise self._error(
                         "unsupported solid material recorder response", "recorder", args
                     )
@@ -6685,7 +8712,9 @@ class TclStrutBuilder:
                     "quad_stress"
                     if response in {"stress", "stresses"}
                     else "quad_state"
-                    if response == "state"
+                    if response == "state" or asd_response
+                    else "quad_pressure"
+                    if response == "pressure"
                     else "quad_strain"
                 )
                 for elem_id in elements:
@@ -6706,12 +8735,73 @@ class TclStrutBuilder:
                         "include_time": include_time,
                     }
                     recorder.update(sampling)
+                    if "precision" in options:
+                        recorder["precision"] = options["precision"]
                     if len(remainder) == 4 and typ == "quad_stress":
                         recorder["stress_components"] = int(remainder[3])
+                    if asd_response:
+                        recorder["response"] = response
+                        if (
+                            response in {"crackInfo", "crushInfo"}
+                            and len(remainder) == 6
+                        ):
+                            recorder["response_args"] = list(map(float, remainder[3:]))
+                        elif (
+                            response in {"crackStrain", "crushStrain"}
+                            and len(remainder) == 5
+                            and remainder[3] == "-lchRef"
+                        ):
+                            recorder["response_args"] = [float(remainder[4])]
+                        elif response in {
+                            "damage",
+                            "equivalentPlasticStrain",
+                            "equivalentTotalStrain",
+                            "crackWidth",
+                        } and remainder[3:] == ("-avg",):
+                            recorder["average"] = True
+                        elif (
+                            response
+                            in {"crackInfo", "crushInfo", "crackStrain", "crushStrain"}
+                            or len(remainder) != 3
+                        ):
+                            raise self._error(
+                                "invalid ASDConcrete3D recorder arguments",
+                                "recorder",
+                                args,
+                            )
                     self._append_recorder(recorder)
                 return ""
+            if kind.lower() in {
+                "curvature",
+                "fiber_strain",
+                "fiber_stress_concrete",
+                "fiber_stress_steel",
+                "shear_force_deformation",
+                "sheardef",
+            } and all(
+                element_by_id[elem_id]["type"] == "MVLEM_3D" for elem_id in elements
+            ):
+                for elem_id in elements:
+                    self._append_recorder(
+                        {
+                            "type": "mvlem_wall_response",
+                            "elements": [elem_id],
+                            "response": kind.lower(),
+                            "output": output,
+                            "raw_path": raw_file,
+                            "include_time": include_time,
+                            **sampling,
+                            **(
+                                {"precision": options["precision"]}
+                                if "precision" in options
+                                else {}
+                            ),
+                        }
+                    )
+                return ""
             if kind.lower() in {"rcpanel", "rc_panel", "sheardef", "curvature"} and all(
-                element_by_id[elem_id]["type"] == "SFI_MVLEM" for elem_id in elements
+                element_by_id[elem_id]["type"] in {"SFI_MVLEM", "SFI_MVLEM_3D"}
+                for elem_id in elements
             ):
                 response = kind.lower()
                 panel = 1
@@ -6733,6 +8823,11 @@ class TclStrutBuilder:
                             "raw_path": raw_file,
                             "include_time": include_time,
                             **sampling,
+                            **(
+                                {"precision": options["precision"]}
+                                if "precision" in options
+                                else {}
+                            ),
                         }
                     )
                 return ""
@@ -6766,9 +8861,51 @@ class TclStrutBuilder:
                     "recorder",
                     args,
                 )
-            elif kind in {"force", "forces", "globalForce", "globalForces"}:
+            elif kind in {"reaction", "reactions"} and all(
+                element_by_id[tag]["type"] == "PileToe3D" for tag in elements
+            ):
                 rec_type = "element_force"
+            elif kind in {
+                "force",
+                "forces",
+                "forceG",
+                "forcesG",
+                "globalForce",
+                "globalForces",
+            }:
+                rec_type = "element_force"
+            elif kind in {"forceL", "forcesL", "localForce", "localForces"} and any(
+                element_by_id[elem_id]["type"] == "MVLEM_3D" for elem_id in elements
+            ):
+                raise self._error(
+                    "MVLEM_3D local force recorder is unsupported", "recorder", args
+                )
             elif kind in {"localForce", "localForces"}:
+                rec_type = "element_local_force"
+            elif kind in {"pressure", "gap", "stiff", "stiffness"} and all(
+                element_by_id[tag]["type"]
+                in {"zeroLengthContactNTS2D", "zeroLengthInterface2D"}
+                for tag in elements
+            ):
+                rec_type = "element_local_force"
+            elif kind in {
+                "localForceImplex",
+                "localForcesImplex",
+                "localDisplacement",
+                "localDispJump",
+                "displacement",
+                "dispJump",
+                "slip",
+                "slipMultiplier",
+                "normalContactForce",
+                "NormalContactForce",
+                "tangentialContactForce",
+                "TangentialContactForce",
+                "cres",
+            } and all(
+                element_by_id[tag]["type"] == "zeroLengthContactASDimplex"
+                for tag in elements
+            ):
                 rec_type = "element_local_force"
             elif (
                 kind == "axialForce" or tuple(remainder) == ("material", "stress")
@@ -6809,16 +8946,14 @@ class TclStrutBuilder:
             elif kind == "plasticRotation":
                 return
             elif kind == "section":
-                if any(
-                    element_by_id[e].get("_uniform_elastic_hinge_3d") for e in elements
+                if len(remainder) == 2 and all(
+                    element_by_id[e]["type"] == "zeroLengthSection" for e in elements
                 ):
-                    raise self._error(
-                        "3D beamWithHinges section recorders are unsupported",
-                        "recorder",
-                        args,
-                    )
-                section_idx = int(remainder[1])
-                response = remainder[2]
+                    section_idx = 1
+                    response = remainder[1]
+                else:
+                    section_idx = int(remainder[1])
+                    response = remainder[2]
                 if response == "fiber":
                     return ""
                 if response in {"force", "forces"}:
@@ -6832,11 +8967,21 @@ class TclStrutBuilder:
                         args,
                     )
                 for elem_id in elements:
+                    solver_section = section_idx
+                    if element_by_id[elem_id].get("_uniform_elastic_hinge_3d"):
+                        if section_idx not in (1, 6):
+                            raise self._error(
+                                "3D beamWithHinges recorders support end sections 1 and 6",
+                                "recorder",
+                                args,
+                            )
+                        # The uniform elastic replacement uses three Lobatto points.
+                        solver_section = 1 if section_idx == 1 else 3
                     self._append_recorder(
                         {
                             "type": rec_type,
                             "elements": [elem_id],
-                            "section": section_idx,
+                            "section": solver_section,
                             "output": output,
                             "raw_path": raw_file,
                             "include_time": include_time,
@@ -6857,11 +9002,21 @@ class TclStrutBuilder:
                     "include_time": include_time,
                     **sampling,
                 }
+                if rec_type == "element_force" and kind in {"reaction", "reactions"}:
+                    recorder["response"] = kind
                 if rec_type == "element_basic_force" and kind in {
                     "axialForce",
                     "material",
                 }:
                     recorder["truss_response"] = kind
+                if rec_type == "element_local_force" and element_by_id[elem_id][
+                    "type"
+                ] in {
+                    "zeroLengthContactASDimplex",
+                    "zeroLengthContactNTS2D",
+                    "zeroLengthInterface2D",
+                }:
+                    recorder["response"] = kind
                 if elem_dofs:
                     recorder["dofs"] = list(elem_dofs)
                 if "precision" in options:
@@ -6877,7 +9032,15 @@ class TclStrutBuilder:
 
         if recorder_type == "EnvelopeElement":
             known_elements = {int(element["id"]) for element in self.elements}
-            if not remainder or remainder[0] not in {"force", "forces", "localForce"}:
+            if not remainder or remainder[0] not in {
+                "force",
+                "forces",
+                "forceG",
+                "forcesG",
+                "globalForce",
+                "globalForces",
+                "localForce",
+            }:
                 raise self._error(
                     "unsupported EnvelopeElement response", "recorder", args
                 )
@@ -7566,14 +9729,36 @@ class TclStrutBuilder:
                 "3D beamWithHinges currently supports nodal loads", "eleLoad", args
             )
         load_type = args[idx + 1]
-        if load_type not in {"-beamUniform", "-beamThermal"}:
+        if load_type == "-LysmerVelocityLoader" and all(
+            any(
+                element["id"] == tag and element["type"] == "LysmerTriangle"
+                for element in self.elements
+            )
+            for tag in elements
+        ):
+            # This load spelling is accepted without creating a load by the pinned Tcl parser.
+            return ""
+        if load_type == "-SelfWeight":
+            load_type = "-selfWeight"
+        if load_type not in {
+            "-beamUniform",
+            "-beamPoint",
+            "-beamThermal",
+            "-selfWeight",
+        }:
             raise self._error(
                 f"unsupported eleLoad type `{load_type}`", "eleLoad", args
             )
         values = [float(value) for value in args[idx + 2 :]]
         model = self._require_model("eleLoad", args)
         payload: dict[str, Any] = {"type": load_type[1:]}
-        if load_type == "-beamThermal":
+        if load_type == "-selfWeight":
+            if len(values) not in {2, 3}:
+                raise self._error(
+                    "selfWeight expects xFactor yFactor ?zFactor?", "eleLoad", args
+                )
+            payload.update(zip(("factor_x", "factor_y", "factor_z"), values))
+        elif load_type == "-beamThermal":
             if model["ndm"] != 2 or len(values) not in {4, 10, 18}:
                 raise self._error(
                     "beamThermal expects 2, 5, or 9 temperature/location pairs in 2D",
@@ -7587,6 +9772,16 @@ class TclStrutBuilder:
                     "beamThermal locations must increase", "eleLoad", args
                 )
             payload.update(temperatures=temperatures, locations=locations)
+        elif load_type == "-beamPoint":
+            components = (
+                ("py", "pz", "x", "px") if model["ndm"] == 3 else ("py", "x", "px")
+            )
+            if len(values) not in {len(components) - 1, len(components)}:
+                syntax = "Py Pz x ?Px?" if model["ndm"] == 3 else "Py x ?Px?"
+                raise self._error(f"beamPoint expects `{syntax}`", "eleLoad", args)
+            payload.update(zip(components, values))
+            if not 0.0 <= payload["x"] <= 1.0:
+                raise self._error("beamPoint x must be in [0, 1]", "eleLoad", args)
         else:
             components = ("wy", "wz", "wx") if model["ndm"] == 3 else ("wy", "wx")
             if len(values) not in {len(components) - 1, len(components)}:
@@ -7767,6 +9962,7 @@ class TclStrutBuilder:
                 )
 
     def _cmd_integrator(self, *args: str) -> str:
+        self.preserve_newmark_on_initial_state_reset = False
         if not args:
             raise self._error("integrator type is required", "integrator", args)
         self.load_control_has_run = False
@@ -7957,6 +10153,7 @@ class TclStrutBuilder:
         raise self._error(f"unsupported integrator `{args[0]}`", "integrator", args)
 
     def _cmd_analysis(self, *args: str) -> str:
+        self.preserve_newmark_on_initial_state_reset = False
         if len(args) != 1 or args[0] not in {"Static", "Transient"}:
             raise self._error("analysis must be Static or Transient", "analysis", args)
         self.analysis_type = args[0]
@@ -8109,6 +10306,7 @@ class TclStrutBuilder:
         return None
 
     def _cmd_analyze(self, *args: str) -> str:
+        self.analyze_calls += 1
         if self.analysis_type is None:
             if not self.transient_eigen_initialized or len(args) != 2:
                 raise self._error(
@@ -8287,6 +10485,13 @@ class TclStrutBuilder:
                 return "-2"
             if (
                 self.integrator["type"] in _BATCH_CONTINUATION_INTEGRATORS
+                or (
+                    self.integrator["type"] == "DisplacementControl"
+                    and any(
+                        material["type"] in {"CycLiqCP", "CycLiqCPSP"}
+                        for material in self.materials_by_id.values()
+                    )
+                )
                 or self.integrator.get("signed_bounds")
                 or self.integrator.get("initial_tangent")
             ):
@@ -8478,18 +10683,52 @@ class TclStrutBuilder:
                 {"node": node, "dof": dof, **response}
                 for (node, dof), response in self.prescribed_pressures.items()
             ]
+        if self.bounding_cam_clay_stage is not None:
+            stage["bounding_cam_clay_stage"] = self.bounding_cam_clay_stage
+        if self.cyc_liq_cp_stage is not None:
+            stage["cyc_liq_cp_stage"] = self.cyc_liq_cp_stage
+        if self.cyc_liq_cpsp_stage is not None:
+            stage["cyc_liq_cpsp_stage"] = self.cyc_liq_cpsp_stage
+        if self.j2_cyclic_bounding_surface_stage is not None:
+            stage["j2_cyclic_bounding_surface_stage"] = (
+                self.j2_cyclic_bounding_surface_stage
+            )
+        if self.soil_parameter_updates:
+            stage["soil_parameter_updates"] = self.soil_parameter_updates
+            self.soil_parameter_updates = []
+        if self.nd_material_parameters:
+            stage["nd_material_parameters"] = self.nd_material_parameters
+            self.nd_material_parameters = []
         if self.permeability_updates:
             stage["permeability_updates"] = [
                 {"element": elem, "axis": axis, "value": value}
                 for (elem, axis), value in self.permeability_updates.items()
             ]
             self.permeability_updates.clear()
+        if self.quad_up_parameter_updates:
+            stage["quad_up_parameter_updates"] = [
+                {"element": elem, "parameter": name, "value": value}
+                for (elem, name), value in self.quad_up_parameter_updates.items()
+            ]
+            self.quad_up_parameter_updates.clear()
+        if self.asd_boundary_updates:
+            stage["asd_boundary_updates"] = self.asd_boundary_updates
+            self.asd_boundary_updates = []
+        if self.lysmer_updates:
+            stage["lysmer_updates"] = [
+                {"element": elem, "parameter": name, "value": value}
+                for (elem, name), value in self.lysmer_updates.items()
+            ]
+            self.lysmer_updates.clear()
         if self.pending_recorders:
             stage["sample_before"] = self.pending_recorders
             self.pending_recorders = []
         if self.pending_initial_state_reset is not None:
             stage["initial_state_reset"] = self.pending_initial_state_reset
+            if self.preserve_newmark_on_initial_state_reset:
+                stage["preserve_newmark_on_initial_state_reset"] = True
             self.pending_initial_state_reset = None
+            self.preserve_newmark_on_initial_state_reset = False
         if self.pending_node_removals:
             stage["remove_nodes"] = self.pending_node_removals
             self.pending_node_removals = []
@@ -8525,8 +10764,42 @@ class TclStrutBuilder:
                 self.node_displacements.get((node_id, dof), 0.0)
                 for dof in range(1, model["ndf"] + 1)
             ]
-            return " ".join(str(value) for value in values)
-        return str(self.node_displacements.get((node_id, int(args[1])), 0.0))
+            result = " ".join(str(value) for value in values)
+        else:
+            result = str(self.node_displacements.get((node_id, int(args[1])), 0.0))
+        self._check_stale_response("nodeDisp", args, result)
+        return result
+
+    def _check_stale_response(
+        self, command: str, args: tuple[str, ...], result: str
+    ) -> None:
+        """Stop a loop that waits on a response static conversion cannot give."""
+        if self.max_stale_response_queries is None:
+            return
+        key = (command, *args)
+        previous = self.last_response_queries.get(key)
+        self.last_response_queries[key] = (self.analyze_calls, result)
+        if previous is None:
+            return
+        previous_calls, previous_result = previous
+        if previous_calls == self.analyze_calls or previous_result != result:
+            return
+        self.stale_response_queries += 1
+        if self.stale_response_queries <= self.max_stale_response_queries:
+            return
+        error = self._error(
+            f"`{command}` returned an unchanged stubbed value across "
+            f"{self.max_stale_response_queries} analyze calls; the script "
+            "likely loops on a solver response, so it needs the live Tcl runner",
+            command,
+            args,
+        )
+        self.stop_error = error
+        # A plain Tcl error could be swallowed by `catch` and keep the loop
+        # going; unwinding ends the whole evaluation. `interp` itself is
+        # renamed away by _restrict_command_surface.
+        self.interp.tk.call("::strut::_disabled_interp", "cancel", "-unwind")
+        raise error
 
     def _cmd_node_reaction(self, *args: str) -> str:
         model = self._require_model("nodeReaction", args)
@@ -8555,45 +10828,280 @@ class TclStrutBuilder:
         return ""
 
     def _cmd_parameter(self, *args: str) -> str:
-        if len(args) != 4 or args[1] != "element" or args[3] not in {"hPerm", "vPerm"}:
+        if (
+            len(args) != 4
+            or args[1] != "element"
+            or args[3]
+            not in {"hPerm", "vPerm", "xPerm", "yPerm", "zPerm"}
+            | _SSP_QUAD_UP_PARAMETERS
+            | _BBAR_QUAD_UP_PARAMETERS
+            | _LYSMER_PARAMETERS
+            | _ASD_BOUNDARY_PARAMETERS
+        ):
             raise self._error(
-                "parameter expects tag element elementTag hPerm|vPerm",
+                "parameter expects tag element elementTag followed by a supported element parameter",
                 "parameter",
                 args,
             )
         tag, element = int(args[0]), int(args[2])
-        if tag in self.permeability_parameters:
+        if tag in self.element_parameters:
             raise self._error(f"duplicate parameter {tag}", "parameter", args)
         elem_type = next(
             (elem["type"] for elem in self.elements if elem["id"] == element), None
         )
-        if elem_type not in {"quadUP", "9_4_QuadUP"}:
+        if elem_type in _ASD_BOUNDARY_ELEMENTS:
+            if args[3] not in _ASD_BOUNDARY_PARAMETERS:
+                raise self._error(
+                    f"element {element} has no {args[3]} parameter", "parameter", args
+                )
+            self.element_parameters[tag] = element, args[3]
+            return str(tag)
+        if elem_type == "LysmerTriangle":
+            if args[3] not in _LYSMER_PARAMETERS:
+                raise self._error(
+                    f"element {element} has no {args[3]} parameter", "parameter", args
+                )
+            self.element_parameters[tag] = element, args[3]
+            return str(tag)
+        if elem_type not in {
+            "quadUP",
+            "9_4_QuadUP",
+            "SSPquadUP",
+            "brickUP",
+            "bbarBrickUP",
+            "20_8_BrickUP",
+            "bbarQuadUP",
+        }:
             raise self._error(
                 f"element {element} has no permeability parameter", "parameter", args
             )
-        self.permeability_parameters[tag] = element, "x" if args[3] == "hPerm" else "y"
+        name = args[3]
+        if name in _SSP_QUAD_UP_PARAMETERS and elem_type != "SSPquadUP":
+            raise self._error(
+                f"element {element} has no {name} parameter", "parameter", args
+            )
+        if name in _BBAR_QUAD_UP_PARAMETERS and elem_type != "bbarQuadUP":
+            raise self._error(
+                f"element {element} has no {name} parameter", "parameter", args
+            )
+        if name in {"xPerm", "yPerm", "zPerm"} and elem_type != "brickUP":
+            raise self._error(
+                f"element {element} has no {name} parameter", "parameter", args
+            )
+        axis = {"hPerm": "x", "vPerm": "y"}.get(name, name)
+        if elem_type == "brickUP":
+            axis = {
+                "hPerm": "x",
+                "vPerm": "yz",
+                "xPerm": "x",
+                "yPerm": "y",
+                "zPerm": "y",
+            }[name]
+        if elem_type in {"bbarBrickUP", "20_8_BrickUP"}:
+            axis = {"hPerm": "x", "vPerm": "yz"}[name]
+        self.element_parameters[tag] = element, axis
         return str(tag)
 
     def _cmd_update_parameter(self, *args: str) -> str:
-        if len(args) != 2 or int(args[0]) not in self.permeability_parameters:
+        if len(args) != 2 or int(args[0]) not in self.element_parameters:
             raise self._error(
                 "updateParameter expects an existing tag and value",
                 "updateParameter",
                 args,
             )
         value = float(args[1])
-        if not math.isfinite(value) or value < 0.0:
-            raise self._error(
-                "permeability must be nonnegative", "updateParameter", args
+        element, name = self.element_parameters[int(args[0])]
+        if any(
+            elem["id"] == element and elem["type"] in _ASD_BOUNDARY_ELEMENTS
+            for elem in self.elements
+        ):
+            if not math.isfinite(value):
+                raise self._error(
+                    "ASD boundary parameter must be finite", "updateParameter", args
+                )
+            self.asd_boundary_updates.append(
+                {"element": element, "parameter": name, "value": value}
             )
-        self.permeability_updates[self.permeability_parameters[int(args[0])]] = value
+        elif any(
+            elem["id"] == element and elem["type"] == "LysmerTriangle"
+            for elem in self.elements
+        ):
+            if not math.isfinite(value):
+                raise self._error(
+                    "LysmerTriangle parameter must be finite", "updateParameter", args
+                )
+            self.lysmer_updates[element, name] = value
+        elif name in _SSP_QUAD_UP_PARAMETERS | _BBAR_QUAD_UP_PARAMETERS:
+            if not math.isfinite(value):
+                raise self._error(
+                    "u-p quadrilateral parameter must be finite",
+                    "updateParameter",
+                    args,
+                )
+            self.quad_up_parameter_updates[element, name] = value
+        else:
+            if not math.isfinite(value) or value < 0.0:
+                raise self._error(
+                    "permeability must be nonnegative", "updateParameter", args
+                )
+            self.permeability_updates[element, name] = value
         return "0"
+
+    def _set_soil_parameter(
+        self, args: tuple[str, ...], material_tag: int | None = None
+    ) -> str:
+        value = float(args[1])
+        arguments = args[3:]
+        point = 0
+        if len(arguments) >= 4 and arguments[-3] == "material":
+            point = int(arguments[-2])
+            if point <= 0:
+                return ""
+            arguments = (*arguments[:-3], arguments[-1])
+        if args[2] == "-eleRange" and len(arguments) == 3:
+            first, last = sorted(map(int, arguments[:2]))
+            targets = {
+                elem["id"] for elem in self.elements if first <= elem["id"] <= last
+            }
+        elif args[2] in {"-ele", "-eles", "-element"}:
+            targets = set(map(int, arguments[:-1]))
+        else:
+            raise self._error(
+                "setParameter requires -ele or -eleRange", "setParameter", args
+            )
+        for elem in self.elements:
+            if elem["id"] not in targets:
+                continue
+            material = self.materials_by_id.get(elem.get("material"))
+            if material is None:
+                continue
+            points = {
+                "quad": 4,
+                "fourNodeQuad": 4,
+                "quadUP": 4,
+                "9_4_QuadUP": 9,
+                "stdBrick": 8,
+                "SSPbrickUP": 1,
+                "SSPquad": 1,
+            }.get(elem["type"], 0)
+            if not points or point < 0 or point > points:
+                continue
+            if point and elem["type"] in {"SSPbrickUP", "SSPquad"}:
+                continue
+            if arguments[-1] == "updateMaterialStage":
+                if material["id"] != material_tag:
+                    continue
+                # setParameter updates Information::theDouble. The pinned
+                # cyclic material updates read the integer slot, which is zero.
+                if material["type"] == "CycLiqCP":
+                    self.cyc_liq_cp_stage = 0
+                elif material["type"] == "CycLiqCPSP":
+                    self.cyc_liq_cpsp_stage = 0
+                continue
+            if arguments[-1] == "combinedBulkModulus":
+                if (
+                    material["type"] == "FluidSolidPorous"
+                    and material["id"] == material_tag
+                ):
+                    self.soil_parameter_updates.append(
+                        {
+                            "element": elem["id"],
+                            "point": point,
+                            "name": arguments[-1],
+                            "value": value,
+                        }
+                    )
+                continue
+            if material["type"] == "FluidSolidPorous":
+                material = self.materials_by_id[material["params"]["material"]]
+            if arguments[-1] == "materialState":
+                if material["type"] == "BoundingCamClay" and (
+                    point or elem["type"] not in {"fourNodeQuad", "stdBrick"}
+                ):
+                    self.bounding_cam_clay_stage = int(value)
+                if (
+                    material["type"] == "J2CyclicBoundingSurface"
+                    and material_tag == material["id"]
+                    and (point or elem["type"] not in {"fourNodeQuad", "stdBrick"})
+                ):
+                    self.j2_cyclic_bounding_surface_stage = int(value)
+                continue
+            if material["type"] == "MultiYieldSurfaceClay":
+                if arguments[-1] not in {"G", "K", "cohesion"}:
+                    continue
+            elif material["type"] == "PressureDependentElastic3D":
+                if arguments[-1] not in {"E", "nu", "v", "rho"}:
+                    continue
+            else:
+                continue
+            self.soil_parameter_updates.append(
+                {
+                    "element": elem["id"],
+                    "point": point,
+                    "name": arguments[-1],
+                    "value": value,
+                }
+            )
+        return ""
 
     def _cmd_set_parameter(self, *args: str) -> str:
         if (
+            len(args) >= 6
+            and args[0] in {"-val", "-value"}
+            and args[-2]
+            in {"materialState", "combinedBulkModulus", "updateMaterialStage"}
+        ):
+            material_type = self.materials_by_id.get(int(args[-1]), {}).get("type")
+            if (
+                args[-2] != "materialState"
+                or material_type == "J2CyclicBoundingSurface"
+            ):
+                return self._set_soil_parameter(args[:-1], int(args[-1]))
+        if (
+            len(args) >= 5
+            and args[0] == "-value"
+            and args[-1]
+            in {"G", "K", "cohesion", "E", "nu", "v", "rho", "materialState"}
+        ):
+            self._set_soil_parameter(args)
+            if args[-1] != "materialState":
+                return ""
+        if (
+            len(args) >= 3
+            and args[0] in {"-val", "-value"}
+            and args[-1] in {"poissonRatio", "materialState"}
+        ):
+            return self._set_nd_soil_parameter(args, material_tag=False)
+        if (
+            len(args) >= 4
+            and args[0] in {"-val", "-value"}
+            and args[-2]
+            in {
+                "FirstCall",
+                "IntegrationScheme",
+                "refShearModulus",
+                "ShearModulus",
+                "poissonRatio",
+                "voidRatio",
+                "PostShake",
+                "Su_factor",
+                "materialState",
+                "Jacobian",
+                "stressCorrection",
+                "shearModulus",
+                "bulkModulus",
+                "frictionAngle",
+                "cohesion",
+            }
+        ):
+            return self._set_nd_soil_parameter(args)
+        if (
             len(args) < 5
             or args[0] != "-value"
-            or args[-1] not in {"xPerm", "yPerm", "zPerm", "friction"}
+            or args[-1]
+            not in {"xPerm", "yPerm", "zPerm", "friction"}
+            | _LYSMER_PARAMETERS
+            | _ASD_BOUNDARY_PARAMETERS
         ):
             raise self._error(
                 "setParameter expects -value value -eleRange first last xPerm|yPerm|zPerm|friction",
@@ -8610,6 +11118,29 @@ class TclStrutBuilder:
             raise self._error(
                 "setParameter requires -ele or -eleRange", "setParameter", args
             )
+        if args[-1] in _ASD_BOUNDARY_PARAMETERS and any(
+            elem["id"] in ids and elem["type"] in _ASD_BOUNDARY_ELEMENTS
+            for elem in self.elements
+        ):
+            for elem in self.elements:
+                if elem["id"] in ids and elem["type"] in _ASD_BOUNDARY_ELEMENTS:
+                    self.asd_boundary_updates.append(
+                        {"element": elem["id"], "parameter": args[-1], "value": value}
+                    )
+                    ids.remove(elem["id"])
+            if not ids:
+                return "0"
+        if args[-1] in _LYSMER_PARAMETERS:
+            lysmer_ids = {
+                elem["id"] for elem in self.elements if elem["type"] == "LysmerTriangle"
+            }
+            if not ids or not ids <= lysmer_ids or not math.isfinite(value):
+                raise self._error(
+                    "invalid LysmerTriangle parameter update", "setParameter", args
+                )
+            for element in sorted(ids):
+                self.lysmer_updates[element, args[-1]] = value
+            return "0"
         if args[-1] == "friction":
             contact_ids = {
                 elem["id"] for elem in self.elements if elem["type"] == "BeamContact2D"
@@ -8620,20 +11151,123 @@ class TclStrutBuilder:
             return "0"
         if not math.isfinite(value) or value < 0.0:
             raise self._error("permeability must be nonnegative", "setParameter", args)
-        brick_ids = {
-            elem["id"] for elem in self.elements if elem["type"] == "SSPbrickUP"
+        brick_types = {
+            elem["id"]: elem["type"]
+            for elem in self.elements
+            if elem["type"] in {"SSPbrickUP", "brickUP"}
         }
-        if not ids or not ids <= brick_ids:
+        if not ids or not ids <= brick_types.keys():
             raise self._error(
-                "setParameter requires SSPbrickUP elements", "setParameter", args
+                "setParameter requires brickUP or SSPbrickUP elements",
+                "setParameter",
+                args,
             )
         for element in sorted(ids):
-            self.permeability_updates[element, args[-1][0]] = value
+            axis = args[-1][0]
+            if axis == "z" and brick_types[element] == "brickUP":
+                axis = "y"
+            self.permeability_updates[element, axis] = value
+        return "0"
+
+    def _set_nd_soil_parameter(
+        self, args: tuple[str, ...], material_tag: bool = True
+    ) -> str:
+        name = args[-2] if material_tag else args[-1]
+        material = int(args[-1]) if material_tag else None
+        material_type = self.materials_by_id.get(material, {}).get("type")
+        supports_tag = material_type in {
+            "PM4Sand",
+            "PM4Silt",
+            "ManzariDafalias",
+            "SAniSandMS",
+            "PressureDependMultiYield03",
+            "stressDensity",
+        }
+        density_parameter = name in {"poissonRatio", "materialState"}
+        if (
+            material_tag
+            and not supports_tag
+            and not (
+                density_parameter
+                and any(
+                    item["type"] == "stressDensity"
+                    for item in self.materials_by_id.values()
+                )
+            )
+        ):
+            raise self._error("unsupported nD material parameter", "setParameter", args)
+        pdmy03_parameters = {"shearModulus", "bulkModulus", "frictionAngle", "cohesion"}
+        if (material_type == "PressureDependMultiYield03") != (
+            name in pdmy03_parameters
+        ):
+            return "0"
+        if material_type in {"PM4Sand", "PM4Silt"} and name in {
+            "Jacobian",
+            "stressCorrection",
+        }:
+            return "0"
+        if material_type in {"ManzariDafalias", "SAniSandMS"} and name in {
+            "FirstCall",
+            "PostShake",
+        }:
+            return "0"
+        parameter_start = len(args) - (2 if material_tag else 1)
+        selection = args[3:parameter_start]
+        point = 0
+        if len(selection) > 2 and selection[-2] == "material":
+            point = int(selection[-1])
+            selection = selection[:-2]
+        if parameter_start == 2:
+            ids = {e["id"] for e in self.elements}
+        elif args[2] == "-eleRange" and len(selection) == 2:
+            first, last = sorted(map(int, selection))
+            ids = {e["id"] for e in self.elements if first <= e["id"] <= last}
+        elif args[2] in {"-ele", "-eles", "-element"}:
+            ids = set(map(int, selection))
+        else:
+            raise self._error("expected -ele or -eleRange", "setParameter", args)
+        for element in self.elements:
+            element_material = element.get("material")
+            element_material_type = self.materials_by_id.get(element_material, {}).get(
+                "type"
+            )
+            density_update = (
+                element_material_type == "stressDensity" and density_parameter
+            )
+            if element["id"] in ids and (
+                density_update or (supports_tag and element_material == material)
+            ):
+                element_type = element["type"]
+                if point and element_type in {"SSPquad", "SSPbrickUP"}:
+                    continue
+                if name == "materialState":
+                    if point or element_type not in {"fourNodeQuad", "stdBrick"}:
+                        self.nd_material_parameters.append(
+                            {
+                                "element": element["id"],
+                                "material": element_material,
+                                "point": point,
+                                "name": name,
+                                "value": int(float(args[1])),
+                            }
+                        )
+                        if element_material_type in {"PM4Sand", "PM4Silt"}:
+                            break
+                else:
+                    self.nd_material_parameters.append(
+                        {
+                            "element": element["id"],
+                            "material": element_material,
+                            "point": point,
+                            "name": name,
+                            "value": float(args[1]),
+                        }
+                    )
         return "0"
 
     def _cmd_remove(self, *args: str) -> str:
         if len(args) == 2 and args[0] == "parameter":
-            self.permeability_parameters.pop(int(args[1]), None)
+            self.element_parameters.pop(int(args[1]), None)
             return ""
         if len(args) == 2 and args[0] in {"node", "element", "ele"}:
             tag = int(args[1])
@@ -8732,6 +11366,13 @@ class TclStrutBuilder:
             self.initial_state_analysis = True
         elif args == ("off",):
             self.pending_initial_state_reset = self.initial_state_analysis
+            self.preserve_newmark_on_initial_state_reset = (
+                self.analysis_type == "Transient"
+                and self.integrator is not None
+                and self.integrator["type"] == "Newmark"
+                and self.last_stage is not None
+                and self.last_stage["analysis"]["type"].startswith("transient_")
+            )
             self.initial_state_analysis = False
             self.current_time = 0.0
             self.pending_time_reset = True
@@ -8750,21 +11391,88 @@ class TclStrutBuilder:
         tag = int(flags["-material"])
         stage = int(flags["-stage"])
         material = self.materials_by_id.get(tag)
-        if material is None:
-            # OpenSees registers a domain parameter even when no element matches the tag.
-            return ""
-        if material["type"] not in {
+        stage_types = {
             "PressureIndependMultiYield",
             "PressureDependMultiYield",
             "PressureDependMultiYield02",
+            "PressureDependMultiYield03",
             "InitialStateAnalysisWrapper",
-        }:
+            "FluidSolidPorous",
+            "PyLiq1",
+            "TzLiq1",
+            "PM4Sand",
+            "PM4Silt",
+            "ManzariDafalias",
+            "SAniSandMS",
+            "stressDensity",
+        }
+        if any(
+            item["type"] == "stressDensity" for item in self.materials_by_id.values()
+        ):
+            for element in sorted(self.elements, key=lambda item: item["id"]):
+                if element["id"] in self.removed_elements:
+                    continue
+                element_material = element.get("material")
+                element_type = self.materials_by_id.get(element_material, {}).get(
+                    "type"
+                )
+                if element_type == "stressDensity":
+                    self.nd_material_parameters.append(
+                        {
+                            "material": element_material,
+                            "element": element["id"],
+                            "name": "updateMaterialStage",
+                            "value": stage,
+                        }
+                    )
+                    return ""
+                if element_material == tag and element_type in stage_types:
+                    break
+        if material is None:
+            # OpenSees registers a domain parameter even when no element matches the tag.
+            return ""
+        if material["type"] == "CycLiqCP":
+            if any(
+                elem.get("material") == tag
+                and elem["type"] in _SOLID_INTEGRATION_POINTS
+                for elem in self.elements
+            ):
+                self.cyc_liq_cp_stage = stage
+            return ""
+        if material["type"] == "CycLiqCPSP":
+            if any(
+                elem.get("material") == tag
+                and elem["type"] in _SOLID_INTEGRATION_POINTS
+                for elem in self.elements
+            ):
+                self.cyc_liq_cpsp_stage = stage
+            return ""
+        if material["type"] == "J2CyclicBoundingSurface":
+            if any(
+                elem.get("material") == tag
+                and elem["type"] in _SOLID_INTEGRATION_POINTS
+                for elem in self.elements
+            ):
+                self.j2_cyclic_bounding_surface_stage = stage
+            return ""
+        if material["type"] in {"MultiYieldSurfaceClay", "BoundingCamClay"}:
+            return ""
+        if material["type"] not in stage_types:
             raise self._error(
                 "unsupported material for updateMaterialStage",
                 "updateMaterialStage",
                 args,
             )
-        self.material_stages[tag] = stage
+        if material["type"] in {"PM4Sand", "PM4Silt", "ManzariDafalias", "SAniSandMS"}:
+            if any(
+                e.get("material") == tag and e["id"] not in self.removed_elements
+                for e in self.elements
+            ):
+                self.nd_material_parameters.append(
+                    {"material": tag, "name": "updateMaterialStage", "value": stage}
+                )
+        else:
+            self.material_stages[tag] = stage
         return ""
 
     def _cmd_set_time(self, *args: str) -> str:
@@ -8775,6 +11483,7 @@ class TclStrutBuilder:
         return ""
 
     def _cmd_wipe_analysis(self, *args: str) -> str:
+        self.preserve_newmark_on_initial_state_reset = False
         if args:
             raise self._error("wipeAnalysis takes no arguments", "wipeAnalysis", args)
         self.constraints_handler = None
@@ -8834,6 +11543,34 @@ class TclStrutBuilder:
             "modal_damping": ratios,
             "modal_damping_num_modes": count,
         }
+        return ""
+
+    def _cmd_damping(self, *args: str) -> str:
+        if (
+            len(args) < 3
+            or args[0] not in {"SecStif", "SecStiff"}
+            or len(args) % 2 == 0
+        ):
+            raise self._error(
+                "expected damping SecStif tag beta and options", "damping", args
+            )
+        tag = int(args[1])
+        beta = float(args[2])
+        if beta <= 0.0 or tag in self.dampings:
+            raise self._error(
+                "invalid or repeated SecStif damping definition", "damping", args
+            )
+        data = {"type": "SecStif", "id": tag, "beta": beta}
+        for key, value in zip(args[3::2], args[4::2], strict=True):
+            if key in {"-activateTime", "-ActivateTime"}:
+                data["activate_time"] = float(value)
+            elif key in {"-deactivateTime", "-DeactivateTime"}:
+                data["deactivate_time"] = float(value)
+            elif key in {"-fact", "-factor"}:
+                data["factor_time_series"] = int(value)
+            else:
+                raise self._error("unknown SecStif damping option", "damping", args)
+        self.dampings[tag] = data
         return ""
 
     def _cmd_rayleigh(self, *args: str) -> str:
@@ -9394,6 +12131,7 @@ def convert_tcl_to_typed_case(
         else Path(__file__).resolve().parents[1]
     )
     builder = TclStrutBuilder(entry_path, resolved_repo_root)
+    builder.max_stale_response_queries = STATIC_MAX_STALE_RESPONSE_QUERIES
     return builder.convert()
 
 
