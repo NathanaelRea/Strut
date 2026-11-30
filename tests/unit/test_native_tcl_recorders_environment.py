@@ -8,7 +8,12 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
-from report_native_tcl import ROOT, assert_case_input_matches, trace_blockers
+from report_native_tcl import (
+    ROOT,
+    assert_case_input_matches,
+    staged_case,
+    trace_blockers,
+)
 from solver_runner import find_solver
 
 MODEL = """
@@ -68,6 +73,26 @@ def test_tcl_recorder_environment_input(tmp_path, commands):
     )
     dump = tmp_path / "native.txt"
     solver = find_solver(ROOT)
+    subprocess.run(
+        [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
+    )
+    assert_case_input_matches(solver, entry, dump)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "strut_parity_elem_zero_length_nd_material_2d",
+        "strut_parity_elem_zero_length_nd_material_3d",
+        "strut_parity_geo_asd_concrete_3d_brick",
+        "strut_parity_geo_asd_concrete_3d_implex",
+    ],
+)
+def test_native_material_recorder_input(tmp_path, name):
+    manifest = ROOT / "tests" / "validation" / name / "direct_tcl_case.json"
+    entry = staged_case(manifest, tmp_path / "bundle")
+    solver = find_solver(ROOT)
+    dump = tmp_path / "native.txt"
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )

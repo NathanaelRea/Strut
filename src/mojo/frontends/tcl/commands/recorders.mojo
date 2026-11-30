@@ -49,6 +49,56 @@ def solid_points(kind: String) -> Int:
     return 0
 
 
+def asd_material_response(mut rec: RecorderInput, w: Words, first: Int, n: Int) raises -> Bool:
+    var requested = word(w, first)
+    var canonical = String("")
+    for name in [
+        "damage",
+        "equivalentPlasticStrain",
+        "equivalentTotalStrain",
+        "crackWidth",
+        "crackPattern",
+        "crushPattern",
+        "crackInfo",
+        "crushInfo",
+        "crackStrain",
+        "crushStrain",
+        "implexError",
+        "time",
+    ]:
+        if name.lower() == requested.lower():
+            canonical = name
+            break
+    if requested == "cw":
+        canonical = "crackWidth"
+    elif requested in ["Te", "Ts", "Tq", "Ce", "Cs", "Cq"]:
+        canonical = requested
+    if canonical == "":
+        return False
+    var count = n - first - 1
+    if canonical in ["crackInfo", "crushInfo"]:
+        require(count == 3, "ASDConcrete3D recorder direction")
+        for i in range(3):
+            rec.material_response_args[i] = Float64(word(w, first + 1 + i))
+    elif canonical in ["crackStrain", "crushStrain"]:
+        require(
+            count == 2 and word(w, first + 1) == "-lchRef",
+            "ASDConcrete3D recorder reference length",
+        )
+        rec.material_response_args[0] = Float64(word(w, first + 2))
+    elif (
+        canonical in ["damage", "equivalentPlasticStrain", "equivalentTotalStrain", "crackWidth"]
+        and count == 1
+        and word(w, first + 1) == "-avg"
+    ):
+        rec.material_response_average = True
+    else:
+        require(count == 0, "ASDConcrete3D recorder response arguments")
+    rec.type_tag = RecorderTypeTag.QuadState
+    rec.material_response = canonical
+    return True
+
+
 def continuum_response(
     mut rec: RecorderInput, kinds: List[String], w: Words, i: Int, n: Int
 ) raises -> Bool:
@@ -98,7 +148,7 @@ def continuum_response(
         rec.shell_fiber = Int(word(w, i + 3))
         require(1 <= point <= 27 and rec.shell_fiber >= 1, "shell recorder point and fiber")
         response = word(w, i + 4)
-    elif kind in ["material", "integrPoint"] and n - i in [3, 4]:
+    elif kind in ["material", "integrPoint"] and n - i >= 3:
         point = Int(word(w, i + 1))
         response = word(w, i + 2)
         require(point >= 1, "solid recorder integration point")
@@ -107,6 +157,10 @@ def continuum_response(
                 point <= solid_points(element_kind),
                 "solid recorder integration point for " + element_kind,
             )
+        if asd_material_response(rec, w, i + 2, n):
+            rec.integration_point = point - 1
+            return True
+        require(n - i in [3, 4], "solid recorder response arguments")
     elif ssp_quad_up and kind in ["stress2D3", "strain2D3"]:
         response = "stress" if kind == "stress2D3" else "strain"
         if response == "stress":
@@ -306,6 +360,7 @@ def handle(
     var all_contact = True
     var all_asd_contact = True
     var all_beam_column_joint = True
+    var all_zero_length_nd = True
     var all_mvlem = True
     var all_sfi = True
     var any_multi_fp = False
@@ -319,6 +374,7 @@ def handle(
                 all_contact = all_contact and element.type == "BeamContact2D"
                 all_asd_contact = all_asd_contact and element.type == "zeroLengthContactASDimplex"
                 all_beam_column_joint = all_beam_column_joint and element.type == "beamColumnJoint"
+                all_zero_length_nd = all_zero_length_nd and element.type == "zeroLengthND"
                 all_mvlem = all_mvlem and element.type == "MVLEM"
                 all_sfi = all_sfi and element.type == "SFI_MVLEM"
                 any_multi_fp = any_multi_fp or element.type == "MultiFP2d"
@@ -339,7 +395,17 @@ def handle(
             contact = String(
                 StringSlice(unsafe_from_utf8=response.as_bytes()[: response.byte_length() - 1])
             )
-        if continuum_response(rec, kinds, w, i, n):
+        if len(selected) > 0 and all_zero_length_nd and response == "material":
+            require(n - i in [2, 3], "zeroLengthND material recorder response form")
+            rec.type_tag = RecorderTypeTag.ContinuumResponse
+            rec.continuum_response = "material"
+            rec.continuum_material_response = word(w, i + 1)
+            if rec.continuum_material_response == "Tangent":
+                rec.continuum_material_response = "tangent"
+            if n - i == 3:
+                rec.stress_components = integer(interp, w, i + 2)
+            dofs = []
+        elif continuum_response(rec, kinds, w, i, n):
             dofs = []
         elif len(selected) > 0 and all_beam_column_joint and joint_response(rec, w, i, n):
             dofs = []
