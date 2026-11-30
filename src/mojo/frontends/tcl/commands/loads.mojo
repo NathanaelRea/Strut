@@ -61,6 +61,14 @@ def handle(
             payload = ElementLoadInput(
                 0, "beamPoint", element_load_type_tag("beamPoint"), 0, 0, 0, py, pz, px, x
             )
+        elif form in ["-selfWeight", "-SelfWeight"]:
+            require(n - start in [2, 3], "selfWeight argument form")
+            var wx = number(interp, w, start)
+            var wy = number(interp, w, start + 1)
+            var wz = optional_number(interp, w, n, start + 2, 0.0)
+            payload = ElementLoadInput(
+                0, "selfWeight", element_load_type_tag("selfWeight"), wy, wz, wx, 0, 0, 0, 0
+            )
         elif form == "-beamThermal":
             require(s.dimension == 2, "beamThermal outside 2D")
             require(

@@ -1,9 +1,10 @@
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.parameters import (
-    define_permeability_parameter,
+    define_element_parameter,
     set_element_parameter,
+    set_soil_elastic_parameter,
     update_material_stage,
-    update_permeability_parameter,
+    update_element_parameter,
 )
 from ..arguments import Raw, Words, integer, number, require, result, word
 
@@ -26,35 +27,50 @@ def handle(
     elif command == "parameter":
         require(n == 5 and word(w, 2) == "element", "parameter argument form")
         var name = word(w, 4)
-        require(name in ["hPerm", "vPerm"], "parameter " + name)
         var tag = integer(interp, w, 1)
-        define_permeability_parameter(
-            s, tag, integer(interp, w, 3), "x" if name == "hPerm" else "y"
-        )
+        define_element_parameter(s, tag, integer(interp, w, 3), name)
         result(interp, String(tag))
     elif command == "updateParameter":
         require(n == 3, "updateParameter argument form")
-        update_permeability_parameter(s, integer(interp, w, 1), number(interp, w, 2))
+        update_element_parameter(s, integer(interp, w, 1), number(interp, w, 2))
         result(interp, "0")
     elif command == "setParameter":
         require(n >= 6 and word(w, 1) == "-value", "setParameter argument form")
         var name = word(w, n - 1)
-        require(name in ["xPerm", "yPerm", "zPerm", "friction"], "setParameter " + name)
+        var soil = name in ["G", "K", "cohesion", "E", "nu", "v", "rho"]
+        require(soil or name in ["xPerm", "yPerm", "zPerm", "friction"], "setParameter " + name)
+        var end = n - 1
+        var point = 0
+        if soil and n >= 8 and word(w, n - 3) == "material":
+            point = integer(interp, w, n - 2)
+            if point <= 0:
+                return
+            end -= 2
         var selection = word(w, 3)
         var ids: List[Int] = []
         if selection == "-eleRange":
-            require(n == 7, "setParameter range form")
+            require(end == 6, "setParameter range form")
             var first = integer(interp, w, 4)
             var last = integer(interp, w, 5)
+            if soil and first > last:
+                swap(first, last)
             for element in s.input.elements:
                 if first <= element.id <= last:
                     ids.append(element.id)
         else:
-            require(selection in ["-ele", "-element"], "setParameter element selection")
-            for i in range(4, n - 1):
+            require(
+                selection in ["-ele", "-element"] or (soil and selection == "-eles"),
+                "setParameter element selection",
+            )
+            for i in range(4, end):
                 var tag = integer(interp, w, i)
                 if tag not in ids:
                     ids.append(tag)
-        sort(ids)
-        set_element_parameter(s, ids, name, number(interp, w, 2))
-        result(interp, "0")
+        var value = number(interp, w, 2)
+        if soil:
+            set_soil_elastic_parameter(s, ids, point, name, value)
+            result(interp, "")
+        else:
+            sort(ids)
+            set_element_parameter(s, ids, name, value)
+            result(interp, "0")

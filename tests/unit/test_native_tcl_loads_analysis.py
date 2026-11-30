@@ -621,3 +621,17 @@ analysis Static
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
     assert_case_input_matches(solver, entry, dump)
+
+
+@pytest.mark.parametrize(
+    "script",
+    ["pressure_dependent_elastic_brick.tcl", "sspquadup_cyclic.tcl"],
+)
+def test_staged_soil_parameter_updates(tmp_path, script):
+    entry = ROOT / "tests/fixtures/strut_parity_geo" / script
+    solver = find_solver(ROOT)
+    dump = tmp_path / "native.txt"
+    subprocess.run(
+        [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
+    )
+    assert_case_input_matches(solver, entry, dump)
