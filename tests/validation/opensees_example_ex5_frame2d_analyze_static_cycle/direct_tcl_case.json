@@ -8,5 +8,5 @@
     "Ex5.Frame2D.analyze.Static.Cycle.tcl"
   ],
   "replay_tcl": "live",
-  "disabled_reason": "Both engines record 780 rows and match all 786 analyze statuses. The published SSEle1sec1.out fiber stress-strain recorder is unsupported. Among the comparable histories, the RBase.out component 10 differs by 1.206e-5 at row 22."
+  "disabled_reason": "All 786 analyze statuses agree and both runs record 780 rows, including the fiber stress-strain recorder. The first strict mismatch is RBase.out component 10 at row 22 (absolute error 1.186e-5). The reaction response error is 0.00107223 at row 41. In OpenSees alone, scaling the beam gravity load by 1 - 20*2^-52 reproduces a 0.00097629 reaction response error."
 }

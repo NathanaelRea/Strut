@@ -529,6 +529,34 @@ def _emit_uniform_excitations(f, pattern, ndm, ts_tags):
         )
 
 
+def _emit_support_motions(f, tag, motions, ts_tags):
+    if not motions:
+        return
+    f.write(f"pattern MultipleSupport {tag} {{\n")
+    for motion_tag, motion in enumerate(motions, start=1):
+        options = []
+        for key, flag in (
+            ("time_series", "-disp"),
+            ("velocity_series", "-vel"),
+            ("acceleration_series", "-accel"),
+        ):
+            series = motion.get(key, -1)
+            if series >= 0:
+                if series not in ts_tags:
+                    raise ValueError(
+                        f"support motion time_series tag {series} not found"
+                    )
+                options.extend((flag, str(series)))
+        if not options:
+            raise ValueError("support motion requires a time series")
+        f.write(
+            f"  groundMotion {motion_tag} Plain {' '.join(options)} "
+            f"-fact {motion.get('factor', 1.0)}\n"
+        )
+        f.write(f"  imposedMotion {motion['node']} {motion['dof']} {motion_tag}\n")
+    f.write("}\n")
+
+
 def _emit_rayleigh(f, rayleigh):
     alpha_m, beta_k, beta_init, beta_comm = (
         float(rayleigh.get(key, 0.0))
@@ -1232,9 +1260,16 @@ def _emit_recorders(
                 f.write(
                     f"recorder EnvelopeNode {time_flag}-file {filename} {time_series_flag}-node {node_id} -dof {' '.join(str(d) for d in dofs)} accel\n"
                 )
-        elif rec_type == "section_force" or rec_type == "section_deformation":
+        elif rec_type in {
+            "section_force",
+            "section_deformation",
+            "section_fiber_stress_strain",
+        }:
             output = rec.get("output", rec_type)
-            response = "force" if rec_type == "section_force" else "deformation"
+            if rec_type == "section_fiber_stress_strain":
+                response = f"fiber {rec['fiber_y']} {rec.get('fiber_z', 0)} {rec['fiber_material']} stressStrain"
+            else:
+                response = "force" if rec_type == "section_force" else "deformation"
             sections = rec.get("sections")
             if sections is None:
                 if "section" not in rec:
@@ -3598,6 +3633,9 @@ def main():
                 ]
             }
             next_constant_tag = max(used_pattern_tags, default=0) + 1
+            support_pattern_tag = next_constant_tag
+            next_constant_tag += 1
+            active_support_motions = []
             active_constant_tag = None
             previous_stage_constants = ([], [])
             previous_plain_pattern = None
@@ -3761,6 +3799,21 @@ def main():
                     if ts["tag"] not in early_ts_tags:
                         _emit_time_series(f, ts, case_dir, data)
                         ts_tags.add(ts["tag"])
+
+                support_motions = stage_analysis.get("support_motions", [])
+                support_motion_eigen = stage_analysis.get("support_motion_eigen", [])
+                deferred_support_motions = False
+                if support_motions != active_support_motions:
+                    if active_support_motions:
+                        f.write(f"remove loadPattern {support_pattern_tag}\n")
+                    deferred_support_motions = bool(
+                        support_motions and support_motion_eigen
+                    )
+                    if not deferred_support_motions:
+                        _emit_support_motions(
+                            f, support_pattern_tag, support_motions, ts_tags
+                        )
+                    active_support_motions = support_motions
 
                 for update in stage.get("material_stages", []):
                     f.write(
@@ -4077,6 +4130,11 @@ def main():
                     f.write("algorithm Linear\n")
                     f.write(f"integrator Newmark {gamma} {beta}\n")
                     f.write("analysis Transient\n")
+                    if deferred_support_motions:
+                        f.write(f"eigen {_format_list(support_motion_eigen)}\n")
+                        _emit_support_motions(
+                            f, support_pattern_tag, support_motions, ts_tags
+                        )
                 elif stage_type == "transient_nonlinear":
                     stage_dt = stage_analysis.get("dt")
                     if stage_dt is None or stage_dt <= 0.0:
@@ -4112,6 +4170,11 @@ def main():
                     f.write(f"algorithm {primary_attempt['algorithm_cmd']}\n")
                     f.write(f"integrator Newmark {gamma} {beta}\n")
                     f.write("analysis Transient\n")
+                    if deferred_support_motions:
+                        f.write(f"eigen {_format_list(support_motion_eigen)}\n")
+                        _emit_support_motions(
+                            f, support_pattern_tag, support_motions, ts_tags
+                        )
                     if len(solver_chain) > 1:
                         f.write("set strut_tr_ok 0\n")
                         f.write(
@@ -4198,6 +4261,22 @@ def main():
                 "mp_constraints require Transformation, Lagrange, or Penalty"
             )
         numberer = _analysis_numberer(analysis)
+        support_pattern_tag = (
+            max(
+                (
+                    int(excitation.get("tag", 1))
+                    for excitation in [
+                        pattern or {},
+                        *(pattern or {}).get("excitations", []),
+                    ]
+                ),
+                default=0,
+            )
+            + 1
+        )
+        _emit_support_motions(
+            f, support_pattern_tag, analysis.get("support_motions", []), ts_tags
+        )
         system_line = _analysis_system_line(analysis)
         if bool(data.get("initialize", False)):
             f.write("initialize\n")

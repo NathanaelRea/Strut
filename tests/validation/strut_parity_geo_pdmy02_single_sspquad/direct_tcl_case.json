@@ -1,12 +1,25 @@
 {
   "name": "strut_parity_geo_pdmy02_single_sspquad",
   "entry_tcl": "tests/fixtures/strut_parity_geo/pdmy02_single_sspquad.tcl",
-  "enabled": false,
+  "enabled": true,
   "parity_mode": "step",
   "parity_history": true,
   "parity_tolerance": {},
   "parity_tolerance_by_category": {},
   "parity_tolerance_by_recorder": {},
-  "disabled_reason": "Strut supports the material and completes all 108 steps. The first plastic shear step after the hold differs in vertical displacement by 1.764e-7. Removing only the four zero-increment hold steps passes strict parity. The pinned reference follows a different path after the hold, consistent with the zero-increment load-reversal behavior in PressureDependMultiYield02.cpp:830–836 and 2085–2097.",
-  "notes": "Single sspquad with PressureDependMultiYield02 under staged confinement, a plastic hold, then cyclic shear."
+  "notes": "Single sspquad with PressureDependMultiYield02 under staged confinement, a plastic hold, then cyclic shear.",
+  "element_replay": {
+    "elements": [
+      1
+    ],
+    "nodes": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "responses": [
+      "stress"
+    ]
+  }
 }

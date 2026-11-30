@@ -1718,6 +1718,7 @@ def run_transient_linear(
             elif (
                 rec.type_tag == RecorderTypeTag.SectionForce
                 or rec.type_tag == RecorderTypeTag.SectionDeformation
+                or rec.type_tag == RecorderTypeTag.SectionFiberStressStrain
             ):
                 var want_defo = rec.type_tag == RecorderTypeTag.SectionDeformation
                 for eidx in range(rec.element_count):
@@ -1756,6 +1757,9 @@ def run_transient_linear(
                             force_basic_q,
                             want_defo,
                             shell_cache.coupled_sections,
+                            rec.fiber_material,
+                            rec.fiber_y,
+                            rec.fiber_z,
                         )
                         var filename = (
                             rec.output + "_ele" + String(elem_id) + "_sec" + String(sec_no) + ".out"

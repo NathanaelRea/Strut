@@ -8,5 +8,5 @@
     "Ex7.Frame3D.analyze.Static.Cycle.tcl"
   ],
   "replay_tcl": "live",
-  "disabled_reason": "Both engines record 780 rows and match all 771 analyze statuses. The two section recorders now refer to element 1111. The two fiber stress-strain recorders are unsupported. Among the comparable histories, DFree.out component 3 differs by 1.929e-9 at row 27."
+  "disabled_reason": "Both engines write 780 rows, including both fiber stress-strain recorders. The first strict mismatch is section torque at row 13. Concrete and reinforcement stress first differ at row 77, with maximum pointwise differences of 1.58% and 0.681% of their reference peaks. Changing OpenSees from RCM to Plain changes the concrete stress history by up to 2.09% of its reference peak."
 }

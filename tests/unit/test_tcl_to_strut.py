@@ -4354,3 +4354,65 @@ def test_up_soil_elements_survive_tcl_json_round_trip(tmp_path, fixture):
     ] == [
         stage.get("nd_material_parameters", []) for stage in case["analysis"]["stages"]
     ]
+
+
+def test_force_beam_3d_fiber_stress_strain_recorder(tmp_path):
+    entry = tmp_path / "fiber_recorder.tcl"
+    entry.write_text(
+        """model BasicBuilder -ndm 3 -ndf 6
+node 1 0 0 0
+node 2 2 0 0
+fix 1 1 1 1 1 1 1
+fix 2 0 1 1 1 1 1
+uniaxialMaterial Elastic 1 1000
+uniaxialMaterial Steel01 2 10 2000 0.01
+section Fiber 1 -GJ 1000 {
+    fiber -1 -1 1 1
+    fiber  1  1 1 1
+    fiber -1  1 1 2
+    fiber  1 -1 1 2
+}
+geomTransf Linear 1 0 0 1
+element nonlinearBeamColumn 1 1 2 3 1 1
+recorder Element -file by_coordinates.out -ele 1 section 1 fiber -1 -1 1 stressStrain
+recorder Element -file by_tag.out -ele 1 section 3 fiber -1 -1 2 stressStrain
+timeSeries Linear 1
+pattern Plain 1 1 { load 2 3 0 0 0 0 0 }
+constraints Plain
+numberer Plain
+system BandGeneral
+test NormDispIncr 1e-10 10
+algorithm Newton
+integrator LoadControl 1
+analysis Static
+analyze 1
+""",
+        encoding="utf-8",
+    )
+    case = tcl_to_strut.convert_tcl_to_case(entry, REPO_ROOT)
+    assert [rec["type"] for rec in case["recorders"]] == [
+        "section_fiber_stress_strain"
+    ] * 2
+    assert [
+        (rec["fiber_y"], rec["fiber_z"], rec["fiber_material"])
+        for rec in case["recorders"]
+    ] == [(-1.0, -1.0, 1), (-1.0, -1.0, 2)]
+    output = tmp_path / "output"
+    subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts/run_strut_case.py"),
+            "--input-tcl",
+            str(entry),
+            "--output",
+            str(output),
+        ],
+        check=True,
+    )
+    for name, expected in (
+        ("by_coordinates_ele1_sec1.out", [0.5, 0.0005]),
+        ("by_tag_ele1_sec3.out", [1.0, 0.0005]),
+    ):
+        assert list(map(float, (output / name).read_text().split())) == pytest.approx(
+            expected
+        )

@@ -99,7 +99,11 @@ from solver.run_case.load_state import (
     build_active_nodal_load,
 )
 from materials.uniaxial.core import CoupledForceHistory, UniMaterialState
-from solver.run_case.loader import load_case_state_from_input, resolve_uniform_excitations
+from solver.run_case.loader import (
+    load_case_state_from_input,
+    remap_fiber_recorder_materials,
+    resolve_uniform_excitations,
+)
 from solver.run_case.precheck import precheck_case_input_native
 from solver.run_case.quad_stage_domain import QuadStageDomain
 from solver.run_case.session import (
@@ -1140,6 +1144,9 @@ def run_case_input(
                     continue
                 if command.recorders and (command.stage or op == "replaceRecorders"):
                     var recorder_input = command.recorders.take()
+                    remap_fiber_recorder_materials(
+                        recorder_input.recorders, state.recorder_material_by_id
+                    )
                     swap(recorders, recorder_input.recorders)
                     swap(recorder_nodes_pool, recorder_input.recorder_nodes_pool)
                     swap(recorder_elements_pool, recorder_input.recorder_elements_pool)
@@ -2962,6 +2969,7 @@ def run_case_input(
             elif (
                 rec.type_tag == RecorderTypeTag.SectionForce
                 or rec.type_tag == RecorderTypeTag.SectionDeformation
+                or rec.type_tag == RecorderTypeTag.SectionFiberStressStrain
             ):
                 var want_defo = rec.type_tag == RecorderTypeTag.SectionDeformation
                 for eidx in range(rec.element_count):
@@ -3000,6 +3008,9 @@ def run_case_input(
                             force_basic_q,
                             want_defo,
                             shell_cache.coupled_sections,
+                            rec.fiber_material,
+                            rec.fiber_y,
+                            rec.fiber_z,
                         )
                         var filename = (
                             rec.output + "_ele" + String(elem_id) + "_sec" + String(sec_no) + ".out"
