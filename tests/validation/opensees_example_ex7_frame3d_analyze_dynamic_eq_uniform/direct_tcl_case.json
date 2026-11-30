@@ -7,5 +7,5 @@
     "Ex7.Frame3D.build.RCsec.tcl",
     "Ex7.Frame3D.analyze.Dynamic.EQ.Uniform.tcl"
   ],
-  "disabled_reason": "Both engines record 1010 rows at the original convergence tolerances. The first top-node mismatch is node 141, step 13, DOF 1, absolute error 2.114e-9. Peak top-node DOF 1 error is 1.857e-7. Haswell response parity at 1e-3 fails: first strict mismatch at recorder row 11, and the largest peak-normalized error is 415.002 (ForceEle1sec1_ele1111_sec1.out, backbone)."
+  "disabled_reason": "Both engines record 1010 rows at the original convergence tolerances. The first top-node mismatch is node 141, step 13, DOF 1, absolute error 2.114e-9. Peak top-node DOF 1 error is 1.857e-7. Haswell response parity fails at 1e-3. The first strict mismatch is at recorder row 11, and the largest peak-normalized error is 415.002 (ForceEle1sec1_ele1111_sec1.out, backbone)."
 }

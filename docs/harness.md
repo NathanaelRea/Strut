@@ -524,7 +524,8 @@ the default strict tolerances. The prefix is inclusive and one-based, with
 zero available when the first recorded step diverges. Each response recorder
 must have a nonempty suffix and the same row count and column layout in both
 runs. Use recorders that write every committed step so the row count also
-checks step completion. Modal and query outputs keep their strict comparisons.
+checks step completion. Modal, query, and precomputed envelope outputs keep
+their usual strict comparisons.
 
 For each response column, the harness checks running minima and maxima from
 the start of the run, the absolute peak, the final value, and the values at
@@ -560,8 +561,8 @@ six transient steps still contribute to global response parity. Replay
 requires a self-contained element model that can start from its original
 material definitions. It can reuse the retained node's displacement channels
 for equalDOF ties and carry material stage changes into fixed-length stages.
-Velocity inputs, other multipoint constraints, and topology changes are
-outside this replay.
+Fixed DOFs stay at zero. Velocity inputs, other multipoint constraints, and
+topology changes are outside this replay.
 Use force responses that omit inertia and externally applied
 element loads.
 

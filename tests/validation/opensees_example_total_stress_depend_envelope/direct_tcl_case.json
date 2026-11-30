@@ -6,7 +6,7 @@
   "benchmark_size": "large",
   "source_url": "https://opensees.berkeley.edu/wiki/index.php?title=Site_Response_Analysis_of_a_Layered_Soil_Column_(Total_Stress_Analysis)",
   "reference": "Site Response Analysis of a Layered Soil Column, Chris McGann, HyungSuk Shin, Pedro Arduino, and Peter Mackenzie-Helnwein, University of Washington.",
-  "disabled_reason": "Both engines complete all 7,990 shaking steps. Acceleration and soil stress envelopes still exceed the normal tolerances. In the OpenSees run, node 1 horizontal peak absolute acceleration is 27.4518.",
+  "disabled_reason": "Both engines complete all 7,990 shaking steps. Acceleration and soil stress envelopes still exceed the normal tolerances. In the OpenSees run, node 1 horizontal peak absolute acceleration is 27.4518. The Haswell runs both record 7,990 shaking rows. The first strict mismatch is at recorder row 669. The worst normalized error is 7.07588 in the node 197 acceleration backbone. Node 1 displacement backbone error is 0.00766191.",
   "comparison": "envelope",
   "notes": "Changing only the OpenSees equation numberer causes 94 acceleration recorder mismatches against the original OpenSees run. This case compares full-run componentwise recorder envelopes at the normal tolerances."
 }

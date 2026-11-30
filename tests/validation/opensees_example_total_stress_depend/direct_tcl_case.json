@@ -6,7 +6,7 @@
   "benchmark_size": "large",
   "source_url": "https://opensees.berkeley.edu/wiki/index.php?title=Site_Response_Analysis_of_a_Layered_Soil_Column_(Total_Stress_Analysis)",
   "reference": "Site Response Analysis of a Layered Soil Column, Chris McGann, HyungSuk Shin, Pedro Arduino, and Peter Mackenzie-Helnwein, University of Washington.",
-  "disabled_reason": "Changing only the OpenSees equation numberer causes 94 acceleration recorder mismatches against the original OpenSees run at the normal step-by-step tolerances.",
+  "disabled_reason": "Changing only the OpenSees equation numberer causes 94 acceleration recorder mismatches against the original OpenSees run at the normal step-by-step tolerances. The Haswell runs both record 7,990 shaking rows. The first strict mismatch is at recorder row 669. The worst normalized error is 7.07588 in the node 197 acceleration backbone. Node 1 displacement backbone error is 0.00766191.",
   "parity_mode": "step",
   "parity_tolerance": {},
   "parity_tolerance_by_category": {},
