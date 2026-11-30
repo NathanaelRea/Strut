@@ -270,3 +270,50 @@ def test_zero_floor_groups_translations_but_excludes_rotations(outputs):
     common = {"model": {"ndm": 2, "ndf": 3}, "recorder": recorder}
     assert outputs("1 0 0\n", "1 8e-9 0\n", **common) == []
     assert outputs("1 0 0\n", "1 0 8e-9\n", **common)
+
+
+def test_response_requires_reason_and_reason_for_override(outputs):
+    options = dict(parity_mode="response", strict_until_step=1)
+    with pytest.raises(ValueError, match="parity_mode_reason"):
+        outputs("0\n1\n", "0\n1\n", **options)
+    with pytest.raises(ValueError, match="parity_tolerance_reason"):
+        outputs(
+            "0\n1\n",
+            "0\n1\n",
+            **options,
+            parity_mode_reason="Roundoff changes yielding.",
+            response_tolerance=2e-3,
+        )
+
+
+def test_response_keeps_strict_prefix_and_checks_count(outputs):
+    options = dict(
+        parity_mode="response",
+        strict_until_step=1,
+        parity_mode_reason="Roundoff changes yielding.",
+    )
+    assert not outputs("1\n2\n1\n", "1\n2.001\n1\n", **options)
+    assert "mismatch at step 1" in outputs("1\n2\n1\n", "1.0001\n2\n1\n", **options)[0]
+    assert "step count mismatch" in outputs("1\n2\n1\n", "1\n2\n", **options)[0]
+
+
+def test_response_reports_backbone_and_residual(outputs):
+    failures = outputs(
+        "0\n3\n1\n2\n0\n",
+        "0\n3\n1\n1.9\n0.01\n",
+        parity_mode="response",
+        strict_until_step=1,
+        parity_mode_reason="Roundoff changes unloading.",
+    )
+    assert any("backbone column 1" in item for item in failures)
+    assert any("residual column 1" in item for item in failures)
+
+
+def test_hysteretic_energy_uses_signed_trapezoidal_work():
+    import numpy as np
+    from response_parity import hysteretic_energy_error, reversal_rows
+
+    u = np.array([0, 1, 1, 0])
+    force = np.array([0, 2, 0, 0])
+    assert list(reversal_rows(u)) == [2]
+    assert hysteretic_energy_error(u, u, force, force / 2) == pytest.approx(0.5)

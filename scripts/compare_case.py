@@ -12,7 +12,10 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import numpy as np
+
 import direct_tcl_support
+import response_parity
 
 ABS_TOL = 1e-8
 REL_TOL = 1e-5
@@ -168,6 +171,10 @@ def _compare_output_file(
     scale_zero=False,
     mode_shape_rows=False,
     scale_groups=(),
+    strict_until_step=0,
+    response_tolerance=response_parity.RESPONSE_TOLERANCE,
+    response_load=None,
+    response_metrics=None,
 ):
     for path, engine in ((ref_file, "reference"), (strut_file, "strut")):
         if not path.is_file():
@@ -185,6 +192,7 @@ def _compare_output_file(
     peak_history = 0.0
     ref_width = expected_width
     numerical_failure = []
+    response_ref, response_got = [], []
     component_peaks = []
     zero_floors = ()
 
@@ -236,7 +244,12 @@ def _compare_output_file(
                         for i, value in enumerate(ref):
                             component_peaks[i] = max(component_peaks[i], abs(value))
 
-                if mode == "step":
+                if mode == "response":
+                    response_ref.append(ref)
+                    response_got.append(got)
+                    if step <= strict_until_step:
+                        check(ref, got, f"{label} mismatch at step {step}")
+                elif mode == "step":
                     check(ref, got, f"{label} mismatch at step {step}")
                 elif mode in {"max_abs", "envelope"}:
                     if step == 1:
@@ -265,13 +278,15 @@ def _compare_output_file(
         floors = [ZERO_SCALE_FRACTION * peak for peak in component_peaks]
         if any(floor > atol for floor in floors):
             zero_floors = floors
-            if mode == "step" and numerical_failure:
+            if mode in {"step", "response"} and numerical_failure:
                 numerical_failure.clear()
                 values = 0
                 with ref_file.open() as ref_stream, strut_file.open() as got_stream:
                     ref_rows = _read_rows(ref_stream, ref_file, time_layout=time_layout)
                     got_rows = _read_rows(got_stream, strut_file)
                     for step, (ref, got) in enumerate(zip(ref_rows, got_rows), start=1):
+                        if mode == "response" and step > strict_until_step:
+                            break
                         check(ref, got, f"{label} mismatch at step {step}")
                         if numerical_failure:
                             break
@@ -284,6 +299,34 @@ def _compare_output_file(
                 check(ref_peak, got_peak, f"{label} envelope peak absolute mismatch")
             else:
                 check(ref_peak, got_peak, f"{label} max-abs mismatch")
+        elif mode == "response":
+            if strict_until_step >= count:
+                raise ValueError(
+                    f"strict prefix must leave a response suffix ({count} rows)"
+                )
+            if response_load is not None and (
+                len(response_load[0]) != count or len(response_load[1]) != count
+            ):
+                raise ValueError(
+                    "load driver and response histories must have equal row counts"
+                )
+            for metric, error in response_parity.response_errors(
+                response_ref,
+                response_got,
+                strict_until_step,
+                None if response_load is None else response_load[0],
+            ).items():
+                worst = float(error.max())
+                column = error.argmax() % error.shape[-1] + 1
+                if response_metrics is not None:
+                    response_metrics.append((ref_file.name, metric, worst))
+                if worst > response_tolerance:
+                    failures.append(
+                        f"{label} {metric} column {column}: "
+                        f"normalized error {worst:.6g} > {response_tolerance:.6g}"
+                    )
+            values = count * ref_width
+            peak_ref = peak_history
         elif mode != "step":
             if mode == "mode shape" and count != 1:
                 raise ValueError(f"expected one mode shape row, got {count}")
@@ -409,6 +452,12 @@ def _load_direct_tcl_case_data(
             "parity_tolerance_reason",
             "comparison",
             "parity_mode",
+            "strict_until_step",
+            "parity_mode_reason",
+            "response_tolerance",
+            "response_load",
+            "response_energy",
+            "element_replay",
         ):
             if key in manifest:
                 data[key] = manifest[key]
@@ -447,6 +496,12 @@ def _load_direct_tcl_case_data(
         "parity_tolerance_by_recorder",
         "parity_tolerance_reason",
         "parity_mode",
+        "strict_until_step",
+        "parity_mode_reason",
+        "response_tolerance",
+        "response_load",
+        "response_energy",
+        "element_replay",
         "comparison",
         "parity_history",
     ):
@@ -461,13 +516,43 @@ def _compare_output_dirs(
     strut_dir: Path,
     *,
     coverage: list[OutputCoverage] | None = None,
+    response_metrics=None,
 ) -> list[str]:
     recorders = data.get("recorders", [])
     comparison = data.get("comparison")
     parity_mode = str(data.get("parity_mode", "step")).strip().lower()
-    if parity_mode not in ("step", "max_abs"):
+    if parity_mode not in ("step", "max_abs", "response"):
         raise ValueError(
-            f"unsupported parity_mode: {parity_mode} (expected step|max_abs)"
+            f"unsupported parity_mode: {parity_mode} (expected step|max_abs|response)"
+        )
+    response_options = {}
+    if parity_mode == "response":
+        mode_reason = data.get("parity_mode_reason")
+        if not isinstance(mode_reason, str) or not mode_reason.strip():
+            raise ValueError("response mode requires parity_mode_reason")
+        if comparison is not None:
+            raise ValueError("response mode cannot be combined with comparison")
+        prefix = data.get("strict_until_step")
+        if type(prefix) is not int or prefix < 0:
+            raise ValueError(
+                "response mode requires a nonnegative integer strict_until_step"
+            )
+        tolerance = data.get("response_tolerance", response_parity.RESPONSE_TOLERANCE)
+        if (
+            type(tolerance) not in (int, float)
+            or not math.isfinite(tolerance)
+            or tolerance <= 0
+        ):
+            raise ValueError("response_tolerance must be finite and positive")
+        tolerance_reason = data.get("parity_tolerance_reason")
+        if "response_tolerance" in data and (
+            not isinstance(tolerance_reason, str) or not tolerance_reason.strip()
+        ):
+            raise ValueError("response_tolerance requires parity_tolerance_reason")
+        response_options = dict(
+            strict_until_step=prefix,
+            response_tolerance=tolerance,
+            response_metrics=response_metrics,
         )
     if comparison is not None:
         if comparison != "envelope":
@@ -494,6 +579,7 @@ def _compare_output_dirs(
 
     failures = []
     compared_outputs = 0
+    response_outputs = 0
     mode = parity_mode if compare_history else "final"
     reason = data.get("parity_tolerance_reason")
     ndm = data.get("model", {}).get("ndm")
@@ -502,6 +588,55 @@ def _compare_output_dirs(
         for element in data.get("elements", [])
         if "BeamColumn" in element.get("type", "")
     }
+    if response_options:
+
+        def read_channel(channel):
+            filename, column = channel["file"], channel["column"]
+            if type(column) is not int or column < 1:
+                raise ValueError("response channel columns are one-based")
+            values = []
+            for directory, layout in (
+                (ref_dir, channel.get("reference_time_layout")),
+                (strut_dir, None),
+            ):
+                path = directory / filename
+                with path.open() as stream:
+                    values.append(
+                        np.array(
+                            [
+                                row[column - 1]
+                                for row in _read_rows(stream, path, time_layout=layout)
+                            ]
+                        )
+                    )
+            if not len(values[0]) or len(values[0]) != len(values[1]):
+                raise ValueError(f"{filename} has empty or unequal channel histories")
+            return values
+
+        try:
+            if "response_load" in data:
+                response_options["response_load"] = read_channel(data["response_load"])
+            for pair in data.get("response_energy", []):
+                ref_u, got_u = read_channel(pair["displacement"])
+                ref_f, got_f = read_channel(pair["force"])
+                if len(ref_u) != len(ref_f) or len(ref_u) < 2:
+                    raise ValueError(
+                        "energy requires aligned force and displacement histories"
+                    )
+                start = max(0, prefix - 1)
+                error = response_parity.hysteretic_energy_error(
+                    ref_u[start:], got_u[start:], ref_f[start:], got_f[start:]
+                )
+                label = pair["force"]["file"]
+                if response_metrics is not None:
+                    response_metrics.append((label, "hysteretic energy", error))
+                if error > tolerance:
+                    failures.append(
+                        f"{label} hysteretic energy: normalized error {error:.6g} > {tolerance:.6g}"
+                    )
+        except (OSError, KeyError, IndexError, ValueError) as exc:
+            failures.append(f"invalid response channel: {exc}")
+
     for rec in recorders:
         if rec.get("parity", True) is False:
             continue
@@ -534,6 +669,12 @@ def _compare_output_dirs(
                 and tolerance_type != "modal_eigen"
                 and not filename.startswith("__strut_query_")
             )
+            file_options = response_options if file_mode == "response" else {}
+            if file_mode == "response":
+                rec_rtol, rec_atol = (
+                    defaults.get("rtol", REL_TOL),
+                    defaults.get("atol", ABS_TOL),
+                )
             result = _compare_output_file(
                 ref_dir / filename,
                 strut_dir / filename,
@@ -544,10 +685,12 @@ def _compare_output_dirs(
                 file_mode,
                 scale_zero=scale_zero,
                 scale_groups=scale_groups,
+                **file_options,
                 **options,
             )
             if result is not None:
                 compared_outputs += 1
+                response_outputs += file_mode == "response"
                 if coverage is not None:
                     rows, values, atol_only, near_zero_history = result
                     coverage.append(
@@ -561,6 +704,8 @@ def _compare_output_dirs(
                         )
                     )
 
+    if parity_mode == "response" and response_outputs == 0:
+        failures.append("case compared no response history")
     if compared_outputs == 0:
         failures.append("case compared no nonempty output")
     return failures
@@ -628,7 +773,13 @@ def _recorder_outputs(rec, mode):
         mode_shapes = rec.get("category") == "modal_eigen" and not filename.startswith(
             "__strut_query_"
         )
-        file_mode = "step" if mode == "final" or mode_shapes else mode
+        file_mode = (
+            "step"
+            if mode == "final"
+            or mode_shapes
+            or (mode == "response" and filename.startswith("__strut_query_"))
+            else mode
+        )
         time_layout = None
         if rec.get("replay") and rec.get("include_time"):
             time_layout = (
@@ -754,7 +905,11 @@ def main():
 
     ref_dir = case_root / "reference"
     strut_dir = case_root / "strut"
-    failures = _compare_output_dirs(data, ref_dir, strut_dir)
+    metrics = []
+    failures = _compare_output_dirs(data, ref_dir, strut_dir, response_metrics=metrics)
+    if metrics and os.getenv("STRUT_VERBOSE") == "1":
+        filename, metric, error = max(metrics, key=lambda result: result[2])
+        print(f"Maximum normalized response error: {error:.6g} ({filename}, {metric})")
 
     if failures:
         print("PARITY FAILED")

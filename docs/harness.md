@@ -255,7 +255,7 @@ Minimum required fields (v1.0):
     sections. Tcl uses `section N fiber M stress` or `section N fiber M strain`.
   - In staged cases, `start_stage` optionally sets the zero-based index at
     which a recorder starts collecting output.
-- `parity_mode`: `"step"` (default) or `"max_abs"` (optional; top-level)
+- `parity_mode`: `"step"` (default) `"max_abs"`, or `"response"` (optional; top-level)
   - `step`: compare each transient step and the final static step. Set `parity_history` to `true` to compare each static step.
   - `max_abs`: compare component-wise peak absolute response across the full history.
 - `benchmark_size`: `"small" | "medium" | "large"` (optional; top-level benchmark/plot override)
@@ -509,6 +509,57 @@ and parameter commands in `nd_material_parameters`.
 5. `scripts/compare_case.py` compares recorder outputs with recorder-specific tolerances and can load direct-Tcl parity metadata straight from the Tcl parser.
 6. `uv run run_tests.py` builds the solver, then runs unit, schema, and parity checks.
 7. `scripts/run_and_plot_case.py <case.json>` runs a JSON-authored case and generates overlay plots for all comparable `.out` files/components.
+
+### Path-sensitive response parity
+
+Use step parity by default. Use response parity when a reproducible change
+to the OpenSees numerical path, such as its numberer, solver, or BLAS kernel,
+changes the reference after a constitutive threshold. Generate the comparison
+reference with the pinned Haswell kernel. Set `parity_mode` to `"response"`
+and record the evidence, first differing recorder row, and size of the
+difference in `parity_mode_reason`. The harness requires a nonempty reason.
+
+Set `strict_until_step` to the number of leading recorder rows that agree at
+the default strict tolerances. The prefix is inclusive and one-based, with
+zero available when the first recorded step diverges. Each response recorder
+must have a nonempty suffix and the same row count and column layout in both
+runs. Use recorders that write every committed step so the row count also
+checks step completion. Modal and query outputs keep their strict comparisons.
+
+For each response column, the harness checks running minima and maxima from
+the start of the run, the absolute peak, the final value, and the values at
+reference reversal rows after the prefix. Each difference is scaled by the
+full reference column's peak magnitude. A zero reference column requires
+zero error. Set `response_load` to a recorder channel to use a common load
+driver for the reversal rows. Otherwise each column uses its own reference
+turning points. A plateau uses its last row before the direction changes.
+
+Add `response_energy` entries with `displacement` and `force` channels for
+each work-conjugate pair. Channels use `{"file": "name.out", "column": 1}`
+with one-based response columns. For raw Tcl files, a channel can set
+`reference_time_layout` to `"first"` to strip the leading reference time.
+Record all paired channels at the same steps. Energy is the signed
+trapezoidal sum of force times displacement increment, starting from the
+last prefix row when a prefix exists. The difference is scaled by the
+sum of absolute reference work increments. The default normalized limit
+is 0.001. An explicit `response_tolerance` requires a
+`parity_tolerance_reason` and applies only to the response metrics.
+Set `STRUT_VERBOSE=1` to see the maximum normalized response error.
+
+For a canonical element with rate-independent response, add
+`element_replay` with `elements` and `nodes` listing the selected tags and
+`responses` listing element recorder output names. Include one displacement
+recorder covering all free DOFs at each selected node. The harness
+constructs a fresh model with the selected elements and replays every
+recorded displacement through a static single-step penalty stage. It
+verifies the applied displacement and checks each selected force or
+supported tangent recorder at each step, with a 1e-10 reference-peak
+limit. The optional `steps` limits replay to an initial rate-independent
+segment. Replay currently requires a self-contained element model that
+can start from its original material definitions. It supports neither
+velocity inputs nor stage-dependent material or topology changes.
+Use force responses that omit inertia and externally applied
+element loads.
 
 ### Direct-Tcl case manifests
 

@@ -540,6 +540,12 @@ def _merge_direct_tcl_manifest_metadata(
         "parity_tolerance_by_recorder",
         "parity_tolerance_reason",
         "parity_mode",
+        "strict_until_step",
+        "parity_mode_reason",
+        "response_tolerance",
+        "response_load",
+        "response_energy",
+        "element_replay",
         "comparison",
         "parity_history",
     ):
@@ -717,6 +723,40 @@ def _validate_generated_tcl_matches_original(
             "generated Tcl does not match original Tcl:\n" + "\n".join(failures)
         )
     _write_parser_check(case_root)
+
+
+def _run_element_replay(case_data, config, case_root, uv, env, verbose):
+    from element_replay import build_replay, check_replay
+
+    model, targets = build_replay(case_data, config, case_root / "reference")
+    replay_root = case_root / "generated" / "element_replay"
+    ensure_clean_dir(replay_root)
+    replay_input = replay_root / "case.json"
+    replay_input.write_text(json.dumps(model), encoding="utf-8")
+    run(
+        [
+            uv,
+            "run",
+            "python",
+            str(SCRIPT_DIR / "run_strut_case.py"),
+            "--input",
+            str(replay_input),
+            "--output",
+            str(replay_root / "strut"),
+        ],
+        env=env,
+        verbose=verbose,
+    )
+    metrics = check_replay(targets, replay_root / "strut")
+    failures = []
+    for name, (error, tolerance) in metrics.items():
+        message = f"element replay {name}: normalized error {error:.6g} (limit {tolerance:.6g})"
+        if verbose:
+            print(message, flush=True)
+        if error > tolerance:
+            failures.append(message)
+    if failures:
+        raise SystemExit("\n".join(failures))
 
 
 def main():
@@ -955,6 +995,14 @@ def main():
     else:
         strut_cmd += ["--input", str(case_json)]
     run(strut_cmd, env=env, verbose=verbose)
+
+    replay_config = (case_data or {}).get("element_replay")
+    if is_interactive_tcl and manifest_path is not None:
+        replay_config = _load_direct_tcl_manifest(manifest_path).get("element_replay")
+    if replay_config is not None:
+        if case_data is None:
+            raise SystemExit("element_replay requires a canonical case model")
+        _run_element_replay(case_data, replay_config, case_root, uv, env, verbose)
 
     run(
         [
