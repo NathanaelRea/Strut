@@ -102,3 +102,10 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect** The command warns that it ignores excess factors but its assignment loop uses the argument count to index a vector sized to the mode count.
 - **Strut** Both batch Tcl front ends truncate excess factors to the available mode count.
 - **Cases** The native batch eigen test covers excess factors. No enabled recorder parity case using excess factors was identified.
+
+## SecantNewton ignores the bare `-initial` flag
+
+- **Source** `tcl/commands.cpp:3998–4039`.
+- **Effect** The option loop accepts `-initial` by skipping it. Both tangents keep their current settings unless changed through `-iterate` or `-increment`.
+- **Strut** Both batch Tcl front ends preserve the tangent settings when they encounter the bare flag.
+- **Cases** `strut_parity_analysis_secant_newton_static` and `strut_parity_analysis_secant_newton_transient` exercise the bare flag.

@@ -61,8 +61,17 @@ def callback[handler: Handler](context: Raw, interp: Raw, count: Int32, words: W
         var unqualified = String(command[byte=2:])
         command = unqualified^
     try:
-        handler(state[].builder, state[].in_pattern, interp, command, Int(count), words)
-        if command == "recorder" and word(words, 1) not in ["display", "plot", "plotDifferent"]:
+        var end = Int(count)
+        for i in range(1, end):
+            if word(words, i).startswith("#"):
+                end = i
+                break
+        handler(state[].builder, state[].in_pattern, interp, command, end, words)
+        if (
+            command == "recorder"
+            and end > 1
+            and word(words, 1) not in ["display", "plot", "plotDifferent"]
+        ):
             result(interp, String(state[].next_recorder_tag))
             state[].next_recorder_tag += 1
         return 0
@@ -239,7 +248,7 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
         ],
     )
     register_family(interp, context, callback[damping], ["rayleigh", "region"])
-    register_family(interp, context, callback[recorders], ["recorder"])
+    register_family(interp, context, callback[recorders], ["recorder", "record"])
     register_family(
         interp,
         context,

@@ -37,8 +37,6 @@ def can_configure_analysis(self: CaseBuilder) -> Bool:
 
 
 def analyze(mut self: CaseBuilder, steps: Int, dt: Optional[Float64] = None) raises:
-    if self.analysis_state.queried_analysis:
-        raise Error("unsupported analyze after a displacement query")
     require_builder(steps > 0)
     var attempt = self.analysis_state.algorithm
     var stage = StageInput()
@@ -166,6 +164,7 @@ def analyze(mut self: CaseBuilder, steps: Int, dt: Optional[Float64] = None) rai
     attempt.tol = stage.analysis.tol
     attempt.max_iters = stage.analysis.max_iters
     stage.analysis_solver_chain_pool.append(attempt)
+    stage.sample_before = self.analysis_state.pending_samples.copy()
     stage.rayleigh = self.analysis_state.rayleigh
     stage.removed_nodes = self.analysis_state.pending_removed_nodes.copy()
     stage.removed_elements = self.analysis_state.pending_removed_elements.copy()
@@ -175,6 +174,7 @@ def analyze(mut self: CaseBuilder, steps: Int, dt: Optional[Float64] = None) rai
     if stage.has_resume_static_path:
         self.analysis_state.static_path_has_run = True
     append_analysis_stage(self, stage^)
+    self.analysis_state.pending_samples.clear()
     self.analysis_state.pending_removed_nodes.clear()
     self.analysis_state.pending_removed_elements.clear()
     self.analysis_state.steps += steps
@@ -185,6 +185,13 @@ def analyze(mut self: CaseBuilder, steps: Int, dt: Optional[Float64] = None) rai
     elif integrator_tag == IntegratorTypeTag.LoadControl:
         self.analysis_state.current_time += (
             Float64(steps) * self.analysis_state.integrator.value().integrator_step
+        )
+    elif integrator_tag == IntegratorTypeTag.DisplacementControl:
+        var integrator = self.analysis_state.integrator.value()
+        var key = (integrator.integrator_node, integrator.integrator_dof)
+        var previous = self.analysis_state.displacements.get(key, 0.0)
+        self.analysis_state.displacements[key] = (
+            previous + Float64(steps) * integrator.integrator_du
         )
 
 

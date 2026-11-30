@@ -8,6 +8,7 @@ from solver.run_case.nonlinear_convergence import ConvergenceTestOptions
 
 
 struct AnalysisState:
+    var pending_samples: List[Int]
     var removed_nodes: List[Int]
     var removed_elements: List[Int]
     var pending_removed_nodes: List[Int]
@@ -16,7 +17,7 @@ struct AnalysisState:
     var rayleigh: RayleighInput
     var algorithm: SolverAttemptInput
     var load_control_has_run: Bool
-    var queried_analysis: Bool
+    var displacements: Dict[Tuple[Int, Int], Float64]
     var static_path_has_run: Bool
     var current_time: Float64
     var start_time: Optional[Float64]
@@ -45,6 +46,7 @@ struct AnalysisState:
     var max_iterations: Int
 
     def __init__(out self):
+        self.pending_samples = []
         self.removed_nodes = []
         self.removed_elements = []
         self.pending_removed_nodes = []
@@ -55,7 +57,7 @@ struct AnalysisState:
         self.algorithm.algorithm = "Newton"
         self.algorithm.algorithm_tag = analysis_algorithm_tag("Newton")
         self.load_control_has_run = False
-        self.queried_analysis = False
+        self.displacements = {}
         self.static_path_has_run = False
         self.current_time = 0.0
         self.start_time = None

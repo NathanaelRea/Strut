@@ -1,3 +1,4 @@
+from engine_api.builder.recorders import sample_displacement_recorders
 from tag_types import RecorderTypeTag
 from solver.run_case.input_types import RecorderInput
 from engine_api.case_builder import CaseBuilder
@@ -100,11 +101,14 @@ def continuum_response(
 def handle(
     mut s: CaseBuilder, mut in_pattern: Bool, interp: Raw, command: String, n: Int, w: Words
 ) raises:
+    if command == "record":
+        require(n == 1, "record options")
+        sample_displacement_recorders(s)
+        return
     expect(n >= 2, "recorder type is required")
     var family = word(w, 1)
     if family in ["display", "plot", "plotDifferent"]:
         return
-    require(s.analysis_state.steps == 0, family + " recorder after analyze")
     var path = String("")
     var delta = 0.0
     var series = -1

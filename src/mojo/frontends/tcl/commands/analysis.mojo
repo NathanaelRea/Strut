@@ -11,7 +11,8 @@ from solver.run_case.input_types import (
     integrator_type_tag,
 )
 from solver.run_case.nonlinear_line_search import LineSearchKind
-from tag_types import AnalysisAlgorithmTag, PatternTypeTag
+from solver.run_case.nonlinear_acceleration import HallMethod, NewtonTangent
+from tag_types import AnalysisAlgorithmTag, IntegratorTypeTag, PatternTypeTag
 from std.math import isfinite
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.modal import set_modal_damping, solve_eigen
@@ -248,22 +249,36 @@ def handle(
         if n == 3:
             dt = number(interp, w, 2)
         _require_no_step_retry(interp)
+        if s.analysis_state.integrator and (
+            s.analysis_state.integrator.value().integrator_tag
+            == IntegratorTypeTag.DisplacementControl
+        ):
+            require(
+                eval(
+                    interp,
+                    """
+                expr { [dict exists [info frame -1] cmd]
+                    && [string match {while *nodeDisp*} [dict get [info frame -1] cmd]] }
+            """,
+                )
+                == 0,
+                "displacement-controlled analyze context",
+            )
+            require(result_string(interp) == "0", "analyze in a displacement-controlled Tcl loop")
         analyze(s, integer(interp, w, 1), dt)
         result(interp, "0")
     elif command == "nodeDisp":
         expect(n >= 2 and s.dimension > 0, "nodeDisp expects a node id")
-        _ = integer(interp, w, 1)
-        if s.analysis_state.steps > 0:
-            s.analysis_state.queried_analysis = True
+        var node = integer(interp, w, 1)
         if n >= 3:
-            _ = integer(interp, w, 2)
-            result(interp, "0.0")
+            var dof = integer(interp, w, 2)
+            result(interp, String(s.analysis_state.displacements.get((node, dof), 0.0)))
         else:
             var values = String()
             for i in range(s.dofs):
                 if i > 0:
                     values += " "
-                values += "0.0"
+                values += String(s.analysis_state.displacements.get((node, i + 1), 0.0))
             result(interp, values)
 
 
@@ -297,6 +312,103 @@ def _algorithm(interp: Raw, n: Int, w: Words) raises -> SolverAttemptInput:
     expect(n >= 2, "algorithm expects a name")
     var kind = word(w, 1)
     var attempt = SolverAttemptInput()
+    if kind in ["NewtonHall", "NewtonHallM"]:
+        attempt.algorithm = "NewtonHallM"
+        attempt.algorithm_tag = AnalysisAlgorithmTag.NewtonHallM
+        expect(n >= 3, "NewtonHallM requires an initial factor")
+        attempt.acceleration.initial_weight = number(interp, w, 2)
+        attempt.acceleration.hall_method = HallMethod.Exponential
+        var c = 100.0
+        var i = 3
+        while i < n:
+            var method = word(w, i).lower()
+            expect(i + 1 < n, "NewtonHallM method requires a value")
+            var value = number(interp, w, i + 1)
+            i += 2
+            if method == "-exp":
+                attempt.acceleration.hall_alpha = value
+            elif method == "-sigmoid":
+                expect(i < n, "NewtonHallM sigmoid requires a midpoint")
+                attempt.acceleration.hall_method = HallMethod.Sigmoid
+                attempt.acceleration.hall_alpha = value
+                c = number(interp, w, i)
+                i += 1
+            elif method == "-constant":
+                attempt.acceleration.hall_method = HallMethod.Constant
+                c = value
+            else:
+                require(False, "algorithm NewtonHallM option " + method)
+        if attempt.acceleration.hall_method == HallMethod.Sigmoid:
+            attempt.acceleration.hall_midpoint = c
+        elif attempt.acceleration.hall_method == HallMethod.Constant:
+            attempt.acceleration.current_weight = c
+        return attempt
+    if kind == "ExpressNewton":
+        attempt.algorithm = kind
+        attempt.algorithm_tag = AnalysisAlgorithmTag.ExpressNewton
+        attempt.acceleration.fixed_iterations = max(0, optional_integer(interp, w, n, 2, 2))
+        var multiplier = optional_number(interp, w, n, 3, 1.0)
+        var initial = False
+        for i in range(4, n):
+            var option = word(w, i)
+            if option in ["-initialTangent", "-InitialTangent"]:
+                initial = True
+            elif option in ["-currentTangent", "-CurrentTangent"]:
+                initial = False
+            else:
+                require(option in ["-factorOnce", "-FactorOnce"], "ExpressNewton option " + option)
+                attempt.acceleration.factor_once = True
+        if initial:
+            attempt.acceleration.initial_weight = multiplier
+            attempt.acceleration.current_weight = 0.0
+        else:
+            attempt.acceleration.current_weight = multiplier
+        return attempt
+    if kind in ["SecantNewton", "RaphsonNewton", "PeriodicNewton"]:
+        attempt.algorithm = kind
+        attempt.algorithm_tag = analysis_algorithm_tag(kind)
+        var i = 2
+        while i < n:
+            var option = word(w, i)
+            i += 1
+            if kind == "SecantNewton" and option == "-initial":
+                continue
+            require(i < n, kind + " option " + option)
+            if option in ["-iterate", "-increment"]:
+                var value = word(w, i)
+                require(value in ["current", "initial", "noTangent"], kind + " tangent " + value)
+                var tangent = NewtonTangent.Current
+                if value == "initial":
+                    tangent = NewtonTangent.Initial
+                elif value == "noTangent":
+                    tangent = NewtonTangent.NoTangent
+                if option == "-iterate":
+                    attempt.acceleration.iterate = tangent
+                else:
+                    attempt.acceleration.increment = tangent
+            elif option == "-maxDim" and kind != "RaphsonNewton":
+                attempt.acceleration.max_dim = integer(interp, w, i)
+                attempt.krylov_max_dim = attempt.acceleration.max_dim
+            elif option == "-numTerms" and kind == "SecantNewton":
+                attempt.acceleration.terms = integer(interp, w, i)
+            elif option in ["-cutOut", "-cutout"] and kind == "SecantNewton":
+                require(i + 1 < n, kind + " " + option + " expects R1 and R2")
+                attempt.acceleration.cut_out = True
+                attempt.acceleration.r1 = number(interp, w, i)
+                attempt.acceleration.r2 = number(interp, w, i + 1)
+                i += 1
+            else:
+                require(False, "algorithm " + kind + " option " + option)
+            i += 1
+        return attempt
+    if kind == "Broyden":
+        attempt.algorithm = kind
+        attempt.algorithm_tag = AnalysisAlgorithmTag.Broyden
+        for i in range(2, n - 1):
+            if word(w, i) == "-count":
+                attempt.broyden_count = Int(number(interp, w, i + 1))
+                break
+        return attempt
     if kind == "Linear":
         require(n == 2, "algorithm Linear options")
         kind = "Newton"
@@ -307,7 +419,7 @@ def _algorithm(interp: Raw, n: Int, w: Words) raises -> SolverAttemptInput:
     elif kind == "BFGS":
         attempt.broyden_count = -1
     else:
-        require(kind in ["Broyden", "KrylovNewton", "NewtonLineSearch"], "algorithm " + kind)
+        require(kind in ["KrylovNewton", "NewtonLineSearch"], "algorithm " + kind)
     attempt.algorithm = kind
     attempt.algorithm_tag = analysis_algorithm_tag(kind)
     if kind == "NewtonLineSearch" and n == 3 and not word(w, 2).startswith("-"):
@@ -328,10 +440,8 @@ def _algorithm(interp: Raw, n: Int, w: Words) raises -> SolverAttemptInput:
             )
             continue
         require(i < n, "algorithm " + kind + " option " + option)
-        if kind in ["BFGS", "Broyden"] and option == "-count":
-            attempt.broyden_count = integer(interp, w, i) if kind == "BFGS" else Int(
-                number(interp, w, i)
-            )
+        if kind == "BFGS" and option == "-count":
+            attempt.broyden_count = integer(interp, w, i)
         elif kind == "KrylovNewton" and option == "-maxDim":
             attempt.krylov_max_dim = Int(number(interp, w, i))
         elif kind == "NewtonLineSearch":
