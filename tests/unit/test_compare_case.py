@@ -317,3 +317,15 @@ def test_hysteretic_energy_uses_signed_trapezoidal_work():
     force = np.array([0, 2, 0, 0])
     assert list(reversal_rows(u)) == [2]
     assert hysteretic_energy_error(u, u, force, force / 2) == pytest.approx(0.5)
+
+
+def test_response_checks_running_envelope_and_near_zero_columns(outputs):
+    failures = outputs(
+        "1 0\n2 0\n3 0\n1 0\n",
+        "1 0\n2.01 1e-14\n3 0\n1 0\n",
+        parity_mode="response",
+        strict_until_step=1,
+        parity_mode_reason="Roundoff changes the threshold crossing.",
+    )
+    assert len(failures) == 1
+    assert "running maximum column 1" in failures[0]

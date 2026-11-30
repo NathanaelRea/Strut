@@ -25,7 +25,8 @@ def normalized_error(reference, actual, scale):
 
 
 def response_errors(reference, actual, prefix, load=None, *, scale_floor=0):
-    reference, actual = np.asarray(reference), np.asarray(actual)
+    reference = np.asarray(reference, dtype=float)
+    actual = np.asarray(actual, dtype=float)
     scale = np.maximum(np.max(np.abs(reference), axis=0), scale_floor)
     tail = slice(prefix, None)
     errors = {

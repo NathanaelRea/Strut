@@ -255,7 +255,7 @@ Minimum required fields (v1.0):
     sections. Tcl uses `section N fiber M stress` or `section N fiber M strain`.
   - In staged cases, `start_stage` optionally sets the zero-based index at
     which a recorder starts collecting output.
-- `parity_mode`: `"step"` (default) `"max_abs"`, or `"response"` (optional; top-level)
+- `parity_mode`: `"step"` (default), `"max_abs"`, or `"response"` (optional; top-level)
   - `step`: compare each transient step and the final static step. Set `parity_history` to `true` to compare each static step.
   - `max_abs`: compare component-wise peak absolute response across the full history.
 - `benchmark_size`: `"small" | "medium" | "large"` (optional; top-level benchmark/plot override)
@@ -553,13 +553,15 @@ recorder covering all free DOFs at each selected node. The harness
 constructs a fresh model with the selected elements and replays every
 recorded displacement through a static single-step penalty stage. It
 verifies the applied displacement and checks each selected force or
-supported tangent recorder at each step, with a limit of 3e-10 times the peak magnitude of the whole reference
-recorder. The optional `steps` limits replay to an initial rate-independent
-segment. The cyclic SFI_MVLEM_3D fixture replays its 85 static steps. Its
-six transient steps still contribute to global response parity. Replay currently requires a self-contained element model that
-can start from its original material definitions. It can reuse the retained node's displacement channels for equalDOF ties
-and carry material stage changes into fixed-length stages. Velocity inputs,
-other multipoint constraints, and topology changes are outside this replay.
+supported tangent recorder at each step, with a limit of 3e-10 times the
+peak magnitude of the whole reference recorder. The optional `steps` limits
+replay to an initial rate-independent segment. The cyclic SFI_MVLEM_3D fixture replays its 85 static steps. Its
+six transient steps still contribute to global response parity. Replay
+requires a self-contained element model that can start from its original
+material definitions. It can reuse the retained node's displacement channels
+for equalDOF ties and carry material stage changes into fixed-length stages.
+Velocity inputs, other multipoint constraints, and topology changes are
+outside this replay.
 Use force responses that omit inertia and externally applied
 element loads.
 

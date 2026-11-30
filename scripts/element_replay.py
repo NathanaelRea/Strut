@@ -126,6 +126,21 @@ def build_replay(case, config, reference):
         for row in range(step_count)
     ]
     original_stages = case.get("analysis", {}).get("stages", [])
+    unsupported_stage_fields = {
+        "remove_nodes",
+        "remove_elements",
+        "nd_material_parameters",
+        "quad_up_parameter_updates",
+        "initial_state_analysis",
+    }
+    if any(
+        stage.get(field)
+        for stage in original_stages
+        for field in unsupported_stage_fields
+    ):
+        raise ValueError(
+            "element_replay cannot reproduce stage parameters or topology changes"
+        )
     if any(stage.get("material_stages") for stage in original_stages):
         first_row = 0
         for stage in original_stages:
