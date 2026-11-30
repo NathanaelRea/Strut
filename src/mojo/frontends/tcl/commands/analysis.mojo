@@ -12,7 +12,7 @@ from solver.run_case.input_types import (
 )
 from solver.run_case.nonlinear_line_search import LineSearchKind
 from solver.run_case.nonlinear_acceleration import HallMethod, NewtonTangent
-from tag_types import AnalysisAlgorithmTag, IntegratorTypeTag, PatternTypeTag
+from tag_types import AnalysisAlgorithmTag, IntegratorTypeTag
 from std.math import isfinite
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.modal import set_modal_damping, solve_eigen
@@ -36,6 +36,7 @@ from engine_api.builder.analysis import (
     analyze,
     load_const,
     set_system,
+    set_initial_state,
     set_time,
     wipe_analysis,
 )
@@ -178,14 +179,15 @@ def handle(
     elif command == "setTime":
         expect(n >= 2, "setTime expects one value")
         require(n == 2, "setTime trailing options")
-        require(s.analysis_state.steps == 0, "setTime after analyze")
         set_time(s, number(interp, w, 1))
+    elif command == "InitialStateAnalysis":
+        require(n == 2 and word(w, 1) in ["on", "off"], "InitialStateAnalysis form")
+        set_initial_state(s, word(w, 1) == "on")
+    elif command == "initialize":
+        require(n == 1, "initialize options")
+        s.analysis_state.pending_initialize = True
     elif command == "loadConst":
         require(n == 3 and word(w, 1) == "-time", "loadConst form (expected -time value)")
-        require(
-            s.input.pattern.has_pattern and s.input.pattern.type_tag == PatternTypeTag.Plain,
-            "loadConst without active Plain patterns",
-        )
         load_const(s, number(interp, w, 2))
     elif command == "eigen":
         expect(n >= 2, "eigen requires a mode count")

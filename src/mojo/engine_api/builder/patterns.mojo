@@ -18,9 +18,7 @@ def add_series(
     var times: Optional[List[Float64]] = None,
     generated: Bool = False,
 ) raises:
-    require_builder(
-        series.tag >= 0 and (self.analysis_state.steps == 0 or Bool(self.analysis_state.start_time))
-    )
+    require_builder(series.tag >= 0)
     var tag = series.tag
     if tag in self.patterns_state.series:
         require_builder(not generated and self.patterns_state.series[tag].generated)
@@ -89,7 +87,6 @@ def next_series_tag(self: CaseBuilder) -> Int:
 def add_plain_pattern(mut self: CaseBuilder, tag: Int, series: Int) raises:
     require_builder(tag >= 0 and series in self.patterns_state.series)
     require_builder(tag not in self.patterns_state.pattern_tags)
-    require_builder(self.analysis_state.steps == 0 or Bool(self.analysis_state.start_time))
     if self.input.pattern.has_pattern:
         require_builder(self.input.pattern.type_tag == PatternTypeTag.Plain)
         self.patterns_state.earlier_plain.append(
@@ -174,7 +171,6 @@ def add_uniform_excitation(
         and tag not in self.patterns_state.pattern_tags
         and series in self.patterns_state.series
         and 1 <= direction <= self.dofs
-        and (self.analysis_state.steps == 0 or Bool(self.analysis_state.start_time))
     )
     if self.input.pattern.has_pattern:
         if self.input.pattern.type_tag != PatternTypeTag.UniformExcitation:

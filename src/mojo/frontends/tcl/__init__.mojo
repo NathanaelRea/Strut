@@ -1,3 +1,5 @@
+from engine_api.builder.recorders import register_recorder_group
+from .commands.parameters import handle as parameters
 from std.ffi import external_call
 from std.os.path import realpath
 from solver.run_case.input_types import CaseInput
@@ -72,6 +74,7 @@ def callback[handler: Handler](context: Raw, interp: Raw, count: Int32, words: W
             and end > 1
             and word(words, 1) not in ["display", "plot", "plotDifferent"]
         ):
+            register_recorder_group(state[].builder, state[].next_recorder_tag)
             result(interp, String(state[].next_recorder_tag))
             state[].next_recorder_tag += 1
         return 0
@@ -245,7 +248,15 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
             "nodeDisp",
             "eigen",
             "modalDamping",
+            "InitialStateAnalysis",
+            "initialize",
         ],
+    )
+    register_family(
+        interp,
+        context,
+        callback[parameters],
+        ["updateMaterialStage", "parameter", "updateParameter", "setParameter"],
     )
     register_family(interp, context, callback[damping], ["rayleigh", "region"])
     register_family(interp, context, callback[recorders], ["recorder", "record"])
@@ -302,6 +313,9 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
                 ::strut_end_pattern
             }
             return {}
+        }
+        proc pset {args} {
+            tailcall set {*}$args
         }
         rename source ::strut_source
         rename file ::strut_file

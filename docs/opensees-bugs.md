@@ -109,3 +109,10 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect** The option loop accepts `-initial` by skipping it. Both tangents keep their current settings unless changed through `-iterate` or `-increment`.
 - **Strut** Both batch Tcl front ends preserve the tangent settings when they encounter the bare flag.
 - **Cases** `strut_parity_analysis_secant_newton_static` and `strut_parity_analysis_secant_newton_transient` exercise the bare flag.
+
+## A BeamContact2D friction update applies to all ContactMaterial2D instances
+
+- **Source** `material/nD/UWmaterials/ContactMaterial2D.cpp:48,408–425,497`.
+- **Effect** Updating the friction flag on a selected element changes a static material flag. Other instances observe the same switch.
+- **Strut** Both batch Tcl front ends stage one domain-wide flag when the element selection intersects BeamContact2D.
+- **Cases** `strut_parity_geo_beam_contact2d_slide` and `strut_parity_geo_beam_contact2d_slide_displacement` exercise the staged update.

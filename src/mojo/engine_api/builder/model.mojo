@@ -1,3 +1,4 @@
+from engine_api.builder.recorders import compact_recorder_pools
 from engine_api.case_builder import CaseBuilder, require_builder
 from solver.run_case.input_types import CaseInput, ModelInput
 
@@ -38,6 +39,8 @@ def finish(mut self: CaseBuilder, compute_only: Bool) raises -> CaseInput:
         self.input.recorder_elements_pool = []
         self.input.recorder_modes_pool = []
         self.input.recorder_sections_pool = []
+    else:
+        compact_recorder_pools(self)
     var input = CaseInput()
     swap(input, self.input)
     return input^

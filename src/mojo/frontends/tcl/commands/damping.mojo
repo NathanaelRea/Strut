@@ -1,13 +1,11 @@
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.damping import add_damping_region, set_rayleigh
-from engine_api.builder.analysis import can_configure_analysis
 from ..arguments import Raw, Words, expect, integer, number, require, word
 
 
 def handle(
     mut s: CaseBuilder, mut in_pattern: Bool, interp: Raw, command: String, n: Int, w: Words
 ) raises:
-    require(can_configure_analysis(s), command + " change without a stage boundary")
     if command == "rayleigh":
         expect(n >= 5, "rayleigh expects four coefficients")
         require(n == 5, "rayleigh trailing options")

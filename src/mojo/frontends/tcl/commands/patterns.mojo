@@ -1,3 +1,4 @@
+from engine_api.builder.recorders import remove_recorders
 from solver.run_case.input_types import SupportMotionInput
 from engine_api.builder.patterns import (
     begin_multiple_support,
@@ -57,7 +58,13 @@ def handle(
     elif command == "remove":
         expect(n >= 2, "remove expects an object type")
         var kind = word(w, 1)
-        if kind in ["sp", "SPconstraint"]:
+        if kind == "recorders":
+            require(n == 2, "remove recorders arguments")
+            remove_recorders(s)
+        elif kind == "recorder":
+            require(n == 3, "remove recorder arguments")
+            remove_recorders(s, integer(interp, w, 2))
+        elif kind in ["sp", "SPconstraint"]:
             expect(n == 4, "remove " + kind + " expects node and DOF")
             remove_sp(s, integer(interp, w, 2), integer(interp, w, 3))
         else:
@@ -70,7 +77,10 @@ def handle(
                 remove_plain_pattern(s, tag)
             elif kind == "node":
                 remove_node(s, tag)
-            elif kind != "parameter":
+            elif kind == "parameter":
+                if tag in s.analysis_state.permeability_parameters:
+                    _ = s.analysis_state.permeability_parameters.pop(tag)
+            else:
                 remove_element(s, tag)
     elif command == "timeSeries":
         handle_time_series(s, interp, n, w)

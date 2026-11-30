@@ -25,6 +25,18 @@ from solver_runner import find_solver
         "recorder Node -file late.out -node 2 -dof 2 disp\nrecord\nanalyze 2",
         "set value [nodeDisp 2 2]\nanalyze 2",
         "test NormDispIncr 1e-8 15\nanalyze 2",
+        "setTime 3.25\nanalyze 2",
+        "InitialStateAnalysis on\nanalyze 2\nInitialStateAnalysis off\nanalyze 2",
+        "initialize\nanalyze 2",
+        "updateMaterialStage -material 999 -stage 1\nanalyze 2",
+        "pset steps 3\nanalyze [pset steps]",
+        "set r [recorder Node -file gone.out -node 2 -dof 2 disp]\n"
+        "recorder Node -file keep.out -node 2 -dof 2 disp\nremove recorder $r\nanalyze 2",
+        "recorder Node -file keep.out -node 2 -dof 2 disp\nanalyze 2\n"
+        "remove recorders\nanalyze 2",
+        "rayleigh .1 0 0 0\nanalyze 2",
+        "timeSeries Linear 2\npattern Plain 2 2 {load 2 1 0 0}\nanalyze 2",
+        "loadConst -time 0\nanalyze 2",
         "system ProfileSPD\nnumberer RCM\nanalyze 2",
         "constraints Penalty 1e12 1e12\nanalyze 2",
         "wipeAnalysis",

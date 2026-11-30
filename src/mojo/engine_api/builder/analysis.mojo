@@ -23,19 +23,6 @@ from engine_api.builder.patterns import finish_series, stage_plain_patterns
 from solver.run_case.input_types import PatternInput
 
 
-def can_configure_analysis(self: CaseBuilder) -> Bool:
-    return (
-        self.analysis_state.steps == 0
-        or self.patterns_state.removed_pattern
-        or len(self.analysis_state.pending_removed_nodes) > 0
-        or len(self.analysis_state.pending_removed_elements) > 0
-        or (
-            self.input.stages[len(self.input.stages) - 1].has_load_const
-            and Bool(self.analysis_state.start_time)
-        )
-    )
-
-
 def analyze(mut self: CaseBuilder, steps: Int, dt: Optional[Float64] = None) raises:
     require_builder(steps > 0)
     var attempt = self.analysis_state.algorithm
@@ -76,7 +63,6 @@ def analyze(mut self: CaseBuilder, steps: Int, dt: Optional[Float64] = None) rai
             self.analysis_state.static_analysis
             and not dt
             and self.analysis_state.static_integrator
-            and (self.input.pattern.has_pattern or self.patterns_state.removed_pattern)
             and self.input.pattern.type_tag == PatternTypeTag.Plain
             and self.analysis_state.system != "Diagonal"
         )
@@ -165,6 +151,12 @@ def analyze(mut self: CaseBuilder, steps: Int, dt: Optional[Float64] = None) rai
     attempt.max_iters = stage.analysis.max_iters
     stage.analysis_solver_chain_pool.append(attempt)
     stage.sample_before = self.analysis_state.pending_samples.copy()
+    stage.material_stages = self.analysis_state.material_stages.copy()
+    stage.permeability_updates = self.analysis_state.permeability_updates.copy()
+    stage.contact_friction = self.analysis_state.pending_contact_friction
+    if self.analysis_state.initial_state_reset:
+        stage.has_initial_state_reset = True
+        stage.capture_initial_state = self.analysis_state.initial_state_reset.value()
     stage.rayleigh = self.analysis_state.rayleigh
     stage.removed_nodes = self.analysis_state.pending_removed_nodes.copy()
     stage.removed_elements = self.analysis_state.pending_removed_elements.copy()
@@ -175,6 +167,11 @@ def analyze(mut self: CaseBuilder, steps: Int, dt: Optional[Float64] = None) rai
         self.analysis_state.static_path_has_run = True
     append_analysis_stage(self, stage^)
     self.analysis_state.pending_samples.clear()
+    self.analysis_state.permeability_updates.clear()
+    self.analysis_state.initial_state_reset = None
+    self.analysis_state.pending_contact_friction = None
+    self.analysis_state.previous_initialize = self.analysis_state.pending_initialize
+    self.analysis_state.pending_initialize = False
     self.analysis_state.pending_removed_nodes.clear()
     self.analysis_state.pending_removed_elements.clear()
     self.analysis_state.steps += steps
@@ -221,6 +218,10 @@ def can_merge_analysis_stage(
         or len(stage.removed_nodes) > 0
         or len(stage.removed_elements) > 0
         or len(stage.sample_before) > 0
+        or len(stage.permeability_updates) > 0
+        or stage.has_initial_state_reset
+        or Bool(stage.contact_friction)
+        or (self.analysis_state.pending_initialize != self.analysis_state.previous_initialize)
         or (stage.has_resume_static_path and not stage.resume_static_path)
         or stage.refresh_static_reference
         or (stage.has_resume_static_path and stage.analysis.has_start_time)
@@ -302,6 +303,7 @@ def wipe_analysis(mut self: CaseBuilder):
     state.numberer = ""
     state.transient_analysis = False
     state.eigen_initialized_transient = False
+    state.pending_initialize = False
     state.integrator = None
     state.static_integrator = False
     state.linear_algorithm = False
@@ -314,6 +316,13 @@ def wipe_analysis(mut self: CaseBuilder):
     self.input.analysis.constraints_tag = ConstraintHandlerTag.Plain
 
 
+def set_initial_state(mut self: CaseBuilder, active: Bool) raises:
+    if not active:
+        self.analysis_state.initial_state_reset = self.analysis_state.initial_state_active
+        set_time(self, 0.0)
+    self.analysis_state.initial_state_active = active
+
+
 def set_time(mut self: CaseBuilder, time: Float64) raises:
     require_builder(isfinite(time))
     self.analysis_state.current_time = time
@@ -322,16 +331,20 @@ def set_time(mut self: CaseBuilder, time: Float64) raises:
 
 def load_const(mut self: CaseBuilder, time: Float64) raises:
     require_builder(len(self.input.stages) > 0 and isfinite(time))
-    var index = len(self.input.stages) - 1
-    self.input.stages[index].has_load_const = True
-    self.input.stages[index].load_const_time = time
-    self.input.pattern = PatternInput()
-    self.input.loads.clear()
-    self.input.element_loads.clear()
-    self.patterns_state.earlier_plain.clear()
-    self.patterns_state.active_plain_tag = -1
-    # Keep the tags used earlier so a later stage has a distinct pattern.
-    # The converter may otherwise merge identical adjacent stages.
+    if (
+        not self.patterns_state.removed_pattern
+        or self.input.pattern.has_pattern
+        or len(self.patterns_state.earlier_plain) > 0
+    ):
+        var index = len(self.input.stages) - 1
+        self.input.stages[index].has_load_const = True
+        self.input.stages[index].load_const_time = time
+        if self.input.pattern.type_tag == PatternTypeTag.Plain:
+            self.input.pattern = PatternInput()
+            self.input.loads.clear()
+            self.input.element_loads.clear()
+            self.patterns_state.active_plain_tag = -1
+        self.patterns_state.earlier_plain.clear()
     set_time(self, time)
 
 

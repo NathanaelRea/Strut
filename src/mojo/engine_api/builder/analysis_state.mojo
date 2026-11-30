@@ -1,6 +1,8 @@
 from solver.run_case.input_types import (
     AnalysisInput,
     RayleighInput,
+    MaterialStageInput,
+    PermeabilityUpdate,
     SolverAttemptInput,
     analysis_algorithm_tag,
 )
@@ -9,6 +11,17 @@ from solver.run_case.nonlinear_convergence import ConvergenceTestOptions
 
 struct AnalysisState:
     var pending_samples: List[Int]
+    var active_recorder_tags: List[Int]
+    var recorder_tags: List[Int]
+    var recorder_pools_need_compaction: Bool
+    var material_stages: List[MaterialStageInput]
+    var permeability_parameters: Dict[Int, Tuple[Int, String]]
+    var permeability_updates: List[PermeabilityUpdate]
+    var initial_state_active: Bool
+    var initial_state_reset: Optional[Bool]
+    var pending_contact_friction: Optional[Bool]
+    var pending_initialize: Bool
+    var previous_initialize: Bool
     var removed_nodes: List[Int]
     var removed_elements: List[Int]
     var pending_removed_nodes: List[Int]
@@ -47,6 +60,17 @@ struct AnalysisState:
 
     def __init__(out self):
         self.pending_samples = []
+        self.active_recorder_tags = []
+        self.recorder_tags = []
+        self.recorder_pools_need_compaction = False
+        self.material_stages = []
+        self.permeability_parameters = {}
+        self.permeability_updates = []
+        self.initial_state_active = False
+        self.initial_state_reset = None
+        self.pending_contact_friction = None
+        self.pending_initialize = False
+        self.previous_initialize = False
         self.removed_nodes = []
         self.removed_elements = []
         self.pending_removed_nodes = []
