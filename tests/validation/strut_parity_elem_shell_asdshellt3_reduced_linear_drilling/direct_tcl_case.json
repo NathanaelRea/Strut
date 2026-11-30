@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_elem_shell_asdshellt3_reduced_linear_drilling",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_shell_asdshellt3_reduced_linear_drilling.tcl",
+  "tcl_source_version": "3.8.0",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true
+}
