@@ -491,7 +491,16 @@ analyze 1
 
 def test_tagged_beam_integration_reports_fallback(tmp_path):
     entry = tmp_path / "unsupported.tcl"
-    entry.write_text("beamIntegration FixedLocation 1 2 1 1 .1 .9\n")
+    entry.write_text(
+        """model basic -ndm 2 -ndf 3
+node 1 0 0
+node 2 1 0
+section Elastic 1 1000 1 1
+geomTransf Linear 1
+beamIntegration UserDefined 1 2 1 1 .1 .9 .5 .5
+element forceBeamColumn 1 1 2 1 1
+"""
+    )
     result = subprocess.run(
         [
             find_solver(ROOT),
@@ -506,7 +515,7 @@ def test_tagged_beam_integration_reports_fallback(tmp_path):
     assert result.returncode == 78
     assert (
         result.stderr
-        == "native Tcl fallback: beamIntegration: unsupported beamIntegration rule FixedLocation\n"
+        == "native Tcl fallback: element: unsupported forceBeamColumn custom integration\n"
     )
 
 
