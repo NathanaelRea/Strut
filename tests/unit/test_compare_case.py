@@ -329,3 +329,27 @@ def test_response_checks_running_envelope_and_near_zero_columns(outputs):
     )
     assert len(failures) == 1
     assert "running maximum column 1" in failures[0]
+
+
+@pytest.mark.parametrize(("torque", "passes"), [(0.05, True), (0.2, False)])
+def test_response_scales_torque_by_moment_group(outputs, torque, passes):
+    failures = outputs(
+        "10000 100 0 1e-10\n10000 80 0 1e-10\n",
+        f"10000 100 0 1e-10\n10000 80 0 {torque}\n",
+        recorder={
+            "type": "section_force",
+            "elements": [1],
+            "section": 1,
+            "output": "section",
+            "file": "section_ele1_sec1.out",
+        },
+        model={"ndm": 3},
+        elements=[{"id": 1, "type": "forceBeamColumn"}],
+        parity_mode="response",
+        strict_until_step=1,
+        parity_mode_reason="The linear solver changes the nominally zero torque.",
+    )
+    if passes:
+        assert not failures
+    else:
+        assert any("residual column 4" in failure for failure in failures)

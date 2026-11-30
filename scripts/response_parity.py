@@ -24,10 +24,18 @@ def normalized_error(reference, actual, scale):
     )
 
 
-def response_errors(reference, actual, prefix, load=None, *, scale_floor=0):
+def response_errors(
+    reference, actual, prefix, load=None, *, scale_floor=0, scale_groups=()
+):
     reference = np.asarray(reference, dtype=float)
     actual = np.asarray(actual, dtype=float)
-    scale = np.maximum(np.max(np.abs(reference), axis=0), scale_floor)
+    peaks = np.max(np.abs(reference), axis=0)
+    if len(scale_groups) == len(peaks):
+        group_peaks = {}
+        for group, peak in zip(scale_groups, peaks):
+            group_peaks[group] = max(group_peaks.get(group, 0.0), peak)
+        peaks = np.asarray([group_peaks[group] for group in scale_groups])
+    scale = np.maximum(peaks, scale_floor)
     tail = slice(prefix, None)
     errors = {
         "running minimum": normalized_error(

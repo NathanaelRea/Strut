@@ -530,8 +530,12 @@ their usual strict comparisons.
 For each response column, the harness checks running minima and maxima from
 the start of the run, the absolute peak, the final value, and the values at
 reference reversal rows after the prefix. Each difference is scaled by the
-full reference column's peak magnitude, with the default strict absolute
-tolerance as a minimum scale for roundoff in near-zero columns. Set `response_load` to a recorder channel to use a common load
+full reference history's peak for its group of like components. Response parity
+uses the strict comparator's groups, such as beam forces and moments or nodal
+translations and rotations. Each component still has its own error check.
+A recorder without a grouping for its output layout uses each column's own
+peak. The default strict absolute tolerance is the minimum scale.
+Set `response_load` to a recorder channel to use a common load
 driver for the reversal rows. Otherwise each column uses its own reference
 turning points. A plateau uses its last row before the direction changes.
 
