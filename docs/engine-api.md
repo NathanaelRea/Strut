@@ -6,9 +6,11 @@ The Tcl front end in `src/mojo/frontends/tcl` embeds Tcl 9 and translates Tcl ob
 
 The staged dispatcher consumes typed session commands. The stdio adapter translates the existing Python runner's requests, including compact repeats, and preserves its line and binary replies. For in-process callers, `CaseSession` starts a solver worker and exchanges typed commands and responses with it. The worker keeps the analysis continuation on its own stack. A compatible repeat can continue inside the same static or transient driver with its workspaces, matrix structure, and factors still available. The caller waits synchronously for a committed result and can use Tcl or another interpreter on its original thread. Closing the domain joins the worker before its state is released.
 
-The standalone Tcl session driver opens a domain on its first static LoadControl analysis. It keeps the Tcl interpreter alive across analyses and wipes, and it records query results and finished-domain recorder data in the live replay layout. Convertible batch scripts still use the batch builder and its typed input dump. The session driver currently supports completed-domain recorder output. Live recorder reads, domain replay mode, and model changes after the session opens still require Python routing.
+The CLI selects the native session driver for `--interactive-tcl`. The Python launchers select that route for manifests marked `interactive_tcl` or `replay_tcl`. A native unsupported form exits 78 and the launchers rerun the script through the Python interactive runner. Set `STRUT_TCL_FRONTEND=python` to select Python directly. Ordinary `--input-tcl` continues through the batch builder and supports `--dump-case-input`.
 
-The production CLI currently calls the batch loader for `--input-tcl`. A truss script containing two successive `analyze 1` commands returns exit 78 there with `native Tcl fallback: analyze: unsupported builder state`. The standalone driver runs the same script and captures two zero statuses. Interactive manifests currently enter the Python runner directly. The coverage report counts them as fallback before it launches the solver, and the benchmark harness uses the same Python route. These entry points need to opt in to the Tcl session driver before production coverage or timing can change.
+The native driver keeps one Tcl interpreter across analyses and wipes. It keeps intermediate solver and Tcl-generated input files in a private temporary directory and publishes recorder and query outputs in the requested result directory. It opens the typed solver domain on demand, runs compatible static and transient steps in place, and restarts the analysis driver when Tcl changes controls. Its live mode publishes committed recorder rows to open Tcl channels and captures statuses, query values, and domain snapshots. Domains mode writes the same recorder layout and omits analyze-status rows, as the Python domains runner does. The coverage report checks batch typed dumps and interactive recorder and query files against their Python oracles.
+
+Initial planar generalized eigen still uses the Python runner's separate mass-condensation path. Live Tcl topology removal after an analysis also routes to Python. For example, adding `remove element 2` immediately after the first `analyze 1` in [the topology removal test](../tests/unit/test_native_tcl_session.py) makes Python raise `changing this model after analyze requires a new domain`. Native Tcl returns exit 78 for that form.
 
 Build with a uv-managed Python distribution that bundles Tcl 9. The build finds the shared library and its init scripts in the managed installation. At runtime, `TCL_LIBRARY` can point to a different Tcl 9 script library. Pass `--without-tcl` to `scripts/build_mojo_solver.py` to build the JSON-only binary `build/strut/strut_json`.
 
@@ -67,7 +69,7 @@ for malformed input and options whose original spelling or presence is lost
 during parsing.
 
 
-The coverage run reports six native cases and 369 fallbacks. All six native
-cases match the Python converter's typed input byte for byte. The three newly
-native cases and their end-to-end measurements are recorded in the
-[performance log](performance-log.md#model-build-and-start-up).
+The coverage run reports 155 native cases and 220 fallbacks. The 82 native
+batch cases match the Python converter's typed dumps, and the 73 native
+interactive cases match the Python runner's recorder and query files.
+Measurements are in the [performance log](performance-log.md#interactive-tcl-scripts-analyze-in-a-loop-queries-between-analyses).
