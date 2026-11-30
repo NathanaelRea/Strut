@@ -28,6 +28,7 @@ Minimum required fields (v1.0):
   - `z` is required when `ndm=3`.
   - `constraints` DOF indices must be in `1..ndf`.
 - `materials`: list of `{ id, type, params }` (`Elastic`, `ElasticIsotropic`, `Steel01`, `Steel02`, `Concrete01`, `Concrete02`, `ENT`, `Parallel`)
+  - `Steel01` accepts `Fy`, `E0`, and `b`, with optional isotropic hardening parameters `a1`, `a2`, `a3`, and `a4`. Tcl supplies all four together. The JSON defaults are `0`, `1`, `0`, and `1`, respectively. Envelope shifts take effect after the reversal trial is committed.
   - `Elastic` takes `params.E` and optional `params.eta` and `params.Eneg`. The compression modulus defaults to `E`, and the viscous coefficient defaults to zero.
   - `PySimple2` takes `params.soilType` (1 for clay or 2 for sand), `params.pult`, `params.y50`, `params.Cd`, and optional `params.c` (default 0). The Tcl command takes the same arguments in that order. In nonlinear transient analysis with a zero-length element, the dashpot acts on the far-field share of the relative velocity. The combined material force is capped at the spring capacity.
   - `PySimple3` takes `params.pult`, `params.pyield`, `params.ke`, `params.C`, and optional `params.dashpot` (default 0). Tcl takes these in the same order. The spring uses the signed domain-time increment during static load and displacement control.
@@ -758,7 +759,10 @@ sweeps, using SSPbrick and stdBrick respectively.
 
 Continuum integration-point recorders use OpenSees' one-based `material` index.
 They expose stress and strain for the implemented continuum elements and the
-five Drucker–Prager state values for stdBrick. The pinned OpenSees executable
+five Drucker–Prager state values for stdBrick. The B-bar quad returns its
+four-component OpenSees material copy in `xx yy zz xy` order. `SSPbrick` uses
+direct `stress` and `strain` Tcl responses for its single material point. Tri31
+supports a global `force` recorder for its elastic response. The pinned OpenSees executable
 does not register the legacy Brick8N, Brick27N, or ElasticCrossAnisotropic
 commands.
 

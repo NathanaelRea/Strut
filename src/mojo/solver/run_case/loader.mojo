@@ -939,6 +939,8 @@ def _accumulate_beam_element_lumped_mass(
 ):
     if (
         rho == 0.0
+        # Catenary mass uses the unstretched length in its own assembly pass.
+        or elem.type_tag == ElementTypeTag.CatenaryCable
         or elem.type_tag == ElementTypeTag.MVLEM3D
         or elem.type_tag == ElementTypeTag.SFIMVLEM3D
     ):
@@ -1428,7 +1430,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 UniMaterialTypeTag.Steel01Thermal if mat_type
                 == "Steel01Thermal" else UniMaterialTypeTag.Steel01
             )
-            var mat_def = UniMaterialDef(tag, Fy, E0, b, 0.0)
+            var mat_def = UniMaterialDef(tag, Fy, E0, b, mat.a1)
+            mat_def.p4 = mat.a2 if mat.has_a2 else 1.0
+            mat_def.p5 = mat.a3
+            mat_def.p6 = mat.a4 if mat.has_a4 else 1.0
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
             uniaxial_defs.append(mat_def)
         elif mat_type == "HystereticSmooth" or mat_type == "HystereticAsym":
@@ -2895,8 +2900,13 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             )
             if material.j2:
                 ref definition = material.j2.value()
-                if elem.type != "stdBrick" and elem.type != "SSPquad":
-                    abort("J2Plasticity requires stdBrick or SSPquad")
+                if (
+                    elem.type != "stdBrick"
+                    and elem.type != "bbarBrick"
+                    and elem.type != "SSPbrick"
+                    and elem.type != "SSPquad"
+                ):
+                    abort("J2Plasticity requires stdBrick, bbarBrick, SSPbrick or SSPquad")
                 if definition.bulk <= 0.0 or definition.shear <= 0.0:
                     abort("J2Plasticity requires positive elastic moduli")
             elif material.asd_concrete:

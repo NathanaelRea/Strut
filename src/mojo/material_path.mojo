@@ -171,13 +171,13 @@ def make_uniaxial_def(material: MaterialInput) raises -> UniMaterialDef:
     if mat_type == "Elastic":
         return UniMaterialDef(UniMaterialTypeTag.Elastic, material.E, 0.0, 0.0, 0.0)
     if mat_type == "Steel01":
-        return UniMaterialDef(
-            UniMaterialTypeTag.Steel01,
-            material.Fy,
-            material.E0,
-            material.b,
-            0.0,
+        var mat_def = UniMaterialDef(
+            UniMaterialTypeTag.Steel01, material.Fy, material.E0, material.b, material.a1
         )
+        mat_def.p4 = material.a2 if material.has_a2 else 1.0
+        mat_def.p5 = material.a3
+        mat_def.p6 = material.a4 if material.has_a4 else 1.0
+        return mat_def
     if mat_type == "Concrete01":
         var fpc = material.fpc
         var epsc0 = material.epsc0

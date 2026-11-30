@@ -1,0 +1,14 @@
+{
+  "name": "strut_parity_elem_catenary_cable_transient_mass",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_catenary_cable.tcl",
+  "enabled": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_prelude": [
+    "set cableMassType 1",
+    "set cableTransient 1"
+  ]
+}

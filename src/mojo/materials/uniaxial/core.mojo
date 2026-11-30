@@ -264,6 +264,9 @@ struct UniMaterialDefinition[Components: MaterialExtension](
         params.monotonic = self.p10
         return params
 
+    def steel01_isotropic(self) -> Bool:
+        return self.mat_type == UniMaterialTypeTag.Steel01 and (self.p3 != 0.0 or self.p5 != 0.0)
+
     def steel_mpf_params(self) -> SteelMPFParameters:
         var params = SteelMPFParameters()
         params.fyp = self.p0

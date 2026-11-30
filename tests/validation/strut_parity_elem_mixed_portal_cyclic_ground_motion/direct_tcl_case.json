@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_elem_mixed_portal_cyclic_ground_motion",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_mixed_portal_cyclic_ground_motion.tcl",
+  "tcl_source_version": "3.8.0",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true
+}

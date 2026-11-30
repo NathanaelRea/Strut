@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_elem_quad3d_material_cyclic",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_quad3d_material_cyclic.tcl",
+  "tcl_source_version": "3.8.0",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true
+}

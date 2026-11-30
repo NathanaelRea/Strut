@@ -704,7 +704,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 
 ## Commands the pinned binary rejects or crashes on
 
-Strut does not implement these. The converter reports them as unsupported.
+The pinned binary cannot run these command forms.
 
 - **`TripleFrictionPendulumX`:** crashes the pinned 3.8.0 binary.
 - **`elastomericBearingUFRP` (2D):** the factory rejects its documented argument list at `-P`.
@@ -712,6 +712,9 @@ Strut does not implement these. The converter reports them as unsupported.
 - **`ArcLength`/`ArcLength1`:** the Tcl parser accepts only `s alpha` and rejects the determinant and adaptive options.
 - **`DistributedDisplacementControl`, `ParallelDisplacementControl`, `LoadPath`:** rejected by the single-process executable.
 - **`ASDShellT3 -damp` with a SecStif factor time series:** the pinned binary recorded all 104 steps and segfaulted during teardown. `damping/SecStifDamping.cpp:69–75,161–167` passes the time-series pointer to every copy and deletes it in the destructor. Strut evaluates the factor by its time-series index. The standalone section test covers this option.
+- `fTruss` is rejected by the pinned binary. The factory is guarded by `OPSDEF_ELEMENT_FEAP` in `element/TclElementCommands.cpp:1824–1832`. Strut converts the command to an elastic truss. `opensees_source_legacy_example1` falls back to an ordinary truss on OpenSees.
+- `PlaneStressUserMaterial` constructs the wrapper and prints `PSUMAT - NOT DEFINED IN THIS VERSION`. The stub in `material/nD/PlaneStressUserMaterial.cpp:38–58` provides no stress update. Strut rejects the material during solver precheck. There is no parity case.
+- `patch circ` requires start and end angles in the pinned Tcl reader. See `material/section/TclModelBuilderSectionCommand.cpp:998–1005`. Strut accepts the short syntax as a full circle. `strut_parity_section_fiber_circular_sector` supplies `0 360` for its full ring.
 - **`TensionOnly`:** registered only for Python. The Tcl interpreter rejects it, so Strut tests it against hand-derived strain histories.
 - **`Joint2D` with the Penalty handler:** both fixed-center cyclic Joint2D models crashed in the pinned binary. The parity cases use Transformation.
 - **`beamIntegration Chebyshev` and `beamIntegration Simpson`:** the pinned Tcl dispatcher rejects these rule names. The newer interpreter API registers both.
@@ -1161,3 +1164,12 @@ case compares the default stage.
 - **Effect:** The Tcl factory deletes the tabulated curve after construction. Later strength-parameter updates pass the saved pointer back to surface initialization.
 - **Strut:** Owns a copy of the curve and rebuilds surfaces from that copy. It derives the friction angle and limits the phase angle using the curve at initialization.
 - **Tests:** `strut_parity_geo_pdmy03_single_curve` exercises tabulated surfaces. The strength updates in `strut_parity_geo_pdmy03_single_quad` use the analytical surfaces.
+
+## CatenaryCable mass by integration falls back to lumped mass
+
+`element/catenaryCable/CatenaryCable.cpp:1251–1266,1295–1299` dispatches
+`massType 1` to a stub that prints a diagnostic and calls the lumped-mass
+routine. Strut uses the same lumped mass based on the unstretched cable
+length. The `strut_parity_elem_catenary_cable_transient_mass` case checks
+the effect on displacement, reaction and resisting force during transient
+nodal loading.

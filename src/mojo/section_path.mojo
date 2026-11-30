@@ -176,7 +176,11 @@ def make_uniaxial_def(material: MaterialInput) -> UniMaterialDef:
             abort("Steel01 E0 must be > 0")
         if b < 0.0 or b >= 1.0:
             abort("Steel01 b must be in [0, 1)")
-        return UniMaterialDef(UniMaterialTypeTag.Steel01, Fy, E0, b, 0.0)
+        var mat_def = UniMaterialDef(UniMaterialTypeTag.Steel01, Fy, E0, b, material.a1)
+        mat_def.p4 = material.a2 if material.has_a2 else 1.0
+        mat_def.p5 = material.a3
+        mat_def.p6 = material.a4 if material.has_a4 else 1.0
+        return mat_def
     if mat_type == "Concrete01":
         var fpc = material.fpc
         var epsc0 = material.epsc0

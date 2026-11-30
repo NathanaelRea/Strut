@@ -234,6 +234,7 @@ OPEN_SEES_COMMAND_ALIASES = {
         "shellMITC4": "shell",
         "SSPQuadUP": "SSPquadUP",
         "Truss": "truss",
+        "mixedQuad": "bbarQuad",
         "truss": "truss",
         "nonlinearBeamColumn": "forceBeamColumn",
         "elasticTimoshenkoBeam": "ElasticTimoshenkoBeam",
@@ -4602,11 +4603,14 @@ class TclStrutBuilder:
                 )
             params = dict(zip(keys[: len(args) - 2], map(float, args[2:]), strict=True))
         elif mat_type in {"Steel01", "Steel01Thermal"}:
-            if mat_type == "Steel01Thermal" and len(args) != 5:
+            counts = (5,) if mat_type == "Steel01Thermal" else (5, 9)
+            if len(args) not in counts:
                 raise self._error(
-                    "Steel01Thermal expects `tag Fy E0 b`", "uniaxialMaterial", args
+                    f"invalid {mat_type} arguments", "uniaxialMaterial", args
                 )
-            params = {"Fy": float(args[2]), "E0": float(args[3]), "b": float(args[4])}
+            params = dict(
+                zip(("Fy", "E0", "b", "a1", "a2", "a3", "a4"), map(float, args[2:]))
+            )
         elif mat_type == "Steel02":
             names = (
                 "Fy",
@@ -5352,7 +5356,11 @@ class TclStrutBuilder:
                 args,
             )
             return ""
-        if section_type == "Uniaxial" and len(args) == 4 and args[3] == "P":
+        if (
+            section_type in {"Uniaxial", "Generic1D", "Generic1d"}
+            and len(args) == 4
+            and args[3] == "P"
+        ):
             # Trusses read the axial material directly; aggregators still need
             # the section itself, so fall through to the generic handler.
             self.axial_section_materials[int(args[1])] = (1.0, int(args[2]))
@@ -8673,7 +8681,8 @@ class TclStrutBuilder:
                 )
                 kind = "material"
             if kind in {"stress", "stresses", "strain", "strains", "pressure"} and all(
-                element_by_id[elem]["type"] in {"SSPbrickUP", "SSPquad", "SSPquadUP"}
+                element_by_id[elem]["type"]
+                in {"SSPbrick", "SSPbrickUP", "SSPquad", "SSPquadUP"}
                 for elem in elements
             ):
                 remainder = ("material", "1", *remainder)
@@ -8964,14 +8973,6 @@ class TclStrutBuilder:
             elif kind == "plasticRotation":
                 return
             elif kind == "section":
-                if any(
-                    element_by_id[e].get("_uniform_elastic_hinge_3d") for e in elements
-                ):
-                    raise self._error(
-                        "3D beamWithHinges section recorders are unsupported",
-                        "recorder",
-                        args,
-                    )
                 if len(remainder) == 2 and all(
                     element_by_id[e]["type"] == "zeroLengthSection" for e in elements
                 ):
@@ -8993,11 +8994,21 @@ class TclStrutBuilder:
                         args,
                     )
                 for elem_id in elements:
+                    solver_section = section_idx
+                    if element_by_id[elem_id].get("_uniform_elastic_hinge_3d"):
+                        if section_idx not in (1, 6):
+                            raise self._error(
+                                "3D beamWithHinges recorders support end sections 1 and 6",
+                                "recorder",
+                                args,
+                            )
+                        # The uniform elastic replacement uses three Lobatto points.
+                        solver_section = 1 if section_idx == 1 else 3
                     self._append_recorder(
                         {
                             "type": rec_type,
                             "elements": [elem_id],
-                            "section": section_idx,
+                            "section": solver_section,
                             "output": output,
                             "raw_path": raw_file,
                             "include_time": include_time,

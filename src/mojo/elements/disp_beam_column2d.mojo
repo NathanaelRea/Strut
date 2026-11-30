@@ -20,6 +20,7 @@ from elements.utils import (
 from materials import UniMaterialDef, UniMaterialState
 from solver.run_case.input_types import ElementLoadInput
 from sections.thermal_profile2d import ThermalProfile2d
+from sections.fiber2d import fiber_section2d_trial_resultants
 from sections import (
     FiberCell,
     FiberSection2dDef,
@@ -141,6 +142,7 @@ def disp_beam_column2d_global_tangent_and_internal(
     num_int_pts: Int,
     mut k_global_out: List[List[Float64]],
     mut f_global_out: List[Float64],
+    record_committed: Bool = False,
 ):
     var dx = x2 - x1
     var dy = y2 - y1
@@ -222,15 +224,22 @@ def disp_beam_column2d_global_tangent_and_internal(
         var kappa = b1 * u_local[1] + b2 * u_local[2] + b4 * u_local[4] + b5 * u_local[5]
 
         var ip_state_offset = elem_state_offset + ip * fibers_per_section
-        var resp = _fiber_section2d_set_trial_from_offset(
-            sec_def,
-            uniaxial_states,
-            ip_state_offset,
-            fibers_per_section,
-            eps0,
-            kappa,
-            thermal,
-        )
+        var resp: FiberSection2dResponse
+        if record_committed:
+            var resultants = fiber_section2d_trial_resultants(
+                sec_def, ip_state_offset, eps0, kappa, committed=True
+            )
+            resp = FiberSection2dResponse(resultants[0], resultants[1], 0.0, 0.0, 0.0)
+        else:
+            resp = _fiber_section2d_set_trial_from_offset(
+                sec_def,
+                uniaxial_states,
+                ip_state_offset,
+                fibers_per_section,
+                eps0,
+                kappa,
+                thermal,
+            )
         var wL = weight * L
         if has_element_loads:
             var basic_weight = weight if thermal.count > 0 else wL

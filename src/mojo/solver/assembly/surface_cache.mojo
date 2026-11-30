@@ -27,6 +27,7 @@ from materials.soil_material_points import SoilMaterialPoints
 from materials.initial_state_analysis import InitialStateAnalysisPoint
 from materials.multi_yield import SoilVector
 
+from elements.tri31 import tri31_elastic_stiffness
 from elements.quad4 import (
     PlaneMatrix,
     QuadMatrix,
@@ -614,6 +615,24 @@ struct SurfaceAssemblyCache(Movable):
                         self.pdmy_definitions,
                     )
                 )
+                continue
+            if elem.type_tag == ElementTypeTag.Tri31:
+                var x: List[Float64] = []
+                var y: List[Float64] = []
+                for i in range(3):
+                    ref node = nodes[node_pool[node_offsets[e] + i]]
+                    x.append(node.x)
+                    y.append(node.y)
+                ref material = materials[elem.material]
+                var matrix = tri31_elastic_stiffness(
+                    material.E, material.nu, elem.thickness, elem.formulation == "PlaneStrain", x, y
+                )
+                var flat = List[Float64](capacity=36)
+                for row in matrix:
+                    for value in row:
+                        flat.append(value)
+                self.penalty_matrix_index[e] = len(self.penalty_matrices)
+                self.penalty_matrices.append(flat^)
                 continue
             if elem.type_tag == ElementTypeTag.ASDEmbeddedNode:
                 var points = List[ContactPoint3D](capacity=elem.node_count)
