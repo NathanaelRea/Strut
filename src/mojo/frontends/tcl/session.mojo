@@ -86,6 +86,7 @@ struct TclSession:
     var output: String
     var opened: Bool
     var open_constraints: String
+    var equivalent_plain_constraints: Bool
     var modal_count: Int
     var modal_standard: Bool
     var modes_ready: Bool
@@ -115,6 +116,7 @@ struct TclSession:
         self.output = output^
         self.opened = False
         self.open_constraints = ""
+        self.equivalent_plain_constraints = False
         self.modal_count = 0
         self.modal_standard = False
         self.modes_ready = False
@@ -214,6 +216,16 @@ struct TclSession:
             return -2
         require(len(stage.pattern.sp_constraints) == 0, "session prescribed displacements")
         if self.opened:
+            if (
+                stage.analysis.constraints != self.open_constraints
+                and self.can_use_open_constraints(stage.analysis.constraints)
+                and len(stage.prescribed_pressures) == 0
+            ):
+                stage.analysis.constraints = self.open_constraints
+                stage.analysis.constraints_tag = (
+                    ConstraintHandlerTag.Plain if self.open_constraints
+                    == "Plain" else ConstraintHandlerTag.Transformation
+                )
             require(
                 stage.analysis.constraints == self.open_constraints
                 or stage.analysis.constraints_tag == ConstraintHandlerTag.Penalty,
@@ -324,8 +336,18 @@ struct TclSession:
             builder.input.materials = input.materials.copy()
             builder.input.mp_constraints = input.mp_constraints.copy()
         self.open_constraints = input.analysis.constraints
+        self.equivalent_plain_constraints = (
+            len(input.mp_constraints) == 0 and len(input.analysis.supplemental.support_motions) == 0
+        )
         self.solver.open(input^, self.source, self.output.copy())
         self.opened = True
+
+    def can_use_open_constraints(self, requested: String) -> Bool:
+        return requested == self.open_constraints or (
+            self.equivalent_plain_constraints
+            and requested in ["Plain", "Transformation"]
+            and self.open_constraints in ["Plain", "Transformation"]
+        )
 
     def set_time(mut self, time: Float64) raises:
         self.reported_transient_time = None
@@ -353,6 +375,7 @@ struct TclSession:
         self.last_steps = 0
         self.opened = False
         self.open_constraints = ""
+        self.equivalent_plain_constraints = False
         self.can_repeat = False
         self.repeat_dt = None
         self.reported_transient_time = None
@@ -1173,7 +1196,7 @@ def _builder_callback[
                     controls
                     and (
                         command != "constraints"
-                        or (count >= 2 and word(words, 1) == state[].session.open_constraints)
+                        or (count >= 2 and state[].session.can_use_open_constraints(word(words, 1)))
                     )
                 )
                 or command in ["recorder", "pattern", "timeSeries", "::strut_end_pattern"]
