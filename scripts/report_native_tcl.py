@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report native Tcl support for enabled staged direct-Tcl validation cases."""
+"""Report native Tcl support for enabled direct-Tcl validation cases."""
 
 import argparse
 import json
@@ -30,6 +30,31 @@ def staged_case(manifest: Path, directory: Path) -> Path:
         _resolve_direct_tcl_source_files(case),
         manifest_path=manifest,
     )
+
+
+def assert_interactive_matches(
+    solver: Path, entry: Path, output: Path, replay_mode: str | None
+) -> None:
+    from interactive_tcl_runner import run_interactive_tcl_case
+
+    oracle = output.with_name("python-output")
+    run_interactive_tcl_case(entry, oracle, ROOT, solver, replay_mode=replay_mode)
+    index = ".direct_tcl_recorders.json"
+    if replay_mode and json.loads((output / index).read_text()) != json.loads(
+        (oracle / index).read_text()
+    ):
+        raise AssertionError("interactive recorder index differs")
+    expected = {p.relative_to(oracle) for p in oracle.rglob("*.out")}
+    actual = {
+        p.relative_to(output)
+        for p in output.rglob("*.out")
+        if p.relative_to(output).parts[0] != ".strut-session"
+    }
+    if actual != expected:
+        raise AssertionError(f"interactive recorder paths differ: {actual ^ expected}")
+    for name in sorted(expected):
+        if (output / name).read_bytes() != (oracle / name).read_bytes():
+            raise AssertionError(f"interactive output differs: {name}")
 
 
 def assert_case_input_matches(solver: Path, entry: Path, native_dump: Path) -> None:
@@ -177,16 +202,37 @@ def main() -> None:
             dump = directory / "native.txt"
             if data.get("opensees_only"):
                 result, reason = "reference only", "OpenSees only"
-            elif data.get("interactive_tcl") or data.get("replay_tcl"):
-                result, reason = "fallback", "interactive or replay Tcl"
             else:
                 try:
                     entry = staged_case(manifest, directory / "bundle")
                 except (OSError, ValueError) as exc:
                     result, reason = "unavailable", str(exc)
                 else:
+                    interactive = bool(
+                        data.get("interactive_tcl") or data.get("replay_tcl")
+                    )
+                    replay_mode = data.get("replay_tcl")
+                    output = directory / "native-output"
+                    if interactive:
+                        command = [
+                            solver,
+                            "--interactive-tcl",
+                            entry,
+                            "--output",
+                            output,
+                        ]
+                        if replay_mode:
+                            command.extend(("--replay-mode", replay_mode))
+                    else:
+                        command = [
+                            solver,
+                            "--input-tcl",
+                            entry,
+                            "--dump-case-input",
+                            dump,
+                        ]
                     proc = subprocess.run(
-                        [solver, "--input-tcl", entry, "--dump-case-input", dump],
+                        command,
                         check=False,
                         capture_output=True,
                         text=True,
@@ -196,7 +242,7 @@ def main() -> None:
                         reason = proc.stderr.strip().removeprefix(
                             "native Tcl fallback: "
                         )
-                        if args.all_blockers:
+                        if args.all_blockers and not interactive:
                             blockers, stopped = trace_blockers(
                                 solver, entry, directory / "blockers.txt"
                             )
@@ -207,7 +253,12 @@ def main() -> None:
                         result = "native"
                         if args.check:
                             try:
-                                assert_case_input_matches(solver, entry, dump)
+                                if interactive:
+                                    assert_interactive_matches(
+                                        solver, entry, output, replay_mode
+                                    )
+                                else:
+                                    assert_case_input_matches(solver, entry, dump)
                             except (
                                 AssertionError,
                                 ValueError,

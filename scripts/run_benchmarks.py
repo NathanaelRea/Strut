@@ -2770,11 +2770,38 @@ def _run_e2e_pass(
         else:
             probe.check_returncode()
             native_tcl = True
+    native_interactive: list[str] | None = None
+    if (
+        engine == "strut"
+        and "interactive_tcl" in entry
+        and env.get("STRUT_TCL_FRONTEND") != "python"
+    ):
+        ensure_clean_dir(target)
+        command = [
+            str(binary),
+            "--interactive-tcl",
+            entry["interactive_tcl"],
+            "--output",
+            str(target),
+        ]
+        if entry.get("replay_tcl"):
+            command.extend(("--replay-mode", entry["replay_tcl"]))
+        probe = subprocess.run(command, env=env, capture_output=True, text=True)
+        if probe.returncode == 78:
+            if verbose:
+                log_err(probe.stderr.strip())
+            env = {**env, "STRUT_TCL_FRONTEND": "python"}
+        else:
+            probe.check_returncode()
+            native_interactive = command
     for index in range(warmup + repeat):
         ensure_clean_dir(target)
         if engine == "opensees":
             cmd = [str(binary), entry["tcl"]]
             cwd = target
+        elif native_interactive is not None:
+            cmd = native_interactive
+            cwd = None
         elif native_tcl:
             cmd = [
                 str(binary),

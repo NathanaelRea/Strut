@@ -6,7 +6,7 @@ from engine_api.builder.model import finish
 from engine_api.case_builder import CaseBuilder
 from engine_api.session import CaseSession
 from strut_io import CaseSourceInfo, make_output_dir
-from tag_types import RecorderTypeTag
+from tag_types import IntegratorTypeTag, RecorderTypeTag
 from .arguments import (
     Raw,
     Words,
@@ -68,6 +68,11 @@ struct TclSession:
     def analyze(mut self, mut builder: CaseBuilder, steps: Int) raises -> Int:
         expect(builder.analysis_state.static_analysis, "analysis type must be set before analyze")
         expect(Bool(builder.analysis_state.integrator), "static analysis requires an integrator")
+        require(
+            builder.analysis_state.integrator.value().integrator_tag
+            == IntegratorTypeTag.LoadControl,
+            "session integrator " + builder.analysis_state.integrator.value().integrator_type,
+        )
         require(steps > 0, "analyze requires a positive step count")
         if self.opened and self.can_repeat and not self.settings_changed:
             var response = self.solver.repeat(steps)
@@ -266,11 +271,18 @@ struct _TclSessionScript:
         self.unsupported = ""
         self.analyzed = False
 
-    def track_recorder(mut self, words: Words, start: Int) raises:
+    def track_recorder(mut self, words: Words, count: Int, start: Int) raises:
         if self.session.compute_only or start == len(self.builder.input.recorders):
             return
-        var file_flag = 2 if word(words, 2) == "-file" else 4
-        var name = word(words, file_flag + 1)
+        var name = String()
+        var include_time = False
+        for i in range(2, count - 1):
+            var flag = word(words, i)
+            if flag == "-file":
+                name = word(words, i + 1)
+            elif flag in ["-time", "-load"]:
+                include_time = True
+        require(name != "", "interactive recorder without -file")
         for char in name.as_bytes():
             require(
                 (UInt8(48) <= char <= UInt8(57))
@@ -279,8 +291,7 @@ struct _TclSessionScript:
                 or char in [UInt8(45), UInt8(46), UInt8(95)],
                 "recorder filename for interactive output",
             )
-        var time = word(words, file_flag + 2) in ["-time", "-load"]
-        var group = _RecorderGroup(name^, time)
+        var group = _RecorderGroup(name^, include_time)
         for i in range(start, len(self.builder.input.recorders)):
             ref rec = self.builder.input.recorders[i]
             var stem = "__tcl_recorder_" + String(i)
@@ -296,6 +307,15 @@ struct _TclSessionScript:
                     == RecorderTypeTag.NodeDisplacement else "node_reaction"
                 )
             else:
+                require(
+                    rec.type_tag
+                    in [
+                        RecorderTypeTag.ElementBasicForce,
+                        RecorderTypeTag.ElementLocalForce,
+                        RecorderTypeTag.ElementForce,
+                    ],
+                    "interactive recorder " + word(words, count - 1),
+                )
                 var tag = self.builder.input.recorder_elements_pool[rec.element_offset]
                 group.files.append(stem + "_ele" + String(tag) + ".out")
                 if rec.type_tag == RecorderTypeTag.ElementBasicForce:
@@ -411,7 +431,7 @@ def _builder_callback[
         if controls:
             state[].session.settings_changed = True
         elif command == "recorder":
-            state[].track_recorder(words, recorder_start)
+            state[].track_recorder(words, Int(count), recorder_start)
             result(interp, String(state[].recorder_tag))
             state[].recorder_tag += 1
         return 0
@@ -461,6 +481,8 @@ def _unsupported_callback(context: Raw, interp: Raw, count: Int32, words: Words)
         return state[].fail(
             interp, "pattern", Error("unsupported pattern form outside Plain tag series body")
         )
+    if command == "strut_unsupported_file":
+        return state[].fail(interp, "file", Error("unsupported subcommand " + word(words, 1)))
     return state[].fail(interp, command, Error("unsupported command"))
 
 
@@ -497,6 +519,13 @@ def run_tcl_session_script(
                     strut_end_pattern
                 }
             }
+            rename file ::strut_session_file
+            proc file {subcommand args} {
+                if {$subcommand ni {dirname tail join extension rootname normalize split pathtype}} {
+                    return [strut_unsupported_file $subcommand]
+                }
+                tailcall ::strut_session_file $subcommand {*}$args
+            }
             rename source ::strut_session_source
             proc source {path} {
                 set caller [info script]
@@ -523,6 +552,7 @@ def run_tcl_session_script(
                 "loadTk",
                 "socket",
                 "strut_unsupported_pattern",
+                "strut_unsupported_file",
             ],
         )
         _register(interp, context, _builder_callback[model], ["model", "wipe", "getNDM", "print"])

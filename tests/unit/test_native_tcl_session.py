@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.mojo_target import MOJO_FP_MODE_ARGS, mojo_include_args
+from scripts.solver_runner import find_solver
 
 ROOT = Path(__file__).resolve().parents[2]
 TRUSS = """model basic -ndm 2 -ndf 2
@@ -70,35 +70,8 @@ getTime
 
 
 @pytest.fixture(scope="module")
-def driver(tmp_path_factory):
-    path = tmp_path_factory.mktemp("native_tcl_session_driver") / "driver"
-    lib = Path(sys.base_prefix) / "lib"
-    subprocess.run(
-        [
-            "uv",
-            "run",
-            "mojo",
-            "build",
-            *MOJO_FP_MODE_ARGS,
-            "-D",
-            f"ASSERT={os.environ.get('STRUT_MOJO_ASSERT', 'none')}",
-            "-D",
-            f"STRUT_TCL_LIBRARY={lib / 'tcl9.0'}",
-            *mojo_include_args(),
-            "-Xlinker",
-            str(lib / "libtcl9.0.so"),
-            "-Xlinker",
-            "-rpath",
-            "-Xlinker",
-            str(lib),
-            "tests/mojo/test_tcl_session_driver.mojo",
-            "-o",
-            str(path),
-        ],
-        cwd=ROOT,
-        check=True,
-    )
-    return path
+def driver():
+    return find_solver(ROOT)
 
 
 @pytest.mark.parametrize(
@@ -118,7 +91,18 @@ def test_native_interactive_tcl_matches_python(driver, tmp_path, script):
     source.write_text(script)
     native = tmp_path / "native"
     oracle = tmp_path / "oracle"
-    subprocess.run([driver, source, native, "live"], check=True)
+    subprocess.run(
+        [
+            driver,
+            "--interactive-tcl",
+            source,
+            "--output",
+            native,
+            "--replay-mode",
+            "live",
+        ],
+        check=True,
+    )
     subprocess.run(
         [
             sys.executable,
@@ -131,7 +115,11 @@ def test_native_interactive_tcl_matches_python(driver, tmp_path, script):
             oracle,
         ],
         cwd=ROOT,
-        env={**os.environ, "STRUT_TCL_SESSION": "required"},
+        env={
+            **os.environ,
+            "STRUT_TCL_SESSION": "required",
+            "STRUT_TCL_FRONTEND": "python",
+        },
         check=True,
     )
     expected = json.loads((oracle / ".direct_tcl_recorders.json").read_text())
@@ -143,21 +131,66 @@ def test_native_interactive_tcl_matches_python(driver, tmp_path, script):
 
 def test_unported_replay_falls_back(driver, tmp_path):
     proc = subprocess.run(
-        [driver, tmp_path / "unused.tcl", tmp_path / "output", "domains"],
+        [
+            driver,
+            "--interactive-tcl",
+            tmp_path / "unused.tcl",
+            "--output",
+            tmp_path / "output",
+            "--replay-mode",
+            "domains",
+        ],
         capture_output=True,
         text=True,
     )
     assert proc.returncode == 78
-    assert proc.stdout == "unsupported: replay mode domains\n"
+    assert proc.stderr == "native Tcl fallback: replay mode domains\n"
 
 
 def test_unported_elastic_beam_section_response_falls_back(driver, tmp_path):
     source = tmp_path / "beam.tcl"
     source.write_text(BEAM + "\neleResponse 1 section 1 force\n")
     run = subprocess.run(
-        [driver, source, tmp_path / "output", "live"], capture_output=True, text=True
+        [
+            driver,
+            "--interactive-tcl",
+            source,
+            "--output",
+            tmp_path / "output",
+            "--replay-mode",
+            "live",
+        ],
+        capture_output=True,
+        text=True,
     )
     assert run.returncode == 78
-    assert run.stdout == (
-        "unsupported: eleResponse: unsupported eleResponse section for elasticBeamColumn2d\n"
+    assert run.stderr == (
+        "native Tcl fallback: eleResponse: unsupported eleResponse section for elasticBeamColumn2d\n"
     )
+
+
+def test_wrapper_replays_native_fallback(tmp_path):
+    script_dir = tmp_path / "script"
+    script_dir.mkdir()
+    source = script_dir / "truss.tcl"
+    source.write_text(TRUSS + "analyze 1\n")
+    proc = subprocess.run(
+        [
+            sys.executable,
+            ROOT / "scripts/run_strut_case.py",
+            "--interactive-tcl",
+            source,
+            "--replay-mode",
+            "domains",
+            "--output",
+            tmp_path / "out",
+        ],
+        cwd=ROOT,
+        env={**os.environ, "STRUT_TCL_FRONTEND": "native"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "native Tcl fallback: replay mode domains" in proc.stderr
+    assert "Strut Tcl frontend: Python" in proc.stderr
+    assert (tmp_path / "out/__strut_domains/1/disp.out").is_file()

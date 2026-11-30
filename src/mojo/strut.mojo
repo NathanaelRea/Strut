@@ -9,6 +9,7 @@ from std.time import perf_counter_ns
 
 from json_native import JsonValueTag
 from frontends.tcl import check_tcl, load_tcl_case
+from frontends.tcl.session import run_tcl_session_script
 from std.ffi import external_call
 from strut_gpu import require_gpu_backend
 from engine_api import submit_case, run_session_stdio, CaseInput
@@ -90,6 +91,26 @@ def main() raises:
             (Path(entry_output) / "case_time_us.txt").write_text(String(elapsed_us) + "\n")
         return
 
+    var interactive_path = arg_value(args, "--interactive-tcl")
+    if interactive_path != "":
+        comptime if get_defined_string["STRUT_WITH_TCL", "1"]() == "1":
+            try:
+                if output_path == "":
+                    raise Error("--interactive-tcl requires --output")
+                if backend == "gpu":
+                    raise Error("unsupported: GPU backend for interactive Tcl")
+                if profile_path != "" or arg_value(args, "--dump-case-input") != "":
+                    raise Error("unsupported: profiling or input dump for interactive Tcl")
+                run_tcl_session_script(
+                    interactive_path, output_path, arg_value(args, "--replay-mode"), compute_only
+                )
+            except error:
+                report_tcl_error(String(error))
+            return
+        else:
+            report_tcl_error("unsupported: this Strut binary was built without Tcl support")
+            return
+
     var dump_path = arg_value(args, "--dump-case-input")
     if output_path == "" and dump_path == "":
         if write_input_bin_path != "":
@@ -97,9 +118,10 @@ def main() raises:
             return
         abort(
             "usage: strut.mojo -- (--input <case.json> | --input-bin <case.bin> | --input-tcl"
-            " <script.tcl>) --output <dir> [--batch <manifest.json>] [--profile <speedscope.json>]"
-            " [--compute-only] [--write-input-bin <case.bin>] [--session] [--backend cpu|gpu|auto]"
-            " [--explain-backend] [--dump-case-input <file>]"
+            " <script.tcl> | --interactive-tcl <script.tcl>) --output <dir> [--batch"
+            " <manifest.json>] [--profile <speedscope.json>] [--compute-only] [--write-input-bin"
+            " <case.bin>] [--session] [--backend cpu|gpu|auto] [--explain-backend]"
+            " [--dump-case-input <file>]"
         )
     var t_load_start = Int(perf_counter_ns())
     var loaded: NativeCaseDocument
@@ -111,14 +133,7 @@ def main() raises:
             try:
                 input = load_tcl_case(source, compute_only)
             except error:
-                var reason = String(error)
-                var unsupported = reason.startswith("unsupported: ")
-                var message = String("native Tcl error: ") + reason + "\n"
-                if unsupported:
-                    message = String("native Tcl fallback: ") + String(reason[byte=13:]) + "\n"
-                var bytes = message.as_c_string_span()
-                _ = external_call["write", Int](Int32(2), bytes.ptr(), message.byte_length())
-                external_call["exit", NoneType](Int32(78 if unsupported else 1))
+                report_tcl_error(String(error))
                 return
             precheck_typed_case(input, not compute_only)
             if dump_path != "":
@@ -169,3 +184,13 @@ def main() raises:
         explain_backend,
         session,
     )
+
+
+def report_tcl_error(reason: String):
+    var unsupported = reason.startswith("unsupported: ")
+    var message = String("native Tcl error: ") + reason + "\n"
+    if unsupported:
+        message = String("native Tcl fallback: ") + String(reason[byte=13:]) + "\n"
+    var bytes = message.as_c_string_span()
+    _ = external_call["write", Int](Int32(2), bytes.ptr(), message.byte_length())
+    external_call["exit", NoneType](Int32(78 if unsupported else 1))
