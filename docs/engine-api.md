@@ -81,7 +81,7 @@ path also checks the source document before parsing to preserve the diagnostics
 for malformed input and options whose original spelling or presence is lost
 during parsing.
 
-The enabled direct-Tcl corpus has COVERAGE_NATIVE native cases and COVERAGE_FALLBACK
+The enabled direct-Tcl corpus has 341 native cases and 34
 fallbacks under `uv run scripts/report_native_tcl.py --check --all-blockers`.
 Native batch cases match the Python converter's typed input byte for byte, and
 native interactive cases match the Python runner's recorder and query files.
