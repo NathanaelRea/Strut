@@ -3,7 +3,7 @@
   "entry_tcl": "tests/fixtures/opensees/OpenSeesManual/Centrifuge/CentrifugeCapped.tcl",
   "tcl_source_version": "3.7.1",
   "enabled": false,
-  "disabled_reason": "Strut and OpenSees now both complete both gravity stages and the capped 0.15 seconds of shaking. At the first shaking sample, node 1 horizontal displacement is about -2.637e-4 in Strut and -1.749e-4 in OpenSees, outside the normal tolerance. Haswell response parity fails at 1e-3. The first strict mismatch is at recorder row 1, and the largest peak-normalized error is 101.273 (strain_4_11_ele3765.out, running minimum).",
+  "disabled_reason": "Both engines complete both gravity stages and the capped 0.15 seconds of shaking. Removing the duplicate FourNodeQuad mass lowers the first shaking row node 1 horizontal displacement error from 8.919e-5 to 1.070e-7, with a peak-normalized node 1 displacement error of 2.897e-4. Strict parity still fails at shaking row 1. The worst peak-normalized response error is 4.716 in the final acceleration at node 3799, above the 1e-3 limit.",
   "source_url": "https://opensees.berkeley.edu/OpenSees/manuals/usermanual/documents/CentrifugeExample.tcl",
   "reference": "Antonios Vytiniotis, Simulating a Centrifuge Test using the OpenSees Framework, OpenSees User Manual, chapter 4188.",
   "notes": "Both gravity stages and the first 0.15 seconds of the original adaptive shaking sequence."

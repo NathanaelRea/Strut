@@ -941,6 +941,8 @@ def _accumulate_beam_element_lumped_mass(
         rho == 0.0
         # Catenary mass uses the unstretched length in its own assembly pass.
         or elem.type_tag == ElementTypeTag.CatenaryCable
+        # Quad density is integrated over the element by the quad assembly.
+        or elem.type_tag == ElementTypeTag.FourNodeQuad
         or elem.type_tag == ElementTypeTag.MVLEM3D
         or elem.type_tag == ElementTypeTag.SFIMVLEM3D
     ):
