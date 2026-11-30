@@ -6597,6 +6597,9 @@ def parse_case_input_native_from_source(
     )
 
     if not include_recorders:
+        # Explicit samples index recorders, which compute-only runs drop.
+        for i in range(len(case_input.stages)):
+            case_input.stages[i].sample_before.clear()
         return case_input^
 
     var recorders_raw = _json_key(doc, root, "recorders")

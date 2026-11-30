@@ -39,6 +39,9 @@ def finish(mut self: CaseBuilder, compute_only: Bool) raises -> CaseInput:
         self.input.recorder_elements_pool = []
         self.input.recorder_modes_pool = []
         self.input.recorder_sections_pool = []
+        # Explicit samples index the dropped recorders.
+        for i in range(len(self.input.stages)):
+            self.input.stages[i].sample_before.clear()
     else:
         compact_recorder_pools(self)
     var input = CaseInput()

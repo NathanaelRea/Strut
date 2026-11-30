@@ -1637,20 +1637,6 @@ def test_direct_timing_handles_nested_analysis_and_tcl_errors(tmp_path, ending, 
         assert run_benchmarks._read_analysis_us(output / "analysis_time_us.txt") > 0
 
 
-def test_compute_only_drops_explicit_samples_without_changing_stages(tmp_path):
-    data = {
-        "analysis": {"stages": [{"sample_before": [0], "analysis": {"steps": 3}}]},
-        "recorders": [{"type": "node_displacement"}],
-    }
-    source = tmp_path / "case.json"
-    output = tmp_path / "compute.json"
-    assert run_benchmarks._compute_only_solver_input(data, source, output) == output
-    assert json.loads(output.read_text())["analysis"]["stages"] == [
-        {"analysis": {"steps": 3}}
-    ]
-    assert data["analysis"]["stages"][0]["sample_before"] == [0]
-
-
 def test_preparation_failure_names_case_and_continues(capsys, tmp_path):
     broken = run_benchmarks.CaseSpec("broken", json_path=tmp_path / "broken.json")
     healthy = run_benchmarks.CaseSpec("healthy", json_path=tmp_path / "healthy.json")

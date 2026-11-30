@@ -1,4 +1,4 @@
-"""Native Tcl recorder forms that must report errors."""
+"""Native Tcl recorder forms: compute-only runs and unsupported forms."""
 
 import subprocess
 import sys
@@ -61,3 +61,19 @@ def test_tcl_recorder_unsupported_forms(tmp_path, command, reason):
     )
     assert proc.returncode == 1
     assert reason in proc.stderr
+
+
+def test_compute_only_drops_explicit_record_samples(tmp_path):
+    # `record` queues samples of the displacement recorders; compute-only runs
+    # drop the recorders, so the samples must go too.
+    entry = tmp_path / "input.tcl"
+    entry.write_text(
+        MODEL + "recorder Node -file disp.out -node 2 -dof 1 disp\nrecord\nanalyze 4\n"
+    )
+    output = tmp_path / "out"
+    subprocess.run(
+        [find_solver(ROOT), "--input-tcl", entry, "--output", output, "--compute-only"],
+        check=True,
+        capture_output=True,
+    )
+    assert (output / "analysis_time_us.txt").exists()

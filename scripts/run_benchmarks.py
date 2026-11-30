@@ -1168,20 +1168,6 @@ def _emit_case_tcl(
     return tcl_out
 
 
-def _compute_only_solver_input(case_data: dict, source: Path, output: Path) -> Path:
-    analysis = case_data.get("analysis") or {}
-    stages = analysis.get("stages", [])
-    if not any("sample_before" in stage for stage in stages):
-        return source
-    # Mojo drops recorder definitions in compute-only mode but still processes
-    # explicit samples. Keep the stage boundaries and remove only those samples.
-    case_data = json.loads(json.dumps(case_data))
-    for stage in case_data["analysis"]["stages"]:
-        stage.pop("sample_before", None)
-    _absolutize_time_series_paths(case_data, source)
-    return _write_solver_input_json(case_data, output)
-
-
 def _case_free_dofs(case_data: dict) -> Optional[int]:
     data = case_data
     model = data.get("model", {})
@@ -2953,17 +2939,6 @@ def main() -> None:
                 case_entry["input_tcl"] = str(native_entry)
         else:
             case_entry["json"] = str(_case_json_path(case))
-            if run_strut:
-                case_entry["json"] = str(
-                    _compute_only_solver_input(
-                        case_data,
-                        Path(case_entry["json"]),
-                        results_root
-                        / ".tmp"
-                        / "strut_inputs"
-                        / f"{case_name}_compute.json",
-                    )
-                )
 
         if case.tcl_path is not None:
             if not (run_opensees or run_openseesmp):
