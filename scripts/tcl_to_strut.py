@@ -8973,14 +8973,6 @@ class TclStrutBuilder:
             elif kind == "plasticRotation":
                 return
             elif kind == "section":
-                if any(
-                    element_by_id[e].get("_uniform_elastic_hinge_3d") for e in elements
-                ):
-                    raise self._error(
-                        "3D beamWithHinges section recorders are unsupported",
-                        "recorder",
-                        args,
-                    )
                 if len(remainder) == 2 and all(
                     element_by_id[e]["type"] == "zeroLengthSection" for e in elements
                 ):
@@ -9002,11 +8994,21 @@ class TclStrutBuilder:
                         args,
                     )
                 for elem_id in elements:
+                    solver_section = section_idx
+                    if element_by_id[elem_id].get("_uniform_elastic_hinge_3d"):
+                        if section_idx not in (1, 6):
+                            raise self._error(
+                                "3D beamWithHinges recorders support end sections 1 and 6",
+                                "recorder",
+                                args,
+                            )
+                        # The uniform elastic replacement uses three Lobatto points.
+                        solver_section = 1 if section_idx == 1 else 3
                     self._append_recorder(
                         {
                             "type": rec_type,
                             "elements": [elem_id],
-                            "section": section_idx,
+                            "section": solver_section,
                             "output": output,
                             "raw_path": raw_file,
                             "include_time": include_time,
