@@ -123,7 +123,7 @@ def test_report_traces_nested_and_later_blockers(tmp_path):
     )
     assert stopped == ""
     assert blockers == [
-        "updateMaterialStage: unsupported command",
+        "updateMaterialStage: unsupported material for updateMaterialStage",
         "recorder: unsupported Node recorder response incrDisp",
         "recorder: unsupported Node recorder flag -binary",
     ]
