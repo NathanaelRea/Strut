@@ -64,11 +64,7 @@ from solver.run_case.input_types import (
     NodeInput,
     RecorderInput,
     StageInput,
-    _json_get_bool,
-    _json_get_float,
-    _json_get_int,
     _json_get_string,
-    parse_stage_input_from_native,
     parse_case_input_native_from_source,
 )
 from solver.run_case.helpers import (
@@ -1004,24 +1000,24 @@ def run_case_input(
         var last_load_control_series = -1
 
         if session:
+            step_result.source = source_info
             step_result.recorder_output_path = output_path
             step_result.model = Pointer(to=state).as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
-            step_result.protocol.reply('{"status":0,"compact_repeat":true}')
+            step_result.acknowledge(opened=True)
         var stage_idx = -1
         var session_stage = StageInput()
         while session or stage_idx + 1 < len(stages):
             var stage: StageInput
             if session:
-                var command = step_result.read()
-                var root = command.root_index
-                var op = _json_get_string(command, root, "op", "")
+                var command = step_result.read(replay_time)
+                var op = command.query.operation
                 if op == "discard":
                     return
                 if op == "flush_recorders":
                     step_result.write_recorder_files(
                         transient_output_files, transient_output_buffers
                     )
-                    step_result.protocol.reply('{"status":0}')
+                    step_result.acknowledge()
                     continue
                 if op == "close":
                     make_output_dir(output_path)
@@ -1031,7 +1027,9 @@ def run_case_input(
                     return
                 var query_F: List[Float64] = []
                 var query_element_loads: List[ElementLoadInput] = []
-                if len(stage_plain_loads) > 0 and (op == "element" or op == "reactions"):
+                if len(stage_plain_loads) > 0 and (
+                    op == "element" or op == "reactions" or op == "nodeReaction"
+                ):
                     query_F = committed_const_F.copy()
                     query_element_loads = committed_const_element_loads.copy()
                     add_plain_pattern_nodal_loads(
@@ -1059,8 +1057,7 @@ def run_case_input(
                     stage_pattern_type_tag,
                 )
                 if step_result.answer_query(
-                    command,
-                    op,
+                    command.query,
                     replay_time,
                     committed_pattern_scale,
                     u,
@@ -1073,6 +1070,10 @@ def run_case_input(
                     shell_cache,
                     frame3d_scratch,
                 ):
+                    continue
+                if op == "setTime":
+                    replay_time = command.time.or_else(replay_time)
+                    step_result.acknowledge()
                     continue
                 if op == "loadConst":
                     step_result.path_reference.clear()
@@ -1109,39 +1110,39 @@ def run_case_input(
                     stage_uniform_excitations = []
                     committed_const_F = F_const.copy()
                     committed_const_element_loads = const_element_loads.copy()
-                    replay_time = _json_get_float(command, root, "time", replay_time)
-                    step_result.protocol.reply('{"status":0}')
+                    replay_time = command.time.or_else(replay_time)
+                    step_result.acknowledge()
+                    continue
+                if command.recorders and (command.stage or op == "replaceRecorders"):
+                    var recorder_input = command.recorders.take()
+                    swap(recorders, recorder_input.recorders)
+                    swap(recorder_nodes_pool, recorder_input.recorder_nodes_pool)
+                    swap(recorder_elements_pool, recorder_input.recorder_elements_pool)
+                    swap(recorder_dofs_pool, recorder_input.recorder_dofs_pool)
+                    swap(recorder_modes_pool, recorder_input.recorder_modes_pool)
+                    swap(recorder_sections_pool, recorder_input.recorder_sections_pool)
+                    transient_state.next_sample_times = []
+                    transient_state.next_sample_times.resize(len(recorders), 0.0)
+                if op == "replaceRecorders":
+                    step_result.acknowledge()
                     continue
                 if op == "repeat":
                     stage = session_stage
-                    stage.analysis.steps = _json_get_int(command, root, "steps", 1)
-                    stage.analysis.start_time = _json_get_float(command, root, "time", replay_time)
-                    stage.resume_load_control = _json_get_bool(command, root, "resume", True)
+                    stage.analysis.steps = command.steps
+                    stage.analysis.start_time = command.time.or_else(replay_time)
+                    stage.resume_load_control = command.resume
                 elif op != "analyze" and op != "eigen":
-                    step_result.protocol.reply('{"error":"unknown session command"}')
+                    step_result.acknowledge(error="unknown session command")
                     continue
                 else:
-                    var stage_index = command.object_find(root, "stage")
-                    if stage_index < 0:
-                        step_result.protocol.reply('{"error":"missing stage"}')
+                    if not command.stage:
+                        step_result.acknowledge(error="missing stage")
                         continue
-                    if command.object_find(root, "recorders") >= 0:
-                        var recorder_input = parse_case_input_native_from_source(
-                            command, source_info
-                        )
-                        swap(recorders, recorder_input.recorders)
-                        swap(recorder_nodes_pool, recorder_input.recorder_nodes_pool)
-                        swap(recorder_elements_pool, recorder_input.recorder_elements_pool)
-                        swap(recorder_dofs_pool, recorder_input.recorder_dofs_pool)
-                        swap(recorder_modes_pool, recorder_input.recorder_modes_pool)
-                        swap(recorder_sections_pool, recorder_input.recorder_sections_pool)
-                        transient_state.next_sample_times = []
-                        transient_state.next_sample_times.resize(len(recorders), 0.0)
-                    stage = parse_stage_input_from_native(command, stage_index, source_info)
+                    stage = command.stage.take()
                     if op == "analyze":
-                        if not _json_get_bool(command, root, "resume_integrator", False):
+                        if not command.resume_integrator:
                             step_result.reset_static_integrator()
-                        elif _json_get_bool(command, root, "refresh_static_reference", False):
+                        elif command.refresh_static_reference:
                             step_result.path_reference.clear()
                             step_result.displacement_reference.clear()
                         session_stage = stage
@@ -1151,7 +1152,7 @@ def run_case_input(
                         session_stage.element_loads = []
                         session_stage.time_series = []
                         session_stage.rayleigh.has_rayleigh = False
-                step_result.begin(command, stage.analysis.steps)
+                step_result.begin(command.observation_tags, stage.analysis.steps)
             else:
                 stage = stages[stage_idx + 1]
             stage_idx += 1
@@ -2174,6 +2175,9 @@ def run_case_input(
                     transient_output_buffers,
                     finite_modes=replay != "" or session or stage_idx > 0,
                     standard=stage_analysis.standard_eigen,
+                    session_result=Optional(
+                        Pointer(to=step_result.modes).unsafe_origin_cast[MutUntrackedOrigin]()
+                    ) if step_result.callbacks else None,
                 )
                 if session:
                     var reply = '{"values":['
@@ -2191,7 +2195,10 @@ def run_case_input(
                     transient_output_buffers.clear()
                     swap(transient_output_files, static_output_files)
                     swap(transient_output_buffers, static_output_buffers)
-                    step_result.protocol.reply(reply + "]}")
+                    if step_result.callbacks:
+                        step_result.reply_eigen(step_result.modes.eigenvalues)
+                    else:
+                        step_result.protocol.reply(reply + "]}")
                     continue
             else:
                 abort("unsupported staged analysis type: " + stage_type)
@@ -2922,7 +2929,7 @@ def run_case_from_native_source(
         explain_backend,
     )
     if session:
-        step_result.protocol.reply('{"status":0}')
+        step_result.acknowledge()
 
 
 def run_case_document(

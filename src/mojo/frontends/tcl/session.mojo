@@ -1,0 +1,611 @@
+from std.ffi import external_call
+from std.os.path import dirname, realpath
+from std.pathlib import Path
+from engine_api.builder.analysis import analyze as build_analysis, finish_static_analysis
+from engine_api.builder.model import finish
+from engine_api.case_builder import CaseBuilder
+from engine_api.session import CaseSession
+from solver.run_case.input_types import StageInput
+from strut_io import CaseSourceInfo, make_output_dir
+from tag_types import RecorderTypeTag
+from .arguments import (
+    Raw,
+    Words,
+    Command,
+    create_interpreter,
+    eval,
+    expect,
+    integer,
+    number,
+    optional_integer,
+    register,
+    require,
+    result,
+    result_string,
+    word,
+)
+from .commands.analysis import handle as analysis
+from .commands.constraints import handle as constraints
+from .commands.elements import handle as elements
+from .commands.loads import handle as loads
+from .commands.mass import handle as mass
+from .commands.materials import handle as materials
+from .commands.model import handle as model
+from .commands.nodes import handle as nodes
+from .commands.patterns import handle as patterns
+from .commands.recorders import handle as recorders
+from .commands.transforms import handle as transforms
+from .commands.queries import node_response, element_response, value_list
+
+
+struct TclSession:
+    var solver: CaseSession
+    var source: CaseSourceInfo
+    var output: String
+    var opened: Bool
+    var time: Float64
+    var can_repeat: Bool
+    var settings_changed: Bool
+    var live: Bool
+    var compute_only: Bool
+    var elements: Dict[Int, String]
+    var reactions: Dict[Int, List[Float64]]
+
+    def __init__(
+        out self, var source: CaseSourceInfo, var output: String, live: Bool, compute_only: Bool
+    ):
+        self.solver = CaseSession()
+        self.source = source^
+        self.output = output^
+        self.opened = False
+        self.time = 0.0
+        self.can_repeat = False
+        self.settings_changed = True
+        self.live = live
+        self.compute_only = compute_only
+        self.elements = {}
+        self.reactions = {}
+
+    def analyze(mut self, mut builder: CaseBuilder, steps: Int) raises -> Int:
+        expect(builder.analysis_state.static_analysis, "analysis type must be set before analyze")
+        expect(Bool(builder.analysis_state.step), "static analysis requires an integrator")
+        require(steps > 0, "analyze requires a positive step count")
+        if self.opened and self.can_repeat and not self.settings_changed:
+            var response = self.solver.repeat(steps)
+            self.time = response.time.or_else(self.time)
+            self.can_repeat = response.status == 0
+            return response.status
+        var stage: StageInput
+        if not self.opened:
+            build_analysis(builder, steps)
+            finish_static_analysis(builder)
+            stage = builder.input.stages[0]
+            builder.input.stages.clear()
+            var analysis_settings = builder.input.analysis
+            var pattern = builder.input.pattern
+            for element in builder.input.elements:
+                self.elements[element.id] = element.type
+            var input = finish(builder, self.compute_only)
+            builder.input.elements = input.elements.copy()
+            builder.input.analysis = analysis_settings
+            builder.input.pattern = pattern
+            self.solver.open(input^, self.source, self.output.copy())
+            self.opened = True
+        else:
+            # The dispatcher retains the initial loads and domain. Build a stage from
+            # the current controls and suppress the initial builder's pattern payload.
+            var analysis_settings = builder.input.analysis
+            var pattern = builder.input.pattern
+            builder.input.pattern.has_pattern = False
+            builder.analysis_state.steps = steps
+            finish_static_analysis(builder)
+            stage = builder.input.stages[0]
+            builder.input.stages.clear()
+            builder.input.analysis = analysis_settings
+            builder.input.pattern = pattern
+            builder.input.analysis_solver_chain_pool.clear()
+
+        builder.analysis_state.steps = 0
+        stage.analysis.has_start_time = True
+        stage.analysis.start_time = self.time
+        var response = self.solver.analyze(stage^)
+        self.time = response.time.or_else(self.time)
+        self.can_repeat = response.status == 0
+        self.settings_changed = False
+        return response.status
+
+    def set_time(mut self, time: Float64) raises:
+        self.time = time
+        self.settings_changed = True
+        if self.opened:
+            self.solver.set_time(time)
+
+    def load_const(mut self, time: Optional[Float64]) raises:
+        require(self.opened, "loadConst before analyze")
+        self.solver.load_const(time)
+        self.time = time.or_else(self.time)
+        self.settings_changed = True
+
+    def wipe(mut self) raises:
+        self.solver.wipe()
+        self.elements.clear()
+        self.reactions.clear()
+        self.opened = False
+        self.can_repeat = False
+        self.settings_changed = True
+        self.time = 0.0
+
+    def handle(
+        mut self, mut builder: CaseBuilder, interp: Raw, command: String, n: Int, words: Words
+    ) raises:
+        if command == "analyze":
+            require(n == 2, "analyze form outside static LoadControl")
+            result(interp, String(self.analyze(builder, integer(interp, words, 1))))
+        elif command in ["nodeDisp", "nodeVel", "nodeAccel", "nodeReaction"]:
+            expect(n >= 2, "node query requires an existing node")
+            var tag = integer(interp, words, 1)
+            expect(tag in builder.nodes, "unknown node " + String(tag))
+            var dofs = builder.nodes[tag].ndf
+            if command == "nodeReaction":
+                expect(2 <= n <= 3, "nodeReaction expects an optional DOF")
+                var dof = optional_integer(interp, words, n, 2, 0)
+                expect(dof <= dofs, "nodeReaction DOF out of range")
+                var values: List[Float64] = []
+                if tag in self.reactions:
+                    values = self.reactions[tag].copy()
+                else:
+                    values.resize(dofs, 0.0)
+                result(
+                    interp,
+                    value_list(
+                        interp, values, dof - 1 if dof > 0 else 0, 1 if dof > 0 else dofs, "%.17g"
+                    ),
+                )
+            else:
+                result(
+                    interp,
+                    node_response(
+                        self.solver, interp, command, n, words, dofs, self.opened, self.live
+                    ),
+                )
+        elif command == "reactions":
+            require(n == 1, "reactions with inertia or Rayleigh damping")
+            self.reactions.clear()
+            if self.opened:
+                var forces = self.solver.reactions()
+                var tags: List[Int] = []
+                for tag in builder.nodes.keys():
+                    tags.append(tag)
+                sort(tags)
+                var width = len(forces) // len(tags)
+                for i in range(len(tags)):
+                    var values: List[Float64] = []
+                    for j in range(builder.nodes[tags[i]].ndf):
+                        values.append(forces[i * width + j])
+                    self.reactions[tags[i]] = values^
+        elif command in ["eleForce", "eleResponse"]:
+            require(self.opened, command + " before analyze")
+            expect(n >= 2, command + " expects an element")
+            var tag = integer(interp, words, 1)
+            expect(tag in self.elements, "unknown element " + String(tag))
+            result(
+                interp,
+                element_response(
+                    self.solver,
+                    interp,
+                    command,
+                    n,
+                    words,
+                    builder.dimension,
+                    self.elements[tag],
+                    self.live,
+                ),
+            )
+        elif command == "getTime":
+            require(n <= 2, "getTime argument count")
+            var spec = "%f" if n == 1 else word(words, 1)
+            require(spec in ["%f", "%g", "%.17g", "%.15g"], "getTime format " + spec)
+            result(interp, value_list(interp, [self.time], 0, 1, spec))
+        elif command == "setTime":
+            expect(n == 2, "setTime expects one argument")
+            self.set_time(number(interp, words, 1))
+        elif command == "loadConst":
+            require(n == 1 or (n == 3 and word(words, 1) == "-time"), "loadConst arguments")
+            var time: Optional[Float64] = None
+            if n == 3:
+                time = number(interp, words, 2)
+            self.load_const(time)
+        elif command == "remove":
+            require(n == 2 and word(words, 1) == "recorders", "remove arguments")
+            if self.opened:
+                self.solver.remove_recorders()
+            else:
+                builder.input.recorders.clear()
+                builder.input.recorder_nodes_pool.clear()
+                builder.input.recorder_elements_pool.clear()
+                builder.input.recorder_dofs_pool.clear()
+                builder.input.recorder_modes_pool.clear()
+                builder.input.recorder_sections_pool.clear()
+        else:
+            raise Error("unsupported command")
+
+
+struct _RecorderGroup(Movable):
+    var name: String
+    var category: String
+    var include_time: Bool
+    var files: List[String]
+    var lower_force: Bool
+
+    def __init__(out self, var name: String, include_time: Bool):
+        self.name = name^
+        self.category = ""
+        self.include_time = include_time
+        self.files = []
+        self.lower_force = False
+
+
+struct _TclSessionScript:
+    var builder: CaseBuilder
+    var session: TclSession
+    var in_pattern: Bool
+    var recorder_tag: Int
+    var unsupported: String
+    var analyzed: Bool
+    var output: String
+    var domain: Int
+    var recorder_groups: List[_RecorderGroup]
+    var queries: Dict[String, String]
+    var metadata: List[String]
+
+    def __init__(
+        out self, var source: CaseSourceInfo, var output: String, live: Bool, compute_only: Bool
+    ):
+        self.builder = CaseBuilder()
+        self.output = output.copy()
+        self.domain = 1
+        self.recorder_groups = []
+        self.queries = {}
+        self.metadata = []
+        self.session = TclSession(source^, output + "/.strut-session/1", live, compute_only)
+        self.in_pattern = False
+        self.recorder_tag = 0
+        self.unsupported = ""
+        self.analyzed = False
+
+    def track_recorder(mut self, words: Words, start: Int) raises:
+        if self.session.compute_only or start == len(self.builder.input.recorders):
+            return
+        var file_flag = 2 if word(words, 2) == "-file" else 4
+        var name = word(words, file_flag + 1)
+        for char in name.as_bytes():
+            require(
+                (UInt8(48) <= char <= UInt8(57))
+                or (UInt8(65) <= char <= UInt8(90))
+                or (UInt8(97) <= char <= UInt8(122))
+                or char in [UInt8(45), UInt8(46), UInt8(95)],
+                "recorder filename for interactive output",
+            )
+        var time = word(words, file_flag + 2) in ["-time", "-load"]
+        var group = _RecorderGroup(name^, time)
+        for i in range(start, len(self.builder.input.recorders)):
+            ref rec = self.builder.input.recorders[i]
+            var stem = "__tcl_recorder_" + String(i)
+            rec.output = stem
+            if (
+                rec.type_tag == RecorderTypeTag.NodeDisplacement
+                or rec.type_tag == RecorderTypeTag.NodeReaction
+            ):
+                var tag = self.builder.input.recorder_nodes_pool[rec.node_offset]
+                group.files.append(stem + "_node" + String(tag) + ".out")
+                group.category = (
+                    "node_displacement" if rec.type_tag
+                    == RecorderTypeTag.NodeDisplacement else "node_reaction"
+                )
+            else:
+                var tag = self.builder.input.recorder_elements_pool[rec.element_offset]
+                group.files.append(stem + "_ele" + String(tag) + ".out")
+                if rec.type_tag == RecorderTypeTag.ElementBasicForce:
+                    group.category = "element_basic_force"
+                elif rec.type_tag == RecorderTypeTag.ElementLocalForce:
+                    group.category = "element_local_force"
+                else:
+                    group.category = "element_force"
+                    group.lower_force = self.builder.dimension == 1
+        self.recorder_groups.append(group^)
+
+    def finish_domain(mut self, interp: Raw) raises:
+        self.session.wipe()
+        for group_index in range(len(self.recorder_groups)):
+            ref group = self.recorder_groups[group_index]
+            var columns: List[List[String]] = []
+            for name in group.files:
+                var file = Path(self.session.output + "/" + name)
+                var lines: List[String] = []
+                if file.exists():
+                    var contents = file.read_text()
+                    for line_slice in contents.split("\n"):
+                        if line_slice.byte_length() != 0:
+                            lines.append(String(line_slice))
+                columns.append(lines^)
+            var buffer = String()
+            for j in range(len(columns[0])):
+                var row: List[Float64] = []
+                for i in range(len(columns)):
+                    expect(len(columns[i]) == len(columns[0]), "inconsistent recorder histories")
+                    var step = 2 if group.lower_force else 1
+                    var column = 0
+                    for part in columns[i][j].split(" "):
+                        if part.byte_length() != 0:
+                            if column % step == 0:
+                                row.append(Float64(part))
+                            column += 1
+                buffer += value_list(interp, row, 0, len(row), "%.17g") + "\n"
+            var relative = group.name.copy()
+            if self.session.live:
+                var folder = "__strut_domains/" + String(self.domain)
+                make_output_dir(self.output + "/" + folder)
+                relative = folder + "/" + group.name
+                self.metadata.append(
+                    '"'
+                    + relative
+                    + '": {"category": "'
+                    + group.category
+                    + '", "include_time": '
+                    + ("true" if group.include_time else "false")
+                    + "}"
+                )
+            else:
+                make_output_dir(self.output)
+            Path(self.output + "/" + relative).write_text(buffer)
+        self.recorder_groups.clear()
+        self.domain += 1
+        self.session.output = self.output + "/.strut-session/" + String(self.domain)
+
+    def finish_output(mut self) raises:
+        if not self.session.live:
+            return
+        make_output_dir(self.output)
+        for name in self.queries.keys():
+            var path = "__strut_query_" + name + ".out"
+            Path(self.output + "/" + path).write_text(self.queries[name])
+            self.metadata.append('"' + path + '": {"category": "raw_table"}')
+        var index = "{\n"
+        for i in range(len(self.metadata)):
+            if i > 0:
+                index += ",\n"
+            index += self.metadata[i]
+        Path(self.output + "/.direct_tcl_recorders.json").write_text(index + "\n}\n")
+
+    def fail(mut self, interp: Raw, command: String, error: Error) -> Int32:
+        var message = command + ": " + String(error)
+        if String(error).startswith("unsupported ") and self.unsupported == "":
+            self.unsupported = message
+        result(interp, message)
+        return 1
+
+
+comptime BuilderCommand = def(mut CaseBuilder, mut Bool, Raw, String, Int, Words) thin raises
+
+
+def _builder_callback[
+    handle: BuilderCommand, controls: Bool = False
+](context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
+    var state = context.unsafe_bitcast[_TclSessionScript]()
+    var command = word(words, 0)
+    if command == "strut_begin_pattern" or command == "::strut_begin_pattern":
+        command = "pattern"
+    elif command == "strut_end_pattern":
+        command = "::strut_end_pattern"
+    elif command.startswith("::"):
+        var unqualified = String(command[byte=2:])
+        command = unqualified^
+    try:
+        if command == "wipe":
+            expect(
+                count == 1 or (count == 2 and word(words, 1).lower() == "all"),
+                "expected wipe ?all?",
+            )
+            state[].finish_domain(interp)
+            state[].recorder_tag = 0
+        elif state[].session.opened and command not in ["print", "getNDM"]:
+            require(
+                controls and command != "constraints",
+                command + " after the session opened",
+            )
+        var recorder_start = len(state[].builder.input.recorders)
+        handle(state[].builder, state[].in_pattern, interp, command, Int(count), words)
+        if controls:
+            state[].session.settings_changed = True
+        elif command == "recorder":
+            state[].track_recorder(words, recorder_start)
+            result(interp, String(state[].recorder_tag))
+            state[].recorder_tag += 1
+        return 0
+    except error:
+        return state[].fail(interp, command, error)
+
+
+def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
+    var state = context.unsafe_bitcast[_TclSessionScript]()
+    var command = word(words, 0)
+    if command.startswith("::"):
+        var unqualified = String(command[byte=2:])
+        command = unqualified^
+    try:
+        state[].session.handle(state[].builder, interp, command, Int(count), words)
+        if command == "analyze":
+            state[].analyzed = True
+        if command == "remove" and not state[].session.opened:
+            state[].recorder_groups.clear()
+        if state[].session.live and command in [
+            "analyze",
+            "nodeDisp",
+            "nodeVel",
+            "nodeAccel",
+            "nodeReaction",
+            "eleResponse",
+            "eleForce",
+            "getTime",
+            "eigen",
+        ]:
+            var row = result_string(interp) + "\n"
+            if command in state[].queries:
+                state[].queries[command] += row
+            else:
+                state[].queries[command] = row^
+        return 0
+    except error:
+        return state[].fail(interp, command, error)
+
+
+def _unsupported_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
+    var state = context.unsafe_bitcast[_TclSessionScript]()
+    var command = word(words, 0)
+    if command in ["unknown", "::unknown"] and count > 1:
+        command = word(words, 1)
+    if command == "strut_unsupported_pattern":
+        return state[].fail(
+            interp, "pattern", Error("unsupported pattern form outside Plain tag series body")
+        )
+    return state[].fail(interp, command, Error("unsupported command"))
+
+
+def _register(interp: Raw, context: Raw, callback: Command, names: List[String]):
+    for name in names:
+        register(interp, name, callback, context)
+
+
+def run_tcl_session_script(
+    input_path: String, output_path: String, replay_mode: String, compute_only: Bool = False
+) raises:
+    if replay_mode != "live" and replay_mode != "":
+        raise Error("unsupported: replay mode " + replay_mode)
+    var script = realpath(input_path)
+    var state = _TclSessionScript(
+        CaseSourceInfo(script.copy(), dirname(script)),
+        output_path.copy(),
+        replay_mode == "live",
+        compute_only,
+    )
+    var interp = create_interpreter()
+    var context = Raw(unsafe_from_address=Int(Pointer(to=state)))
+    try:
+        var setup = """
+            proc pattern {args} {
+                if {[llength $args] != 4} {
+                    return [strut_unsupported_pattern]
+                }
+                lassign $args kind tag series body
+                strut_begin_pattern $kind $tag $series
+                try {
+                    uplevel 1 $body
+                } finally {
+                    strut_end_pattern
+                }
+            }
+            rename source ::strut_session_source
+            proc source {path} {
+                set caller [info script]
+                if {$caller ne ""} {
+                    set path [file join [file dirname $caller] $path]
+                }
+                uplevel 1 [list ::strut_session_source -encoding utf-8 $path]
+            }
+        """
+        if eval(interp, setup) != 0:
+            raise Error(result_string(interp))
+        _register(
+            interp,
+            context,
+            _unsupported_callback,
+            [
+                "unknown",
+                "open",
+                "close",
+                "read",
+                "exec",
+                "exit",
+                "interp",
+                "loadTk",
+                "socket",
+                "strut_unsupported_pattern",
+            ],
+        )
+        _register(interp, context, _builder_callback[model], ["model", "wipe", "getNDM", "print"])
+        _register(interp, context, _builder_callback[nodes], ["node"])
+        _register(interp, context, _builder_callback[mass], ["mass"])
+        _register(
+            interp,
+            context,
+            _builder_callback[constraints],
+            [
+                "fix",
+                "fixX",
+                "fixY",
+                "fixZ",
+                "equalDOF",
+                "rigidLink",
+                "rigidDiaphragm",
+            ],
+        )
+        _register(interp, context, _builder_callback[transforms], ["geomTransf"])
+        _register(interp, context, _builder_callback[materials], ["uniaxialMaterial"])
+        _register(interp, context, _builder_callback[elements], ["element"])
+        _register(
+            interp,
+            context,
+            _builder_callback[patterns],
+            [
+                "timeSeries",
+                "strut_begin_pattern",
+                "strut_end_pattern",
+            ],
+        )
+        _register(interp, context, _builder_callback[loads], ["load"])
+        _register(interp, context, _builder_callback[recorders], ["recorder"])
+        _register(
+            interp,
+            context,
+            _builder_callback[analysis, True],
+            [
+                "analysis",
+                "constraints",
+                "algorithm",
+                "integrator",
+                "test",
+                "system",
+                "numberer",
+            ],
+        )
+        _register(
+            interp,
+            context,
+            _session_callback,
+            [
+                "analyze",
+                "nodeDisp",
+                "nodeVel",
+                "nodeAccel",
+                "nodeReaction",
+                "reactions",
+                "getTime",
+                "setTime",
+                "loadConst",
+                "eleForce",
+                "eleResponse",
+                "remove",
+            ],
+        )
+        var path = script.as_c_string_span()
+        var code = external_call["Tcl_EvalFile", Int32](interp, path.ptr())
+        if state.unsupported != "":
+            raise Error("unsupported: " + state.unsupported)
+        if code != 0:
+            raise Error(result_string(interp))
+        if not state.analyzed:
+            raise Error("unsupported: no interactive analysis was run")
+        state.finish_domain(interp)
+        state.finish_output()
+    finally:
+        external_call["Tcl_DeleteInterp", NoneType](interp)
