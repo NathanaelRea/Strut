@@ -219,6 +219,7 @@ struct TclSession:
             if (
                 stage.analysis.constraints != self.open_constraints
                 and self.can_use_open_constraints(stage.analysis.constraints)
+                and len(stage.analysis.supplemental.support_motions) == 0
                 and len(stage.prescribed_pressures) == 0
             ):
                 stage.analysis.constraints = self.open_constraints

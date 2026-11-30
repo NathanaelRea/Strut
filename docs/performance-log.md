@@ -101,11 +101,11 @@ Open: of 268 batch-designated manifests, 265 run natively and their typed dumps 
 
 Open:
 
-- A fallback that changes the algorithm or test for one step ends the driver and starts a fresh one: about 35 ms per retry in Example 4.1, against 0.17 ms for an ordinary step.
+- The Python fallback driver restarts for a retry that changes the algorithm or test. Earlier measurements on that path were about 35 ms per retry in Example 4.1 and 0.17 ms for an ordinary step.
 - The checked report covers 102 of 107 interactive or replay manifests natively. Initial modal damping, prescribed support motion, and uniform excitation with initial velocity are covered. Reconfiguring an excitation with `-vel0` after opening the session still falls back.
 - Four planar eigen scripts still need the initial element-mass eigensolver. The rigid-diaphragm example still needs exact deferred replay query values.
-- `sdof_transient` is 4.97 s against 3.06 s in OpenSees. The remaining cost is per-call work in the Python front end, not the solver.
-- A script that builds many small models (`aisc25_3d`, `frame_0004_test_3d`) is 0.08 s against 0.011 s in OpenSees.
+- The earlier Python-path measurement for `sdof_transient` was 4.97 s against 3.06 s in OpenSees. The checked report now routes this case through native Tcl.
+- The native wipe sweeps (`aisc25_3d`, `frame_0004_test_3d`) measured about 17 ms against 11 ms in OpenSees.
 
 ### Element state determination
 
