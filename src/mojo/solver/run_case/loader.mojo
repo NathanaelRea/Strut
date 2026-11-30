@@ -2895,8 +2895,13 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             )
             if material.j2:
                 ref definition = material.j2.value()
-                if elem.type != "stdBrick" and elem.type != "SSPquad":
-                    abort("J2Plasticity requires stdBrick or SSPquad")
+                if (
+                    elem.type != "stdBrick"
+                    and elem.type != "bbarBrick"
+                    and elem.type != "SSPbrick"
+                    and elem.type != "SSPquad"
+                ):
+                    abort("J2Plasticity requires stdBrick, bbarBrick, SSPbrick or SSPquad")
                 if definition.bulk <= 0.0 or definition.shear <= 0.0:
                     abort("J2Plasticity requires positive elastic moduli")
             elif material.asd_concrete:
