@@ -8,7 +8,8 @@ node 4 -0.1 0.8
 fix 1 1 1
 fix 2 1 1
 nDMaterial ElasticIsotropic 1 30000 0.48 2.4
-element bbarQuad 1 1 2 3 4 0.7 1
+if {![info exists quadType]} {set quadType bbarQuad}
+element $quadType 1 1 2 3 4 0.7 1
 
 recorder Node -precision 16 -file disp.out -time -node 3 4 -dof 1 2 disp
 recorder Element -precision 16 -file force.out -time -ele 1 force

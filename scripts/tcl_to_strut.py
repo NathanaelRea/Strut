@@ -234,6 +234,7 @@ OPEN_SEES_COMMAND_ALIASES = {
         "shellMITC4": "shell",
         "SSPQuadUP": "SSPquadUP",
         "Truss": "truss",
+        "mixedQuad": "bbarQuad",
         "truss": "truss",
         "nonlinearBeamColumn": "forceBeamColumn",
         "elasticTimoshenkoBeam": "ElasticTimoshenkoBeam",
