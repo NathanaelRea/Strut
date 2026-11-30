@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_material_bar_slip_weak_bottom",
+  "entry_tcl": "tests/fixtures/strut_parity/material_bar_slip.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0",
+  "tcl_prelude": [
+    "set barSlipOptions {weak beambottom damage2 MPa}"
+  ]
+}
