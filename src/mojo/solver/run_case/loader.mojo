@@ -939,6 +939,8 @@ def _accumulate_beam_element_lumped_mass(
 ):
     if (
         rho == 0.0
+        # Catenary mass uses the unstretched length in its own assembly pass.
+        or elem.type_tag == ElementTypeTag.CatenaryCable
         or elem.type_tag == ElementTypeTag.MVLEM3D
         or elem.type_tag == ElementTypeTag.SFIMVLEM3D
     ):
