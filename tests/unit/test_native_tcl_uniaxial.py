@@ -12,6 +12,21 @@ from report_native_tcl import ROOT, assert_case_input_matches
 from solver_runner import find_solver
 
 FORMS = [
+    ("PySimple2", ["1 100 .01 .2", "2 100 .01 .2 .001"]),
+    ("PySimple3", ["100 40 1000 .1", "100 40 1000 .1 .001"]),
+    ("PyLiq1", ["1 100 .01 .2 .001 .1 10 11", "2 100 .01 .2 .001 .1 -timeSeries 1"]),
+    ("TzLiq1", ["1 100 .01 .001 10 11", "2 100 .01 .001 -timeSeries 1"]),
+    (
+        "BilinearOilDamper",
+        ["200 10", "200 10 5 .1", "200 10 5 .1 .02", "200 10 5 .1 .02 1 1e-6 1e-10 15"],
+    ),
+    (
+        "BarSlip",
+        [
+            "30 400 200000 600 1000 20 400 4 300 500 strong beam",
+            "30 400 200000 600 1000 20 400 4 300 500 weak beamBottom damage2 MPa",
+        ],
+    ),
     ("Elastic", ["200", "200 0.5", "200 0.5 190"]),
     ("ElasticPP", ["200 0.05", "200 0.05 -0.1", "200 0.05 -0.1 0.01"]),
     ("ENT", ["200", "200 0.1", "200 0.1 2"]),
@@ -177,13 +192,13 @@ def test_uniaxial_material_forms(tmp_path, kind, forms):
 model BasicBuilder -ndm 2 -ndf 2
 uniaxialMaterial Elastic 2 180
 uniaxialMaterial Elastic 1 200
+timeSeries Linear 1
 {}
 node 1 0 0
 node 2 1 0
 fix 1 1 1
 fix 2 0 1
 element truss 1 1 2 1 1
-timeSeries Linear 1
 pattern Plain 1 1 {{load 2 1 0}}
 constraints Plain
 numberer Plain

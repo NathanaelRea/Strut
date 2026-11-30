@@ -1,4 +1,6 @@
 from engine_api.case_builder import CaseBuilder
+from materials.uniaxial.core import UniMaterialDef
+from tag_types import UniMaterialTypeTag
 from ..arguments import (
     Raw,
     Words,
@@ -38,6 +40,8 @@ from engine_api.builder.materials import (
     add_hysteretic_sm,
     add_multilinear,
     add_parameterized_material,
+    add_direct_uniaxial,
+    add_bar_slip,
 )
 
 
@@ -126,8 +130,8 @@ def handle(
                 optional_number(interp, w, limit, 8, 0.0),
                 optional_number(interp, w, limit, 9, 0.0),
             )
-        elif kind == "PySimple1" or kind == "TzSimple1" or kind == "QzSimple1":
-            var minimum = 7 if kind == "PySimple1" else 6
+        elif kind in ["PySimple1", "PySimple2", "TzSimple1", "QzSimple1"]:
+            var minimum = 7 if kind in ["PySimple1", "PySimple2"] else 6
             var maximum = 7 if kind == "TzSimple1" else 8
             expect(minimum <= n <= maximum, kind + " has an invalid number of parameters")
             var drag = 0.0
@@ -145,6 +149,53 @@ def handle(
                 drag,
                 dashpot,
             )
+        elif kind in ["PyLiq1", "TzLiq1"]:
+            liquefaction(s, interp, n, w, tag, kind)
+        elif kind == "PySimple3":
+            expect(n >= 7, "PySimple3 expects tag pult pyield ke C ?dashpot?")
+            require(n <= 8, "PySimple3 trailing arguments")
+            add_direct_uniaxial(
+                s,
+                tag,
+                kind,
+                UniMaterialDef(
+                    UniMaterialTypeTag.PySimple3,
+                    number(interp, w, 3),
+                    number(interp, w, 4),
+                    number(interp, w, 5),
+                    number(interp, w, 6),
+                    optional_number(interp, w, n, 7, 0.0),
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                ),
+            )
+        elif kind == "BilinearOilDamper":
+            expect(n in [5, 7, 8, 12], "BilinearOilDamper expects 2, 4, 5 or 9 parameters")
+            add_direct_uniaxial(
+                s,
+                tag,
+                kind,
+                UniMaterialDef(
+                    UniMaterialTypeTag.BilinearOilDamper,
+                    number(interp, w, 3),
+                    number(interp, w, 4),
+                    optional_number(interp, w, n, 5, 1.0),
+                    max(0.0, optional_number(interp, w, n, 6, 1.0)),
+                    optional_number(interp, w, n, 7, 0.0),
+                    optional_number(interp, w, n, 8, 1.0),
+                    optional_number(interp, w, n, 9, 1.0e-6),
+                    optional_number(interp, w, n, 10, 1.0e-10),
+                    optional_number(interp, w, n, 11, 15.0),
+                    0.0,
+                    0.0,
+                ),
+            )
+        elif kind == "BarSlip":
+            bar_slip(s, interp, n, w, tag)
         elif kind == "Viscous":
             expect(n in [5, 6], kind + " has an invalid number of parameters")
             if n == 6:
@@ -384,6 +435,70 @@ def handle(
         else:
             require(False, "uniaxial material " + kind)
         result(interp, "")
+
+
+def liquefaction(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, tag: Int, kind: String) raises:
+    var py = kind == "PyLiq1"
+    var end = 9 if py else 7
+    expect(n >= end + 2, kind + " expects soil parameters and element tags or -timeSeries")
+    require(n == end + 2, kind + " trailing arguments")
+    var element_1 = -1
+    var element_2 = -1
+    var series = -1
+    if word(w, end) == "-timeSeries":
+        series = integer(interp, w, end + 1)
+    else:
+        element_1 = integer(interp, w, end)
+        element_2 = integer(interp, w, end + 1)
+    add_direct_uniaxial(
+        s,
+        tag,
+        kind,
+        UniMaterialDef(
+            UniMaterialTypeTag.PyLiq1 if py else UniMaterialTypeTag.TzLiq1,
+            Float64(integer(interp, w, 3)),
+            number(interp, w, 4),
+            number(interp, w, 5),
+            number(interp, w, 6) if py else 0.0,
+            number(interp, w, 7 if py else 6),
+            number(interp, w, 8) if py else 0.0,
+            Float64(element_1),
+            Float64(element_2),
+            Float64(series),
+            0.0,
+            0.0,
+        ),
+    )
+
+
+def bar_slip(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, tag: Int) raises:
+    expect(
+        n in [15, 17],
+        "BarSlip expects ten numeric parameters, bond and location, and optional damage and units",
+    )
+    var bond = word(w, 13).lower()
+    var location = word(w, 14).lower()
+    expect(bond in ["strong", "weak"], "invalid BarSlip bond")
+    expect(
+        location in ["beam", "beamtop", "beambot", "beambottom", "column"],
+        "invalid BarSlip location",
+    )
+    var damage = 1
+    var unit = 0
+    if n == 17:
+        var mode = word(w, 15).lower()
+        expect(mode in ["nodamage", "damage1", "damage2"], "invalid BarSlip damage mode")
+        damage = 0 if mode == "nodamage" else 2 if mode == "damage2" else 1
+        var name = word(w, 16).lower()
+        var units = ["mpa", "psi", "pa", "psf", "ksi", "ksf"]
+        for i in range(len(units)):
+            if name == units[i]:
+                unit = i + 1
+                break
+        expect(unit > 0, "invalid BarSlip units")
+    add_bar_slip(
+        s, tag, doubles(interp, w, 3, 13), bond == "weak", location == "column", damage, unit
+    )
 
 
 def parse_wrapper(mut s: CaseBuilder, interp: Raw, w: Words, n: Int, tag: Int, kind: String) raises:

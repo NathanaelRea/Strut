@@ -1,5 +1,6 @@
 from std.memory import ArcPointer
 from materials.uniaxial.pinching4 import Pinching4History
+from materials.uniaxial.bar_slip import bar_slip_backbone
 from materials.uniaxial.reinforcing_steel import ReinforcingSteelHistory
 from materials.uniaxial.multilinear import StressStrainPoint, elastic_multilinear_response
 from std.math import isfinite
@@ -224,6 +225,45 @@ def add_viscous_damper(
     material.AbsTol = AbsTol
     material.MaxHalf = MaxHalf
     add_material(self, material)
+
+
+def add_direct_uniaxial(
+    mut self: CaseBuilder, tag: Int, kind: String, var definition: UniMaterialDef
+) raises:
+    var material = MaterialInput()
+    material.id = tag
+    material.type = kind
+    if kind == "BilinearOilDamper":
+        material.K = definition.p0
+        material.C = definition.p1
+        material.LGap = definition.p4
+        material.NM = definition.p5
+        material.RelTol = definition.p6
+        material.AbsTol = definition.p7
+        material.MaxHalf = definition.p8
+    elif kind == "PySimple3":
+        material.C = definition.p3
+    material.direct_uniaxial_def = definition^
+    add_material(self, material)
+
+
+def add_bar_slip(
+    mut self: CaseBuilder,
+    tag: Int,
+    inputs: List[Float64],
+    weak: Bool,
+    column: Bool,
+    damage: Int,
+    unit: Int,
+) raises:
+    require_builder(len(inputs) == 10)
+    var values = bar_slip_backbone(inputs, weak, column, damage, unit)
+    var history = Pinching4History(values, False, damage)
+    var definition = UniMaterialDef(
+        UniMaterialTypeTag.BarSlip, history.initial_tangent, 0.0, Float64(damage), 0.0
+    )
+    definition.parameters = ArcPointer(values^)
+    add_direct_uniaxial(self, tag, "BarSlip", definition^)
 
 
 def add_hardening(
