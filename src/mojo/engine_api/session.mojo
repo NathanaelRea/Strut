@@ -189,12 +189,14 @@ struct CaseSession(Movable):
         command.recorders = recorders^
         return self.request(command^)
 
-    def eigen(mut self, var stage: StageInput, var recorders: CaseInput) raises -> List[Float64]:
+    def eigen(
+        mut self, var stage: StageInput, var recorders: Optional[CaseInput] = None
+    ) raises -> List[Float64]:
         var command = SessionCommand("eigen")
         command.stage = stage^
         command.recorders = recorders^
         var response = self.request(command^)
-        return response.values^
+        return response.values.copy()
 
     def query(mut self, var query: SessionQuery) raises -> SessionResponse:
         var command = SessionCommand("")
@@ -204,9 +206,17 @@ struct CaseSession(Movable):
     def node_state(mut self, tag: Int) raises -> SessionResponse:
         return self.query(SessionQuery("node", tag, "", False, 1))
 
+    def node_eigenvector(mut self, tag: Int, mode: Int) raises -> List[Float64]:
+        var response = self.query(SessionQuery("nodeEigenvector", tag, "", False, mode))
+        return response.values.copy()
+
+    def node_reaction(mut self, tag: Int) raises -> List[Float64]:
+        var response = self.query(SessionQuery("nodeReaction", tag, "", False, 1))
+        return response.values.copy()
+
     def reactions(mut self) raises -> List[Float64]:
         var response = self.request(SessionCommand("reactions"))
-        return response.values^
+        return response.values.copy()
 
     def element_response(
         mut self,
@@ -218,7 +228,7 @@ struct CaseSession(Movable):
         var response = self.query(
             SessionQuery("element", tag, response_kind^, material_stress, section)
         )
-        return response.values^
+        return response.values.copy()
 
     def repeat(mut self, steps: Int) raises -> SessionResponse:
         var command = SessionCommand("repeat")

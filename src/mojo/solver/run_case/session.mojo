@@ -74,6 +74,15 @@ struct SessionCommand(Movable):
         self.refresh_static_reference = False
 
 
+struct SessionModes(Movable):
+    var eigenvalues: List[Float64]
+    var mode_shapes: List[List[Float64]]
+
+    def __init__(out self):
+        self.eigenvalues = []
+        self.mode_shapes = []
+
+
 struct SessionResponse(Movable):
     var error: String
     var status: Int
@@ -241,6 +250,7 @@ struct SessionProgress(Movable):
     var callbacks: Optional[SessionCallbacks]
     var pending: Optional[SessionCommand]
     var source: CaseSourceInfo
+    var modes: SessionModes
     var observed_nodes: List[Int]
     var binary_reply: Bool
     var reply_words: List[Float64]
@@ -280,6 +290,7 @@ struct SessionProgress(Movable):
         self.callbacks = None
         self.pending = None
         self.source = CaseSourceInfo("", "")
+        self.modes = SessionModes()
         self.observed_nodes = []
         self.binary_reply = False
         self.reply_words = []
@@ -616,6 +627,18 @@ struct SessionProgress(Movable):
         if op == "time":
             return SessionResponse(time=replay_time)
         ref model = self.model[]
+        if op == "nodeEigenvector":
+            var tag = request.tag
+            if tag < 0 or tag >= len(model.id_to_index) or model.id_to_index[tag] < 0:
+                return SessionResponse(error="unknown node")
+            if request.section < 1 or request.section > len(self.modes.mode_shapes):
+                return SessionResponse(error="unknown eigenmode")
+            ref mode = self.modes.mode_shapes[request.section - 1]
+            var start = model.id_to_index[tag] * model.ndf
+            var values: List[Float64] = []
+            for i in range(model.ndf):
+                values.append(mode[start + i])
+            return SessionResponse(values=values^)
         if op == "node":
             var node = request.tag
             if node < 0 or node >= len(model.id_to_index) or model.id_to_index[node] < 0:
@@ -768,7 +791,7 @@ struct SessionProgress(Movable):
             else:
                 return SessionResponse(error="unknown element response")
             return SessionResponse(values=values^)
-        if op == "reactions":
+        if op == "reactions" or op == "nodeReaction":
             var active_loads = build_active_element_load_state(
                 self.const_element_loads[],
                 self.pattern_element_loads[],
@@ -853,6 +876,15 @@ struct SessionProgress(Movable):
             )
             for i in range(len(forces)):
                 forces[i] -= external[i]
+            if op == "nodeReaction":
+                var tag = request.tag
+                if tag < 0 or tag >= len(model.id_to_index) or model.id_to_index[tag] < 0:
+                    return SessionResponse(error="unknown node")
+                var start = model.id_to_index[tag] * model.ndf
+                var values: List[Float64] = []
+                for i in range(model.ndf):
+                    values.append(forces[start + i])
+                return SessionResponse(values=values^)
             return SessionResponse(values=forces^)
         return None
 

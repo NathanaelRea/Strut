@@ -18,6 +18,7 @@ from solver.run_case.input_types import (
     SectionInput,
 )
 from solver.run_case.load_state import ActiveElementLoadState
+from solver.run_case.session import SessionModes
 from sections import FiberCell, FiberSection2dDef, FiberSection3dDef, LayeredShellSectionDef
 
 from solver.run_case.helpers import (
@@ -288,6 +289,7 @@ def run_modal_eigen(
     mut static_output_buffers: List[String],
     finite_modes: Bool = False,
     standard: Bool = False,
+    session_result: Optional[Pointer[SessionModes, MutUntrackedOrigin]] = None,
 ) raises:
     var K = assemble_global_stiffness_typed(
         typed_nodes,
@@ -436,6 +438,40 @@ def run_modal_eigen(
                     abort("modal_eigen num_modes exceeds the number of finite modes")
                 eigvals_raw[col] = 1.0 / eigvals_raw[col]
 
+    def mode_shape(mode_index: Int) {imm} -> List[Float64]:
+        var col = order[mode_index]
+        var reduced_mode: List[Float64] = []
+        reduced_mode.resize(free_count, 0.0)
+        for i in range(free_count):
+            reduced_mode[i] = eigvecs[i][col]
+        if not standard:
+            reduced_mode = _solve_upper_from_lower_transpose(factor, reduced_mode)
+        if reciprocal_eigenvalues:
+            var scale = sqrt(eigvals_raw[col])
+            for i in range(free_count):
+                reduced_mode[i] *= scale
+        var full_mode: List[Float64] = []
+        full_mode.resize(total_dofs, 0.0)
+        for i in range(free_count):
+            full_mode[free[i]] = reduced_mode[i]
+        _enforce_mpc_values(
+            full_mode,
+            constrained,
+            mpc_slave_dof,
+            mpc_row_offsets,
+            mpc_dof_pool,
+            mpc_coeff_pool,
+        )
+        return full_mode^
+
+    if session_result:
+        ref result = session_result.unsafe_value()[]
+        result.eigenvalues.clear()
+        result.mode_shapes.clear()
+        for i in range(modal_num_modes):
+            result.eigenvalues.append(eigvals_raw[order[i]])
+            result.mode_shapes.append(mode_shape(i))
+
     var wrote_eigenvalues = False
     for r in range(len(recorders)):
         var rec = recorders[r]
@@ -462,29 +498,7 @@ def run_modal_eigen(
             var mode_no = recorder_modes_pool[rec.mode_offset + m]
             if mode_no < 1 or mode_no > modal_num_modes:
                 abort("modal_eigen recorder mode out of range")
-            var col = order[mode_no - 1]
-            var reduced_mode: List[Float64] = []
-            reduced_mode.resize(free_count, 0.0)
-            for i in range(free_count):
-                reduced_mode[i] = eigvecs[i][col]
-            if not standard:
-                reduced_mode = _solve_upper_from_lower_transpose(factor, reduced_mode)
-            if reciprocal_eigenvalues:
-                var scale = sqrt(eigvals_raw[col])
-                for i in range(free_count):
-                    reduced_mode[i] *= scale
-            var full_mode: List[Float64] = []
-            full_mode.resize(total_dofs, 0.0)
-            for i in range(free_count):
-                full_mode[free[i]] = reduced_mode[i]
-            _enforce_mpc_values(
-                full_mode,
-                constrained,
-                mpc_slave_dof,
-                mpc_row_offsets,
-                mpc_dof_pool,
-                mpc_coeff_pool,
-            )
+            var full_mode = mode_shape(mode_no - 1)
             for nidx in range(rec.node_count):
                 var node_id = recorder_nodes_pool[rec.node_offset + nidx]
                 if node_id >= len(id_to_index) or id_to_index[node_id] < 0:

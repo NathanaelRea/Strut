@@ -1027,7 +1027,9 @@ def run_case_input(
                     return
                 var query_F: List[Float64] = []
                 var query_element_loads: List[ElementLoadInput] = []
-                if len(stage_plain_loads) > 0 and (op == "element" or op == "reactions"):
+                if len(stage_plain_loads) > 0 and (
+                    op == "element" or op == "reactions" or op == "nodeReaction"
+                ):
                     query_F = committed_const_F.copy()
                     query_element_loads = committed_const_element_loads.copy()
                     add_plain_pattern_nodal_loads(
@@ -2173,29 +2175,28 @@ def run_case_input(
                     transient_output_buffers,
                     finite_modes=replay != "" or session or stage_idx > 0,
                     standard=stage_analysis.standard_eigen,
+                    session_result=Optional(
+                        Pointer(to=step_result.modes).unsafe_origin_cast[MutUntrackedOrigin]()
+                    ) if step_result.callbacks else None,
                 )
                 if session:
                     var reply = '{"values":['
-                    var eigenvalues: List[Float64] = []
                     for i in range(len(transient_output_files)):
                         if transient_output_files[i] == "__strut_session_eigen_eigenvalues.out":
                             var lines = transient_output_buffers[i].split("\n")
                             for j in range(len(lines)):
                                 if lines[j] == "":
                                     continue
-                                if step_result.callbacks:
-                                    eigenvalues.append(Float64(lines[j]))
-                                else:
-                                    if j > 0:
-                                        reply += ","
-                                    reply += lines[j]
+                                if j > 0:
+                                    reply += ","
+                                reply += lines[j]
                             break
                     transient_output_files.clear()
                     transient_output_buffers.clear()
                     swap(transient_output_files, static_output_files)
                     swap(transient_output_buffers, static_output_buffers)
                     if step_result.callbacks:
-                        step_result.reply_eigen(eigenvalues)
+                        step_result.reply_eigen(step_result.modes.eigenvalues)
                     else:
                         step_result.protocol.reply(reply + "]}")
                     continue
