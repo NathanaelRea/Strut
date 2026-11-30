@@ -5048,11 +5048,15 @@ def _solid_response_for_recorder(
                 recorder.material_response_args[2],
             ],
         )
+    var components = recorder.stress_components
+    if elem.type == "bbarQuad" and not want_state:
+        # OpenSees records the four-component AxiSymmetric2D material copy.
+        components = min(components, 4) if components > 0 else 4
     return surface.record_quad(
         index,
         recorder.integration_point,
         stress,
-        recorder.stress_components,
+        components,
         dof_offset,
         dof_pool,
         u,
