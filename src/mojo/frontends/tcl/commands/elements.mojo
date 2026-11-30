@@ -1,3 +1,5 @@
+from .beam_integration import define_hinge_integration, define_user_hinge
+from engine_api.builder.beam_integration import hinge_quadrature
 from .joint2d import damage_model, joint2d
 from elements.mvlem import MVLEMFiber
 from elements.multi_fp_2d import MultiFP2dParameters, MultiFPGeometry
@@ -256,6 +258,15 @@ def define_beam_integration(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) r
     var rule = word(w, 1)
     if rule == "NewtoCotes":
         rule = "NewtonCotes"
+    expect(n >= 3, "beamIntegration expects a tag")
+    var tag = integer(interp, w, 2)
+    expect(tag not in s.elements_state.beam_integrations, "duplicate beamIntegration tag")
+    if rule in ["HingeRadau", "HingeRadauTwo", "HingeMidpoint", "HingeEndpoint"]:
+        define_hinge_integration(s, interp, n, w, rule^, tag)
+        return
+    if rule == "UserHinge":
+        define_user_hinge(s, interp, n, w, tag)
+        return
     var custom = rule in ["UserDefined", "MidDistance"]
     require(
         custom
@@ -264,7 +275,6 @@ def define_beam_integration(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) r
         "beamIntegration rule " + rule,
     )
     expect(n >= 5, "beamIntegration expects a tag and section data")
-    var tag = integer(interp, w, 2)
     var points: List[Int] = []
     var quadrature = BeamPointQuadrature()
     if custom:
@@ -300,7 +310,6 @@ def define_beam_integration(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) r
         expect(n - 4 == count, "beamIntegration section tags do not match the point count")
         require(count <= 20, "beamIntegration point count")
         points = integers(interp, w, 4, n)
-    expect(tag not in s.elements_state.beam_integrations, "duplicate beamIntegration tag")
     s.elements_state.beam_integrations[tag] = (rule^, points^, quadrature)
 
 
@@ -337,6 +346,10 @@ def integrated_beam(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, kind: Str
         element.integration = definition[0]
         sections = definition[1].copy()
         quadrature = definition[2]
+        if integration_tag.value() in s.elements_state.hinge_integrations:
+            quadrature = hinge_quadrature(
+                s, element, s.elements_state.hinge_integrations[integration_tag.value()]
+            )
         element.section = sections[0]
         element.num_int_pts = len(sections)
         if not (mixed or elastic_force):

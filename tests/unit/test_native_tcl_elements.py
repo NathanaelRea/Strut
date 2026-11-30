@@ -522,3 +522,23 @@ def test_tagged_beam_integration_reports_fallback(tmp_path):
 def test_native_joint2d_input(tmp_path, form):
     source = ROOT / "tests" / "fixtures" / "strut_parity" / f"elem_joint2d_{form}.tcl"
     compare_input(tmp_path, source.read_text())
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "hinge_radau",
+        "hinge_radau_two",
+        "hinge_midpoint",
+        "hinge_endpoint",
+        "user_hinge",
+    ],
+)
+def test_native_hinge_integration(tmp_path, form):
+    fixtures = ROOT / "tests" / "fixtures" / "strut_parity"
+    entry = (fixtures / f"elem_mixed_beam_column_{form}.tcl").read_text()
+    common = (fixtures / "elem_mixed_beam_column_quadrature_common.tcl").read_text()
+    compare_input(
+        tmp_path,
+        entry.replace("source elem_mixed_beam_column_quadrature_common.tcl", common),
+    )
