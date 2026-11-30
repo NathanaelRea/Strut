@@ -7,13 +7,8 @@ from solver.run_case.input_types import MaterialInput
 
 
 def add_nd_material(mut builder: CaseBuilder, material: MaterialInput) raises:
+    # add_material keeps builder.input.materials sorted by tag.
     add_material(builder, material)
-    var index = len(builder.input.materials) - 1
-    while index > 0 and builder.input.materials[index - 1].id > material.id:
-        var previous = builder.input.materials[index - 1]
-        builder.input.materials[index - 1] = builder.input.materials[index]
-        builder.input.materials[index] = previous
-        index -= 1
 
 
 def add_pressure_independent_material(
