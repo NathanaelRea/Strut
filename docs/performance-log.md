@@ -83,7 +83,7 @@ The mega-tall baseline here already has the model-build fix from the first row o
 | `opensees_source_verification_planar_truss_elastic_pp` | 7.561 | 5.994 |
 | `strut_parity_elem_flat_slider_2d_uniform` | 11.520 | 8.849 |
 
-Open: native Tcl covers all 268 batch cases in the 375 enabled direct-Tcl manifests, up from 82. The typed dumps match the Python converter byte for byte. The remaining 107 manifests use interactive Tcl or replay.
+Open: of 268 batch-designated manifests, 265 run natively and their typed dumps match the Python converter byte for byte. Two Hysteretic Element material recorder cases and the portal-frame `eleResponse` case still use the Python converter. The other 107 enabled direct-Tcl manifests use interactive Tcl or replay.
 
 ### Interactive Tcl scripts (`analyze` in a loop, queries between analyses)
 
@@ -102,7 +102,8 @@ Open: native Tcl covers all 268 batch cases in the 375 enabled direct-Tcl manife
 Open:
 
 - A fallback that changes the algorithm or test for one step ends the driver and starts a fresh one: about 35 ms per retry in Example 4.1, against 0.17 ms for an ordinary step.
-- Modal damping, prescribed support motion and `-vel0` excitation still fall back to replay.
+- The checked report covers 102 of 107 interactive or replay manifests natively. Initial modal damping, prescribed support motion, and uniform excitation with initial velocity are covered. Reconfiguring an excitation with `-vel0` after opening the session still falls back.
+- Four planar eigen scripts still need the initial element-mass eigensolver. The rigid-diaphragm example still needs exact deferred replay query values.
 - `sdof_transient` is 4.97 s against 3.06 s in OpenSees. The remaining cost is per-call work in the Python front end, not the solver.
 - A script that builds many small models (`aisc25_3d`, `frame_0004_test_3d`) is 0.08 s against 0.011 s in OpenSees.
 

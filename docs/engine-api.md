@@ -81,10 +81,42 @@ path also checks the source document before parsing to preserve the diagnostics
 for malformed input and options whose original spelling or presence is lost
 during parsing.
 
-The enabled direct-Tcl corpus has 341 native cases and 34
+The enabled direct-Tcl corpus has 367 native cases and eight
 fallbacks under `uv run scripts/report_native_tcl.py --check --all-blockers`.
-Native batch cases match the Python converter's typed input byte for byte, and
-native interactive cases match the Python runner's recorder and query files.
+The report checks 265 native batch typed inputs byte for byte against the
+Python converter and 102 native interactive or replay cases against the Python
+runner's recorder and query files. Three batch-designated manifests already
+fell back at the integration baseline. The two Hysteretic verification scripts
+request an Element material recorder, and the portal-frame script calls
+`eleResponse`. All three can run through the Python converter.
+
+Interactive Tcl uses the batch builder's initial planar nodal-mass condensation,
+and obtains mode shapes lazily from the typed session. The driver reuses an
+open constraint mapping for Plain and Transformation when the domain has
+no multi-point constraints or support motion. The same engine modal
+solve can fill session mode shapes and return the eigenvalues to a batch caller.
+Initial planar eigenanalysis with element mass still falls back. The Python path
+projects onto the mass range and condenses the mass nullspace with NumPy. For
+example, this cantilever returns `2.9952461169009026 12.000000000000004
+290.76475388309905` through that path. Forcing the existing engine modal solve
+returns `1.4399999993779198 8.000000000000002 10000000004.319998`.
+
+```tcl
+model BasicBuilder -ndm 2 -ndf 3
+node 1 0 0
+node 2 3 4
+fix 1 1 1 1
+geomTransf Linear 1
+element elasticBeamColumn 1 1 2 2 200 3 1 -mass 4 -cMass
+puts [eigen 3]
+```
+
+The legacy rigid-diaphragm example requires the deferred replay's exact
+force-beam query values. With only the first iteration enabled (`no` rigid
+constraint, `steel`, `forceBeamColumn`), allowing the direct session
+`basicDeformation` and `forces` queries produces axial force
+`-0.0887560950575361`. The Python runner's replay produces
+`-0.0887560950574152`. The script stays on the Python path.
 Measurements are in the performance log, under
 [start-up](performance-log.md#model-build-and-start-up) and
 [interactive scripts](performance-log.md#interactive-tcl-scripts-analyze-in-a-loop-queries-between-analyses).

@@ -57,6 +57,26 @@ for {set i 0} {$i < 3} {incr i} {
     eleResponse 1 localForce
 }
 """
+HINGE_BEAM_3D = """\
+model basic -ndm 3 -ndf 6
+node 1 0 0 0
+node 2 4 0 0
+fix 1 1 1 1 1 1 1
+section Elastic 1 200 2 3 4 100 5
+geomTransf Linear 1 0 0 1
+element beamWithHinges 1 1 2 1 .25 1 .5 200 2 3 4 100 5 1 -mass 4 -iter 10 1e-10
+pattern Plain 1 Linear {load 2 10 -20 5 2 0 0}
+recorder Node -file disp.out -time -node 2 -dof 1 2 3 disp
+recorder Element -file force.out -time -ele 1 localForce
+constraints Plain
+numberer Plain
+system BandGeneral
+test NormUnbalance 1e-10 4
+algorithm Newton
+integrator LoadControl 0.25
+analysis Static
+if {[analyze 2] != 0} {error "3D beam analysis failed"}
+"""
 NEWMARK = TRUSS.replace(
     "recorder Node -file disp.out -time -node 2 -dof 1 disp",
     """mass 2 1.0 0.0
@@ -195,6 +215,7 @@ element truss 1 1 2 2""",
         )
         + LOOP,
         BEAM,
+        HINGE_BEAM_3D,
         NEWMARK + TRANSIENT_LOOP,
         DISPLACEMENT_CONTROL,
         TRUSS + LIVE_READ,
@@ -213,6 +234,7 @@ element truss 1 1 2 2""",
         "truss-loop",
         "fiber-section-truss",
         "beam-loop",
+        "3d-elastic-hinge-beam",
         "newmark-loop",
         "displacement-control",
         "live-recorder-read",
