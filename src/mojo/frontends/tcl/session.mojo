@@ -1,3 +1,4 @@
+from engine_api.builder.modal import solve_eigen
 from std.collections import Set
 from std.ffi import external_call
 from std.memory.alloc import unsafe_alloc
@@ -10,6 +11,7 @@ from engine_api.case_builder import CaseBuilder
 from engine_api.session import CaseSession
 from strut_io import CaseSourceInfo, make_output_dir
 from solver.run_case.input_types import (
+    AnalysisInput,
     CaseInput,
     ElementLoadInput,
     NodalLoadInput,
@@ -17,7 +19,11 @@ from solver.run_case.input_types import (
     PatternInput,
 )
 from engine_api.builder.patterns import finish_series
-from engine_api.builder.analysis import set_time as set_builder_time, promote_plain_constraints
+from engine_api.builder.analysis import (
+    set_time as set_builder_time,
+    promote_plain_constraints,
+    set_system,
+)
 from tag_types import AnalysisTypeTag, ConstraintHandlerTag, IntegratorTypeTag, RecorderTypeTag
 from .arguments import (
     Raw,
@@ -72,6 +78,8 @@ struct TclSession:
     var output: String
     var opened: Bool
     var modal_count: Int
+    var modal_standard: Bool
+    var modes_ready: Bool
     var last_steps: Int
     var time: Float64
     var can_repeat: Bool
@@ -98,6 +106,8 @@ struct TclSession:
         self.output = output^
         self.opened = False
         self.modal_count = 0
+        self.modal_standard = False
+        self.modes_ready = False
         self.last_steps = 0
         self.time = 0.0
         self.can_repeat = False
@@ -307,6 +317,8 @@ struct TclSession:
         self.elements.clear()
         self.reactions.clear()
         self.modal_count = 0
+        self.modal_standard = False
+        self.modes_ready = False
         self.last_steps = 0
         self.opened = False
         self.can_repeat = False
@@ -354,23 +366,45 @@ struct TclSession:
                 "-symmbandlapack",
                 "-symmbandlapackeigen",
             ]
-        require(
-            standard or not largest or sorts_ascending,
-            "largest generalized eigenvalues after analyze",
-        )
         var count = integer(interp, words, n - 1)
         expect(count > 0, "eigen requires a positive mode count")
+        var eigenvalues: List[Float64]
         if not self.opened:
+            eigenvalues = solve_eigen(builder, count, standard, largest and not sorts_ascending)
+            self.modes_ready = False
+        else:
             require(
-                standard or (builder.dimension == 3 and builder.dofs == 6),
-                "initial generalized eigen outside the solver's 3D eigen path",
+                standard or not largest or sorts_ascending,
+                "largest generalized eigenvalues after analyze",
             )
-            require(len(builder.input.elements) > 0, "initial eigen without elements")
-            var free = 0
-            for tag in builder.nodes.keys():
-                ref node = builder.nodes[tag]
-                free += node.ndf - node.constraint_count
-            require(count <= free, "eigen mode count exceeds the free DOFs")
+            eigenvalues = self.solve_session_modes(builder, count, standard)
+        self.modal_count = len(eigenvalues)
+        self.modal_standard = standard
+        self.can_repeat = False
+        var values: List[String] = []
+        for value in eigenvalues:
+            values.append(String(value))
+        result(interp, String(" ").join(values))
+
+    def solve_session_modes(
+        mut self, builder: CaseBuilder, count: Int, standard: Bool
+    ) raises -> List[Float64]:
+        var stage = StageInput()
+        stage.analysis.type = "modal_eigen"
+        stage.analysis.type_tag = AnalysisTypeTag.ModalEigen
+        stage.analysis.steps = 1
+        stage.analysis.num_modes = count
+        stage.analysis.standard_eigen = standard
+        stage.analysis.constraints = builder.input.analysis.constraints
+        stage.analysis.constraints_tag = builder.input.analysis.constraints_tag
+        var values = self.solver.eigen(stage^)
+        self.modes_ready = True
+        return values^
+
+    def ensure_mode_shapes(mut self, mut builder: CaseBuilder) raises:
+        if self.modes_ready or self.modal_count == 0:
+            return
+        if not self.opened:
             if not builder.analysis_state.has_constraints:
                 builder.input.analysis.constraints = "Transformation"
                 builder.input.analysis.constraints_tag = ConstraintHandlerTag.Transformation
@@ -381,26 +415,33 @@ struct TclSession:
             var current_element_loads = builder.input.element_loads.copy()
             self.open_domain(builder, current_pattern, current_loads^, current_element_loads^)
             self.pattern_changed = True
-        var stage = StageInput()
-        stage.analysis.type = "modal_eigen"
-        stage.analysis.type_tag = AnalysisTypeTag.ModalEigen
-        stage.analysis.steps = 1
-        stage.analysis.num_modes = count
-        stage.analysis.standard_eigen = standard
-        stage.analysis.constraints = builder.input.analysis.constraints
-        stage.analysis.constraints_tag = builder.input.analysis.constraints_tag
-        var eigenvalues = self.solver.eigen(stage^)
-        self.modal_count = len(eigenvalues)
+        _ = self.solve_session_modes(builder, self.modal_count, self.modal_standard)
         self.can_repeat = False
-        var values: List[String] = []
-        for value in eigenvalues:
-            values.append(String(value))
-        result(interp, String(" ").join(values))
 
     def handle(
         mut self, mut builder: CaseBuilder, interp: Raw, command: String, n: Int, words: Words
     ) raises:
         if command == "analyze":
+            if (
+                builder.analysis_state.eigen_initialized_transient
+                and not builder.analysis_state.transient_analysis
+            ):
+                require(n == 3, "analyze arguments after eigen")
+                builder.analysis_state.transient_analysis = True
+                if not builder.analysis_state.integrator:
+                    var integrator = AnalysisInput()
+                    integrator.integrator_type = "Newmark"
+                    integrator.integrator_tag = IntegratorTypeTag.Newmark
+                    integrator.integrator_gamma = 0.5
+                    integrator.integrator_beta = 0.25
+                    builder.analysis_state.integrator = integrator
+                if not builder.analysis_state.has_constraints:
+                    builder.input.analysis.constraints = "Transformation"
+                    builder.input.analysis.constraints_tag = ConstraintHandlerTag.Transformation
+                if builder.analysis_state.numberer == "":
+                    builder.analysis_state.numberer = "RCM"
+                if not builder.analysis_state.has_system:
+                    set_system(builder, "ProfileSPD", [])
             require(n in [2, 3], "analyze expects steps and optional time step")
             var dt: Optional[Float64] = None
             if n == 3:
@@ -987,6 +1028,8 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
                 command + " outside static live analysis",
             )
             require(len(state[].recorder_groups) == 0, command + " with ordinary recorders")
+            if len(state[].modal_recorders) > 0:
+                state[].session.ensure_mode_shapes(state[].builder)
             state[].sample_modes(interp, 1)
             result(interp, "")
             return 0
@@ -997,6 +1040,7 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             var tag = integer(interp, words, 1)
             var mode = integer(interp, words, 2)
             if state[].session.modal_count > 0 and len(state[].modal_recorders) > 0:
+                state[].session.ensure_mode_shapes(state[].builder)
                 var values = state[].session.solver.node_eigenvector(tag, mode)
                 var dof = optional_integer(interp, words, Int(count), 3, 0)
                 expect(0 <= dof <= len(values), "nodeEigenvector DOF out of range")
@@ -1018,6 +1062,8 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             return 0
         if command == "remove":
             require(len(state[].modal_recorders) == 0, "remove with modal recorders")
+        if command == "analyze" and len(state[].modal_recorders) > 0:
+            state[].session.ensure_mode_shapes(state[].builder)
         state[].session.handle(state[].builder, interp, command, Int(count), words)
         if command == "eigen":
             state[].analyzed = True
@@ -1351,6 +1397,7 @@ def _run_tcl_session_script(
                 "system",
                 "numberer",
                 "wipeAnalysis",
+                "modalDamping",
             ],
         )
         _register(

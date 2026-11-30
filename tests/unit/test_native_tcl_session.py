@@ -120,6 +120,15 @@ analyze 1
 nodeDisp 2 1
 """
 )
+INITIAL_PLANAR_MODAL = (
+    TRUSS.replace("node 2 1.0 0.0", "node 2 1.0 0.0 -mass 2.0 0.0")
+    + """\
+set lambda [eigen 1]
+if {abs($lambda - 50.0) > 1e-12} { error "unexpected planar generalized eigenvalue" }
+analyze 1
+nodeDisp 2 1
+"""
+)
 PATTERN_CHANGE = """\
 analyze 1
 loadConst -time 0.0
@@ -186,6 +195,7 @@ def driver():
         RENAMED + LOOP,
         MODAL,
         INITIAL_MODAL,
+        INITIAL_PLANAR_MODAL,
         TRUSS + PATTERN_CHANGE,
         TRUSS + PATTERN_REMOVAL,
         GENERATED_MOTION + TRANSIENT_LOOP,
@@ -201,6 +211,7 @@ def driver():
         "renamed-builder-command",
         "modal-recorder",
         "initial-standard-eigen",
+        "initial-planar-generalized-eigen",
         "pattern-and-recorder-change",
         "pattern-removal",
         "generated-ground-motion",
