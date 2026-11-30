@@ -295,6 +295,50 @@ def test_native_interactive_tcl_matches_python(driver, tmp_path, script):
         assert (native / name).read_bytes() == (oracle / name).read_bytes(), name
 
 
+@pytest.mark.parametrize(
+    ("mass_flag", "solver_option", "expected"),
+    [
+        ("-lMass", "-fullGenLapack", [1.44, 8.0]),
+        ("-cMass", "", [2.995246116900908, 12.0]),
+        ("-cMass", "-UmfPack", [2.995246116900908, 12.0]),
+        ("-cMass", "-SuperLU", [2.995246116900908, 12.0]),
+        ("-cMass", "-ProfileSPD", [2.995246116900908, 12.0]),
+        ("-cMass", "-fullGenLapack", [2.995246116900906, 12.0, 290.7647538830987]),
+    ],
+)
+def test_initial_planar_element_mass_eigen(
+    driver, tmp_path, mass_flag, solver_option, expected
+):
+    source = tmp_path / "case.tcl"
+    source.write_text(
+        f"""model BasicBuilder -ndm 2 -ndf 3
+node 1 0 0
+node 2 3 4
+fix 1 1 1 1
+geomTransf Linear 1
+element elasticBeamColumn 1 1 2 2 200 3 1 -mass 4 {mass_flag}
+puts [eigen {solver_option} {len(expected)}]
+"""
+    )
+    result = subprocess.run(
+        [
+            driver,
+            "--interactive-tcl",
+            source,
+            "--output",
+            tmp_path / "native",
+            "--replay-mode",
+            "live",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert [float(value) for value in result.stdout.split()] == pytest.approx(
+        expected, rel=1e-10
+    )
+
+
 def test_unported_replay_falls_back(driver, tmp_path):
     proc = subprocess.run(
         [

@@ -410,6 +410,9 @@ struct TclSession:
                     "-symmbandlapack",
                     "-symmbandlapackeigen",
                     "-genbandarpack",
+                    "-umfpack",
+                    "-superlu",
+                    "-profilespd",
                 ],
                 "eigen option " + option,
             )

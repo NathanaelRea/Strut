@@ -10,7 +10,7 @@ The CLI selects the native session driver for `--interactive-tcl`. The Python la
 
 The native driver keeps one Tcl interpreter across analyses and wipes. It keeps intermediate solver and Tcl-generated input files in a private temporary directory and publishes recorder and query outputs in the requested result directory. It opens the typed solver domain on demand, runs compatible static and transient steps in place, and restarts the analysis driver when Tcl changes controls. Its live mode publishes committed recorder rows to open Tcl channels and captures statuses, query values, and domain snapshots. Domains mode writes the same recorder layout and omits analyze-status rows, as the Python domains runner does. The coverage report checks batch typed dumps and interactive recorder and query files against their Python oracles.
 
-Initial planar generalized eigen with element mass still uses the Python runner's separate mass-condensation path. Live Tcl topology removal after an analysis also routes to Python. For example, adding `remove element 2` immediately after the first `analyze 1` in [the topology removal test](../tests/unit/test_native_tcl_session.py) makes Python raise `changing this model after analyze requires a new domain`. Native Tcl returns exit 78 for that form.
+Live Tcl topology removal after an analysis routes to Python. For example, adding `remove element 2` immediately after the first `analyze 1` in [the topology removal test](../tests/unit/test_native_tcl_session.py) makes Python raise `changing this model after analyze requires a new domain`. Native Tcl returns exit 78 for that form.
 
 Build with a uv-managed Python distribution that bundles Tcl 9. The build finds the shared library and its init scripts in the managed installation. At runtime, `TCL_LIBRARY` can point to a different Tcl 9 script library. Pass `--without-tcl` to `scripts/build_mojo_solver.py` to build the JSON-only binary `build/strut/strut_json`.
 
@@ -98,21 +98,20 @@ and obtains mode shapes lazily from the typed session. The driver reuses an
 open constraint mapping for Plain and Transformation when the domain has
 no multi-point constraints or support motion. The same engine modal
 solve can fill session mode shapes and return the eigenvalues to a batch caller.
-Initial planar eigenanalysis with element mass still falls back. The Python path
-projects onto the mass range and condenses the mass nullspace with NumPy. For
-example, this cantilever returns `2.9952461169009026 12.000000000000004
-290.76475388309905` through that path. Forcing the existing engine modal solve
-returns `1.4399999993779198 8.000000000000002 10000000004.319998`.
+Initial planar generalized eigenanalysis with beam mass uses the engine's
+assembled stiffness and mass. OpenSees ARPACK applies the shift-invert
+operator by multiplying by the assembled mass and solving with the shifted
+stiffness. Strut factors the unshifted stiffness and solves the symmetric
+reciprocal eigenproblem. Both approaches retain the finite spectrum when
+lumped mass leaves rotations massless. The Python converter obtains those
+same finite modes by projecting onto the mass range and statically
+condensing the massless DOFs.
 
-```tcl
-model BasicBuilder -ndm 2 -ndf 3
-node 1 0 0
-node 2 3 4
-fix 1 1 1 1
-geomTransf Linear 1
-element elasticBeamColumn 1 1 2 2 200 3 1 -mass 4 -cMass
-puts [eigen 3]
-```
+For a cantilever from (0, 0) to (3, 4) with area 2, Young's modulus 200,
+moment of inertia 3 and consistent mass density 4, pinned OpenSees returns
+approximately 2.995246116900906, 12.000000000000005 and 290.7647538830987
+with `eigen -fullGenLapack 3`. The default ARPACK solver returns the first
+two modes with `eigen 2`. It requires fewer requested modes than free DOFs.
 
 The legacy rigid-diaphragm example requires the deferred replay's exact
 force-beam query values. With only the first iteration enabled (`no` rigid

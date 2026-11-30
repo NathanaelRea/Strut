@@ -2390,7 +2390,7 @@ def run_case_input(
                     recorder_modes_pool,
                     transient_output_files,
                     transient_output_buffers,
-                    finite_modes=replay != "" or session or stage_idx > 0,
+                    finite_modes=replay != "" or session or stage_idx > 0 or Bool(modal_query),
                     standard=stage_analysis.standard_eigen,
                     session_result=Optional(
                         Pointer(to=step_result.modes).unsafe_origin_cast[MutUntrackedOrigin]()

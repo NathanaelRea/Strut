@@ -1299,3 +1299,14 @@ nodal loading.
 - **Tests:** `opensees_example_ex3_canti2d_analyze_dynamic_eq_uniform` remains
   disabled with a worst normalized response error of 0.0335244 against the
   pinned reference.
+
+## The Tcl eigen command ignores linear-system options
+
+- **Source** `SRC/tcl/commands.cpp:5711` warns on unrecognized eigen options
+  and continues parsing.
+- **Effect** `eigen -UmfPack`, `eigen -SuperLU`, and `eigen -ProfileSPD`
+  keep the selected eigensolver. With no preceding solver option they use
+  the default generalized ARPACK solve.
+- **Strut** accepts these three options without changing the modal solve.
+- **Cases** `opensees_source_verification_eigen_frame_extra` exercises the
+  options alongside `-genBandArpack` and `-fullGenLapack`.
