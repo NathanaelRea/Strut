@@ -8,33 +8,35 @@ from ..arguments import doubles, integers, optional_number
 def handle(
     mut s: CaseBuilder, mut in_pattern: Bool, interp: Raw, command: String, n: Int, w: Words
 ) raises:
+    require(in_pattern and not s.patterns_state.active_support, command + " outside pattern Plain")
     if command == "load":
-        expect(n >= 2 and in_pattern, "load expects a node inside pattern Plain")
+        expect(n >= 3, "load expects a node and values")
+        require(word(w, 2) not in ["-NodalThermal", "-nodalThermal"], "load nodal thermal action")
         var tag = integer(interp, w, 1)
         expect(tag in s.nodes, "load node not found")
         var dofs = s.nodes[tag].ndf
-        expect(n - 2 >= dofs, "load argument count does not match ndf")
+        require(n - 2 >= dofs, "load vector shorter than node ndf")
         if n - 2 > dofs and word(w, 2 + dofs) not in ["-const", "-pattern"]:
             return
         for i in range(dofs):
             add_load(s, tag, i + 1, number(interp, w, 2 + i))
     elif command == "sp":
-        expect(n == 4 and in_pattern, "sp expects node dof value inside pattern Plain")
+        expect(n >= 4, "sp expects node dof value")
+        require(n == 4, "sp options")
         add_sp(s, integer(interp, w, 1), integer(interp, w, 2), number(interp, w, 3))
     elif command == "eleLoad":
-        expect(in_pattern, "eleLoad expects a Plain pattern")
         require(n >= 5 and word(w, 1) == "-ele", "eleLoad form (expected -ele ... -type ...)")
         var i = 2
         while i < n and word(w, i) != "-type":
             i += 1
-        expect(i + 1 < n and i > 2, "eleLoad expects element tags and -type")
+        require(i + 1 < n and i > 2, "eleLoad element selection or -type form")
         var tags = integers(interp, w, 2, i)
         var form = word(w, i + 1)
         var start = i + 2
         var payload: ElementLoadInput
         if form == "-beamUniform":
             var count = 2 if s.dimension == 3 else 1
-            expect(count <= n - start <= count + 1, "incorrect beamUniform argument count")
+            require(count <= n - start <= count + 1, "beamUniform argument form")
             var wy = number(interp, w, start)
             var wz = number(interp, w, start + 1) if s.dimension == 3 else 0.0
             var wx = optional_number(interp, w, n, start + count, 0.0)
@@ -43,7 +45,7 @@ def handle(
             )
         elif form == "-beamThermal":
             require(s.dimension == 2, "beamThermal outside 2D")
-            expect(
+            require(
                 n - start in [4, 10, 18],
                 "beamThermal expects 2, 5, or 9 temperature/location pairs",
             )
@@ -56,7 +58,7 @@ def handle(
                 payload.thermal.temperatures[j] = values[2 * j]
                 payload.thermal.locations[j] = values[2 * j + 1]
                 if j > 0:
-                    expect(
+                    require(
                         values[2 * j - 1] < values[2 * j + 1], "beamThermal locations must increase"
                     )
         else:

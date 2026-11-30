@@ -105,6 +105,25 @@ def analyze(mut self: CaseBuilder, steps: Int, dt: Optional[Float64] = None) rai
     if stage.analysis.constraints_tag == ConstraintHandlerTag.Penalty:
         stage.analysis.penalty_sp = self.analysis_state.penalty_sp
         stage.analysis.penalty_mp = self.analysis_state.penalty_mp
+    if len(self.patterns_state.imposed_motions) > 0:
+        require_builder(self.analysis_state.transient_analysis)
+        if stage.analysis.constraints_tag != ConstraintHandlerTag.Penalty:
+            require_builder(stage.analysis.constraints_tag == ConstraintHandlerTag.Plain)
+            require_builder(self.dimension != 2 or self.analysis_state.has_constraints)
+            for motion in self.patterns_state.imposed_motions:
+                var node = self.nodes[motion.node]
+                var fixed = [
+                    node.constraint_1,
+                    node.constraint_2,
+                    node.constraint_3,
+                    node.constraint_4,
+                    node.constraint_5,
+                    node.constraint_6,
+                ]
+                require_builder(motion.dof in fixed)
+        stage.analysis.supplemental.support_motions = self.patterns_state.imposed_motions.copy()
+        stage.analysis.type = "transient_nonlinear"
+        stage.analysis.type_tag = AnalysisTypeTag.TransientNonlinear
     stage.analysis.steps = steps
     if self.analysis_state.start_time and (
         self.analysis_state.transient_analysis

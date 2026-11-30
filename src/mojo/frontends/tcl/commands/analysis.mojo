@@ -77,10 +77,11 @@ def handle(
         var kind = word(w, 1)
         require(s.analysis_state.steps == 0, "constraints after analyze")
         if kind == "Penalty":
-            expect(n == 4, "constraints Penalty expects SP and MP coefficients")
+            expect(n >= 4, "constraints Penalty expects SP and MP coefficients")
+            require(n == 4, "constraints Penalty trailing options")
             var sp = number(interp, w, 2)
             var mp = number(interp, w, 3)
-            expect(
+            require(
                 isfinite(sp) and isfinite(mp) and sp > 0 and mp > 0,
                 "Penalty coefficients must be positive",
             )
@@ -91,6 +92,7 @@ def handle(
                 kind == "Transformation" or (n == 2 and kind in ["Plain", "Lagrange"]),
                 "constraints " + kind,
             )
+        s.analysis_state.has_constraints = True
         s.input.analysis.constraints = kind
         s.input.analysis.constraints_tag = constraint_handler_tag(kind)
     elif command == "algorithm":
@@ -98,7 +100,8 @@ def handle(
         s.analysis_state.algorithm = _algorithm(interp, n, w)
         s.analysis_state.linear_algorithm = word(w, 1) == "Linear"
     elif command == "analysis":
-        expect(n == 2, "analysis expects a type")
+        expect(n >= 2, "analysis expects a type")
+        require(n == 2, "analysis options")
         var kind = word(w, 1)
         require(kind in ["Static", "Transient"] and can_configure_analysis(s), "analysis " + kind)
         s.analysis_state.static_analysis = kind == "Static"
@@ -124,10 +127,10 @@ def handle(
         )
         require(can_configure_analysis(s), "test change without a loadConst stage boundary")
         var end = 5 if combined else (3 if fixed else 4)
-        expect(end <= n <= end + 3, "incorrect argument count for test " + kind)
+        require(end <= n <= end + 3, "test " + kind + " argument form")
         var tolerance = 0.0 if fixed else number(interp, w, 2)
         var max_iterations = integer(interp, w, end - 1)
-        expect(
+        require(
             max_iterations > 0 and (fixed or tolerance != 0.0),
             "test " + kind + " requires positive maxIters and nonzero tolerance",
         )
@@ -167,7 +170,7 @@ def handle(
         s.analysis_state.load_control_has_run = False
         s.analysis_state.static_path_has_run = False
     elif command == "wipeAnalysis":
-        expect(n == 1, "wipeAnalysis takes no arguments")
+        require(n == 1, "wipeAnalysis options")
         require(s.analysis_state.steps == 0, "wipeAnalysis after analyze")
         var rayleigh = s.analysis_state.rayleigh
         var regions = s.analysis_state.region_tags.copy()
@@ -189,7 +192,8 @@ def handle(
         s.input.analysis.constraints = "Plain"
         s.input.analysis.constraints_tag = constraint_handler_tag("Plain")
     elif command == "setTime":
-        expect(n == 2, "setTime expects one value")
+        expect(n >= 2, "setTime expects one value")
+        require(n == 2, "setTime trailing options")
         require(s.analysis_state.steps == 0, "setTime after analyze")
         set_time(s, number(interp, w, 1))
     elif command == "loadConst":
@@ -261,7 +265,7 @@ def _algorithm(interp: Raw, n: Int, w: Words) raises -> SolverAttemptInput:
                 == "-initial" else AnalysisAlgorithmTag.BFGSSecant
             )
             continue
-        expect(i < n, "algorithm " + kind + " " + option + " expects a value")
+        require(i < n, "algorithm " + kind + " option " + option)
         if kind in ["BFGS", "Broyden"] and option == "-count":
             attempt.broyden_count = integer(interp, w, i) if kind == "BFGS" else Int(
                 number(interp, w, i)

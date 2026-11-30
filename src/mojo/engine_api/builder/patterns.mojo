@@ -1,4 +1,4 @@
-from solver.time_series import TimeSeriesInput
+from solver.time_series import TimeSeriesInput, eval_time_series_input
 from tag_types import PatternTypeTag, TimeSeriesTypeTag
 from engine_api.case_builder import CaseBuilder, require_builder
 from engine_api.builder.patterns_state import PlainDefinition, SeriesDefinition
@@ -6,6 +6,7 @@ from solver.run_case.input_types import (
     PatternInput,
     PlainPatternInput,
     StageInput,
+    SupportMotionInput,
     UniformExcitationInput,
 )
 
@@ -15,14 +16,65 @@ def add_series(
     series: TimeSeriesInput,
     var values: List[Float64] = [],
     var times: Optional[List[Float64]] = None,
+    generated: Bool = False,
 ) raises:
     require_builder(
-        series.tag >= 0
-        and (self.analysis_state.steps == 0 or Bool(self.analysis_state.start_time))
-        and series.tag not in self.patterns_state.series
+        series.tag >= 0 and (self.analysis_state.steps == 0 or Bool(self.analysis_state.start_time))
     )
-    self.patterns_state.series[series.tag] = SeriesDefinition(series, values^, times^)
-    self.patterns_state.tags.append(series.tag)
+    var tag = series.tag
+    if tag in self.patterns_state.series:
+        require_builder(not generated and self.patterns_state.series[tag].generated)
+        var replacement = next_series_tag(self)
+        ref previous = self.patterns_state.series[tag]
+        var old_input = previous.input
+        old_input.tag = replacement
+        var old_values = previous.values.copy()
+        var old_times = previous.times.copy()
+        self.patterns_state.series[replacement] = SeriesDefinition(
+            old_input, True, old_values^, old_times^
+        )
+        self.patterns_state.tags.append(replacement)
+        _retag_generated_series(self, tag, replacement)
+    else:
+        self.patterns_state.tags.append(tag)
+    self.patterns_state.series[tag] = SeriesDefinition(series, generated, values^, times^)
+
+
+def _retag_pattern(mut pattern: PatternInput, old: Int, new: Int):
+    if pattern.time_series == old:
+        pattern.time_series = new
+    if len(pattern.excitations) == 1 and pattern.excitations[0].accel == old:
+        pattern.excitations[0].accel = new
+
+
+def _retag_motion(mut motion: SupportMotionInput, old: Int, new: Int):
+    if motion.time_series == old:
+        motion.time_series = new
+    if motion.velocity_series == old:
+        motion.velocity_series = new
+    if motion.acceleration_series == old:
+        motion.acceleration_series = new
+
+
+def _retag_generated_series(mut self: CaseBuilder, old: Int, new: Int) raises:
+    _retag_pattern(self.input.pattern, old, new)
+    for i in range(len(self.patterns_state.earlier_plain)):
+        _retag_pattern(self.patterns_state.earlier_plain[i].pattern, old, new)
+    var tags: List[Int] = []
+    for tag in self.patterns_state.ground_motions.keys():
+        tags.append(tag)
+    for tag in tags:
+        _retag_motion(self.patterns_state.ground_motions[tag], old, new)
+    for i in range(len(self.patterns_state.imposed_motions)):
+        _retag_motion(self.patterns_state.imposed_motions[i], old, new)
+    for i in range(len(self.input.stages)):
+        ref stage = self.input.stages[i]
+        _retag_pattern(stage.pattern, old, new)
+        for j in range(len(stage.additional_plain_patterns)):
+            if stage.additional_plain_patterns[j].time_series == old:
+                stage.additional_plain_patterns[j].time_series = new
+        for j in range(len(stage.analysis.supplemental.support_motions)):
+            _retag_motion(stage.analysis.supplemental.support_motions[j], old, new)
 
 
 def next_series_tag(self: CaseBuilder) -> Int:
@@ -137,6 +189,8 @@ def add_uniform_excitation(
 
 
 def remove_plain_pattern(mut self: CaseBuilder, tag: Int) raises:
+    if self.patterns_state.has_support_pattern:
+        raise Error("unsupported remove loadPattern with MultipleSupport")
     if self.input.pattern.type_tag == PatternTypeTag.UniformExcitation:
         raise Error("unsupported remove loadPattern on UniformExcitation")
     if tag == self.patterns_state.active_plain_tag and self.input.pattern.has_pattern:
@@ -157,3 +211,103 @@ def remove_plain_pattern(mut self: CaseBuilder, tag: Int) raises:
             _ = self.patterns_state.earlier_plain.pop(i)
             self.patterns_state.removed_pattern = True
             return
+
+
+def begin_multiple_support(mut self: CaseBuilder, tag: Int) raises:
+    require_builder(self.analysis_state.steps == 0 and not self.patterns_state.has_support_pattern)
+    for element in self.input.elements:
+        if element.type in ["quadUP", "9_4_QuadUP", "SSPbrickUP"]:
+            raise Error("unsupported MultipleSupport pore-pressure motions")
+    self.patterns_state.active_support = True
+    self.patterns_state.has_support_pattern = True
+    self.patterns_state.pattern_tags.append(tag)
+
+
+def end_pattern(mut self: CaseBuilder):
+    if self.patterns_state.active_support:
+        self.patterns_state.active_support = False
+        if not self.input.pattern.has_pattern:
+            self.patterns_state.removed_pattern = True
+
+
+def add_ground_motion(
+    mut self: CaseBuilder, id: Int, var motion: SupportMotionInput, dt: Float64
+) raises:
+    require_builder(self.patterns_state.active_support)
+    for tag in [motion.time_series, motion.velocity_series, motion.acceleration_series]:
+        if tag >= 0:
+            require_builder(tag in self.patterns_state.series)
+    if motion.velocity_series < 0 and motion.acceleration_series >= 0:
+        motion.velocity_series = _sample_motion(self, motion.acceleration_series, dt, False)
+    if motion.time_series < 0 and motion.velocity_series >= 0:
+        motion.time_series = _sample_motion(self, motion.velocity_series, dt, False)
+    if motion.velocity_series < 0 and motion.time_series >= 0:
+        motion.velocity_series = _sample_motion(self, motion.time_series, dt, True)
+    if motion.acceleration_series < 0 and motion.velocity_series >= 0:
+        motion.acceleration_series = _sample_motion(self, motion.velocity_series, dt, True)
+    self.patterns_state.ground_motions[id] = motion
+
+
+def impose_ground_motion(mut self: CaseBuilder, node: Int, dof: Int, tag: Int) raises:
+    require_builder(
+        self.patterns_state.active_support
+        and node in self.nodes
+        and tag in self.patterns_state.ground_motions
+    )
+    require_builder(1 <= dof <= self.nodes[node].ndf)
+    var motion = self.patterns_state.ground_motions[tag]
+    motion.node = node
+    motion.dof = dof
+    self.patterns_state.imposed_motions.append(motion)
+
+
+def _sample_motion(mut self: CaseBuilder, tag: Int, dt: Float64, differentiate: Bool) raises -> Int:
+    if dt <= 0.0:
+        return -1
+    var start = 0.0
+    var duration = 0.0
+    var values: List[Float64] = []
+    var times: List[Float64] = []
+    ref source = self.patterns_state.series[tag]
+    var series = source.input
+    if series.type_tag == TimeSeriesTypeTag.Trig:
+        start = series.t_start
+        duration = series.t_finish - start
+    if series.type_tag == TimeSeriesTypeTag.Path:
+        series.values_count = len(source.values)
+        if series.values_count == 0:
+            return -1
+        if source.times:
+            times = source.times.value().copy()
+            series.time_count = len(times)
+            series.has_dt = False
+            duration = times[series.time_count - 1]
+        else:
+            require_builder(series.dt > 0.0)
+            start = series.start_time
+            duration = Float64(series.values_count) * series.dt
+    var samples = duration / dt + 1.0
+    require_builder(samples <= 10000000.0)
+    var time = start
+    var previous = 0.0
+    var total = 0.0
+    for _ in range(Int(samples)):
+        var current = eval_time_series_input(series, time, source.values, times)
+        if differentiate:
+            total = 2.0 * (current - previous) / dt - total
+        else:
+            total += 0.5 * dt * (previous + current)
+        values.append(total)
+        previous = current
+        time += dt
+    if len(values) == 0:
+        return -1
+    var generated = TimeSeriesInput()
+    generated.tag = next_series_tag(self)
+    generated.type_tag = TimeSeriesTypeTag.Path
+    generated.has_dt = True
+    generated.dt = dt
+    generated.start_time = start
+    generated.use_last = True
+    add_series(self, generated, values^, generated=True)
+    return generated.tag

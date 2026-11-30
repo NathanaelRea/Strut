@@ -24,6 +24,7 @@ struct AnalysisState:
     var has_system: Bool
     var system: String
     var system_options: List[String]
+    var has_constraints: Bool
     var penalty_sp: Float64
     var penalty_mp: Float64
     var numberer: String
@@ -56,6 +57,7 @@ struct AnalysisState:
         self.has_system = False
         self.system = "BandGeneral"
         self.system_options = []
+        self.has_constraints = False
         self.penalty_sp = 0.0
         self.penalty_mp = 0.0
         self.numberer = ""

@@ -308,9 +308,41 @@ analyze 4 .1
     assert_case_input_matches(solver, entry, dump)
 
 
-def test_multiple_support_requests_fallback(tmp_path):
+@pytest.mark.parametrize(
+    ("command", "diagnostic"),
+    [
+        (
+            "pattern UniformExcitation 1 1 -vel 1",
+            "pattern: unsupported UniformExcitation option -vel",
+        ),
+        (
+            "pattern Plain 1 {Pulse 0 1 2} {}",
+            "pattern: unsupported timeSeries type Pulse",
+        ),
+        ("pattern MultiSupport 1 {}", "pattern: unsupported pattern MultiSupport"),
+        (
+            "timeSeries Linear -factor 2",
+            "timeSeries: unsupported Linear timeSeries without an integer tag",
+        ),
+        (
+            "timeSeries Rectangular 1 0 1",
+            "timeSeries: unsupported timeSeries type Rectangular",
+        ),
+        (
+            "algorithm KrylovNewton -initial",
+            "algorithm: unsupported algorithm KrylovNewton option -initial",
+        ),
+        ("load 2 0 -1 0 -pattern 1", "load: unsupported load outside pattern Plain"),
+        ("sp 2 2 1 -pattern 1", "sp: unsupported sp outside pattern Plain"),
+        (
+            "analysis VariableTransient -noWarnings",
+            "analysis: unsupported analysis options",
+        ),
+    ],
+)
+def test_unsupported_batch_forms_request_fallback(tmp_path, command, diagnostic):
     entry = tmp_path / "entry.tcl"
-    entry.write_text("catch {pattern MultipleSupport 1 {}}\n")
+    entry.write_text(MODEL + f"catch {{{command}}}\n")
     solver = find_solver(ROOT)
     dump = tmp_path / "native.txt"
     proc = subprocess.run(
@@ -319,10 +351,7 @@ def test_multiple_support_requests_fallback(tmp_path):
         text=True,
     )
     assert proc.returncode == 78
-    assert (
-        proc.stderr
-        == "native Tcl fallback: pattern: unsupported pattern MultipleSupport\n"
-    )
+    assert proc.stderr == f"native Tcl fallback: {diagnostic}\n"
     assert not dump.exists()
 
 
@@ -447,6 +476,67 @@ pattern Plain 9 9 {{ load 2 0 -1 0 }}
 """
         + TAIL
         + f"remove {command}\nanalyze 1\n"
+    )
+    solver = find_solver(ROOT)
+    dump = tmp_path / "native.txt"
+    subprocess.run(
+        [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
+    )
+    assert_case_input_matches(solver, entry, dump)
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        "Constant",
+        "Constant -factor 2",
+        "Linear",
+        "Linear -factor .5",
+        "Path -values {0 1 -1 0} -time {0 .125 .25 .375}",
+        "Series -factor 1 -filePath acceleration.txt -dt .125",
+        "Path -values {1 -1 0} -dT .125 -tStart .125 -prependZero -useLast",
+        "Sine 0 .5 .25 -factor 2 -shift .125",
+        "Trig 0 .5 .25 -phaseShift .125 -zeroShift .125",
+    ],
+)
+@pytest.mark.parametrize("kind", ["Plain", "UniformExcitation", "MultipleSupport"])
+def test_inline_series_families(tmp_path, kind, spec):
+    (tmp_path / "acceleration.txt").write_text("0\n1\n-1\n0\n")
+    entry = tmp_path / "entry.tcl"
+    if kind == "Plain":
+        pattern = f"pattern Plain 1 {{{spec}}} {{ load 2 0 -1 0 }}"
+        analysis = TAIL
+    elif kind == "UniformExcitation":
+        pattern = f"pattern UniformExcitation 1 2 -accel {{{spec}}} -vel0 .125"
+        analysis = "integrator Newmark .5 .25\nanalysis Transient\nanalyze 4 .125"
+    else:
+        pattern = f"""pattern MultipleSupport 1 {{
+    groundMotion 1 Plain -acceleration {{{spec}}} -dtInt .125 -factor .5
+    imposedMotion 1 2 1
+}}"""
+        analysis = "integrator Newmark .5 .25\nanalysis Transient\nanalyze 4 .125"
+    entry.write_text(
+        MODEL + f"mass 2 1 1 1\nconstraints Plain\n{pattern}\n{analysis}\n"
+    )
+    solver = find_solver(ROOT)
+    dump = tmp_path / "native.txt"
+    subprocess.run(
+        [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
+    )
+    assert_case_input_matches(solver, entry, dump)
+
+
+def test_explicit_tag_relocates_inline_series(tmp_path):
+    entry = tmp_path / "entry.tcl"
+    entry.write_text(
+        MODEL
+        + """
+pattern Plain 1 Constant { load 2 0 -1 0 }
+timeSeries Linear 1
+pattern Plain 2 {Series -dt .125 -values {0 1 0}} { load 2 0 0 1 }
+timeSeries Constant 2 -factor 2
+"""
+        + TAIL
     )
     solver = find_solver(ROOT)
     dump = tmp_path / "native.txt"

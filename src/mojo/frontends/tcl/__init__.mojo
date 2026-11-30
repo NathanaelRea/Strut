@@ -196,7 +196,15 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
         interp,
         context,
         callback[patterns],
-        ["::strut_begin_pattern", "::strut_end_pattern", "timeSeries", "remove"],
+        [
+            "::strut_begin_pattern",
+            "::strut_end_pattern",
+            "timeSeries",
+            "remove",
+            "groundMotion",
+            "imposedMotion",
+            "imposedSupportMotion",
+        ],
     )
     register_family(interp, context, callback[loads], ["load", "eleLoad", "sp"])
     register_family(
@@ -225,14 +233,21 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
             return -code error [format {invalid command name "%s"} $name]
         }
         proc pattern {kind args} {
-            if {$kind ne "Plain"} {
+            if {$kind in {MultipleSupport MultiSupport}} {
+                if {[llength $args] != 2} {
+                    return -code error "pattern $kind expects tag body"
+                }
+                lassign $args tag body
+                ::strut_begin_pattern $kind $tag
+            } elseif {$kind eq "Plain"} {
+                if {[llength $args] != 3} {
+                    return [::strut_begin_pattern $kind {*}$args]
+                }
+                lassign $args tag series body
+                ::strut_begin_pattern $kind $tag $series
+            } else {
                 return [::strut_begin_pattern $kind {*}$args]
             }
-            if {[llength $args] != 3} {
-                return -code error "pattern Plain expects tag series body"
-            }
-            lassign $args tag series body
-            ::strut_begin_pattern $kind $tag $series
             try {
                 uplevel 1 $body
             } finally {

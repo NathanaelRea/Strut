@@ -47,8 +47,11 @@ def _file_values(interp: Raw, name: String) raises -> List[Float64]:
             directory = parent
     require(path.exists(), "Path timeSeries file " + name + " could not be resolved")
     var values: List[Float64] = []
-    for token in path.read_text().split():
-        values.append(Float64(token))
+    try:
+        for token in path.read_text().split():
+            values.append(Float64(token))
+    except:
+        require(False, "Path timeSeries file format for " + name)
     return values^
 
 
@@ -72,7 +75,7 @@ def _path_series(
         if option == "-prependZero":
             prepend = True
             continue
-        expect(i < n, "Path timeSeries " + option + " expects a value")
+        require(i < n, "Path timeSeries option form " + option)
         if option in ["-dt", "-dT"]:
             series.has_dt = True
             series.dt = number(interp, w, i)
@@ -95,7 +98,7 @@ def _path_series(
         i += 1
 
     if times_file != "":
-        expect(values_file != "", "Path -fileTime requires -filePath")
+        require(values_file != "", "Path -fileTime without -filePath")
         times = _file_values(interp, times_file)
     elif values_file != "":
         require(not has_values and not times, "Path timeSeries mixing -filePath and inline lists")
@@ -103,21 +106,32 @@ def _path_series(
         values = _file_values(interp, values_file)
         has_values = True
     if times:
-        expect(
+        require(
             has_values and len(times.value()) == len(values), "Path requires paired time and values"
         )
     else:
-        expect(
+        require(
             has_values and series.has_dt, "Path requires -dt and values or paired time and values"
         )
         if prepend:
             values.insert(0, 0.0)
-    add_series(s, series, values^, times^)
+    add_series(s, series, values^, times^, generated=start == 1)
 
 
 def handle(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:
-    expect(n >= 3, "timeSeries expects type and tag")
-    _add_series(s, interp, n, w, 3, word(w, 1), integer(interp, w, 2))
+    expect(n >= 2, "timeSeries expects a type")
+    var kind = word(w, 1)
+    require(
+        kind in ["Constant", "Linear", "Path", "Series", "Trig", "Sine"], "timeSeries type " + kind
+    )
+    require(n >= 3, kind + " timeSeries without a tag")
+    var tag: Int
+    try:
+        tag = integer(interp, w, 2)
+    except:
+        require(False, kind + " timeSeries without an integer tag")
+        return
+    _add_series(s, interp, n, w, 3, kind, tag)
 
 
 def inline_series(mut s: CaseBuilder, interp: Raw, w: Words, index: Int, tag: Int) raises:
@@ -145,7 +159,7 @@ def _add_series(
         if n == start + 2:
             series.factor = number(interp, w, start + 1)
     elif kind in ["Trig", "Sine"]:
-        expect(
+        require(
             n >= start + 3 and (n - start - 3) % 2 == 0,
             "Trig timeSeries expects tag tStart tFinish period and option pairs",
         )
@@ -165,4 +179,4 @@ def _add_series(
                 require(False, "Trig timeSeries flag " + option)
     else:
         require(False, "timeSeries type " + kind)
-    add_series(s, series)
+    add_series(s, series, generated=start == 1)

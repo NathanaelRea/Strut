@@ -9,7 +9,8 @@ def handle(
 ) raises:
     require(can_configure_analysis(s), command + " change without a stage boundary")
     if command == "rayleigh":
-        expect(n == 5, "rayleigh expects four coefficients")
+        expect(n >= 5, "rayleigh expects four coefficients")
+        require(n == 5, "rayleigh trailing options")
         set_rayleigh(
             s,
             number(interp, w, 1),

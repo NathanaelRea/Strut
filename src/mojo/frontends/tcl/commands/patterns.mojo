@@ -1,3 +1,11 @@
+from solver.run_case.input_types import SupportMotionInput
+from engine_api.builder.patterns import (
+    begin_multiple_support,
+    end_pattern,
+    add_ground_motion,
+    impose_ground_motion,
+)
+from std.math import isfinite
 from engine_api.builder.analysis import remove_element, remove_node
 from engine_api.builder.loads import remove_sp
 from engine_api.case_builder import CaseBuilder
@@ -21,8 +29,13 @@ def handle(
         if kind == "UniformExcitation":
             _uniform_excitation(s, interp, n, w)
             return
+        if kind == "MultipleSupport":
+            expect(n == 3, "pattern MultipleSupport expects a tag")
+            begin_multiple_support(s, integer(interp, w, 2))
+            in_pattern = True
+            return
         require(kind == "Plain", "pattern " + kind)
-        expect(n == 4, "pattern Plain expects tag and series")
+        require(n == 4, "pattern Plain argument form")
         var tag = integer(interp, w, 2)
         var series: Int
         try:
@@ -33,7 +46,14 @@ def handle(
         add_plain_pattern(s, tag, series)
         in_pattern = True
     elif command == "::strut_end_pattern":
+        end_pattern(s)
         in_pattern = False
+    elif command == "groundMotion":
+        _ground_motion(s, interp, n, w)
+    elif command in ["imposedMotion", "imposedSupportMotion"]:
+        require(s.patterns_state.active_support, command + " outside MultipleSupport")
+        require(n == 4, command + " argument form")
+        impose_ground_motion(s, integer(interp, w, 1), integer(interp, w, 2), integer(interp, w, 3))
     elif command == "remove":
         expect(n >= 2, "remove expects an object type")
         var kind = word(w, 1)
@@ -57,7 +77,7 @@ def handle(
 
 
 def _uniform_excitation(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:
-    expect(
+    require(
         n >= 6 and n % 2 == 0, "UniformExcitation expects tag direction -accel series ?-vel0 value?"
     )
     var tag = integer(interp, w, 2)
@@ -67,16 +87,54 @@ def _uniform_excitation(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raise
     for i in range(4, n, 2):
         var option = word(w, i)
         if option == "-accel":
-            try:
-                accel = Int(word(w, i + 1))
-            except:
-                var series = next_series_tag(s)
-                inline_series(s, interp, w, i + 1, series)
-                accel = series
+            accel = _series_reference(s, interp, w, i + 1)
         elif option == "-vel0":
             velocity = number(interp, w, i + 1)
         else:
             require(False, "UniformExcitation option " + option)
-    expect(Bool(accel), "UniformExcitation requires -accel")
+    require(Bool(accel), "UniformExcitation without -accel")
     add_uniform_excitation(s, tag, direction, accel.value(), velocity)
+    result(interp, "")
+
+
+def _series_reference(mut s: CaseBuilder, interp: Raw, w: Words, index: Int) raises -> Int:
+    try:
+        return Int(word(w, index))
+    except:
+        var tag = next_series_tag(s)
+        inline_series(s, interp, w, index, tag)
+        return tag
+
+
+def _ground_motion(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:
+    require(s.patterns_state.active_support, "groundMotion outside MultipleSupport")
+    require(
+        n >= 5 and n % 2 == 1 and word(w, 2) in ["Series", "Plain"], "groundMotion argument form"
+    )
+    var tag = integer(interp, w, 1)
+    var motion = SupportMotionInput(-1, -1, -1, -1, -1, 1.0)
+    var dt = 0.01
+    for i in range(3, n, 2):
+        var option = word(w, i)
+        if option in ["-disp", "-displacement"]:
+            motion.time_series = _series_reference(s, interp, w, i + 1)
+        elif option in ["-vel", "-velocity"]:
+            motion.velocity_series = _series_reference(s, interp, w, i + 1)
+        elif option in ["-accel", "-acceleration"]:
+            motion.acceleration_series = _series_reference(s, interp, w, i + 1)
+        elif option in ["-dtInt", "-dtIntegrator", "-deltaT"]:
+            dt = number(interp, w, i + 1)
+            require(isfinite(dt), "groundMotion integration time step")
+        elif option in ["-fact", "-factor", "-scale"]:
+            motion.factor = number(interp, w, i + 1)
+        else:
+            require(
+                option in ["-int", "-integrator"] and word(w, i + 1) == "Trapezoidal",
+                "groundMotion option " + option,
+            )
+    require(
+        motion.time_series >= 0 or motion.velocity_series >= 0 or motion.acceleration_series >= 0,
+        "groundMotion without a time series",
+    )
+    add_ground_motion(s, tag, motion, dt)
     result(interp, "")
