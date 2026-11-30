@@ -140,11 +140,6 @@ def handle(
         material.E = number(interp, w, 3)
         material.nu = number(interp, w, 4)
         material.rho = optional_number(interp, w, n, 5, 0.0)
-    elif kind == "ElasticCrossAnisotropic":
-        expect(n == 8 or n == 9, "ElasticCrossAnisotropic expects tag Eh Ev nuhv nuhh Ghv ?rho?")
-        for i in range(5):
-            material.cross_anisotropic[i] = number(interp, w, i + 3)
-        material.rho = optional_number(interp, w, n, 8, 0.0)
     elif kind == "ContactMaterial2D":
         expect(n == 7, "ContactMaterial2D expects tag mu G c t")
         for i in range(4):

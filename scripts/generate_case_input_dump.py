@@ -45,13 +45,69 @@ def render():
         "PendulumSurfaces": "Array[Float64, 3]",
         "MultiFPEnvelope": "Array[Float64, 5]",
     }
+    # Pick up other container aliases (e.g. `comptime Vector3 = Array[...]`)
+    # so new schema fields are dumped instead of crashing the generator.
+    for path in sorted(ROOT.rglob("*.mojo")):
+        for name, target in re.findall(
+            r"^comptime (\w+) = ((?:List|Array|StaticTuple|Tuple|Optional|SIMD)\[[^\n]*\])$",
+            path.read_text(),
+            re.M,
+        ):
+            aliases.setdefault(name, target)
+
+    # Fixed-size counts can name module constants (e.g. `6 * WALL3D_DOFS`).
+    constants = {}
+    for path in sorted(ROOT.rglob("*.mojo")):
+        module = ".".join(path.relative_to(ROOT).with_suffix("").parts)
+        for name in re.findall(
+            r"^comptime (\w+)\s*(?::[^=\n]+)?=", path.read_text(), re.M
+        ):
+            constants.setdefault(name, module)
+
+    def import_constants(count):
+        for name in re.findall(r"[A-Za-z_]\w*", count):
+            if name in constants:
+                imports[constants[name]].add(name)
+
+    simd_items = {
+        "bool": "Bool",
+        "int": "Int",
+        "float64": "Float64",
+        "int8": "Int8",
+        "int16": "Int16",
+        "int32": "Int32",
+        "int64": "Int64",
+        "uint8": "UInt8",
+        "uint16": "UInt16",
+        "uint32": "UInt32",
+        "uint64": "UInt64",
+    }
+
+    def normalize(kind):
+        while kind in aliases and aliases[kind] != kind:
+            kind = aliases[kind]
+        # Fixed-width SIMD fields dump like fixed-size arrays of their scalar.
+        if match := re.fullmatch(r"SIMD\[DType\.(\w+), (\d+)\]", kind):
+            return f"StaticTuple[{simd_items[match[1]]}, {match[2]}]"
+        return kind
 
     def write_field(lines, expression, kind, indent):
-        kind = aliases.get(kind, kind)
+        kind = normalize(kind)
         add = lambda line: lines.append(" " * indent + line)
         if kind == "Float64":
             add(f'out += String(bitcast[DType.uint64]({expression}), "\\n")')
-        elif kind in {"Int", "Bool"}:
+        elif kind in {
+            "Int",
+            "Bool",
+            "Int8",
+            "Int16",
+            "Int32",
+            "Int64",
+            "UInt8",
+            "UInt16",
+            "UInt32",
+            "UInt64",
+        }:
             add(f'out += String({expression}, "\\n")')
         elif kind == "String":
             add(f'out += String({expression}.byte_length(), ":", {expression}, "\\n")')
@@ -70,9 +126,13 @@ def render():
                 item, count = items, f"len({expression})"
             else:
                 item, count = items.rsplit(", ", 1)
+                import_constants(count)
             add(f'out += String({count}, "\\n")')
-            add(f"for i in range({count}):")
-            write_field(lines, f"{expression}[i]", item, indent + 4)
+            # One loop variable per nesting level, or nested arrays read
+            # only their diagonal.
+            index = f"i{indent}"
+            add(f"for {index} in range({count}):")
+            write_field(lines, f"{expression}[{index}]", item, indent + 4)
         else:
             visit(kind)
             add(f"_dump_{kind}(out, {expression})")
@@ -92,12 +152,23 @@ def render():
     comparisons = {}
 
     def compare_field(lines, left, right, kind, indent):
-        kind = aliases.get(kind, kind)
+        kind = normalize(kind)
 
         def add(line):
             lines.append(" " * indent + line)
 
-        if kind in {"Float64", "Int", "Bool", "String"}:
+        if kind in {"Float64", "String"} | {
+            "Int",
+            "Bool",
+            "Int8",
+            "Int16",
+            "Int32",
+            "Int64",
+            "UInt8",
+            "UInt16",
+            "UInt32",
+            "UInt64",
+        }:
             condition = f"{left} != {right}"
             if indent + len(condition) + len("if :") > 100:
                 condition = f"({condition})"
@@ -118,6 +189,7 @@ def render():
                 add("    return False")
             else:
                 item, count = items.rsplit(", ", 1)
+                import_constants(count)
             index = f"i{indent}"
             add(f"for {index} in range({count}):")
             compare_field(

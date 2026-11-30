@@ -20,8 +20,6 @@ from solver_runner import find_solver
             """
 nDMaterial ElasticIsotropic 10 30000 0.25
 nDMaterial ElasticIsotropic3D 11 30000 0.25 2.4
-nDMaterial ElasticCrossAnisotropic 12 30000 31000 .2 .25 12000
-nDMaterial ElasticCrossAnisotropic 13 30000 31000 .2 .25 12000 2.4
 nDMaterial ContactMaterial2D 14 .3 1000 0 0
 nDMaterial DruckerPrager 15 10000 8000 10 .1 .2 1 2 3 4 5 .9
 nDMaterial DruckerPrager 16 10000 8000 10 .1 .2 1 2 3 4 5 .9 2
