@@ -62,4 +62,17 @@ integrator DisplacementControl 13 1 -0.00025
 if {[analyze 12] != 0} {error "analysis failed"}
 integrator DisplacementControl 13 1 0.00025
 if {[analyze 12] != 0} {error "analysis failed"}
+# Stage 3: Retain confinement and apply a reversing horizontal base pulse.
+loadConst -time 0.0
+wipeAnalysis
+timeSeries Path 3 -dt 0.02 -values {0.0 0.05 0.1 0.05 0.0 -0.05 -0.1 -0.05 0.0}
+pattern UniformExcitation 3 1 -accel 3
+constraints Transformation
+numberer RCM
+system BandGeneral
+test NormDispIncr 1.0e-10 120
+algorithm Newton
+integrator Newmark 0.5 0.25
+analysis Transient
+if {[analyze 16 0.01] != 0} {error "base shaking failed"}
 wipe
