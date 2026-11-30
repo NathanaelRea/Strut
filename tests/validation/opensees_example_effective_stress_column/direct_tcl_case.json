@@ -4,7 +4,7 @@
   "tcl_source_version": "3.7.1",
   "enabled": false,
   "benchmark_size": "large",
-  "disabled_reason": "Both engines complete the run. Displacements and stresses diverge during plastic gravity. A material-point replay matches the recorded OpenSees stresses, but rounding at zero strain increment selects different tangents at some integration points.",
+  "disabled_reason": "Both engines complete the run. Displacements and stresses diverge during plastic gravity. A material-point replay matches the recorded OpenSees stresses, but rounding at zero strain increment selects different tangents at some integration points. The Haswell response check first differs at recorder row 1, where node 7 vertical displacement differs by 1.871e-8. The normalized running-minimum error reaches 25.9611 for node 207 gravity acceleration and 0.353185 for node 1 horizontal displacement.",
   "source_url": "https://opensees.berkeley.edu/wiki/index.php/Effective_Stress_Site_Response_Analysis_of_a_Layered_Soil_Column",
   "reference": "Effective Stress Site Response Analysis of a Layered Soil Column, Christopher McGann and Pedro Arduino, University of Washington.",
   "notes": "The published effective-stress archive omits velocityHistory.out. This case uses the 7,990-sample, 0.005-second Gilroy velocity history from the companion total-stress example."

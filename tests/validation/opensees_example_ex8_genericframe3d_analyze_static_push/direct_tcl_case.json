@@ -7,5 +7,5 @@
     "Ex8.genericFrame3D.build.RCsec.tcl",
     "Ex8.genericFrame3D.analyze.Static.Push.tcl"
   ],
-  "disabled_reason": "Both engines commit 3,370 steps in batch and match both live analyze statuses. Final node 30303 DOF 3 is -1.112716e-8 in OpenSees versus 3.386122e-6 in Strut's batch run. The OpenSees element 20100 section 1 torque changes from -2.004891e-3 to -4.846750e-3 when its numberer changes from RCM to Plain."
+  "disabled_reason": "Both engines commit 3,370 steps in batch and match both live analyze statuses. Final node 30303 DOF 3 is -1.112716e-8 in OpenSees versus 3.386122e-6 in Strut's batch run. The OpenSees element 20100 section 1 torque changes from -2.004891e-3 to -4.846750e-3 when its numberer changes from RCM to Plain. The Haswell response check first differs at recorder row 11 by 9.012e-7 in element 20100 section 1 torque. The normalized running-envelope error reaches 345.147 for node 10201 base reaction and 91.7405 for node 30303 transverse displacement."
 }
