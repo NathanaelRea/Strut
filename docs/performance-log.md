@@ -67,8 +67,9 @@ The mega-tall baseline here already has the model-build fix from the first row o
 | 2026-11-27 | Send the model to the solver over stdin instead of a temporary file. | Part of basic truss end to end 80 ms → 58.5 ms. | kept |
 | 2026-11-27 | Lazy session for every `--input-tcl` script, so batch and interactive scripts share one path. | Not built: it would change when Tcl commands observe solver results. | rejected |
 | 2026-11-29 | Embed Tcl 9 and submit the static truss model as typed `CaseInput` in the solver process. | Median end to end, Python → native: basic truss 39.89 → 6.67 ms, legacy example 2 39.53 → 6.68 ms, planar elastic truss 39.87 → 6.92 ms. OpenSees measured 6.90, 5.63, and 5.73 ms in the native pass. Bounds-checked build, 20 repeats and 3 warmups per engine. | kept |
+| 2026-11-29 | Extend the native Tcl builder to mixed-DOF topology and elastic beams. | Median end-to-end times for native Strut / OpenSees were 7.120 / 6.065 ms on RCFrame3, 7.112 / 7.449 ms on regression RCFrame3, and 7.010 / 6.087 ms on the 2D corotational elastic beam. Bounds-checked build, 20 runs and 3 warmups, default Strut threads, OpenSees BLAS pinned to one thread. | kept |
 
-Open: native Tcl covers 3 of 375 enabled direct-Tcl cases. The other 372 cases still use Python, with its startup and conversion overhead. The most common first blockers are model declarations outside the supported planar two-DOF subset (164), interactive or replay Tcl (107), and unported uniaxial material forms (44).
+Open: native Tcl covers 6 of 375 enabled direct-Tcl cases. All six match the full typed dump from the Python converter. The 369 fallbacks first stop at uniaxialMaterial (138), interactive or replay Tcl (107), nDMaterial (62), element (17), recorder (16), section (14), frictionModel (8), timeSeries (3), system (2), and eigen (1). Model declarations no longer appear as a first blocker.
 
 ### Interactive Tcl scripts (`analyze` in a loop, queries between analyses)
 
