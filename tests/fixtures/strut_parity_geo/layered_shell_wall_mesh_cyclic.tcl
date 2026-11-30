@@ -47,6 +47,8 @@ recorder Node -precision 16 -file reaction.out -time -node 1 5 -dof 1 3 reaction
 recorder Element -precision 16 -file force.out -time -ele 1 4 13 16 globalForce
 recorder Element -precision 16 -file section_force.out -time -ele 1 4 13 16 section 1 forces
 recorder Element -precision 16 -file section_deformation.out -time -ele 1 4 13 16 section 1 deformations
+recorder Element -precision 16 -file rebar_stress.out -time -ele 1 4 13 16 section 1 fiber 2 stress
+recorder Element -precision 16 -file rebar_strain.out -time -ele 1 4 13 16 section 1 fiber 2 strain
 
 constraints Transformation
 numberer RCM
