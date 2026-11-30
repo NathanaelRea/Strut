@@ -52,7 +52,10 @@ def test_dump_covers_case_input_type_graph():
     from generate_case_input_dump import OUTPUT, render
 
     def field_statements(source):
-        return re.sub(r"\s+", "", source.split("def _dump_CaseInput", 1)[1])
+        traversal = source.split("def _dump_CaseInput", 1)[1]
+        # Mojo format adds trailing commas when it wraps argument lists.
+        traversal = re.sub(r",\s*\n\s*(?=\))", "", traversal)
+        return re.sub(r"\s+", "", traversal)
 
     assert field_statements(OUTPUT.read_text()) == field_statements(render()), (
         "Regenerate the typed dump with uv run scripts/generate_case_input_dump.py"
