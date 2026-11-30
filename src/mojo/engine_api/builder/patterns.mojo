@@ -257,7 +257,8 @@ def begin_multiple_support(mut self: CaseBuilder, tag: Int) raises:
     require_builder(tag not in self.patterns_state.pattern_tags)
     if not has_coupled_soil(self):
         require_builder(
-            self.analysis_state.steps == 0 and not self.patterns_state.has_support_pattern
+            (self.analysis_state.steps == 0 or self.analysis_state.eigen_initialized_transient)
+            and not self.patterns_state.has_support_pattern
         )
         self.patterns_state.has_support_pattern = True
     self.patterns_state.active_support = True

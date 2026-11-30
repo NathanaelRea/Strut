@@ -109,10 +109,30 @@ def analyze(
     if stage.analysis.constraints_tag == ConstraintHandlerTag.Penalty:
         stage.analysis.penalty_sp = self.analysis_state.penalty_sp
         stage.analysis.penalty_mp = self.analysis_state.penalty_mp
+    if (
+        not self.analysis_state.transient_analysis
+        and self.dimension == 3
+        and stage.analysis.constraints_tag == ConstraintHandlerTag.Lagrange
+        and integrator_tag in [IntegratorTypeTag.LoadControl, IntegratorTypeTag.DisplacementControl]
+    ):
+        for constraint in self.input.mp_constraints:
+            if constraint.type == "rigidDiaphragm":
+                stage.analysis.constraints = "Penalty"
+                stage.analysis.constraints_tag = ConstraintHandlerTag.Penalty
+                stage.analysis.penalty_sp = 1.0e10
+                stage.analysis.penalty_mp = 1.0e10
+                break
     if len(self.patterns_state.imposed_motions) > 0:
         require_builder(self.analysis_state.transient_analysis)
         if stage.analysis.constraints_tag != ConstraintHandlerTag.Penalty:
-            require_builder(stage.analysis.constraints_tag == ConstraintHandlerTag.Plain)
+            require_builder(
+                stage.analysis.constraints_tag == ConstraintHandlerTag.Plain
+                or (
+                    self.dimension == 3
+                    and self.analysis_state.eigen_initialized_transient
+                    and stage.analysis.constraints_tag == ConstraintHandlerTag.Transformation
+                )
+            )
             require_builder(self.dimension != 2 or self.analysis_state.has_constraints)
             for motion in self.patterns_state.imposed_motions:
                 var node = self.nodes[motion.node]
@@ -293,9 +313,6 @@ def finish_static_analysis(mut self: CaseBuilder) raises:
                 self.input.analysis.constraints = stage.analysis.constraints
                 self.input.analysis.constraints_tag = stage.analysis.constraints_tag
                 break
-    if self.dimension == 3 and self.input.analysis.constraints_tag == ConstraintHandlerTag.Lagrange:
-        for constraint in self.input.mp_constraints:
-            require_builder(constraint.type != "rigidDiaphragm")
     promote_plain_constraints(self)
     self.input.analysis.type = "staged"
     self.input.analysis.type_tag = AnalysisTypeTag.Staged

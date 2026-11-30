@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
-from report_native_tcl import ROOT, assert_case_input_matches
+from report_native_tcl import ROOT, assert_case_input_matches, staged_case
 from solver_runner import find_solver
 
 MODEL = """
@@ -629,6 +629,26 @@ analysis Static
 )
 def test_staged_soil_parameter_updates(tmp_path, script):
     entry = ROOT / "tests/fixtures/strut_parity_geo" / script
+    solver = find_solver(ROOT)
+    dump = tmp_path / "native.txt"
+    subprocess.run(
+        [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
+    )
+    assert_case_input_matches(solver, entry, dump)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "opensees_example_ex7_frame3d_analyze_static_push",
+        "opensees_example_ex7_frame3d_analyze_dynamic_sine_multiplesupport",
+    ],
+)
+def test_staged_diaphragm_analysis_input(tmp_path, case):
+    entry = staged_case(
+        ROOT / "tests/validation" / case / "direct_tcl_case.json",
+        tmp_path / "bundle",
+    )
     solver = find_solver(ROOT)
     dump = tmp_path / "native.txt"
     subprocess.run(
