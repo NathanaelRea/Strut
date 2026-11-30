@@ -11,6 +11,14 @@ def add_nd_material(mut builder: CaseBuilder, material: MaterialInput) raises:
     add_material(builder, material)
 
 
+def add_fluid_solid_porous(mut builder: CaseBuilder, material: MaterialInput) raises:
+    add_nd_material(builder, material)
+    for index in range(len(builder.input.materials)):
+        ref existing = builder.input.materials[index]
+        if existing.type == "FluidSolidPorous":
+            existing.porous_atmospheric = material.porous_atmospheric
+
+
 def add_pressure_independent_material(
     mut builder: CaseBuilder,
     var material: MaterialInput,

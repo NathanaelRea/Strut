@@ -1,12 +1,18 @@
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.nd_materials import (
     add_nd_material,
+    add_fluid_solid_porous,
     add_initial_state_wrapper,
     add_pressure_independent_material,
     add_pressure_dependent_material,
 )
 from materials.drucker_prager import DruckerPragerDefinition
 from materials.fsam import FSAMInput
+from materials.asd_concrete_3d import ASDConcrete3D, asd_crack_normals
+from materials.asd_concrete_hardening import ASDHardeningLaw, asd_strength_laws
+from materials.j2_plasticity import J2Definition
+from materials.plastic_damage_concrete import PlasticDamageConcrete
+from materials.pressure_dependent_elastic import PressureDependentElasticDef
 from materials.pressure_depend_multi_yield import PressureDependMultiYieldDef
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
 from materials.pressure_independ_multi_yield import PressureIndependMultiYieldDef
@@ -17,12 +23,179 @@ from ..arguments import (
     doubles,
     expect,
     integer,
+    list_items,
     number,
     optional_integer,
     optional_number,
     require,
     word,
 )
+
+
+def asd_curve(interp: Raw, w: Words, mut i: Int, n: Int) raises -> List[Float64]:
+    expect(i < n, "ASDConcrete3D missing hardening list")
+    var values: List[Float64] = []
+    while i < n:
+        try:
+            values.append(Float64(word(w, i)))
+        except:
+            break
+        i += 1
+    if len(values) == 0:
+        var items = list_items(interp, w, i)
+        values = doubles(interp, items[1], 0, items[0])
+        i += 1
+    return values^
+
+
+def asd_hardening(
+    modulus: Float64, strain: List[Float64], stress: List[Float64], damage: List[Float64]
+) raises -> ASDHardeningLaw:
+    require(
+        len(strain) > 0
+        and len(strain) == len(stress)
+        and (len(damage) == 0 or len(damage) == len(strain)),
+        "ASDConcrete3D hardening list lengths",
+    )
+    var nonzero_strain = False
+    var nonzero_stress = False
+    for i in range(len(strain)):
+        nonzero_strain = nonzero_strain or strain[i] != 0.0
+        nonzero_stress = nonzero_stress or stress[i] != 0.0
+    require(
+        nonzero_strain
+        and nonzero_stress
+        and (len(strain) > 1 or (strain[0] != 0.0 and stress[0] != 0.0)),
+        "ASDConcrete3D degenerate hardening law",
+    )
+    return ASDHardeningLaw(modulus, strain, stress, damage)
+
+
+def asd_concrete(mut material: MaterialInput, interp: Raw, n: Int, w: Words) raises:
+    expect(n >= 5, "ASDConcrete3D expects tag E nu")
+    material.E = number(interp, w, 3)
+    material.nu = number(interp, w, 4)
+    var kc = 2.0 / 3.0
+    var eta = 0.0
+    var cdf = 0.0
+    var length = 1.0
+    var regularize = False
+    var tangent = False
+    var implex = False
+    var alpha = 1.0
+    var control = False
+    var tolerance = 0.05
+    var minimum_step = 0.01
+    var divisions_t = 0
+    var divisions_c = 0
+    var smoothing = 45.0
+    var fc: Optional[Float64] = None
+    var ft: Optional[Float64] = None
+    var curves: Dict[String, List[Float64]] = {}
+    var i = 5
+    while i < n:
+        var option = word(w, i)
+        i += 1
+        if option == "-implex":
+            implex = True
+        elif option == "-tangent":
+            tangent = True
+        elif option == "-implexControl":
+            expect(i + 2 <= n, "ASDConcrete3D -implexControl expects two values")
+            control = True
+            tolerance = number(interp, w, i)
+            minimum_step = number(interp, w, i + 1)
+            i += 2
+        elif option == "-crackPlanes":
+            expect(i + 3 <= n, "ASDConcrete3D -crackPlanes expects three values")
+            divisions_t = integer(interp, w, i)
+            divisions_c = integer(interp, w, i + 1)
+            smoothing = number(interp, w, i + 2)
+            i += 3
+        elif option in ["-Te", "-Ts", "-Td", "-Ce", "-Cs", "-Cd"]:
+            curves[option] = asd_curve(interp, w, i, n)
+        elif option in [
+            "-rho",
+            "-fc",
+            "-ft",
+            "-Kc",
+            "-eta",
+            "-cdf",
+            "-implexAlpha",
+            "-autoRegularization",
+        ]:
+            expect(i < n, "ASDConcrete3D missing " + option + " value")
+            var value = number(interp, w, i)
+            i += 1
+            if option == "-rho":
+                material.rho = value
+            elif option == "-fc":
+                fc = value
+            elif option == "-ft":
+                ft = value
+            elif option == "-Kc":
+                kc = value
+            elif option == "-eta":
+                eta = value
+            elif option == "-cdf":
+                cdf = value
+            elif option == "-implexAlpha":
+                alpha = value
+            else:
+                regularize = True
+                length = value
+    expect(material.E > 0.0 and 2.0 / 3.0 <= kc <= 1.0, "ASDConcrete3D invalid E or Kc")
+    if ft:
+        material.has_ft = True
+        material.ft = ft.value()
+    var tensile: ASDHardeningLaw
+    var compressive: ASDHardeningLaw
+    if fc:
+        var strength = fc.value()
+        var tension = ft.or_else(0.1 * strength)
+        require(strength > 0.0 and tension > 0.0, "ASDConcrete3D generated law strengths")
+        require(not regularize or length > 0.0, "ASDConcrete3D reference length")
+        var generated = asd_strength_laws(material.E, strength, tension, length, regularize)
+        tensile = generated[0]
+        compressive = generated[1]
+        length = generated[2]
+    else:
+        require(
+            "-Te" in curves and "-Ts" in curves and "-Ce" in curves and "-Cs" in curves,
+            "ASDConcrete3D hardening data",
+        )
+        var te = curves.pop("-Te")
+        var ts = curves.pop("-Ts")
+        var ce = curves.pop("-Ce")
+        var cs = curves.pop("-Cs")
+        var td = curves.pop("-Td") if "-Td" in curves else List[Float64]()
+        var cd = curves.pop("-Cd") if "-Cd" in curves else List[Float64]()
+        tensile = asd_hardening(material.E, te, ts, td)
+        compressive = asd_hardening(material.E, ce, cs, cd)
+    var ft_max = tensile.max_stress()
+    var ratio = max(5.0, compressive.max_stress() / ft_max) if ft_max > 0.0 else 1.0
+    material.asd_concrete = ASDConcrete3D(
+        material.E,
+        material.nu,
+        kc,
+        eta,
+        cdf,
+        tensile^,
+        compressive^,
+        ratio,
+        asd_crack_normals(divisions_t),
+        asd_crack_normals(divisions_c),
+        abs(smoothing) * 3.14159265358979323846 / 180.0,
+        length,
+        regularize,
+        tangent,
+        implex,
+        alpha,
+        control,
+        tolerance,
+        minimum_step,
+        1.0,
+    )
 
 
 def add_soil(
@@ -148,6 +321,67 @@ def handle(
             material.contact_parameters[1] > 0.0,
             "ContactMaterial2D requires positive tangential stiffness",
         )
+    elif kind == "ASDConcrete3D":
+        asd_concrete(material, interp, n, w)
+    elif kind in ["J2Plasticity", "J2"]:
+        expect(n >= 9, "J2Plasticity expects tag K G sig0 sigInf delta H ?eta?")
+        require(n <= 10, "J2Plasticity trailing arguments")
+        var p = doubles(interp, w, 3, 9)
+        material.type = "J2Plasticity"
+        material.K = p[0]
+        material.j2 = J2Definition(
+            p[0], p[1], p[2], p[3], p[4], p[5], optional_number(interp, w, n, 9, 0.0)
+        )
+    elif kind in [
+        "PlasticDamageConcrete",
+        "PlasticDamageConcrete3d",
+        "PlasticDamageConcretePlaneStress",
+    ]:
+        expect(7 <= n <= 11, kind + " expects tag E nu ft fc ?beta Ap An Bn?")
+        if kind == "PlasticDamageConcrete":
+            material.type = "PlasticDamageConcrete3d"
+        material.E = number(interp, w, 3)
+        material.nu = number(interp, w, 4)
+        material.ft = number(interp, w, 5)
+        material.has_ft = True
+        material.concrete_damage = PlasticDamageConcrete(
+            material.E,
+            material.nu,
+            material.ft,
+            number(interp, w, 6),
+            optional_number(interp, w, n, 7, 0.6),
+            optional_number(interp, w, n, 8, 0.5),
+            optional_number(interp, w, n, 9, 2.0),
+            optional_number(interp, w, n, 10, 0.75),
+        )
+    elif kind in ["ElasticOrthotropic", "ElasticOrthotropic3D"]:
+        expect(n in [12, 13], kind + " expects nine elastic constants and optional density")
+        material.type = "ElasticOrthotropic"
+        for i in range(9):
+            material.orthotropic[i] = number(interp, w, 3 + i)
+        material.rho = optional_number(interp, w, n, 12, 0.0)
+    elif kind == "PressureDependentElastic3D":
+        expect(n >= 6, kind + " expects tag E nu rho ?exponent pressure cutoff?")
+        require(n <= 9, kind + " trailing arguments")
+        material.E = number(interp, w, 3)
+        material.nu = number(interp, w, 4)
+        material.rho = number(interp, w, 5)
+        material.pressure_dependent_elastic = PressureDependentElasticDef(
+            material.E,
+            material.nu,
+            material.rho,
+            optional_number(interp, w, n, 6, 0.6),
+            optional_number(interp, w, n, 7, 100.0),
+            optional_number(interp, w, n, 8, 0.5),
+        )
+    elif kind == "FluidSolidPorous":
+        expect(n in [6, 7], kind + " expects tag nd soilMaterial bulkModulus ?atmPressure?")
+        material.soil_dimensions = integer(interp, w, 3)
+        material.base_material = integer(interp, w, 4)
+        material.porous_bulk = max(0.0, number(interp, w, 5))
+        material.porous_atmospheric = optional_number(interp, w, n, 6, 101.0)
+        add_fluid_solid_porous(builder, material)
+        return
     elif kind == "DruckerPrager":
         expect(14 <= n <= 16, "DruckerPrager expects 11 to 13 material parameters")
         var p = doubles(interp, w, 3, n)

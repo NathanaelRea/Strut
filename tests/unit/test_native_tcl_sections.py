@@ -34,6 +34,24 @@ nDMaterial PlateRebarMaterial 26 1 90
 """,
         ),
         (
+            3,
+            """
+nDMaterial J2Plasticity 10 10000 8000 10 20 .1 2
+nDMaterial J2 11 10000 8000 10 20 .1 2 .01
+nDMaterial PlasticDamageConcrete 12 30000 .2 3 30
+nDMaterial PlasticDamageConcretePlaneStress 13 30000 .2 3 30 .7 .6 3 .8
+nDMaterial ElasticOrthotropic 14 100 200 300 .1 .2 .3 40 50 60
+nDMaterial ElasticOrthotropic3D 15 100 200 300 .1 .2 .3 40 50 60 2
+nDMaterial PressureDependentElastic3D 16 30000 .25 2
+nDMaterial PressureDependentElastic3D 17 30000 .25 2 .7 90 .4
+nDMaterial ASDConcrete3D 18 30000 .2 -fc 30 -ft 3 -autoRegularization 1 -rho 2
+nDMaterial ASDConcrete3D 19 30000 .2 -Te {0 .0001 .001} -Ts {0 3 .2} -Ce 0 .001 .005 -Cs 0 30 10 -implex -implexControl .04 .01 -crackPlanes 2 2 45
+nDMaterial PressureIndependMultiYield 20 3 2 10000 20000 10 .1
+nDMaterial FluidSolidPorous 22 3 20 10000
+nDMaterial FluidSolidPorous 21 3 20 20000 95
+""",
+        ),
+        (
             2,
             """
 nDMaterial PressureIndependMultiYield 10 2 2 10000 20000 10 .1
