@@ -1323,3 +1323,15 @@ nodal loading.
 - **Strut** accepts these three options without changing the modal solve.
 - **Cases** `opensees_source_verification_eigen_frame_extra` exercises the
   options alongside `-genBandArpack` and `-fullGenLapack`.
+
+## ElasticBeam2d omits the deformation recorder aliases
+
+`element/elasticBeamColumn/ElasticBeam2d.cpp:1504–1507` registers the spelling
+`deformatons` and the aliases `basicDeformation` and `basicDeformations`. The
+`deformation` and `deformations` spellings used in the wiki scripts produce
+time-only recorder rows in pinned OpenSees 3.8.0.
+
+Strut accepts the aliases and records the deformation. The
+`opensees_example_ex1a_canti2d_eq` and `opensees_example_ex1a_canti2d_push`
+manifests exclude `Data/DCol.out` from parity. Their other recorder outputs
+still compare against OpenSees.

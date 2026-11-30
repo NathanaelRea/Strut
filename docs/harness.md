@@ -54,7 +54,7 @@ Minimum required fields (v1.0):
   - `ElasticBilin` takes `E1P`, `E2P`, and `eps2P`, plus the optional group `E1N`, `E2N`, and `eps2N`. The Tcl alias `ElasticBilinear` uses the same schema.
   - `Pinching4` takes `params.values` in OpenSees argument order, with 27 values for symmetric or 38 values for asymmetric behavior. Set `params.damage` to `cycle` or `energy`.
   - `BarSlip` takes `params.values` as ten numbers in OpenSees order, `fc fy Es fu Eh db ld nb width depth`. Set `params.bond` to `strong` or `weak`, and `params.location` to `beamtop`, `beambottom`, or `column`. The optional pair `params.damage` and `params.unit` selects one of `nodamage`, `damage1`, and `damage2`, with units `mpa`, `psi`, `pa`, `psf`, `ksi`, or `ksf`.
-  - `ReinforcingSteel` takes the six base OpenSees numbers in `params.values`. When Tcl options are present the converter appends the buckling model (0, 1 for Gomes–Appleton, 2 for Dhakal–Maekawa), slenderness, buckling coefficient, reduction and residual fraction, the three fatigue numbers, the three Menegotto–Pinto numbers, and the two isotropic hardening numbers.
+  - `ReinforcingSteel` takes the six base OpenSees numbers in `params.values`. When Tcl options are present the builder appends the buckling model (0, 1 for Gomes–Appleton, 2 for Dhakal–Maekawa), slenderness, buckling coefficient, reduction and residual fraction, the three fatigue numbers, the three Menegotto–Pinto numbers, and the two isotropic hardening numbers.
   - `ConfinedConcrete01` takes `params.args` as an ordered list of section, options, and numeric values following the material tag. For example, `["S1", 35, 30000, "-epscu", 0.02, "-varub", 300, 10, 90, 420, 200000, 0.01, 12, 20]`. The section geometry controls the number of lengths. Optional transverse reinforcement, wrapping, and envelope settings follow the OpenSees order.
   - `Concrete04` takes `fpc`, `epsc0`, `epscu` and `Ec`, with optional `ft` and `etu` as a pair. The optional terminal tensile stress ratio `beta` defaults to `0.1`.
   - `Concrete06` takes `fc`, `eo`, `r`, `k`, `alphaC`, `fcr`, `ecr`, `b` and `alphaT`.
@@ -65,7 +65,7 @@ Minimum required fields (v1.0):
   - `Steel02Fatigue` takes 9, 12, 16, or 17 numbers in `params.values`. All forms start with `Fy E0 b`. The 12-, 16-, and 17-value forms then include `R0 cR1 cR2`. The 16- and 17-value forms next include `a1 a2 a3 a4`. The fatigue group `Cd Cf alpha beta minStrain maxStrain` follows. The 17-value form ends with initial stress. This is the order used by the OpenSees constructor.
   - `BoucWen` takes `alpha`, `k0`, `n`, `gamma`, `beta`, `A0`, `deltaA`, `deltaNu` and `deltaEta`. Optional `tolerance` and `maxIterations` default to `1e-8` and `20`.
   - `SelfCentering` takes `k1`, `k2`, `ActF` and `beta`. The optional slip deformation `SlipDef`, bearing deformation `BearDef`, and bearing stiffness ratio `rBear` default to zero.
-  - `HystereticSM` uses normalized `params.values` with seven force-deformation pairs in each direction, oriented as magnitudes. The final nine entries are the two pinch ratios, the two damage coefficients, `beta`, the two envelope degradation coefficients, and the two yield rotations as magnitudes. The Tcl converter expands shorter envelopes using the OpenSees interpolation points and supports the symmetric, asymmetric, and XY-order forms. The limit-state recorder flags and input-printing flags produce unsupported-option errors.
+  - `HystereticSM` uses normalized `params.values` with seven force-deformation pairs in each direction, oriented as magnitudes. The final nine entries are the two pinch ratios, the two damage coefficients, `beta`, the two envelope degradation coefficients, and the two yield rotations as magnitudes. The native Tcl front end expands shorter envelopes using the OpenSees interpolation points and supports the symmetric, asymmetric, and XY-order forms. The limit-state recorder flags and input-printing flags produce unsupported-option errors.
   - `Bilin02` takes 23 or 24 numeric arguments in OpenSees order in `params.values`. The optional final value is `nFactor`.
   - `IMKBilin` takes the 21 numeric parameters in OpenSees order in `params.values`.
   - `IMKPinching` takes the 25 numeric parameters in OpenSees order in `params.values`.
@@ -144,19 +144,19 @@ Minimum required fields (v1.0):
 - `mp_constraints`: optional list of multi-point constraints; requires `analysis.constraints: "Transformation"` or `"Lagrange"`
   - `equalDOF`: `{ type: "equalDOF", retained_node, constrained_node, dofs }`
   - `rigidDiaphragm`: `{ type: "rigidDiaphragm", retained_node, constrained_node, perp_dirn, constrained_dofs, retained_dofs, matrix, dx, dy, dz }`
-    - This is the canonical JSON/runtime shape. It matches the direct-Tcl converter output exactly.
+    - The JSON and Tcl front ends build the same typed constraint representation.
     - Native runtime storage keeps this external JSON schema unchanged and normalizes `matrix` into fixed-size internal coefficient rows.
     - Supported OpenSees forms:
       - `ndm=3`, `ndf=6`
       - `ndm=2`, `ndf=3`
-    - Canonical DOF mappings already emitted by the converter:
+    - Canonical DOF mappings built by the front end:
       - 3D `perp_dirn=3` -> `constrained_dofs = retained_dofs = [1, 2, 6]`
       - 3D `perp_dirn=2` -> `constrained_dofs = retained_dofs = [1, 3, 5]`
       - 3D `perp_dirn=1` -> `constrained_dofs = retained_dofs = [2, 3, 4]`
       - 2D `perp_dirn=3` -> `constrained_dofs = retained_dofs = [1, 2, 3]`
       - 2D `perp_dirn=1` -> `constrained_dofs = retained_dofs = [1]`
       - 2D `perp_dirn=2` -> `constrained_dofs = retained_dofs = [2]`
-    - `dx`, `dy`, and `dz` are retained as canonical converter/runtime fields for diagnostics and parity work.
+    - `dx`, `dy`, and `dz` are retained as canonical constraint fields for diagnostics and parity work.
 - `time_series`: list of `{ type, tag, ... }` (optional; top-level)
   - `Constant`: `{ tag, factor? }`
   - `Linear`: `{ tag, factor? }`
@@ -184,7 +184,7 @@ Minimum required fields (v1.0):
   - `modal_eigen` requires `num_modes >= 1` and positive nodal masses on free DOFs.
   - `static_nonlinear` integrator options:
     - Load control: `{ type: "LoadControl", step?, num_iter?, min_step?, max_step? }` (default). Adaptive bounds are signed.
-    - Displacement control: `{ type: "DisplacementControl", node, dof, du? | targets?, num_iter?, min_du?, max_du?, initial_tangent?, signed_bounds?, cutback?, max_cutbacks? }`. `initial_tangent` uses the initial stiffness for the predictor. With `signed_bounds`, the adaptive displacement increment is clamped to the signed interval `[min_du, max_du]`. The Tcl converter sets this when it reads the positional adaptive arguments.
+    - Displacement control: `{ type: "DisplacementControl", node, dof, du? | targets?, num_iter?, min_du?, max_du?, initial_tangent?, signed_bounds?, cutback?, max_cutbacks? }`. `initial_tangent` uses the initial stiffness for the predictor. With `signed_bounds`, the adaptive displacement increment is clamped to the signed interval `[min_du, max_du]`. The native Tcl front end sets this when it reads the positional adaptive arguments.
     - Minimum unbalanced displacement norm: `{ type: "MinUnbalDispNorm", step, num_iter?, min_step?, max_step?, use_determinant? }`. The bounds default to `step` and `num_iter` defaults to 1. Tcl requires all three adaptive arguments before `-det` or `-determinant`.
     - Equilibrium path: `{ type: "EQPath", arc_length, method }`. Tcl takes `EQPath arcLength method` with methods 1 through 9.
     - Arc-length control: `{ type: "ArcLength" | "ArcLength1", arc_length, alpha? }`. Use proportional Plain nodal loads with a Linear time series.
@@ -267,7 +267,7 @@ Current limitation: `forceBeamColumn2d`/`dispBeamColumn2d` support is currently 
 - `num_int_pts`: scheme-valid (`Lobatto >= 2`, `Legendre >= 1`, `Radau >= 1`)
 - `analysis.type: static_linear | static_nonlinear | transient_nonlinear | staged`
 
-The 2D Tcl `beamWithHinges` converter uses the six-point HingeRadau rule.
+The 2D Tcl `beamWithHinges` command uses the six-point HingeRadau rule.
 The first and last points take the end sections, and the interior points take
 the elastic member section. The end sections support independent `P` and
 `Mz` responses through `section Aggregator`.
@@ -287,7 +287,7 @@ Use an `elasticBeamColumn2d` or `elasticBeamColumn3d` element with the
 corresponding elastic section type. Set `timoshenko: true` in the section
 `params` and supply `G`, `shear_rigidity_y` (`G * Avy`), and in 3D
 `shear_rigidity_z` (`G * Avz`). Set `timoshenko_geom_nonlinear: true` for
-Tcl's `-geomNonlinear` option. The Tcl converter accepts explicit properties
+Tcl's `-geomNonlinear` option. The native Tcl front end accepts explicit properties
 and references to elastic sections. The exporter emits explicit properties.
 The 3D explicit form uses the pinned Tcl binary's order
 `E G A J Iy Iz Avy Avz`.
@@ -298,7 +298,7 @@ lumped or consistent mass (`rho` and `cMass` on the element) are supported.
 ### elasticForceBeamColumn
 
 Use a `forceBeamColumn2d` or `forceBeamColumn3d` element with
-`elastic_force: true` in the section's `params`. The converter accepts
+`elastic_force: true` in the section's `params`. The Tcl front end accepts
 a tagged beam integration rule, inline integration, and the legacy
 point-count syntax. A generated section can refer to elastic and fiber
 sections through `mixed_sections` in integration order. Elastic
@@ -318,7 +318,7 @@ tags for nonuniform rules, in integration order. Elastic and fiber
 sections may be mixed at different points. The Tcl spelling for the
 canonical `NewtonCotes` rule is `NewtoCotes`. `Trapezoidal`,
 `CompositeSimpson`, and the custom rules registered by the pinned
-OpenSees Tcl dispatcher are also supported. The converter stores custom
+OpenSees Tcl dispatcher are also supported. The Tcl builder stores custom
 rules as `integration: "Custom"` and places the locations, weights,
 length-dependent location terms, and original Tcl parameters in the
 generated section.
@@ -504,12 +504,12 @@ and parameter commands in `nd_material_parameters`.
 ## Harness Workflow
 
 1. JSON-authored cases use `scripts/json_to_tcl.py` to convert JSON models to deterministic Tcl when OpenSees reference generation is needed.
-2. Direct-Tcl cases stage the Tcl bundle for OpenSees and parse the same staged Tcl into Strut input. A `direct_tcl_case.json` can set `"tcl_source_version": "3.7.1"` next to `entry_tcl`. Staging converts legacy inline `Series` and `Path` assignments into tagged `timeSeries Path` commands for OpenSees 3.8.0.
+2. Direct-Tcl cases stage the bundle for both interpreters. Strut builds typed input from the staged Tcl in the solver process. A `direct_tcl_case.json` can set `"tcl_source_version": "3.7.1"` next to `entry_tcl`. Staging converts legacy inline `Series` and `Path` assignments into tagged `timeSeries Path` commands for OpenSees 3.8.0.
 3. `scripts/run_case.py` runs native Linux OpenSees to produce reference outputs, then runs Strut on either JSON input or direct Tcl input.
-4. `scripts/run_strut_case.py` runs the current Strut implementation and writes outputs.
-5. `scripts/compare_case.py` compares recorder outputs with recorder-specific tolerances and can load direct-Tcl parity metadata straight from the Tcl parser.
+4. `scripts/run_strut_case.py` prepares JSON case inputs and launches Strut. Direct-Tcl cases use the native binary.
+5. `scripts/compare_case.py` compares recorder outputs with recorder-specific tolerances. For batch Tcl cases, it reads recorder and geometry metadata from the native binary and comparison settings from the manifest.
 6. `uv run run_tests.py` builds the solver, then runs unit, schema, and parity checks.
-7. `scripts/run_and_plot_case.py <case.json>` runs a JSON-authored case and generates overlay plots for all comparable `.out` files/components.
+7. `scripts/run_and_plot_case.py <case.json>` runs a JSON or direct-Tcl case and generates overlay plots for all comparable `.out` files/components.
 
 ### Path-sensitive response parity
 
@@ -757,8 +757,8 @@ Transformation handler on both engines. This enforces fixed supports and
 diaphragm constraints without the reference wrapper's finite penalty
 displacement.
 
-In live mode, Strut starts a Mojo solver process when an analysis or eigenvalue
-query first needs it.
+In live mode, the Tcl front end opens a typed solver domain in the same
+process when an analysis or eigenvalue query first needs it.
 Each `analyze` advances the committed domain.
 Tcl can inspect nodal displacement, velocity, acceleration and reactions,
 element responses, time, and eigenvalues between calls. An unsuccessful
@@ -766,7 +766,7 @@ equilibrium iteration returns `-3`. Node and material state and the domain clock
 return to the last committed step. Any successful steps in the same call remain
 committed. Reading a recorder file during the session publishes its committed
 rows on demand. `wipe` closes the domain and flushes its recorders. The next analysis
-sends the new model over the existing process's input pipe.
+opens a new domain in the same process.
 
 Consecutive `analyze` calls with the same settings keep the static nonlinear
 or Newmark driver active. The driver serves committed-state queries between
@@ -779,27 +779,23 @@ the starting algorithm and test.
 HSConstraint, ArcLength, and ArcLength1 retain their reference load and last
 load increment when Tcl changes the solution algorithm. MinUnbalDispNorm also
 retains its predictor size, update count, and determinant sign. In a
-Tcl-converted batch, a stage carries `resume_static_path: true` when it uses
+batch Tcl run, a stage carries `resume_static_path: true` when it uses
 the same integrator object as the previous stage, and `false` when Tcl
 replaced it. Both start at the preceding stage's committed time unless
 `start_time` is provided. `refresh_static_reference: true` recomputes the
 reference load after a pattern change. Adaptive DisplacementControl retains its step size
 and iteration count until Tcl replaces the integrator.
 
-Unsupported operations, including prescribed support motions, switch the
-current domain to history replay.
-Set `STRUT_TCL_SESSION=0` to force live replay, or
-`STRUT_TCL_SESSION=required` to surface an unsupported session operation as an
-error. The harness compares Tcl query results in command order within each
-response type. The ordinary direct-Tcl path records the script into one staged
-input and sends it to the batch solver over stdin.
+The harness compares Tcl query results in command order within each
+response type. Batch Tcl collects the script's model and analysis stages
+in a typed input and submits it directly to the engine.
 
 Build another domain with `wipe` before changing nodes, elements or material
 definitions after an analysis. Stage commands can change loads, time series and
 analysis controls in the current domain.
 
 One-dimensional Tcl models support `truss`, `corotTruss` and `zeroLength`.
-The Python solver entry point uses the planar assembly with a fixed
+The Tcl builder uses the planar assembly with a fixed
 transverse DOF on each node. Initial 1D and 2D Tcl eigen queries assemble
 nodal and element mass, including `-cMass` on elastic and displacement-based
 2D beams. The solver uses the committed tangent for supported queries after
@@ -903,17 +899,16 @@ tolerance. Modal outputs and Tcl queries use their unscaled tests.
 
 The shared Tcl recorder wrapper sets a minimum of 17 significant digits after
 Tcl expands recorder arguments on either engine. Strut's solver files use
-round-trip double formatting. For converted Tcl cases, Strut is compared
-directly against the original OpenSees run after the harness separately checks
-the generated Tcl.
+round-trip double formatting. For direct Tcl cases, the comparator checks Strut against recorder outputs
+from the original script running in pinned OpenSees.
 
 The fixture manifest can override `atol` or `rtol` for the case with
 `parity_tolerance`, for a category with `parity_tolerance_by_category`, or for
 a recorder type with `parity_tolerance_by_recorder`, in that order of
 precedence. Put a `parity_tolerance_reason` string next to any override that
 relaxes a default. Include the measured error, the affected response, and
-the cause. The Tcl converter uses the defaults and the manifest controls any
-exceptions.
+the cause. For time-only OpenSees recorder files, the manifest can name the
+affected paths in `parity_skip_raw_paths`.
 
 Set `"comparison": "envelope"` in a direct-Tcl manifest when the reference
 response is sensitive to equation numbering. For each recorded component, the
@@ -934,32 +929,37 @@ displacement is checked in its original units and sign.
 - Validation parity tests run only cases with `"enabled": true` by default (`STRUT_RUN_ALL_CASES=1` includes disabled cases). `STRUT_FORCE_CASE=1` forces a disabled case in `scripts/run_case.py`.
 - Recorder entries may set `"parity": false` to generate outputs but exclude that recorder from parity checks.
 - Benchmarks run all `"enabled": true` validation cases by default; `--include-disabled` adds disabled cases too.
-- OpenSees reference outputs are cached by JSON content hash in `tests/validation/<case>/reference/.ref_hash`. Set `STRUT_REFRESH_REFERENCE=1` to regenerate.
+- OpenSees reference outputs are cached by the hash of the input bundle and reference runner in `tests/validation/<case>/reference/.ref_hash`. Set `STRUT_REFRESH_REFERENCE=1` to regenerate.
 - Benchmarks use `scripts/run_benchmarks.py`. The latest run is written to `benchmark/results/` (`benchmark/results-profile/` when `--profile`), and summary snapshots are archived in `benchmark/archive/` (both ignored by git). Runs with `--profile` default to `--no-archive`.
 - `scripts/run_benchmarks.py` is compute-only and does not run parity comparisons; run `uv run run_tests.py` first when you need correctness gates.
 
 ### Native Tcl
 
-`build/strut/strut --input-tcl model.tcl --output results` embeds Tcl and
-submits the typed model in the same process. Interactive and live-replay
-scripts run in the same process through the typed session with
-`--interactive-tcl` and `--replay-mode`. The harness uses its staged bundle
-entry so compatibility rewrites and the explicit source order apply to both
-front ends. Relative `source` paths resolve from the sourcing file.
+`build/strut/strut model.tcl` embeds Tcl 9 and submits the typed case in the
+same process. Set `--output` to choose the results directory, or use
+`--input-tcl model.tcl --output results` to name both paths explicitly.
+Interactive and replay scripts use `--interactive-tcl` and can select
+`--replay-mode live` or `--replay-mode domains`. Validation and benchmarks run
+the staged bundle so each engine sees the same source order and compatibility
+updates. Relative `source` paths resolve from the sourcing file.
 
-Unsupported Tcl commands and forms exit with status 1 and name the command on stderr. The front end reports unsupported model commands even when a script catches the Tcl error.
+Unsupported commands and forms exit with status 1 and name the command on
+stderr. The batch front end reports unsupported model commands even when
+the Tcl script catches the error.
 
-`--dump-case-input FILE` writes the generated field-by-field dump of the typed
-input. It also works with `--input FILE`, where the dump is taken after the
-existing native JSON parser. Floats in the dump use their IEEE 754 bits.
-`uv run scripts/report_native_tcl.py --check --all-blockers` stages every
-enabled direct-Tcl manifest, lists the selected paths and every fallback
-reason, compares typed dumps for native batch cases, and compares recorder and
-query files for native interactive cases. The e2e benchmark times the native
-binary directly for supported scripts.
+`--dump-case-input FILE` writes the field-by-field typed input for batch Tcl
+or JSON. Floats use their IEEE 754 bits. `--dump-recorders FILE` writes the
+batch Tcl recorder definitions, geometry, and analysis summary used by the
+validation harness. The mega-tall builders use `--emit-case-json FILE` to
+export the supported 3D benchmark model before shortening it.
 
-See [the engine API](engine-api.md) for the interfaces shared by front ends,
-current coverage, and the remaining fallbacks.
+`uv run scripts/check_native_tcl.py` runs all 624 enabled direct-Tcl cases
+through the native binary. It checks the typed input SHA-256 for 515 batch
+cases. The 109 interactive and replay cases use OpenSees parity for recorder
+and query outputs. Use `--regenerate` to update the checked-in batch digests
+after an intentional change to the typed input.
+
+See [the engine API](engine-api.md) for the interfaces shared by the front ends.
 
 ## Prescribed material paths
 

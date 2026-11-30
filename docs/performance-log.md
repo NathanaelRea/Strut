@@ -83,11 +83,9 @@ The mega-tall baseline here already has the model-build fix from the first row o
 | `opensees_source_verification_planar_truss_elastic_pp` | 7.561 | 5.994 |
 | `strut_parity_elem_flat_slider_2d_uniform` | 11.520 | 8.849 |
 
-Open: 377 of 499 batch-designated manifests run natively and their typed dumps
-match the Python converter byte for byte. The most common first blockers are
-`element`, `nDMaterial`, `uniaxialMaterial`, `beamIntegration`, and
-`updateMaterialStage`. The other 107 enabled direct-Tcl manifests use
-interactive Tcl or replay.
+The corpus check covers all 624 enabled direct-Tcl cases. It verifies typed
+input digests for the 515 batch cases and executes the 109 interactive and
+replay cases. OpenSees parity checks the recorder and query outputs.
 
 ### Interactive Tcl scripts (`analyze` in a loop, queries between analyses)
 
@@ -105,11 +103,13 @@ interactive Tcl or replay.
 
 Open:
 
-- The Python fallback driver restarts for a retry that changes the algorithm or test. Earlier measurements on that path were about 35 ms per retry in Example 4.1 and 0.17 ms for an ordinary step.
-- The checked report covers 102 of 107 interactive or replay manifests natively. Initial modal damping, prescribed support motion, and uniform excitation with initial velocity are covered. Reconfiguring an excitation with `-vel0` after opening the session still falls back.
-- Four planar eigen scripts still need the initial element-mass eigensolver. The rigid-diaphragm example still needs exact deferred replay query values.
-- The earlier Python-path measurement for `sdof_transient` was 4.97 s against 3.06 s in OpenSees. The checked report now routes this case through native Tcl.
+- Re-measure `sdof_transient` on the native session against pinned OpenSees.
 - The native wipe sweeps (`aisc25_3d`, `frame_0004_test_3d`) measured about 17 ms against 11 ms in OpenSees.
+
+The five historical byte differences are covered by OpenSees parity. Four
+planar frame cases assemble beam mass for eigenanalysis. The rigid diaphragm
+example reads the committed beam force from the session.
+
 
 ### Element state determination
 
