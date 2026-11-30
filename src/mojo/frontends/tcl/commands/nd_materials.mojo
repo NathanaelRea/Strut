@@ -5,6 +5,7 @@ from materials.bounding_cam_clay import BoundingCamClayDef
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.nd_materials import (
     add_nd_material,
+    set_soil_parameter,
     add_sanisand_ms,
     add_manzari_dafalias,
     add_stress_density,
@@ -38,6 +39,7 @@ from ..arguments import (
     optional_integer,
     optional_number,
     require,
+    result,
     word,
 )
 
@@ -591,3 +593,65 @@ def handle(
     else:
         require(False, "nDMaterial " + kind)
     add_nd_material(builder, material)
+
+
+def handle_soil_parameter(mut builder: CaseBuilder, interp: Raw, n: Int, w: Words) raises -> Bool:
+    if n < 4 or word(w, 1) not in ["-val", "-value"]:
+        return False
+    var tagged = word(w, n - 2) in [
+        "combinedBulkModulus",
+        "updateMaterialStage",
+        "FirstCall",
+        "IntegrationScheme",
+        "refShearModulus",
+        "ShearModulus",
+        "poissonRatio",
+        "voidRatio",
+        "PostShake",
+        "Su_factor",
+        "materialState",
+        "Jacobian",
+        "stressCorrection",
+        "shearModulus",
+        "bulkModulus",
+        "frictionAngle",
+        "cohesion",
+    ]
+    var name = word(w, n - 2 if tagged else n - 1)
+    if not tagged and name not in [
+        "G",
+        "K",
+        "cohesion",
+        "E",
+        "nu",
+        "v",
+        "rho",
+        "materialState",
+        "poissonRatio",
+    ]:
+        return False
+    var tag: Optional[Int] = None
+    if tagged:
+        tag = integer(interp, w, n - 1)
+    var point = 0
+    var end = n - 2 if tagged else n - 1
+    if end >= 7 and word(w, end - 2) == "material":
+        point = integer(interp, w, end - 1)
+        end -= 2
+    var ids: List[Int] = []
+    if end == 3:
+        for element in builder.input.elements:
+            ids.append(element.id)
+    elif word(w, 3) == "-eleRange":
+        require(end == 6, "soil parameter element range")
+        var first = integer(interp, w, 4)
+        var last = integer(interp, w, 5)
+        for element in builder.input.elements:
+            if min(first, last) <= element.id <= max(first, last):
+                ids.append(element.id)
+    else:
+        require(word(w, 3) in ["-ele", "-eles", "-element"], "soil parameter element selection")
+        for i in range(4, end):
+            ids.append(integer(interp, w, i))
+    result(interp, set_soil_parameter(builder, ids, point, tag, name, number(interp, w, 2)))
+    return True

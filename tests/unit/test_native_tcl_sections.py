@@ -282,19 +282,22 @@ def test_section_family_fallback(tmp_path, command, message):
         "pdmy03_single_curve",
         "pm4sand_single_quad",
         "stress_density_single_quad",
+        "bounding_cam_clay_quad",
+        "cyc_liq_cpsp_brick",
+        "fluid_solid_porous_quadup",
+        "liq_springs_sspquadup_wrapper_higher_order",
+        "manzari_single_implicit",
+        "multi_yield_surface_clay_quad",
+        "pdmy03_single_quad",
+        "pm4silt_single_quad",
+        "sanisand_ms_single_quad",
+        "stress_density_single_quad9up",
     ],
 )
 def test_native_material_stage_inputs(tmp_path, fixture):
     source = ROOT / "tests/fixtures/strut_parity_geo" / f"{fixture}.tcl"
     entry = tmp_path / "stage.tcl"
-    entry.write_text(
-        "\n".join(
-            line
-            for line in source.read_text().splitlines()
-            if not line.startswith("setParameter ")
-        )
-        + "\n"
-    )
+    entry.write_text(source.read_text())
     solver = find_solver(ROOT)
     dump = tmp_path / "native.txt"
     subprocess.run(

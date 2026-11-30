@@ -110,6 +110,7 @@ def handle(
         require(n == 2, "analysis options")
         var kind = word(w, 1)
         require(kind in ["Static", "Transient"], "analysis " + kind)
+        s.analysis_state.preserve_newmark_on_initial_state_reset = False
         s.analysis_state.static_analysis = kind == "Static"
         s.analysis_state.transient_analysis = kind == "Transient"
         s.analysis_state.eigen_initialized_transient = False
@@ -137,6 +138,7 @@ def handle(
             s.analysis_state.integrator = _transient_integrator(interp, n, w, kind)
             if kind == "Newmark":
                 s.analysis_state.eigen_initialized_transient = False
+        s.analysis_state.preserve_newmark_on_initial_state_reset = False
         s.analysis_state.static_integrator = static
         s.analysis_state.load_control_has_run = False
         s.analysis_state.static_path_has_run = False

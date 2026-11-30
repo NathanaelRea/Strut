@@ -1,3 +1,4 @@
+from .nd_materials import handle_soil_parameter
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.parameters import (
     define_permeability_parameter,
@@ -37,6 +38,8 @@ def handle(
         update_permeability_parameter(s, integer(interp, w, 1), number(interp, w, 2))
         result(interp, "0")
     elif command == "setParameter":
+        if handle_soil_parameter(s, interp, n, w):
+            return
         require(n >= 6 and word(w, 1) == "-value", "setParameter argument form")
         var name = word(w, n - 1)
         require(name in ["xPerm", "yPerm", "zPerm", "friction"], "setParameter " + name)

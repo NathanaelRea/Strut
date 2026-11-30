@@ -23,6 +23,7 @@ struct AnalysisState:
     var prescribed_pressures: List[PrescribedPressureInput]
     var initial_state_active: Bool
     var initial_state_reset: Optional[Bool]
+    var preserve_newmark_on_initial_state_reset: Bool
     var pending_contact_friction: Optional[Bool]
     var pending_initialize: Bool
     var previous_initialize: Bool
@@ -74,6 +75,7 @@ struct AnalysisState:
         self.prescribed_pressures = []
         self.initial_state_active = False
         self.initial_state_reset = None
+        self.preserve_newmark_on_initial_state_reset = False
         self.pending_contact_friction = None
         self.pending_initialize = False
         self.previous_initialize = False

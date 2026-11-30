@@ -197,6 +197,9 @@ def analyze(
     if self.analysis_state.initial_state_reset:
         stage.has_initial_state_reset = True
         stage.capture_initial_state = self.analysis_state.initial_state_reset.value()
+        stage.preserve_newmark_on_initial_state_reset = (
+            self.analysis_state.preserve_newmark_on_initial_state_reset
+        )
     stage.rayleigh = self.analysis_state.rayleigh
     stage.removed_nodes = self.analysis_state.pending_removed_nodes.copy()
     stage.removed_elements = self.analysis_state.pending_removed_elements.copy()
@@ -209,6 +212,7 @@ def analyze(
     self.analysis_state.pending_samples.clear()
     self.analysis_state.permeability_updates.clear()
     self.analysis_state.initial_state_reset = None
+    self.analysis_state.preserve_newmark_on_initial_state_reset = False
     self.analysis_state.pending_contact_friction = None
     self.analysis_state.previous_initialize = self.analysis_state.pending_initialize
     self.analysis_state.pending_initialize = False
@@ -344,6 +348,7 @@ def wipe_analysis(mut self: CaseBuilder):
     state.transient_analysis = False
     state.eigen_initialized_transient = False
     state.pending_initialize = False
+    state.preserve_newmark_on_initial_state_reset = False
     state.integrator = None
     state.static_integrator = False
     state.linear_algorithm = False
@@ -359,6 +364,19 @@ def wipe_analysis(mut self: CaseBuilder):
 def set_initial_state(mut self: CaseBuilder, active: Bool) raises:
     if not active:
         self.analysis_state.initial_state_reset = self.analysis_state.initial_state_active
+        var last = len(self.input.stages) - 1
+        var integrator = self.analysis_state.integrator
+        self.analysis_state.preserve_newmark_on_initial_state_reset = (
+            self.analysis_state.transient_analysis
+            and Bool(integrator)
+            and integrator.value().integrator_tag == IntegratorTypeTag.Newmark
+            and last >= 0
+            and self.input.stages[last].analysis.type_tag
+            in [
+                AnalysisTypeTag.TransientLinear,
+                AnalysisTypeTag.TransientNonlinear,
+            ]
+        )
         set_time(self, 0.0)
     self.analysis_state.initial_state_active = active
 

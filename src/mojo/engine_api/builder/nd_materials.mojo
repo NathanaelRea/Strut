@@ -7,7 +7,11 @@ from engine_api.case_builder import CaseBuilder
 from engine_api.builder.materials import add_material
 from materials.pressure_depend_multi_yield import PressureDependMultiYieldDef
 from materials.pressure_independ_multi_yield import PressureIndependMultiYieldDef
-from solver.run_case.input_types import MaterialInput, NDMaterialParameterUpdate
+from solver.run_case.input_types import (
+    MaterialInput,
+    NDMaterialParameterUpdate,
+    SoilParameterUpdate,
+)
 
 
 def add_nd_material(mut builder: CaseBuilder, material: MaterialInput) raises:
@@ -321,3 +325,107 @@ def update_nd_material_stage(mut builder: CaseBuilder, tag: Int, stage: Int) rai
     else:
         return kind in ["MultiYieldSurfaceClay", "BoundingCamClay"]
     return True
+
+
+def set_soil_parameter(
+    mut builder: CaseBuilder,
+    ids: List[Int],
+    point: Int,
+    tag: Optional[Int],
+    name: String,
+    value: Float64,
+) raises -> String:
+    var kinds: Dict[Int, String] = {}
+    var bases: Dict[Int, Int] = {}
+    for material in builder.input.materials:
+        kinds[material.id] = material.type
+        bases[material.id] = material.base_material
+    var material_tag = tag.or_else(-1)
+    var target_kind = kinds[material_tag] if material_tag in kinds else ""
+    var nd_kind = target_kind in [
+        "PM4Sand",
+        "PM4Silt",
+        "ManzariDafalias",
+        "SAniSandMS",
+        "PressureDependMultiYield03",
+        "stressDensity",
+    ]
+    var density_parameter = name in ["materialState", "poissonRatio"]
+    var soil_parameter = name in [
+        "G",
+        "K",
+        "E",
+        "nu",
+        "v",
+        "rho",
+        "combinedBulkModulus",
+        "updateMaterialStage",
+    ] or (name == "cohesion" and not tag)
+    var pdmy_parameter = name in ["shearModulus", "bulkModulus", "frictionAngle", "cohesion"]
+    if tag and not nd_kind and not soil_parameter and not density_parameter:
+        raise Error("unsupported nD material parameter " + name)
+    if (
+        (target_kind in ["PM4Sand", "PM4Silt"] and name in ["Jacobian", "stressCorrection"])
+        or (target_kind in ["ManzariDafalias", "SAniSandMS"] and name in ["FirstCall", "PostShake"])
+        or (target_kind == "PressureDependMultiYield03" and not pdmy_parameter)
+        or (nd_kind and target_kind != "PressureDependMultiYield03" and pdmy_parameter)
+    ):
+        return "0"
+
+    ref updates = builder.analysis_state.nd_material_stages
+    for element in builder.input.elements:
+        if element.id not in ids or element.material not in kinds:
+            continue
+        var kind = kinds[element.material]
+        var base = bases[element.material]
+        var base_kind = kinds[base] if kind == "FluidSolidPorous" and base in kinds else kind
+        var can_select_point = element.type not in ["SSPquad", "SSPbrickUP"]
+        if name == "updateMaterialStage" and element.material == material_tag:
+            # setParameter populates the double slot, while CycLiq reads the int slot.
+            if kind == "CycLiqCP":
+                updates.cyc_liq_cp = 0
+            elif kind == "CycLiqCPSP":
+                updates.cyc_liq_cpsp = 0
+        elif name == "materialState" and (
+            point > 0 or element.type not in ["fourNodeQuad", "stdBrick"]
+        ):
+            if base_kind == "BoundingCamClay":
+                updates.bounding_cam_clay = Int(value)
+            elif base_kind == "J2CyclicBoundingSurface" and element.material == material_tag:
+                updates.j2_cyclic_bounding_surface = Int(value)
+        if point < 0 or (point > 0 and not can_select_point):
+            continue
+        if (
+            (
+                kind == "FluidSolidPorous"
+                and element.material == material_tag
+                and name == "combinedBulkModulus"
+            )
+            or (base_kind == "MultiYieldSurfaceClay" and name in ["G", "K", "cohesion"])
+            or (base_kind == "PressureDependentElastic3D" and name in ["E", "nu", "v", "rho"])
+        ):
+            updates.soil.append(SoilParameterUpdate(element.id, point, name, value))
+        elif (kind == "stressDensity" and density_parameter) or (
+            nd_kind and element.material == material_tag
+        ):
+            if (
+                name == "materialState"
+                and point == 0
+                and element.type in ["fourNodeQuad", "stdBrick"]
+            ):
+                continue
+            updates.pending.append(
+                NDMaterialParameterUpdate(
+                    element.id,
+                    element.material,
+                    point - 1,
+                    name,
+                    Float64(Int(value)) if name == "materialState" else value,
+                )
+            )
+            if name == "materialState" and kind in ["PM4Sand", "PM4Silt"]:
+                break
+
+    if soil_parameter or (name == "materialState" and target_kind == "J2CyclicBoundingSurface"):
+        return ""
+    return "0"
