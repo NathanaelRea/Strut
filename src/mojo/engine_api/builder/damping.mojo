@@ -1,5 +1,23 @@
-from engine_api.case_builder import CaseBuilder
-from solver.run_case.input_types import ElementInput, RayleighCoefficient, RayleighInput
+from engine_api.case_builder import CaseBuilder, require_builder
+from solver.run_case.input_types import (
+    DampingInput,
+    ElementInput,
+    RayleighCoefficient,
+    RayleighInput,
+)
+
+
+def has_damping(self: CaseBuilder, tag: Int) -> Bool:
+    for damping in self.input.dampings:
+        if damping.tag == tag:
+            return True
+    return False
+
+
+def add_damping(mut self: CaseBuilder, var damping: DampingInput) raises:
+    require_builder(damping.tag >= 0 and damping.beta > 0.0)
+    require_builder(not has_damping(self, damping.tag))
+    self.input.dampings.append(damping^)
 
 
 def set_rayleigh(

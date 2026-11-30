@@ -464,6 +464,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** The reset captures the SSPquadUP wrapper offset and restarts element history. It preserves Newmark's kinematic vectors when the imported Tcl script continues the active integrator.
 - **Tests:** `strut_parity_geo_liq_springs_sspquadup_wrapper_higher_order` continues Newmark after reset. `strut_parity_geo_liq_springs_sspquadup_wrapper_restart` recreates it. Both compare attached spring trajectories, effective stress, and pore pressure.
 
+## SSPquadUP silently ignores incomplete optional argument groups
+
+- **Source:** `element/UWelements/SSPquadUP.cpp:75–89,112–130`.
+- **Effect:** The factory reads optional data only when exactly two or six tokens follow the required parameters. A lone token, even a nonnumeric token, leaves the body accelerations and side pressures at zero.
+- **Strut:** Both Tcl front ends use the same argument-count rule.
+- **Tests:** The native Tcl connectivity oracle covers a lone trailing token. The enabled `strut_parity_geo_sspquadup_cyclic` case supplies all six optional values.
+
 ## SSPquadUP lower-side pressure is applied to a pore-pressure DOF
 
 - **Source:** `element/UWelements/SSPquadUP.cpp:1318`.

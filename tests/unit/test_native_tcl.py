@@ -33,16 +33,10 @@ def test_native_static_truss_case_input(tmp_path, name):
     assert_case_input_matches(solver, entry, dump)
 
 
-@pytest.mark.parametrize(
-    ("command", "arguments"),
-    [("damageModel", "HystereticEnergy 1 2 3"), ("damping", "SecStif 1 0.1")],
-)
-def test_unsupported_command_requests_fallback_even_if_caught(
-    tmp_path, command, arguments
-):
+def test_unsupported_command_requests_fallback_even_if_caught(tmp_path):
     solver = find_solver(ROOT)
     entry = tmp_path / "unsupported.tcl"
-    entry.write_text(f"catch {{{command} {arguments}}} message\n")
+    entry.write_text("catch {damageModel HystereticEnergy 1 2 3} message\n")
     dump = tmp_path / "native-input.txt"
     proc = subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump],
@@ -50,7 +44,7 @@ def test_unsupported_command_requests_fallback_even_if_caught(
         text=True,
     )
     assert proc.returncode == 78
-    assert proc.stderr == f"native Tcl fallback: {command}: unsupported command\n"
+    assert proc.stderr == "native Tcl fallback: damageModel: unsupported command\n"
     assert not dump.exists()
 
 

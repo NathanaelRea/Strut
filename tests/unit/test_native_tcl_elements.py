@@ -224,6 +224,18 @@ analyze 1
         (2, 3, 4, "quadUP", ".3 1 100 2 .1 .2"),
         (2, 3, 4, "quadUP", ".3 1 100 2 .1 .2 3 4 5"),
         (2, 3, 9, "9_4_QuadUP", ".3 1 100 2 .1 .2 3 4"),
+        (2, 3, 4, "SSPquadUP", "1 .3 100 2 .1 .2 .8 .001"),
+        (2, 3, 4, "SSPquadUP", "1 .3 100 2 .1 .2 .8 .001 ignored"),
+        (2, 3, 4, "SSPQuadUP", "1 .3 100 2 .1 .2 .8 .001 3 4"),
+        (2, 3, 4, "SSPquadUP", "1 .3 100 2 .1 .2 .8 .001 3 4 5 6 7 8"),
+        (2, 2, 2, "zeroLengthContactASDimplex", "1000 500 .3"),
+        (3, 3, 2, "zeroLengthContactASDimplex", "1000 500 .3 -orient 0 1 0 -intType 1"),
+        (2, 2, 4, "ASDEmbeddedNodeElement", "-K 1000"),
+        (3, 4, 5, "ASDEmbeddedNodeElement", "-p -K 1000 -KP 2000"),
+        (2, 2, 2, "zeroLengthND", "2"),
+        (3, 3, 2, "zeroLengthND", "2 1 -orient 0 1 0 0 0 1"),
+        (2, 3, 4, "beamColumnJoint", "1 1 1 1 1 1 1 1 1 1 1 1 1"),
+        (3, 6, 4, "beamColumnJoint", "1 1 1 1 1 1 1 1 1 1 1 1 1 .9 .8"),
         (3, 4, 8, "SSPbrickUP", "1 100 2 .1 .2 .3 .8 .001"),
         (3, 4, 8, "SSPbrickUP", "1 100 2 .1 .2 .3 .8 .001 3 4 5"),
         (3, 3, 2, "CatenaryCable", "1 100 2 3 .1 5 6 1e-10 10 0"),
@@ -246,6 +258,7 @@ model basic -ndm {dimension} -ndf {dofs}
 {nodes}
 fix 1{" 1" * dofs}
 uniaxialMaterial Elastic 1 100
+nDMaterial ElasticIsotropic 2 100 .25
 element {kind} 1 {connectivity} {options}
 timeSeries Linear 1
 pattern Plain 1 1 {{load 2 1{" 0" * (dofs - 1)}}}
@@ -265,6 +278,9 @@ analyze 1
         "ShellDKGT 2 1 2 3 1",
         "ShellDKGQ 2 1 2 3 4 1",
         "ShellNLDKGQ 2 1 2 3 4 1",
+        "ShellNLDKGT 2 1 2 3 1",
+        "ShellMITC9 2 1 2 3 4 5 6 7 8 9 1",
+        "ASDShellT3 2 1 2 3 1 -corotational -reducedIntegration -drillingNL -local 1 0 0 -damp 3",
         "ASDShellQ4 2 1 2 3 4 1",
         "ASDShellQ4 2 1 2 3 4 1 -Corotational -noeas -drillingStab 2",
     ],
@@ -278,11 +294,18 @@ node 1 0 0 0
 node 2 1 0 0
 node 3 1 1 0
 node 4 0 1 0
+node 5 .5 0 0
+node 6 1 .5 0
+node 7 .5 1 0
+node 8 0 .5 0
+node 9 .5 .5 0
 fix 1 1 1 1 1 1 1
 geomTransf Linear 1 0 0 1
 element elasticBeamColumn 1 1 2 2 10000 4000 0.5 0.3 0.5 1
+timeSeries Constant 4 -factor .5
+damping SecStiff 3 .01 -ActivateTime .1 -deactivateTime 2 -factor 4
 element {command}
-recorder Element -file shell_strain.out -ele 2 strains
+{"recorder Element -file shell_strain.out -ele 2 strains" if not command.startswith("ShellMITC9") else ""}
 recorder Element -file shell_force.out -ele 2 section 1 force
 recorder Element -file shell_fiber.out -ele 2 material 1 fiber 1 stress
 timeSeries Linear 1

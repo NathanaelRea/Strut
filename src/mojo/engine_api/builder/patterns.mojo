@@ -1,4 +1,4 @@
-from solver.time_series import TimeSeriesInput, eval_time_series_input
+from solver.time_series import TimeSeriesInput, eval_time_series_input, find_time_series_input
 from tag_types import PatternTypeTag, TimeSeriesTypeTag
 from engine_api.case_builder import CaseBuilder, require_builder
 from engine_api.builder.patterns_state import PlainDefinition, SeriesDefinition
@@ -124,6 +124,13 @@ def finish_series(mut self: CaseBuilder) raises:
                     self.input.time_series_times.append(time)
                     series.time_count += 1
         self.input.time_series.append(series)
+    for index in range(len(self.input.dampings)):
+        ref damping = self.input.dampings[index]
+        if damping.factor_ts_tag >= 0:
+            damping.factor_ts_index = find_time_series_input(
+                self.input.time_series, damping.factor_ts_tag
+            )
+            require_builder(damping.factor_ts_index >= 0)
 
 
 def stage_plain_patterns(self: CaseBuilder, mut stage: StageInput) raises:

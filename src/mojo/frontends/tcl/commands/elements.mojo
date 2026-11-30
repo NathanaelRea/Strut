@@ -3,6 +3,7 @@ from elements.multi_fp_2d import MultiFP2dParameters, MultiFPGeometry
 from elements.rubber_bearing import RubberBearingParameters
 from ..arguments import optional_number, optional_integer
 from engine_api.builder.friction import use_friction_model
+from engine_api.builder.damping import has_damping
 from std.collections import Set
 from elements.catenary_cable import CatenaryCable
 from elements.continuum import continuum_nodes, continuum_dimension
@@ -54,6 +55,21 @@ def handle(
         if kind in ["SSPbrickUP", "quadUP", "9_4_QuadUP"]:
             soil(s, interp, n, w, kind)
             return
+        if kind in ["SSPquadUP", "SSPQuadUP"]:
+            ssp_quad_up(s, interp, n, w)
+            return
+        if kind == "ASDEmbeddedNodeElement":
+            embedded_node(s, interp, n, w)
+            return
+        if kind == "zeroLengthContactASDimplex":
+            asd_contact(s, interp, n, w)
+            return
+        if kind == "zeroLengthND":
+            nd_link(s, interp, n, w)
+            return
+        if kind == "beamColumnJoint":
+            beam_column_joint(s, interp, n, w)
+            return
         if kind in [
             "shell",
             "ShellMITC4",
@@ -61,6 +77,9 @@ def handle(
             "ShellDKGT",
             "ShellDKGQ",
             "ShellNLDKGQ",
+            "ShellNLDKGT",
+            "ShellMITC9",
+            "ASDShellT3",
             "ASDShellQ4",
         ]:
             shell(s, interp, n, w, kind)
@@ -476,6 +495,135 @@ def cable(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:
     append_element(s, element^)
 
 
+def embedded_node(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:
+    expect(n >= 7, "ASDEmbeddedNodeElement expects a constrained and three retained nodes")
+    var element = ElementInput()
+    element.id = integer(interp, w, 2)
+    element.type = "ASDEmbeddedNodeElement"
+    var nodes = integers(interp, w, 3, 7)
+    var explicit_pressure_penalty = False
+    var i = 7
+    while i < n:
+        var option = word(w, i)
+        if option == "-rot":
+            element.embedded_rotations = True
+        elif option == "-p":
+            element.embedded_pressure = True
+        elif option in ["-K", "-KP"]:
+            expect(i + 1 < n, "ASDEmbeddedNodeElement missing " + option + " value")
+            i += 1
+            var penalty = number(interp, w, i)
+            if option == "-K":
+                element.embedded_penalty = penalty
+            else:
+                explicit_pressure_penalty = True
+                element.embedded_pressure_penalty = penalty
+        elif i == 7:
+            try:
+                nodes.append(Int(option))
+            except:
+                pass
+        i += 1
+    expect(
+        not (element.embedded_rotations and element.embedded_pressure),
+        "ASDEmbeddedNodeElement cannot combine -rot and -p",
+    )
+    if not explicit_pressure_penalty:
+        element.embedded_pressure_penalty = element.embedded_penalty
+    set_element_nodes(s, element, nodes)
+    if len(nodes) == 5:
+        element.solid_extra_nodes = None
+        element.extra_nodes[0] = nodes[4]
+    append_element(s, element^)
+
+
+def nd_link(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:
+    expect(n >= 6, "zeroLengthND expects two nodes and an nD material")
+    require(n in [6, 7, 13, 14], "zeroLengthND argument form")
+    var element = ElementInput()
+    element.id = integer(interp, w, 2)
+    element.type = "zeroLengthND"
+    set_element_nodes(s, element, integers(interp, w, 3, 5))
+    element.material = integer(interp, w, 5)
+    var start = 6
+    if n in [7, 14]:
+        var material = integer(interp, w, start)
+        if material in s.materials_state.material_tags:
+            element.material_1 = material
+            element.material_count = 1 if material >= 0 else 0
+        start += 1
+    if start < n:
+        require(word(w, start) == "-orient", "zeroLengthND orientation option")
+        read_orientation(element, doubles(interp, w, start + 1, n), True)
+    append_element(s, element^)
+
+
+def beam_column_joint(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:
+    expect(n >= 20, "beamColumnJoint expects four nodes and 13 material tags")
+    require(n in [20, 22], "beamColumnJoint height and width factor form")
+    var element = ElementInput()
+    element.id = integer(interp, w, 2)
+    element.type = "beamColumnJoint"
+    set_element_nodes(s, element, integers(interp, w, 3, 7))
+    element.joint_materials = integers(interp, w, 7, 20)
+    if n == 22:
+        element.joint_height_factor = number(interp, w, 20)
+        element.joint_width_factor = number(interp, w, 21)
+    append_element(s, element^)
+
+
+def asd_contact(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:
+    expect(n >= 8, "zeroLengthContactASDimplex expects two nodes, Kn, Kt and mu")
+    var element = ElementInput()
+    element.id = integer(interp, w, 2)
+    element.type = "zeroLengthContactASDimplex"
+    set_element_nodes(s, element, integers(interp, w, 3, 5))
+    element.contact_normal_stiffness = number(interp, w, 5)
+    element.contact_tangential_stiffness = number(interp, w, 6)
+    element.contact_friction_ratio = number(interp, w, 7)
+    element.contact_normal_x = 1.0
+    var i = 8
+    while i < n:
+        var option = word(w, i)
+        i += 1
+        if option == "-orient":
+            expect(i + 3 <= n, "zeroLengthContactASDimplex requires three orientation components")
+            element.contact_normal_x = number(interp, w, i)
+            element.contact_normal_y = number(interp, w, i + 1)
+            element.contact_normal_z = number(interp, w, i + 2)
+            i += 3
+        elif option == "-intType":
+            expect(i < n, "zeroLengthContactASDimplex missing integration type")
+            element.contact_implex = integer(interp, w, i) == 1
+            i += 1
+    append_element(s, element^)
+
+
+def ssp_quad_up(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:
+    expect(n >= 15, "SSPquadUP expects four nodes, a material and seven fluid parameters")
+    var element = ElementInput()
+    element.id = integer(interp, w, 2)
+    element.type = "SSPquadUP"
+    set_element_nodes(s, element, integers(interp, w, 3, 7))
+    element.material = integer(interp, w, 7)
+    element.thickness = number(interp, w, 8)
+    element.up_bulk = number(interp, w, 9)
+    element.quad_density = number(interp, w, 10)
+    element.up_perm_x = number(interp, w, 11)
+    element.up_perm_y = number(interp, w, 12)
+    element.up_void_ratio = number(interp, w, 13)
+    element.up_stabilization = number(interp, w, 14)
+    if n in [17, 21]:
+        element.quad_body_x = number(interp, w, 15)
+        element.quad_body_y = number(interp, w, 16)
+    if n == 21:
+        element.up_side_pressure[0] = number(interp, w, 18)
+        element.up_side_pressure[1] = number(interp, w, 20)
+        element.up_side_pressure[2] = number(interp, w, 17)
+        element.up_side_pressure[3] = number(interp, w, 19)
+    append_element(s, element^)
+
+
 def soil(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, kind: String) raises:
     var brick = kind == "SSPbrickUP"
     var count = 8 if brick else 9 if kind == "9_4_QuadUP" else 4
@@ -521,27 +669,49 @@ def soil(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, kind: String) raises
 
 def shell(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, kind: String) raises:
     require(s.dimension == 3 and s.dofs == 6, kind + " model dimension or DOFs")
-    var count = 3 if kind == "ShellDKGT" else 4
+    var triangle = kind == "ASDShellT3"
+    var quadrilateral = kind == "ASDShellQ4"
+    var count = 3 if kind in ["ShellDKGT", "ShellNLDKGT", "ASDShellT3"] else 4
+    if kind == "ShellMITC9":
+        count = 9
     var start = 3 + count
-    require(
-        n == start + 1 or (kind == "ASDShellQ4" and n > start + 1), kind + " section or option form"
-    )
+    expect(n > start, kind + " expects nodes and a section")
+    require(n == start + 1 or triangle or quadrilateral, kind + " section or option form")
     var element = ElementInput()
     element.id = integer(interp, w, 2)
     element.type = "shell" if kind in ["ShellMITC4", "shellMITC4"] else kind
-    set_element_nodes(s, element, integers(interp, w, 3, start))
+    var nodes = integers(interp, w, 3, start)
+    set_element_nodes(s, element, nodes)
+    if count == 9:
+        element.solid_extra_nodes = None
+        for index in range(4, count):
+            element.extra_nodes[index - 4] = nodes[index]
     element.section = integer(interp, w, start)
     var i = start + 1
     while i < n:
         var option = word(w, i)
         if option in ["-corotational", "-Corotational"]:
             element.geom_transf = "Corotational"
-        elif option == "-noeas":
+        elif quadrilateral and option == "-noeas":
             element.shell_eas = False
-        elif option == "-drillingStab":
+        elif quadrilateral and option == "-drillingStab":
             expect(i + 1 < n, "ASDShellQ4 -drillingStab expects a factor")
             i += 1
             element.shell_drilling_stab = min(1.0, max(0.0, number(interp, w, i)))
+        elif triangle and option == "-reducedIntegration":
+            element.shell_reduced = True
+        elif triangle and option == "-drillingNL":
+            element.shell_nonlinear_drilling = True
+        elif triangle and option == "-damp":
+            require(i + 1 < n, "ASDShellT3 -damp without a tag")
+            i += 1
+            element.damping_tag = integer(interp, w, i)
+            expect(has_damping(s, element.damping_tag), "ASDShellT3 damping tag not found")
+        elif triangle and option == "-local":
+            expect(i + 3 < n, "ASDShellT3 -local expects three components")
+            for component in range(3):
+                element.shell_local_x[component] = number(interp, w, i + 1 + component)
+            i += 3
         else:
             require(False, kind + " option " + option)
         i += 1

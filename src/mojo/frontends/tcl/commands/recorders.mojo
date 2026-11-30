@@ -38,7 +38,7 @@ def output_stem(path: String) -> String:
 
 
 def solid_points(kind: String) -> Int:
-    if kind in ["SSPbrick", "SSPbrickUP", "SSPquad"]:
+    if kind in ["SSPbrick", "SSPbrickUP", "SSPquad", "SSPquadUP"]:
         return 1
     if kind in ["stdBrick", "bbarBrick"]:
         return 8
@@ -57,6 +57,7 @@ def continuum_response(
     var point = 1
     var shell = len(kinds) > 0
     var ssp = True
+    var ssp_quad_up = len(kinds) > 0
     for element_kind in kinds:
         shell = shell and element_kind in [
             "shell",
@@ -68,7 +69,8 @@ def continuum_response(
             "ASDShellT3",
             "ASDShellQ4",
         ]
-        ssp = ssp and element_kind in ["SSPbrickUP", "SSPquad"]
+        ssp = ssp and element_kind in ["SSPbrick", "SSPbrickUP", "SSPquad", "SSPquadUP"]
+        ssp_quad_up = ssp_quad_up and element_kind == "SSPquadUP"
     if shell and kind in ["stresses", "strains"]:
         require("ShellMITC9" not in kinds, "ShellMITC9 recorder requires an integration point")
         point = 0
@@ -105,7 +107,11 @@ def continuum_response(
                 point <= solid_points(element_kind),
                 "solid recorder integration point for " + element_kind,
             )
-    elif not (ssp and kind in ["stress", "stresses", "strain", "strains"]):
+    elif ssp_quad_up and kind in ["stress2D3", "strain2D3"]:
+        response = "stress" if kind == "stress2D3" else "strain"
+        if response == "stress":
+            rec.stress_components = 3
+    elif not (ssp and kind in ["stress", "stresses", "strain", "strains", "pressure"]):
         return False
     if response in ["stress", "stresses"]:
         rec.type_tag = RecorderTypeTag.QuadStress
@@ -113,11 +119,49 @@ def continuum_response(
             rec.stress_components = Int(word(w, i + 3))
     elif response in ["strain", "strains"]:
         rec.type_tag = RecorderTypeTag.QuadStrain
-    elif response == "state":
+    elif response in ["state", "pressure"]:
         rec.type_tag = RecorderTypeTag.QuadState
     else:
         require(False, "solid recorder response " + response)
     rec.integration_point = point - 1
+    return True
+
+
+def joint_response(mut rec: RecorderInput, w: Words, i: Int, n: Int) raises -> Bool:
+    var name = word(w, i)
+    var kind = name.lower()
+    if kind == "externaldisplacement":
+        rec.continuum_response = "externalDisplacement"
+    elif kind == "internaldisplacement":
+        rec.continuum_response = "internalDisplacement"
+    elif kind == "deformation":
+        rec.continuum_response = "deformation"
+    else:
+        var springs = [
+            "node1barslipl",
+            "node1barslipr",
+            "node1interfaceshear",
+            "node2barslipb",
+            "node2barslipt",
+            "node2interfaceshear",
+            "node3barslipl",
+            "node3barslipr",
+            "node3interfaceshear",
+            "node4barslipb",
+            "node4barslipt",
+            "node4interfaceshear",
+            "shearpanel",
+        ]
+        for index in range(len(springs)):
+            if kind == springs[index]:
+                require(n - i == 2, "beamColumnJoint spring recorder response form")
+                rec.continuum_material_response = word(w, i + 1)
+                rec.continuum_response = name
+                rec.integration_point = index
+                break
+    if rec.continuum_response == "":
+        return False
+    rec.type_tag = RecorderTypeTag.ContinuumResponse
     return True
 
 
@@ -260,6 +304,8 @@ def handle(
     var selected: List[Int] = []
     var kinds: List[String] = []
     var all_contact = True
+    var all_asd_contact = True
+    var all_beam_column_joint = True
     var all_mvlem = True
     var all_sfi = True
     var any_multi_fp = False
@@ -271,6 +317,8 @@ def handle(
                 selected.append(id)
                 kinds.append(element.type)
                 all_contact = all_contact and element.type == "BeamContact2D"
+                all_asd_contact = all_asd_contact and element.type == "zeroLengthContactASDimplex"
+                all_beam_column_joint = all_beam_column_joint and element.type == "beamColumnJoint"
                 all_mvlem = all_mvlem and element.type == "MVLEM"
                 all_sfi = all_sfi and element.type == "SFI_MVLEM"
                 any_multi_fp = any_multi_fp or element.type == "MultiFP2d"
@@ -292,6 +340,8 @@ def handle(
                 StringSlice(unsafe_from_utf8=response.as_bytes()[: response.byte_length() - 1])
             )
         if continuum_response(rec, kinds, w, i, n):
+            dofs = []
+        elif len(selected) > 0 and all_beam_column_joint and joint_response(rec, w, i, n):
             dofs = []
         elif all_sfi and response.lower() in ["rcpanel", "rc_panel", "sheardef", "curvature"]:
             rec.type_tag = RecorderTypeTag.SfiWallResponse
@@ -322,6 +372,30 @@ def handle(
             rec.type_tag = RecorderTypeTag.ElementForce
         elif any_multi_fp:
             require(False, "MultiFP2d recorder response " + response)
+        elif (
+            len(selected) > 0
+            and all_asd_contact
+            and response
+            in [
+                "localForce",
+                "localForces",
+                "localForceImplex",
+                "localForcesImplex",
+                "localDisplacement",
+                "localDispJump",
+                "displacement",
+                "dispJump",
+                "slip",
+                "slipMultiplier",
+                "normalContactForce",
+                "NormalContactForce",
+                "tangentialContactForce",
+                "TangentialContactForce",
+                "cres",
+            ]
+        ):
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = response
         elif response in ["localForce", "localForces"]:
             rec.type_tag = RecorderTypeTag.ElementLocalForce
         elif response in ["basicForce", "basicForces"]:

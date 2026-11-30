@@ -272,7 +272,7 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
         callback[parameters],
         ["updateMaterialStage", "parameter", "updateParameter", "setParameter"],
     )
-    register_family(interp, context, callback[damping], ["rayleigh", "region"])
+    register_family(interp, context, callback[damping], ["damping", "rayleigh", "region"])
     register_family(interp, context, callback[recorders], ["recorder", "record"])
     register_family(
         interp,
