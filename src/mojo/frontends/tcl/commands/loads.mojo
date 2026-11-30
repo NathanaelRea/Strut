@@ -1,6 +1,8 @@
 from engine_api.case_builder import CaseBuilder
 from ..arguments import Raw, Words, expect, require, word, integer, number, result
-from engine_api.builder.loads import add_load
+from engine_api.builder.loads import add_element_load, add_load, add_sp
+from solver.run_case.input_types import ElementLoadInput, element_load_type_tag
+from ..arguments import doubles, integers, optional_number
 
 
 def handle(
@@ -16,3 +18,50 @@ def handle(
             return
         for i in range(dofs):
             add_load(s, tag, i + 1, number(interp, w, 2 + i))
+    elif command == "sp":
+        expect(n == 4 and in_pattern, "sp expects node dof value inside pattern Plain")
+        add_sp(s, integer(interp, w, 1), integer(interp, w, 2), number(interp, w, 3))
+    elif command == "eleLoad":
+        expect(in_pattern, "eleLoad expects a Plain pattern")
+        require(n >= 5 and word(w, 1) == "-ele", "eleLoad form (expected -ele ... -type ...)")
+        var i = 2
+        while i < n and word(w, i) != "-type":
+            i += 1
+        expect(i + 1 < n and i > 2, "eleLoad expects element tags and -type")
+        var tags = integers(interp, w, 2, i)
+        var form = word(w, i + 1)
+        var start = i + 2
+        var payload: ElementLoadInput
+        if form == "-beamUniform":
+            var count = 2 if s.dimension == 3 else 1
+            expect(count <= n - start <= count + 1, "incorrect beamUniform argument count")
+            var wy = number(interp, w, start)
+            var wz = number(interp, w, start + 1) if s.dimension == 3 else 0.0
+            var wx = optional_number(interp, w, n, start + count, 0.0)
+            payload = ElementLoadInput(
+                0, "beamUniform", element_load_type_tag("beamUniform"), wy, wz, wx, 0, 0, 0, 0
+            )
+        elif form == "-beamThermal":
+            require(s.dimension == 2, "beamThermal outside 2D")
+            expect(
+                n - start in [4, 10, 18],
+                "beamThermal expects 2, 5, or 9 temperature/location pairs",
+            )
+            payload = ElementLoadInput(
+                0, "beamThermal", element_load_type_tag("beamThermal"), 0, 0, 0, 0, 0, 0, 0
+            )
+            var values = doubles(interp, w, start, n)
+            payload.thermal.count = len(values) // 2
+            for j in range(payload.thermal.count):
+                payload.thermal.temperatures[j] = values[2 * j]
+                payload.thermal.locations[j] = values[2 * j + 1]
+                if j > 0:
+                    expect(
+                        values[2 * j - 1] < values[2 * j + 1], "beamThermal locations must increase"
+                    )
+        else:
+            require(False, "eleLoad type " + form)
+            return
+        for tag in tags:
+            payload.element = tag
+            add_element_load(s, payload)

@@ -1,5 +1,19 @@
+from solver.run_case.analysis.arc_length import ArcLength
+from solver.run_case.analysis.eq_path import EQPath
+from solver.run_case.analysis.hs_constraint import HSConstraint
+from solver.run_case.analysis.min_unbal_disp_norm import MinUnbalDispNorm
+from engine_api.builder.analysis_state import AnalysisState
+from solver.run_case.input_types import (
+    AnalysisInput,
+    SolverAttemptInput,
+    analysis_algorithm_tag,
+    integrator_type_tag,
+)
+from solver.run_case.nonlinear_line_search import LineSearchKind
+from tag_types import AnalysisAlgorithmTag, PatternTypeTag
+from std.math import isfinite
 from engine_api.case_builder import CaseBuilder
-from solver.run_case.input_types import constraint_handler_tag
+from solver.run_case.input_types import canonical_analysis_system_name, constraint_handler_tag
 from solver.run_case.nonlinear_convergence import ConvergenceTestOptions
 from ..arguments import (
     Raw,
@@ -13,51 +27,121 @@ from ..arguments import (
     optional_integer,
     optional_number,
 )
-from engine_api.builder.analysis import analyze
+from engine_api.builder.analysis import (
+    analyze,
+    can_configure_analysis,
+    load_const,
+    set_system,
+    set_time,
+)
 
 
 def handle(
     mut s: CaseBuilder, mut in_pattern: Bool, interp: Raw, command: String, n: Int, w: Words
 ) raises:
     if command == "system":
+        expect(n >= 2, "system expects a solver name")
+        var name = word(w, 1)
         require(
-            n == 2
-            and word(w, 1) in ["BandSPD", "ProfileSPD", "BandGeneral", "BandGen"]
-            and s.analysis_state.steps == 0
+            name
+            in [
+                "BandGeneral",
+                "BandGEN",
+                "BandGen",
+                "BandSPD",
+                "ProfileSPD",
+                "SuperLU",
+                "SparseGeneral",
+                "SparseGEN",
+                "Mumps",
+                "UmfPack",
+                "Umfpack",
+                "FullGeneral",
+                "SparseSYM",
+                "SparseSPD",
+                "Diagonal",
+            ],
+            "system solver " + name,
         )
-        s.analysis_state.system = "BandGeneral" if word(w, 1) == "BandGen" else word(w, 1)
+        require(can_configure_analysis(s), "system change without a loadConst stage boundary")
+        var kind = canonical_analysis_system_name(name)
+        var options: List[String] = []
+        for i in range(2, n):
+            options.append(word(w, i))
+        set_system(s, kind, options^)
     elif command == "numberer":
-        require(n == 2 and word(w, 1) in ["RCM", "Plain"] and s.analysis_state.steps == 0)
+        require(n == 2 and word(w, 1) in ["RCM", "Plain"] and can_configure_analysis(s))
         s.analysis_state.numberer = word(w, 1)
     elif command == "constraints":
-        require(
-            n == 2 and word(w, 1) in ["Plain", "Transformation"] and s.analysis_state.steps == 0
-        )
-        s.input.analysis.constraints = word(w, 1)
-        s.input.analysis.constraints_tag = constraint_handler_tag(word(w, 1))
+        expect(n >= 2, "constraints expects a handler")
+        var kind = word(w, 1)
+        require(s.analysis_state.steps == 0, "constraints after analyze")
+        if kind == "Penalty":
+            expect(n == 4, "constraints Penalty expects SP and MP coefficients")
+            var sp = number(interp, w, 2)
+            var mp = number(interp, w, 3)
+            expect(
+                isfinite(sp) and isfinite(mp) and sp > 0 and mp > 0,
+                "Penalty coefficients must be positive",
+            )
+            s.analysis_state.penalty_sp = sp
+            s.analysis_state.penalty_mp = mp
+        else:
+            require(
+                kind == "Transformation" or (n == 2 and kind in ["Plain", "Lagrange"]),
+                "constraints " + kind,
+            )
+        s.input.analysis.constraints = kind
+        s.input.analysis.constraints_tag = constraint_handler_tag(kind)
     elif command == "algorithm":
-        require(n == 2 and word(w, 1) in ["Linear", "Newton"] and s.analysis_state.steps == 0)
+        require(can_configure_analysis(s), "algorithm change without a loadConst stage boundary")
+        s.analysis_state.algorithm = _algorithm(interp, n, w)
+        s.analysis_state.linear_algorithm = word(w, 1) == "Linear"
     elif command == "analysis":
-        require(n == 2 and word(w, 1) == "Static" and s.analysis_state.steps == 0)
-        s.analysis_state.static_analysis = True
+        expect(n == 2, "analysis expects a type")
+        var kind = word(w, 1)
+        require(kind in ["Static", "Transient"] and can_configure_analysis(s), "analysis " + kind)
+        s.analysis_state.static_analysis = kind == "Static"
+        s.analysis_state.transient_analysis = kind == "Transient"
     elif command == "test":
         expect(n >= 2, "test type is required")
         var kind = word(w, 1)
+        var combined = kind in ["NormDispAndUnbalance", "NormDispOrUnbalance"]
+        var absolute = kind in ["NormUnbalance", "NormDispIncr", "EnergyIncr"]
+        var fixed = kind == "FixedNumIter"
         require(
-            kind in ["NormUnbalance", "NormDispIncr", "EnergyIncr"] and s.analysis_state.steps == 0,
+            combined
+            or absolute
+            or fixed
+            or kind
+            in [
+                "RelativeNormDispIncr",
+                "RelativeNormUnbalance",
+                "RelativeEnergyIncr",
+                "RelativeTotalNormDispIncr",
+            ],
             "test " + kind,
         )
+        require(can_configure_analysis(s), "test change without a loadConst stage boundary")
+        var end = 5 if combined else (3 if fixed else 4)
+        expect(end <= n <= end + 3, "incorrect argument count for test " + kind)
+        var tolerance = 0.0 if fixed else number(interp, w, 2)
+        var max_iterations = integer(interp, w, end - 1)
         expect(
-            4 <= n <= 7, "test " + kind + " expects tol maxIters ?printFlag? ?normType? ?maxTol?"
+            max_iterations > 0 and (fixed or tolerance != 0.0),
+            "test " + kind + " requires positive maxIters and nonzero tolerance",
         )
-        var tolerance = number(interp, w, 2)
-        var max_iterations = integer(interp, w, 3)
         var options = ConvergenceTestOptions(
-            optional_integer(interp, w, n, 5, 2),
-            optional_integer(interp, w, n, 4, 0),
+            optional_integer(interp, w, n, end + 1, 2),
+            optional_integer(interp, w, n, end, 0),
         )
-        if n == 7:
-            options.max_tol = number(interp, w, 6)
+        if combined:
+            options.unbalance_tol = number(interp, w, 3)
+            options.max_incr = optional_integer(interp, w, n, end + 2, -1)
+        elif n == end + 3:
+            var max_tol = number(interp, w, end + 2)
+            if absolute:
+                options.max_tol = max_tol
         s.analysis_state.test_type = kind
         s.analysis_state.test_options = options
         s.analysis_state.tolerance = tolerance
@@ -65,24 +149,72 @@ def handle(
     elif command == "integrator":
         expect(n >= 2, "integrator type is required")
         var kind = word(w, 1)
-        require(kind == "LoadControl" and s.analysis_state.steps == 0, "integrator " + kind)
-        expect(n >= 3, "LoadControl expects dLambda ?Jd minLambda maxLambda?")
-        require(n == 3 or n == 6, "LoadControl trailing arguments")
-        var step = number(interp, w, 2)
-        var bounds: Optional[Tuple[Int, Float64, Float64]] = None
-        if n == 6:
-            bounds = (integer(interp, w, 3), number(interp, w, 4), number(interp, w, 5))
-        s.analysis_state.step = step
-        s.analysis_state.load_control_bounds = bounds
+        require(can_configure_analysis(s), "integrator change without a loadConst stage boundary")
+        var static = kind in [
+            "LoadControl",
+            "DisplacementControl",
+            "ArcLength",
+            "ArcLength1",
+            "EQPath",
+            "MinUnbalDispNorm",
+            "HSConstraint",
+        ]
+        if static:
+            s.analysis_state.integrator = _static_integrator(interp, n, w, kind)
+        else:
+            s.analysis_state.integrator = _transient_integrator(interp, n, w, kind)
+        s.analysis_state.static_integrator = static
+        s.analysis_state.load_control_has_run = False
+        s.analysis_state.static_path_has_run = False
+    elif command == "wipeAnalysis":
+        expect(n == 1, "wipeAnalysis takes no arguments")
+        require(s.analysis_state.steps == 0, "wipeAnalysis after analyze")
+        var rayleigh = s.analysis_state.rayleigh
+        var regions = s.analysis_state.region_tags.copy()
+        var removed_nodes = s.analysis_state.removed_nodes.copy()
+        var removed_elements = s.analysis_state.removed_elements.copy()
+        var pending_nodes = s.analysis_state.pending_removed_nodes.copy()
+        var pending_elements = s.analysis_state.pending_removed_elements.copy()
+        var start_time = s.analysis_state.start_time
+        var current_time = s.analysis_state.current_time
+        s.analysis_state = AnalysisState()
+        s.analysis_state.rayleigh = rayleigh
+        s.analysis_state.region_tags = regions^
+        s.analysis_state.removed_nodes = removed_nodes^
+        s.analysis_state.removed_elements = removed_elements^
+        s.analysis_state.pending_removed_nodes = pending_nodes^
+        s.analysis_state.pending_removed_elements = pending_elements^
+        s.analysis_state.start_time = start_time
+        s.analysis_state.current_time = current_time
+        s.input.analysis.constraints = "Plain"
+        s.input.analysis.constraints_tag = constraint_handler_tag("Plain")
+    elif command == "setTime":
+        expect(n == 2, "setTime expects one value")
+        require(s.analysis_state.steps == 0, "setTime after analyze")
+        set_time(s, number(interp, w, 1))
+    elif command == "loadConst":
+        require(n == 3 and word(w, 1) == "-time", "loadConst form (expected -time value)")
+        require(
+            s.input.pattern.has_pattern and s.input.pattern.type_tag == PatternTypeTag.Plain,
+            "loadConst without active Plain patterns",
+        )
+        load_const(s, number(interp, w, 2))
     elif command == "analyze":
-        expect(n == 2, "analyze expects the number of steps")
-        expect(s.analysis_state.static_analysis, "analysis type must be set before analyze")
-        expect(Bool(s.analysis_state.step), "static analysis requires an integrator")
-        analyze(s, integer(interp, w, 1))
+        expect(
+            s.analysis_state.static_analysis or s.analysis_state.transient_analysis,
+            "analysis type must be set before analyze",
+        )
+        require(n == (3 if s.analysis_state.transient_analysis else 2), "analyze argument form")
+        var dt: Optional[Float64] = None
+        if n == 3:
+            dt = number(interp, w, 2)
+        analyze(s, integer(interp, w, 1), dt)
         result(interp, "0")
     elif command == "nodeDisp":
         expect(n >= 2 and s.dimension > 0, "nodeDisp expects a node id")
         _ = integer(interp, w, 1)
+        if s.analysis_state.steps > 0:
+            s.analysis_state.queried_analysis = True
         if n >= 3:
             _ = integer(interp, w, 2)
             result(interp, "0.0")
@@ -93,3 +225,240 @@ def handle(
                     values += " "
                 values += "0.0"
             result(interp, values)
+
+
+def _algorithm(interp: Raw, n: Int, w: Words) raises -> SolverAttemptInput:
+    expect(n >= 2, "algorithm expects a name")
+    var kind = word(w, 1)
+    var attempt = SolverAttemptInput()
+    if kind == "Linear":
+        require(n == 2, "algorithm Linear options")
+        kind = "Newton"
+    elif kind in ["Newton", "ModifiedNewton"]:
+        require(n == 2 or (n == 3 and word(w, 2) == "-initial"), "algorithm " + kind + " options")
+        if n == 3:
+            kind = "ModifiedNewtonInitial"
+    elif kind == "BFGS":
+        attempt.broyden_count = -1
+    else:
+        require(kind in ["Broyden", "KrylovNewton", "NewtonLineSearch"], "algorithm " + kind)
+    attempt.algorithm = kind
+    attempt.algorithm_tag = analysis_algorithm_tag(kind)
+    if kind == "NewtonLineSearch" and n == 3 and not word(w, 2).startswith("-"):
+        var alpha = number(interp, w, 2)
+        if alpha > 0.0:
+            attempt.line_search.tol = alpha
+        return attempt
+    var i = 2
+    while i < n:
+        var option = word(w, i)
+        i += 1
+        if kind == "ModifiedNewtonInitial":
+            break
+        if kind == "BFGS" and option in ["-initial", "-secant"]:
+            attempt.algorithm_tag = (
+                AnalysisAlgorithmTag.BFGSInitial if option
+                == "-initial" else AnalysisAlgorithmTag.BFGSSecant
+            )
+            continue
+        expect(i < n, "algorithm " + kind + " " + option + " expects a value")
+        if kind in ["BFGS", "Broyden"] and option == "-count":
+            attempt.broyden_count = integer(interp, w, i) if kind == "BFGS" else Int(
+                number(interp, w, i)
+            )
+        elif kind == "KrylovNewton" and option == "-maxDim":
+            attempt.krylov_max_dim = Int(number(interp, w, i))
+        elif kind == "NewtonLineSearch":
+            if option == "-type":
+                var search = word(w, i)
+                if search == "Bisection":
+                    attempt.line_search.kind = LineSearchKind.Bisection
+                elif search == "Secant":
+                    attempt.line_search.kind = LineSearchKind.Secant
+                elif search in ["RegulaFalsi", "LinearInterpolated"]:
+                    attempt.line_search.kind = LineSearchKind.RegulaFalsi
+                else:
+                    require(search == "InitialInterpolated", "NewtonLineSearch type " + search)
+                    attempt.line_search.kind = LineSearchKind.InitialInterpolated
+            elif option == "-tol":
+                attempt.line_search.tol = number(interp, w, i)
+            elif option == "-maxIter":
+                attempt.line_search.max_iters = integer(interp, w, i)
+            elif option == "-minEta":
+                attempt.line_search.min_eta = number(interp, w, i)
+            elif option == "-maxEta":
+                attempt.line_search.max_eta = number(interp, w, i)
+            elif option == "-pFlag":
+                attempt.line_search.print_flag = integer(interp, w, i)
+            else:
+                require(False, "NewtonLineSearch option " + option)
+        else:
+            require(False, "algorithm " + kind + " option " + option)
+        i += 1
+    return attempt
+
+
+def _transient_integrator(interp: Raw, n: Int, w: Words, kind: String) raises -> AnalysisInput:
+    var input = AnalysisInput()
+    input.integrator_type = kind
+    input.integrator_tag = integrator_type_tag(kind)
+    var end = n
+    if (
+        kind in ["HHTExplicit", "KRAlphaExplicit", "AlphaOS", "AlphaOSGeneralized"]
+        and n > 2
+        and word(w, n - 1) == "-updateElemDisp"
+    ):
+        input.integrator_update_element_disp = True
+        end -= 1
+    if kind == "Newmark":
+        require(n == 4 or (n == 6 and word(w, 4) == "-form"), "Newmark integrator form")
+        input.integrator_gamma = number(interp, w, 2)
+        input.integrator_beta = number(interp, w, 3)
+        if n == 6:
+            var form = word(w, 5).upper()
+            require(form.byte_length() > 0, "Newmark integration form")
+            input.integrator_form = String(form[byte=0:1])
+            require(input.integrator_form in ["D", "V", "A"], "Newmark integration form " + form)
+    elif kind in ["HHT", "GeneralizedAlpha", "AlphaOS"]:
+        var alpha_count = 2 if kind == "GeneralizedAlpha" else 1
+        require(end in [2 + alpha_count, 4 + alpha_count], kind + " integrator form")
+        input.integrator_alpha_f = number(interp, w, 2 + alpha_count - 1)
+        if alpha_count == 2:
+            input.integrator_alpha_m = number(interp, w, 2)
+        var difference = input.integrator_alpha_m - input.integrator_alpha_f
+        var base = 1.0 + difference
+        input.integrator_gamma = 0.5 + difference
+        input.integrator_beta = 0.25 * base * base
+        if end == 4 + alpha_count:
+            input.integrator_gamma = number(interp, w, end - (2 if kind == "HHT" else 1))
+            input.integrator_beta = number(interp, w, end - (1 if kind == "HHT" else 2))
+    elif kind in ["KRAlphaExplicit", "AlphaOSGeneralized"]:
+        if kind == "AlphaOSGeneralized" and end == 6:
+            input.integrator_alpha_m = number(interp, w, 2)
+            input.integrator_alpha_f = number(interp, w, 3)
+            input.integrator_beta = number(interp, w, 4)
+            input.integrator_gamma = number(interp, w, 5)
+        else:
+            require(end == 3, kind + " integrator form")
+            var rho = number(interp, w, 2)
+            expect(rho != -1.0, kind + " rho_inf must differ from -1")
+            input.integrator_alpha_m = (2.0 - rho) / (1.0 + rho)
+            input.integrator_alpha_f = 1.0 / (1.0 + rho)
+            input.integrator_gamma = 0.5 * (3.0 - rho) / (1.0 + rho)
+            input.integrator_beta = 1.0 / (1.0 + rho) / (1.0 + rho)
+    elif kind == "HHTExplicit":
+        require(end in [3, 4], kind + " integrator form")
+        input.integrator_alpha_f = number(interp, w, 2)
+        input.integrator_gamma = optional_number(interp, w, end, 3, 0.5)
+    elif kind == "NewmarkExplicit":
+        require(n == 3, kind + " integrator form")
+        input.integrator_gamma = number(interp, w, 2)
+    elif kind == "BackwardEuler":
+        require(n in [2, 3], kind + " integrator form")
+        input.integrator_euler_option = optional_integer(interp, w, n, 2, 0)
+    elif kind == "WilsonTheta":
+        require(n == 3, kind + " integrator form")
+        input.integrator_theta = number(interp, w, 2)
+    elif kind == "Collocation":
+        require(n in [3, 5], kind + " integrator form")
+        var theta = number(interp, w, 2)
+        input.integrator_theta = theta
+        if n == 5:
+            input.integrator_beta = number(interp, w, 3)
+            input.integrator_gamma = number(interp, w, 4)
+        else:
+            input.integrator_beta = (
+                -6.018722044382699e2 * theta**9.0
+                + 6.618777151634235e3 * theta**8.0
+                - 3.231561059595987e4 * theta**7.0
+                + 9.195359004558867e4 * theta**6.0
+                - 1.680788908312227e5 * theta**5.0
+                + 2.047005794710718e5 * theta**4.0
+                - 1.661421563528177e5 * theta**3.0
+                + 8.667950092619179e4 * theta**2.0
+                - 2.638652989051994e4 * theta
+                + 3.572862280471971e3
+            )
+    else:
+        require(
+            n == 2
+            and kind
+            in [
+                "TRBDF2",
+                "Bathe",
+                "Houbolt",
+                "CentralDifference",
+                "ExplicitDifference",
+                "Explicitdifference",
+            ],
+            "integrator " + kind,
+        )
+    return input^
+
+
+def _static_integrator(interp: Raw, n: Int, w: Words, kind: String) raises -> AnalysisInput:
+    var input = AnalysisInput()
+    input.integrator_type = kind
+    input.integrator_tag = integrator_type_tag(kind)
+    if kind in ["LoadControl", "MinUnbalDispNorm"]:
+        var determinant = (
+            kind == "MinUnbalDispNorm" and n >= 4 and word(w, n - 1) in ["-det", "-determinant"]
+        )
+        var end = n - Int(determinant)
+        require(end == 6 or (end == 3 and not determinant), kind + " integrator form")
+        input.integrator_step = number(interp, w, 2)
+        expect(isfinite(input.integrator_step), kind + " requires a finite step")
+        input.has_integrator_step = True
+        input.integrator_min_step = input.integrator_step
+        input.integrator_max_step = input.integrator_step
+        if end == 6:
+            input.integrator_num_iter = integer(interp, w, 3)
+            input.has_integrator_num_iter = True
+            input.integrator_min_step = number(interp, w, 4)
+            input.has_integrator_min_step = True
+            input.integrator_max_step = number(interp, w, 5)
+            input.has_integrator_max_step = True
+        if kind == "MinUnbalDispNorm":
+            input.min_unbal_disp_norm = MinUnbalDispNorm(
+                input.integrator_step,
+                1 if input.integrator_num_iter == 0 else input.integrator_num_iter,
+                input.integrator_min_step,
+                input.integrator_max_step,
+                determinant,
+            )
+    elif kind == "DisplacementControl":
+        var initial = n in [6, 9] and word(w, n - 1) == "-initial"
+        var end = n - Int(initial)
+        require(end in [5, 8], "DisplacementControl integrator form")
+        input.integrator_node = integer(interp, w, 2)
+        input.integrator_dof = integer(interp, w, 3)
+        input.integrator_du = number(interp, w, 4)
+        input.has_integrator_du = True
+        input.integrator_initial_tangent = initial
+        if end == 8:
+            input.integrator_num_iter = integer(interp, w, 5)
+            input.has_integrator_num_iter = True
+            input.integrator_min_du = number(interp, w, 6)
+            input.has_integrator_min_du = True
+            input.integrator_max_du = number(interp, w, 7)
+            input.has_integrator_max_du = True
+            input.integrator_signed_bounds = True
+    elif kind in ["ArcLength", "ArcLength1"]:
+        require(n == 4, kind + " integrator form")
+        var length = number(interp, w, 2)
+        var alpha = number(interp, w, 3)
+        input.arc_length = ArcLength(length * length, alpha * alpha, kind == "ArcLength1")
+    elif kind == "EQPath":
+        require(n == 4, kind + " integrator form")
+        var method = integer(interp, w, 3)
+        expect(1 <= method <= 9, "EQPath method must be between 1 and 9")
+        input.eq_path = EQPath(number(interp, w, 2), method)
+    else:
+        require(3 <= n <= 6, "HSConstraint integrator form")
+        input.hs_constraint = HSConstraint(
+            number(interp, w, 2),
+            optional_number(interp, w, n, 3, 1.0),
+            optional_number(interp, w, n, 4, 1.0),
+            optional_number(interp, w, n, 5, 1.0),
+        )
+    return input^

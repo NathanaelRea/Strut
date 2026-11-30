@@ -1,5 +1,43 @@
+from solver.time_series import TimeSeriesInput
+from solver.run_case.input_types import ElementLoadInput, NodalLoadInput, PatternInput
+
+
+struct SeriesDefinition(Movable):
+    var input: TimeSeriesInput
+    var values: List[Float64]
+    var times: Optional[List[Float64]]
+
+    def __init__(
+        out self,
+        input: TimeSeriesInput,
+        var values: List[Float64],
+        var times: Optional[List[Float64]],
+    ):
+        self.input = input
+        self.values = values^
+        self.times = times^
+
+
 struct PatternsState:
-    var series: Int
+    var series: Dict[Int, SeriesDefinition]
+    var tags: List[Int]
+    var pattern_tags: List[Int]
+    var active_plain_tag: Int
+    var removed_pattern: Bool
+    var earlier_plain: List[PlainDefinition]
 
     def __init__(out self):
-        self.series = -1
+        self.series = {}
+        self.tags = []
+        self.pattern_tags = []
+        self.active_plain_tag = -1
+        self.removed_pattern = False
+        self.earlier_plain = []
+
+
+@fieldwise_init
+struct PlainDefinition(Movable):
+    var tag: Int
+    var pattern: PatternInput
+    var loads: List[NodalLoadInput]
+    var element_loads: List[ElementLoadInput]

@@ -25,6 +25,7 @@ from .commands.elements import handle as elements
 from .commands.patterns import handle as patterns
 from .commands.loads import handle as loads
 from .commands.analysis import handle as analysis
+from .commands.damping import handle as damping
 from .commands.recorders import handle as recorders
 
 
@@ -195,9 +196,9 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
         interp,
         context,
         callback[patterns],
-        ["::strut_begin_pattern", "::strut_end_pattern", "timeSeries"],
+        ["::strut_begin_pattern", "::strut_end_pattern", "timeSeries", "remove"],
     )
-    register_family(interp, context, callback[loads], ["load"])
+    register_family(interp, context, callback[loads], ["load", "eleLoad", "sp"])
     register_family(
         interp,
         context,
@@ -211,15 +212,26 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
             "test",
             "integrator",
             "analyze",
+            "wipeAnalysis",
+            "setTime",
+            "loadConst",
             "nodeDisp",
         ],
     )
+    register_family(interp, context, callback[damping], ["rayleigh", "region"])
     register_family(interp, context, callback[recorders], ["recorder"])
     var setup = """
         proc unknown {name args} {
             return -code error [format {invalid command name "%s"} $name]
         }
-        proc pattern {kind tag series body} {
+        proc pattern {kind args} {
+            if {$kind ne "Plain"} {
+                return [::strut_begin_pattern $kind {*}$args]
+            }
+            if {[llength $args] != 3} {
+                return -code error "pattern Plain expects tag series body"
+            }
+            lassign $args tag series body
             ::strut_begin_pattern $kind $tag $series
             try {
                 uplevel 1 $body
