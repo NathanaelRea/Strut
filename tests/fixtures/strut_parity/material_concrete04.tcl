@@ -7,7 +7,8 @@ fix 1 1 1
 fix 2 0 1
 
 uniaxialMaterial Elastic 2 360
-uniaxialMaterial Concrete04 3 5.0 0.002 0.006 4200 0.55 0.004 0.15
+if {![info exists concreteTension]} {set concreteTension {0.55 0.004 0.15}}
+uniaxialMaterial Concrete04 3 5.0 0.002 0.006 4200 {*}$concreteTension
 uniaxialMaterial Parallel 1 2 3
 element truss 1 1 2 1.0 1
 
