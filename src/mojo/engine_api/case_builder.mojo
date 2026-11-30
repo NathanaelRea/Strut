@@ -1,3 +1,4 @@
+from std.collections import Set
 from engine_api.builder.elements_state import ElementsState
 from engine_api.builder.materials_state import MaterialsState
 from engine_api.builder.patterns_state import PatternsState
@@ -15,6 +16,7 @@ struct CaseBuilder:
     var dimension: Int
     var nodes: Dict[Int, NodeInput]
     var transforms: Dict[Int, TransformInput]
+    var integrated_section_tags: Set[Int]
     var dofs: Int
 
     def __init__(out self):
@@ -26,6 +28,7 @@ struct CaseBuilder:
         self.dimension = 0
         self.nodes = {}
         self.transforms = {}
+        self.integrated_section_tags = Set[Int]()
         self.dofs = 0
 
 

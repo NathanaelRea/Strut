@@ -49,6 +49,25 @@ nDMaterial ASDConcrete3D 19 30000 .2 -Te {0 .0001 .001} -Ts {0 3 .2} -Ce 0 .001 
 nDMaterial PressureIndependMultiYield 20 3 2 10000 20000 10 .1
 nDMaterial FluidSolidPorous 22 3 20 10000
 nDMaterial FluidSolidPorous 21 3 20 20000 95
+nDMaterial BeamFiber 23 10
+nDMaterial PlaneStress 24 10
+section NDFiber 25 -GJ 100 {patch rect 23 2 2 -.2 -.1 .2 .1}
+""",
+        ),
+        (
+            2,
+            """
+nDMaterial ElasticIsotropic 10 30000 .2
+nDMaterial BeamFiber2d 11 10
+section WFSection2d 12 1 2 .1 1 .2 3 2
+section WSection2d 13 11 2 .1 1 .2 3 2 2 2 -nd .8
+section RCSection2d 14 1 1 1 2 1 .1 .01 .01 .005 4 2 3
+section Elliptical2 15 200 300 20 30 1 2 3
+section Elliptical 16 200 300 20 30 1 2 3 P Mz
+section Iso2spring 17 1e-10 1000 10 50 2000 2 100
+section Iso2spring 18 1e-10 1000 10 50 2000 2 100 4
+section NDFiber 19 -noCentroid {patch rect 11 2 1 -.2 -.1 .2 .1}
+section Fiber 9 {patch rect 1 2 1 -.2 -.1 .2 .1}
 """,
         ),
         (

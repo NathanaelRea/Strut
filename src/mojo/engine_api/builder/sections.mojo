@@ -1,7 +1,8 @@
 from engine_api.case_builder import CaseBuilder, require_builder
 from elements.beam_integration import BeamPointQuadrature
 from engine_api.builder.materials import add_elastic_material
-from solver.run_case.input_types import SectionInput, ShellLayerInput
+from solver.run_case.input_types import SectionInput, ShellLayerInput, FiberInput
+from sections.section_integration_2d import IntegratedFiber
 from .sections_state import FiberSectionState, insert_section_pool
 
 
@@ -113,6 +114,7 @@ def add_section(
     var section: SectionInput,
     fibers: FiberSectionState = FiberSectionState(),
     shell_layers: List[ShellLayerInput] = [],
+    integrated: Bool = False,
 ) raises:
     if builder.analysis_state.steps != 0:
         raise Error("unsupported section declaration after analyze")
@@ -134,20 +136,25 @@ def add_section(
                 "FiberSection3d",
             ]:
                 continue
-            section.fiber_patch_offset = min(
-                section.fiber_patch_offset, existing.fiber_patch_offset
-            )
-            section.fiber_layer_offset = min(
-                section.fiber_layer_offset, existing.fiber_layer_offset
-            )
-            existing.fiber_patch_offset += section.fiber_patch_count
-            existing.fiber_layer_offset += section.fiber_layer_count
+            if existing.id not in builder.integrated_section_tags:
+                section.fiber_patch_offset = min(
+                    section.fiber_patch_offset, existing.fiber_patch_offset
+                )
+                section.fiber_layer_offset = min(
+                    section.fiber_layer_offset, existing.fiber_layer_offset
+                )
+                existing.fiber_patch_offset += section.fiber_patch_count
+                existing.fiber_layer_offset += section.fiber_layer_count
             if existing.fiber_count:
                 section.fiber_offset = min(section.fiber_offset, existing.fiber_offset)
                 existing.fiber_offset += section.fiber_count
         insert_section_pool(builder.input.fiber_patches, fibers.patches, section.fiber_patch_offset)
         insert_section_pool(builder.input.fiber_layers, fibers.layers, section.fiber_layer_offset)
         insert_section_pool(builder.input.fibers, fibers.fibers, section.fiber_offset)
+        if integrated:
+            section.fiber_patch_offset = 0
+            section.fiber_layer_offset = 0
+            builder.integrated_section_tags.add(section.id)
     elif section.type == "LayeredShellSection":
         section.shell_layer_offset = len(builder.input.shell_layers)
         section.shell_layer_count = len(shell_layers)
@@ -207,3 +214,18 @@ def add_aggregator_section(mut builder: CaseBuilder, var section: SectionInput) 
         add_section(builder, clone, fibers)
         return
     add_section(builder, section)
+
+
+def add_integrated_fibers(
+    mut builder: CaseBuilder, var section: SectionInput, integrated: List[IntegratedFiber]
+) raises:
+    section.type = "FiberSection2d"
+    var fibers = FiberSectionState()
+    for item in integrated:
+        var fiber = FiberInput()
+        fiber.y = item.y
+        fiber.z = item.z
+        fiber.area = item.area
+        fiber.material = item.material
+        fibers.fibers.append(fiber)
+    add_section(builder, section^, fibers, integrated=True)

@@ -1,7 +1,15 @@
 from std.ffi import external_call
 from engine_api.case_builder import CaseBuilder
-from engine_api.builder.sections import add_section, add_aggregator_section, elastic_torsion
+from engine_api.builder.sections import (
+    add_section,
+    add_aggregator_section,
+    add_integrated_fibers,
+    elastic_torsion,
+)
 from engine_api.builder.sections_state import FiberSectionState
+from sections.elliptical import EllipticalDefinition
+from sections.iso2spring import Iso2springDefinition
+from sections.section_integration_2d import reinforced_concrete_fibers, wide_flange_fibers
 from solver.run_case.input_types import (
     SectionInput,
     ShellLayerInput,
@@ -13,6 +21,7 @@ from ..arguments import (
     Raw,
     Words,
     eval,
+    doubles,
     expect,
     integer,
     number,
@@ -22,6 +31,104 @@ from ..arguments import (
     result,
     word,
 )
+
+
+def elliptical_code(value: String) raises -> Int:
+    var names = ["P", "Vy", "Vz", "T", "My", "Mz"]
+    for i in range(len(names)):
+        if value == names[i]:
+            return i
+    raise Error("invalid Elliptical2 response code " + value)
+
+
+def wide_flange(
+    mut builder: CaseBuilder, var section: SectionInput, interp: Raw, n: Int, w: Words
+) raises:
+    require(builder.dimension == 2, "wide flange section model dimension")
+    expect(n >= 10, "wide flange section expects tag matTag d tw bf tf nfdw nftf")
+    var dimensions = doubles(interp, w, 4, 8)
+    var nfdw = integer(interp, w, 8)
+    var nftf = integer(interp, w, 9)
+    var nfbf = 1
+    var nftw = 1
+    var i = 10
+    if i + 1 < n and not word(w, i).startswith("-"):
+        nfbf = integer(interp, w, i)
+        nftw = integer(interp, w, i + 1)
+        i += 2
+    while i < n:
+        var option = word(w, i)
+        if option in ["-nd", "-GJ"]:
+            expect(i + 1 < n, "wide flange section missing " + option + " value")
+            i += 1
+            var value = number(interp, w, i)
+            if option == "-nd":
+                section.nd_fiber = True
+                section.nd_fiber_alpha = value
+        else:
+            require(False, "wide flange section option " + option)
+        i += 1
+    require(
+        nfdw > 0
+        and nftf > 0
+        and nfbf > 0
+        and nftw > 0
+        and dimensions[1] > 0.0
+        and dimensions[2] > 0.0
+        and dimensions[3] > 0.0
+        and dimensions[0] >= 2.0 * dimensions[3],
+        "wide flange section geometry or counts",
+    )
+    add_integrated_fibers(
+        builder,
+        section^,
+        wide_flange_fibers(
+            integer(interp, w, 3),
+            dimensions[0],
+            dimensions[1],
+            dimensions[2],
+            dimensions[3],
+            nfdw,
+            nftf,
+            nfbf,
+            nftw,
+        ),
+    )
+
+
+def reinforced_concrete(
+    mut builder: CaseBuilder, var section: SectionInput, interp: Raw, n: Int, w: Words
+) raises:
+    require(builder.dimension == 2, "reinforced concrete section model dimension")
+    expect(n >= 15, "RCSection2d expects material tags, geometry, reinforcement areas and counts")
+    require(n == 15, "RCSection2d trailing arguments")
+    var dimensions = doubles(interp, w, 6, 12)
+    section.h = dimensions[0]
+    require(
+        dimensions[2] >= 0.0
+        and dimensions[0] > 2.0 * dimensions[2]
+        and dimensions[1] >= 2.0 * dimensions[2]
+        and min(dimensions[3], min(dimensions[4], dimensions[5])) >= 0.0,
+        "RCSection2d geometry or reinforcement areas",
+    )
+    add_integrated_fibers(
+        builder,
+        section^,
+        reinforced_concrete_fibers(
+            integer(interp, w, 3),
+            integer(interp, w, 4),
+            integer(interp, w, 5),
+            dimensions[0],
+            dimensions[1],
+            dimensions[2],
+            dimensions[3],
+            dimensions[4],
+            dimensions[5],
+            integer(interp, w, 12),
+            integer(interp, w, 13),
+            integer(interp, w, 14),
+        ),
+    )
 
 
 def fiber_context(interp: Raw) -> Int:
@@ -161,13 +268,55 @@ def handle(
                 var ga = section.G * section.A
                 section.shear_rigidity_y = ga * number(interp, w, 9)
                 section.shear_rigidity_z = ga * number(interp, w, 10)
-    elif kind in ["Fiber", "fiberSec", "FiberThermal"]:
+    elif kind in ["WFSection2d", "WSection2d"]:
+        wide_flange(builder, section^, interp, n, w)
+        return
+    elif kind == "RCSection2d":
+        reinforced_concrete(builder, section^, interp, n, w)
+        return
+    elif kind in ["Elliptical", "Elliptical2"]:
+        expect(n >= 10, "Elliptical2 expects seven numeric parameters")
+        require(n in [10, 12], "Elliptical2 response code form")
+        var values = doubles(interp, w, 3, 10)
+        section.type = "Elliptical2"
+        section.elliptical = EllipticalDefinition(
+            values[0],
+            values[1],
+            values[2],
+            values[3],
+            values[4],
+            values[5],
+            values[6],
+            elliptical_code(word(w, 10)) if n == 12 else 5,
+            elliptical_code(word(w, 11)) if n == 12 else 1,
+        )
+    elif kind == "Iso2spring":
+        expect(n >= 10, "Iso2spring expects tol k1 Fy k2 kv hb Pe ?Po?")
+        require(n <= 11, "Iso2spring trailing arguments")
+        var values = doubles(interp, w, 3, 10)
+        section.iso2spring = Iso2springDefinition(
+            values[0],
+            values[1],
+            values[2],
+            values[3],
+            values[4],
+            values[5],
+            values[6],
+            optional_number(interp, w, n, 10, 0.0),
+        )
+    elif kind in ["Fiber", "fiberSec", "FiberThermal", "NDFiber"]:
         expect(n >= 4 and builder.dimension > 0, "section Fiber expects a model, tag and body")
         expect(kind != "FiberThermal" or builder.dimension == 2, "FiberThermal requires a 2D model")
         section.type = "FiberSection3d" if builder.dimension == 3 else "FiberSection2d"
+        section.nd_fiber = kind == "NDFiber"
         var i = 3
+        var has_torsion = False
         while i < n - 1:
             var option = word(w, i)
+            if section.nd_fiber and option == "-noCentroid":
+                section.nd_fiber_alpha = 0.0
+                i += 1
+                continue
             require(
                 option == "-GJ" or (option == "-torsion" and builder.dimension == 3),
                 "Fiber section option " + option,
@@ -176,10 +325,15 @@ def handle(
             var gj = number(interp, w, i + 1) if option == "-GJ" else elastic_torsion(
                 builder, integer(interp, w, i + 1)
             )
-            if builder.dimension == 3:
+            has_torsion = True
+            if builder.dimension == 3 and not section.nd_fiber:
                 section.G = gj
                 section.J = 1.0
             i += 2
+        require(
+            not section.nd_fiber or builder.dimension != 3 or has_torsion,
+            "3D NDFiber without a torsion definition",
+        )
         var fibers = read_fiber_body(interp, word(w, i))
         add_section(builder, section, fibers)
         return

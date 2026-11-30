@@ -409,8 +409,8 @@ def handle(
         material.fc = number(interp, w, 5)
         material.ft = number(interp, w, 6)
         material.Es = number(interp, w, 7)
-    elif kind == "PlateFiber":
-        expect(n == 4, "PlateFiber material expects tag matTag")
+    elif kind in ["PlateFiber", "PlaneStress", "BeamFiber", "BeamFiber2d"]:
+        expect(n == 4, kind + " material expects tag matTag")
         material.base_material = integer(interp, w, 3)
     elif kind in ["PlateFromPlaneStress", "PlateFromPlaneStressMaterial"]:
         expect(n == 5, "PlateFromPlaneStress expects tag matTag gmod")
