@@ -24,6 +24,8 @@ from solver_runner import find_solver
         "analysis Static # trailing comment\nanalyze 2",
         "recorder Node -file late.out -node 2 -dof 2 disp\nrecord\nanalyze 2",
         "set value [nodeDisp 2 2]\nanalyze 2",
+        "integrator DisplacementControl 2 2 .125\nset u 0\nwhile {$u < .25} {\n"
+        "    analyze 1\n    set u [nodeDisp 2 2]\n}",
         "test NormDispIncr 1e-8 15\nanalyze 2",
         "setTime 3.25\nanalyze 2",
         "InitialStateAnalysis on\nanalyze 2\nInitialStateAnalysis off\nanalyze 2",
@@ -69,27 +71,39 @@ analyze 1
     assert_case_input_matches(solver, entry, dump)
 
 
-def test_sourced_step_retry_requests_fallback(tmp_path):
+def test_sourced_step_retry(tmp_path):
     entry = tmp_path / "entry.tcl"
     entry.write_text("source child.tcl\n")
     (tmp_path / "child.tcl").write_text(
         """model basic -ndm 2 -ndf 3
+node 1 0 0
+node 2 1 0
+fix 1 1 1 1
+geomTransf Linear 1
+element elasticBeamColumn 1 1 2 2 10000 0.5 1
+timeSeries Linear 1
+pattern Plain 1 1 {load 2 0 -1 0}
+integrator LoadControl .25
+test NormDispIncr 1e-12 5
 analysis Static
 set ok [analyze 1]
 if {$ok != 0} {
     algorithm ModifiedNewton
+    test NormDispIncr 1e-10 15
     set ok [analyze 1]
+    if {$ok != 0} {
+        algorithm NewtonLineSearch
+        set ok [analyze 1]
+    }
 }
 """
     )
+    solver = find_solver(ROOT)
     dump = tmp_path / "native.txt"
-    result = subprocess.run(
-        [find_solver(ROOT), "--input-tcl", entry, "--dump-case-input", dump],
-        capture_output=True,
-        text=True,
+    subprocess.run(
+        [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert result.returncode == 78
-    assert "analyze with a Tcl step retry" in result.stderr
+    assert_case_input_matches(solver, entry, dump)
 
 
 @pytest.mark.parametrize(

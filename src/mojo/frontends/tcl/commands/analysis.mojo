@@ -9,12 +9,14 @@ from solver.run_case.input_types import (
     SolverAttemptInput,
     analysis_algorithm_tag,
     integrator_type_tag,
+    nonlinear_test_type_tag,
 )
 from solver.run_case.nonlinear_line_search import LineSearchKind
 from solver.run_case.nonlinear_acceleration import HallMethod, NewtonTangent
 from tag_types import AnalysisAlgorithmTag, IntegratorTypeTag
 from std.math import isfinite
 from engine_api.case_builder import CaseBuilder
+from ..retry_parser import STEP_RETRY_PARSER
 from engine_api.builder.modal import set_modal_damping, solve_eigen
 from solver.run_case.input_types import canonical_analysis_system_name, constraint_handler_tag
 from solver.run_case.nonlinear_convergence import ConvergenceTestOptions
@@ -30,6 +32,7 @@ from ..arguments import (
     result,
     result_string,
     optional_integer,
+    list_items,
     optional_number,
 )
 from engine_api.builder.analysis import (
@@ -111,43 +114,7 @@ def handle(
         s.analysis_state.transient_analysis = kind == "Transient"
         s.analysis_state.eigen_initialized_transient = False
     elif command == "test":
-        expect(n >= 2, "test type is required")
-        var kind = word(w, 1)
-        var combined = kind in ["NormDispAndUnbalance", "NormDispOrUnbalance"]
-        var absolute = kind in ["NormUnbalance", "NormDispIncr", "EnergyIncr"]
-        var fixed = kind == "FixedNumIter"
-        require(
-            combined
-            or absolute
-            or fixed
-            or kind
-            in [
-                "RelativeNormDispIncr",
-                "RelativeNormUnbalance",
-                "RelativeEnergyIncr",
-                "RelativeTotalNormDispIncr",
-            ],
-            "test " + kind,
-        )
-        var end = 5 if combined else (3 if fixed else 4)
-        require(end <= n <= end + 3, "test " + kind + " argument form")
-        var tolerance = 0.0 if fixed else number(interp, w, 2)
-        var max_iterations = integer(interp, w, end - 1)
-        require(
-            max_iterations > 0 and (fixed or tolerance != 0.0),
-            "test " + kind + " requires positive maxIters and nonzero tolerance",
-        )
-        var options = ConvergenceTestOptions(
-            optional_integer(interp, w, n, end + 1, 2),
-            optional_integer(interp, w, n, end, 0),
-        )
-        if combined:
-            options.unbalance_tol = number(interp, w, 3)
-            options.max_incr = optional_integer(interp, w, n, end + 2, -1)
-        elif n == end + 3:
-            var max_tol = number(interp, w, end + 2)
-            if absolute:
-                options.max_tol = max_tol
+        var (kind, tolerance, max_iterations, options) = _test(interp, n, w)
         s.analysis_state.test_type = kind
         s.analysis_state.test_options = options
         s.analysis_state.tolerance = tolerance
@@ -250,24 +217,14 @@ def handle(
         var dt: Optional[Float64] = None
         if n == 3:
             dt = number(interp, w, 2)
-        _require_no_step_retry(interp)
-        if s.analysis_state.integrator and (
-            s.analysis_state.integrator.value().integrator_tag
-            == IntegratorTypeTag.DisplacementControl
-        ):
-            require(
-                eval(
-                    interp,
-                    """
-                expr { [dict exists [info frame -1] cmd]
-                    && [string match {while *nodeDisp*} [dict get [info frame -1] cmd]] }
-            """,
-                )
-                == 0,
-                "displacement-controlled analyze context",
-            )
-            require(result_string(interp) == "0", "analyze in a displacement-controlled Tcl loop")
-        analyze(s, integer(interp, w, 1), dt)
+        var steps = integer(interp, w, 1)
+        var retry = _step_retry(s, interp, n, w, steps)
+        var limit: Optional[Float64] = None
+        if steps == 1 and s.analysis_state.integrator:
+            var integrator = s.analysis_state.integrator.value()
+            if integrator.integrator_tag == IntegratorTypeTag.DisplacementControl:
+                limit = _displacement_limit(interp, integrator)
+        analyze(s, steps, dt, retry[0], retry[1], limit)
         result(interp, "0")
     elif command == "nodeDisp":
         expect(n >= 2 and s.dimension > 0, "nodeDisp expects a node id")
@@ -284,30 +241,245 @@ def handle(
             result(interp, values)
 
 
-def _require_no_step_retry(interp: Raw) raises:
-    # Inspect the original Tcl because returning zero skips the retry body.
-    var proc_body = """
-        if {[dict exists [info frame -1] proc]} {
-            info body [dict get [info frame -1] proc]
-        }
-    """
-    require(eval(interp, proc_body) == 0, "analyze procedure context")
-    var source = result_string(interp)
-    require(eval(interp, "info script") == 0, "analyze script context")
+def _test(
+    interp: Raw, n: Int, w: Words
+) raises -> Tuple[String, Float64, Int, ConvergenceTestOptions]:
+    expect(n >= 2, "test type is required")
+    var kind = word(w, 1)
+    var combined = kind in ["NormDispAndUnbalance", "NormDispOrUnbalance"]
+    var absolute = kind in ["NormUnbalance", "NormDispIncr", "EnergyIncr"]
+    var fixed = kind == "FixedNumIter"
+    require(
+        combined
+        or absolute
+        or fixed
+        or kind
+        in [
+            "RelativeNormDispIncr",
+            "RelativeNormUnbalance",
+            "RelativeEnergyIncr",
+            "RelativeTotalNormDispIncr",
+        ],
+        "test " + kind,
+    )
+    var end = 5 if combined else (3 if fixed else 4)
+    require(end <= n <= end + 3, "test " + kind + " argument form")
+    var tolerance = 0.0 if fixed else number(interp, w, 2)
+    var max_iterations = integer(interp, w, end - 1)
+    require(
+        max_iterations > 0 and (fixed or tolerance != 0.0),
+        "test " + kind + " requires positive maxIters and nonzero tolerance",
+    )
+    var options = ConvergenceTestOptions(
+        optional_integer(interp, w, n, end + 1, 2),
+        optional_integer(interp, w, n, end, 0),
+    )
+    if combined:
+        options.unbalance_tol = number(interp, w, 3)
+        options.max_incr = optional_integer(interp, w, n, end + 2, -1)
+    elif n == end + 3:
+        var max_tol = number(interp, w, end + 2)
+        if absolute:
+            options.max_tol = max_tol
+    return (kind, tolerance, max_iterations, options)
+
+
+def _set_retry_variable(interp: Raw, var name: String, value: Raw) raises:
+    var key = name.as_c_string_span()
+    var written = external_call["Tcl_SetVar2Ex", Int](interp, key.ptr(), Int(0), value, Int32(0))
+    require(written != 0, "analyze retry context")
+
+
+def _step_retry(
+    s: CaseBuilder, interp: Raw, n: Int, w: Words, steps: Int
+) raises -> Tuple[List[SolverAttemptInput], Optional[Tuple[Float64, Int]]]:
+    # The batch interpreter reports success. Inspect the branch that would
+    # handle a failed step so the engine can try it at the actual failure.
+    var no_continuation: Optional[Tuple[Float64, Int]] = None
+    require(
+        eval(
+            interp,
+            """
+            set ::strut_retry_frame [info frame -1]
+            if {[dict exists $::strut_retry_frame file]} {
+                dict get $::strut_retry_frame file
+            } else {
+                info script
+            }
+        """,
+        )
+        == 0,
+        "analyze script context",
+    )
     var path = result_string(interp)
+    var source = String()
     if path != "":
         try:
-            source += "\n" + Path(path).read_text()
+            source = Path(path).read_text()
         except:
             require(False, "analyze with unreadable source " + path)
+    else:
+        require(
+            eval(
+                interp,
+                """
+                if {[dict exists $::strut_retry_frame proc]} {
+                    info body [dict get $::strut_retry_frame proc]
+                }
+            """,
+            )
+            == 0,
+            "analyze procedure context",
+        )
+        source = result_string(interp)
     var retry = String(
         "set\\s+(\\w+)\\s+\\[\\s*analyze\\s+[^\\]]+\\]"
         ".*if\\s+\\{\\s*\\$\\1\\s*!=\\s*0\\s*\\}.*\\[\\s*analyze\\s+"
     )
+    var source_bytes = source.as_c_string_span()
+    var retry_bytes = retry.as_c_string_span()
     var matches = external_call["Tcl_RegExpMatch", Int32](
-        interp, source.as_c_string_span().ptr(), retry.as_c_string_span().ptr()
+        interp, source_bytes.ptr(), retry_bytes.ptr()
     )
-    require(matches == 0, "analyze with a Tcl step retry")
+    if matches == 0:
+        return (List[SolverAttemptInput](), no_continuation)
+    require(matches == 1 and eval(interp, STEP_RETRY_PARSER) == 0, "analyze retry parser")
+    _set_retry_variable(
+        interp,
+        "::strut_retry::source",
+        external_call["Tcl_NewStringObj", Raw](source_bytes.ptr(), source.byte_length()),
+    )
+    _set_retry_variable(
+        interp,
+        "::strut_retry::args",
+        external_call["Tcl_NewListObj", Raw](n - 1, w.unsafe_offset(1)),
+    )
+    var frame3d = "1" if s.dimension == 3 else "0"
+    var inspect = String(
+        "::strut_retry::policy $::strut_retry::source [dict get $::strut_retry_frame line] ",
+        "$::strut_retry::args ",
+        frame3d,
+        " [info level]",
+    )
+    require(
+        eval(interp, inspect^) == 0,
+        "analyze with unsupported Tcl step retry: " + result_string(interp),
+    )
+    var object = external_call["Tcl_GetObjResult", Raw](interp)
+    var count: Int = 0
+    var policy = w
+    require(
+        external_call["Tcl_ListObjGetElements", Int32](
+            interp, object, Pointer(to=count), Pointer(to=policy)
+        )
+        == 0,
+        "analyze retry policy",
+    )
+    var attempts: List[SolverAttemptInput] = []
+    if count == 0:
+        return (attempts^, no_continuation)
+    var continue_steps = integer(interp, policy, 0) == 1
+    var (len_attempts, attempt_items) = list_items(interp, policy, 1)
+    for i in range(len_attempts):
+        var (_, words) = list_items(interp, attempt_items, i)
+        var (algorithm_count, algorithm_words) = list_items(interp, words, 0)
+        var attempt = _algorithm(interp, algorithm_count, algorithm_words)
+        attempt.test_type = s.analysis_state.test_type
+        attempt.test_type_tag = nonlinear_test_type_tag(attempt.test_type)
+        attempt.tol = s.analysis_state.tolerance
+        attempt.max_iters = s.analysis_state.max_iterations
+        attempt.test_options = s.analysis_state.test_options
+        var (test_count, test_words) = list_items(interp, words, 1)
+        if test_count > 0:
+            var (kind, tolerance, max_iterations, options) = _test(interp, test_count, test_words)
+            var option_start = 5 if kind in ["NormDispAndUnbalance", "NormDispOrUnbalance"] else (
+                3 if kind == "FixedNumIter" else 4
+            )
+            if kind == attempt.test_type:
+                if options.print_flag == 0:
+                    options.print_flag = attempt.test_options.print_flag
+                if test_count <= option_start + 1:
+                    options.norm_type = attempt.test_options.norm_type
+                if test_count < option_start + 3:
+                    options.max_tol = attempt.test_options.max_tol
+                    options.max_incr = attempt.test_options.max_incr
+            attempt.test_type = kind
+            attempt.test_type_tag = nonlinear_test_type_tag(kind)
+            attempt.tol = tolerance
+            attempt.max_iters = max_iterations
+            attempt.test_options = options
+        attempts.append(attempt)
+    if len(attempts) > 0 and continue_steps and s.analysis_state.static_analysis:
+        var target = 0.0
+        var max_steps = 0
+        var integrator = s.analysis_state.integrator.value()
+        if integrator.integrator_tag == IntegratorTypeTag.DisplacementControl:
+            target = abs(Float64(steps) * integrator.integrator_du)
+            if eval(interp, "set Dmax") == 0:
+                try:
+                    target = abs(Float64(result_string(interp)))
+                except:
+                    pass
+            if target > 0.0 and integrator.integrator_du != 0.0:
+                max_steps = Int(target / abs(integrator.integrator_du)) + 2
+        if max_steps <= 500:
+            return (attempts^, Optional(Tuple(target, max_steps)))
+    return (attempts^, no_continuation)
+
+
+def _displacement_limit(interp: Raw, integrator: AnalysisInput) raises -> Optional[Float64]:
+    var outer = String()
+    if eval(interp, "dict get [info frame -2] cmd") == 0:
+        outer = result_string(interp)
+    if not outer.startswith("while "):
+        # Tcl can inline a sourced loop and omit its frame.
+        if eval(interp, "dict get $::strut_retry_frame file") != 0:
+            return None
+        var path = result_string(interp)
+        var source = Path(path).read_text()
+        if "while " not in source or "nodeDisp" not in source:
+            return None
+        require(eval(interp, STEP_RETRY_PARSER) == 0, "displacement loop parser")
+        var source_bytes = source.as_c_string_span()
+        _set_retry_variable(
+            interp,
+            "::strut_retry::source",
+            external_call["Tcl_NewStringObj", Raw](source_bytes.ptr(), source.byte_length()),
+        )
+        require(
+            eval(
+                interp,
+                """
+            ::strut_retry::enclosing_loop $::strut_retry::source [dict get $::strut_retry_frame line]
+        """,
+            )
+            == 0,
+            "displacement loop source",
+        )
+        outer = result_string(interp)
+    if not outer.startswith("while ") or "nodeDisp" not in outer:
+        return None
+    require(eval(interp, STEP_RETRY_PARSER) == 0, "displacement loop parser")
+    var bytes = outer.as_c_string_span()
+    _set_retry_variable(
+        interp,
+        "::strut_retry::outer",
+        external_call["Tcl_NewStringObj", Raw](bytes.ptr(), outer.byte_length()),
+    )
+    var inspect = String(
+        "::strut_retry::displacement_limit $::strut_retry::outer ",
+        integrator.integrator_node,
+        " ",
+        integrator.integrator_dof,
+        " ",
+        "1" if integrator.integrator_du > 0.0 else "0",
+        " [info level]",
+    )
+    require(eval(interp, inspect^) == 0, "displacement loop condition")
+    var limit = result_string(interp)
+    if limit == "":
+        return None
+    return Float64(limit)
 
 
 def _algorithm(interp: Raw, n: Int, w: Words) raises -> SolverAttemptInput:

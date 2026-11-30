@@ -23,12 +23,20 @@ from engine_api.builder.patterns import finish_series, stage_plain_patterns
 from solver.run_case.input_types import PatternInput
 
 
-def analyze(mut self: CaseBuilder, steps: Int, dt: Optional[Float64] = None) raises:
+def analyze(
+    mut self: CaseBuilder,
+    steps: Int,
+    dt: Optional[Float64] = None,
+    retries: List[SolverAttemptInput] = [],
+    continuation: Optional[Tuple[Float64, Int]] = None,
+    displacement_limit: Optional[Float64] = None,
+) raises:
     require_builder(steps > 0)
     var attempt = self.analysis_state.algorithm
     var stage = StageInput()
     require_builder(Bool(self.analysis_state.integrator))
     stage.analysis = self.analysis_state.integrator.value()
+    stage.analysis.displacement_limit = displacement_limit
     var integrator_tag = stage.analysis.integrator_tag
     if self.analysis_state.transient_analysis:
         require_builder(Bool(dt) and not self.analysis_state.static_integrator)
@@ -143,13 +151,24 @@ def analyze(mut self: CaseBuilder, steps: Int, dt: Optional[Float64] = None) rai
     stage.analysis.test_options = self.analysis_state.test_options
     stage.analysis.tol = self.analysis_state.tolerance
     stage.analysis.max_iters = self.analysis_state.max_iterations
-    stage.analysis.solver_chain_count = 1
+    stage.analysis.solver_chain_count = 1 + len(retries)
+    stage.analysis.has_solver_chain_override = len(retries) > 0
+    if continuation:
+        var (target, max_steps) = continuation.value()
+        stage.analysis.step_retry_enabled = True
+        stage.analysis.step_retry_continue_after_failure = True
+        stage.analysis.step_retry_continue_target_disp = target
+        stage.analysis.step_retry_continue_max_steps = max_steps
+        if integrator_tag == IntegratorTypeTag.DisplacementControl:
+            stage.analysis.integrator_max_cutbacks = 0
     attempt.test_type = stage.analysis.test_type
     attempt.test_type_tag = stage.analysis.test_type_tag
     attempt.test_options = stage.analysis.test_options
     attempt.tol = stage.analysis.tol
     attempt.max_iters = stage.analysis.max_iters
     stage.analysis_solver_chain_pool.append(attempt)
+    for retry in retries:
+        stage.analysis_solver_chain_pool.append(retry)
     stage.sample_before = self.analysis_state.pending_samples.copy()
     stage.material_stages = self.analysis_state.material_stages.copy()
     stage.permeability_updates = self.analysis_state.permeability_updates.copy()
