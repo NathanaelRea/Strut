@@ -2,10 +2,12 @@
   "name": "opensees_example_ex8_genericframe3d_analyze_dynamic_eq_bidirect",
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_8_generic_3d_frame_nstory_nbayx_nbayz_reinforced_concrete_section_steel_w_section/Ex8.genericFrame3D.analyze.Dynamic.EQ.bidirect.tcl",
   "tcl_source_version": "3.7.1",
-  "enabled": false,
+  "enabled": true,
   "source_files": [
     "Ex8.genericFrame3D.build.RCsec.tcl",
     "Ex8.genericFrame3D.analyze.Dynamic.EQ.bidirect.tcl"
   ],
-  "disabled_reason": "Both engines record 1010 rows at the original convergence tolerances. The first top-node mismatch is node 30303, step 22, DOF 3, absolute error 1.279e-9. Peak top-node DOF 1 error is 1.818e-7. Haswell response parity fails at 1e-3. The first strict mismatch is at recorder row 11, and the largest peak-normalized error is 0.00101723 (DefoEle1sec1_ele20100_sec1.out, backbone)."
+  "parity_mode": "response",
+  "strict_until_step": 10,
+  "parity_mode_reason": "Changing OpenSees from RCM to Plain changes section 1 torque by up to 4.27e-07. The first strict mismatch against the pinned Haswell reference is at row 11. The largest normalized response error is 1.1338e-05 (RBase_node10103.out, running maximum), including fiber stress and strain histories."
 }

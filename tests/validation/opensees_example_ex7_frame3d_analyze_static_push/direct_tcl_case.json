@@ -2,10 +2,12 @@
   "name": "opensees_example_ex7_frame3d_analyze_static_push",
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_7_3d_frame_3_story_3_bayx_3_bayz_reinforced_concrete_section_steel_w_section/Ex7.Frame3D.analyze.Static.Push.tcl",
   "tcl_source_version": "3.7.1",
-  "enabled": false,
+  "enabled": true,
   "source_files": [
     "Ex7.Frame3D.build.RCsec.tcl",
     "Ex7.Frame3D.analyze.Static.Push.tcl"
   ],
-  "disabled_reason": "Both engines use finite Penalty constraints and commit all 110 steps in batch and live Tcl. Strut now completes the second live analyze call (100 lateral steps). The final element 1111 section 1 torque is -3.324563e-3 in OpenSees and 8.216778e-8 in Strut's batch run. Changing only the OpenSees linear system to FullGeneral moves its torque to 5.798734e-3 with identical analyze statuses. The node 111 DOF 3 reaction also fails strict comparison. Haswell response parity fails at 1e-3. The first strict mismatch is at recorder row 11, and the largest peak-normalized error is 13246.6 (ForceEle1sec1_ele1111_sec1.out, backbone)."
+  "parity_mode": "response",
+  "strict_until_step": 10,
+  "parity_mode_reason": "Changing OpenSees from BandGeneral to FullGeneral changes section 1 torque by up to 0.0160594. The first strict mismatch against the pinned Haswell reference is at row 11. The largest normalized response error is 5.69379e-07 (ForceEle1sec1_ele1111_sec1.out, backbone), including fiber stress and strain histories."
 }
