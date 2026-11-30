@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from collections import Counter
@@ -57,20 +58,120 @@ def assert_case_input_matches(solver: Path, entry: Path, native_dump: Path) -> N
         )
 
 
+# Each run uses a fresh staged bundle. Suppressing a failing command lets the
+# interpreter report later failures along the execution path it can still reach.
+_BLOCKER_PREFIX = "STRUT_TCL_BLOCKER "
+_BLOCKER_WRAPPER = r"""
+namespace eval ::strut_report {}
+foreach name [info commands ::*] {
+    set tail [namespace tail $name]
+    if {$tail ni {@COMMANDS@}} {continue}
+    rename $name ::strut_report::native_$tail
+    proc $name {args} [format {
+        set command %s
+        set saved ::strut_report::wrapper_[namespace tail $command]
+        set native ::strut_report::native_[namespace tail $command]
+        rename $command $saved
+        rename $native $command
+        try {
+            set code [catch {uplevel 1 [list $command {*}$args]} value options]
+        } finally {
+            rename $command $native
+            rename $saved $command
+        }
+        if {$code} {
+            if {[regexp {^([^:]+): unsupported (.*)$} $value]} {
+                chan puts stderr "STRUT_TCL_BLOCKER $value"
+                return 0
+            }
+            # An earlier skipped operation can leave the native builder
+            # without the domain or analysis state this command requires.
+            if {[regexp {^(load: load (expects a node inside pattern Plain|node not found)|analyze: (static analysis requires an integrator|analysis type must be set before analyze)|fix: node -?[0-9]+ not found)$} $value]} {
+                return 0
+            }
+            return -options $options $value
+        }
+        return $value
+    } $name]
+}
+if {[catch {source [file join [file dirname [info script]] @ENTRY@]} message options]} {
+    chan puts stderr "STRUT_TCL_BLOCKER_STOP $message"
+    return -options $options $message
+}
+"""
+
+
+def trace_blockers(solver: Path, entry: Path, dump: Path) -> tuple[list[str], str]:
+    registrations = (ROOT / "src/mojo/frontends/tcl/__init__.mojo").read_text()
+    inventory = registrations.split("# Family registrations", 1)[1].split(
+        "var setup", 1
+    )[0]
+    names = sorted(set(re.findall(r'"([:\w]+)"', inventory)))
+    names.extend(["strut_begin_pattern", "strut_end_pattern"])
+    wrapper = entry.with_name("__strut_blocker_report.tcl")
+    # Encode the filename as UTF-8 hex to avoid Tcl substitutions.
+    entry_expr = (
+        f"[encoding convertfrom utf-8 [binary decode hex {entry.name.encode().hex()}]]"
+    )
+    wrapper.write_text(
+        _BLOCKER_WRAPPER.replace(
+            "@COMMANDS@", " ".join(n.removeprefix("::") for n in names)
+        ).replace("@ENTRY@", entry_expr)
+    )
+    timeout = 10
+    try:
+        proc = subprocess.run(
+            [solver, "--input-tcl", wrapper, "--dump-case-input", dump],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        messages = proc.stderr.splitlines()
+        diagnostic_timeout = ""
+    except subprocess.TimeoutExpired as error:
+        messages = (error.stderr or b"").decode(errors="replace").splitlines()
+        diagnostic_timeout = f"trace exceeded {timeout} seconds"
+    blockers = list(
+        dict.fromkeys(
+            message.removeprefix(_BLOCKER_PREFIX)
+            for message in messages
+            if message.startswith(_BLOCKER_PREFIX)
+        )
+    )
+    stopped = next(
+        (
+            message.removeprefix("STRUT_TCL_BLOCKER_STOP ")
+            for message in messages
+            if message.startswith("STRUT_TCL_BLOCKER_STOP ")
+        ),
+        diagnostic_timeout,
+    )
+    return blockers, stopped
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="compare supported cases")
+    parser.add_argument(
+        "--all-blockers",
+        action="store_true",
+        help="continue past unsupported calls and summarize reachable blockers",
+    )
     args = parser.parse_args()
     solver = find_solver(ROOT)
     counts: Counter[str] = Counter()
     reasons: Counter[str] = Counter()
     mismatches: list[str] = []
+    blocker_counts: Counter[str] = Counter()
     for manifest in sorted((ROOT / "tests/validation").glob("*/direct_tcl_case.json")):
         data = json.loads(manifest.read_text())
         if not data.get("enabled", True):
             continue
         name = data.get("name", manifest.parent.name)
         reason = ""
+        blockers: list[str] = []
+        stopped = ""
         with TemporaryDirectory(prefix="strut-tcl-coverage-") as temp:
             directory = Path(temp)
             dump = directory / "native.txt"
@@ -86,6 +187,7 @@ def main() -> None:
                 else:
                     proc = subprocess.run(
                         [solver, "--input-tcl", entry, "--dump-case-input", dump],
+                        check=False,
                         capture_output=True,
                         text=True,
                     )
@@ -94,6 +196,11 @@ def main() -> None:
                         reason = proc.stderr.strip().removeprefix(
                             "native Tcl fallback: "
                         )
+                        if args.all_blockers:
+                            blockers, stopped = trace_blockers(
+                                solver, entry, directory / "blockers.txt"
+                            )
+                            blockers = list(dict.fromkeys([reason, *blockers]))
                     elif proc.returncode != 0:
                         result, reason = "error", proc.stderr.strip()
                     else:
@@ -115,7 +222,20 @@ def main() -> None:
         if result == "fallback":
             reasons[reason.split(":")[0]] += 1
         print(f"{name}\t{result}\t{reason}")
+        if args.all_blockers:
+            commands = {blocker.split(":", 1)[0] for blocker in blockers}
+            blocker_counts.update(commands)
+            for blocker in blockers:
+                print(f"\t{blocker}")
+            if stopped:
+                print(f"\tDiagnostic stopped: {stopped}")
     print(f"Totals {dict(counts)}")
+    if args.all_blockers:
+        print("Command\tCases with blockers")
+        for command, count in sorted(
+            blocker_counts.items(), key=lambda row: (-row[1], row[0])
+        ):
+            print(f"{command}\t{count}")
     print(f"Top reasons {reasons.most_common(10)}")
     if mismatches:
         raise SystemExit(
