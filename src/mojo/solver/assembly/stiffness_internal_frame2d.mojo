@@ -32,12 +32,12 @@ from solver.assembly.frame2d_scratch import (
 from solver.assembly.parallel_elements import ParallelElementWork
 from solver.assembly.stiffness_internal_shared import (
     _beam_integration_name_from_tag,
-    _dot_row_simd,
+    _dot_row,
     _elem_dof,
     _geom_transf_name_from_tag,
     _profile_scope_close,
     _profile_scope_open,
-    _scatter_add_and_dot_row_simd,
+    _scatter_add_and_dot_row,
     _scatter_add_row,
 )
 from solver.profile import (
@@ -507,7 +507,7 @@ def _assemble_frame2d_native_soa_indices[
                 else:
                     for a in range(6):
                         F_int[dof_map6[a]] += (
-                            _dot_row_simd(k_flat, dof_map6, u, 6, a * 6) - f_load_global[a]
+                            _dot_row(k_flat, dof_map6, u, 6, a * 6) - f_load_global[a]
                         )
             if runtime_metrics.enabled:
                 _profile_metrics_note_element_timing(
@@ -582,7 +582,7 @@ def _assemble_frame2d_native_soa_indices[
                 abort("forceBeamColumn2d/dispBeamColumn2d supports geomTransf Linear or PDelta")
             f_global.resize(6, 0.0)
             for a in range(6):
-                f_global[a] = _dot_row_simd(k_global[a], dof_map6, u, 6)
+                f_global[a] = _dot_row(k_global[a], dof_map6, u, 6)
             backend.add_element_matrix(e, elem_free_pool, free_offset, 6, k_global)
             for a in range(6):
                 F_int[dof_map6[a]] += f_global[a] - f_load_global[a]
@@ -818,7 +818,7 @@ def _assemble_frame2d_soa_indices(
                 for a in range(6):
                     var Aidx = dof_map6[a]
                     F_int[Aidx] += (
-                        _scatter_add_and_dot_row_simd(K, Aidx, k_global[a], dof_map6, u, 6)
+                        _scatter_add_and_dot_row(K, Aidx, k_global[a], dof_map6, u, 6)
                         - f_load_global[a]
                     )
             if runtime_metrics.enabled:
@@ -1178,7 +1178,7 @@ def _assemble_frame2d_element(
             for a in range(6):
                 var Aidx = dof_map6[a]
                 F_int[Aidx] += (
-                    _scatter_add_and_dot_row_simd(K, Aidx, k_global[a], dof_map6, u, 6)
+                    _scatter_add_and_dot_row(K, Aidx, k_global[a], dof_map6, u, 6)
                     - f_load_global[a]
                 )
         return

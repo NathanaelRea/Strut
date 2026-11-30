@@ -206,7 +206,10 @@ def vectorize_contiguous_binary_map_reduce_float64_simd[
     def reduce_values[width: Int](i: Int) {ref}:
         var lhs_vec = load_float64_ptr_contiguous_simd[width](lhs_ptr, lhs_offset + i)
         var rhs_vec = load_float64_ptr_contiguous_simd[width](rhs_ptr, rhs_offset + i)
-        sum += ((lhs_vec * rhs_vec) * SIMD[DType.float64, width](factor_value)).reduce_add()
+        var products = (lhs_vec * rhs_vec) * SIMD[DType.float64, width](factor_value)
+        # Match OpenSees Vector::operator^ and Vector::Norm in index order.
+        comptime for lane in range(width):
+            sum += products[lane]
 
     vectorize[simd_width](count, reduce_values)
     return sum

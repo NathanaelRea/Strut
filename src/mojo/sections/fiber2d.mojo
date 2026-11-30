@@ -1493,11 +1493,14 @@ def _fiber_section2d_accumulate_concrete02_response_simd[
 ):
     var fs_vec = sig_t * area_vec
     var ks_vec = tangent_t * area_vec
-    axial_force += fs_vec.reduce_add()
-    moment_z += (-fs_vec * y_vec).reduce_add()
-    k11 += ks_vec.reduce_add()
-    k12 += (-ks_vec * y_vec).reduce_add()
-    k22 += (ks_vec * y_vec * y_vec).reduce_add()
+    comptime for lane in range(width):
+        var y = -y_vec[lane]
+        var ks = ks_vec[lane]
+        axial_force += fs_vec[lane]
+        moment_z += fs_vec[lane] * y
+        k11 += ks
+        k12 += ks * y
+        k22 += ks * y * y
 
 
 @always_inline
@@ -1760,11 +1763,14 @@ def _fiber_section2d_accumulate_steel02_response_simd[
 ):
     var fs_vec = sig_t * area_vec
     var ks_vec = tangent_t * area_vec
-    axial_force += fs_vec.reduce_add()
-    moment_z += (-fs_vec * y_vec).reduce_add()
-    k11 += ks_vec.reduce_add()
-    k12 += (-ks_vec * y_vec).reduce_add()
-    k22 += (ks_vec * y_vec * y_vec).reduce_add()
+    comptime for lane in range(width):
+        var y = -y_vec[lane]
+        var ks = ks_vec[lane]
+        axial_force += fs_vec[lane]
+        moment_z += fs_vec[lane] * y
+        k11 += ks
+        k12 += ks * y
+        k22 += ks * y * y
 
 
 @always_inline
@@ -2928,11 +2934,14 @@ def _fiber_section2d_elastic_response_simd[
         var fs_vec = ks_vec * (
             SIMD[DType.float64, chunk](eps0) - y_vec * SIMD[DType.float64, chunk](kappa)
         )
-        axial_force += fs_vec.reduce_add()
-        moment_z += (-fs_vec * y_vec).reduce_add()
-        k11 += ks_vec.reduce_add()
-        k12 += (-ks_vec * y_vec).reduce_add()
-        k22 += (ks_vec * y_vec * y_vec).reduce_add()
+        comptime for lane in range(chunk):
+            var y = -y_vec[lane]
+            var ks = ks_vec[lane]
+            axial_force += fs_vec[lane]
+            moment_z += fs_vec[lane] * y
+            k11 += ks
+            k12 += ks * y
+            k22 += ks * y * y
 
     vectorize[width](count, accumulate_chunk)
 

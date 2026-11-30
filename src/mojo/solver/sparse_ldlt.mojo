@@ -946,26 +946,6 @@ def _scale_column(column: Pointer[Float64, MutUntrackedOrigin], count: Int, alph
 
 
 @always_inline
-def _dot_tail(
-    lhs: Pointer[Float64, MutUntrackedOrigin], rhs: Pointer[Float64, MutUntrackedOrigin], count: Int
-) -> Float64:
-    comptime lanes = FLOAT64_SIMD_WIDTH
-    var total = SIMD[DType.float64, lanes](0.0)
-    var i = 0
-    while i + lanes <= count:
-        total = fma(
-            lhs.unsafe_load[width=lanes, alignment=1](i),
-            rhs.unsafe_load[width=lanes, alignment=1](i),
-            total,
-        )
-        i += lanes
-    var value = total.reduce_add()
-    for j in range(i, count):
-        value += lhs[unsafe_offset=j] * rhs[unsafe_offset=j]
-    return value
-
-
-@always_inline
 def _update_columns[
     rank: Int
 ](
@@ -2807,7 +2787,9 @@ struct SparseLDLT(Movable):
                     pivot_rhs -= factor[unsafe_offset=base + i] * y[unsafe_offset=i]
                 var external = factor.unsafe_offset(base).unsafe_offset(end)
                 if direct or buffered:
-                    pivot_rhs -= _dot_tail(external, tail, count)
+                    # Follow the same subtraction order as the indexed tail.
+                    for i in range(count):
+                        pivot_rhs -= external[unsafe_offset=i] * tail[unsafe_offset=i]
                 else:
                     for i in range(count):
                         pivot_rhs -= (
