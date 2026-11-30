@@ -57,6 +57,28 @@ for {set i 0} {$i < 3} {incr i} {
     eleResponse 1 localForce
 }
 """
+NEWMARK = TRUSS.replace(
+    "recorder Node -file disp.out -time -node 2 -dof 1 disp",
+    """mass 2 1.0 0.0
+recorder Node -file disp.out -time -node 2 -dof 1 disp
+recorder Node -file vel.out -time -node 2 -dof 1 vel
+recorder Node -file accel.out -time -node 2 -dof 1 accel""",
+).replace(
+    "integrator LoadControl 0.25\nanalysis Static",
+    "rayleigh 0.1 0.0 0.0 0.0\nintegrator Newmark 0.5 0.25\nanalysis Transient",
+)
+TRANSIENT_LOOP = """\
+for {set i 0} {$i < 4} {incr i} {
+    if {[analyze 1 0.01] != 0} { error "Newmark step failed" }
+    nodeDisp 2 1
+    nodeVel 2 1
+    nodeAccel 2 1
+    getTime
+}
+"""
+DISPLACEMENT_CONTROL = BEAM.replace(
+    "integrator LoadControl 0.25", "integrator DisplacementControl 2 2 -0.01"
+)
 FALLBACK = """test NormDispIncr 1e-12 1
 if {[analyze 1] != 0} {
     algorithm Newton
@@ -79,10 +101,19 @@ def driver():
     [
         TRUSS + LOOP,
         BEAM,
+        NEWMARK + TRANSIENT_LOOP,
+        DISPLACEMENT_CONTROL,
         TRUSS + FALLBACK,
         "wipe\n" + TRUSS + LOOP + "wipe\n" + TRUSS.replace("20.0", "10.0") + LOOP,
     ],
-    ids=["truss-loop", "beam-loop", "failed-step-retry", "wipe-rebuild"],
+    ids=[
+        "truss-loop",
+        "beam-loop",
+        "newmark-loop",
+        "displacement-control",
+        "failed-step-retry",
+        "wipe-rebuild",
+    ],
 )
 def test_native_interactive_tcl_matches_python(driver, tmp_path, script):
     source_dir = tmp_path / "script"

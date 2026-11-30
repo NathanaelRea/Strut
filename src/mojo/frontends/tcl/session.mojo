@@ -6,7 +6,7 @@ from engine_api.builder.model import finish
 from engine_api.case_builder import CaseBuilder
 from engine_api.session import CaseSession
 from strut_io import CaseSourceInfo, make_output_dir
-from tag_types import IntegratorTypeTag, RecorderTypeTag
+from tag_types import ConstraintHandlerTag, IntegratorTypeTag, RecorderTypeTag
 from .arguments import (
     Raw,
     Words,
@@ -23,6 +23,11 @@ from .arguments import (
     result_string,
     word,
 )
+from .commands.damping import handle as damping
+from .commands.sections import handle as sections
+from .commands.nd_materials import handle as nd_materials
+from .commands.friction import handle as friction
+from .commands.environment import handle as environment
 from .commands.analysis import handle as analysis
 from .commands.constraints import handle as constraints
 from .commands.elements import handle as elements
@@ -44,6 +49,11 @@ struct TclSession:
     var opened: Bool
     var time: Float64
     var can_repeat: Bool
+    var repeat_dt: Optional[Float64]
+    var reported_transient_time: Optional[Float64]
+    var integrator_changed: Bool
+    var failed_increment: Optional[Float64]
+    var failed_iterations: Int
     var settings_changed: Bool
     var live: Bool
     var compute_only: Bool
@@ -59,33 +69,84 @@ struct TclSession:
         self.opened = False
         self.time = 0.0
         self.can_repeat = False
+        self.repeat_dt = None
+        self.reported_transient_time = None
+        self.integrator_changed = True
+        self.failed_increment = None
+        self.failed_iterations = 0
         self.settings_changed = True
         self.live = live
         self.compute_only = compute_only
         self.elements = {}
         self.reactions = {}
 
-    def analyze(mut self, mut builder: CaseBuilder, steps: Int) raises -> Int:
-        expect(builder.analysis_state.static_analysis, "analysis type must be set before analyze")
-        expect(Bool(builder.analysis_state.integrator), "static analysis requires an integrator")
+    def advance_time(mut self, committed: Float64, steps: Int, dt: Optional[Float64]):
+        if not dt:
+            self.reported_transient_time = None
+        elif steps > 0:
+            var reported = self.reported_transient_time.or_else(self.time)
+            for _ in range(steps):
+                reported += dt.unsafe_value()
+            self.reported_transient_time = reported
+        self.time = committed
+
+    def analyze(
+        mut self, mut builder: CaseBuilder, steps: Int, dt: Optional[Float64]
+    ) raises -> Int:
+        expect(
+            builder.analysis_state.static_analysis or builder.analysis_state.transient_analysis,
+            "analysis type must be set before analyze",
+        )
+        expect(Bool(builder.analysis_state.integrator), "analysis requires an integrator")
+        var integrator = builder.analysis_state.integrator.value()
+        var tag = integrator.integrator_tag
+        var transient = builder.analysis_state.transient_analysis
+        var path = tag in [
+            IntegratorTypeTag.DisplacementControl,
+            IntegratorTypeTag.HSConstraint,
+            IntegratorTypeTag.ArcLength,
+            IntegratorTypeTag.ArcLength1,
+            IntegratorTypeTag.MinUnbalDispNorm,
+            IntegratorTypeTag.EQPath,
+        ]
         require(
-            builder.analysis_state.integrator.value().integrator_tag
-            == IntegratorTypeTag.LoadControl,
-            "session integrator " + builder.analysis_state.integrator.value().integrator_type,
+            (transient and Bool(dt) and tag == IntegratorTypeTag.Newmark)
+            or (not transient and not dt and (tag == IntegratorTypeTag.LoadControl or path)),
+            "session integrator " + integrator.integrator_type,
+        )
+        require(
+            builder.input.analysis.constraints_tag != ConstraintHandlerTag.Penalty,
+            "session Penalty constraints",
         )
         require(steps > 0, "analyze requires a positive step count")
-        if self.opened and self.can_repeat and not self.settings_changed:
+        if self.opened and self.can_repeat and not self.settings_changed and self.repeat_dt == dt:
             var response = self.solver.repeat(steps)
-            self.time = response.time.or_else(self.time)
+            self.advance_time(response.time.or_else(self.time), response.steps, dt)
             builder.analysis_state.current_time = self.time
             self.can_repeat = response.status == 0
+            if (
+                not self.can_repeat
+                and tag == IntegratorTypeTag.LoadControl
+                and response.increment != 0.0
+            ):
+                self.failed_increment = response.increment
+                self.failed_iterations = response.iterations
             return response.status
         builder.analysis_state.current_time = self.time
-        build_analysis(builder, steps)
+        build_analysis(builder, steps, dt)
         if not self.opened:
             finish_static_analysis(builder)
         var stage = builder.input.stages[0]
         builder.input.stages.clear()
+        require(
+            len(stage.analysis.supplemental.support_motions) == 0
+            and len(stage.pattern.sp_constraints) == 0
+            and len(stage.removed_nodes) == 0
+            and len(stage.removed_elements) == 0,
+            "session support motions, prescribed displacements, or topology removal",
+        )
+        for excitation in stage.pattern.excitations:
+            require(excitation.initial_velocity == 0.0, "session UniformExcitation -vel0")
         if not self.opened:
             var analysis_settings = builder.input.analysis
             var pattern = builder.input.pattern
@@ -98,21 +159,53 @@ struct TclSession:
             self.solver.open(input^, self.source, self.output.copy())
             self.opened = True
         else:
-            # The open domain retains its loads until a pattern command changes them.
             stage.pattern.has_pattern = False
             stage.additional_plain_patterns.clear()
         builder.analysis_state.steps = 0
         stage.analysis.has_start_time = True
         stage.analysis.start_time = self.time
-        var response = self.solver.analyze(stage^)
-        self.time = response.time.or_else(self.time)
+        stage.analysis.has_solver_chain_override = True
+        if (
+            self.failed_increment
+            and not self.integrator_changed
+            and tag == IntegratorTypeTag.LoadControl
+        ):
+            var increment = self.failed_increment.unsafe_value()
+            if self.failed_iterations == 0:
+                increment = (
+                    integrator.integrator_min_step if increment
+                    < 0.0 else integrator.integrator_max_step
+                )
+            else:
+                var target = max(integrator.integrator_num_iter, 1)
+                increment *= Float64(target) / Float64(self.failed_iterations)
+            stage.analysis.integrator_step = increment
+            stage.resume_load_control = False
+        self.failed_increment = None
+        var response = self.solver.analyze(
+            stage^, resume_integrator=path and not self.integrator_changed
+        )
+        self.advance_time(response.time.or_else(self.time), response.steps, dt)
         self.can_repeat = response.status == 0
+        self.repeat_dt = dt
+        if (
+            not self.can_repeat
+            and tag == IntegratorTypeTag.LoadControl
+            and response.increment != 0.0
+        ):
+            self.failed_increment = response.increment
+            self.failed_iterations = response.iterations
         builder.analysis_state.current_time = self.time
-        builder.analysis_state.load_control_has_run = response.status == 0 or response.steps > 0
+        builder.analysis_state.load_control_has_run = tag == IntegratorTypeTag.LoadControl and (
+            response.status == 0 or response.steps > 0
+        )
         self.settings_changed = False
+        self.integrator_changed = False
         return response.status
 
     def set_time(mut self, time: Float64) raises:
+        self.reported_transient_time = None
+        self.failed_increment = None
         self.time = time
         self.settings_changed = True
         if self.opened:
@@ -130,6 +223,10 @@ struct TclSession:
         self.reactions.clear()
         self.opened = False
         self.can_repeat = False
+        self.repeat_dt = None
+        self.reported_transient_time = None
+        self.failed_increment = None
+        self.integrator_changed = True
         self.settings_changed = True
         self.time = 0.0
 
@@ -137,8 +234,11 @@ struct TclSession:
         mut self, mut builder: CaseBuilder, interp: Raw, command: String, n: Int, words: Words
     ) raises:
         if command == "analyze":
-            require(n == 2, "analyze form outside static LoadControl")
-            result(interp, String(self.analyze(builder, integer(interp, words, 1))))
+            require(n in [2, 3], "analyze expects steps and optional time step")
+            var dt: Optional[Float64] = None
+            if n == 3:
+                dt = number(interp, words, 2)
+            result(interp, String(self.analyze(builder, integer(interp, words, 1), dt)))
         elif command in ["nodeDisp", "nodeVel", "nodeAccel", "nodeReaction"]:
             expect(n >= 2, "node query requires an existing node")
             var tag = integer(interp, words, 1)
@@ -203,7 +303,8 @@ struct TclSession:
             require(n <= 2, "getTime argument count")
             var spec = "%f" if n == 1 else word(words, 1)
             require(spec in ["%f", "%g", "%.17g", "%.15g"], "getTime format " + spec)
-            result(interp, value_list(interp, [self.time], 0, 1, spec))
+            var clock = self.reported_transient_time.or_else(self.time)
+            result(interp, value_list(interp, [clock], 0, 1, spec))
         elif command == "setTime":
             expect(n == 2, "setTime expects one argument")
             self.set_time(number(interp, words, 1))
@@ -296,16 +397,22 @@ struct _TclSessionScript:
             ref rec = self.builder.input.recorders[i]
             var stem = "__tcl_recorder_" + String(i)
             rec.output = stem
-            if (
-                rec.type_tag == RecorderTypeTag.NodeDisplacement
-                or rec.type_tag == RecorderTypeTag.NodeReaction
-            ):
+            if rec.type_tag in [
+                RecorderTypeTag.NodeDisplacement,
+                RecorderTypeTag.NodeReaction,
+                RecorderTypeTag.NodeVelocity,
+                RecorderTypeTag.NodeAcceleration,
+            ]:
                 var tag = self.builder.input.recorder_nodes_pool[rec.node_offset]
                 group.files.append(stem + "_node" + String(tag) + ".out")
-                group.category = (
-                    "node_displacement" if rec.type_tag
-                    == RecorderTypeTag.NodeDisplacement else "node_reaction"
-                )
+                if rec.type_tag == RecorderTypeTag.NodeDisplacement:
+                    group.category = "node_displacement"
+                elif rec.type_tag == RecorderTypeTag.NodeVelocity:
+                    group.category = "node_velocity"
+                elif rec.type_tag == RecorderTypeTag.NodeAcceleration:
+                    group.category = "node_acceleration"
+                else:
+                    group.category = "node_reaction"
             else:
                 require(
                     rec.type_tag
@@ -430,6 +537,9 @@ def _builder_callback[
         handle(state[].builder, state[].in_pattern, interp, command, Int(count), words)
         if controls:
             state[].session.settings_changed = True
+            if command == "integrator" or command == "wipeAnalysis":
+                state[].session.integrator_changed = True
+                state[].session.failed_increment = None
         elif command == "recorder":
             state[].track_recorder(words, Int(count), recorder_start)
             result(interp, String(state[].recorder_tag))
@@ -477,10 +587,6 @@ def _unsupported_callback(context: Raw, interp: Raw, count: Int32, words: Words)
     var command = word(words, 0)
     if command in ["unknown", "::unknown"] and count > 1:
         command = word(words, 1)
-    if command == "strut_unsupported_pattern":
-        return state[].fail(
-            interp, "pattern", Error("unsupported pattern form outside Plain tag series body")
-        )
     if command == "strut_unsupported_file":
         return state[].fail(interp, "file", Error("unsupported subcommand " + word(words, 1)))
     return state[].fail(interp, command, Error("unsupported command"))
@@ -507,11 +613,11 @@ def run_tcl_session_script(
     var context = Raw(unsafe_from_address=Int(Pointer(to=state)))
     try:
         var setup = """
-            proc pattern {args} {
-                if {[llength $args] != 4} {
-                    return [strut_unsupported_pattern]
+            proc pattern {kind args} {
+                if {$kind ne "Plain" || [llength $args] != 3} {
+                    return [strut_begin_pattern $kind {*}$args]
                 }
-                lassign $args kind tag series body
+                lassign $args tag series body
                 strut_begin_pattern $kind $tag $series
                 try {
                     uplevel 1 $body
@@ -551,7 +657,6 @@ def run_tcl_session_script(
                 "interp",
                 "loadTk",
                 "socket",
-                "strut_unsupported_pattern",
                 "strut_unsupported_file",
             ],
         )
@@ -574,7 +679,21 @@ def run_tcl_session_script(
         )
         _register(interp, context, _builder_callback[transforms], ["geomTransf"])
         _register(interp, context, _builder_callback[materials], ["uniaxialMaterial"])
-        _register(interp, context, _builder_callback[elements], ["element"])
+        _register(interp, context, _builder_callback[nd_materials], ["nDMaterial"])
+        _register(
+            interp, context, _builder_callback[sections], ["section", "patch", "layer", "fiber"]
+        )
+        _register(interp, context, _builder_callback[friction], ["frictionModel"])
+        _register(
+            interp,
+            context,
+            _builder_callback[elements],
+            ["element", "beamIntegration", "block2D", "block3D"],
+        )
+        _register(interp, context, _builder_callback[damping, True], ["rayleigh", "region"])
+        _register(
+            interp, context, _builder_callback[environment, True], ["getNodeTags", "nodeBounds"]
+        )
         _register(
             interp,
             context,
@@ -585,7 +704,7 @@ def run_tcl_session_script(
                 "strut_end_pattern",
             ],
         )
-        _register(interp, context, _builder_callback[loads], ["load"])
+        _register(interp, context, _builder_callback[loads], ["load", "eleLoad", "sp"])
         _register(interp, context, _builder_callback[recorders], ["recorder"])
         _register(
             interp,
@@ -599,6 +718,7 @@ def run_tcl_session_script(
                 "test",
                 "system",
                 "numberer",
+                "wipeAnalysis",
             ],
         )
         _register(
