@@ -98,7 +98,10 @@ def render():
             lines.append(" " * indent + line)
 
         if kind in {"Float64", "Int", "Bool", "String"}:
-            add(f"if {left} != {right}:")
+            condition = f"{left} != {right}"
+            if indent + len(condition) + len("if :") > 100:
+                condition = f"({condition})"
+            add(f"if {condition}:")
             add("    return False")
         elif kind.startswith("Optional["):
             add(f"if Bool({left}) != Bool({right}):")
