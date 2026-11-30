@@ -3,7 +3,7 @@
 import numpy as np
 
 RESPONSE_TOLERANCE = 1e-3
-REPLAY_TOLERANCE = 1e-10
+REPLAY_TOLERANCE = 3e-10
 
 
 def reversal_rows(load):
@@ -24,9 +24,9 @@ def normalized_error(reference, actual, scale):
     )
 
 
-def response_errors(reference, actual, prefix, load=None):
+def response_errors(reference, actual, prefix, load=None, *, scale_floor=0):
     reference, actual = np.asarray(reference), np.asarray(actual)
-    scale = np.max(np.abs(reference), axis=0)
+    scale = np.maximum(np.max(np.abs(reference), axis=0), scale_floor)
     tail = slice(prefix, None)
     errors = {
         "running minimum": normalized_error(

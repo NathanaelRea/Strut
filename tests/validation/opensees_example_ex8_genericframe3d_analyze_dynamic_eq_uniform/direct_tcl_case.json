@@ -7,5 +7,5 @@
     "Ex8.genericFrame3D.build.RCsec.tcl",
     "Ex8.genericFrame3D.analyze.Dynamic.EQ.Uniform.tcl"
   ],
-  "disabled_reason": "Post-gravity modes 1 and 3 now agree within 3e-9. Both engines record 1010 rows at the original convergence tolerances. The first top-node mismatch is node 30303, step 13, DOF 1, absolute error 2.268e-9. Peak top-node DOF 1 error is 8.109e-7."
+  "disabled_reason": "Post-gravity modes 1 and 3 now agree within 3e-9. Both engines record 1010 rows at the original convergence tolerances. The first top-node mismatch is node 30303, step 13, DOF 1, absolute error 2.268e-9. Peak top-node DOF 1 error is 8.109e-7. Haswell response parity at 1e-3 fails: first strict mismatch at recorder row 11, and the largest peak-normalized error is 25.0304 (RBase_node10202.out, backbone)."
 }

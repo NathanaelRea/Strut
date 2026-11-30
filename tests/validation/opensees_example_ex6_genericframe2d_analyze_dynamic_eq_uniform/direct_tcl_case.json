@@ -7,5 +7,5 @@
     "Ex6.genericFrame2D.build.InelasticFiberRCSection.tcl",
     "Ex6.genericFrame2D.analyze.Dynamic.EQ.Uniform.tcl"
   ],
-  "disabled_reason": "Full-precision node 44 mismatch at step 38, DOF 1. OpenSees -6.896043e-03, Strut -6.896033e-03, absolute error 9.561e-09, relative error 1.386e-06."
+  "disabled_reason": "Full-precision node 44 mismatch at step 38, DOF 1. OpenSees -6.896043e-03, Strut -6.896033e-03, absolute error 9.561e-09, relative error 1.386e-06. Haswell response parity at 1e-3 fails: first strict mismatch at recorder row 11, and the largest peak-normalized error is 0.0173145 (RBase_node14.out, backbone)."
 }

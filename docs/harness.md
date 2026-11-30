@@ -529,8 +529,8 @@ checks step completion. Modal and query outputs keep their strict comparisons.
 For each response column, the harness checks running minima and maxima from
 the start of the run, the absolute peak, the final value, and the values at
 reference reversal rows after the prefix. Each difference is scaled by the
-full reference column's peak magnitude. A zero reference column requires
-zero error. Set `response_load` to a recorder channel to use a common load
+full reference column's peak magnitude, with the default strict absolute
+tolerance as a minimum scale for roundoff in near-zero columns. Set `response_load` to a recorder channel to use a common load
 driver for the reversal rows. Otherwise each column uses its own reference
 turning points. A plateau uses its last row before the direction changes.
 
@@ -553,11 +553,13 @@ recorder covering all free DOFs at each selected node. The harness
 constructs a fresh model with the selected elements and replays every
 recorded displacement through a static single-step penalty stage. It
 verifies the applied displacement and checks each selected force or
-supported tangent recorder at each step, with a 1e-10 reference-peak
-limit. The optional `steps` limits replay to an initial rate-independent
-segment. Replay currently requires a self-contained element model that
-can start from its original material definitions. It supports neither
-velocity inputs nor stage-dependent material or topology changes.
+supported tangent recorder at each step, with a limit of 3e-10 times the peak magnitude of the whole reference
+recorder. The optional `steps` limits replay to an initial rate-independent
+segment. The cyclic SFI_MVLEM_3D fixture replays its 85 static steps. Its
+six transient steps still contribute to global response parity. Replay currently requires a self-contained element model that
+can start from its original material definitions. It can reuse the retained node's displacement channels for equalDOF ties
+and carry material stage changes into fixed-length stages. Velocity inputs,
+other multipoint constraints, and topology changes are outside this replay.
 Use force responses that omit inertia and externally applied
 element loads.
 

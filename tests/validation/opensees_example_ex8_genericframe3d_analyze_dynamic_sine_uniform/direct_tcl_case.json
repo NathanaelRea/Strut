@@ -8,5 +8,5 @@
     "Ex8.genericFrame3D.build.RCsec.tcl",
     "Ex8.genericFrame3D.analyze.Dynamic.sine.Uniform.tcl"
   ],
-  "disabled_reason": "Both engines record 2010 rows at the original convergence tolerances. The first top-node mismatch is node 30303, step 64, DOF 2, absolute error 2.238e-8. Peak top-node DOF 1 error is 2.319e-7."
+  "disabled_reason": "Both engines record 2010 rows at the original convergence tolerances. The first top-node mismatch is node 30303, step 64, DOF 2, absolute error 2.238e-8. Peak top-node DOF 1 error is 2.319e-7. Haswell response parity at 1e-3 fails: first strict mismatch at recorder row 11, and the largest peak-normalized error is 4.60064 (RBase_node10203.out, running minimum)."
 }

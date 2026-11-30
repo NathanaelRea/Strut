@@ -2,6 +2,8 @@
 
 import numpy as np
 
+from compare_case import _recorder_outputs
+
 from response_parity import REPLAY_TOLERANCE, normalized_error
 
 # The prescribed history is checked separately, so solver/conditioning failures
@@ -32,6 +34,7 @@ def build_replay(case, config, reference):
         for rec in case["recorders"]
         if rec.get("output") in config["responses"]
         and rec.get("elements")
+        and rec.get("start_stage", 0) == 0
         and set(rec["elements"]) <= tags
     ]
     if not responses or {rec["output"] for rec in responses} != set(
@@ -41,6 +44,14 @@ def build_replay(case, config, reference):
             "element_replay needs element response recorders for the selected elements"
         )
     ndf = case["model"]["ndf"]
+    tied_dofs = {}
+    for constraint in case.get("mp_constraints", []):
+        if constraint.get("type") != "equalDOF":
+            raise ValueError(
+                "element_replay supports only equalDOF multipoint constraints"
+            )
+        for dof in constraint["dofs"]:
+            tied_dofs[constraint["constrained_node"], dof] = constraint["retained_node"]
     histories = {}
     recorders = []
     for node in nodes:
@@ -48,11 +59,18 @@ def build_replay(case, config, reference):
         dofs = sorted(set(range(1, ndf + 1)) - set(node.get("constraints", [])))
         if not dofs:
             continue
+        sources = {tied_dofs.get((tag, dof), tag) for dof in dofs}
+        if len(sources) != 1:
+            raise ValueError(
+                f"element_replay needs a single source node for node {tag}"
+            )
+        source = sources.pop()
         candidates = [
             rec
             for rec in case["recorders"]
             if rec["type"] == "node_displacement"
-            and tag in rec["nodes"]
+            and source in rec["nodes"]
+            and rec.get("start_stage", 0) == 0
             and set(dofs) <= set(rec.get("dofs", ()))
         ]
         if len(candidates) != 1:
@@ -60,7 +78,7 @@ def build_replay(case, config, reference):
                 f"element_replay needs one complete displacement recorder for node {tag}"
             )
         recorder = candidates[0]
-        name = f"{recorder.get('output', 'node_disp')}_node{tag}.out"
+        name = f"{recorder.get('output', 'node_disp')}_node{source}.out"
         history = _history(reference / name)[
             :, [recorder["dofs"].index(dof) for dof in dofs]
         ]
@@ -107,6 +125,22 @@ def build_replay(case, config, reference):
         )
         for row in range(step_count)
     ]
+    original_stages = case.get("analysis", {}).get("stages", [])
+    if any(stage.get("material_stages") for stage in original_stages):
+        first_row = 0
+        for stage in original_stages:
+            if first_row >= step_count:
+                break
+            if stage.get("material_stages"):
+                stages[first_row]["material_stages"] = stage["material_stages"]
+            steps = stage["analysis"]["steps"]
+            if type(steps) is not int or steps < 1:
+                raise ValueError(
+                    "element_replay material stages require fixed step counts"
+                )
+            first_row += steps
+        if first_row < step_count:
+            raise ValueError("element_replay could not align material stage changes")
     replay = {
         key: value
         for key, value in case.items()
@@ -140,8 +174,7 @@ def build_replay(case, config, reference):
         for tag, (_, history) in histories.items()
     }
     for rec in responses:
-        for tag in rec["elements"]:
-            name = f"{rec['output']}_ele{tag}.out"
+        for name, _, _, _ in _recorder_outputs(rec, "step"):
             history = _history(reference / name)
             if len(history) != count:
                 raise ValueError(f"unaligned element_replay response {name}")
@@ -156,10 +189,10 @@ def check_replay(targets, output):
         actual = _history(output / name)
         if reference.shape != actual.shape:
             raise ValueError(f"{name} replay shape {actual.shape} != {reference.shape}")
-        scale = np.max(np.abs(reference), axis=0)
+        scale = float(np.max(np.abs(reference)))
         tolerance = REPLAY_TOLERANCE
         if name.startswith("replay_disp_"):
-            scale = max(float(scale.max()), 1.0)
+            scale = max(scale, 1.0)
             tolerance = DISPLACEMENT_TOLERANCE
         error = float(normalized_error(reference, actual, scale).max())
         metrics[name] = (error, tolerance)

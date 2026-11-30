@@ -315,6 +315,7 @@ def _compare_output_file(
                 response_got,
                 strict_until_step,
                 None if response_load is None else response_load[0],
+                scale_floor=atol,
             ).items():
                 worst = float(error.max())
                 column = error.argmax() % error.shape[-1] + 1
