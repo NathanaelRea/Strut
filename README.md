@@ -41,7 +41,7 @@ uv run scripts/run_tcl.py Example_1.tcl
 
 ## What it supports
 
-Share of the commands the OpenSees 3.8.0 Tcl interpreter accepts that Strut also runs, counted per OpenSees factory with aliases grouped together:
+Strut tracks released OpenSees, currently 3.8.0. It implements commands that work in that release and does not recreate legacy, withdrawn or restricted code that remains only in the OpenSees source tree. The chart shows the share of the commands the OpenSees 3.8.0 Tcl interpreter accepts that Strut also runs, counted per OpenSees factory with aliases grouped together. The denominator includes niche factories such as hybrid-simulation adapters, PFEM and fluid elements, and sensitivity variants:
 
 <!-- Regenerate: uv run scripts/command_coverage.py -->
 ```mermaid
