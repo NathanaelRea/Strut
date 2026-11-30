@@ -515,6 +515,8 @@ struct TclSession:
             require(spec in ["%f", "%g", "%.17g", "%.15g"], "getTime format " + spec)
             var clock = self.reported_transient_time.or_else(self.time)
             result(interp, value_list(interp, [clock], 0, 1, spec))
+        elif command == "prp":
+            result(interp, "")
         elif command in ["getPID", "getNP"]:
             expect(n == 1, command + " takes no arguments")
             result(interp, "0" if command == "getPID" else "1")
@@ -754,7 +756,7 @@ struct _TclSessionScript:
         var series = -1
         for i in range(2, count - 1):
             var flag = word(words, i)
-            if flag == "-file":
+            if flag in ["-file", "-xml"]:
                 name = word(words, i + 1)
             elif flag in ["-time", "-load"]:
                 include_time = True
@@ -787,25 +789,48 @@ struct _TclSessionScript:
                     group.category = "node_acceleration"
                 else:
                     group.category = "node_reaction"
-            else:
-                require(
-                    rec.type_tag
-                    in [
-                        RecorderTypeTag.ElementBasicForce,
-                        RecorderTypeTag.ElementLocalForce,
-                        RecorderTypeTag.ElementForce,
-                    ],
-                    "interactive recorder " + word(words, count - 1),
+            elif rec.type_tag == RecorderTypeTag.Drift:
+                group.files.append(
+                    stem + "_i" + String(rec.i_node) + "_j" + String(rec.j_node) + ".out"
                 )
+                group.category = "drift"
+            else:
+                require(rec.element_count == 1, "interactive recorder " + word(words, count - 1))
                 var tag = self.builder.input.recorder_elements_pool[rec.element_offset]
-                group.files.append(stem + "_ele" + String(tag) + ".out")
-                if rec.type_tag == RecorderTypeTag.ElementBasicForce:
+                var filename = stem + "_ele" + String(tag)
+                if (
+                    rec.type_tag == RecorderTypeTag.SectionForce
+                    or rec.type_tag == RecorderTypeTag.SectionDeformation
+                ):
+                    require(rec.section_count == 1, "interactive multi-section recorder")
+                    var section = self.builder.input.recorder_sections_pool[rec.section_offset]
+                    filename += "_sec" + String(section)
+                    group.category = (
+                        "section_force" if rec.type_tag
+                        == RecorderTypeTag.SectionForce else "section_deformation"
+                    )
+                elif rec.type_tag == RecorderTypeTag.ElementBasicForce:
                     group.category = "element_basic_force"
                 elif rec.type_tag == RecorderTypeTag.ElementLocalForce:
                     group.category = "element_local_force"
-                else:
+                elif rec.type_tag == RecorderTypeTag.ElementDeformation:
+                    group.category = "element_deformation"
+                elif rec.type_tag == RecorderTypeTag.EnvelopeElementForce:
+                    group.category = "envelope_element_force"
+                elif rec.type_tag == RecorderTypeTag.EnvelopeElementLocalForce:
+                    group.category = "envelope_element_local_force"
+                elif rec.type_tag == RecorderTypeTag.QuadStress:
+                    group.category = "quad_stress"
+                elif rec.type_tag == RecorderTypeTag.QuadStrain:
+                    group.category = "quad_strain"
+                elif rec.type_tag == RecorderTypeTag.QuadState:
+                    group.category = "quad_state"
+                elif rec.type_tag == RecorderTypeTag.ElementForce:
                     group.category = "element_force"
                     group.lower_force = self.builder.dimension == 1
+                else:
+                    require(False, "interactive recorder " + word(words, count - 1))
+                group.files.append(filename + ".out")
         self.recorder_groups.append(group^)
 
     def recorder_text(self, interp: Raw, group: _RecorderGroup) raises -> String:
@@ -1116,7 +1141,17 @@ def _file_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int
                 result(interp, name)
             else:
                 var scratch = state[].scratch_path(name)
-                result(interp, scratch if Path(scratch).exists() else name)
+                if not Path(scratch).exists():
+                    result(interp, name)
+                else:
+                    var text = Path(scratch).read_text()
+                    var parts = text.split("*** End Data ***")
+                    if len(parts) > 1:
+                        var numeric = scratch + ".strut-values"
+                        Path(numeric).write_text(String(parts[0]))
+                        result(interp, numeric)
+                    else:
+                        result(interp, scratch)
             return 0
         if command == "strut_session_mkdir":
             require(name != "" and not name.startswith("/"), "file mkdir path")
@@ -1418,6 +1453,7 @@ def _run_tcl_session_script(
                 "getTime",
                 "getPID",
                 "getNP",
+                "prp",
                 "setTime",
                 "loadConst",
                 "eleForce",
