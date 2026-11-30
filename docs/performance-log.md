@@ -83,7 +83,11 @@ The mega-tall baseline here already has the model-build fix from the first row o
 | `opensees_source_verification_planar_truss_elastic_pp` | 7.561 | 5.994 |
 | `strut_parity_elem_flat_slider_2d_uniform` | 11.520 | 8.849 |
 
-Open: of 268 batch-designated manifests, 265 run natively and their typed dumps match the Python converter byte for byte. Two Hysteretic Element material recorder cases and the portal-frame `eleResponse` case still use the Python converter. The other 107 enabled direct-Tcl manifests use interactive Tcl or replay.
+Open: 377 of 499 batch-designated manifests run natively and their typed dumps
+match the Python converter byte for byte. The most common first blockers are
+`element`, `nDMaterial`, `uniaxialMaterial`, `beamIntegration`, and
+`updateMaterialStage`. The other 107 enabled direct-Tcl manifests use
+interactive Tcl or replay.
 
 ### Interactive Tcl scripts (`analyze` in a loop, queries between analyses)
 

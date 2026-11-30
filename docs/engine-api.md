@@ -64,7 +64,6 @@ material updates, permeability changes, initial-state resets, and load changes.
 
 The frontend supports the converter's restricted file operations for staged
 inputs, including case-insensitive path resolution and PEER motion aliases.
-The harness routes manifests marked interactive or replay to the Python driver.
 
 The current typed element schema carries transform
 type and orientation. The Python converter accepts a positional orientation
@@ -81,14 +80,18 @@ path also checks the source document before parsing to preserve the diagnostics
 for malformed input and options whose original spelling or presence is lost
 during parsing.
 
-The enabled direct-Tcl corpus has 367 native cases and eight
-fallbacks under `uv run scripts/report_native_tcl.py --check --all-blockers`.
-The report checks 265 native batch typed inputs byte for byte against the
-Python converter and 102 native interactive or replay cases against the Python
-runner's recorder and query files. Three batch-designated manifests already
-fell back at the integration baseline. The two Hysteretic verification scripts
-request an Element material recorder, and the portal-frame script calls
-`eleResponse`. All three can run through the Python converter.
+The 606 enabled direct-Tcl manifests have 479 native cases and 127 fallbacks
+under `uv run scripts/report_native_tcl.py --check --all-blockers`. The report
+checks 377 native batch typed inputs byte for byte against the Python converter
+and 102 native interactive or replay cases against the Python runner's
+recorder and query files. The leading first blockers are `element` (40 cases),
+`nDMaterial` (32), `uniaxialMaterial` (14), `beamIntegration` (11), and
+`updateMaterialStage` (11).
+
+Batch Tcl keeps `eleResponse` out of `info commands`, matching the converter.
+The staged portal-frame script guards its live report with that lookup and
+uses recorders for parity. Direct calls request fallback. Interactive Tcl
+registers its live element queries independently.
 
 Interactive Tcl uses the batch builder's initial planar nodal-mass condensation,
 and obtains mode shapes lazily from the typed session. The driver reuses an
