@@ -454,6 +454,33 @@ analyze 1 0.01
     assert series_by_tag[1]["type"] == "Constant"
 
 
+def test_convert_stops_loop_waiting_on_stubbed_response(tmp_path: Path):
+    entry = tmp_path / "pushover.tcl"
+    # LoadControl gives no displacement prediction, so `nodeDisp` stays 0 and
+    # the loop would run fake steps until the memory cap. `catch` must not
+    # swallow the stop.
+    entry.write_text(
+        """model Basic -ndm 2 -ndf 2
+node 1 0 0
+node 2 1 0
+fix 1 1 1
+fix 2 0 1
+uniaxialMaterial Elastic 1 1000
+element truss 1 1 2 1 1
+pattern Plain 1 Linear {load 2 1 0}
+integrator LoadControl 1
+analysis Static
+set d 0.0
+while {$d < 1.0} {
+    catch {analyze 1; set d [nodeDisp 2 1]}
+}
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(tcl_to_strut.TclToStrutError, match="needs the live Tcl runner"):
+        tcl_to_strut.convert_tcl_to_case(entry, tmp_path)
+
+
 def test_convert_ex1a_builds_staged_case(tmp_path: Path):
     example_dir = _copy_committed_example(EX1A_BASIC_DIR, tmp_path)
     _write_synthetic_motion(example_dir / "A10000.tcl", seed=1, dt=0.005, npts=7990)

@@ -10,6 +10,14 @@ from pathlib import Path
 from time import time
 from typing import Any, Optional
 
+# Static conversion stubs `nodeDisp`, so a loop such as
+# `while {$disp < $maxU} { analyze 1; set disp [nodeDisp 3 1] }` never sees
+# its exit value when the displacement cannot be predicted. It would run fake
+# steps until the memory cap, which took about a minute per case. Every case
+# that converts gets at most one repeated answer after an analyze; the runaway
+# cases get one on almost every step.
+STATIC_MAX_STALE_RESPONSE_QUERIES = 1000
+
 _BATCH_CONTINUATION_INTEGRATORS = {
     "ArcLength",
     "ArcLength1",
@@ -587,6 +595,13 @@ class TclStrutBuilder:
         self.modal_damping: dict[str, Any] | None = None
         self.last_standard_eigen = False
         self.last_error: Optional[TclToStrutError] = None
+        # None disables the guard; the live runner answers queries for real.
+        self.max_stale_response_queries: Optional[int] = None
+        self.analyze_calls = 0
+        self.stale_response_queries = 0
+        self.last_response_queries: dict[tuple[str, ...], tuple[int, str]] = {}
+        # Outer command wrappers overwrite last_error while the stop unwinds.
+        self.stop_error: Optional[TclToStrutError] = None
         self.pending_initialize = False
         self.step_retry_policies_by_location: dict[
             tuple[Path, int], StepRetryPolicy
@@ -768,6 +783,8 @@ class TclStrutBuilder:
         except TclToStrutError:
             raise
         except tkinter.TclError as exc:
+            if self.stop_error is not None:
+                raise self.stop_error from exc
             if self.last_error is not None:
                 raise self.last_error from exc
             location = self._current_location("eval", [])
@@ -8109,6 +8126,7 @@ class TclStrutBuilder:
         return None
 
     def _cmd_analyze(self, *args: str) -> str:
+        self.analyze_calls += 1
         if self.analysis_type is None:
             if not self.transient_eigen_initialized or len(args) != 2:
                 raise self._error(
@@ -8525,8 +8543,42 @@ class TclStrutBuilder:
                 self.node_displacements.get((node_id, dof), 0.0)
                 for dof in range(1, model["ndf"] + 1)
             ]
-            return " ".join(str(value) for value in values)
-        return str(self.node_displacements.get((node_id, int(args[1])), 0.0))
+            result = " ".join(str(value) for value in values)
+        else:
+            result = str(self.node_displacements.get((node_id, int(args[1])), 0.0))
+        self._check_stale_response("nodeDisp", args, result)
+        return result
+
+    def _check_stale_response(
+        self, command: str, args: tuple[str, ...], result: str
+    ) -> None:
+        """Stop a loop that waits on a response static conversion cannot give."""
+        if self.max_stale_response_queries is None:
+            return
+        key = (command, *args)
+        previous = self.last_response_queries.get(key)
+        self.last_response_queries[key] = (self.analyze_calls, result)
+        if previous is None:
+            return
+        previous_calls, previous_result = previous
+        if previous_calls == self.analyze_calls or previous_result != result:
+            return
+        self.stale_response_queries += 1
+        if self.stale_response_queries <= self.max_stale_response_queries:
+            return
+        error = self._error(
+            f"`{command}` returned an unchanged stubbed value across "
+            f"{self.max_stale_response_queries} analyze calls; the script "
+            "likely loops on a solver response, so it needs the live Tcl runner",
+            command,
+            args,
+        )
+        self.stop_error = error
+        # A plain Tcl error could be swallowed by `catch` and keep the loop
+        # going; unwinding ends the whole evaluation. `interp` itself is
+        # renamed away by _restrict_command_surface.
+        self.interp.tk.call("::strut::_disabled_interp", "cancel", "-unwind")
+        raise error
 
     def _cmd_node_reaction(self, *args: str) -> str:
         model = self._require_model("nodeReaction", args)
@@ -9394,6 +9446,7 @@ def convert_tcl_to_typed_case(
         else Path(__file__).resolve().parents[1]
     )
     builder = TclStrutBuilder(entry_path, resolved_repo_root)
+    builder.max_stale_response_queries = STATIC_MAX_STALE_RESPONSE_QUERIES
     return builder.convert()
 
 
