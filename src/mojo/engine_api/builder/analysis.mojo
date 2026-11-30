@@ -1,3 +1,4 @@
+from engine_api.builder.analysis_state import AnalysisState
 from solver.run_case.input_types import nonlinear_test_type_tag
 from std.math import abs, isfinite
 from engine_api.debug import same_stage_loads, same_stage_settings
@@ -267,6 +268,37 @@ def finish_static_analysis(mut self: CaseBuilder) raises:
     if first.pattern.type_tag == PatternTypeTag.Plain:
         self.input.loads = first.loads.copy()
         self.input.element_loads = first.element_loads.copy()
+
+
+def wipe_analysis(mut self: CaseBuilder):
+    var defaults = AnalysisState()
+    ref state = self.analysis_state
+    # The converter keeps the option payload when it clears the algorithm name.
+    defaults.algorithm.broyden_count = state.algorithm.broyden_count
+    if state.algorithm.algorithm == "BFGS" and state.algorithm.broyden_count == -1:
+        defaults.algorithm.broyden_count = 0
+    defaults.algorithm.krylov_max_dim = state.algorithm.krylov_max_dim
+    state.algorithm = defaults.algorithm
+    state.load_control_has_run = False
+    state.static_path_has_run = False
+    state.has_system = False
+    state.system = defaults.system
+    state.system_options.clear()
+    state.has_constraints = False
+    state.penalty_sp = 0.0
+    state.penalty_mp = 0.0
+    state.numberer = ""
+    state.transient_analysis = False
+    state.integrator = None
+    state.static_integrator = False
+    state.linear_algorithm = False
+    state.static_analysis = False
+    state.test_type = defaults.test_type
+    state.test_options = defaults.test_options
+    state.tolerance = defaults.tolerance
+    state.max_iterations = defaults.max_iterations
+    self.input.analysis.constraints = "Plain"
+    self.input.analysis.constraints_tag = ConstraintHandlerTag.Plain
 
 
 def set_time(mut self: CaseBuilder, time: Float64) raises:

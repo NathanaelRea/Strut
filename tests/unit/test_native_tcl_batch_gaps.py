@@ -21,9 +21,11 @@ from solver_runner import find_solver
         "test NormDispIncr 1e-8 15\nanalyze 2",
         "system ProfileSPD\nnumberer RCM\nanalyze 2",
         "constraints Penalty 1e12 1e12\nanalyze 2",
+        "wipeAnalysis",
+        "wipeAnalysis\nanalysis Static\nintegrator LoadControl 0.125\nanalyze 2",
     ],
 )
-def test_reconfigure_without_load_const(tmp_path, continuation):
+def test_analysis_configuration_without_load_const(tmp_path, continuation):
     entry = tmp_path / "entry.tcl"
     entry.write_text(
         """model basic -ndm 2 -ndf 3

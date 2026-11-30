@@ -4,7 +4,6 @@ from solver.run_case.analysis.arc_length import ArcLength
 from solver.run_case.analysis.eq_path import EQPath
 from solver.run_case.analysis.hs_constraint import HSConstraint
 from solver.run_case.analysis.min_unbal_disp_norm import MinUnbalDispNorm
-from engine_api.builder.analysis_state import AnalysisState
 from solver.run_case.input_types import (
     AnalysisInput,
     SolverAttemptInput,
@@ -36,6 +35,7 @@ from engine_api.builder.analysis import (
     load_const,
     set_system,
     set_time,
+    wipe_analysis,
 )
 
 
@@ -169,26 +169,7 @@ def handle(
         s.analysis_state.static_path_has_run = False
     elif command == "wipeAnalysis":
         require(n == 1, "wipeAnalysis options")
-        require(s.analysis_state.steps == 0, "wipeAnalysis after analyze")
-        var rayleigh = s.analysis_state.rayleigh
-        var regions = s.analysis_state.region_tags.copy()
-        var removed_nodes = s.analysis_state.removed_nodes.copy()
-        var removed_elements = s.analysis_state.removed_elements.copy()
-        var pending_nodes = s.analysis_state.pending_removed_nodes.copy()
-        var pending_elements = s.analysis_state.pending_removed_elements.copy()
-        var start_time = s.analysis_state.start_time
-        var current_time = s.analysis_state.current_time
-        s.analysis_state = AnalysisState()
-        s.analysis_state.rayleigh = rayleigh
-        s.analysis_state.region_tags = regions^
-        s.analysis_state.removed_nodes = removed_nodes^
-        s.analysis_state.removed_elements = removed_elements^
-        s.analysis_state.pending_removed_nodes = pending_nodes^
-        s.analysis_state.pending_removed_elements = pending_elements^
-        s.analysis_state.start_time = start_time
-        s.analysis_state.current_time = current_time
-        s.input.analysis.constraints = "Plain"
-        s.input.analysis.constraints_tag = constraint_handler_tag("Plain")
+        wipe_analysis(s)
     elif command == "setTime":
         expect(n >= 2, "setTime expects one value")
         require(n == 2, "setTime trailing options")
