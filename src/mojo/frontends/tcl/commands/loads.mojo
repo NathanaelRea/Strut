@@ -49,6 +49,18 @@ def handle(
             payload = ElementLoadInput(
                 0, "beamUniform", element_load_type_tag("beamUniform"), wy, wz, wx, 0, 0, 0, 0
             )
+        elif form == "-beamPoint":
+            require(s.dimension in [2, 3], "beamPoint outside 2D or 3D")
+            var count = 3 if s.dimension == 3 else 2
+            require(count <= n - start <= count + 1, "beamPoint argument form")
+            var py = number(interp, w, start)
+            var pz = number(interp, w, start + 1) if s.dimension == 3 else 0.0
+            var x = number(interp, w, start + count - 1)
+            expect(0.0 <= x <= 1.0, "beamPoint location must be in [0, 1]")
+            var px = optional_number(interp, w, n, start + count, 0.0)
+            payload = ElementLoadInput(
+                0, "beamPoint", element_load_type_tag("beamPoint"), 0, 0, 0, py, pz, px, x
+            )
         elif form == "-beamThermal":
             require(s.dimension == 2, "beamThermal outside 2D")
             require(
