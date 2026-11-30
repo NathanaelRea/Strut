@@ -183,3 +183,34 @@ analysis Static
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
     assert_case_input_matches(solver, entry, dump)
+
+
+def test_staged_entry_reads_and_writes_a_sibling_motion_directory(tmp_path):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    motions = tmp_path / "motions"
+    motions.mkdir()
+    (motions / "samples.txt").write_text("0 1 0\n")
+    source = scripts / "source.tcl"
+    source.write_text(
+        MODEL
+        + """
+set input [open ../motions/samples.txt r]
+set output [open ../motions/generated.txt w]
+puts $output [read $input]
+close $input
+close $output
+timeSeries Path 2 -dt .1 -filePath ../motions/generated.txt
+analyze 4
+"""
+    )
+    entry = scripts / "__strut_source_entry.tcl"
+    entry.write_text("source source.tcl\n")
+    solver = find_solver(ROOT)
+    dump = tmp_path / "native.txt"
+    subprocess.run(
+        [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
+    )
+    oracle = tmp_path / "equivalent.tcl"
+    oracle.write_text(source.read_text().replace("../motions/", "motions/"))
+    assert_case_input_matches(solver, oracle, dump)
