@@ -17,7 +17,7 @@ Strut is a finite element engine for static, transient, and modal analysis of fr
 | Mega-tall building, 162,624 DOFs | 17,620.5 s | 1,066.1 s (**16.5x**) | 502.3 s (**35.1x**) |
 | 3D fiber frame, force-based, 1,728 DOFs | 5.406 s | 0.821 s (**6.6x**) | 0.379 s (**14.3x**) |
 | 3D fiber frame, displacement-based with P-Delta, 1,728 DOFs | 5.701 s | 0.797 s (**7.2x**) | 0.488 s (**11.7x**) |
-| 318 OpenSees example and validation scripts, total | 31.2 s | 10.9 s (**2.9x**) | 6.1 s (**5.1x**) |
+| 138 OpenSees example and validation scripts taking at least 10 ms, total | 73.6 s | 20.1 s (**3.7x**) | 10.8 s (**6.8x**) |
 
 Every case is in the [full benchmarks](./docs/benchmark-opensees-examples.md), which also time each script end to end.
 
