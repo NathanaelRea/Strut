@@ -192,6 +192,7 @@ def driver():
         NEWMARK + TRANSIENT_LOOP,
         DISPLACEMENT_CONTROL,
         TRUSS + LIVE_READ,
+        TRUSS + "initialize\nanalyze 1\nrecord\nanalyze 1\n",
         RENAMED + LOOP,
         MODAL,
         INITIAL_MODAL,
@@ -208,6 +209,7 @@ def driver():
         "newmark-loop",
         "displacement-control",
         "live-recorder-read",
+        "explicit-static-record",
         "renamed-builder-command",
         "modal-recorder",
         "initial-standard-eigen",
@@ -308,6 +310,7 @@ def test_wrapper_replays_native_fallback(tmp_path):
     script_dir = tmp_path / "script"
     script_dir.mkdir()
     source = script_dir / "truss.tcl"
+    (script_dir / "diagnostic.log").write_text("original\n")
     source.write_text(TRUSS + "file delete -force diagnostic.log\nanalyze 1\n")
     proc = subprocess.run(
         [
@@ -326,7 +329,7 @@ def test_wrapper_replays_native_fallback(tmp_path):
         text=True,
         check=True,
     )
-    assert "native Tcl fallback: file: unsupported subcommand delete" in proc.stderr
+    assert "unsupported file delete of a source fixture" in proc.stderr
     assert "Strut Tcl frontend: Python" in proc.stderr
     assert (tmp_path / "out/__strut_domains/1/disp.out").is_file()
 

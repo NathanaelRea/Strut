@@ -24,7 +24,13 @@ from engine_api.builder.analysis import (
     promote_plain_constraints,
     set_system,
 )
-from tag_types import AnalysisTypeTag, ConstraintHandlerTag, IntegratorTypeTag, RecorderTypeTag
+from tag_types import (
+    AnalysisTypeTag,
+    ConstraintHandlerTag,
+    IntegratorTypeTag,
+    PatternTypeTag,
+    RecorderTypeTag,
+)
 from .arguments import (
     Raw,
     Words,
@@ -77,6 +83,7 @@ struct TclSession:
     var source: CaseSourceInfo
     var output: String
     var opened: Bool
+    var open_constraints: String
     var modal_count: Int
     var modal_standard: Bool
     var modes_ready: Bool
@@ -105,6 +112,7 @@ struct TclSession:
         self.source = source^
         self.output = output^
         self.opened = False
+        self.open_constraints = ""
         self.modal_count = 0
         self.modal_standard = False
         self.modes_ready = False
@@ -160,10 +168,6 @@ struct TclSession:
             or (not transient and not dt and (tag == IntegratorTypeTag.LoadControl or path)),
             "session integrator " + integrator.integrator_type,
         )
-        require(
-            builder.input.analysis.constraints_tag != ConstraintHandlerTag.Penalty,
-            "session Penalty constraints",
-        )
         self.last_steps = 0
         if self.live and steps == 0:
             return 0
@@ -188,20 +192,37 @@ struct TclSession:
         var current_element_loads = builder.input.element_loads.copy()
         if self.frozen_loads and not current_pattern.has_pattern:
             builder.patterns_state.removed_pattern = True
+        var path_has_run = builder.analysis_state.static_path_has_run
         build_analysis(builder, steps, dt)
         if not self.opened:
             finish_static_analysis(builder)
         var stage = builder.input.stages[0]
         builder.input.stages.clear()
-        require(
-            len(stage.analysis.supplemental.support_motions) == 0
-            and len(stage.pattern.sp_constraints) == 0,
-            "session support motions or prescribed displacements",
-        )
-        for excitation in stage.pattern.excitations:
-            require(excitation.initial_velocity == 0.0, "session UniformExcitation -vel0")
+        if (
+            tag == IntegratorTypeTag.DisplacementControl
+            and stage.pattern.type_tag == PatternTypeTag.Plain
+            and stage.pattern.has_pattern
+            and len(stage.loads) == 0
+            and len(stage.element_loads) == 0
+            and len(stage.additional_plain_patterns) == 0
+        ):
+            builder.analysis_state.static_path_has_run = path_has_run
+            builder.analysis_state.current_time = self.time
+            builder.analysis_state.steps = 0
+            return -2
+        require(len(stage.pattern.sp_constraints) == 0, "session prescribed displacements")
+        if self.opened:
+            require(
+                stage.analysis.constraints == self.open_constraints
+                or stage.analysis.constraints_tag == ConstraintHandlerTag.Penalty,
+                "changed session constraint handler",
+            )
+            for excitation in stage.pattern.excitations:
+                require(excitation.initial_velocity == 0.0, "reconfigured UniformExcitation -vel0")
         var recorder_input: Optional[CaseInput] = None
         if not self.opened:
+            if len(stage.analysis.supplemental.support_motions) > 0:
+                builder.input.stages.append(stage)
             self.open_domain(builder, current_pattern, current_loads^, current_element_loads^)
         else:
             if not self.pattern_changed:
@@ -293,6 +314,7 @@ struct TclSession:
         builder.input.recorder_dofs_pool = recorders.recorder_dofs_pool.copy()
         builder.input.recorder_modes_pool = recorders.recorder_modes_pool.copy()
         builder.input.recorder_sections_pool = recorders.recorder_sections_pool.copy()
+        self.open_constraints = input.analysis.constraints
         self.solver.open(input^, self.source, self.output.copy())
         self.opened = True
 
@@ -321,6 +343,7 @@ struct TclSession:
         self.modes_ready = False
         self.last_steps = 0
         self.opened = False
+        self.open_constraints = ""
         self.can_repeat = False
         self.repeat_dt = None
         self.reported_transient_time = None
@@ -515,7 +538,19 @@ struct TclSession:
             require(spec in ["%f", "%g", "%.17g", "%.15g"], "getTime format " + spec)
             var clock = self.reported_transient_time.or_else(self.time)
             result(interp, value_list(interp, [clock], 0, 1, spec))
-        elif command == "prp":
+        elif command in [
+            "prp",
+            "vup",
+            "vpn",
+            "vrp",
+            "projection",
+            "plane",
+            "port",
+            "fill",
+            "viewWindow",
+            "display",
+            "viewPort",
+        ]:
             result(interp, "")
         elif command in ["getPID", "getNP"]:
             expect(n == 1, command + " takes no arguments")
@@ -572,13 +607,17 @@ struct _RecorderGroup(Movable):
     var include_time: Bool
     var files: List[String]
     var lower_force: Bool
+    var start_step: Int
+    var explicit: List[Tuple[Int, String]]
 
-    def __init__(out self, var name: String, include_time: Bool):
+    def __init__(out self, var name: String, include_time: Bool, start_step: Int):
         self.name = name^
         self.category = ""
         self.include_time = include_time
         self.files = []
         self.lower_force = False
+        self.start_step = start_step
+        self.explicit = []
 
 
 def check_recorder_path(name: String) raises:
@@ -629,6 +668,7 @@ struct _TclSessionScript:
     var next_recorder_output: Int
     var unsupported: String
     var analyzed: Bool
+    var committed_steps: Int
     var domain_replay: Bool
     var output: String
     var scratch: String
@@ -665,6 +705,7 @@ struct _TclSessionScript:
         self.next_recorder_output = 0
         self.unsupported = ""
         self.analyzed = False
+        self.committed_steps = 0
 
     def track_modal(mut self, interp: Raw, words: Words, n: Int) raises -> Bool:
         if n < 3 or word(words, 1) != "Node":
@@ -765,7 +806,7 @@ struct _TclSessionScript:
         check_recorder_path(name)
         for i in range(len(self.recorder_groups)):
             require(self.recorder_groups[i].name != name, "reused interactive recorder filename")
-        var group = _RecorderGroup(name^, include_time)
+        var group = _RecorderGroup(name^, include_time, self.committed_steps)
         for i in range(start, len(self.builder.input.recorders)):
             ref rec = self.builder.input.recorders[i]
             if self.session.live and series >= 0:
@@ -833,6 +874,56 @@ struct _TclSessionScript:
                 group.files.append(filename + ".out")
         self.recorder_groups.append(group^)
 
+    def record_static(mut self, interp: Raw) raises:
+        for index in range(len(self.recorder_groups)):
+            ref group = self.recorder_groups[index]
+            var row: List[Float64] = []
+            var active = False
+            for rec in self.builder.input.recorders:
+                var file = String()
+                if rec.type_tag == RecorderTypeTag.NodeDisplacement:
+                    var tag = self.builder.input.recorder_nodes_pool[rec.node_offset]
+                    file = rec.output + "_node" + String(tag) + ".out"
+                elif rec.type_tag == RecorderTypeTag.ElementForce:
+                    var tag = self.builder.input.recorder_elements_pool[rec.element_offset]
+                    file = rec.output + "_ele" + String(tag) + ".out"
+                else:
+                    require(False, "explicit static record response")
+                if file not in group.files:
+                    continue
+                active = True
+                require(rec.delta_t == 0.0, "explicit static record with -dT")
+                if rec.type_tag == RecorderTypeTag.NodeDisplacement:
+                    var tag = self.builder.input.recorder_nodes_pool[rec.node_offset]
+                    var values: List[Float64] = []
+                    if self.session.opened:
+                        var response = self.session.solver.node_state(tag)
+                        swap(values, response.values)
+                    else:
+                        values.resize(self.builder.nodes[tag].ndf, 0.0)
+                    for i in range(rec.dof_count):
+                        var dof = self.builder.input.recorder_dofs_pool[rec.dof_offset + i]
+                        row.append(values[dof - 1])
+                else:
+                    var tag = self.builder.input.recorder_elements_pool[rec.element_offset]
+                    var values: List[Float64] = []
+                    if self.session.opened:
+                        values = self.session.solver.element_response(tag, "element_force")
+                        for i in range(len(values)):
+                            if not group.lower_force or i % 2 == 0:
+                                row.append(values[i])
+                    else:
+                        values.resize(2 * self.builder.dofs, 0.0)
+                        for value in values:
+                            row.append(value)
+            if active:
+                group.explicit.append(
+                    (
+                        self.committed_steps - group.start_step,
+                        value_list(interp, row, 0, len(row), "%.17g") + "\n",
+                    )
+                )
+
     def recorder_text(self, interp: Raw, group: _RecorderGroup) raises -> String:
         var columns: List[List[String]] = []
         for name in group.files:
@@ -845,7 +936,13 @@ struct _TclSessionScript:
                         lines.append(String(line_slice))
             columns.append(lines^)
         var buffer = String()
-        for j in range(len(columns[0])):
+        var explicit = 0
+        for j in range(len(columns[0]) + 1):
+            while explicit < len(group.explicit) and group.explicit[explicit][0] == j:
+                buffer += group.explicit[explicit][1]
+                explicit += 1
+            if j == len(columns[0]):
+                break
             var row: List[Float64] = []
             for i in range(len(columns)):
                 expect(len(columns[i]) == len(columns[0]), "inconsistent recorder histories")
@@ -930,13 +1027,14 @@ struct _TclSessionScript:
             )
         self.modal_recorders.clear()
         self.recorder_groups.clear()
+        self.committed_steps = 0
         self.domain += 1
         self.session.output = self.scratch + "/" + String(self.domain)
 
     def finish_output(mut self) raises:
         if not self.session.live:
             for name in self.written_paths:
-                if name.endswith(".out"):
+                if name.endswith(".out") and Path(self.scratch_path(name)).exists():
                     var destination = self.output + "/" + name
                     make_output_dir(dirname(destination))
                     Path(destination).write_text(Path(self.scratch_path(name)).read_text())
@@ -1002,9 +1100,19 @@ def _builder_callback[
             state[].next_recorder_output = 0
         elif state[].session.opened and command not in ["print", "getNDM"]:
             require(
-                (controls and command != "constraints")
+                (
+                    controls
+                    and (
+                        command != "constraints"
+                        or (count >= 2 and word(words, 1) == state[].session.open_constraints)
+                    )
+                )
                 or command in ["recorder", "pattern", "timeSeries", "::strut_end_pattern"]
-                or (state[].in_pattern and command in ["load", "eleLoad"]),
+                or (
+                    state[].in_pattern
+                    and command
+                    in ["load", "eleLoad", "groundMotion", "imposedMotion", "imposedSupportMotion"]
+                ),
                 command + " after the session opened",
             )
             if command == "recorder":
@@ -1052,7 +1160,7 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
                 state[].session.live and not state[].builder.analysis_state.transient_analysis,
                 command + " outside static live analysis",
             )
-            require(len(state[].recorder_groups) == 0, command + " with ordinary recorders")
+            state[].record_static(interp)
             if len(state[].modal_recorders) > 0:
                 state[].session.ensure_mode_shapes(state[].builder)
             state[].sample_modes(interp, 1)
@@ -1094,6 +1202,7 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             state[].analyzed = True
         if command == "analyze":
             state[].analyzed = True
+            state[].committed_steps += state[].session.last_steps
             var status = result_string(interp)
             state[].sample_modes(interp, state[].session.last_steps)
             result(interp, status)
@@ -1134,6 +1243,12 @@ def _file_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int
             return 0
         expect(count == 2, "expected a path")
         var name = word(words, 1)
+        if command == "strut_session_delete_path":
+            var target = state[].scratch_path(name)
+            var original = Path(state[].session.source.case_dir + "/" + name)
+            require(not original.exists(), "file delete of a source fixture")
+            result(interp, target)
+            return 0
         if command == "strut_session_series_path":
             # An unchanged path still uses the shared time-series resolver's
             # source-relative and parent-directory lookup.
@@ -1251,7 +1366,7 @@ def _run_tcl_session_script(
                 }
                 return [strut_session_time_series $kind $tag {*}$args]
             }
-            proc pattern {kind args} {
+            proc strut_session_pattern {kind args} {
                 if {$kind eq "UniformExcitation"} {
                     set i [lsearch -exact $args -accel]
                     if {$i >= 0 && $i + 1 < [llength $args]} {
@@ -1262,8 +1377,15 @@ def _run_tcl_session_script(
                         }
                     }
                 }
-                if {$kind eq "MultipleSupport"} {
-                    return [strut_unsupported_session MultipleSupport]
+                if {$kind eq "MultipleSupport" && [llength $args] == 2} {
+                    lassign $args tag body
+                    strut_begin_pattern $kind $tag
+                    try {
+                        uplevel 1 $body
+                    } finally {
+                        strut_end_pattern
+                    }
+                    return {}
                 }
                 if {$kind ne "Plain" || [llength $args] != 3} {
                     return [strut_begin_pattern $kind {*}$args]
@@ -1279,8 +1401,17 @@ def _run_tcl_session_script(
                     strut_end_pattern
                 }
             }
+            interp alias {} pattern {} strut_session_pattern
             rename file ::strut_session_file
             proc file {subcommand args} {
+                if {$subcommand eq "delete"} {
+                    set force [expr {[lindex $args 0] eq "-force"}]
+                    foreach name [lrange $args $force end] {
+                        set target [strut_session_delete_path $name]
+                        ::strut_session_file delete {*}[lrange {-force} 0 [expr {$force-1}]] $target
+                    }
+                    return {}
+                }
                 if {$subcommand eq "mkdir" && [llength $args] == 1} {
                     return [strut_session_mkdir {*}$args]
                 }
@@ -1338,11 +1469,17 @@ def _run_tcl_session_script(
             }
             rename source ::strut_session_source
             proc source {path} {
-                set caller [info script]
-                if {$caller ne ""} {
-                    set path [file join [file dirname $caller] $path]
+                set resolved $path
+                if {[file pathtype $path] eq "relative"} {
+                    set resolved [strut_session_series_path $path]
+                    if {$resolved eq $path && [info script] ne ""} {
+                        set resolved [file join [file dirname [info script]] $path]
+                    }
                 }
-                uplevel 1 [list ::strut_session_source -encoding utf-8 $path]
+                if {![::strut_session_file isfile $resolved]} {
+                    return [strut_unsupported_session "source missing file $path"]
+                }
+                uplevel 1 [list ::strut_session_source -encoding utf-8 $resolved]
             }
         """
         if eval(interp, setup) != 0:
@@ -1371,6 +1508,7 @@ def _run_tcl_session_script(
                 "strut_session_read_path",
                 "strut_session_write_path",
                 "strut_session_series_path",
+                "strut_session_delete_path",
             ],
         )
         _register(interp, context, _builder_callback[model], ["model", "wipe", "getNDM", "print"])
@@ -1415,6 +1553,9 @@ def _run_tcl_session_script(
                 "strut_session_time_series",
                 "strut_begin_pattern",
                 "strut_end_pattern",
+                "groundMotion",
+                "imposedMotion",
+                "imposedSupportMotion",
             ],
         )
         _register(interp, context, _builder_callback[loads], ["load", "eleLoad", "sp"])
@@ -1454,6 +1595,16 @@ def _run_tcl_session_script(
                 "getPID",
                 "getNP",
                 "prp",
+                "vup",
+                "vpn",
+                "vrp",
+                "projection",
+                "plane",
+                "port",
+                "fill",
+                "viewWindow",
+                "display",
+                "viewPort",
                 "setTime",
                 "loadConst",
                 "eleForce",
