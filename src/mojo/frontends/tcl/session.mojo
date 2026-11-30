@@ -1,6 +1,7 @@
 from std.collections import Set
 from std.ffi import external_call
 from std.memory.alloc import unsafe_alloc
+from std.os import getenv
 from std.os.path import dirname, realpath
 from std.pathlib import Path
 from engine_api.builder.analysis import analyze as build_analysis, finish_static_analysis
@@ -32,6 +33,7 @@ from .arguments import (
     require,
     result,
     result_string,
+    tcl_string,
     word,
 )
 from .commands.damping import handle as damping
@@ -586,6 +588,7 @@ struct _TclSessionScript:
     var analyzed: Bool
     var domain_replay: Bool
     var output: String
+    var scratch: String
     var domain: Int
     var recorder_groups: List[_RecorderGroup]
     var modal_recorders: List[_ModalRecorder]
@@ -600,9 +603,11 @@ struct _TclSessionScript:
         var output: String,
         replay_mode: String,
         compute_only: Bool,
+        var scratch: String,
     ):
         self.builder = CaseBuilder()
-        self.output = output.copy()
+        self.output = output^
+        self.scratch = scratch^
         self.domain = 1
         self.recorder_groups = []
         self.modal_recorders = []
@@ -610,9 +615,7 @@ struct _TclSessionScript:
         self.metadata = []
         self.registrations = []
         self.written_paths = []
-        self.session = TclSession(
-            source^, output + "/.strut-session/1", replay_mode != "", compute_only
-        )
+        self.session = TclSession(source^, self.scratch + "/1", replay_mode != "", compute_only)
         self.domain_replay = replay_mode == "domains"
         self.in_pattern = False
         self.recorder_tag = 0
@@ -794,7 +797,7 @@ struct _TclSessionScript:
         require(name != "" and not name.startswith("/") and not name.startswith("|"), "open path")
         for component in name.split("/"):
             require(String(component) != "..", "open path outside the script directory")
-        return self.output + "/.strut-session/io/" + name
+        return self.scratch + "/io/" + name
 
     def writable_path(mut self, name: String, mode: String) raises -> String:
         var path = self.scratch_path(name)
@@ -862,7 +865,7 @@ struct _TclSessionScript:
         self.modal_recorders.clear()
         self.recorder_groups.clear()
         self.domain += 1
-        self.session.output = self.output + "/.strut-session/" + String(self.domain)
+        self.session.output = self.scratch + "/" + String(self.domain)
 
     def finish_output(mut self) raises:
         if not self.session.live:
@@ -1105,17 +1108,46 @@ def _register(interp: Raw, context: Raw, callback: Command, names: List[String])
         register(interp, name, callback, raw)
 
 
+def _remove_session_file(path: Raw, _stat: Raw, _kind: Int32, _entry: Raw) -> Int32:
+    return external_call["remove", Int32](path)
+
+
 def run_tcl_session_script(
     input_path: String, output_path: String, replay_mode: String, compute_only: Bool = False
 ) raises:
     if replay_mode not in ["live", "domains", ""]:
         raise Error("unsupported: replay mode " + replay_mode)
+    var temp_dir = getenv("TMPDIR")
+    if temp_dir == "":
+        temp_dir = "/tmp"
+    var template = temp_dir + "/strut-native-session-XXXXXX"
+    var pattern = template.as_c_string_span()
+    var created = external_call["mkdtemp", Raw](pattern.ptr())
+    if Int(created) == 0:
+        raise Error("could not create a temporary Tcl session directory")
+    var scratch = tcl_string(created)
+    try:
+        _run_tcl_session_script(input_path, output_path, replay_mode, compute_only, scratch)
+    finally:
+        var remove_file: def(Raw, Raw, Int32, Raw) thin -> Int32 = _remove_session_file
+        # FTW_DEPTH removes children first. FTW_PHYS prevents following symlinks.
+        _ = external_call["nftw", Int32](created, remove_file, Int32(16), Int32(9))
+
+
+def _run_tcl_session_script(
+    input_path: String,
+    output_path: String,
+    replay_mode: String,
+    compute_only: Bool,
+    scratch: String,
+) raises:
     var script = realpath(input_path)
     var state = _TclSessionScript(
         CaseSourceInfo(script.copy(), dirname(script)),
         output_path.copy(),
         replay_mode.copy(),
         compute_only,
+        scratch.copy(),
     )
     var interp = create_interpreter()
     var context = Raw(unsafe_from_address=Int(Pointer(to=state)))

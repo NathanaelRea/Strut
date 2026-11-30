@@ -340,3 +340,26 @@ def test_topology_removal_after_analysis_falls_back(driver, tmp_path):
     assert run.stderr == (
         "native Tcl fallback: remove: unsupported remove element requires a new domain after analyze\n"
     )
+
+
+def test_native_interactive_cleans_its_working_directory(driver, tmp_path):
+    source = tmp_path / "generated-motion.tcl"
+    source.write_text(GENERATED_MOTION + TRANSIENT_LOOP)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    output = tmp_path / "out"
+    subprocess.run(
+        [
+            driver,
+            "--interactive-tcl",
+            source,
+            "--output",
+            output,
+            "--replay-mode",
+            "live",
+        ],
+        env={**os.environ, "TMPDIR": str(scratch)},
+        check=True,
+    )
+    assert not list(scratch.iterdir())
+    assert not (output / ".strut-session").exists()
