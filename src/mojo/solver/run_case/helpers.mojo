@@ -4497,6 +4497,18 @@ def _element_deformation_for_recorder(
     var elem_ndm = 2
     if ndf >= 6 or nodes[elem.node_index_1].has_z or nodes[elem.node_index_2].has_z:
         elem_ndm = 3
+    if elem.type_tag == ElementTypeTag.Truss:
+        ref a = nodes[elem.node_index_1]
+        ref b = nodes[elem.node_index_2]
+        var reference = TrussVector(b.x - a.x, b.y - a.y, b.z - a.z, 0.0)
+        var relative = TrussVector(0.0)
+        for i in range(elem_ndm):
+            relative[i] = u[_elem_dof(elem, ndf + i)] - u[_elem_dof(elem, i)]
+        var length = sqrt((reference * reference).reduce_add())
+        if elem.type == "corotTruss":
+            var chord = CorotTrussChord(reference, relative)
+            return [chord.strain() * length]
+        return [(reference * relative).reduce_add() / length]
     if elem.type_tag == ElementTypeTag.ZeroLength:
         return _zero_length_deformation_for_recorder(
             elem_index,

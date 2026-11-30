@@ -5352,7 +5352,11 @@ class TclStrutBuilder:
                 args,
             )
             return ""
-        if section_type == "Uniaxial" and len(args) == 4 and args[3] == "P":
+        if (
+            section_type in {"Uniaxial", "Generic1D", "Generic1d"}
+            and len(args) == 4
+            and args[3] == "P"
+        ):
             # Trusses read the axial material directly; aggregators still need
             # the section itself, so fall through to the generic handler.
             self.axial_section_materials[int(args[1])] = (1.0, int(args[2]))
