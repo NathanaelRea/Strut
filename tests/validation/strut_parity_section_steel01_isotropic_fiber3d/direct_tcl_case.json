@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_section_steel01_isotropic_fiber3d",
+  "entry_tcl": "tests/fixtures/strut_parity/section_steel01_isotropic_fiber3d.tcl",
+  "tcl_source_version": "3.8.0",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true
+}
