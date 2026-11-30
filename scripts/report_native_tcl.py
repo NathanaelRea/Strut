@@ -4,6 +4,7 @@
 import argparse
 import json
 import subprocess
+import sys
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,7 +16,7 @@ from run_benchmarks import (
     _resolve_direct_tcl_source_files,
 )
 from solver_runner import find_solver, lower_one_dimensional_case
-from tcl_to_strut import convert_tcl_to_solver_input
+from tcl_to_strut import TclToStrutError, convert_tcl_to_solver_input
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -41,13 +42,16 @@ def assert_case_input_matches(solver: Path, entry: Path, native_dump: Path) -> N
     )
     from difflib import unified_diff
 
-    actual_lines = native_dump.read_text().splitlines(keepends=True)
-    expected_lines = expected.read_text().splitlines(keepends=True)
-    if actual_lines != expected_lines:
+    actual = native_dump.read_bytes()
+    oracle = expected.read_bytes()
+    if actual != oracle:
         raise AssertionError(
             "".join(
                 unified_diff(
-                    expected_lines, actual_lines, fromfile="Python", tofile="Tcl"
+                    oracle.decode().splitlines(keepends=True),
+                    actual.decode().splitlines(keepends=True),
+                    fromfile="Python",
+                    tofile="Tcl",
                 )
             )
         )
@@ -60,6 +64,7 @@ def main() -> None:
     solver = find_solver(ROOT)
     counts: Counter[str] = Counter()
     reasons: Counter[str] = Counter()
+    mismatches: list[str] = []
     for manifest in sorted((ROOT / "tests/validation").glob("*/direct_tcl_case.json")):
         data = json.loads(manifest.read_text())
         if not data.get("enabled", True):
@@ -89,17 +94,33 @@ def main() -> None:
                         reason = proc.stderr.strip().removeprefix(
                             "native Tcl fallback: "
                         )
+                    elif proc.returncode != 0:
+                        result, reason = "error", proc.stderr.strip()
                     else:
-                        proc.check_returncode()
                         result = "native"
                         if args.check:
-                            assert_case_input_matches(solver, entry, dump)
+                            try:
+                                assert_case_input_matches(solver, entry, dump)
+                            except (
+                                AssertionError,
+                                ValueError,
+                                TclToStrutError,
+                                subprocess.CalledProcessError,
+                            ) as error:
+                                mismatches.append(name)
+                                print(
+                                    f"{name} oracle mismatch\n{error}", file=sys.stderr
+                                )
         counts[result] += 1
-        if reason:
+        if result == "fallback":
             reasons[reason.split(":")[0]] += 1
         print(f"{name}\t{result}\t{reason}")
     print(f"Totals {dict(counts)}")
     print(f"Top reasons {reasons.most_common(10)}")
+    if mismatches:
+        raise SystemExit(
+            f"Oracle mismatches ({len(mismatches)}): {', '.join(mismatches)}"
+        )
 
 
 if __name__ == "__main__":
