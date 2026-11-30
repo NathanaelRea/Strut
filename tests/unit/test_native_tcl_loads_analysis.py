@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
-from report_native_tcl import ROOT, staged_case
+from check_native_tcl import ROOT, staged_case
 from native_tcl_goldens import assert_case_input_matches
 from solver_runner import find_solver
 
@@ -347,7 +347,7 @@ analyze 4 .1
         ),
     ],
 )
-def test_unsupported_batch_forms_request_fallback(tmp_path, command, diagnostic):
+def test_unsupported_batch_forms_report_error(tmp_path, command, diagnostic):
     entry = tmp_path / "entry.tcl"
     entry.write_text(MODEL + f"catch {{{command}}}\n")
     solver = find_solver(ROOT)
@@ -357,8 +357,8 @@ def test_unsupported_batch_forms_request_fallback(tmp_path, command, diagnostic)
         capture_output=True,
         text=True,
     )
-    assert proc.returncode == 78
-    assert proc.stderr == f"native Tcl fallback: {diagnostic}\n"
+    assert proc.returncode == 1
+    assert proc.stderr == f"native Tcl error: {diagnostic}\n"
     assert not dump.exists()
 
 

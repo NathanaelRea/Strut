@@ -1,7 +1,5 @@
-import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -369,7 +367,7 @@ def test_interactive_staged_parameters(
     assert actual == pytest.approx(expected, rel=1e-9, abs=1e-12)
 
 
-def test_unported_replay_falls_back(driver, tmp_path):
+def test_unported_replay_fails(driver, tmp_path):
     proc = subprocess.run(
         [
             driver,
@@ -383,11 +381,11 @@ def test_unported_replay_falls_back(driver, tmp_path):
         capture_output=True,
         text=True,
     )
-    assert proc.returncode == 78
-    assert proc.stderr == "native Tcl fallback: replay mode invalid\n"
+    assert proc.returncode == 1
+    assert proc.stderr == "native Tcl error: replay mode invalid\n"
 
 
-def test_unported_elastic_beam_section_response_falls_back(driver, tmp_path):
+def test_unported_elastic_beam_section_response_fails(driver, tmp_path):
     source = tmp_path / "beam.tcl"
     source.write_text(BEAM + "\neleResponse 1 section 1 force\n")
     run = subprocess.run(
@@ -403,41 +401,13 @@ def test_unported_elastic_beam_section_response_falls_back(driver, tmp_path):
         capture_output=True,
         text=True,
     )
-    assert run.returncode == 78
+    assert run.returncode == 1
     assert run.stderr == (
-        "native Tcl fallback: eleResponse: unsupported eleResponse section for elasticBeamColumn2d\n"
+        "native Tcl error: eleResponse: unsupported eleResponse section for elasticBeamColumn2d\n"
     )
 
 
-def test_wrapper_replays_native_fallback(tmp_path):
-    script_dir = tmp_path / "script"
-    script_dir.mkdir()
-    source = script_dir / "truss.tcl"
-    (script_dir / "diagnostic.log").write_text("original\n")
-    source.write_text(TRUSS + "file delete -force diagnostic.log\nanalyze 1\n")
-    proc = subprocess.run(
-        [
-            sys.executable,
-            ROOT / "scripts/run_strut_case.py",
-            "--interactive-tcl",
-            source,
-            "--replay-mode",
-            "domains",
-            "--output",
-            tmp_path / "out",
-        ],
-        cwd=ROOT,
-        env={**os.environ, "STRUT_TCL_FRONTEND": "native"},
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert "unsupported file delete of a source fixture" in proc.stderr
-    assert "Strut Tcl frontend: Python" in proc.stderr
-    assert (tmp_path / "out/__strut_domains/1/disp.out").is_file()
-
-
-def test_topology_removal_after_analysis_falls_back(driver, tmp_path):
+def test_topology_removal_after_analysis_fails(driver, tmp_path):
     source = tmp_path / "remove.tcl"
     source.write_text(REMOVE_TOPOLOGY)
     run = subprocess.run(
@@ -453,9 +423,9 @@ def test_topology_removal_after_analysis_falls_back(driver, tmp_path):
         capture_output=True,
         text=True,
     )
-    assert run.returncode == 78
+    assert run.returncode == 1
     assert run.stderr == (
-        "native Tcl fallback: remove: unsupported remove element requires a new domain after analyze\n"
+        "native Tcl error: remove: unsupported remove element requires a new domain after analyze\n"
     )
 
 

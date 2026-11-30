@@ -112,7 +112,12 @@ def main() raises:
             return
 
     var dump_path = arg_value(args, "--dump-case-input")
-    if output_path == "" and dump_path == "":
+    var recorder_path = arg_value(args, "--dump-recorders")
+    var case_json_path = arg_value(args, "--emit-case-json")
+    var tcl_path = arg_value(args, "--input-tcl")
+    if (recorder_path != "" or case_json_path != "") and tcl_path == "":
+        abort("--dump-recorders and --emit-case-json require --input-tcl")
+    if output_path == "" and dump_path == "" and recorder_path == "" and case_json_path == "":
         if write_input_bin_path != "":
             _ = load_case_document(input_path, input_bin_path, write_input_bin_path)
             return
@@ -125,21 +130,20 @@ def main() raises:
         )
     var t_load_start = Int(perf_counter_ns())
     var loaded: NativeCaseDocument
-    var tcl_path = arg_value(args, "--input-tcl")
     if tcl_path != "":
         comptime if get_defined_string["STRUT_WITH_TCL", "1"]() == "1":
             var input: CaseInput
             var source = realpath(tcl_path)
             try:
-                input = load_tcl_case(source, compute_only)
+                input = load_tcl_case(source, compute_only, recorder_path, case_json_path)
             except error:
                 report_tcl_error(String(error))
                 return
             precheck_typed_case(input, not compute_only)
             if dump_path != "":
                 Path(dump_path).write_text(dump_case_input(input))
-                if output_path == "":
-                    return
+            if output_path == "":
+                return
             var load_us = (Int(perf_counter_ns()) - t_load_start) // 1000
             submit_case(
                 input^,
@@ -187,10 +191,8 @@ def main() raises:
 
 
 def report_tcl_error(reason: String):
-    var unsupported = reason.startswith("unsupported: ")
-    var message = String("native Tcl error: ") + reason + "\n"
-    if unsupported:
-        message = String("native Tcl fallback: ") + String(reason[byte=13:]) + "\n"
+    var detail = String(reason[byte=13:]) if reason.startswith("unsupported: ") else reason
+    var message = String("native Tcl error: ") + detail + "\n"
     var bytes = message.as_c_string_span()
     _ = external_call["write", Int](Int32(2), bytes.ptr(), message.byte_length())
-    external_call["exit", NoneType](Int32(78 if unsupported else 1))
+    external_call["exit", NoneType](Int32(1))

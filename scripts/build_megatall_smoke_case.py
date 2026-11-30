@@ -5,13 +5,16 @@ import argparse
 import copy
 import json
 from pathlib import Path
+import os
+
+from build_megatall_benchmark_case import load_megatall_case
+from heavy_lock import heavy_job
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CASE_DIR = (
     REPO_ROOT / "tests" / "validation" / "opensees_megatall_building_model1_dynamiccpu"
 )
-DEFAULT_INPUT = CASE_DIR / "generated" / "case.json"
 DEFAULT_OUTPUT = CASE_DIR / "megatall_smoke.json"
 
 # Deterministic reduced megatall probe:
@@ -271,32 +274,8 @@ def _build_fixed_probe_rigid_diaphragm(node_by_id: dict[int, dict]) -> dict:
     }
 
 
-def _convert_generated_model() -> None:
-    # Prepare the same direct-Tcl context as the parity runner without running
-    # either solver on the full model.
-    from run_case import (
-        _merge_direct_tcl_manifest_metadata,
-        _prepare_direct_tcl_entry,
-        _resolve_direct_tcl_source_files,
-        _resolve_entry_tcl_from_manifest,
-        _write_generated_direct_tcl_case,
-    )
-    from tcl_to_strut import convert_tcl_to_solver_input
-
-    manifest = CASE_DIR / "direct_tcl_case.json"
-    entry = _resolve_entry_tcl_from_manifest(manifest, REPO_ROOT)
-    source_files = _resolve_direct_tcl_source_files(entry, manifest)
-    runtime_entry, _ = _prepare_direct_tcl_entry(entry, CASE_DIR, source_files)
-    data = convert_tcl_to_solver_input(runtime_entry, REPO_ROOT)
-    _write_generated_direct_tcl_case(
-        _merge_direct_tcl_manifest_metadata(data, manifest), CASE_DIR
-    )
-
-
-def build_smoke_case(input_path: Path = DEFAULT_INPUT) -> dict:
-    if input_path == DEFAULT_INPUT and not input_path.exists():
-        _convert_generated_model()
-    data = _load_json(input_path)
+def build_smoke_case(input_path: Path | None = None) -> dict:
+    data = load_megatall_case() if input_path is None else _load_json(input_path)
     node_by_id = {int(node["id"]): node for node in data["nodes"]}
     element_by_id = {int(element["id"]): element for element in data["elements"]}
     direct_material_ids = {179}
@@ -343,6 +322,8 @@ def build_smoke_case(input_path: Path = DEFAULT_INPUT) -> dict:
 
     analysis = copy.deepcopy(data["analysis"])
     gravity_stage = analysis["stages"][0]
+    # The smoke probe uses only the main gravity pattern on its one free DOF.
+    gravity_stage.pop("additional_plain_patterns", None)
     gravity_stage["loads"] = [
         copy.deepcopy(load)
         for load in gravity_stage.get("loads", [])
@@ -355,6 +336,7 @@ def build_smoke_case(input_path: Path = DEFAULT_INPUT) -> dict:
     transient_stage = analysis["stages"][1]
     transient_stage["analysis"]["steps"] = TRANSIENT_STEPS
     transient_stage["analysis"]["system"] = "SuperLU"
+    transient_stage["analysis"].pop("solver_chain", None)
     if transient_stage.get("pattern", {}).get("type") == "UniformExcitation":
         transient_stage["pattern"]["direction"] = 3
 
@@ -380,7 +362,7 @@ def build_smoke_case(input_path: Path = DEFAULT_INPUT) -> dict:
         "metadata": {
             "name": "strut_dynamiccpu_entry_smoke",
             "units": data.get("metadata", {}).get("units", "unknown"),
-            "source_case": str(input_path.relative_to(REPO_ROOT)),
+            "source_case": str(input_path or data["source_example"]),
             "free_dynamic_node": FREE_DYNAMIC_NODE_ID,
             "smoke_element_ids": sorted(SMOKE_ELEMENT_IDS),
         },
@@ -400,21 +382,25 @@ def build_smoke_case(input_path: Path = DEFAULT_INPUT) -> dict:
     }
 
     for series in case["time_series"]:
-        if series.get("type") in {"Path", "PathFile"}:
+        if "values_path" in series:
             values_path = Path(series["values_path"])
             if values_path.is_absolute():
-                series["values_path"] = str(values_path.relative_to(input_path.parent))
+                series["values_path"] = (
+                    os.path.relpath(values_path, input_path.parent)
+                    if input_path is not None
+                    else str(values_path.relative_to(REPO_ROOT))
+                )
 
     return case
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--input", type=Path, default=DEFAULT_INPUT)
+    parser.add_argument("--input", type=Path, help="use an existing solver JSON case")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     args = parser.parse_args()
 
-    case = build_smoke_case(args.input.resolve())
+    case = build_smoke_case(args.input.resolve() if args.input else None)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(case, indent=2) + "\n", encoding="utf-8")
 
@@ -434,4 +420,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    with heavy_job("build mega-tall smoke case"):
+        main()

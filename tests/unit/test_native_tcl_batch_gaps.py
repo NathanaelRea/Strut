@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
-from report_native_tcl import ROOT
+from check_native_tcl import ROOT
 from native_tcl_goldens import assert_case_input_matches
 from solver_runner import find_solver
 

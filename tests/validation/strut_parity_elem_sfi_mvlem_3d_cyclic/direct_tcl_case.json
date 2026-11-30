@@ -36,6 +36,237 @@
     "responses": [
       "force"
     ],
-    "steps": 85
+    "steps": 85,
+    "model": {
+      "schema_version": "1.0",
+      "model": {
+        "ndm": 3,
+        "ndf": 6
+      },
+      "nodes": [
+        {
+          "id": 1,
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0,
+          "constraints": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ]
+        },
+        {
+          "id": 2,
+          "x": 40.0,
+          "y": 0.0,
+          "z": 0.0,
+          "constraints": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ]
+        },
+        {
+          "id": 3,
+          "x": 0.0,
+          "y": 0.0,
+          "z": 36.0,
+          "constraints": [
+            4,
+            5,
+            6
+          ]
+        },
+        {
+          "id": 4,
+          "x": 40.0,
+          "y": 0.0,
+          "z": 36.0,
+          "constraints": [
+            4,
+            5,
+            6
+          ]
+        }
+      ],
+      "elements": [
+        {
+          "id": 1,
+          "type": "SFI_MVLEM_3D",
+          "nodes": [
+            1,
+            2,
+            4,
+            3
+          ],
+          "c": 0.37,
+          "thickness_modifier": 0.63,
+          "poisson": 0.2,
+          "density": 0.005,
+          "panels": [
+            {
+              "thickness": 6.0,
+              "width": 8.0,
+              "material": 7
+            },
+            {
+              "thickness": 6.0,
+              "width": 12.0,
+              "material": 6
+            },
+            {
+              "thickness": 6.0,
+              "width": 12.0,
+              "material": 6
+            },
+            {
+              "thickness": 6.0,
+              "width": 8.0,
+              "material": 7
+            }
+          ]
+        }
+      ],
+      "materials": [
+        {
+          "id": 1,
+          "type": "SteelMPF",
+          "params": {
+            "fyp": 1.0,
+            "fyn": 1.0,
+            "E0": 29000.0,
+            "bp": 0.01,
+            "bn": 0.01,
+            "R0": 20.0,
+            "cR1": 0.925,
+            "cR2": 0.15
+          }
+        },
+        {
+          "id": 2,
+          "type": "SteelMPF",
+          "params": {
+            "fyp": 1.0,
+            "fyn": 1.0,
+            "E0": 29000.0,
+            "bp": 0.01,
+            "bn": 0.01,
+            "R0": 20.0,
+            "cR1": 0.925,
+            "cR2": 0.15
+          }
+        },
+        {
+          "id": 3,
+          "type": "SteelMPF",
+          "params": {
+            "fyp": 1.25,
+            "fyn": 1.25,
+            "E0": 29000.0,
+            "bp": 0.005,
+            "bn": 0.005,
+            "R0": 20.0,
+            "cR1": 0.925,
+            "cR2": 0.15
+          }
+        },
+        {
+          "id": 4,
+          "type": "ConcreteCM",
+          "params": {
+            "fpcc": -8.0,
+            "epcc": -0.0024,
+            "Ec": 5400.0,
+            "rc": 15.0,
+            "xcrn": 1.022,
+            "ft": 0.34,
+            "et": 8e-05,
+            "rt": 1.2,
+            "xcrp": 10000.0,
+            "gap_close": 0
+          }
+        },
+        {
+          "id": 5,
+          "type": "ConcreteCM",
+          "params": {
+            "fpcc": -10.5,
+            "epcc": -0.0059,
+            "Ec": 5950.0,
+            "rc": 12.0,
+            "xcrn": 1.023,
+            "ft": 0.34,
+            "et": 8e-05,
+            "rt": 1.2,
+            "xcrp": 10000.0,
+            "gap_close": 0
+          }
+        },
+        {
+          "id": 6,
+          "type": "FSAM",
+          "params": {
+            "rho": 0.0,
+            "steel_x": 1,
+            "steel_y": 2,
+            "concrete": 4,
+            "rho_x": 0.0074,
+            "rho_y": 0.0074,
+            "friction": 0.2,
+            "dowel": 0.012
+          }
+        },
+        {
+          "id": 7,
+          "type": "FSAM",
+          "params": {
+            "rho": 0.0,
+            "steel_x": 1,
+            "steel_y": 3,
+            "concrete": 5,
+            "rho_x": 0.0082,
+            "rho_y": 0.0587,
+            "friction": 0.2,
+            "dowel": 0.012
+          }
+        }
+      ],
+      "sections": [],
+      "analysis": {
+        "stages": [
+          {
+            "analysis": {
+              "steps": 5
+            }
+          },
+          {
+            "analysis": {
+              "steps": 16
+            }
+          },
+          {
+            "analysis": {
+              "steps": 32
+            }
+          },
+          {
+            "analysis": {
+              "steps": 32
+            }
+          },
+          {
+            "analysis": {
+              "steps": 6
+            }
+          }
+        ]
+      }
+    }
   }
 }

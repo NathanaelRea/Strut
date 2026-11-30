@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
-from report_native_tcl import (
+from check_native_tcl import (
     ROOT,
     staged_case,
 )
@@ -323,7 +323,7 @@ analyze 1
     )
 
 
-def test_unsupported_element_option_requests_fallback(tmp_path):
+def test_unsupported_element_option_reports_error(tmp_path):
     entry = tmp_path / "unsupported.tcl"
     entry.write_text(
         """
@@ -344,10 +344,10 @@ element twoNodeLink 1 1 2 -mat 1 -dir 1 -unsupported
         capture_output=True,
         text=True,
     )
-    assert result.returncode == 78
+    assert result.returncode == 1
     assert (
         result.stderr
-        == "native Tcl fallback: element: unsupported twoNodeLink option -unsupported\n"
+        == "native Tcl error: element: unsupported twoNodeLink option -unsupported\n"
     )
 
 
@@ -489,7 +489,7 @@ analyze 1
     )
 
 
-def test_tagged_beam_integration_reports_fallback(tmp_path):
+def test_tagged_beam_integration_reports_error(tmp_path):
     entry = tmp_path / "unsupported.tcl"
     entry.write_text(
         """model basic -ndm 2 -ndf 3
@@ -512,10 +512,10 @@ element forceBeamColumn 1 1 2 1 1
         capture_output=True,
         text=True,
     )
-    assert result.returncode == 78
+    assert result.returncode == 1
     assert (
         result.stderr
-        == "native Tcl fallback: element: unsupported forceBeamColumn custom integration\n"
+        == "native Tcl error: element: unsupported forceBeamColumn custom integration\n"
     )
 
 

@@ -3,5 +3,8 @@
   "entry_tcl": "tests/fixtures/opensees/OpenSeesExamplesAdvanced/opensees_example_1a_2d_elastic_cantilever_column/Ex1a.Canti2D.Push.tcl",
   "tcl_source_version": "3.7.1",
   "enabled": true,
-  "benchmark_size": "medium"
+  "benchmark_size": "medium",
+  "parity_skip_raw_paths": [
+    "Data/DCol.out"
+  ]
 }

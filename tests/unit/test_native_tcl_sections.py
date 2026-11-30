@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
-from report_native_tcl import (
+from check_native_tcl import (
     ROOT,
 )
 from native_tcl_goldens import assert_case_input_matches
@@ -259,7 +259,7 @@ analyze 1
         ),
     ],
 )
-def test_section_family_fallback(tmp_path, command, message):
+def test_section_family_error(tmp_path, command, message):
     entry = tmp_path / "unsupported.tcl"
     entry.write_text(f"model basic -ndm 2\ncatch {{ {command} }}\n")
     solver = find_solver(ROOT)
@@ -268,8 +268,8 @@ def test_section_family_fallback(tmp_path, command, message):
         capture_output=True,
         text=True,
     )
-    assert proc.returncode == 78
-    assert proc.stderr.strip() == f"native Tcl fallback: {message}"
+    assert proc.returncode == 1
+    assert proc.stderr.strip() == f"native Tcl error: {message}"
 
 
 @pytest.mark.parametrize(

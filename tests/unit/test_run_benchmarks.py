@@ -644,339 +644,6 @@ def test_prepare_direct_tcl_entry_uses_explicit_source_files_order(
     assert (entry_wrapper.parent / "BM68elc.acc").read_text(encoding="utf-8") == "0.0\n"
 
 
-def test_ensure_direct_tcl_case_artifacts_parses_wrapped_entry_tcl(
-    monkeypatch, tmp_path: Path
-):
-    repo_root = tmp_path / "repo"
-    case_root = repo_root / "tests" / "validation" / "direct_case"
-    manifest = case_root / "direct_tcl_case.json"
-    entry_dir = repo_root / "docs" / "examples"
-    entry_dir.mkdir(parents=True, exist_ok=True)
-    analyze = entry_dir / "Ex3.Canti2D.analyze.Dynamic.EQ.Uniform.tcl"
-    analyze.write_text("puts analyze\n", encoding="utf-8")
-    build = entry_dir / "Ex3.Canti2D.build.InelasticFiberSection.tcl"
-    build.write_text("puts build\n", encoding="utf-8")
-    _write_direct_tcl_case(
-        manifest,
-        entry_tcl=analyze,
-        source_files=[
-            "Ex3.Canti2D.build.InelasticFiberSection.tcl",
-            "Ex3.Canti2D.analyze.Dynamic.EQ.Uniform.tcl",
-        ],
-    )
-    case = run_benchmarks._direct_tcl_case_spec(manifest)
-
-    seen_entry = {}
-    monkeypatch.setitem(
-        sys.modules,
-        "tcl_to_strut",
-        SimpleNamespace(
-            convert_tcl_to_solver_input=lambda entry, repo_root, compute_only=False: (
-                seen_entry.setdefault("path", Path(entry)),
-                {
-                    "schema_version": "1.0",
-                    "metadata": {"name": "generated", "units": "unknown"},
-                    "model": {"ndm": 2, "ndf": 3},
-                    "nodes": [],
-                    "elements": [],
-                    "recorders": [],
-                },
-            )[1]
-        ),
-    )
-
-    def fake_run(cmd, env=None, verbose=False, capture_on_error=False):
-        if "json_to_tcl.py" in str(cmd[3]):
-            raise subprocess.CalledProcessError(1, cmd)
-
-    monkeypatch.setattr(run_benchmarks, "run", fake_run)
-
-    case_data = run_benchmarks._ensure_direct_tcl_case_artifacts(
-        case,
-        repo_root=repo_root,
-        env={},
-        verbose=False,
-    )
-
-    assert case_data["metadata"]["name"] == "generated"
-    assert seen_entry["path"].name.startswith("__strut_")
-    assert seen_entry["path"].read_text(encoding="utf-8").splitlines() == [
-        "source {Ex3.Canti2D.build.InelasticFiberSection.tcl}",
-        "source {Ex3.Canti2D.analyze.Dynamic.EQ.Uniform.tcl}",
-    ]
-
-
-def test_ensure_direct_tcl_case_artifacts_skips_parser_check_when_not_required(
-    monkeypatch, tmp_path: Path
-):
-    repo_root = tmp_path / "repo"
-    case_root = repo_root / "tests" / "validation" / "direct_case"
-    manifest = case_root / "direct_tcl_case.json"
-    entry_tcl = tmp_path / "examples" / "case.tcl"
-    entry_tcl.parent.mkdir(parents=True, exist_ok=True)
-    entry_tcl.write_text("puts ok\n", encoding="utf-8")
-    _write_direct_tcl_case(manifest, entry_tcl=entry_tcl)
-    case = run_benchmarks._direct_tcl_case_spec(manifest)
-
-    calls = []
-    monkeypatch.setitem(
-        sys.modules,
-        "tcl_to_strut",
-        SimpleNamespace(
-            convert_tcl_to_solver_input=lambda entry, repo_root, compute_only=False: {
-                "schema_version": "1.0",
-                "metadata": {"name": "generated", "units": "unknown"},
-                "model": {"ndm": 2, "ndf": 3},
-                "nodes": [],
-                "elements": [],
-                "recorders": [],
-            }
-        ),
-    )
-
-    def fake_run(cmd, env=None, verbose=False, capture_on_error=False):
-        calls.append(cmd)
-
-    monkeypatch.setattr(run_benchmarks, "run", fake_run)
-
-    case_data = run_benchmarks._ensure_direct_tcl_case_artifacts(
-        case,
-        repo_root=repo_root,
-        env={},
-        verbose=False,
-        require_parser_check=False,
-    )
-
-    assert case_data["metadata"]["name"] == "generated"
-    assert (case_root / "generated" / "case.json").exists()
-    assert not (case_root / ".parser-check").exists()
-    assert calls == []
-
-
-def test_ensure_direct_tcl_case_artifacts_creates_canonical_reference(
-    monkeypatch, tmp_path: Path
-):
-    repo_root = tmp_path / "repo"
-    case_root = (
-        repo_root
-        / "tests"
-        / "validation"
-        / "opensees_example_2d_elastic_cantileaver_column"
-    )
-    manifest = case_root / "direct_tcl_case.json"
-    entry_tcl = tmp_path / "examples" / "Ex1a.Canti2D.EQ.modif.tcl"
-    entry_tcl.parent.mkdir(parents=True, exist_ok=True)
-    entry_tcl.write_text("puts ok\n", encoding="utf-8")
-    _write_direct_tcl_case(manifest, entry_tcl=entry_tcl)
-    case = run_benchmarks._direct_tcl_case_spec(manifest)
-
-    calls = []
-    monkeypatch.setitem(
-        sys.modules,
-        "tcl_to_strut",
-        SimpleNamespace(
-            convert_tcl_to_solver_input=lambda entry, repo_root, compute_only=False: {
-                "schema_version": "1.0",
-                "metadata": {"name": "generated", "units": "unknown"},
-                "model": {"ndm": 2, "ndf": 3},
-                "nodes": [],
-                "elements": [],
-                "recorders": [
-                    {
-                        "type": "node_displacement",
-                        "nodes": [1],
-                        "output": "disp",
-                        "raw_path": "Data/Disp.out",
-                        "include_time": True,
-                    }
-                ],
-            }
-        ),
-    )
-
-    def fake_run(cmd, env=None, verbose=False, capture_on_error=False):
-        calls.append(cmd)
-        if "json_to_tcl.py" in str(cmd[3]):
-            Path(cmd[-1]).write_text(
-                "recorder Node -file Data/Disp.out -time -node 1 disp\n",
-                encoding="utf-8",
-            )
-        elif "run_opensees.sh" in cmd[0]:
-            out_dir = Path(cmd[-1])
-            out_dir.mkdir(parents=True, exist_ok=True)
-            (out_dir / "Data").mkdir(parents=True, exist_ok=True)
-            (out_dir / "Data" / "Disp.out").write_text(
-                "0.0 1.0\n0.1 2.0\n", encoding="utf-8"
-            )
-
-    monkeypatch.setattr(run_benchmarks, "run", fake_run)
-
-    case_data = run_benchmarks._ensure_direct_tcl_case_artifacts(
-        case,
-        repo_root=repo_root,
-        env={},
-        verbose=False,
-    )
-
-    assert case_data["recorders"][0]["output"] == "disp"
-    assert (case_root / "reference" / "disp_node1.out").read_text(encoding="utf-8") == (
-        "1.0\n2.0\n"
-    )
-    assert (case_root / "reference-original" / "disp_node1.out").read_text(
-        encoding="utf-8"
-    ) == "1.0\n2.0\n"
-    assert (case_root / ".parser-check").read_text(encoding="utf-8") == "ok\n"
-    assert len(calls) == 3
-    assert "json_to_tcl.py" in str(calls[0][3])
-    assert "run_opensees.sh" in calls[1][0]
-    assert "run_opensees.sh" in calls[2][0]
-
-
-def test_ensure_direct_tcl_case_artifacts_reuses_existing_canonical_reference(
-    monkeypatch, tmp_path: Path
-):
-    repo_root = tmp_path / "repo"
-    case_root = repo_root / "tests" / "validation" / "direct_case"
-    manifest = case_root / "direct_tcl_case.json"
-    entry_tcl = tmp_path / "examples" / "case.tcl"
-    entry_tcl.parent.mkdir(parents=True, exist_ok=True)
-    entry_tcl.write_text("puts ok\n", encoding="utf-8")
-    _write_direct_tcl_case(manifest, entry_tcl=entry_tcl)
-    (case_root / "generated").mkdir(parents=True, exist_ok=True)
-    (case_root / "generated" / "model.tcl").write_text(
-        "puts generated\n", encoding="utf-8"
-    )
-    (case_root / "generated" / "case.json").write_text("{}", encoding="utf-8")
-    (case_root / "reference-original").mkdir(parents=True, exist_ok=True)
-    (case_root / "reference-original" / "disp_node1.out").write_text(
-        "1.0\n", encoding="utf-8"
-    )
-    (case_root / "reference").mkdir(parents=True, exist_ok=True)
-    (case_root / "reference" / "disp_node1.out").write_text("1.0\n", encoding="utf-8")
-    (case_root / ".parser-check").write_text("ok\n", encoding="utf-8")
-    case = run_benchmarks._direct_tcl_case_spec(manifest)
-
-    calls = []
-    monkeypatch.setitem(
-        sys.modules,
-        "tcl_to_strut",
-        SimpleNamespace(
-            convert_tcl_to_solver_input=lambda entry, repo_root, compute_only=False: {
-                "schema_version": "1.0",
-                "metadata": {"name": "generated", "units": "unknown"},
-                "model": {"ndm": 2, "ndf": 3},
-                "nodes": [],
-                "elements": [],
-                "recorders": [
-                    {
-                        "type": "node_displacement",
-                        "nodes": [1],
-                        "output": "disp",
-                    }
-                ],
-            }
-        ),
-    )
-
-    def fake_run(cmd, env=None, verbose=False, capture_on_error=False):
-        calls.append(cmd)
-
-    monkeypatch.setattr(run_benchmarks, "run", fake_run)
-
-    case_data = run_benchmarks._ensure_direct_tcl_case_artifacts(
-        case,
-        repo_root=repo_root,
-        env={},
-        verbose=False,
-    )
-
-    assert case_data["recorders"][0]["output"] == "disp"
-    assert len(calls) == 1
-    assert "json_to_tcl.py" in str(calls[0][3])
-
-
-def test_ensure_direct_tcl_case_artifacts_falls_back_when_generated_tcl_fails(
-    monkeypatch, tmp_path: Path
-):
-    repo_root = tmp_path / "repo"
-    case_root = repo_root / "tests" / "validation" / "direct_case"
-    manifest = case_root / "direct_tcl_case.json"
-    entry_tcl = tmp_path / "examples" / "case.tcl"
-    entry_tcl.parent.mkdir(parents=True, exist_ok=True)
-    entry_tcl.write_text("puts ok\n", encoding="utf-8")
-    _write_direct_tcl_case(manifest, entry_tcl=entry_tcl)
-    case = run_benchmarks._direct_tcl_case_spec(manifest)
-
-    calls = []
-    monkeypatch.setitem(
-        sys.modules,
-        "tcl_to_strut",
-        SimpleNamespace(
-            convert_tcl_to_solver_input=lambda entry, repo_root, compute_only=False: {
-                "schema_version": "1.0",
-                "metadata": {"name": "generated", "units": "unknown"},
-                "model": {"ndm": 2, "ndf": 3},
-                "nodes": [],
-                "elements": [],
-                "recorders": [],
-            }
-        ),
-    )
-
-    def fake_run(cmd, env=None, verbose=False, capture_on_error=False):
-        calls.append(cmd)
-        if "json_to_tcl.py" in str(cmd[3]):
-            raise subprocess.CalledProcessError(1, cmd)
-
-    monkeypatch.setattr(run_benchmarks, "run", fake_run)
-
-    case_data = run_benchmarks._ensure_direct_tcl_case_artifacts(
-        case,
-        repo_root=repo_root,
-        env={},
-        verbose=False,
-    )
-
-    assert case_data["metadata"]["name"] == "generated"
-    assert (case_root / "generated" / "case.json").exists()
-    assert not (case_root / ".parser-check").exists()
-    assert len(calls) == 1
-    assert "json_to_tcl.py" in str(calls[0][3])
-
-
-def test_require_direct_tcl_parser_check_accepts_validated_case(tmp_path: Path):
-    repo_root = tmp_path / "repo"
-    case_root = repo_root / "tests" / "validation" / "direct_case"
-    manifest = case_root / "direct_tcl_case.json"
-    entry_tcl = tmp_path / "examples" / "case.tcl"
-    entry_tcl.parent.mkdir(parents=True, exist_ok=True)
-    entry_tcl.write_text("puts ok\n", encoding="utf-8")
-    _write_direct_tcl_case(manifest, entry_tcl=entry_tcl)
-    parser_check = case_root / ".parser-check"
-    parser_check.write_text("ok\n", encoding="utf-8")
-
-    case = run_benchmarks._direct_tcl_case_spec(manifest)
-
-    assert run_benchmarks._require_direct_tcl_parser_check(case) == parser_check
-
-
-def test_require_direct_tcl_parser_check_rejects_missing_file(tmp_path: Path):
-    repo_root = tmp_path / "repo"
-    case_root = repo_root / "tests" / "validation" / "direct_case"
-    manifest = case_root / "direct_tcl_case.json"
-    entry_tcl = tmp_path / "examples" / "case.tcl"
-    entry_tcl.parent.mkdir(parents=True, exist_ok=True)
-    entry_tcl.write_text("puts ok\n", encoding="utf-8")
-    _write_direct_tcl_case(manifest, entry_tcl=entry_tcl)
-
-    case = run_benchmarks._direct_tcl_case_spec(manifest)
-
-    with pytest.raises(
-        SystemExit, match="missing parser-check for direct Tcl benchmark"
-    ):
-        run_benchmarks._require_direct_tcl_parser_check(case)
-
-
 def test_filter_cases_by_enabled_counts_disabled_and_skipped(tmp_path: Path):
     validation_root = tmp_path / "validation"
     enabled_case = validation_root / "enabled_case" / "enabled_case.json"
@@ -2015,9 +1682,19 @@ def test_preparation_failure_names_case_and_continues(capsys, tmp_path):
     ],
 )
 def test_strut_e2e_command(entry, args, tmp_path):
-    cmd = run_benchmarks._strut_e2e_command(tmp_path, entry, tmp_path / "out")
-    assert cmd[1] == str(tmp_path / "scripts" / "run_strut_case.py")
-    assert cmd[4:] == args
+    binary = tmp_path / "strut"
+    cmd = run_benchmarks._strut_e2e_command(tmp_path, binary, entry, tmp_path / "out")
+    if "json" in entry:
+        assert cmd[1] == str(tmp_path / "scripts" / "run_strut_case.py")
+        assert cmd[4:] == args
+    else:
+        assert cmd == [
+            str(binary),
+            *args[:2],
+            "--output",
+            str(tmp_path / "out"),
+            *args[2:],
+        ]
     assert "--compute-only" not in cmd
 
 
@@ -2040,7 +1717,7 @@ def test_e2e_times_results_without_requiring_a_strut_solve_metric(
         engine="strut",
         target=target,
         binary=solver,
-        env={"STRUT_TCL_FRONTEND": "python"},
+        env={},
         verbose=False,
         repeat=2,
         warmup=1,
@@ -2065,7 +1742,7 @@ def test_e2e_strut_rejects_replay_without_recorders(monkeypatch, tmp_path):
             engine="strut",
             target=target,
             binary=tmp_path / "strut",
-            env={"STRUT_TCL_FRONTEND": "python"},
+            env={},
             verbose=False,
             repeat=1,
             warmup=0,

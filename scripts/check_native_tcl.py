@@ -9,11 +9,23 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from heavy_lock import heavy_job
-from report_native_tcl import ROOT, staged_case
+import direct_tcl_support
 from solver_runner import find_solver
 
+ROOT = Path(__file__).resolve().parents[1]
 VALIDATION = ROOT / "tests/validation"
 DIGESTS = VALIDATION / "native_tcl_input_digests.json"
+
+
+def staged_case(manifest: Path, directory: Path) -> Path:
+    source = direct_tcl_support.resolve_entry_tcl_from_manifest(manifest, ROOT)
+    entry, _ = direct_tcl_support.prepare_direct_tcl_entry(
+        source,
+        direct_tcl_support.resolve_direct_tcl_source_files(source, manifest),
+        directory,
+        manifest_path=manifest,
+    )
+    return entry
 
 
 def check_case(solver: Path, manifest: Path, directory: Path) -> str:

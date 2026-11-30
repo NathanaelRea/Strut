@@ -24,6 +24,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import direct_tcl_support
+from solver_runner import find_solver
 
 ABS_TOL = 1e-8
 REL_TOL = 1e-5
@@ -846,150 +847,6 @@ def _normalize_opensees_output_root(entries: List[dict], output_root: Path) -> N
         )
 
 
-def _canonical_reference_ready(case_data: dict, reference_dir: Path) -> bool:
-    if not reference_dir.exists():
-        return False
-    data = case_data
-    for recorder in data.get("recorders", []):
-        for rel_name in _normalized_recorder_outputs(recorder):
-            if not (reference_dir / rel_name).exists():
-                return False
-    return True
-
-
-def _load_direct_tcl_case_data(case: CaseSpec, repo_root: Path) -> dict:
-    return _load_direct_tcl_case(case, repo_root)[0]
-
-
-def _load_direct_tcl_case(case: CaseSpec, repo_root: Path) -> tuple[dict, Path]:
-    """Return the converted case and the mirrored entry Tcl it was read from.
-
-    Converting can write files the case then depends on (ReadSMDFile turns a
-    ground motion into a `.g3` next to the scripts), so callers must reuse this
-    mirror rather than preparing a fresh one over it.
-    """
-    import tcl_to_strut
-
-    if case.tcl_path is None:
-        raise SystemExit(f"direct Tcl case `{case.name}` is missing tcl_path")
-    source_files = _resolve_direct_tcl_source_files(case)
-    parser_entry = _prepare_direct_tcl_entry(
-        case.tcl_path,
-        _direct_case_root(case) / "generated" / "_direct_tcl_context",
-        source_files=source_files,
-        manifest_path=case.metadata_path,
-    )
-    case_data = tcl_to_strut.convert_tcl_to_solver_input(parser_entry, repo_root)
-    metadata = _load_case_metadata(_case_metadata_path(case))
-    for key in direct_tcl_support.PARITY_METADATA_KEYS:
-        if key in metadata:
-            case_data[key] = metadata[key]
-    return case_data, parser_entry
-
-
-def _write_generated_direct_tcl_case(case_data: dict, case_root: Path) -> Path:
-    generated_case_json = case_root / "generated" / "case.json"
-    generated_case_json.parent.mkdir(parents=True, exist_ok=True)
-    generated_case_json.write_text(
-        json.dumps(case_data, indent=2) + "\n", encoding="utf-8"
-    )
-    return generated_case_json
-
-
-def _write_parser_check(case_root: Path) -> None:
-    (case_root / ".parser-check").write_text("ok\n", encoding="utf-8")
-
-
-def _clear_parser_check(case_root: Path) -> None:
-    (case_root / ".parser-check").unlink(missing_ok=True)
-
-
-def _has_direct_tcl_parser_check(case: CaseSpec) -> bool:
-    return (
-        case.tcl_path is not None
-        and (_direct_case_root(case) / ".parser-check").exists()
-    )
-
-
-def _require_direct_tcl_parser_check(case: CaseSpec) -> Path:
-    if case.tcl_path is None:
-        raise SystemExit(
-            f"parser-check validation is only defined for direct Tcl cases: {case.name}"
-        )
-    parser_check = _direct_case_root(case) / ".parser-check"
-    if not parser_check.exists():
-        raise SystemExit(
-            f"missing parser-check for direct Tcl benchmark `{case.name}`: {parser_check}"
-        )
-    return parser_check
-
-
-def _validate_generated_tcl_matches_original(
-    *,
-    repo_root: Path,
-    case_root: Path,
-    case_data: dict,
-    original_reference_tcl: Path,
-    generated_tcl: Path,
-    env,
-    verbose: bool,
-) -> None:
-    import compare_case
-
-    original_reference_dir = case_root / "reference-original"
-    generated_reference_dir = case_root / "reference"
-    generated_reference_tcl = _prepare_opensees_compat_entry(generated_tcl)
-    parser_check_path = case_root / ".parser-check"
-    needs_original = not _canonical_reference_ready(case_data, original_reference_dir)
-    needs_generated = not _canonical_reference_ready(case_data, generated_reference_dir)
-    needs_compare = not parser_check_path.exists()
-    if not needs_original and not needs_generated and not needs_compare:
-        return
-
-    if needs_original:
-        log(
-            f"{case_root.name}: canonical OpenSees reference missing; running original Tcl."
-        )
-        ensure_clean_dir(original_reference_dir)
-        run(
-            [
-                str(repo_root / "scripts" / "run_opensees.sh"),
-                "--script",
-                str(original_reference_tcl),
-                "--output",
-                str(original_reference_dir),
-            ],
-            env=env,
-            verbose=verbose,
-        )
-        _normalize_reference_outputs(case_data, original_reference_dir)
-
-    if needs_generated:
-        ensure_clean_dir(generated_reference_dir)
-        run(
-            [
-                str(repo_root / "scripts" / "run_opensees.sh"),
-                "--script",
-                str(generated_reference_tcl),
-                "--output",
-                str(generated_reference_dir),
-            ],
-            env=env,
-            verbose=verbose,
-        )
-        _normalize_reference_outputs(case_data, generated_reference_dir)
-
-    failures = compare_case._compare_output_dirs(
-        case_data, original_reference_dir, generated_reference_dir
-    )
-    if failures:
-        _clear_parser_check(case_root)
-        raise SystemExit(
-            "generated Tcl does not match original Tcl:\n" + "\n".join(failures)
-        )
-    _write_parser_check(case_root)
-
-
 def _write_solver_input_json(case_data: dict, output_path: Path) -> Path:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(case_data, indent=2) + "\n", encoding="utf-8")
@@ -1335,55 +1192,6 @@ def _prepare_case_json_for_solver(case_json: Path, output_path: Path) -> Path:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(case_data, indent=2) + "\n", encoding="utf-8")
     return output_path
-
-
-def _ensure_direct_tcl_case_artifacts(
-    case: CaseSpec,
-    repo_root: Path,
-    env,
-    verbose: bool,
-    *,
-    require_parser_check: bool = True,
-) -> dict:
-    if case.tcl_path is None:
-        return _load_case_metadata(_case_json_path(case))
-
-    if case.opensees_only:
-        if not case.tcl_path.is_file():
-            raise ValueError(f"benchmark entry is missing: {case.tcl_path}")
-        return {"metadata": _load_case_metadata(_case_metadata_path(case))}
-
-    case_root = _direct_case_root(case)
-    case_root.mkdir(parents=True, exist_ok=True)
-    case_data, validation_entry = _load_direct_tcl_case(case, repo_root)
-    _write_generated_direct_tcl_case(case_data, case_root)
-    if not require_parser_check:
-        return case_data
-    try:
-        generated_tcl = _emit_case_tcl(
-            case_root / "generated" / "case.json",
-            case_root / "generated" / "model.tcl",
-            repo_root,
-            env,
-            verbose,
-            capture_on_error=True,
-        )
-        original_reference_tcl = _prepare_original_opensees_entry(validation_entry)
-        _validate_generated_tcl_matches_original(
-            repo_root=repo_root,
-            case_root=case_root,
-            case_data=case_data,
-            original_reference_tcl=original_reference_tcl,
-            generated_tcl=generated_tcl,
-            env=env,
-            verbose=verbose,
-        )
-    except (OSError, ValueError, subprocess.CalledProcessError, SystemExit) as exc:
-        _clear_parser_check(case_root)
-        log(f"{case.name}: generated Tcl parser-check unavailable.")
-        if verbose:
-            log(f"{case.name}: fallback reason: {exc}")
-    return case_data
 
 
 def _case_free_dofs(case_data: dict) -> Optional[int]:
@@ -2708,22 +2516,24 @@ def _prepare_e2e_case(
     return entry
 
 
-def _strut_e2e_command(repo_root: Path, entry: dict, target: Path) -> list[str]:
-    cmd = [
-        sys.executable,
-        str(repo_root / "scripts" / "run_strut_case.py"),
-        "--output",
-        str(target),
-    ]
+def _strut_e2e_command(
+    repo_root: Path, binary: Path, entry: dict, target: Path
+) -> list[str]:
+    output_args = ["--output", str(target)]
     if "interactive_tcl" in entry:
-        cmd += ["--interactive-tcl", entry["interactive_tcl"]]
+        cmd = [str(binary), "--interactive-tcl", entry["interactive_tcl"], *output_args]
         if entry.get("replay_tcl"):
             cmd += ["--replay-mode", entry["replay_tcl"]]
-    elif "input_tcl" in entry:
-        cmd += ["--input-tcl", entry["input_tcl"]]
-    else:
-        cmd += ["--input", entry["json"]]
-    return cmd
+        return cmd
+    if "input_tcl" in entry:
+        return [str(binary), "--input-tcl", entry["input_tcl"], *output_args]
+    return [
+        sys.executable,
+        str(repo_root / "scripts" / "run_strut_case.py"),
+        *output_args,
+        "--input",
+        entry["json"],
+    ]
 
 
 def _run_e2e_pass(
@@ -2740,76 +2550,13 @@ def _run_e2e_pass(
 ) -> dict:
     times = []
     analysis = []
-    native_tcl = False
-    if (
-        engine in ("strut", STRUT_SINGLE_THREAD_KEY)
-        and "input_tcl" in entry
-        and env.get("STRUT_TCL_FRONTEND") != "python"
-    ):
-        ensure_clean_dir(target)
-        probe = subprocess.run(
-            [
-                str(binary),
-                "--input-tcl",
-                entry["input_tcl"],
-                "--dump-case-input",
-                str(target / "case-input.txt"),
-            ],
-            env=env,
-            capture_output=True,
-            text=True,
-        )
-        if probe.returncode == 78:
-            if verbose:
-                log_err(probe.stderr.strip())
-            # Probe the frontend outside the timed runs.
-            env = {**env, "STRUT_TCL_FRONTEND": "python"}
-        else:
-            probe.check_returncode()
-            native_tcl = True
-    native_interactive: list[str] | None = None
-    if (
-        engine in ("strut", STRUT_SINGLE_THREAD_KEY)
-        and "interactive_tcl" in entry
-        and env.get("STRUT_TCL_FRONTEND") != "python"
-    ):
-        ensure_clean_dir(target)
-        command = [
-            str(binary),
-            "--interactive-tcl",
-            entry["interactive_tcl"],
-            "--output",
-            str(target),
-        ]
-        if entry.get("replay_tcl"):
-            command.extend(("--replay-mode", entry["replay_tcl"]))
-        probe = subprocess.run(command, env=env, capture_output=True, text=True)
-        if probe.returncode == 78:
-            if verbose:
-                log_err(probe.stderr.strip())
-            env = {**env, "STRUT_TCL_FRONTEND": "python"}
-        else:
-            probe.check_returncode()
-            native_interactive = command
     for index in range(warmup + repeat):
         ensure_clean_dir(target)
         if engine == "opensees":
             cmd = [str(binary), entry["tcl"]]
             cwd = target
-        elif native_interactive is not None:
-            cmd = native_interactive
-            cwd = None
-        elif native_tcl:
-            cmd = [
-                str(binary),
-                "--input-tcl",
-                entry["input_tcl"],
-                "--output",
-                str(target),
-            ]
-            cwd = None
         else:
-            cmd = _strut_e2e_command(repo_root, entry, target)
+            cmd = _strut_e2e_command(repo_root, binary, entry, target)
             env = {**env, "STRUT_MOJO_BIN": str(binary)}
             cwd = None
         start = time.perf_counter()
@@ -3161,13 +2908,30 @@ def main() -> None:
                 reference=run_opensees,
                 strut=run_strut,
             )
-        case_data = _ensure_direct_tcl_case_artifacts(
-            case,
-            repo_root,
-            env,
-            verbose,
-            require_parser_check=False,
-        )
+        case_data = _load_case_metadata(_case_metadata_path(case))
+        native_entry = None
+        if case.tcl_path is not None and not case.opensees_only:
+            native_entry = _prepare_direct_tcl_entry(
+                case.tcl_path,
+                results_root / "tcl" / "strut" / case.name,
+                source_files=_resolve_direct_tcl_source_files(case),
+                manifest_path=case.metadata_path,
+            )
+            if not (case.interactive_tcl or case_data.get("replay_tcl")):
+                dump = native_entry.with_name("__strut_recorders.json")
+                run(
+                    [
+                        str(strut_solver or find_solver(repo_root)),
+                        "--input-tcl",
+                        str(native_entry),
+                        "--dump-recorders",
+                        str(dump),
+                    ],
+                    env=env,
+                    verbose=verbose,
+                    capture_on_error=True,
+                )
+                case_data = {**json.loads(dump.read_text()), **case_data}
         case_name = case.name
         case_entry = {
             "name": case_name,
@@ -3193,31 +2957,25 @@ def main() -> None:
                 opensees_input="original",
             )
             return case_entry
-        if case.json_path is not None:
+        if native_entry is not None:
+            replay = case_data.get("replay_tcl")
+            if case.interactive_tcl or replay:
+                case_entry.update(interactive_tcl=str(native_entry), replay_tcl=replay)
+            else:
+                case_entry["input_tcl"] = str(native_entry)
+        else:
             case_entry["json"] = str(_case_json_path(case))
-        elif case.tcl_path is not None:
-            case_entry["json"] = str(
-                _direct_case_root(case) / "generated" / "case.json"
-            )
-        elif run_strut:
-            case_entry["json"] = str(
-                _write_solver_input_json(
-                    case_data,
-                    results_root / ".tmp" / "strut_inputs" / f"{case_name}.json",
+            if run_strut:
+                case_entry["json"] = str(
+                    _compute_only_solver_input(
+                        case_data,
+                        Path(case_entry["json"]),
+                        results_root
+                        / ".tmp"
+                        / "strut_inputs"
+                        / f"{case_name}_compute.json",
+                    )
                 )
-            )
-
-        if run_strut:
-            case_entry["json"] = str(
-                _compute_only_solver_input(
-                    case_data,
-                    Path(case_entry["json"]),
-                    results_root
-                    / ".tmp"
-                    / "strut_inputs"
-                    / f"{case_name}_compute.json",
-                )
-            )
 
         if case.tcl_path is not None:
             if not (run_opensees or run_openseesmp):
@@ -3758,9 +3516,19 @@ def main() -> None:
                 target_dir = tmp_dir
             if strut_solver is None:
                 raise SystemExit("Mojo solver not initialized.")
-            cmd = [str(strut_solver)]
-            cmd += ["--input", str(case_entry["json"])]
-            cmd += ["--compute-only", "--output", str(target_dir)]
+            if "json" in case_entry:
+                cmd = [
+                    str(strut_solver),
+                    "--input",
+                    case_entry["json"],
+                    "--output",
+                    str(target_dir),
+                ]
+            else:
+                cmd = _strut_e2e_command(
+                    repo_root, strut_solver, case_entry, target_dir
+                )
+            cmd.append("--compute-only")
             if args.profile and last_run and profile_root is not None:
                 profile_path = profile_root / f"{case_name}.speedscope.json"
                 cmd += ["--profile", str(profile_path)]

@@ -7,7 +7,7 @@ the Tcl dispatch code and the interpreter function maps in
 ``docs/agent-reference/OpenSees/SRC``. Names in one dispatch condition, or
 mapped to one factory function, count as one family. Each name is probed in its
 own OpenSees process, and a family counts when the binary recognizes any of its
-names. A family is supported when the Strut Tcl converter recognizes any of its
+names. A family is supported when the native Strut Tcl front end recognizes any of its
 names.
 
 Prints the README Mermaid chart. ``--update-readme`` rewrites the chart in
@@ -30,7 +30,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_DIR = REPO_ROOT / "scripts"
 sys.path.insert(0, str(SCRIPT_DIR))
 
-import tcl_to_strut
+from solver_runner import find_solver
 
 SOURCE_FILES = {
     "element": (
@@ -59,9 +59,6 @@ LABELS = {
 # Factories that the binary recognizes but that only print a notice and fail.
 WITHDRAWN_MARKERS = ("temporarily removed", "NOT DEFINED IN THIS VERSION")
 WITHDRAWN_NAMES = {("nDMaterial", "PlaneStressUserMaterial")}
-STRUT_UNSUPPORTED = re.compile(
-    r"unsupported (element type|uniaxial material|nDMaterial|section type) `"
-)
 README_CHART = re.compile(r"```mermaid\nxychart-beta\n.*?```", re.DOTALL)
 
 
@@ -143,7 +140,7 @@ def opensees_accepts(binary: Path, kind: str, name: str) -> bool:
     return not (any(m in body + "\n" for m in unknown) and len(lines) <= 1)
 
 
-def strut_accepts(kind: str, name: str) -> bool:
+def strut_accepts(solver: Path, kind: str, name: str) -> bool:
     for ndm, ndf in ((2, 3), (3, 6), (2, 2), (3, 3), (2, 1)):
         first, second = ("0 0", "1 0") if ndm == 2 else ("0 0 0", "1 0 0")
         with tempfile.TemporaryDirectory() as tmp:
@@ -152,12 +149,32 @@ def strut_accepts(kind: str, name: str) -> bool:
                 f"model basic -ndm {ndm} -ndf {ndf}\nnode 1 {first}\nnode 2 {second}\n"
                 f"{kind} {name} 1 1 2\n"
             )
-            try:
-                tcl_to_strut.convert_tcl_to_typed_case(path)
+            probe = subprocess.run(
+                [
+                    solver,
+                    "--input-tcl",
+                    path,
+                    "--dump-case-input",
+                    path.with_suffix(".txt"),
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            if probe.returncode != 0 and not probe.stderr.startswith(
+                "native Tcl error: "
+            ):
+                raise RuntimeError(
+                    f"Strut probe for {kind} {name} failed: {probe.stderr}"
+                )
+            unknown = {
+                "element": "element type",
+                "section": "section type",
+                "nDMaterial": "nDMaterial",
+                "uniaxialMaterial": "uniaxial material",
+            }[kind]
+            if f"{kind}: unsupported {unknown} {name}" not in probe.stderr:
                 return True
-            except Exception as error:  # noqa: BLE001 - any other error means parsed
-                if not STRUT_UNSUPPORTED.search(str(error)):
-                    return True
     return False
 
 
@@ -168,13 +185,14 @@ def measure(source_root: Path, binary: Path) -> dict[str, list[dict]]:
         accepted = dict(
             zip(names, pool.map(lambda kn: opensees_accepts(binary, *kn), names))
         )
+    solver = find_solver(REPO_ROOT)
     results = {}
     for kind, kind_groups in groups.items():
         rows = []
         for group in kind_groups:
             live = [n for n in group if accepted[(kind, n)]]
             if live:
-                supported = any(strut_accepts(kind, n) for n in live)
+                supported = any(strut_accepts(solver, kind, n) for n in live)
                 rows.append({"names": live, "supported": supported})
         results[kind] = rows
     return results

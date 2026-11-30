@@ -8,10 +8,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
-from report_native_tcl import (
+from check_native_tcl import (
     ROOT,
     staged_case,
-    trace_blockers,
 )
 from native_tcl_goldens import assert_case_input_matches
 from solver_runner import find_solver
@@ -131,27 +130,8 @@ def test_tcl_recorder_unsupported_forms(tmp_path, command, reason):
         capture_output=True,
         text=True,
     )
-    assert proc.returncode == 78
+    assert proc.returncode == 1
     assert reason in proc.stderr
-
-
-def test_report_traces_nested_and_later_blockers(tmp_path):
-    entry = tmp_path / "input.tcl"
-    entry.write_text(
-        MODEL + "if {1} {updateMaterialStage -material 1 -stage 1}\n"
-        "load 2 1 0\n"
-        "recorder Node -file disp.out -node 2 -dof 1 incrDisp\n"
-        "recorder Node -binary disp.out -node 2 -dof 1 disp\nanalyze 4\n"
-    )
-    blockers, stopped = trace_blockers(
-        find_solver(ROOT), entry, tmp_path / "native.txt"
-    )
-    assert stopped == ""
-    assert blockers == [
-        "updateMaterialStage: unsupported material for updateMaterialStage",
-        "recorder: unsupported Node recorder response incrDisp",
-        "recorder: unsupported Node recorder flag -binary",
-    ]
 
 
 @pytest.mark.parametrize(

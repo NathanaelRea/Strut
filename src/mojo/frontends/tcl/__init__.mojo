@@ -1,3 +1,5 @@
+from .case_json_export import write_case_json
+from .recorder_metadata import RecorderSource, write_recorder_metadata
 from .files import FILE_ALIASES, FILE_COMMANDS, set_file_context
 from engine_api.builder.recorders import register_recorder_group
 from .commands.parameters import handle as parameters
@@ -42,12 +44,16 @@ struct TclState:
     var reason: String
     var in_pattern: Bool
     var next_recorder_tag: Int
+    var recorder_sources: List[RecorderSource]
+    var capture_recorders: Bool
 
-    def __init__(out self):
+    def __init__(out self, capture_recorders: Bool):
         self.builder = CaseBuilder()
         self.reason = ""
         self.in_pattern = False
         self.next_recorder_tag = 0
+        self.capture_recorders = capture_recorders
+        self.recorder_sources = []
 
 
 comptime Handler = def(mut CaseBuilder, mut Bool, Raw, String, Int, Words) thin raises
@@ -75,6 +81,16 @@ def callback[handler: Handler](context: Raw, interp: Raw, count: Int32, words: W
             and end > 1
             and word(words, 1) not in ["display", "plot", "plotDifferent"]
         ):
+            if state[].capture_recorders:
+                var path = String()
+                var include_time = False
+                for i in range(2, end - 1):
+                    var flag = word(words, i)
+                    if flag in ["-file", "-xml"]:
+                        path = word(words, i + 1)
+                    elif flag in ["-time", "-load"]:
+                        include_time = True
+                state[].recorder_sources.append(RecorderSource(path^, include_time))
             register_recorder_group(state[].builder, state[].next_recorder_tag)
             result(interp, String(state[].next_recorder_tag))
             state[].next_recorder_tag += 1
@@ -105,9 +121,11 @@ def unsupported(
     raise Error("unsupported command")
 
 
-def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
+def load_tcl_case(
+    input_path: String, compute_only: Bool, recorder_path: String = "", case_json_path: String = ""
+) raises -> CaseInput:
     var path = realpath(input_path)
-    var state = TclState()
+    var state = TclState(recorder_path != "" or case_json_path != "")
     var interp = create_interpreter()
     var alias_code = eval(interp, FILE_ALIASES)
     if alias_code != 0:
@@ -393,9 +411,24 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
         raise Error("no analysis stages were produced")
     try:
         finish_static_analysis(state.builder)
-        return finish(state.builder, compute_only)
+        var input = finish(state.builder, compute_only)
+        if recorder_path != "":
+            write_recorder_metadata(
+                recorder_path,
+                input,
+                state.recorder_sources,
+                state.builder.analysis_state.recorder_tags,
+            )
+        if case_json_path != "":
+            write_case_json(
+                case_json_path,
+                input,
+                state.recorder_sources,
+                state.builder.analysis_state.recorder_tags,
+            )
+        return input^
     except error:
-        raise Error("unsupported: finish: " + String(error))
+        raise Error("finish: " + String(error))
 
 
 def check_tcl() raises:

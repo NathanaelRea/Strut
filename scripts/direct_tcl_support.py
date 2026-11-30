@@ -23,6 +23,7 @@ PARITY_METADATA_KEYS = (
     "element_replay",
     "comparison",
     "parity_history",
+    "parity_skip_raw_paths",
 )
 """Manifest keys that configure parity comparison; copy all of them into generated cases."""
 

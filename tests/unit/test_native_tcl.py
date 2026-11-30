@@ -2,17 +2,15 @@
 
 import subprocess
 import sys
-import tkinter
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
-from report_native_tcl import ROOT, staged_case
+from check_native_tcl import ROOT, staged_case
 from native_tcl_goldens import assert_case_input_matches
 from solver_runner import find_solver
-from tcl_to_strut import TclStrutBuilder
 
 
 @pytest.mark.parametrize(
@@ -35,7 +33,7 @@ def test_native_batch_case_input(tmp_path, name):
     assert_case_input_matches(dump)
 
 
-def test_unsupported_command_requests_fallback_even_if_caught(tmp_path):
+def test_unsupported_command_reports_error_even_if_caught(tmp_path):
     solver = find_solver(ROOT)
     entry = tmp_path / "unsupported.tcl"
     entry.write_text("catch {damageModel Kratzig 1 2 3} message\n")
@@ -45,15 +43,15 @@ def test_unsupported_command_requests_fallback_even_if_caught(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert proc.returncode == 78
+    assert proc.returncode == 1
     assert (
         proc.stderr
-        == "native Tcl fallback: damageModel: unsupported damageModel Kratzig argument form\n"
+        == "native Tcl error: damageModel: unsupported damageModel Kratzig argument form\n"
     )
     assert not dump.exists()
 
 
-def test_batch_ele_response_only_requests_fallback_when_invoked(tmp_path):
+def test_batch_ele_response_only_reports_error_when_invoked(tmp_path):
     entry = tmp_path / "query.tcl"
     entry.write_text(
         'if {[info commands eleResponse] ne {}} {error "unexpected live query"}\n'
@@ -70,39 +68,8 @@ def test_batch_ele_response_only_requests_fallback_when_invoked(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert proc.returncode == 78
-    assert proc.stderr == "native Tcl fallback: eleResponse: unsupported command\n"
-
-
-def test_native_registers_converter_commands(tmp_path):
-    entry = tmp_path / "inventory.tcl"
-    converter = TclStrutBuilder(entry, ROOT).interp
-    builtin = tkinter.Tcl()
-    commands = set(
-        converter.splitlist(converter.call("::strut::_info_builtin", "commands"))
-    )
-    commands.difference_update(builtin.splitlist(builtin.call("info", "commands")))
-    entry.write_text(
-        "set missing {}\n"
-        f"foreach command {{{' '.join(sorted(commands))}}} {{\n"
-        "    if {[info commands $command] eq {}} {lappend missing $command}\n"
-        "}\n"
-        'if {$missing ne {}} {error "missing converter commands: $missing"}\n'
-        "error {converter command inventory complete}\n"
-    )
-    proc = subprocess.run(
-        [
-            find_solver(ROOT),
-            "--input-tcl",
-            entry,
-            "--dump-case-input",
-            tmp_path / "dump",
-        ],
-        capture_output=True,
-        text=True,
-    )
     assert proc.returncode == 1
-    assert "converter command inventory complete" in proc.stderr, proc.stderr
+    assert proc.stderr == "native Tcl error: eleResponse: unsupported command\n"
 
 
 def test_dump_covers_case_input_type_graph():
@@ -128,7 +95,7 @@ def test_dump_covers_case_input_type_graph():
         ("model basic -ndm 2\nnode 1 0\n", "node expects tag and ndm coordinates"),
     ],
 )
-def test_script_errors_do_not_request_fallback(tmp_path, script, error):
+def test_script_errors_do_not_report_error(tmp_path, script, error):
     solver = find_solver(ROOT)
     entry = tmp_path / "error.tcl"
     entry.write_text(script)

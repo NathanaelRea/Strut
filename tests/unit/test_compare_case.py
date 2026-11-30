@@ -1,3 +1,4 @@
+import subprocess
 import sys
 import tkinter
 from pathlib import Path
@@ -8,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 import compare_case
 import run_case
-import tcl_to_strut
+from solver_runner import find_solver
 
 
 @pytest.fixture
@@ -206,11 +207,22 @@ def test_replay_native_envelope_removes_interleaved_time_columns(outputs):
         "recorder Element -file bogus.out -ele 99 unknownResponse",
     ],
 )
-def test_strut_conversion_rejects_unsupported_commands(tmp_path, command):
+def test_native_tcl_rejects_unsupported_commands(tmp_path, command):
     script = tmp_path / "model.tcl"
     script.write_text(f"wipe\nmodel basic -ndm 2 -ndf 2\n{command}\n")
-    with pytest.raises(tcl_to_strut.TclToStrutError, match="unsupported"):
-        tcl_to_strut.convert_tcl_to_solver_input(script, tmp_path)
+    result = subprocess.run(
+        [
+            find_solver(Path(__file__).resolve().parents[2]),
+            "--input-tcl",
+            script,
+            "--dump-case-input",
+            tmp_path / "input.txt",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 1
+    assert command.split()[0] in result.stderr
 
 
 def test_replay_requires_registered_reference_recorder_files(tmp_path, monkeypatch):
