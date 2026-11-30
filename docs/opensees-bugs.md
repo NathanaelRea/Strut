@@ -1191,3 +1191,20 @@ nodal loading.
 - **Effect:** the reported material force can fall below the floor-limited magnitude, including at zero velocity for a positive exponent.
 - **Strut:** the supported linear Viscous material reports the signed relative velocity times its coefficient, including zero at rest.
 - **Tests:** `strut_parity_pm4sand_quadup_column_shaking` records the dashpot force through consolidation and base shaking.
+
+## ForceBeamColumn2d section forces can jump under roundoff-sized perturbations
+
+- **Source:** `element/forceBeamColumn/ForceBeamColumn2d.cpp:1423–1439` and
+  `:1530–1574`. The element updates the section resultants before correcting
+  the basic force and can accept an update with a nonzero section force
+  residual when the compatibility work is below the element tolerance.
+- **Effect:** In the Ex3 cantilever, changing the gravity load by three
+  binary64 ULPs in pinned OpenSees changes the free-end section moment at
+  recorder row 264 from approximately 8.66e-6 to 2.20e-5. The behavior is
+  pronounced for moment channels whose reference peaks are close to zero.
+- **Strut:** Retains the computed section resultants at acceptance. In
+  reciprocal prescribed-displacement replay, both engines follow the moment
+  change when given the alternate displacement history.
+- **Tests:** `opensees_example_ex3_canti2d_analyze_dynamic_eq_uniform` remains
+  disabled with a worst normalized response error of 0.0335244 against the
+  pinned reference.

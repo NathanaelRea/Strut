@@ -431,6 +431,52 @@ def test_force_beam_column2d_local_recorder_uses_loaded_equilibrium(tmp_path: Pa
     assert tip == pytest.approx([0, 0], abs=1e-6)
 
 
+def test_force_beam_column2d_fiber_recorder_keeps_input_order_for_tie(tmp_path: Path):
+    case = _base_force_beam_case(
+        {
+            "id": 31,
+            "type": "Steel02",
+            "params": {
+                "Fy": 50,
+                "E0": 29000,
+                "b": 0.01,
+                "R0": 18,
+                "cR1": 0.925,
+                "cR2": 0.15,
+            },
+        }
+    )
+    case["nodes"][1].update(x=0.0, y=1.0)
+    case["sections"][0]["params"] = {
+        "fibers": [
+            {"y": 1.0, "z": 0.0, "area": 1.0, "material": 31},
+            {"y": -1.0, "z": 0.0, "area": 1.0, "material": 31},
+        ]
+    }
+    case["loads"] = [
+        {"node": 2, "dof": 1, "value": 1.0},
+        {"node": 2, "dof": 2, "value": -1.0},
+    ]
+    case["analysis"] = {
+        "type": "static_nonlinear",
+        "steps": 1,
+        "integrator": {"type": "LoadControl", "step": 0.1},
+    }
+    case["recorders"] = [
+        {
+            "type": "section_fiber_stress_strain",
+            "elements": [1],
+            "section": 2,
+            "fiber_y": 0.0,
+            "fiber_material": 31,
+            "output": "fiber",
+        }
+    ]
+    _run_strut_case(case, tmp_path)
+    [fiber] = _read_rows(tmp_path / "fiber_ele1_sec2.out")
+    assert fiber == pytest.approx([-0.025, -0.025 / 29000])
+
+
 def test_force_beam_column2d_section_recorders_emit_force_and_deformation():
     case_data = _base_force_beam_case(
         {"id": 1, "type": "Elastic", "params": {"E": 30000000000.0}}

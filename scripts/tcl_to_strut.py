@@ -8955,7 +8955,33 @@ class TclStrutBuilder:
                     section_idx = int(remainder[1])
                     response = remainder[2]
                 if response == "fiber":
-                    return ""
+                    if (
+                        len(remainder) == 7
+                        and remainder[6] == "stressStrain"
+                        and all(
+                            element_by_id[e]["type"] == "forceBeamColumn2d"
+                            and self.sections_by_id[element_by_id[e]["section"]]["type"]
+                            == "FiberSection2d"
+                            for e in elements
+                        )
+                    ):
+                        fiber_y = float(remainder[3])
+                        fiber_material = int(remainder[5])
+                        for elem_id in elements:
+                            self._append_recorder(
+                                {
+                                    "type": "section_fiber_stress_strain",
+                                    "elements": [elem_id],
+                                    "section": section_idx,
+                                    "fiber_y": fiber_y,
+                                    "fiber_material": fiber_material,
+                                    "output": output,
+                                    "raw_path": raw_file,
+                                    "include_time": include_time,
+                                    **sampling,
+                                }
+                            )
+                    return
                 if response in {"force", "forces"}:
                     rec_type = "section_force"
                 elif response in {"deformation", "deformations"}:
