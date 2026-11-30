@@ -14,6 +14,10 @@ from solver.run_case.helpers import (
     _merge_envelope_rows,
 )
 from solver.run_case.input_types import (
+    CaseInput,
+    StageInput,
+    parse_case_input_native_from_source,
+    parse_stage_input_from_native,
     ElementLoadInput,
     UniformExcitationInput,
     _json_get_bool,
@@ -30,7 +34,7 @@ from solver.run_case.load_state import (
 from solver.time_series import TimeSeriesInput, eval_time_series_input
 from tag_types import PatternTypeTag
 from std.pathlib import Path
-from strut_io import make_output_dir, output_file_path
+from strut_io import CaseSourceInfo, make_output_dir, output_file_path
 from std.ffi import c_int, c_ssize_t, external_call
 from std.sys._libc import close, dup, fclose, fdopen, FILE_ptr
 
@@ -47,8 +51,35 @@ struct SessionQuery(Movable):
     var section: Int
 
 
+struct SessionCommand(Movable):
+    var query: SessionQuery
+    var stage: Optional[StageInput]
+    var recorders: Optional[CaseInput]
+    var observation_tags: List[Int]
+    var time: Optional[Float64]
+    var steps: Int
+    var resume: Bool
+    var resume_integrator: Bool
+    var refresh_static_reference: Bool
+
+    def __init__(out self, var operation: String):
+        self.query = SessionQuery(operation^, -1, "", False, 1)
+        self.stage = None
+        self.recorders = None
+        self.observation_tags = []
+        self.time = None
+        self.steps = 1
+        self.resume = True
+        self.resume_integrator = False
+        self.refresh_static_reference = False
+
+
 struct SessionResponse(Movable):
     var error: String
+    var status: Int
+    var steps: Int
+    var increment: Float64
+    var iterations: Int
     var values: List[Float64]
     var node_dofs: Int
     var time: Optional[Float64]
@@ -56,14 +87,34 @@ struct SessionResponse(Movable):
     def __init__(
         out self,
         var error: String = "",
+        status: Int = 0,
+        steps: Int = 0,
+        increment: Float64 = 0.0,
+        iterations: Int = 0,
         var values: List[Float64] = [],
         node_dofs: Int = 0,
         var time: Optional[Float64] = None,
     ):
         self.error = error^
+        self.status = status
+        self.steps = steps
+        self.increment = increment
+        self.iterations = iterations
         self.values = values^
         self.node_dofs = node_dofs
         self.time = time^
+
+
+comptime SessionContext = Pointer[UInt8, MutUntrackedOrigin]
+comptime SessionReceive = def(SessionContext) thin raises -> SessionCommand
+comptime SessionSend = def(SessionContext, var SessionResponse) thin raises
+
+
+@fieldwise_init
+struct SessionCallbacks(Copyable, Movable):
+    var context: SessionContext
+    var receive: SessionReceive
+    var send: SessionSend
 
 
 struct SessionProtocol(Movable):
@@ -123,6 +174,46 @@ struct SessionProtocol(Movable):
             return parse_json_native('{"op":"close"}')
         return parse_json_native(line)
 
+    def decode_command(
+        self, line: String, source: CaseSourceInfo, time: Float64
+    ) raises -> SessionCommand:
+        var doc = self.decode(line)
+        var root = doc.root_index
+        var op = _json_get_string(doc, root, "op", "")
+        var command = SessionCommand(op.copy())
+        if op == "node":
+            command.query.tag = _json_get_int(doc, root, "node", -1)
+        elif op == "element":
+            command.query.tag = _json_get_int(doc, root, "element", -1)
+            command.query.element_response = _json_get_string(doc, root, "kind", "")
+            command.query.material_stress = _json_get_bool(doc, root, "material_stress", False)
+            command.query.section = _json_get_int(doc, root, "section", 1)
+        if op == "repeat" or op == "loadConst":
+            if doc.object_find(root, "time") >= 0:
+                command.time = _json_get_float(doc, root, "time", time)
+        if op == "repeat":
+            command.steps = _json_get_int(doc, root, "steps", 1)
+            command.resume = _json_get_bool(doc, root, "resume", True)
+        if op == "analyze" or op == "eigen":
+            var stage_index = doc.object_find(root, "stage")
+            if stage_index >= 0:
+                if doc.object_find(root, "recorders") >= 0:
+                    command.recorders = parse_case_input_native_from_source(doc, source)
+                command.stage = parse_stage_input_from_native(doc, stage_index, source)
+                if op == "analyze":
+                    command.resume_integrator = _json_get_bool(
+                        doc, root, "resume_integrator", False
+                    )
+                    command.refresh_static_reference = _json_get_bool(
+                        doc, root, "refresh_static_reference", False
+                    )
+        if op == "repeat" or command.stage:
+            var nodes = doc.object_find(root, "nodes_to_observe")
+            if nodes >= 0:
+                for i in range(doc.node_len(nodes)):
+                    command.observation_tags.append(Int(doc.node_number(doc.array_item(nodes, i))))
+        return command^
+
     def reply(self, json: String) raises:
         var line = json + "\n"
         var bytes = line.as_bytes()
@@ -147,7 +238,9 @@ struct SessionProtocol(Movable):
 struct SessionProgress(Movable):
     var enabled: Bool
     var protocol: SessionProtocol
-    var pending: JsonDocument
+    var callbacks: Optional[SessionCallbacks]
+    var pending: Optional[SessionCommand]
+    var source: CaseSourceInfo
     var observed_nodes: List[Int]
     var binary_reply: Bool
     var reply_words: List[Float64]
@@ -184,7 +277,9 @@ struct SessionProgress(Movable):
     def __init__(out self, enabled: Bool) raises:
         self.enabled = enabled
         self.protocol = SessionProtocol(enabled)
-        self.pending = JsonDocument()
+        self.callbacks = None
+        self.pending = None
+        self.source = CaseSourceInfo("", "")
         self.observed_nodes = []
         self.binary_reply = False
         self.reply_words = []
@@ -247,12 +342,29 @@ struct SessionProgress(Movable):
         ]()
         self.pattern_type_tag = pattern_type_tag
 
-    def read(mut self) raises -> JsonDocument:
-        if self.pending.root_index >= 0:
-            var command = JsonDocument()
+    def read(mut self, time: Float64) raises -> SessionCommand:
+        if self.pending:
+            var command: Optional[SessionCommand] = None
             swap(command, self.pending)
-            return command^
-        return self.protocol.decode(self.protocol.read_line())
+            return command.take()
+        if not self.callbacks:
+            return self.protocol.decode_command(self.protocol.read_line(), self.source, time)
+        return self.receive()
+
+    def receive(self) raises -> SessionCommand:
+        ref callbacks = self.callbacks.unsafe_value()
+        return callbacks.receive(callbacks.context)
+
+    def acknowledge(self, opened: Bool = False, var error: String = "") raises:
+        if self.callbacks:
+            ref callbacks = self.callbacks.unsafe_value()
+            callbacks.send(callbacks.context, SessionResponse(error=error^))
+        elif error != "":
+            self.protocol.reply('{"error":"' + error + '"}')
+        elif opened:
+            self.protocol.reply('{"status":0,"compact_repeat":true}')
+        else:
+            self.protocol.reply('{"status":0}')
 
     def begin_command(mut self, steps: Int, start_step: Int, binary_reply: Bool):
         self.requested_steps = steps
@@ -262,18 +374,15 @@ struct SessionProgress(Movable):
         self.failed = False
         self.binary_reply = binary_reply
 
-    def begin(mut self, command: JsonDocument, steps: Int, start_step: Int = 0) raises:
+    def begin(mut self, tags: List[Int], steps: Int, start_step: Int = 0):
         self.begin_command(steps, start_step, False)
         self.observed_nodes.clear()
-        var nodes = command.object_find(command.root_index, "nodes_to_observe")
-        if nodes >= 0:
-            ref ids = self.model[].id_to_index
-            for i in range(command.node_len(nodes)):
-                var tag = Int(command.node_number(command.array_item(nodes, i)))
-                var node = -1
-                if tag >= 0 and tag < len(ids):
-                    node = ids[tag]
-                self.observed_nodes.append(node)
+        ref ids = self.model[].id_to_index
+        for tag in tags:
+            var node = -1
+            if tag >= 0 and tag < len(ids):
+                node = ids[tag]
+            self.observed_nodes.append(node)
 
     def fail(
         mut self,
@@ -298,6 +407,19 @@ struct SessionProgress(Movable):
         v: List[Float64],
         a: List[Float64],
     ) raises:
+        if self.callbacks:
+            ref callbacks = self.callbacks.unsafe_value()
+            callbacks.send(
+                callbacks.context,
+                SessionResponse(
+                    status=self.failure_status if self.failed else 0,
+                    steps=self.steps if self.failed else self.requested_steps,
+                    time=self.time if self.failed else time,
+                    increment=self.increment if self.failed else 0.0,
+                    iterations=self.iterations if self.failed else 0,
+                ),
+            )
+            return
         var ndf = self.model[].ndf
         if self.binary_reply:
             self.reply_words.resize(2 + len(self.observed_nodes) * 3 * ndf, 0.0)
@@ -363,15 +485,18 @@ struct SessionProgress(Movable):
         self.has_driver_time = True
         self.time = time
         while True:
-            var compact, line = self.protocol.read_driver_command()
-            if compact:
-                if not can_continue:
-                    raise Error("compact repeat requires an active solver driver")
-                self.begin_command(1, completed_steps, True)
-                return 1
-            var command = self.protocol.decode(line)
-            var root = command.root_index
-            var op = _json_get_string(command, root, "op", "")
+            var command: SessionCommand
+            if self.callbacks:
+                command = self.receive()
+            else:
+                var compact, line = self.protocol.read_driver_command()
+                if compact:
+                    if not can_continue:
+                        raise Error("compact repeat requires an active solver driver")
+                    self.begin_command(1, completed_steps, True)
+                    return 1
+                command = self.protocol.decode_command(line, self.source, time)
+            var op = command.query.operation
             if op == "flush_recorders":
                 self.write_recorder_files(recorder_files, recorder_buffers)
                 var directory = Path(self.recorder_output_path)
@@ -386,21 +511,20 @@ struct SessionProgress(Movable):
                             previous, envelope_min[i], envelope_max[i], envelope_abs[i]
                         )
                     )
-                self.protocol.reply('{"status":0}')
+                self.acknowledge()
                 continue
             if (
                 can_continue
                 and op == "repeat"
-                and _json_get_float(command, root, "time", time) == time
-                and _json_get_bool(command, root, "resume", True)
+                and command.time.or_else(time) == time
+                and command.resume
             ):
-                var steps = _json_get_int(command, root, "steps", 1)
+                var steps = command.steps
                 if steps > 0:
-                    self.begin(command, steps, completed_steps)
+                    self.begin(command.observation_tags, steps, completed_steps)
                     return steps
             if self.answer_query(
-                command,
-                op,
+                command.query,
                 time,
                 pattern_scale,
                 u,
@@ -419,8 +543,7 @@ struct SessionProgress(Movable):
 
     def answer_query(
         self,
-        command: JsonDocument,
-        op: String,
+        request: SessionQuery,
         replay_time: Float64,
         committed_pattern_scale: Float64,
         u: List[Float64],
@@ -433,14 +556,6 @@ struct SessionProgress(Movable):
         mut shell_cache: SurfaceAssemblyCache,
         mut frame3d: Frame3dAssemblyScratch,
     ) raises -> Bool:
-        var root = command.root_index
-        var request = SessionQuery(
-            operation=op,
-            tag=_json_get_int(command, root, "node" if op == "node" else "element", -1),
-            element_response=_json_get_string(command, root, "kind", ""),
-            material_stress=_json_get_bool(command, root, "material_stress", False),
-            section=_json_get_int(command, root, "section", 1),
-        )
         var response = self.query(
             request,
             replay_time,
@@ -457,6 +572,10 @@ struct SessionProgress(Movable):
         )
         if not response:
             return False
+        if self.callbacks:
+            ref callbacks = self.callbacks.unsafe_value()
+            callbacks.send(callbacks.context, response.take())
+            return True
         ref result = response.unsafe_value()
         if result.error != "":
             self.protocol.reply('{"error":"' + result.error + '"}')
@@ -736,6 +855,10 @@ struct SessionProgress(Movable):
                 forces[i] -= external[i]
             return SessionResponse(values=forces^)
         return None
+
+    def reply_eigen(self, values: List[Float64]) raises:
+        ref callbacks = self.callbacks.unsafe_value()
+        callbacks.send(callbacks.context, SessionResponse(values=values.copy()))
 
     def result(self, steps: Int, time: Float64, extra: String) -> String:
         if self.failed:
