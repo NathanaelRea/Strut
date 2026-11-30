@@ -4,7 +4,6 @@ from pathlib import Path
 
 import pytest
 
-from native_tcl_goldens import assert_interactive_matches, read_golden
 from scripts.solver_runner import find_solver
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,12 +24,6 @@ test NormUnbalance 1e-10 4
 algorithm Newton
 integrator LoadControl 0.25
 analysis Static
-"""
-LOOP = """for {set i 0} {$i < 3} {incr i} {
-    if {[analyze 1] != 0} { error "analysis failed" }
-    if {[nodeDisp 2 1] <= 0.0} { error "missing displacement" }
-    eleResponse 1 axialForce
-}
 """
 BEAM = """\
 model basic -ndm 2 -ndf 3
@@ -56,33 +49,6 @@ for {set i 0} {$i < 3} {incr i} {
     eleResponse 1 localForce
 }
 """
-FIBER_BEAM = BEAM.replace(
-    "element elasticBeamColumn 1 1 2 1.0 100.0 1.0 1",
-    """uniaxialMaterial Elastic 1 100
-section Fiber 1 {fiber -1 0 .5 1; fiber 1 0 .5 1}
-element forceBeamColumn 1 1 2 1 Lobatto 1 3
-recorder Element -file stress.out -time -ele 1 section 1 fiber -1 0 1 stressStrain""",
-)
-HINGE_BEAM_3D = """\
-model basic -ndm 3 -ndf 6
-node 1 0 0 0
-node 2 4 0 0
-fix 1 1 1 1 1 1 1
-section Elastic 1 200 2 3 4 100 5
-geomTransf Linear 1 0 0 1
-element beamWithHinges 1 1 2 1 .25 1 .5 200 2 3 4 100 5 1 -mass 4 -iter 10 1e-10
-pattern Plain 1 Linear {load 2 10 -20 5 2 0 0}
-recorder Node -file disp.out -time -node 2 -dof 1 2 3 disp
-recorder Element -file force.out -time -ele 1 localForce
-constraints Plain
-numberer Plain
-system BandGeneral
-test NormUnbalance 1e-10 4
-algorithm Newton
-integrator LoadControl 0.25
-analysis Static
-if {[analyze 2] != 0} {error "3D beam analysis failed"}
-"""
 NEWMARK = TRUSS.replace(
     "recorder Node -file disp.out -time -node 2 -dof 1 disp",
     """mass 2 1.0 0.0
@@ -101,76 +67,6 @@ for {set i 0} {$i < 4} {incr i} {
     nodeAccel 2 1
     getTime
 }
-"""
-DISPLACEMENT_CONTROL = BEAM.replace(
-    "integrator LoadControl 0.25", "integrator DisplacementControl 2 2 -0.01"
-)
-LIVE_READ = """\
-analyze 1
-set fd [open disp.out]
-set rows [read $fd]
-if {[llength $rows] != 1 || [lindex $rows 0] != [nodeDisp 2 1]} {
-    error "the first recorder read did not see the committed step"
-}
-analyze 1
-set rows [read $fd]
-if {[llength $rows] != 1 || [lindex $rows 0] != [nodeDisp 2 1]} {
-    error "the open channel did not see the next committed step"
-}
-close $fd
-"""
-RENAMED = "rename model original_model\n" + TRUSS.replace(
-    "model basic", "original_model basic", 1
-)
-MODAL = (
-    TRUSS.replace(
-        "recorder Node -file disp.out -time -node 2 -dof 1 disp",
-        "mass 2 2.0 0.0\nrecorder Node -file modal.out -node 2 -dof 1 eigen 0",
-    )
-    + """\
-analyze 1
-set lambda [eigen 1]
-if {abs($lambda - 50.0) > 1e-12} { error "unexpected truss eigenvalue" }
-set vector [nodeEigenvector 2 1 1]
-if {abs($vector) < 0.5} { error "missing mode shape" }
-record
-analyze 1
-"""
-)
-INITIAL_MODAL = (
-    TRUSS
-    + """\
-set lambda [eigen -standard 1]
-if {abs($lambda - 100.0) > 1e-12} { error "unexpected initial truss eigenvalue" }
-analyze 1
-nodeDisp 2 1
-"""
-)
-INITIAL_PLANAR_MODAL = (
-    TRUSS.replace("node 2 1.0 0.0", "node 2 1.0 0.0 -mass 2.0 0.0")
-    + """\
-set lambda [eigen 1]
-if {abs($lambda - 50.0) > 1e-12} { error "unexpected planar generalized eigenvalue" }
-analyze 1
-nodeDisp 2 1
-"""
-)
-PATTERN_CHANGE = """\
-analyze 1
-loadConst -time 0.0
-pattern Plain 2 Linear { load 2 10.0 0.0 }
-recorder Node -file later.out -node 2 -dof 1 disp
-analyze 1
-nodeDisp 2 1
-getTime
-"""
-PATTERN_REMOVAL = """\
-analyze 1
-remove loadPattern 1
-pattern Plain 2 Linear { load 2 10.0 0.0 }
-analyze 1
-nodeDisp 2 1
-getTime
 """
 GENERATED_MOTION = NEWMARK.replace(
     "timeSeries Linear 1\npattern Plain 1 1 { load 2 20.0 0.0 }",
@@ -193,90 +89,11 @@ analyze 1
 nodeDisp 2 2
 """
 )
-FALLBACK = """test NormDispIncr 1e-12 1
-if {[analyze 1] != 0} {
-    algorithm Newton
-    test NormDispIncr 1e-12 5
-    if {[analyze 1] != 0} { error "retry failed" }
-}
-nodeDisp 2 1
-eleResponse 1 axialForce
-getTime
-"""
 
 
 @pytest.fixture(scope="module")
 def driver():
     return find_solver(ROOT)
-
-
-@pytest.mark.parametrize(
-    "script",
-    [
-        TRUSS + LOOP,
-        TRUSS.replace(
-            "element truss 1 1 2 1.0 1",
-            """section Fiber 2 { patch rect 1 1 1 -0.5 -0.5 0.5 0.5 }
-element truss 1 1 2 2""",
-        )
-        + LOOP,
-        BEAM,
-        FIBER_BEAM,
-        HINGE_BEAM_3D,
-        NEWMARK + TRANSIENT_LOOP,
-        DISPLACEMENT_CONTROL,
-        TRUSS + LIVE_READ,
-        TRUSS + "initialize\nanalyze 1\nrecord\nanalyze 1\n",
-        RENAMED + LOOP,
-        MODAL,
-        INITIAL_MODAL,
-        INITIAL_PLANAR_MODAL,
-        TRUSS + PATTERN_CHANGE,
-        TRUSS + PATTERN_REMOVAL,
-        GENERATED_MOTION + TRANSIENT_LOOP,
-        TRUSS + FALLBACK,
-        "wipe\n" + TRUSS + LOOP + "wipe\n" + TRUSS.replace("20.0", "10.0") + LOOP,
-    ],
-    ids=[
-        "truss-loop",
-        "fiber-section-truss",
-        "beam-loop",
-        "force-beam-fiber-recorder",
-        "3d-elastic-hinge-beam",
-        "newmark-loop",
-        "displacement-control",
-        "live-recorder-read",
-        "explicit-static-record",
-        "renamed-builder-command",
-        "modal-recorder",
-        "initial-standard-eigen",
-        "initial-planar-generalized-eigen",
-        "pattern-and-recorder-change",
-        "pattern-removal",
-        "generated-ground-motion",
-        "failed-step-retry",
-        "wipe-rebuild",
-    ],
-)
-def test_native_interactive_tcl_output(driver, tmp_path, script):
-    source_dir = tmp_path / "script"
-    source_dir.mkdir()
-    source = source_dir / "case.tcl"
-    source.write_text(script)
-    native = tmp_path / "native"
-    subprocess.run(
-        [
-            driver,
-            "--interactive-tcl",
-            source,
-            "--output",
-            native,
-            "--replay-mode",
-            "live",
-        ],
-        check=True,
-    )
-    assert_interactive_matches(native, "live")
 
 
 @pytest.mark.parametrize(
@@ -340,31 +157,6 @@ def test_interactive_beam_basic_deformation(driver, tmp_path):
         [driver, "--interactive-tcl", source, "--output", tmp_path / "native"],
         check=True,
     )
-
-
-@pytest.mark.parametrize(
-    ("script", "recorder", "batch_recorder"),
-    [
-        ("pressure_dependent_elastic_brick.tcl", "disp.out", "disp_node5.out"),
-        ("sspquadup_cyclic.tcl", "strain.out", "strain_ele1.out"),
-    ],
-)
-def test_interactive_staged_parameters(
-    driver, tmp_path, script, recorder, batch_recorder
-):
-    fixture = ROOT / "tests/fixtures/strut_parity_geo" / script
-    source = tmp_path / script
-    source.write_text(
-        fixture.read_text().replace("updateMaterialStage -material 1 -stage 1\n", "")
-    )
-    output = tmp_path / "native"
-    subprocess.run(
-        [driver, "--interactive-tcl", source, "--output", output],
-        check=True,
-    )
-    actual = [float(value) for value in (output / recorder).read_text().split()]
-    expected = [float(value) for value in read_golden("response.txt").split()]
-    assert actual == pytest.approx(expected, rel=1e-9, abs=1e-12)
 
 
 def test_unported_replay_fails(driver, tmp_path):

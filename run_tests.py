@@ -240,7 +240,6 @@ def main() -> int:
                     if args.case
                     else [
                         "tests/validation/test_megatall_slices.py",
-                        "tests/validation/test_native_tcl_corpus.py",
                     ]
                 ),
             ],

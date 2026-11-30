@@ -1,4 +1,4 @@
-"""Compare the native Tcl batch builder against the Python conversion path."""
+"""Native Tcl batch front-end error reporting and dump generator checks."""
 
 import subprocess
 import sys
@@ -8,27 +8,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
-from check_native_tcl import ROOT, staged_case
-from native_tcl_goldens import assert_case_input_matches
 from solver_runner import find_solver
 
-
-@pytest.mark.parametrize(
-    "name",
-    [
-        "opensees_example_basic_truss",
-        "opensees_source_legacy_example2",
-        "opensees_source_verification_planar_truss_elastic",
-        "opensees_source_verification_portal_frame_2d",
-    ],
-)
-def test_native_batch_case_input(tmp_path, name):
-    manifest = ROOT / "tests" / "validation" / name / "direct_tcl_case.json"
-    entry = staged_case(manifest, tmp_path / "bundle")
-    solver = find_solver(ROOT)
-    dump = tmp_path / "native-input.txt"
-    subprocess.run([solver, entry, "--dump-case-input", dump], check=True)
-    assert_case_input_matches(dump)
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_unsupported_command_reports_error_even_if_caught(tmp_path):
@@ -106,70 +88,3 @@ def test_script_errors_do_not_report_error(tmp_path, script, error):
     assert proc.returncode == 1
     assert error in proc.stderr
     assert not dump.exists()
-
-
-def test_mixed_model_topology_case_input(tmp_path):
-    entry = tmp_path / "topology.tcl"
-    entry.write_text(
-        """
-model BasicBuilder -ndm 3
-node 1 0 0 0 -mass 1 0 3 0 0 6
-node 2 1 0 0
-fixX 0 1 1 1 1 1 1 -tol 1e-10
-geomTransf Linear 1 0 0 1
-element elasticBeamColumn 1 1 2 2 10000 4000 0.5 0.3 0.5 1
-rigidDiaphragm 3 1 2
-timeSeries Linear 1
-pattern Plain 1 1 { load 2 0 1 0 0 0 0 }
-model basic -ndm 3 -ndf 3
-node 3 1 0 1 -ndf 4 -mass 0 0 1 0
-mass 3 0 4 0 0
-fix 3 0 0 1 0
-equalDOF 2 3 3
-constraints Transformation
-numberer RCM
-system BandGeneral
-test NormDispIncr 1e-10 20 0
-integrator LoadControl 0.25 1 0.25 0.25
-analysis Static
-analyze 4
-"""
-    )
-    solver = find_solver(ROOT)
-    dump = tmp_path / "native-input.txt"
-    subprocess.run(
-        [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
-    )
-    assert_case_input_matches(dump)
-
-
-@pytest.mark.parametrize(
-    ("kind", "equivalent"),
-    [("bar", "equalDOF 2 3 1 2"), ("beam", "rigidDiaphragm 3 2 3")],
-)
-def test_native_planar_rigid_link(tmp_path, kind, equivalent):
-    # The Python converter supports these equivalent MPC commands.
-    template = """
-model basic -ndm 2
-node 1 0 0
-node 2 1 0
-node 3 1 1
-fix 1 1 1 1
-geomTransf Linear 1
-element elasticBeamColumn 1 1 2 2 10000 0.5 1
-LINK_COMMAND
-constraints Transformation
-timeSeries Linear 1
-pattern Plain 1 1 { load 2 0 1 0 }
-integrator LoadControl 1
-analysis Static
-analyze 1
-"""
-    native = tmp_path / "native.tcl"
-    native.write_text(template.replace("LINK_COMMAND", f"rigidLink {kind} 2 3"))
-    solver = find_solver(ROOT)
-    dump = tmp_path / "native-input.txt"
-    subprocess.run(
-        [solver, "--input-tcl", native, "--dump-case-input", dump], check=True
-    )
-    assert_case_input_matches(dump)

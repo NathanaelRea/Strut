@@ -53,14 +53,14 @@ def _suite(tmp_path: Path) -> Path:
     cases = [
         {
             "name": "timed_case",
-            "input": str(input_json),
+            "args": ["--input", str(input_json)],
             "covers": "test",
             "threads": 1,
             "timed": True,
         },
         {
             "name": "short_case",
-            "input": str(input_json),
+            "args": ["--input", str(input_json)],
             "covers": "",
             "threads": 1,
             "timed": False,

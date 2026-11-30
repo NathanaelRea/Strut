@@ -953,11 +953,9 @@ batch Tcl recorder definitions, geometry, and analysis summary used by the
 validation harness. The mega-tall builders use `--emit-case-json FILE` to
 export the supported 3D benchmark model before shortening it.
 
-`uv run scripts/check_native_tcl.py` runs all 624 enabled direct-Tcl cases
-through the native binary. It checks the typed input SHA-256 for 515 batch
-cases. The 109 interactive and replay cases use OpenSees parity for recorder
-and query outputs. Use `--regenerate` to update the checked-in batch digests
-after an intentional change to the typed input.
+OpenSees parity on the validation cases is the native Tcl front end's
+correctness check. Front-end unit tests cover only error reporting for
+unsupported or malformed forms.
 
 See [the engine API](engine-api.md) for the interfaces shared by the front ends.
 

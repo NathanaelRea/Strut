@@ -41,7 +41,7 @@ binary at `build/strut/strut_json`.
 3. Reuse `frontends/tcl/arguments.mojo` to parse arguments before changing the builder. Use `expect` for malformed calls and `require` for unsupported forms.
 4. Register the commands with their family in `frontends/tcl/__init__.mojo`.
 5. For a typed schema change, run `uv run scripts/generate_case_input_dump.py` and format the generated Mojo.
-6. Build with bounds checks. Run `uv run scripts/check_native_tcl.py` and `uv run run_tests.py`. Update the digests deliberately after verifying any intended typed input changes.
+6. Build with bounds checks and run `uv run run_tests.py`. OpenSees parity on the validation cases is the correctness check; add a parity case for a new command family.
 
 The batch builder tracks the active model declaration and the fixities,
 coordinates, and DOF counts of retained nodes. The final model DOF count is
