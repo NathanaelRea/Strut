@@ -117,3 +117,69 @@ def add_rigid_diaphragm(
         entry.rigid_retained_dof_2 = y
         entry.rigid_retained_dof_3 = z
         builder.input.mp_constraints.append(entry)
+
+
+def _rigid_link_row(
+    retained: Int,
+    constrained: Int,
+    axis: Int,
+    rotation_1: Int,
+    rotation_2: Int,
+    coefficient_1: Float64,
+    coefficient_2: Float64,
+) -> MPConstraintInput:
+    # The typed MPC representation stores at most three coefficients per row.
+    var entry = MPConstraintInput("rigidDiaphragm", retained, constrained)
+    entry.rigid_perp_dirn = axis
+    entry.rigid_constrained_dof_count = 1
+    entry.rigid_constrained_dof_1 = axis
+    entry.rigid_retained_dof_count = 3
+    entry.rigid_retained_dof_1 = axis
+    entry.rigid_retained_dof_2 = rotation_1
+    entry.rigid_retained_dof_3 = rotation_2
+    entry.rigid_matrix_row_count = 1
+    entry.rigid_matrix_col_count = 3
+    entry.rigid_matrix_11 = 1.0
+    entry.rigid_matrix_12 = coefficient_1
+    entry.rigid_matrix_13 = coefficient_2
+    return entry
+
+
+def add_rigid_link(mut builder: CaseBuilder, retained: Int, constrained: Int, beam: Bool) raises:
+    require_builder(builder.analysis_state.steps == 0 and builder.dimension in [2, 3])
+    if retained not in builder.nodes or constrained not in builder.nodes:
+        raise Error("retained or constrained node not found")
+    if retained == constrained:
+        raise Error("retained and constrained node must be distinct")
+    var reference = builder.nodes[retained]
+    var node = builder.nodes[constrained]
+    if reference.has_z != node.has_z or reference.ndf != node.ndf:
+        raise Error("retained and constrained node must have matching dimensions and DOFs")
+    var ndm = 3 if reference.has_z else 2
+    if reference.ndf < ndm:
+        raise Error("nodes have fewer DOFs than coordinates")
+    if not beam or reference.ndf == ndm:
+        var dofs = List[Int](capacity=ndm)
+        for i in range(ndm):
+            dofs.append(i + 1)
+        add_equal_dof(builder, retained, constrained, dofs)
+    elif ndm == 2 and reference.ndf == 3:
+        require_builder(builder.dimension == 2 and builder.dofs == 3)
+        add_rigid_diaphragm(builder, 3, retained, [constrained])
+    elif ndm == 3 and reference.ndf == 6:
+        require_builder(builder.dimension == 3 and builder.dofs == 6)
+        var dx = node.x - reference.x
+        var dy = node.y - reference.y
+        var dz = node.z - reference.z
+        builder.input.mp_constraints.append(
+            _rigid_link_row(retained, constrained, 1, 5, 6, dz, -dy)
+        )
+        builder.input.mp_constraints.append(
+            _rigid_link_row(retained, constrained, 2, 4, 6, -dz, dx)
+        )
+        builder.input.mp_constraints.append(
+            _rigid_link_row(retained, constrained, 3, 4, 5, dy, -dx)
+        )
+        add_equal_dof(builder, retained, constrained, [4, 5, 6])
+    else:
+        raise Error("nodes do not have valid DOFs for a rigid beam")

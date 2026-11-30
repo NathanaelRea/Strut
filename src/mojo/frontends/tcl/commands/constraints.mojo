@@ -1,11 +1,23 @@
 from engine_api.case_builder import CaseBuilder
-from engine_api.builder.constraints import add_equal_dof, add_rigid_diaphragm, fix_axis, fix_node
-from ..arguments import Raw, Words, expect, flag, integer, integers, number, number_option
+from engine_api.builder.constraints import (
+    add_equal_dof,
+    add_rigid_diaphragm,
+    add_rigid_link,
+    fix_axis,
+    fix_node,
+)
+from ..arguments import Raw, Words, expect, flag, integer, integers, number, number_option, word
 
 
 def handle(
     mut s: CaseBuilder, mut in_pattern: Bool, interp: Raw, command: String, n: Int, w: Words
 ) raises:
+    if command == "rigidLink":
+        expect(n >= 4, "rigidLink expects bar|beam retained constrained")
+        var kind = word(w, 1)
+        expect(kind in ["bar", "-bar", "beam", "-beam"], "rigidLink type must be bar or beam")
+        add_rigid_link(s, integer(interp, w, 2), integer(interp, w, 3), kind in ["beam", "-beam"])
+        return
     if command == "rigidDiaphragm":
         expect(n >= 4, "rigidDiaphragm expects perpDirn retained constrained...")
         add_rigid_diaphragm(

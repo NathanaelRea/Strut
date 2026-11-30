@@ -4,7 +4,12 @@ from engine_api.case_builder import CaseBuilder, require_builder
 
 
 def add_node(mut builder: CaseBuilder, tag: Int, coordinates: List[Float64], dofs: Int) raises:
-    require_builder(builder.analysis_state.steps == 0 and len(coordinates) == builder.dimension)
+    require_builder(
+        builder.analysis_state.steps == 0
+        and 1 <= builder.dimension <= 3
+        and len(coordinates) == builder.dimension
+        and dofs > 0
+    )
     for value in coordinates:
         require_builder(isfinite(value))
     var has_y = len(coordinates) >= 2

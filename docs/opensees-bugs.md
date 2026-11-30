@@ -60,3 +60,10 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect** The loop checks the retained node's dimensions and DOF count where it says it checks the constrained node. A constrained node with shorter coordinates can reach the three-coordinate read.
 - **Strut** Both batch front ends use zero for an absent coordinate when constructing the typed diaphragm matrix, following the Python converter.
 - **Cases** The mixed-model topology unit test uses three-coordinate, six-DOF diaphragm nodes. No enabled off-dimension diaphragm parity case was identified.
+
+## Rigid link lookup can dereference a missing constrained node
+
+- **Source** `runtime/commands/domain/rigid_links.cpp:55–64` and `:166–175`.
+- **Effect** The check after the constrained-node lookup tests the retained pointer again, so a missing constrained node can reach the coordinate read.
+- **Strut** The native command reports the missing node as a script error. The Python converter does not register `rigidLink`.
+- **Cases** No enabled direct-Tcl case invokes `rigidLink`.

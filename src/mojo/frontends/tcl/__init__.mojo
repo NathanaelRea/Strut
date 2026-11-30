@@ -187,7 +187,7 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
         interp,
         context,
         callback[constraints],
-        ["fix", "fixX", "fixY", "fixZ", "equalDOF", "rigidDiaphragm"],
+        ["fix", "fixX", "fixY", "fixZ", "equalDOF", "rigidDiaphragm", "rigidLink"],
     )
     register_family(interp, context, callback[materials], ["uniaxialMaterial"])
     register_family(interp, context, callback[elements], ["element"])

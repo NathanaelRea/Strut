@@ -114,3 +114,37 @@ analyze 4
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
     assert_case_input_matches(solver, entry, dump)
+
+
+@pytest.mark.parametrize(
+    ("kind", "equivalent"),
+    [("bar", "equalDOF 2 3 1 2"), ("beam", "rigidDiaphragm 3 2 3")],
+)
+def test_native_planar_rigid_link(tmp_path, kind, equivalent):
+    # The Python converter supports these equivalent MPC commands.
+    template = """
+model basic -ndm 2
+node 1 0 0
+node 2 1 0
+node 3 1 1
+fix 1 1 1 1
+geomTransf Linear 1
+element elasticBeamColumn 1 1 2 2 10000 0.5 1
+LINK_COMMAND
+constraints Transformation
+timeSeries Linear 1
+pattern Plain 1 1 { load 2 0 1 0 }
+integrator LoadControl 1
+analysis Static
+analyze 1
+"""
+    native = tmp_path / "native.tcl"
+    native.write_text(template.replace("LINK_COMMAND", f"rigidLink {kind} 2 3"))
+    oracle = tmp_path / "oracle.tcl"
+    oracle.write_text(template.replace("LINK_COMMAND", equivalent))
+    solver = find_solver(ROOT)
+    dump = tmp_path / "native-input.txt"
+    subprocess.run(
+        [solver, "--input-tcl", native, "--dump-case-input", dump], check=True
+    )
+    assert_case_input_matches(solver, oracle, dump)

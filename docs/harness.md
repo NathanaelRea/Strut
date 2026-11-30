@@ -535,8 +535,9 @@ displacement is checked in its original units and sign.
 ### Native batch Tcl
 
 `build/strut/strut --input-tcl model.tcl --output results` embeds Tcl and submits
-the typed model in the same process. The initial subset covers planar elastic and elastic-perfectly-plastic
-trusses with one static LoadControl stage. The harness uses its staged bundle
+the typed model in the same process. The batch subset supports elastic beams
+and elastic or elastic-perfectly-plastic trusses with mixed-DOF topology and
+one static LoadControl stage. The harness uses its staged bundle
 entry so compatibility rewrites and the explicit source order apply to both
 front ends. Relative `source` paths resolve from the sourcing file.
 

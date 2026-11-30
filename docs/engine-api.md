@@ -51,8 +51,11 @@ use the Python fallback. The current typed element schema carries transform
 type and orientation. The Python converter accepts a positional orientation
 in 3D and drops properties after that vector, including joint offsets. Its
 2D positional parser rejects an offset flag in the orientation position.
-`rigidLink` still requests fallback. The Python converter has no handler for
-that command.
+Native `rigidLink` supports translational bar ties and 2D or 3D beam ties
+with Transformation constraints. A 3D beam stores three translational
+constraint rows and an equalDOF tie for the rotations. The Python converter
+has no handler for `rigidLink`. The planar unit test compares the typed
+output against equivalent commands that converter supports.
 
 Both CLI paths check the typed input before dumping or running it. The JSON
 path also checks the source document before parsing to preserve the diagnostics
