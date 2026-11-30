@@ -8,7 +8,12 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
-from report_native_tcl import ROOT, assert_case_input_matches, staged_case
+from report_native_tcl import (
+    ROOT,
+    assert_case_input_matches,
+    assert_interactive_matches,
+    staged_case,
+)
 from solver_runner import find_solver
 
 
@@ -560,6 +565,7 @@ def test_native_hinge_integration(tmp_path, form):
         "elem_pile_toe_3d",
         "elem_four_node_tetrahedron_cyclic",
         "elem_ten_node_tetrahedron_cyclic",
+        "elem_tri6n_cyclic",
         "elem_mixed_quad_cyclic",
         "elem_zero_length_contact_2d",
         "elem_zero_length_contact_3d_plane",
@@ -643,3 +649,24 @@ analysis Static
 analyze 1
 """,
     )
+
+
+def test_native_live_beam_fiber_response(tmp_path):
+    case = "opensees_example_ex5_frame2d_analyze_static_push"
+    manifest = ROOT / "tests" / "validation" / case / "direct_tcl_case.json"
+    entry = staged_case(manifest, tmp_path / "bundle")
+    solver = find_solver(ROOT)
+    output = tmp_path / "native"
+    subprocess.run(
+        [
+            solver,
+            "--interactive-tcl",
+            entry,
+            "--output",
+            output,
+            "--replay-mode",
+            "live",
+        ],
+        check=True,
+    )
+    assert_interactive_matches(solver, entry, output, "live")

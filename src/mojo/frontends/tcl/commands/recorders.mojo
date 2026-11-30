@@ -40,6 +40,8 @@ def output_stem(path: String) -> String:
 
 
 def solid_points(kind: String) -> Int:
+    if kind == "tri6n":
+        return 3
     if kind in ["SSPbrick", "SSPbrickUP", "SSPquad", "SSPquadUP", "FourNodeTetrahedron"]:
         return 1
     if kind in ["stdBrick", "bbarBrick", "brickUP", "bbarBrickUP"]:
