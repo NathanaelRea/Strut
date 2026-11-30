@@ -2639,6 +2639,7 @@ def _disp_beam_column2d_element_force_global(
         num_int_pts,
         k_dummy,
         f_global,
+        record_committed=elem.thermal_beam,
     )
     return f_global^
 
@@ -3059,6 +3060,13 @@ def _disp_beam_column2d_section_response(
     var elem_offset = elem_uniaxial_offsets[elem_index]
     var fibers_per_section = sec_def.fiber_count
     var ip_offset = elem_offset + ip * fibers_per_section
+    if elem.thermal_beam:
+        # OpenSees reports the resultants from the last accepted section update.
+        # Evaluating a new trial against the committed thermal modulus changes them.
+        var resultants = fiber_section2d_trial_resultants(
+            sec_def, ip_offset, eps0, kappa, committed=True
+        )
+        return [resultants[0] + load_response[0], resultants[1] + load_response[1]]
     var section_force = _fiber_section_force_from_offset(
         sec_def,
         fiber_section_cells,

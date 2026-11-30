@@ -3730,7 +3730,11 @@ def fiber_section2d_init_states(
 
 
 def fiber_section2d_trial_resultants(
-    sec_def: FiberSection2dDef, section_state_offset: Int, eps0: Float64, kappa: Float64
+    sec_def: FiberSection2dDef,
+    section_state_offset: Int,
+    eps0: Float64,
+    kappa: Float64,
+    committed: Bool = False,
 ) -> List[Float64]:
     var local_offset = _fiber_section2d_runtime_local_offset(
         sec_def, section_state_offset, sec_def.fiber_count
@@ -3751,17 +3755,19 @@ def fiber_section2d_trial_resultants(
         var stress: Float64
         if sec_def.steel02_family_position_by_nonlinear_index[i] >= 0:
             var slot = _fiber_section2d_runtime_steel02_slot(sec_def, local_offset, i)
-            stress = sec_def.runtime_s2_sig_t[slot]
+            stress = sec_def.runtime_s2_sig_c[slot] if committed else sec_def.runtime_s2_sig_t[slot]
         elif sec_def.concrete02_family_position_by_nonlinear_index[i] >= 0:
             var slot = _fiber_section2d_runtime_concrete02_slot(sec_def, local_offset, i)
-            stress = sec_def.runtime_c2_sig_t[slot]
+            stress = sec_def.runtime_c2_sig_c[slot] if committed else sec_def.runtime_c2_sig_t[slot]
         elif not mat.strain_limits and (
             (mat.mat_type == UniMaterialTypeTag.Steel01 and not mat.steel01_isotropic())
             or mat.mat_type == UniMaterialTypeTag.Concrete01
         ):
-            stress = sec_def.runtime_sig_t[local_offset + sec_def.elastic_count + i]
+            var slot = local_offset + sec_def.elastic_count + i
+            stress = sec_def.runtime_sig_c[slot] if committed else sec_def.runtime_sig_t[slot]
         else:
-            stress = sec_def.runtime_other_states[other_slot].sig_t
+            ref state = sec_def.runtime_other_states[other_slot]
+            stress = state.sig_c if committed else state.sig_t
             other_slot += 1
         var force = stress * sec_def.nonlinear_area[i]
         axial += force
