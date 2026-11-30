@@ -339,6 +339,25 @@ puts [eigen {solver_option} {len(expected)}]
     )
 
 
+def test_interactive_beam_basic_deformation(driver, tmp_path):
+    source = tmp_path / "case.tcl"
+    script = BEAM.replace(
+        "    eleResponse 1 basicDeformation\n    eleResponse 1 localForce",
+        """    lassign [eleResponse 1 basicDeformation] axial first second
+    set expectedFirst [expr {($i + 1) / 60.0}]
+    set expectedSecond [expr {-($i + 1) / 120.0}]
+    if {abs($axial) > 1e-12 || abs($first - $expectedFirst) > 1e-12
+        || abs($second - $expectedSecond) > 1e-12} {
+        error "unexpected beam deformation: $axial $first $second"
+    }""",
+    )
+    source.write_text(script)
+    subprocess.run(
+        [driver, "--interactive-tcl", source, "--output", tmp_path / "native"],
+        check=True,
+    )
+
+
 def test_unported_replay_falls_back(driver, tmp_path):
     proc = subprocess.run(
         [

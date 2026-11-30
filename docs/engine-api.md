@@ -113,12 +113,21 @@ approximately 2.995246116900906, 12.000000000000005 and 290.7647538830987
 with `eigen -fullGenLapack 3`. The default ARPACK solver returns the first
 two modes with `eigen 2`. It requires fewer requested modes than free DOFs.
 
-The legacy rigid-diaphragm example requires the deferred replay's exact
-force-beam query values. With only the first iteration enabled (`no` rigid
-constraint, `steel`, `forceBeamColumn`), allowing the direct session
-`basicDeformation` and `forces` queries produces axial force
-`-0.0887560950575361`. The Python runner's replay produces
-`-0.0887560950574152`. The script stays on the Python path.
+The rigid-diaphragm example queries planar beam basic deformation and
+global force from the committed interactive session. In the first
+unconstrained steel force-beam iteration, the session reports axial force
+`-0.0887560950574878` and the deferred Python runner reports
+`-0.0887560950574428`. The native query reads the force state from the
+current solver run. The Python query rebuilds a staged input, reruns the
+load history and reads the last recorder row. Both format the result to
+15 significant digits. The different analysis execution paths introduce
+roundoff in the committed force. The two paths report the same axial
+deformation for that iteration.
+
+Pinned OpenSees 3.8.0 reports `-0.08875609505749036676` for that force.
+All eight native force and deformation pairs pass the case's OpenSees
+parity tolerances. The Python report's byte comparison can still detect
+the roundoff difference in `rigid_diaphragm_summary.out`.
 Measurements are in the performance log, under
 [start-up](performance-log.md#model-build-and-start-up) and
 [interactive scripts](performance-log.md#interactive-tcl-scripts-analyze-in-a-loop-queries-between-analyses).
