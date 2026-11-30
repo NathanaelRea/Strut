@@ -503,3 +503,22 @@ def test_tagged_beam_integration_reports_fallback(tmp_path):
         result.stderr
         == "native Tcl fallback: beamIntegration: unsupported beamIntegration rule FixedLocation\n"
     )
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "panel",
+        "springs",
+        "short_damage",
+        "recorders",
+        "large_displacement_1",
+        "large_displacement_2",
+        "hysteretic_energy",
+        "park_ang",
+        "mehanny",
+    ],
+)
+def test_native_joint2d_input(tmp_path, form):
+    source = ROOT / "tests" / "fixtures" / "strut_parity" / f"elem_joint2d_{form}.tcl"
+    compare_input(tmp_path, source.read_text())

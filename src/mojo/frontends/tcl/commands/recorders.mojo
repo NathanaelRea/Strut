@@ -1,3 +1,5 @@
+from .joint2d import joint2d_response
+from engine_api.builder.joint2d import has_joint_center
 from engine_api.builder.recorders import sample_displacement_recorders
 from tag_types import RecorderTypeTag
 from solver.run_case.input_types import RecorderInput
@@ -350,7 +352,11 @@ def handle(
         if response == "accel":
             rec.time_series_tag = series
         for node in nodes:
-            if family == "EnvelopeNode" or node in s.nodes:
+            var joint_center = has_joint_center(s, node)
+            if joint_center:
+                for dof in dofs:
+                    require(dof <= 3, "Joint2D center recorder DOF above three")
+            if family == "EnvelopeNode" or node in s.nodes or joint_center:
                 add_node_recorder(s, rec, node, dofs)
         return
 
@@ -360,6 +366,7 @@ def handle(
     var all_contact = True
     var all_asd_contact = True
     var all_beam_column_joint = True
+    var all_joint2d = True
     var all_zero_length_nd = True
     var all_mvlem = True
     var all_sfi = True
@@ -374,6 +381,7 @@ def handle(
                 all_contact = all_contact and element.type == "BeamContact2D"
                 all_asd_contact = all_asd_contact and element.type == "zeroLengthContactASDimplex"
                 all_beam_column_joint = all_beam_column_joint and element.type == "beamColumnJoint"
+                all_joint2d = all_joint2d and element.type == "Joint2D"
                 all_zero_length_nd = all_zero_length_nd and element.type == "zeroLengthND"
                 all_mvlem = all_mvlem and element.type == "MVLEM"
                 all_sfi = all_sfi and element.type == "SFI_MVLEM"
@@ -406,6 +414,8 @@ def handle(
                 rec.stress_components = integer(interp, w, i + 2)
             dofs = []
         elif continuum_response(rec, kinds, w, i, n):
+            dofs = []
+        elif len(selected) > 0 and all_joint2d and joint2d_response(rec, interp, w, i, n):
             dofs = []
         elif len(selected) > 0 and all_beam_column_joint and joint_response(rec, w, i, n):
             dofs = []

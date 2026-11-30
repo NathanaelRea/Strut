@@ -1648,7 +1648,7 @@ def _run_tcl_session_script(
             interp,
             context,
             _builder_callback[elements],
-            ["element", "beamIntegration", "block2D", "block3D"],
+            ["element", "beamIntegration", "block2D", "block3D", "damageModel"],
         )
         _register(interp, context, _builder_callback[damping, True], ["rayleigh", "region"])
         _register(

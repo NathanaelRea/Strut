@@ -1,3 +1,4 @@
+from .joint2d import damage_model, joint2d
 from elements.mvlem import MVLEMFiber
 from elements.multi_fp_2d import MultiFP2dParameters, MultiFPGeometry
 from elements.rubber_bearing import RubberBearingParameters
@@ -39,6 +40,9 @@ from elements.force_beam_column_cbdi import CbdiSettings
 def handle(
     mut s: CaseBuilder, mut in_pattern: Bool, interp: Raw, command: String, n: Int, w: Words
 ) raises:
+    if command == "damageModel":
+        damage_model(s, interp, n, w)
+        return
     if command == "beamIntegration":
         define_beam_integration(s, interp, n, w)
         return
@@ -51,6 +55,9 @@ def handle(
             elastic_beam(s, interp, n, w)
             return
         var kind = word(w, 1)
+        if kind in ["Joint2D", "Joint2d", "joint2D"]:
+            joint2d(s, interp, n, w)
+            return
         if kind == "nonlinearBeamColumn":
             kind = "forceBeamColumn"
         if kind in ["zeroLength", "zeroLengthSection", "CoupledZeroLength", "twoNodeLink"]:

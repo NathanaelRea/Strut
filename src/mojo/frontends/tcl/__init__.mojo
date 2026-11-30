@@ -226,7 +226,10 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
     register_family(interp, context, callback[nd_materials], ["nDMaterial"])
     register_family(interp, context, callback[sections], ["section", "patch", "layer", "fiber"])
     register_family(
-        interp, context, callback[elements], ["element", "beamIntegration", "block2D", "block3D"]
+        interp,
+        context,
+        callback[elements],
+        ["element", "beamIntegration", "block2D", "block3D", "damageModel"],
     )
     register_family(interp, context, callback[friction], ["frictionModel"])
     register_family(
