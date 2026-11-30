@@ -877,14 +877,7 @@ def _load_direct_tcl_case(case: CaseSpec, repo_root: Path) -> tuple[dict, Path]:
     )
     case_data = tcl_to_strut.convert_tcl_to_solver_input(parser_entry, repo_root)
     metadata = _load_case_metadata(_case_metadata_path(case))
-    for key in (
-        "parity_tolerance",
-        "parity_tolerance_by_category",
-        "parity_tolerance_by_recorder",
-        "parity_tolerance_reason",
-        "parity_mode",
-        "comparison",
-    ):
+    for key in direct_tcl_support.PARITY_METADATA_KEYS:
         if key in metadata:
             case_data[key] = metadata[key]
     return case_data, parser_entry

@@ -329,3 +329,27 @@ def test_response_checks_running_envelope_and_near_zero_columns(outputs):
     )
     assert len(failures) == 1
     assert "running maximum column 1" in failures[0]
+
+
+def test_response_keeps_envelope_tables_strict(tmp_path):
+    reference = tmp_path / "reference"
+    actual = tmp_path / "strut"
+    for directory in (reference, actual):
+        directory.mkdir()
+        (directory / "node_disp_node1.out").write_text("1\n2\n1\n2\n")
+    envelope = {
+        "type": "raw_table",
+        "file": "env.out",
+        "category": "envelope_node_displacement",
+    }
+    case = {
+        "parity_mode": "response",
+        "strict_until_step": 3,
+        "parity_mode_reason": "Roundoff changes yielding.",
+        "recorders": [{"type": "node_displacement", "nodes": [1]}, envelope],
+    }
+    (reference / "env.out").write_text("-1\n2\n2\n")
+    (actual / "env.out").write_text("-1\n2\n2\n")
+    assert not compare_case._compare_output_dirs(case, reference, actual)
+    (actual / "env.out").write_text("-1\n2.0001\n2\n")
+    assert compare_case._compare_output_dirs(case, reference, actual)

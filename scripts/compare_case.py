@@ -446,20 +446,7 @@ def _load_direct_tcl_case_data(
                 for path in manifest["compare_files"]
             ],
         }
-        for key in (
-            "parity_tolerance",
-            "parity_tolerance_by_category",
-            "parity_tolerance_by_recorder",
-            "parity_tolerance_reason",
-            "comparison",
-            "parity_mode",
-            "strict_until_step",
-            "parity_mode_reason",
-            "response_tolerance",
-            "response_load",
-            "response_energy",
-            "element_replay",
-        ):
+        for key in direct_tcl_support.PARITY_METADATA_KEYS:
             if key in manifest:
                 data[key] = manifest[key]
         return data
@@ -491,21 +478,7 @@ def _load_direct_tcl_case_data(
         return data
 
     manifest = direct_tcl_support.load_direct_tcl_manifest(manifest_path)
-    for key in (
-        "parity_tolerance",
-        "parity_tolerance_by_category",
-        "parity_tolerance_by_recorder",
-        "parity_tolerance_reason",
-        "parity_mode",
-        "strict_until_step",
-        "parity_mode_reason",
-        "response_tolerance",
-        "response_load",
-        "response_energy",
-        "element_replay",
-        "comparison",
-        "parity_history",
-    ):
+    for key in direct_tcl_support.PARITY_METADATA_KEYS:
         if key in manifest:
             data[key] = manifest[key]
     return data
@@ -778,7 +751,15 @@ def _recorder_outputs(rec, mode):
             "step"
             if mode == "final"
             or mode_shapes
-            or (mode == "response" and filename.startswith("__strut_query_"))
+            # Queries and envelope tables keep their strict comparison in response
+            # mode: an envelope's few rows are extrema, not a step history.
+            or (
+                mode == "response"
+                and (
+                    filename.startswith("__strut_query_")
+                    or rec.get("category", "").startswith("envelope_")
+                )
+            )
             else mode
         )
         time_layout = None

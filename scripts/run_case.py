@@ -535,19 +535,7 @@ def _merge_direct_tcl_manifest_metadata(
         "reference",
         "status",
         "benchmark_size",
-        "parity_tolerance",
-        "parity_tolerance_by_category",
-        "parity_tolerance_by_recorder",
-        "parity_tolerance_reason",
-        "parity_mode",
-        "strict_until_step",
-        "parity_mode_reason",
-        "response_tolerance",
-        "response_load",
-        "response_energy",
-        "element_replay",
-        "comparison",
-        "parity_history",
+        *direct_tcl_support.PARITY_METADATA_KEYS,
     ):
         if key in manifest:
             merged[key] = manifest[key]
