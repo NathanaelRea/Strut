@@ -367,6 +367,45 @@ def test_interactive_beam_basic_deformation(driver, tmp_path):
     )
 
 
+@pytest.mark.parametrize(
+    ("script", "recorder", "batch_recorder"),
+    [
+        ("pressure_dependent_elastic_brick.tcl", "disp.out", "disp_node5.out"),
+        ("sspquadup_cyclic.tcl", "strain.out", "strain_ele1.out"),
+    ],
+)
+def test_interactive_staged_parameters(
+    driver, tmp_path, script, recorder, batch_recorder
+):
+    fixture = ROOT / "tests/fixtures/strut_parity_geo" / script
+    source = tmp_path / script
+    source.write_text(
+        fixture.read_text().replace("updateMaterialStage -material 1 -stage 1\n", "")
+    )
+    output = tmp_path / "native"
+    subprocess.run(
+        [driver, "--interactive-tcl", source, "--output", output],
+        check=True,
+    )
+    oracle = tmp_path / "python"
+    subprocess.run(
+        [
+            sys.executable,
+            ROOT / "scripts/run_strut_case.py",
+            "--input-tcl",
+            source,
+            "--output",
+            oracle,
+        ],
+        cwd=ROOT,
+        env={**os.environ, "STRUT_TCL_FRONTEND": "python"},
+        check=True,
+    )
+    actual = [float(value) for value in (output / recorder).read_text().split()]
+    expected = [float(value) for value in (oracle / batch_recorder).read_text().split()]
+    assert actual == pytest.approx(expected, rel=1e-9, abs=1e-12)
+
+
 def test_unported_replay_falls_back(driver, tmp_path):
     proc = subprocess.run(
         [

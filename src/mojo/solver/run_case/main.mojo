@@ -1184,6 +1184,9 @@ def run_case_input(
                         session_stage.element_loads = []
                         session_stage.time_series = []
                         session_stage.rayleigh.has_rayleigh = False
+                        session_stage.permeability_updates.clear()
+                        session_stage.quad_up_parameter_updates.clear()
+                        session_stage.soil_parameter_updates.clear()
                 step_result.begin(command.observation_tags, stage.analysis.steps)
             else:
                 stage = stages[stage_idx + 1]
