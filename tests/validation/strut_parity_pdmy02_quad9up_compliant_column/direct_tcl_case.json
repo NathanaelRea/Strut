@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_pdmy02_quad9up_compliant_column",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/pdmy02_quad9up_compliant_column.tcl",
+  "tcl_source_version": "3.8.0",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true
+}
