@@ -67,3 +67,10 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect** The check after the constrained-node lookup tests the retained pointer again, so a missing constrained node can reach the coordinate read.
 - **Strut** The native command reports the missing node as a script error. The Python converter does not register `rigidLink`.
 - **Cases** No enabled direct-Tcl case invokes `rigidLink`.
+
+## HystereticSM's negative XY alias uses the global coordinate order
+
+- **Source** `material/uniaxial/HystereticSMMaterial.cpp:144–172` and `:272–275`.
+- **Effect** `-negEnvXY` appends negative envelope pairs without setting the global XY ordering flag. Used alone, it reads force first and deformation second, the same order as `-negEnv`.
+- **Strut** Both Tcl front ends preserve the global ordering behavior. An explicit XY order flag or a positive XY envelope flag switches both envelopes to deformation first.
+- **Cases** The native uniaxial typed-input test exercises `-negEnvXY` with and without global XY ordering. No enabled recorder parity case using the alias was identified.
