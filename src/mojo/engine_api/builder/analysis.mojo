@@ -176,6 +176,10 @@ def analyze(mut self: CaseBuilder, steps: Int, dt: Optional[Float64] = None) rai
     self.patterns_state.removed_pattern = False
     if dt:
         self.analysis_state.current_time += Float64(steps) * dt.value()
+    elif integrator_tag == IntegratorTypeTag.LoadControl:
+        self.analysis_state.current_time += (
+            Float64(steps) * self.analysis_state.integrator.value().integrator_step
+        )
 
 
 def finish_static_analysis(mut self: CaseBuilder) raises:

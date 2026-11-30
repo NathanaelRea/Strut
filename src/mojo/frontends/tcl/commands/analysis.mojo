@@ -1,3 +1,5 @@
+from std.ffi import external_call
+from std.pathlib import Path
 from solver.run_case.analysis.arc_length import ArcLength
 from solver.run_case.analysis.eq_path import EQPath
 from solver.run_case.analysis.hs_constraint import HSConstraint
@@ -18,12 +20,14 @@ from solver.run_case.nonlinear_convergence import ConvergenceTestOptions
 from ..arguments import (
     Raw,
     Words,
+    eval,
     expect,
     require,
     word,
     integer,
     number,
     result,
+    result_string,
     optional_integer,
     optional_number,
 )
@@ -212,6 +216,7 @@ def handle(
         var dt: Optional[Float64] = None
         if n == 3:
             dt = number(interp, w, 2)
+        _require_no_step_retry(interp)
         analyze(s, integer(interp, w, 1), dt)
         result(interp, "0")
     elif command == "nodeDisp":
@@ -229,6 +234,33 @@ def handle(
                     values += " "
                 values += "0.0"
             result(interp, values)
+
+
+def _require_no_step_retry(interp: Raw) raises:
+    # Inspect the original Tcl because returning zero skips the retry body.
+    var proc_body = """
+        if {[dict exists [info frame -1] proc]} {
+            info body [dict get [info frame -1] proc]
+        }
+    """
+    require(eval(interp, proc_body) == 0, "analyze procedure context")
+    var source = result_string(interp)
+    if source == "":
+        require(eval(interp, "info script") == 0, "analyze script context")
+        var path = result_string(interp)
+        if path != "":
+            try:
+                source = Path(path).read_text()
+            except:
+                require(False, "analyze with unreadable source " + path)
+    var retry = String(
+        "set\\s+(\\w+)\\s+\\[\\s*analyze\\s+[^\\]]+\\]"
+        ".*if\\s+\\{\\s*\\$\\1\\s*!=\\s*0\\s*\\}.*\\[\\s*analyze\\s+"
+    )
+    var matches = external_call["Tcl_RegExpMatch", Int32](
+        interp, source.as_c_string_span().ptr(), retry.as_c_string_span().ptr()
+    )
+    require(matches == 0, "analyze with a Tcl step retry")
 
 
 def _algorithm(interp: Raw, n: Int, w: Words) raises -> SolverAttemptInput:

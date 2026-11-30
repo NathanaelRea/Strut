@@ -544,3 +544,81 @@ timeSeries Constant 2 -factor 2
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
     assert_case_input_matches(solver, entry, dump)
+
+
+def test_get_time_across_analysis_settings(tmp_path):
+    entry = tmp_path / "entry.tcl"
+    entry.write_text(
+        MODEL
+        + """
+proc checkTime {expected} {
+    set actual [getTime]
+    if {abs($actual - $expected) > 1e-12} {
+        error "getTime returned $actual, expected $expected"
+    }
+}
+checkTime 0
+mass 2 1 1 1
+timeSeries Linear 1
+pattern Plain 1 1 { load 2 0 -1 0 }
+pattern Plain 2 1 { load 2 0 -.5 0 }
+setTime .125
+checkTime .125
+integrator LoadControl .25
+analysis Static
+analyze 3
+checkTime .875
+remove loadPattern 2
+algorithm ModifiedNewton
+integrator LoadControl .125
+analyze 2
+checkTime 1.125
+loadConst -time .125
+checkTime .125
+pattern Plain 3 1 { load 2 0 -.25 0 }
+integrator Newmark .5 .25
+analysis Transient
+analyze 2 .0625
+checkTime .25
+"""
+    )
+    solver = find_solver(ROOT)
+    dump = tmp_path / "native.txt"
+    subprocess.run(
+        [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
+    )
+    assert_case_input_matches(solver, entry, dump)
+
+
+@pytest.mark.parametrize("in_procedure", [False, True])
+def test_step_retry_requests_fallback(tmp_path, in_procedure):
+    script = """
+set status [analyze 2]
+if {$status != 0} {
+    algorithm ModifiedNewton -initial
+    set status [analyze 2]
+}
+"""
+    if in_procedure:
+        script = f"proc runAnalysis {{}} {{{script}}}\nrunAnalysis\n"
+    entry = tmp_path / "entry.tcl"
+    entry.write_text(
+        MODEL
+        + """
+pattern Plain 1 Constant { load 2 0 -1 0 }
+integrator LoadControl .25
+analysis Static
+"""
+        + script
+    )
+    solver = find_solver(ROOT)
+    result = subprocess.run(
+        [solver, "--input-tcl", entry, "--dump-case-input", tmp_path / "native.txt"],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 78
+    assert (
+        result.stderr
+        == "native Tcl fallback: analyze: unsupported analyze with a Tcl step retry\n"
+    )

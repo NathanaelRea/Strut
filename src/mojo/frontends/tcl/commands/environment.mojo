@@ -8,10 +8,7 @@ def handle(
     if command in ["getTime", "getNodeTags", "nodeBounds", "exit"]:
         expect(n == 1, command + " takes no arguments")
     if command == "getTime":
-        var time = 0.0
-        if s.analysis_state.steps > 0:
-            time = Float64(s.analysis_state.steps) * s.analysis_state.step.value()
-        result(interp, String(time))
+        result(interp, String(s.analysis_state.current_time))
     elif command == "getNodeTags":
         var ids: List[Int] = []
         for id in s.nodes.keys():
