@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+import tkinter
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 from report_native_tcl import ROOT, assert_case_input_matches, staged_case
 from solver_runner import find_solver
+from tcl_to_strut import TclStrutBuilder
 
 
 @pytest.mark.parametrize(
@@ -31,10 +33,16 @@ def test_native_static_truss_case_input(tmp_path, name):
     assert_case_input_matches(solver, entry, dump)
 
 
-def test_unsupported_command_requests_fallback_even_if_caught(tmp_path):
+@pytest.mark.parametrize(
+    ("command", "arguments"),
+    [("damageModel", "HystereticEnergy 1 2 3"), ("damping", "SecStif 1 0.1")],
+)
+def test_unsupported_command_requests_fallback_even_if_caught(
+    tmp_path, command, arguments
+):
     solver = find_solver(ROOT)
     entry = tmp_path / "unsupported.tcl"
-    entry.write_text("catch {nDMaterial ElasticIsotropic 1 2 3} message\n")
+    entry.write_text(f"catch {{{command} {arguments}}} message\n")
     dump = tmp_path / "native-input.txt"
     proc = subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump],
@@ -42,8 +50,39 @@ def test_unsupported_command_requests_fallback_even_if_caught(tmp_path):
         text=True,
     )
     assert proc.returncode == 78
-    assert proc.stderr == "native Tcl fallback: nDMaterial: unsupported command\n"
+    assert proc.stderr == f"native Tcl fallback: {command}: unsupported command\n"
     assert not dump.exists()
+
+
+def test_native_registers_converter_commands(tmp_path):
+    entry = tmp_path / "inventory.tcl"
+    converter = TclStrutBuilder(entry, ROOT).interp
+    builtin = tkinter.Tcl()
+    commands = set(
+        converter.splitlist(converter.call("::strut::_info_builtin", "commands"))
+    )
+    commands.difference_update(builtin.splitlist(builtin.call("info", "commands")))
+    entry.write_text(
+        "set missing {}\n"
+        f"foreach command {{{' '.join(sorted(commands))}}} {{\n"
+        "    if {[info commands $command] eq {}} {lappend missing $command}\n"
+        "}\n"
+        'if {$missing ne {}} {error "missing converter commands: $missing"}\n'
+        "error {converter command inventory complete}\n"
+    )
+    proc = subprocess.run(
+        [
+            find_solver(ROOT),
+            "--input-tcl",
+            entry,
+            "--dump-case-input",
+            tmp_path / "dump",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 1
+    assert "converter command inventory complete" in proc.stderr, proc.stderr
 
 
 def test_dump_covers_case_input_type_graph():

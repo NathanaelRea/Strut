@@ -132,6 +132,8 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
             "block3D",
             "close",
             "constraints",
+            "damageModel",
+            "damping",
             "display",
             "eigen",
             "eleLoad",
