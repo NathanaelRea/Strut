@@ -20,9 +20,10 @@ from tcl_to_strut import TclStrutBuilder
         "opensees_example_basic_truss",
         "opensees_source_legacy_example2",
         "opensees_source_verification_planar_truss_elastic",
+        "opensees_source_verification_portal_frame_2d",
     ],
 )
-def test_native_static_truss_case_input(tmp_path, name):
+def test_native_batch_case_input(tmp_path, name):
     manifest = ROOT / "tests" / "validation" / name / "direct_tcl_case.json"
     entry = staged_case(manifest, tmp_path / "bundle")
     solver = find_solver(ROOT)
@@ -46,6 +47,27 @@ def test_unsupported_command_requests_fallback_even_if_caught(tmp_path):
     assert proc.returncode == 78
     assert proc.stderr == "native Tcl fallback: damageModel: unsupported command\n"
     assert not dump.exists()
+
+
+def test_batch_ele_response_only_requests_fallback_when_invoked(tmp_path):
+    entry = tmp_path / "query.tcl"
+    entry.write_text(
+        'if {[info commands eleResponse] ne {}} {error "unexpected live query"}\n'
+        "catch {eleResponse 1 forces}\n"
+    )
+    proc = subprocess.run(
+        [
+            find_solver(ROOT),
+            "--input-tcl",
+            entry,
+            "--dump-case-input",
+            tmp_path / "dump",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 78
+    assert proc.stderr == "native Tcl fallback: eleResponse: unsupported command\n"
 
 
 def test_native_registers_converter_commands(tmp_path):

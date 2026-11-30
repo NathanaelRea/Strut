@@ -81,7 +81,7 @@ def callback[handler: Handler](context: Raw, interp: Raw, count: Int32, words: W
         return 0
     except error:
         var label = "file" if command == "strut_unsupported_file" else command
-        if command == "strut_unsupported_io":
+        if command in ["strut_unsupported_io", "strut_unsupported_query"]:
             label = word(words, 1)
         var message = label + ": " + String(error)
         if String(error).startswith("unsupported ") and state[].reason == "":
@@ -124,6 +124,7 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
         [
             "::strut_unsupported_file",
             "::strut_unsupported_io",
+            "::strut_unsupported_query",
             "InitialStateAnalysis",
             "algorithm",
             "analysis",
@@ -301,11 +302,12 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
             "database",
         ],
     )
-    register_family(
-        interp, context, callback[unsupported], ["eleForce", "eleResponse", "nodeAccel", "nodeVel"]
-    )
+    register_family(interp, context, callback[unsupported], ["eleForce", "nodeAccel", "nodeVel"])
     var setup = """
         proc unknown {name args} {
+            if {$name in {eleResponse ::eleResponse}} {
+                return [::strut_unsupported_query eleResponse]
+            }
             return -code error [format {invalid command name "%s"} $name]
         }
         proc pattern {kind args} {
