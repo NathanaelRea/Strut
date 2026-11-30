@@ -1976,6 +1976,12 @@ def main():
                 f.write(
                     f"uniaxialMaterial Fatigue {mat['id']} {params['material']}{options}\n"
                 )
+            elif mat["type"] == "Viscous":
+                min_vel = f" {params['minVel']}" if "minVel" in params else ""
+                f.write(
+                    f"uniaxialMaterial Viscous {mat['id']} {params['C']} "
+                    f"{params.get('alpha', 1.0)}{min_vel}\n"
+                )
             elif mat["type"] == "ViscousDamper":
                 K = params["K"]
                 C = params["C"]

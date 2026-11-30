@@ -1161,3 +1161,10 @@ case compares the default stage.
 - **Effect:** The Tcl factory deletes the tabulated curve after construction. Later strength-parameter updates pass the saved pointer back to surface initialization.
 - **Strut:** Owns a copy of the curve and rebuilds surfaces from that copy. It derives the friction angle and limits the phase angle using the curve at initialization.
 - **Tests:** `strut_parity_geo_pdmy03_single_curve` exercises tabulated surfaces. The strength updates in `strut_parity_geo_pdmy03_single_quad` use the analytical surfaces.
+
+## Viscous material stress ignores the minimum-velocity floor
+
+- **Source:** `material/uniaxial/ViscousMaterial.cpp`, `getStress()` computes a floor-limited magnitude, then overwrites it with `C*pow(absRate, Alpha)`. The separate damping tangent still uses the floor.
+- **Effect:** the reported material force can fall below the floor-limited magnitude, including at zero velocity for a positive exponent.
+- **Strut:** the supported linear Viscous material reports the signed relative velocity times its coefficient, including zero at rest.
+- **Tests:** `strut_parity_pm4sand_quadup_column_shaking` records the dashpot force through consolidation and base shaking.

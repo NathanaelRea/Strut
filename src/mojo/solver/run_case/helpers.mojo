@@ -1523,6 +1523,9 @@ def _zero_length_element_force_global(
                 mat_def.p4,
                 rate,
             )
+        elif mat_def.mat_type == UniMaterialTypeTag.Viscous:
+            # Viscous assemblies apply this force through the damping matrix.
+            force = mat_def.p0 * rate
         elif mat_def.mat_type != UniMaterialTypeTag.PySimple3:
             if mat_def.mat_type == UniMaterialTypeTag.PySimple2:
                 uniaxial_set_trial_strain_rate(mat_def, state, strain, rate, 0.0)
