@@ -2790,7 +2790,7 @@ def _build_fiber_section2d_def(
             sec_def.concrete02_family_position_by_nonlinear_index.append(-1)
             if mat_def.strain_limits or mat_def.fatigue.enabled:
                 sec_def.other_nonlinear_indices.append(nonlinear_index)
-            elif mat_def.mat_type == UniMaterialTypeTag.Steel01:
+            elif mat_def.mat_type == UniMaterialTypeTag.Steel01 and not mat_def.steel01_isotropic():
                 sec_def.steel01_nonlinear_indices.append(nonlinear_index)
             elif mat_def.mat_type == UniMaterialTypeTag.Concrete01:
                 sec_def.concrete01_nonlinear_indices.append(nonlinear_index)
@@ -3756,7 +3756,7 @@ def fiber_section2d_trial_resultants(
             var slot = _fiber_section2d_runtime_concrete02_slot(sec_def, local_offset, i)
             stress = sec_def.runtime_c2_sig_t[slot]
         elif not mat.strain_limits and (
-            mat.mat_type == UniMaterialTypeTag.Steel01
+            (mat.mat_type == UniMaterialTypeTag.Steel01 and not mat.steel01_isotropic())
             or mat.mat_type == UniMaterialTypeTag.Concrete01
         ):
             stress = sec_def.runtime_sig_t[local_offset + sec_def.elastic_count + i]

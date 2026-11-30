@@ -1,6 +1,7 @@
 from std.collections import Array, List
 from materials.fsam import PanelVector
 from std.os import abort
+from std.math import pow
 
 from materials.uniaxial.concrete01 import _concrete01_reload
 from materials.uniaxial.concrete02 import _concrete02_set_trial
@@ -68,6 +69,9 @@ def uniaxial_set_trial_strain_elastic(
 def uniaxial_set_trial_strain_steel01(
     mat_def: UniMaterialDefinition, mut state: UniMaterialPointState, eps: Float64
 ):
+    if mat_def.steel01_isotropic():
+        _steel01_isotropic_trial(mat_def, state, eps)
+        return
     if abs(eps - state.eps_c) <= 2.220446049250313e-16:
         state.eps_t = state.eps_c
         state.sig_t = state.sig_c
@@ -100,6 +104,48 @@ def uniaxial_set_trial_strain_steel01(
     state.sig_t = sigma_trial - E0 * dg * sgn
     state.tangent_t = (E0 * H) / (E0 + H)
     return
+
+
+def _steel01_isotropic_trial(
+    mat: UniMaterialDefinition, mut state: UniMaterialPointState, eps: Float64
+):
+    # Reuse the cyclic steel history slots for the two reversal extrema,
+    # two envelope shifts (stored as deltas from 1), and loading direction.
+    state.s2_epsmin_t = state.s2_epsmin_c
+    state.s2_epsmax_t = state.s2_epsmax_c
+    state.s2_sigs0_t = state.s2_sigs0_c
+    state.s2_sigr_t = state.s2_sigr_c
+    state.s2_kon_t = state.s2_kon_c
+    var increment = eps - state.eps_c
+    if abs(increment) <= 2.220446049250313e-16:
+        state.eps_t = state.eps_c
+        state.sig_t = state.sig_c
+        state.tangent_t = state.tangent_c
+        return
+
+    state.eps_t = eps
+    var hardening = mat.p2 * mat.p1
+    var envelope = hardening * eps
+    var width = mat.p0 * (1.0 - mat.p2)
+    var elastic = state.sig_c + mat.p1 * increment
+    state.sig_t = max(
+        envelope - width * (1.0 + state.s2_sigs0_c),
+        min(envelope + width * (1.0 + state.s2_sigr_c), elastic),
+    )
+    state.tangent_t = mat.p1 if abs(state.sig_t - elastic) < 2.220446049250313e-16 else hardening
+
+    # OpenSees updates the shifts after calculating the current stress.
+    var loading = 1 if increment > 0.0 else -1
+    var yield_strain = mat.p0 / mat.p1
+    if state.s2_kon_c == 1 and loading == -1:
+        state.s2_epsmax_t = max(state.s2_epsmax_c, state.eps_c)
+        var range = state.s2_epsmax_t - state.s2_epsmin_t
+        state.s2_sigs0_t = mat.p3 * pow(range / (2.0 * mat.p4 * yield_strain), 0.8)
+    elif state.s2_kon_c == -1 and loading == 1:
+        state.s2_epsmin_t = min(state.s2_epsmin_c, state.eps_c)
+        var range = state.s2_epsmax_t - state.s2_epsmin_t
+        state.s2_sigr_t = mat.p5 * pow(range / (2.0 * mat.p6 * yield_strain), 0.8)
+    state.s2_kon_t = loading
 
 
 def uniaxial_set_trial_strain_concrete01(

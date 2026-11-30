@@ -736,9 +736,8 @@ def _build_fiber_section3d_def(
                 c1_area.append(cell.area)
                 c1_defs.append(mat_def)
             elif (
-                mat_def.mat_type == UniMaterialTypeTag.Steel01
-                or mat_def.mat_type == UniMaterialTypeTag.Hardening
-            ):
+                mat_def.mat_type == UniMaterialTypeTag.Steel01 and not mat_def.steel01_isotropic()
+            ) or mat_def.mat_type == UniMaterialTypeTag.Hardening:
                 sec_def.steel01_has_hardening |= mat_def.mat_type == UniMaterialTypeTag.Hardening
                 s1_def_indices.append(def_index)
                 s1_y.append(y_rel)

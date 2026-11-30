@@ -4602,11 +4602,14 @@ class TclStrutBuilder:
                 )
             params = dict(zip(keys[: len(args) - 2], map(float, args[2:]), strict=True))
         elif mat_type in {"Steel01", "Steel01Thermal"}:
-            if mat_type == "Steel01Thermal" and len(args) != 5:
+            counts = (5,) if mat_type == "Steel01Thermal" else (5, 9)
+            if len(args) not in counts:
                 raise self._error(
-                    "Steel01Thermal expects `tag Fy E0 b`", "uniaxialMaterial", args
+                    f"invalid {mat_type} arguments", "uniaxialMaterial", args
                 )
-            params = {"Fy": float(args[2]), "E0": float(args[3]), "b": float(args[4])}
+            params = dict(
+                zip(("Fy", "E0", "b", "a1", "a2", "a3", "a4"), map(float, args[2:]))
+            )
         elif mat_type == "Steel02":
             names = (
                 "Fy",

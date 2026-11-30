@@ -1783,7 +1783,16 @@ def main():
                 fy = params["Fy"]
                 E0 = params["E0"]
                 b = params["b"]
-                f.write(f"uniaxialMaterial {mat['type']} {mat['id']} {fy} {E0} {b}\n")
+                iso = ("a1", "a2", "a3", "a4")
+                suffix = ""
+                if mat["type"] == "Steel01" and any(name in params for name in iso):
+                    suffix = " " + " ".join(
+                        str(params.get(name, default))
+                        for name, default in zip(iso, (0.0, 1.0, 0.0, 1.0))
+                    )
+                f.write(
+                    f"uniaxialMaterial {mat['type']} {mat['id']} {fy} {E0} {b}{suffix}\n"
+                )
             elif mat["type"] == "TzSandCPT":
                 values = [
                     params[name]

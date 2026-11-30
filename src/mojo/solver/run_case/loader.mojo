@@ -1428,7 +1428,10 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 UniMaterialTypeTag.Steel01Thermal if mat_type
                 == "Steel01Thermal" else UniMaterialTypeTag.Steel01
             )
-            var mat_def = UniMaterialDef(tag, Fy, E0, b, 0.0)
+            var mat_def = UniMaterialDef(tag, Fy, E0, b, mat.a1)
+            mat_def.p4 = mat.a2 if mat.has_a2 else 1.0
+            mat_def.p5 = mat.a3
+            mat_def.p6 = mat.a4 if mat.has_a4 else 1.0
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
             uniaxial_defs.append(mat_def)
         elif mat_type == "HystereticSmooth" or mat_type == "HystereticAsym":
