@@ -149,6 +149,66 @@ section LayeredShell 20 3 11 .1 11 .2 11 .3
 section LayeredShell 9 3 11 .75
 """,
         ),
+        pytest.param(2, "nDMaterial PM4Sand 100 0.55 500.0 0.5 1.8", id="PM4Sand"),
+        pytest.param(
+            2, "nDMaterial PM4Sand 121 0.55 500.0 0.5 1.8 100 2", id="PM4Sand-options"
+        ),
+        pytest.param(2, "nDMaterial PM4Silt 101 35.0 0.25 500.0 0.5 1.8", id="PM4Silt"),
+        pytest.param(
+            2,
+            "nDMaterial ManzariDafalias 102 125 0.05 0.8 1.25 0.712 0.019 0.934 0.7 100 0.01 7.05 0.968 1.1 0.704 3.5 4 600 1.8",
+            id="ManzariDafalias",
+        ),
+        pytest.param(
+            2,
+            "nDMaterial SAniSandMS 103 125 0.05 0.8 1.25 0.712 0.019 0.934 0.7 100 0.01 7.05 0.968 1.1 0.704 3.5 0.0005 1.0 1.0 1.8",
+            id="SAniSandMS",
+        ),
+        pytest.param(
+            2,
+            "nDMaterial SAniSandMS 120 125 0.05 0.8 1.25 0.712 0.019 0.934 0.7 100 0.01 7.05 0.968 1.1 0.704 3.5 0.0005 1.0 1.0 1.8 3 2 1 5e-6 1e-4",
+            id="SAniSandMS-tolerances",
+        ),
+        pytest.param(
+            2,
+            "nDMaterial StressDensity 104 1.8 0.8 250.0 0.6 0.1 0.58 0.023 230.0 65.0 79.0 16.0 4.0 0.22 0.0 0.0055 0.607 98.1",
+            id="StressDensity",
+        ),
+        pytest.param(
+            2,
+            "nDMaterial CycLiqCP 105 125 0.02 0.5 1.2 0.1 0.8 1 0.01 5 0.1 0.7 1.8",
+            id="CycLiqCP",
+        ),
+        pytest.param(
+            2,
+            "nDMaterial CycLiqCPSP 106 125 0.02 0.5 1.2 0.1 1 0.01 5 0.1 0.02 0.7 0.9 1.0 1.0 0.7",
+            id="CycLiqCPSP",
+        ),
+        pytest.param(
+            2,
+            "nDMaterial BoundingCamClay 107 1.8 1.2 120000 2 3000 0 0.2 10 1",
+            id="BoundingCamClay",
+        ),
+        pytest.param(
+            2,
+            "nDMaterial J2CyclicBoundingSurface 108 40000 120000 35 1.8 20000 1 0 0 0.5",
+            id="J2CyclicBoundingSurface",
+        ),
+        pytest.param(
+            2,
+            "nDMaterial MultiYieldSurfaceClay 109 2 1.8 40000.0 120000.0 35.0 0.1 0.0 100.0 0.0 20",
+            id="MultiYieldSurfaceClay",
+        ),
+        pytest.param(
+            2,
+            "nDMaterial PressureDependMultiYield03 110 2 1.8 90000 220000 32 0.1 101 0.5 26 1 0.067 5 0.23 2 0.5 0.06 3 0.27 20 1 0 101 1.73",
+            id="PressureDependMultiYield03",
+        ),
+        pytest.param(
+            2,
+            "nDMaterial PressureDependMultiYield03 111 2 1.8 90000 220000 16 0.1 101 0.5 26 1 0.067 5 0.23 2 0.5 0.06 3 0.27 -7 0.0001 1 0.0003 0.8 0.001 0.5 0.002 0.3 0.004 0.19 0.006 0.14 0.007 0.13 1 0 101 1.73",
+            id="PressureDependMultiYield03-curve",
+        ),
     ],
 )
 def test_section_and_nd_material_inputs(tmp_path, dimension, commands):

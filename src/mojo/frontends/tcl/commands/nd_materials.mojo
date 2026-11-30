@@ -1,6 +1,15 @@
+from materials.j2_cyclic_bounding_surface import J2CyclicBoundingSurfaceDef
+from materials.cyc_liq_cpsp import CycLiqCPSPDef
+from materials.cyc_liq_cp import CycLiqCPDef
+from materials.bounding_cam_clay import BoundingCamClayDef
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.nd_materials import (
     add_nd_material,
+    add_sanisand_ms,
+    add_manzari_dafalias,
+    add_stress_density,
+    add_pm4silt,
+    add_pm4sand,
     add_fluid_solid_porous,
     add_initial_state_wrapper,
     add_pressure_independent_material,
@@ -15,6 +24,7 @@ from materials.plastic_damage_concrete import PlasticDamageConcrete
 from materials.pressure_dependent_elastic import PressureDependentElasticDef
 from materials.pressure_depend_multi_yield import PressureDependMultiYieldDef
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
+from materials.pressure_depend_multi_yield_03 import PressureDependMultiYield03Parameters
 from materials.pressure_independ_multi_yield import PressureIndependMultiYieldDef
 from solver.run_case.input_types import MaterialInput
 from ..arguments import (
@@ -201,12 +211,25 @@ def asd_concrete(mut material: MaterialInput, interp: Raw, n: Int, w: Words) rai
 def add_soil(
     mut builder: CaseBuilder, var material: MaterialInput, interp: Raw, n: Int, w: Words
 ) raises:
-    var independent = material.type == "PressureIndependMultiYield"
+    var clay = material.type == "MultiYieldSurfaceClay"
+    var independent = material.type == "PressureIndependMultiYield" or clay
     var variant_02 = material.type == "PressureDependMultiYield02"
     var required_end = 9 if independent else 16 if variant_02 else 18
     expect(n >= required_end, "incomplete " + material.type + " parameters")
     material.soil_dimensions = integer(interp, w, 3)
     material.rho = number(interp, w, 4)
+    if clay:
+        expect(material.soil_dimensions in [2, 3], "MultiYieldSurfaceClay requires nd=2 or nd=3")
+        material.rho = max(0.0, material.rho)
+        # The pinned factory reads only the six required values.
+        require(
+            n <= 13
+            and optional_number(interp, w, n, 9, 0.0) == 0.0
+            and optional_number(interp, w, n, 10, 100.0) == 100.0
+            and optional_number(interp, w, n, 11, 0.0) == 0.0
+            and optional_integer(interp, w, n, 12, 20) == 20,
+            "MultiYieldSurfaceClay ignored optional parameters",
+        )
     expect(material.rho >= 0.0, "soil material requires nonnegative density")
     var shear = number(interp, w, 5)
     var bulk = number(interp, w, 6)
@@ -238,6 +261,7 @@ def add_soil(
                 optional_number(interp, w, n, 11, 0.0),
                 surfaces,
                 curve,
+                clay,
             ),
         )
         return
@@ -298,6 +322,60 @@ def add_soil(
     )
 
 
+def add_soil_03(
+    mut builder: CaseBuilder, var material: MaterialInput, interp: Raw, n: Int, w: Words
+) raises:
+    expect(n >= 21, "incomplete PressureDependMultiYield03 parameters")
+    material.soil_dimensions = Int(number(interp, w, 3))
+    material.rho = number(interp, w, 4)
+    expect(material.rho >= 0.0, "soil material requires nonnegative density")
+    var p = doubles(interp, w, 5, 21)
+    var count = optional_integer(interp, w, n, 21, 20)
+    var curve_count = -count if -100 < count < 0 else 0
+    var tail = 22 + 2 * curve_count
+    if n > 21:
+        expect(n >= tail, "incomplete PressureDependMultiYield03 reduction curve")
+        require(n <= tail + 4, "PressureDependMultiYield03 trailing arguments")
+    add_pressure_dependent_material(
+        builder,
+        material,
+        PressureDependMultiYieldDef(
+            p[0],
+            p[1],
+            p[2],
+            p[3],
+            p[4],
+            p[5],
+            p[6],
+            p[8],
+            p[13],
+            p[14],
+            0.0,
+            0.0,
+            0.0,
+            curve_count if curve_count else count,
+            doubles(interp, w, 22, tail),
+            0.6,
+            0.9,
+            0.02,
+            0.7,
+            optional_number(interp, w, n, tail + 2, 101.0),
+            optional_number(interp, w, n, tail + 3, 1.73),
+            0.0,
+            1.0,
+            PressureDependMultiYield02Parameters(
+                True,
+                p[9],
+                p[10],
+                p[15],
+                optional_number(interp, w, n, tail, 1.0),
+                optional_number(interp, w, n, tail + 1, 0.0),
+            ),
+            PressureDependMultiYield03Parameters(Int(p[7]), p[11], p[12]),
+        ),
+    )
+
+
 def handle(
     mut builder: CaseBuilder, mut in_pattern: Bool, interp: Raw, command: String, n: Int, w: Words
 ) raises:
@@ -313,6 +391,77 @@ def handle(
         material.E = number(interp, w, 3)
         material.nu = number(interp, w, 4)
         material.rho = optional_number(interp, w, n, 5, 0.0)
+    elif kind == "SAniSandMS":
+        expect(n >= 22, kind + " missing required parameters")
+        require(n <= 27, kind + " trailing arguments")
+        add_sanisand_ms(builder, material, doubles(interp, w, 3, n))
+        return
+    elif kind == "ManzariDafalias":
+        expect(n >= 21, kind + " missing required parameters")
+        require(n <= 26, kind + " trailing arguments")
+        add_manzari_dafalias(builder, material, doubles(interp, w, 3, n))
+        return
+    elif kind == "PM4Sand":
+        expect(n >= 7, kind + " missing required parameters")
+        require(n <= 31, kind + " trailing arguments")
+        add_pm4sand(builder, material, doubles(interp, w, 3, n))
+        return
+    elif kind == "PM4Silt":
+        expect(n >= 8, kind + " missing required parameters")
+        require(n <= 32, kind + " trailing arguments")
+        add_pm4silt(builder, material, doubles(interp, w, 3, n))
+        return
+    elif kind in ["stressDensity", "StressDensity"]:
+        expect(n >= 20, kind + " missing required parameters")
+        require(n == 20, kind + " extended parameters")
+        add_stress_density(builder, material, doubles(interp, w, 3, n))
+        return
+    elif kind == "CycLiqCP":
+        expect(n >= 14, kind + " expects 11 material parameters")
+        var p = doubles(interp, w, 3, 14)
+        material.rho = optional_number(interp, w, n, 14, 0.0)
+        material.cyc_liq_cp = CycLiqCPDef(
+            p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10], material.rho
+        )
+    elif kind == "CycLiqCPSP":
+        expect(n >= 18, kind + " expects 15 material parameters")
+        var p = doubles(interp, w, 3, 18)
+        material.rho = optional_number(interp, w, n, 18, 0.0)
+        material.cyc_liq_cpsp = CycLiqCPSPDef(
+            p[0],
+            p[1],
+            p[2],
+            p[3],
+            p[4],
+            p[5],
+            p[6],
+            p[7],
+            p[8],
+            p[9],
+            p[10],
+            p[11],
+            p[12],
+            p[13],
+            p[14],
+            material.rho,
+        )
+    elif kind == "BoundingCamClay":
+        expect(n >= 12, kind + " expects 9 material parameters")
+        var p = doubles(interp, w, 3, 12)
+        material.rho = p[0]
+        material.C = p[1]
+        material.alpha = p[5]
+        material.bounding_cam_clay = BoundingCamClayDef(
+            material.rho, p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8]
+        )
+    elif kind == "J2CyclicBoundingSurface":
+        expect(n == 12, kind + " expects 9 material parameters")
+        var p = doubles(interp, w, 3, 12)
+        material.rho = p[3]
+        material.K = p[1]
+        material.j2_cyclic_bounding_surface = J2CyclicBoundingSurfaceDef(
+            p[0], p[1], p[2], material.rho, p[4], p[5], p[6], p[7], p[8]
+        )
     elif kind == "ContactMaterial2D":
         expect(n == 7, "ContactMaterial2D expects tag mu G c t")
         for i in range(4):
@@ -428,8 +577,12 @@ def handle(
             builder, material.id, integer(interp, w, 3), integer(interp, w, 4)
         )
         return
+    elif kind == "PressureDependMultiYield03":
+        add_soil_03(builder, material, interp, n, w)
+        return
     elif kind in [
         "PressureIndependMultiYield",
+        "MultiYieldSurfaceClay",
         "PressureDependMultiYield",
         "PressureDependMultiYield02",
     ]:

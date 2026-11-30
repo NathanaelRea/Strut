@@ -1299,3 +1299,10 @@ nodal loading.
 - **Tests:** `opensees_example_ex3_canti2d_analyze_dynamic_eq_uniform` remains
   disabled with a worst normalized response error of 0.0335244 against the
   pinned reference.
+
+## MultiYieldSurfaceClay ignores the optional factory arguments
+
+- **Source** `material/nD/soil/MultiYieldSurfaceClay.cpp:69–127`.
+- **Effect** The factory reads six values and supplies defaults for friction angle, reference pressure, pressure dependence and yield-surface count regardless of the optional argument text.
+- **Strut** Native Tcl accepts omitted options and explicit defaults. Other forms fall back while the Python converter still interprets the optional values.
+- **Tests** `strut_parity_geo_multi_yield_surface_clay_quad` supplies explicit defaults.
