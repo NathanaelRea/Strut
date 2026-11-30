@@ -72,4 +72,3 @@ foreach {du nsteps} {
     integrator DisplacementControl 3 3 $du
     analyze $nsteps
 }
-
