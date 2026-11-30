@@ -1282,7 +1282,7 @@ def main():
     direct_material_recorders = {
         element["id"]
         for element in elements
-        if element["type"] in {"SSPquad", "SSPbrickUP", "SSPquadUP"}
+        if element["type"] in {"SSPquad", "SSPbrick", "SSPbrickUP", "SSPquadUP"}
     }
     ssp_quad_tags = {
         element["id"]: element["type"]

@@ -8677,7 +8677,8 @@ class TclStrutBuilder:
                 )
                 kind = "material"
             if kind in {"stress", "stresses", "strain", "strains", "pressure"} and all(
-                element_by_id[elem]["type"] in {"SSPbrickUP", "SSPquad", "SSPquadUP"}
+                element_by_id[elem]["type"]
+                in {"SSPbrick", "SSPbrickUP", "SSPquad", "SSPquadUP"}
                 for elem in elements
             ):
                 remainder = ("material", "1", *remainder)
