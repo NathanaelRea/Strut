@@ -111,6 +111,15 @@ record
 analyze 1
 """
 )
+INITIAL_MODAL = (
+    TRUSS
+    + """\
+set lambda [eigen -standard 1]
+if {abs($lambda - 100.0) > 1e-12} { error "unexpected initial truss eigenvalue" }
+analyze 1
+nodeDisp 2 1
+"""
+)
 PATTERN_CHANGE = """\
 analyze 1
 loadConst -time 0.0
@@ -128,6 +137,27 @@ analyze 1
 nodeDisp 2 1
 getTime
 """
+GENERATED_MOTION = NEWMARK.replace(
+    "timeSeries Linear 1\npattern Plain 1 1 { load 2 20.0 0.0 }",
+    """set signal [open motion.txt w]
+foreach point {0.0 0.5 1.0 -0.5 0.0} { puts $signal $point }
+close $signal
+timeSeries Path 1 -dt 0.01 -filePath motion.txt
+pattern UniformExcitation 1 1 -accel 1""",
+)
+REMOVE_TOPOLOGY = (
+    BEAM.split("for {set i", 1)[0].replace(
+        "element elasticBeamColumn 1 1 2 1.0 100.0 1.0 1",
+        """element elasticBeamColumn 1 1 2 1.0 100.0 1.0 1
+element elasticBeamColumn 2 1 2 1.0 100.0 1.0 1""",
+    )
+    + """\
+analyze 1
+remove element 2
+analyze 1
+nodeDisp 2 2
+"""
+)
 FALLBACK = """test NormDispIncr 1e-12 1
 if {[analyze 1] != 0} {
     algorithm Newton
@@ -155,8 +185,10 @@ def driver():
         TRUSS + LIVE_READ,
         RENAMED + LOOP,
         MODAL,
+        INITIAL_MODAL,
         TRUSS + PATTERN_CHANGE,
         TRUSS + PATTERN_REMOVAL,
+        GENERATED_MOTION + TRANSIENT_LOOP,
         TRUSS + FALLBACK,
         "wipe\n" + TRUSS + LOOP + "wipe\n" + TRUSS.replace("20.0", "10.0") + LOOP,
     ],
@@ -168,8 +200,10 @@ def driver():
         "live-recorder-read",
         "renamed-builder-command",
         "modal-recorder",
+        "initial-standard-eigen",
         "pattern-and-recorder-change",
         "pattern-removal",
+        "generated-ground-motion",
         "failed-step-retry",
         "wipe-rebuild",
     ],
@@ -263,7 +297,7 @@ def test_wrapper_replays_native_fallback(tmp_path):
     script_dir = tmp_path / "script"
     script_dir.mkdir()
     source = script_dir / "truss.tcl"
-    source.write_text(TRUSS + "set fd [open diagnostic.log w]\nclose $fd\nanalyze 1\n")
+    source.write_text(TRUSS + "file delete -force diagnostic.log\nanalyze 1\n")
     proc = subprocess.run(
         [
             sys.executable,
@@ -281,9 +315,28 @@ def test_wrapper_replays_native_fallback(tmp_path):
         text=True,
         check=True,
     )
-    assert (
-        "native Tcl fallback: open write mode w: unsupported session form"
-        in proc.stderr
-    )
+    assert "native Tcl fallback: file: unsupported subcommand delete" in proc.stderr
     assert "Strut Tcl frontend: Python" in proc.stderr
     assert (tmp_path / "out/__strut_domains/1/disp.out").is_file()
+
+
+def test_topology_removal_after_analysis_falls_back(driver, tmp_path):
+    source = tmp_path / "remove.tcl"
+    source.write_text(REMOVE_TOPOLOGY)
+    run = subprocess.run(
+        [
+            driver,
+            "--interactive-tcl",
+            source,
+            "--output",
+            tmp_path / "out",
+            "--replay-mode",
+            "live",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert run.returncode == 78
+    assert run.stderr == (
+        "native Tcl fallback: remove: unsupported remove element requires a new domain after analyze\n"
+    )

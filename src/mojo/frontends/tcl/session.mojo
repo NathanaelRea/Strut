@@ -8,9 +8,15 @@ from engine_api.builder.model import finish
 from engine_api.case_builder import CaseBuilder
 from engine_api.session import CaseSession
 from strut_io import CaseSourceInfo, make_output_dir
-from solver.run_case.input_types import CaseInput, StageInput, PatternInput
+from solver.run_case.input_types import (
+    CaseInput,
+    ElementLoadInput,
+    NodalLoadInput,
+    StageInput,
+    PatternInput,
+)
 from engine_api.builder.patterns import finish_series
-from engine_api.builder.analysis import set_time as set_builder_time
+from engine_api.builder.analysis import set_time as set_builder_time, promote_plain_constraints
 from tag_types import AnalysisTypeTag, ConstraintHandlerTag, IntegratorTypeTag, RecorderTypeTag
 from .arguments import (
     Raw,
@@ -138,7 +144,7 @@ struct TclSession:
             IntegratorTypeTag.EQPath,
         ]
         require(
-            (transient and Bool(dt) and tag == IntegratorTypeTag.Newmark)
+            (transient and Bool(dt) and not builder.analysis_state.static_integrator)
             or (not transient and not dt and (tag == IntegratorTypeTag.LoadControl or path)),
             "session integrator " + integrator.integrator_type,
         )
@@ -177,35 +183,14 @@ struct TclSession:
         builder.input.stages.clear()
         require(
             len(stage.analysis.supplemental.support_motions) == 0
-            and len(stage.pattern.sp_constraints) == 0
-            and len(stage.removed_nodes) == 0
-            and len(stage.removed_elements) == 0,
-            "session support motions, prescribed displacements, or topology removal",
+            and len(stage.pattern.sp_constraints) == 0,
+            "session support motions or prescribed displacements",
         )
         for excitation in stage.pattern.excitations:
             require(excitation.initial_velocity == 0.0, "session UniformExcitation -vel0")
         var recorder_input: Optional[CaseInput] = None
         if not self.opened:
-            var analysis_settings = builder.input.analysis
-            for element in builder.input.elements:
-                self.elements[element.id] = element.type
-            var recorders = recorder_snapshot(builder.input)
-            var input = finish(builder, self.compute_only)
-            for series in input.time_series:
-                self.known_series.add(series.tag)
-            builder.input.elements = input.elements.copy()
-            builder.input.analysis = analysis_settings
-            builder.input.pattern = current_pattern
-            builder.input.loads = current_loads^
-            builder.input.element_loads = current_element_loads^
-            builder.input.recorders = recorders.recorders.copy()
-            builder.input.recorder_nodes_pool = recorders.recorder_nodes_pool.copy()
-            builder.input.recorder_elements_pool = recorders.recorder_elements_pool.copy()
-            builder.input.recorder_dofs_pool = recorders.recorder_dofs_pool.copy()
-            builder.input.recorder_modes_pool = recorders.recorder_modes_pool.copy()
-            builder.input.recorder_sections_pool = recorders.recorder_sections_pool.copy()
-            self.solver.open(input^, self.source, self.output.copy())
-            self.opened = True
+            self.open_domain(builder, current_pattern, current_loads^, current_element_loads^)
         else:
             if not self.pattern_changed:
                 stage.pattern.has_pattern = False
@@ -271,6 +256,34 @@ struct TclSession:
         self.recorder_changed = False
         return response.status
 
+    def open_domain(
+        mut self,
+        mut builder: CaseBuilder,
+        var current_pattern: PatternInput,
+        var current_loads: List[NodalLoadInput],
+        var current_element_loads: List[ElementLoadInput],
+    ) raises:
+        var analysis_settings = builder.input.analysis
+        for element in builder.input.elements:
+            self.elements[element.id] = element.type
+        var recorders = recorder_snapshot(builder.input)
+        var input = finish(builder, self.compute_only)
+        for series in input.time_series:
+            self.known_series.add(series.tag)
+        builder.input.elements = input.elements.copy()
+        builder.input.analysis = analysis_settings
+        builder.input.pattern = current_pattern^
+        builder.input.loads = current_loads^
+        builder.input.element_loads = current_element_loads^
+        builder.input.recorders = recorders.recorders.copy()
+        builder.input.recorder_nodes_pool = recorders.recorder_nodes_pool.copy()
+        builder.input.recorder_elements_pool = recorders.recorder_elements_pool.copy()
+        builder.input.recorder_dofs_pool = recorders.recorder_dofs_pool.copy()
+        builder.input.recorder_modes_pool = recorders.recorder_modes_pool.copy()
+        builder.input.recorder_sections_pool = recorders.recorder_sections_pool.copy()
+        self.solver.open(input^, self.source, self.output.copy())
+        self.opened = True
+
     def set_time(mut self, time: Float64) raises:
         self.reported_transient_time = None
         self.failed_increment = None
@@ -306,8 +319,8 @@ struct TclSession:
         self.settings_changed = True
         self.time = 0.0
 
-    def eigen(mut self, builder: CaseBuilder, interp: Raw, n: Int, words: Words) raises:
-        require(self.live and self.opened, "eigen before the first live analysis")
+    def eigen(mut self, mut builder: CaseBuilder, interp: Raw, n: Int, words: Words) raises:
+        require(self.live, "eigen outside replay mode")
         expect(n >= 2, "eigen expects a mode count")
         var standard = False
         var largest = False
@@ -345,6 +358,27 @@ struct TclSession:
         )
         var count = integer(interp, words, n - 1)
         expect(count > 0, "eigen requires a positive mode count")
+        if not self.opened:
+            require(
+                standard or (builder.dimension == 3 and builder.dofs == 6),
+                "initial generalized eigen outside the solver's 3D eigen path",
+            )
+            require(len(builder.input.elements) > 0, "initial eigen without elements")
+            var free = 0
+            for tag in builder.nodes.keys():
+                ref node = builder.nodes[tag]
+                free += node.ndf - node.constraint_count
+            require(count <= free, "eigen mode count exceeds the free DOFs")
+            if not builder.analysis_state.has_constraints:
+                builder.input.analysis.constraints = "Transformation"
+                builder.input.analysis.constraints_tag = ConstraintHandlerTag.Transformation
+            promote_plain_constraints(builder)
+            finish_series(builder)
+            var current_pattern = builder.input.pattern
+            var current_loads = builder.input.loads.copy()
+            var current_element_loads = builder.input.element_loads.copy()
+            self.open_domain(builder, current_pattern, current_loads^, current_element_loads^)
+            self.pattern_changed = True
         var stage = StageInput()
         stage.analysis.type = "modal_eigen"
         stage.analysis.type_tag = AnalysisTypeTag.ModalEigen
@@ -472,6 +506,8 @@ struct TclSession:
                 builder.input.recorder_dofs_pool.clear()
                 builder.input.recorder_modes_pool.clear()
                 builder.input.recorder_sections_pool.clear()
+            elif kind in ["node", "element", "ele"]:
+                require(False, "remove " + kind + " requires a new domain after analyze")
             elif kind == "loadPattern":
                 require(n == 3, "remove loadPattern expects a tag")
                 require(not self.frozen_loads, "remove loadPattern with committed constant loads")
@@ -556,6 +592,7 @@ struct _TclSessionScript:
     var queries: Dict[String, String]
     var metadata: List[String]
     var registrations: List[Raw]
+    var written_paths: List[String]
 
     def __init__(
         out self,
@@ -572,6 +609,7 @@ struct _TclSessionScript:
         self.queries = {}
         self.metadata = []
         self.registrations = []
+        self.written_paths = []
         self.session = TclSession(
             source^, output + "/.strut-session/1", replay_mode != "", compute_only
         )
@@ -669,18 +707,23 @@ struct _TclSessionScript:
             return
         var name = String()
         var include_time = False
+        var series = -1
         for i in range(2, count - 1):
             var flag = word(words, i)
             if flag == "-file":
                 name = word(words, i + 1)
             elif flag in ["-time", "-load"]:
                 include_time = True
+            elif flag == "-timeSeries":
+                series = Int(word(words, i + 1))
         check_recorder_path(name)
         for i in range(len(self.recorder_groups)):
             require(self.recorder_groups[i].name != name, "reused interactive recorder filename")
         var group = _RecorderGroup(name^, include_time)
         for i in range(start, len(self.builder.input.recorders)):
             ref rec = self.builder.input.recorders[i]
+            if self.session.live and series >= 0:
+                rec.time_series_tag = series
             var stem = "__tcl_recorder_" + String(self.next_recorder_output)
             self.next_recorder_output += 1
             rec.output = stem
@@ -747,6 +790,25 @@ struct _TclSessionScript:
             buffer += value_list(interp, row, 0, len(row), "%.17g") + "\n"
         return buffer^
 
+    def scratch_path(self, name: String) raises -> String:
+        require(name != "" and not name.startswith("/") and not name.startswith("|"), "open path")
+        for component in name.split("/"):
+            require(String(component) != "..", "open path outside the script directory")
+        return self.output + "/.strut-session/io/" + name
+
+    def writable_path(mut self, name: String, mode: String) raises -> String:
+        var path = self.scratch_path(name)
+        for i in range(len(self.recorder_groups)):
+            require(self.recorder_groups[i].name != name, "open for writing over a recorder")
+        make_output_dir(dirname(path))
+        if mode != "w" and not Path(path).exists():
+            var original = Path(self.session.source.case_dir + "/" + name)
+            if original.exists():
+                Path(path).write_text(original.read_text())
+        if name not in self.written_paths:
+            self.written_paths.append(name.copy())
+        return path
+
     def readable_path(mut self, interp: Raw, name: String) raises -> String:
         for i in range(len(self.recorder_groups)):
             ref group = self.recorder_groups[i]
@@ -758,10 +820,9 @@ struct _TclSessionScript:
             make_output_dir(dirname(path))
             Path(path).write_text(self.recorder_text(interp, group))
             return path
-        require(name != "" and not name.startswith("/") and not name.startswith("|"), "open path")
-        for component in name.split("/"):
-            var part = String(component)
-            require(part != "..", "open path outside the script directory")
+        var scratch = self.scratch_path(name)
+        if Path(scratch).exists():
+            return scratch
         return self.session.source.case_dir + "/" + name
 
     def finish_domain(mut self, interp: Raw) raises:
@@ -805,6 +866,11 @@ struct _TclSessionScript:
 
     def finish_output(mut self) raises:
         if not self.session.live:
+            for name in self.written_paths:
+                if name.endswith(".out"):
+                    var destination = self.output + "/" + name
+                    make_output_dir(dirname(destination))
+                    Path(destination).write_text(Path(self.scratch_path(name)).read_text())
             return
         make_output_dir(self.output)
         for name in self.queries.keys():
@@ -851,6 +917,8 @@ def _builder_callback[
         command = "pattern"
     elif command == "strut_end_pattern":
         command = "::strut_end_pattern"
+    elif command == "strut_session_time_series":
+        command = "timeSeries"
     elif command.startswith("::"):
         var unqualified = String(command[byte=2:])
         command = unqualified^
@@ -948,6 +1016,8 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
         if command == "remove":
             require(len(state[].modal_recorders) == 0, "remove with modal recorders")
         state[].session.handle(state[].builder, interp, command, Int(count), words)
+        if command == "eigen":
+            state[].analyzed = True
         if command == "analyze":
             state[].analyzed = True
             var status = result_string(interp)
@@ -984,14 +1054,27 @@ def _file_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int
     var state = registration[].state.unsafe_bitcast[_TclSessionScript]()
     var command = registration[].name.copy()
     try:
+        if command == "strut_session_write_path":
+            expect(count == 3, "open expects a path and mode")
+            result(interp, state[].writable_path(word(words, 1), word(words, 2)))
+            return 0
         expect(count == 2, "expected a path")
         var name = word(words, 1)
+        if command == "strut_session_series_path":
+            # An unchanged path still uses the shared time-series resolver's
+            # source-relative and parent-directory lookup.
+            if name.startswith("/"):
+                result(interp, name)
+            else:
+                var scratch = state[].scratch_path(name)
+                result(interp, scratch if Path(scratch).exists() else name)
+            return 0
         if command == "strut_session_mkdir":
             require(name != "" and not name.startswith("/"), "file mkdir path")
             for component in name.split("/"):
                 var part = String(component)
                 require(part != "..", "file mkdir outside the output directory")
-            make_output_dir(state[].output + "/" + name)
+            make_output_dir(state[].scratch_path(name))
             result(interp, "")
         else:
             result(interp, state[].readable_path(interp, name))
@@ -1038,7 +1121,33 @@ def run_tcl_session_script(
     var context = Raw(unsafe_from_address=Int(Pointer(to=state)))
     try:
         var setup = """
+            proc strut_session_series_args {args} {
+                foreach flag {-filePath -fileTime} {
+                    set i [lsearch -exact $args $flag]
+                    if {$i >= 0 && $i + 1 < [llength $args]} {
+                        incr i
+                        lset args $i [strut_session_series_path [lindex $args $i]]
+                    }
+                }
+                return $args
+            }
+            proc timeSeries {kind tag args} {
+                if {$kind eq "Path"} {
+                    set args [strut_session_series_args {*}$args]
+                }
+                return [strut_session_time_series $kind $tag {*}$args]
+            }
             proc pattern {kind args} {
+                if {$kind eq "UniformExcitation"} {
+                    set i [lsearch -exact $args -accel]
+                    if {$i >= 0 && $i + 1 < [llength $args]} {
+                        incr i
+                        set spec [lindex $args $i]
+                        if {[lindex $spec 0] eq "Path"} {
+                            lset args $i [strut_session_series_args {*}$spec]
+                        }
+                    }
+                }
                 if {$kind eq "MultipleSupport"} {
                     return [strut_unsupported_session MultipleSupport]
                 }
@@ -1046,6 +1155,9 @@ def run_tcl_session_script(
                     return [strut_begin_pattern $kind {*}$args]
                 }
                 lassign $args tag series body
+                if {[lindex $series 0] eq "Path"} {
+                    set series [strut_session_series_args {*}$series]
+                }
                 strut_begin_pattern $kind $tag $series
                 try {
                     uplevel 1 $body
@@ -1072,14 +1184,17 @@ def run_tcl_session_script(
             rename gets ::strut_session_gets
             namespace eval ::strut_session {variable readPaths {}}
             proc open {path {mode r}} {
-                if {$mode ne "r"} {
-                    return [strut_unsupported_session "open write mode $mode"]
+                if {$mode eq "r"} {
+                    set resolved [strut_session_read_path $path]
+                    if {![::strut_session_file isfile $resolved]} {
+                        return [strut_unsupported_session "open missing file $path"]
+                    }
+                } elseif {$mode in {w a a+}} {
+                    set resolved [strut_session_write_path $path $mode]
+                } else {
+                    return [strut_unsupported_session "open mode $mode"]
                 }
-                set resolved [strut_session_read_path $path]
-                if {![::strut_session_file isfile $resolved]} {
-                    return [strut_unsupported_session "open missing file $path"]
-                }
-                set chan [::strut_session_open $resolved r]
+                set chan [::strut_session_open $resolved $mode]
                 dict set ::strut_session::readPaths $chan $path
                 return $chan
             }
@@ -1137,7 +1252,12 @@ def run_tcl_session_script(
             interp,
             context,
             _file_callback,
-            ["strut_session_mkdir", "strut_session_read_path"],
+            [
+                "strut_session_mkdir",
+                "strut_session_read_path",
+                "strut_session_write_path",
+                "strut_session_series_path",
+            ],
         )
         _register(interp, context, _builder_callback[model], ["model", "wipe", "getNDM", "print"])
         _register(interp, context, _builder_callback[nodes], ["node"])
@@ -1178,7 +1298,7 @@ def run_tcl_session_script(
             context,
             _builder_callback[patterns],
             [
-                "timeSeries",
+                "strut_session_time_series",
                 "strut_begin_pattern",
                 "strut_end_pattern",
             ],
