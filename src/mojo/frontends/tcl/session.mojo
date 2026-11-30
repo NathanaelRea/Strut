@@ -5,7 +5,6 @@ from engine_api.builder.analysis import analyze as build_analysis, finish_static
 from engine_api.builder.model import finish
 from engine_api.case_builder import CaseBuilder
 from engine_api.session import CaseSession
-from solver.run_case.input_types import StageInput
 from strut_io import CaseSourceInfo, make_output_dir
 from tag_types import RecorderTypeTag
 from .arguments import (
@@ -68,19 +67,21 @@ struct TclSession:
 
     def analyze(mut self, mut builder: CaseBuilder, steps: Int) raises -> Int:
         expect(builder.analysis_state.static_analysis, "analysis type must be set before analyze")
-        expect(Bool(builder.analysis_state.step), "static analysis requires an integrator")
+        expect(Bool(builder.analysis_state.integrator), "static analysis requires an integrator")
         require(steps > 0, "analyze requires a positive step count")
         if self.opened and self.can_repeat and not self.settings_changed:
             var response = self.solver.repeat(steps)
             self.time = response.time.or_else(self.time)
+            builder.analysis_state.current_time = self.time
             self.can_repeat = response.status == 0
             return response.status
-        var stage: StageInput
+        builder.analysis_state.current_time = self.time
+        build_analysis(builder, steps)
         if not self.opened:
-            build_analysis(builder, steps)
             finish_static_analysis(builder)
-            stage = builder.input.stages[0]
-            builder.input.stages.clear()
+        var stage = builder.input.stages[0]
+        builder.input.stages.clear()
+        if not self.opened:
             var analysis_settings = builder.input.analysis
             var pattern = builder.input.pattern
             for element in builder.input.elements:
@@ -92,25 +93,17 @@ struct TclSession:
             self.solver.open(input^, self.source, self.output.copy())
             self.opened = True
         else:
-            # The dispatcher retains the initial loads and domain. Build a stage from
-            # the current controls and suppress the initial builder's pattern payload.
-            var analysis_settings = builder.input.analysis
-            var pattern = builder.input.pattern
-            builder.input.pattern.has_pattern = False
-            builder.analysis_state.steps = steps
-            finish_static_analysis(builder)
-            stage = builder.input.stages[0]
-            builder.input.stages.clear()
-            builder.input.analysis = analysis_settings
-            builder.input.pattern = pattern
-            builder.input.analysis_solver_chain_pool.clear()
-
+            # The open domain retains its loads until a pattern command changes them.
+            stage.pattern.has_pattern = False
+            stage.additional_plain_patterns.clear()
         builder.analysis_state.steps = 0
         stage.analysis.has_start_time = True
         stage.analysis.start_time = self.time
         var response = self.solver.analyze(stage^)
         self.time = response.time.or_else(self.time)
         self.can_repeat = response.status == 0
+        builder.analysis_state.current_time = self.time
+        builder.analysis_state.load_control_has_run = response.status == 0 or response.steps > 0
         self.settings_changed = False
         return response.status
 
