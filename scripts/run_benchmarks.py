@@ -2745,7 +2745,7 @@ def _run_e2e_pass(
     analysis = []
     native_tcl = False
     if (
-        engine == "strut"
+        engine in ("strut", STRUT_SINGLE_THREAD_KEY)
         and "input_tcl" in entry
         and env.get("STRUT_TCL_FRONTEND") != "python"
     ):
@@ -2772,7 +2772,7 @@ def _run_e2e_pass(
             native_tcl = True
     native_interactive: list[str] | None = None
     if (
-        engine == "strut"
+        engine in ("strut", STRUT_SINGLE_THREAD_KEY)
         and "interactive_tcl" in entry
         and env.get("STRUT_TCL_FRONTEND") != "python"
     ):
