@@ -120,7 +120,7 @@ struct ShellNLDKGQState(Copyable, Movable):
             Pointer(to=geometry[0]),
             Pointer(to=geometric[0]),
             self.node_count,
-            initial and self.node_count == 3,
+            initial,
             self.evaluating_committed_tangent,
         )
         comptime if initial:

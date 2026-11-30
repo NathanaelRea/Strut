@@ -29,8 +29,8 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 
 - **Source:** `element/shell/ShellNLDKGQ.cpp:942–962`. `getInitialStiff()` fills the global-to-local matrix with the basis vectors as columns. The residual and current tangent use rows, at `:1602–1622`.
 - **Effect:** after cyclic loading, `betaKinit` damping is applied in the inverse frame.
-- **Strut:** uses the consistent rotation.
-- **Tests:** disabled, `strut_parity_elem_shell_nldkgq_nonlinear`. With the OpenSees matrix corrected, the two engines differ by at most 1.1e-11 in displacement.
+- **Strut:** transposes the transformation for the initial-stiffness matrix and uses the current-frame transformation for the residual and tangent.
+- **Tests:** `strut_parity_elem_shell_nldkgq_nonlinear` exercises cyclic loading followed by Newmark response with `betaKinit` damping.
 
 ## PressureDependMultiYield02 has no zero-increment guard on load reversal
 
