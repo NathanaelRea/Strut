@@ -74,3 +74,17 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect** `-negEnvXY` appends negative envelope pairs without setting the global XY ordering flag. Used alone, it reads force first and deformation second, the same order as `-negEnv`.
 - **Strut** Both Tcl front ends preserve the global ordering behavior. An explicit XY order flag or a positive XY envelope flag switches both envelopes to deformation first.
 - **Cases** The native uniaxial typed-input test exercises `-negEnvXY` with and without global XY ordering. No enabled recorder parity case using the alias was identified.
+
+## Planar singleFPBearing skips the shear distance option
+
+- **Source** `element/frictionBearing/SingleFPSimple2d.cpp:123,131–155`.
+- **Effect** The factory compares the option pointer to the `"-shearDist"` literal by address. The parsed option does not match and the bearing keeps its default shear distance of zero.
+- **Strut** Both Tcl front ends reject the planar option. Omitting it preserves the OpenSees default.
+- **Cases** `strut_parity_elem_single_fp_2d` uses the default. `test_planar_single_fp_bearing_reports_unsupported_shear_distance` checks rejection.
+
+## The legacy spatial forceBeamColumnCBDI selects the regular force element
+
+- **Source** `element/forceBeamColumn/TclForceBeamColumnCommand.cpp:497–528,1507–1526`.
+- **Effect** Both legacy Tcl parsing paths select CBDI in two dimensions and use the regular force beam-column for the same spelling in three dimensions.
+- **Strut** Both Tcl front ends apply CBDI settings in two dimensions and lower the spatial spelling to `forceBeamColumn3d`.
+- **Cases** `strut_parity_elem_force_beam_cbdi` exercises the planar branch. The native element dump test compares both dimensions.
