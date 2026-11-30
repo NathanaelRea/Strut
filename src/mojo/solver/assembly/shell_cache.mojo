@@ -5,6 +5,8 @@ from materials.asd_concrete_3d import asd_characteristic_length
 from elements.shell_mitc9 import (
     SHELL9_DOFS,
     SHELL9_POINTS,
+    SHELL9_POINT_SIZE,
+    _shell9_dot,
     SHELL9_GEOMETRY_SIZE,
     ShellMITC9Point,
     shell_mitc9_geometry,
@@ -24,6 +26,7 @@ from elements.shell_asd_transform import (
 from elements.shell_discrete_kirchhoff import discrete_kirchhoff_geometry
 from sections.plate_fiber import elastic_plate_fiber_section_tangent
 from std.collections import Array, Dict, List
+from std.math import sqrt
 from elements.shell4 import (
     SHELL4_DOFS,
     SHELL4_GEOMETRY_SIZE,
@@ -97,6 +100,7 @@ struct ShellAssemblyCache(Movable):
     var masses: List[ShellMass]
     var nonlinear: List[ShellNLDKGQState]
     var corotational: List[ASDCorotational]
+    var asd_quad_tangents: Dict[Int, Array[Float64, 64]]
     var asd_triangles: List[ASDShellT3State]
     var layered_geometry: List[Float64]
     var elastic_matrices: List[Float64]
@@ -117,6 +121,7 @@ struct ShellAssemblyCache(Movable):
         self.masses = []
         self.nonlinear = []
         self.corotational = []
+        self.asd_quad_tangents = {}
         self.asd_triangles = []
         self.layered_geometry = []
         self.elastic_matrices = []
@@ -479,6 +484,7 @@ struct ShellAssemblyCache(Movable):
                 for i in range(4):
                     points[i] = ASDPoint(x[i], y[i], z[i], 0.0)
                 var frame = ASDFrame(points)
+                self.asd_quad_tangents[e] = tangent.copy()
                 var gp_geometry = asd_shell_elastic_geometry(
                     frame,
                     Pointer(to=tangent[0]),
@@ -574,6 +580,79 @@ struct ShellAssemblyCache(Movable):
                 elastic_offset += SHELL4_MATRIX_SIZE
         self.work.prepare_scratch()
 
+    def record_fiber(
+        self,
+        index: Int,
+        sec: SectionInput,
+        layered_sections: List[LayeredShellSectionDef],
+        states: List[UniMaterialState],
+        strain: List[Float64],
+        point: Int,
+        fiber: Int,
+        stress: Bool,
+    ) -> List[Float64]:
+        ref entry = self.entries[self.entry_by_element[index]]
+        var z: Float64
+        var stress_values: List[Float64] = [0.0, 0.0, 0.0, 0.0, 0.0]
+        var shear_scale = 1.0
+        if entry.section >= 0:
+            ref definition = layered_sections[entry.section]
+            if fiber >= len(definition.rebar_slot_by_layer):
+                abort("shell recorder fiber index out of range")
+            var slot = definition.rebar_slot_by_layer[fiber]
+            if slot < 0:
+                abort("LayeredShell fiber recorder requires a PlateRebar layer")
+            ref layer = definition.rebars[slot]
+            z = layer.z
+            if stress:
+                var gp = point
+                if (
+                    entry.asd_triangle_index >= 0
+                    and self.asd_triangles[entry.asd_triangle_index].reduced
+                ):
+                    gp = 0
+                var value = states[entry.state_offset + gp * len(definition.rebars) + slot].sig_t
+                if layer.axis >= 0:
+                    stress_values[layer.axis] = value
+                else:
+                    for i in range(3):
+                        stress_values[i] = value * layer.direction[i]
+                return stress_values^
+        elif sec.type == "PlateFiber":
+            if fiber >= 5:
+                abort("PlateFiber recorder fiber index out of range")
+            var locations = [-1.0, -0.65465367, 0.0, 0.65465367, 1.0]
+            if sec.plate_fiber_gauss:
+                locations = [
+                    -0.906179845938664,
+                    -0.538469310105683,
+                    0.0,
+                    0.538469310105683,
+                    0.906179845938664,
+                ]
+            z = 0.5 * sec.h * locations[fiber]
+            shear_scale = sqrt(5.0 / 6.0)
+        else:
+            abort("shell fiber recorder requires LayeredShell or PlateFiber section")
+        var fiber_strain: List[Float64] = [
+            strain[0] - z * strain[3],
+            strain[1] - z * strain[4],
+            strain[2] - z * strain[5],
+            shear_scale * strain[7],
+            shear_scale * strain[6],
+        ]
+        if not stress:
+            return fiber_strain^
+        var plane = sec.E / (1.0 - sec.nu * sec.nu)
+        var shear = sec.E / (2.0 * (1.0 + sec.nu))
+        return [
+            plane * (fiber_strain[0] + sec.nu * fiber_strain[1]),
+            plane * (fiber_strain[1] + sec.nu * fiber_strain[0]),
+            shear * fiber_strain[2],
+            shear * fiber_strain[3],
+            shear * fiber_strain[4],
+        ]
+
     def record_mitc4(
         mut self,
         index: Int,
@@ -588,11 +667,14 @@ struct ShellAssemblyCache(Movable):
         stress: Bool = False,
         force: Bool = False,
     ) -> List[Float64]:
-        if elem.type != "shell" or point < -1 or point >= 4:
-            abort("invalid ShellMITC4 recorder response")
         var entry = self.entries[self.entry_by_element[index]]
-        var local = Array[Float64, SHELL4_DOFS](fill=0.0)
-        for a in range(SHELL4_DOFS):
+        var point_count = 9 if elem.type == "ShellMITC9" else 4
+        if entry.asd_triangle_index >= 0:
+            point_count = 3
+        if point < -1 or point >= point_count or (point < 0 and elem.type == "ShellMITC9"):
+            abort("invalid shell recorder integration point")
+        var local = Array[Float64, SHELL9_DOFS](fill=0.0)
+        for a in range(entry.dof_count):
             local[a] = u[_elem_dof(elem, a)]
         var displacement = Pointer(to=local[0])
         var values: List[Float64] = []
@@ -623,20 +705,98 @@ struct ShellAssemblyCache(Movable):
                     values.append(local_force[a])
             return values^
 
-        var elastic_geometry = Array[Float64, SHELL4_GEOMETRY_SIZE](fill=0.0)
+        if entry.asd_triangle_index >= 0:
+            ref triangle = self.asd_triangles[entry.asd_triangle_index]
+            var start = 0 if point < 0 else point
+            var end = point_count if point < 0 else point + 1
+            for gp in range(start, end):
+                var slot = 0 if triangle.reduced else gp
+                for row in range(8):
+                    values.append(
+                        triangle.section_stresses[slot][
+                            row
+                        ] if stress else triangle.section_strains[slot][row]
+                    )
+            return values^
+
+        if elem.type == "ASDShellQ4":
+            var tangent = self.asd_quad_tangents.get(index, Array[Float64, 64](fill=0.0))
+            var points = ASDPoints(fill=ASDPoint(0.0))
+            for n in range(4):
+                var index = elem.node_index_1
+                if n == 1:
+                    index = elem.node_index_2
+                elif n == 2:
+                    index = elem.node_index_3
+                elif n == 3:
+                    index = elem.node_index_4
+                ref node = nodes[index]
+                points[n] = ASDPoint(node.x, node.y, node.z, 0.0)
+            var frame = ASDFrame(points)
+            var geometry = asd_shell_elastic_geometry(
+                frame,
+                Pointer(to=tangent[0]),
+                elem.shell_eas,
+                max(0.0, min(1.0, elem.shell_drilling_stab)),
+            )
+            var local_u = Array[Float64, SHELL4_DOFS](fill=0.0)
+            var local_ptr = Pointer(to=local_u[0])
+            if entry.corotational_index >= 0:
+                var transform = self.corotational[entry.corotational_index].copy()
+                _ = transform.local_displacement(displacement, local_ptr)
+            else:
+                for i in range(0, SHELL4_DOFS, 3):
+                    for axis in range(3):
+                        for j in range(3):
+                            local_u[i + axis] += frame.axes[axis][j] * local[i + j]
+            var start = 0 if point < 0 else point
+            var end = 4 if point < 0 else point + 1
+            for gp in range(start, end):
+                var strain = Array[Float64, 8](fill=0.0)
+                for row in range(8):
+                    strain[row] = shell4_dot_row(
+                        Pointer(to=geometry[0]).unsafe_offset(
+                            gp * SHELL4_POINT_SIZE + row * SHELL4_DOFS
+                        ),
+                        local_ptr,
+                    )
+                for row in range(8):
+                    var value = strain[row]
+                    if stress:
+                        value = 0.0
+                        for col in range(8):
+                            value += tangent[8 * row + col] * strain[col]
+                    values.append(value)
+            return values^
+
+        var is_mitc9 = elem.type == "ShellMITC9"
+        var is_dk = elem.type == "ShellDKGT" or elem.type == "ShellDKGQ"
+        var elastic_geometry = Array[Float64, SHELL9_GEOMETRY_SIZE](fill=0.0)
         var elastic_tangent = Array[Float64, 64](fill=0.0)
         if entry.section < 0:
-            ref n1 = nodes[elem.node_index_1]
-            ref n2 = nodes[elem.node_index_2]
-            ref n3 = nodes[elem.node_index_3]
-            ref n4 = nodes[elem.node_index_4]
-            shell4_precompute_geometry(
-                [n1.x, n2.x, n3.x, n4.x],
-                [n1.y, n2.y, n3.y, n4.y],
-                [n1.z, n2.z, n3.z, n4.z],
-                Pointer(to=elastic_geometry[0]),
-            )
-            if stress:
+            if entry.nonlinear_index >= 0:
+                elastic_tangent = self.nonlinear[
+                    entry.nonlinear_index
+                ].elastic_section.elastic_tangent.copy()
+            elif is_mitc9:
+                pack_shell9_geometry(shell9_points(elem, nodes), Pointer(to=elastic_geometry[0]))
+            else:
+                ref n1 = nodes[elem.node_index_1]
+                ref n2 = nodes[elem.node_index_2]
+                ref n3 = nodes[elem.node_index_3]
+                var x: List[Float64] = [n1.x, n2.x, n3.x]
+                var y: List[Float64] = [n1.y, n2.y, n3.y]
+                var z: List[Float64] = [n1.z, n2.z, n3.z]
+                if elem.node_count == 4:
+                    ref n4 = nodes[elem.node_index_4]
+                    x.append(n4.x)
+                    y.append(n4.y)
+                    z.append(n4.z)
+                if is_dk:
+                    discrete_kirchhoff_geometry(x, y, z, Pointer(to=elastic_geometry[0]))
+                else:
+                    shell4_precompute_geometry(x, y, z, Pointer(to=elastic_geometry[0]))
+            if stress and entry.nonlinear_index < 0:
                 ref section = sections[elem.section]
                 if section.type == "PlateFiber":
                     elastic_tangent = elastic_plate_fiber_section_tangent(
@@ -647,22 +807,27 @@ struct ShellAssemblyCache(Movable):
                         section.E, section.nu, section.h, section.plate_mod
                     )
         var start = 0 if point < 0 else point
-        var end = 4 if point < 0 else point + 1
+        var end = point_count if point < 0 else point + 1
         for gp in range(start, end):
             var strain = Array[Float64, 8](fill=0.0)
             var resultants = Array[Float64, 8](fill=0.0)
-            var offset = gp * SHELL4_POINT_SIZE
+            var geometry = (
+                self.layered_geometry.unsafe_ptr()
+                .unsafe_offset(entry.offset)
+                .as_imm() if entry.section
+                >= 0 else Pointer(to=elastic_geometry[0]).as_imm()
+            )
             for row in range(8):
-                if entry.section < 0:
-                    strain[row] = shell4_dot_row(
-                        Pointer(to=elastic_geometry[0]).unsafe_offset(offset + row * SHELL4_DOFS),
+                if entry.nonlinear_index >= 0:
+                    strain[row] = self.nonlinear[entry.nonlinear_index].trial_e[8 * gp + row]
+                elif is_mitc9:
+                    strain[row] = _shell9_dot(
+                        geometry.unsafe_offset(gp * SHELL9_POINT_SIZE + row * SHELL9_DOFS),
                         displacement,
                     )
                 else:
                     strain[row] = shell4_dot_row(
-                        self.layered_geometry.unsafe_ptr().unsafe_offset(
-                            entry.offset + offset + row * SHELL4_DOFS
-                        ),
+                        geometry.unsafe_offset(gp * SHELL4_POINT_SIZE + row * SHELL4_DOFS),
                         displacement,
                     )
             if not stress:

@@ -230,8 +230,8 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 
 - **Source:** `element/shell/ShellMITC9.cpp:481–506` allocates 72 response entries for `stresses` and `strains`. Lines 518–556 pass back an 84-entry vector with 72 entries filled.
 - **Effect:** the pinned 3.8.0 binary aborts with a heap allocator error when the cyclic ShellMITC9 model records whole-element strains and stresses alongside forces.
-- **Strut:** ShellMITC9 parity uses nodal displacements and reactions. Whole-element section recorder parity is unavailable.
-- **Tests:** the pinned binary completes `strut_parity_elem_shell_mitc9_nonlinear` with the nodal recorders.
+- **Strut:** ShellMITC9 uses point-specific `section N forces` and `section N deformations` recorders. Whole-element section recorder parity is unavailable.
+- **Tests:** `strut_parity_elem_shell_mitc9_nonlinear` records the first section through cyclic loading and Newmark response.
 
 ## TenNodeTetrahedron scales its determinant before quadrature
 

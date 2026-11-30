@@ -257,6 +257,8 @@ struct ASDShellT3State(Movable):
     var drill: Float64
     var thickness_sq: Float64
     var thickness_c: Float64
+    var section_strains: Array[_Section, 3]
+    var section_stresses: Array[_Section, 3]
     var strain: _Section
     var strain_c: _Section
     var stress: _Section
@@ -285,6 +287,8 @@ struct ASDShellT3State(Movable):
         self.drill = 0.233 * initial[18]
         self.thickness_sq = -12.0 * initial[27] / initial[0] if initial[0] != 0.0 else 0.0
         self.thickness_c = self.thickness_sq
+        self.section_strains = Array[_Section, 3](fill=_Section(fill=0.0))
+        self.section_stresses = self.section_strains.copy()
         self.strain = _Section(fill=0.0)
         self.strain_c = self.strain.copy()
         self.stress = self.strain.copy()
@@ -382,6 +386,8 @@ struct ASDShellT3State(Movable):
                 Pointer(to=stress[0]),
                 Pointer(to=d[0]),
             )
+            self.section_strains[gp] = strain.copy()
+            self.section_stresses[gp] = stress.copy()
             if gp == 0:
                 self.thickness_sq = -12.0 * d[27] / d[0] if d[0] != 0.0 else 0.0
                 shear_scale = sqrt(

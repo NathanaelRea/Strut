@@ -28,6 +28,7 @@ from solver.assembly.stiffness_internal_bearings import (
     bearing_vector_to_list,
 )
 from solver.assembly.stiffness_internal_links import _catenary_response
+from solver.assembly.stiffness_internal_surface import record_shell_resisting_force
 from elements.sfi_mvlem import (
     sfi_mvlem_panel_response,
     sfi_mvlem_recorded_force,
@@ -3901,6 +3902,16 @@ def _element_force_global_for_recorder(
             u,
             force=True,
         )
+    if elem.type_tag == ElementTypeTag.Shell:
+        return record_shell_resisting_force(
+            elem_index,
+            elem,
+            surface.shell,
+            layered_shell_sections,
+            uniaxial_defs,
+            uniaxial_states,
+            u,
+        )
     if elem.type_tag == ElementTypeTag.ElasticBeamColumn2d:
         var force = _beam2d_element_force_global(
             elem_index,
@@ -5013,7 +5024,7 @@ def _solid_response_for_recorder(
     var stress = recorder.type_tag == RecorderTypeTag.QuadStress
     var want_state = recorder.type_tag == RecorderTypeTag.QuadState
     if elem.type_tag == ElementTypeTag.Shell and not want_state:
-        return surface.shell.record_mitc4(
+        var values = surface.shell.record_mitc4(
             index,
             elem,
             nodes,
@@ -5023,8 +5034,22 @@ def _solid_response_for_recorder(
             uniaxial_states,
             u,
             recorder.integration_point,
-            stress,
+            stress and recorder.shell_fiber == 0,
         )
+        if recorder.shell_fiber > 0:
+            if recorder.integration_point < 0:
+                abort("shell fiber recorder requires a section integration point")
+            return surface.shell.record_fiber(
+                index,
+                sections[elem.section],
+                layered_shell_sections,
+                uniaxial_states,
+                values,
+                recorder.integration_point,
+                recorder.shell_fiber - 1,
+                stress,
+            )
+        return values^
     if recorder.integration_point < 0:
         abort("solid material recorder requires a positive integration point")
     if want_state and recorder.material_response.byte_length() > 0:
