@@ -3184,6 +3184,12 @@ def _dump_RecorderInput(mut out: String, value: RecorderInput):
     out += String(value.section_offset, "\n")
     out += "section_count\n"
     out += String(value.section_count, "\n")
+    out += "fiber_y\n"
+    out += String(bitcast[DType.uint64](value.fiber_y), "\n")
+    out += "fiber_z\n"
+    out += String(bitcast[DType.uint64](value.fiber_z), "\n")
+    out += "fiber_material\n"
+    out += String(value.fiber_material, "\n")
     out += "i_node\n"
     out += String(value.i_node, "\n")
     out += "j_node\n"
