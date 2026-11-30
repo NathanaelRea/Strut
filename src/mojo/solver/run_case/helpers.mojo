@@ -3850,7 +3850,7 @@ def _element_force_global_for_recorder(
         return surface.lysmer_triangles[surface.lysmer_triangle_index[elem_index]].record(
             displacement
         )
-    if elem.type_tag == ElementTypeTag.ASDEmbeddedNode:
+    if elem.type_tag == ElementTypeTag.ASDEmbeddedNode or elem.type_tag == ElementTypeTag.Tri31:
         ref stiffness = surface.penalty_matrices[surface.penalty_matrix_index[elem_index]]
         var size = elem.dof_count
         var force = List[Float64](capacity=size)
