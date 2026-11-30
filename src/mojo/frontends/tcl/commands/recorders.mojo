@@ -44,8 +44,6 @@ def solid_points(kind: String) -> Int:
         return 8
     if kind in ["quad8n", "quad9n", "9_4_QuadUP"]:
         return 9
-    if kind in ["Brick8N", "Brick27N"]:
-        return 27
     if kind in ["enhancedQuad", "bbarQuad", "quad3d", "fourNodeQuad", "quad", "quadUP"]:
         return 4
     return 0
@@ -60,9 +58,19 @@ def continuum_response(
     var shell = len(kinds) > 0
     var ssp = True
     for element_kind in kinds:
-        shell = shell and element_kind == "shell"
+        shell = shell and element_kind in [
+            "shell",
+            "ShellMITC9",
+            "ShellDKGT",
+            "ShellDKGQ",
+            "ShellNLDKGT",
+            "ShellNLDKGQ",
+            "ASDShellT3",
+            "ASDShellQ4",
+        ]
         ssp = ssp and element_kind in ["SSPbrickUP", "SSPquad"]
     if shell and kind in ["stresses", "strains"]:
+        require("ShellMITC9" not in kinds, "ShellMITC9 recorder requires an integration point")
         point = 0
     elif (
         shell
@@ -71,8 +79,23 @@ def continuum_response(
         and word(w, i + 2) in ["force", "forces", "deformation", "deformations"]
     ):
         point = Int(word(w, i + 1))
-        require(1 <= point <= 4, "ShellMITC4 recorder Gauss point")
+        for element_kind in kinds:
+            var limit = (
+                9 if element_kind == "ShellMITC9" else 3 if element_kind == "ASDShellT3" else 4
+            )
+            require(1 <= point <= limit, element_kind + " recorder Gauss point")
         response = "stresses" if word(w, i + 2) in ["force", "forces"] else "strains"
+    elif (
+        shell
+        and kind in ["material", "Material", "section"]
+        and n - i == 5
+        and word(w, i + 2) in ["fiber", "Fiber"]
+        and word(w, i + 4) in ["stress", "strain"]
+    ):
+        point = Int(word(w, i + 1))
+        rec.shell_fiber = Int(word(w, i + 3))
+        require(1 <= point <= 27 and rec.shell_fiber >= 1, "shell recorder point and fiber")
+        response = word(w, i + 4)
     elif kind in ["material", "integrPoint"] and n - i in [3, 4]:
         point = Int(word(w, i + 1))
         response = word(w, i + 2)

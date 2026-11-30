@@ -26,8 +26,6 @@ nDMaterial DruckerPrager 16 10000 8000 10 .1 .2 1 2 3 4 5 .9 2
 nDMaterial DruckerPrager 17 10000 8000 10 .1 .2 1 2 3 4 5 .9 2 100
 nDMaterial ConcreteS 18 30000 .2 -30 3 200000
 nDMaterial FSAM 19 2.4 1 1 18 .01 .02 .3 .02
-nDMaterial PlaneStressUserMaterial 20 1 2 30 .2
-nDMaterial PlaneStressUserMaterial 21 0 0 30
 nDMaterial PlateFiber 22 10
 nDMaterial PlateFromPlaneStress 23 18 12000
 nDMaterial PlateFromPlaneStressMaterial 24 18 12000

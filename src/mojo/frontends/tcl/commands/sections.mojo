@@ -219,6 +219,7 @@ def handle(
                 word(w, 5) in ["Lobatto", "Gauss", "Legendre"],
                 "PlateFiber integration " + word(w, 5),
             )
+            section.plate_fiber_gauss = word(w, 5) != "Lobatto"
         section.plate_fiber_material = integer(interp, w, 3)
         section.h = number(interp, w, 4)
     elif kind == "ElasticMembranePlateSection":

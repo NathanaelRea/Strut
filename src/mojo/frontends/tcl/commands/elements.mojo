@@ -26,7 +26,6 @@ from engine_api.builder.elements import (
     add_beam_section,
     add_hinge_section,
     add_block,
-    generated_axial_material,
     append_element,
     apply_beam_transform,
     set_element_nodes,
@@ -104,19 +103,11 @@ def handle(
         ]:
             integrated_beam(s, interp, n, w, kind)
             return
-        require(
-            kind in ["truss", "Truss", "corotTruss", "CorotTruss", "fTruss"], "element type " + kind
-        )
+        require(kind in ["truss", "Truss", "corotTruss", "CorotTruss"], "element type " + kind)
         require(n in [6, 7], kind + " argument form")
         var tag = integer(interp, w, 2)
         var a = integer(interp, w, 3)
         var b = integer(interp, w, 4)
-        if kind == "fTruss":
-            require(s.dimension == 2 and s.dofs == 2 and n == 7, kind + " model or argument form")
-            var area = number(interp, w, 5)
-            var material = generated_axial_material(s, number(interp, w, 6))
-            add_truss(s, tag, a, b, area, material)
-            return
         var normalized = "truss" if kind in ["truss", "Truss"] else "corotTruss"
         if n == 6:
             add_section_truss(s, tag, a, b, integer(interp, w, 5), normalized)
@@ -215,6 +206,7 @@ def integrated_beam(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, kind: Str
     expect(element.node_1 in s.nodes and element.node_2 in s.nodes, kind + " node not found")
     var force = kind in ["forceBeamColumn", "forceBeamColumnCBDI"]
     element.type = ("forceBeamColumn" if force else "dispBeamColumn") + String(s.dimension) + "d"
+    element.do_rayleigh = force
     element.thermal_beam = kind == "dispBeamColumnThermal"
     require(not element.thermal_beam or s.dimension == 2, kind + " model dimension")
     var rules = ["Lobatto", "Legendre", "Radau"]
@@ -282,19 +274,13 @@ def solid_properties(
     mut element: ElementInput, interp: Raw, n: Int, w: Words, kind: String, start: Int
 ) raises:
     var options = n - start
-    if kind in ["stdBrick", "bbarBrick", "SSPbrick", "Brick8N", "Brick27N"]:
-        var legacy = kind.startswith("Brick")
-        require(
-            options == 1 or options == (5 if legacy else 4), kind + " body force or density form"
-        )
+    if kind in ["stdBrick", "bbarBrick", "SSPbrick"]:
+        require(options in [1, 4], kind + " body force form")
         element.material = integer(interp, w, start)
         if options > 1:
             element.quad_body_x = number(interp, w, start + 1)
             element.quad_body_y = number(interp, w, start + 2)
             element.continuum_body_z = number(interp, w, start + 3)
-            if legacy:
-                element.rho = number(interp, w, start + 4)
-                element.quad_density = element.rho
     elif kind == "bbarQuad":
         require(options in [1, 2], kind + " thickness/material form")
         element.material = integer(interp, w, n - 1)
@@ -917,6 +903,7 @@ def hinge_beam(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:
     section.hinge_radau.max_iters = iterations
     section.hinge_radau.tolerance = tolerance
     element.type = "forceBeamColumn2d"
+    element.do_rayleigh = True
     element.integration = "HingeRadau"
     element.num_int_pts = 6
     element.section = add_hinge_section(s, section^)
@@ -942,10 +929,10 @@ def block(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, spatial: Bool) rais
     if spatial:
         require(s.dimension == 3 and s.dofs == 3, command + " requires a 3D solid model")
         require(
-            kind in ["stdBrick", "bbarBrick", "SSPbrick", "Brick8N", "Brick27N"],
+            kind in ["stdBrick", "bbarBrick", "SSPbrick"],
             command + " element type " + kind,
         )
-        count = 27 if kind == "Brick27N" else 8
+        count = 8
     else:
         require(s.dimension in [2, 3], command + " model dimension")
         if kind == "mixedQuad":

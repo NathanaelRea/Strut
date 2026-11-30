@@ -79,7 +79,13 @@ def add_ent(
 
 
 def add_steel01(
-    mut self: CaseBuilder, tag: Int, kind: String, Fy: Float64, E0: Float64, b: Float64
+    mut self: CaseBuilder,
+    tag: Int,
+    kind: String,
+    Fy: Float64,
+    E0: Float64,
+    b: Float64,
+    isotropic: List[Float64],
 ) raises:
     var material = MaterialInput()
     material.id = tag
@@ -87,6 +93,15 @@ def add_steel01(
     material.Fy = Fy
     material.E0 = E0
     material.b = b
+    if len(isotropic) == 4:
+        material.a1 = isotropic[0]
+        material.a2 = isotropic[1]
+        material.a3 = isotropic[2]
+        material.a4 = isotropic[3]
+        material.has_a1 = True
+        material.has_a2 = True
+        material.has_a3 = True
+        material.has_a4 = True
     add_material(self, material)
 
 

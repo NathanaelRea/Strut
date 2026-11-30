@@ -175,14 +175,6 @@ def handle(
         material.fc = number(interp, w, 5)
         material.ft = number(interp, w, 6)
         material.Es = number(interp, w, 7)
-    elif kind == "PlaneStressUserMaterial":
-        expect(n >= 6, "PlaneStressUserMaterial expects tag nstatevs nprops and properties")
-        _ = integer(interp, w, 3)
-        expect(
-            n - 5 == max(integer(interp, w, 4), 1),
-            "PlaneStressUserMaterial property count does not match nprops",
-        )
-        _ = doubles(interp, w, 5, n)
     elif kind == "PlateFiber":
         expect(n == 4, "PlateFiber material expects tag matTag")
         material.base_material = integer(interp, w, 3)

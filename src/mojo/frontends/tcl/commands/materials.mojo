@@ -85,12 +85,17 @@ def handle(
                 kind != "Steel01Thermal" or n != 10, "Steel01Thermal isotropic hardening parameters"
             )
             expect(
-                n == 6 or (kind == "Steel01" and n > 6),
+                n == 6 or (kind == "Steel01" and n == 10),
                 kind + " has an invalid number of parameters",
             )
-            # The Python converter reads only Fy, E0 and b for Steel01.
             add_steel01(
-                s, tag, kind, number(interp, w, 3), number(interp, w, 4), number(interp, w, 5)
+                s,
+                tag,
+                kind,
+                number(interp, w, 3),
+                number(interp, w, 4),
+                number(interp, w, 5),
+                doubles(interp, w, 6, n),
             )
         elif kind == "Steel02":
             expect(n in [6, 9, 13, 14], kind + " has an invalid number of parameters")

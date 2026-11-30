@@ -221,14 +221,11 @@ analyze 1
         (3, 3, 8, "stdBrick", "1"),
         (3, 3, 8, "bbarBrick", "1 2 3 4"),
         (3, 3, 8, "SSPbrick", "1 2 3 4"),
-        (3, 3, 8, "Brick8N", "1 2 3 4 5"),
-        (3, 3, 27, "Brick27N", "1 2 3 4 5"),
         (2, 3, 4, "quadUP", ".3 1 100 2 .1 .2"),
         (2, 3, 4, "quadUP", ".3 1 100 2 .1 .2 3 4 5"),
         (2, 3, 9, "9_4_QuadUP", ".3 1 100 2 .1 .2 3 4"),
         (3, 4, 8, "SSPbrickUP", "1 100 2 .1 .2 .3 .8 .001"),
         (3, 4, 8, "SSPbrickUP", "1 100 2 .1 .2 .3 .8 .001 3 4 5"),
-        (2, 2, 2, "fTruss", "2 100"),
         (3, 3, 2, "CatenaryCable", "1 100 2 3 .1 5 6 1e-10 10 0"),
     ],
 )
@@ -285,6 +282,9 @@ fix 1 1 1 1 1 1 1
 geomTransf Linear 1 0 0 1
 element elasticBeamColumn 1 1 2 2 10000 4000 0.5 0.3 0.5 1
 element {command}
+recorder Element -file shell_strain.out -ele 2 strains
+recorder Element -file shell_force.out -ele 2 section 1 force
+recorder Element -file shell_fiber.out -ele 2 material 1 fiber 1 stress
 timeSeries Linear 1
 pattern Plain 1 1 {{load 2 0 1 0 0 0 0}}
 integrator LoadControl 1
@@ -393,8 +393,8 @@ analyze 1
     "command",
     [
         "block3D 3 2 1 1 1 stdBrick {1 2 3 4}",
-        "block3D 1 2 1 1 1 Brick8N 1 2 3 4 5",
-        "block3D 2 2 2 1 1 Brick27N 1",
+        "block3D 1 2 1 1 1 bbarBrick 1 2 3 4",
+        "block3D 2 2 2 1 1 SSPbrick 1",
     ],
 )
 def test_native_block3d_input(tmp_path, command):
