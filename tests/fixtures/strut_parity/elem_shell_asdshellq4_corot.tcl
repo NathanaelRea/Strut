@@ -33,6 +33,11 @@ element ASDShellQ4 4 4 5 10 9 1 -corotational
 
 recorder Node -precision 16 -file disp.out -node 3 5 8 10 -dof 1 2 3 4 5 6 disp
 recorder Node -precision 16 -file react.out -node 1 6 -dof 1 2 3 4 5 6 reaction
+recorder Element -precision 16 -file element_force.out -ele 1 globalForce
+recorder Element -precision 16 -file section_force.out -ele 1 section 1 forces
+recorder Element -precision 16 -file section_deformation.out -ele 1 section 1 deformations
+recorder Element -precision 16 -file fiber_stress.out -ele 1 section 1 fiber 1 stress
+recorder Element -precision 16 -file fiber_strain.out -ele 1 section 1 fiber 1 strain
 
 # Stage 1: cyclic large-rotation bending reversals (+Z to +3.5, reverse to -3.5, back to 0)
 # with oblique in-plane + out-of-plane tip load to trigger strong geometric nonlinearity
