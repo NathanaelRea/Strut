@@ -2916,6 +2916,7 @@ def run_static_nonlinear_load_control(
             elif (
                 rec.type_tag == RecorderTypeTag.SectionForce
                 or rec.type_tag == RecorderTypeTag.SectionDeformation
+                or rec.type_tag == RecorderTypeTag.SectionFiberStressStrain
             ):
                 var want_defo = rec.type_tag == RecorderTypeTag.SectionDeformation
                 for eidx in range(rec.element_count):
@@ -2927,9 +2928,13 @@ def run_static_nonlinear_load_control(
                     for sidx in range(rec.section_count):
                         var sec_no = recorder_sections_pool[rec.section_offset + sidx]
                         var values: List[Float64]
-                        if elem.type_tag == ElementTypeTag.ForceBeamColumn2d and (
-                            typed_sections_by_id[elem.section].type == "FiberSection2d"
-                            or typed_sections_by_id[elem.section].hinge_radau.is_defined()
+                        if (
+                            rec.fiber_material < 0
+                            and elem.type_tag == ElementTypeTag.ForceBeamColumn2d
+                            and (
+                                typed_sections_by_id[elem.section].type == "FiberSection2d"
+                                or typed_sections_by_id[elem.section].hinge_radau.is_defined()
+                            )
                         ):
                             values = _force_beam_column2d_section_response_from_basic_state(
                                 elem_index,
@@ -2978,6 +2983,8 @@ def run_static_nonlinear_load_control(
                                 force_basic_q,
                                 want_defo,
                                 shell_cache.coupled_sections,
+                                rec.fiber_material,
+                                rec.fiber_y,
                             )
                         var filename = (
                             rec.output + "_ele" + String(elem_id) + "_sec" + String(sec_no) + ".out"
@@ -5836,6 +5843,7 @@ def run_static_nonlinear_displacement_control(
             elif (
                 rec.type_tag == RecorderTypeTag.SectionForce
                 or rec.type_tag == RecorderTypeTag.SectionDeformation
+                or rec.type_tag == RecorderTypeTag.SectionFiberStressStrain
             ):
                 var want_defo = rec.type_tag == RecorderTypeTag.SectionDeformation
                 for eidx in range(rec.element_count):
@@ -5847,9 +5855,13 @@ def run_static_nonlinear_displacement_control(
                     for sidx in range(rec.section_count):
                         var sec_no = recorder_sections_pool[rec.section_offset + sidx]
                         var values: List[Float64]
-                        if elem.type_tag == ElementTypeTag.ForceBeamColumn2d and (
-                            typed_sections_by_id[elem.section].type == "FiberSection2d"
-                            or typed_sections_by_id[elem.section].hinge_radau.is_defined()
+                        if (
+                            rec.fiber_material < 0
+                            and elem.type_tag == ElementTypeTag.ForceBeamColumn2d
+                            and (
+                                typed_sections_by_id[elem.section].type == "FiberSection2d"
+                                or typed_sections_by_id[elem.section].hinge_radau.is_defined()
+                            )
                         ):
                             values = _force_beam_column2d_section_response_from_basic_state(
                                 elem_index,
@@ -5898,6 +5910,8 @@ def run_static_nonlinear_displacement_control(
                                 force_basic_q,
                                 want_defo,
                                 shell_cache.coupled_sections,
+                                rec.fiber_material,
+                                rec.fiber_y,
                             )
                         var filename = (
                             rec.output + "_ele" + String(elem_id) + "_sec" + String(sec_no) + ".out"

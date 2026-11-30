@@ -107,6 +107,7 @@ from tag_types import (
     LinkDirectionTag,
     NumbererTag,
     PatternTypeTag,
+    RecorderTypeTag,
     UniMaterialTypeTag,
 )
 
@@ -232,6 +233,7 @@ struct RunCaseState(Movable):
     var recorder_dofs_pool: List[Int]
     var recorder_modes_pool: List[Int]
     var recorder_sections_pool: List[Int]
+    var recorder_material_by_id: List[Int]
     var recorders: List[RecorderInput]
 
     def __init__(out self):
@@ -346,6 +348,7 @@ struct RunCaseState(Movable):
         self.recorder_dofs_pool = []
         self.recorder_modes_pool = []
         self.recorder_sections_pool = []
+        self.recorder_material_by_id = []
         self.recorders = []
 
 
@@ -438,6 +441,15 @@ def _remap_compact_index_or_abort(raw_id: Int, raw_to_compact: List[Int], label:
     if raw_id >= len(raw_to_compact) or raw_to_compact[raw_id] < 0:
         abort(label + " not found")
     return raw_to_compact[raw_id]
+
+
+def remap_fiber_recorder_materials(mut recorders: List[RecorderInput], material_by_id: List[Int]):
+    for i in range(len(recorders)):
+        ref recorder = recorders[i]
+        if recorder.type_tag == RecorderTypeTag.SectionFiberStressStrain:
+            recorder.fiber_material = _remap_compact_index_or_abort(
+                recorder.fiber_material, material_by_id, "fiber recorder uniaxial material"
+            )
 
 
 def _set_elem_dir(mut elem: ElementInput, idx: Int, value: Int):
@@ -4858,6 +4870,12 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
     swap(state.recorder_dofs_pool, input.recorder_dofs_pool)
     swap(state.recorder_modes_pool, input.recorder_modes_pool)
     swap(state.recorder_sections_pool, input.recorder_sections_pool)
+    state.recorder_material_by_id.resize(len(material_index_by_raw_id), -1)
+    for raw_id in range(len(material_index_by_raw_id)):
+        var compact = material_index_by_raw_id[raw_id]
+        if compact >= 0:
+            state.recorder_material_by_id[raw_id] = uniaxial_def_by_id[compact]
+    remap_fiber_recorder_materials(input.recorders, state.recorder_material_by_id)
     swap(state.recorders, input.recorders)
     _write_run_progress(progress_path, "loading", analysis_type, 0, 0, 6, load_step_count)
 

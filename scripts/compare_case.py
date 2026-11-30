@@ -47,6 +47,7 @@ RECORDER_TOLERANCE_CATEGORIES = {
     "envelope_element_force": "force",
     "envelope_element_local_force": "force",
     "section_force": "force",
+    "section_fiber_stress_strain": "force",
     "element_deformation": "deformation",
     "section_deformation": "deformation",
     "modal_eigen": "modal",
@@ -822,7 +823,11 @@ def _recorder_outputs(rec, mode):
             mode,
             {"expected_width": 1},
         )
-    elif rec_type in {"section_force", "section_deformation"}:
+    elif rec_type in {
+        "section_force",
+        "section_deformation",
+        "section_fiber_stress_strain",
+    }:
         sections = rec.get("sections", [rec["section"]] if "section" in rec else [])
         for elem_id in rec["elements"]:
             for sec_no in sections:

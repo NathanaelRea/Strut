@@ -1232,9 +1232,18 @@ def _emit_recorders(
                 f.write(
                     f"recorder EnvelopeNode {time_flag}-file {filename} {time_series_flag}-node {node_id} -dof {' '.join(str(d) for d in dofs)} accel\n"
                 )
-        elif rec_type == "section_force" or rec_type == "section_deformation":
+        elif rec_type in {
+            "section_force",
+            "section_deformation",
+            "section_fiber_stress_strain",
+        }:
             output = rec.get("output", rec_type)
-            response = "force" if rec_type == "section_force" else "deformation"
+            if rec_type == "section_fiber_stress_strain":
+                response = (
+                    f"fiber {rec['fiber_y']} 0 {rec['fiber_material']} stressStrain"
+                )
+            else:
+                response = "force" if rec_type == "section_force" else "deformation"
             sections = rec.get("sections")
             if sections is None:
                 if "section" not in rec:
