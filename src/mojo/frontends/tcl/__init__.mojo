@@ -1,8 +1,12 @@
+from .files import FILE_ALIASES, FILE_COMMANDS, set_file_context
+from engine_api.builder.recorders import register_recorder_group
+from .commands.parameters import handle as parameters
 from std.ffi import external_call
 from std.os.path import realpath
 from solver.run_case.input_types import CaseInput
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.analysis import finish_static_analysis
+from engine_api.builder.modal import append_final_modal_stage
 from engine_api.builder.model import finish
 from .arguments import (
     Raw,
@@ -60,13 +64,25 @@ def callback[handler: Handler](context: Raw, interp: Raw, count: Int32, words: W
         var unqualified = String(command[byte=2:])
         command = unqualified^
     try:
-        handler(state[].builder, state[].in_pattern, interp, command, Int(count), words)
-        if command == "recorder" and word(words, 1) not in ["display", "plot", "plotDifferent"]:
+        var end = Int(count)
+        for i in range(1, end):
+            if word(words, i).startswith("#"):
+                end = i
+                break
+        handler(state[].builder, state[].in_pattern, interp, command, end, words)
+        if (
+            command == "recorder"
+            and end > 1
+            and word(words, 1) not in ["display", "plot", "plotDifferent"]
+        ):
+            register_recorder_group(state[].builder, state[].next_recorder_tag)
             result(interp, String(state[].next_recorder_tag))
             state[].next_recorder_tag += 1
         return 0
     except error:
         var label = "file" if command == "strut_unsupported_file" else command
+        if command == "strut_unsupported_io":
+            label = word(words, 1)
         var message = label + ": " + String(error)
         if String(error).startswith("unsupported ") and state[].reason == "":
             state[].reason = message
@@ -82,6 +98,8 @@ def register_family(interp: Raw, context: Raw, callback: Command, names: List[St
 def unsupported(
     mut s: CaseBuilder, mut in_pattern: Bool, interp: Raw, command: String, n: Int, w: Words
 ) raises:
+    if command == "strut_unsupported_io":
+        raise Error("unsupported " + word(w, 2))
     if command == "strut_unsupported_file":
         raise Error("unsupported subcommand " + word(w, 1))
     raise Error("unsupported command")
@@ -91,6 +109,12 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
     var path = realpath(input_path)
     var state = TclState()
     var interp = create_interpreter()
+    var alias_code = eval(interp, FILE_ALIASES)
+    if alias_code != 0:
+        var message = result_string(interp)
+        external_call["Tcl_DeleteInterp", NoneType](interp)
+        raise Error(message)
+    set_file_context(interp, path)
     var context = Raw(unsafe_from_address=Int(Pointer(to=state)))
     # Family registrations override the converter command inventory below.
     register_family(
@@ -99,6 +123,7 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
         callback[unsupported],
         [
             "::strut_unsupported_file",
+            "::strut_unsupported_io",
             "InitialStateAnalysis",
             "algorithm",
             "analysis",
@@ -233,10 +258,20 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
             "setTime",
             "loadConst",
             "nodeDisp",
+            "eigen",
+            "modalDamping",
+            "InitialStateAnalysis",
+            "initialize",
         ],
     )
+    register_family(
+        interp,
+        context,
+        callback[parameters],
+        ["updateMaterialStage", "parameter", "updateParameter", "setParameter"],
+    )
     register_family(interp, context, callback[damping], ["rayleigh", "region"])
-    register_family(interp, context, callback[recorders], ["recorder"])
+    register_family(interp, context, callback[recorders], ["recorder", "record"])
     register_family(
         interp,
         context,
@@ -294,6 +329,9 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
             }
             return {}
         }
+        proc pset {args} {
+            tailcall set {*}$args
+        }
         rename source ::strut_source
         rename file ::strut_file
         proc file {subcommand args} {
@@ -331,7 +369,7 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
             }
         }
     """
-    var code = eval(interp, setup)
+    var code = eval(interp, setup + FILE_COMMANDS)
     if code == 0:
         var bytes = path.as_c_string_span()
         code = external_call["Tcl_EvalFile", Int32](interp, bytes.ptr())
@@ -343,7 +381,8 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
         raise Error(message)
     if state.builder.dimension == 0:
         raise Error("model was never defined")
-    if state.builder.analysis_state.steps == 0:
+    append_final_modal_stage(state.builder)
+    if len(state.builder.input.stages) == 0:
         raise Error("no analysis stages were produced")
     try:
         finish_static_analysis(state.builder)

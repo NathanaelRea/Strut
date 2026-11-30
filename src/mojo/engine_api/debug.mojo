@@ -2252,3 +2252,564 @@ def _dump_RecorderInput(mut out: String, value: RecorderInput):
     out += String(value.perp_dirn, "\n")
     out += "time_series_tag\n"
     out += String(value.time_series_tag, "\n")
+
+
+def _equal_NodalLoadInput(left: NodalLoadInput, right: NodalLoadInput) -> Bool:
+    if left.node != right.node:
+        return False
+    if left.dof != right.dof:
+        return False
+    if left.value != right.value:
+        return False
+    return True
+
+
+def _equal_ElementLoadInput(left: ElementLoadInput, right: ElementLoadInput) -> Bool:
+    if left.element != right.element:
+        return False
+    if left.type != right.type:
+        return False
+    if left.type_tag != right.type_tag:
+        return False
+    if left.wy != right.wy:
+        return False
+    if left.wz != right.wz:
+        return False
+    if left.wx != right.wx:
+        return False
+    if left.py != right.py:
+        return False
+    if left.pz != right.pz:
+        return False
+    if left.px != right.px:
+        return False
+    if left.x != right.x:
+        return False
+    if not _equal_ThermalProfile2d(left.thermal, right.thermal):
+        return False
+    return True
+
+
+def _equal_ThermalProfile2d(left: ThermalProfile2d, right: ThermalProfile2d) -> Bool:
+    if left.count != right.count:
+        return False
+    for i4 in range(9):
+        if left.locations[i4] != right.locations[i4]:
+            return False
+    for i4 in range(9):
+        if left.temperatures[i4] != right.temperatures[i4]:
+            return False
+    return True
+
+
+def _equal_PatternInput(left: PatternInput, right: PatternInput) -> Bool:
+    if left.has_pattern != right.has_pattern:
+        return False
+    if left.type != right.type:
+        return False
+    if left.type_tag != right.type_tag:
+        return False
+    if left.has_time_series != right.has_time_series:
+        return False
+    if left.time_series != right.time_series:
+        return False
+    if len(left.excitations) != len(right.excitations):
+        return False
+    for i4 in range(len(left.excitations)):
+        if not _equal_UniformExcitationInput(left.excitations[i4], right.excitations[i4]):
+            return False
+    if len(left.sp_constraints) != len(right.sp_constraints):
+        return False
+    for i4 in range(len(left.sp_constraints)):
+        if not _equal_NodalLoadInput(left.sp_constraints[i4], right.sp_constraints[i4]):
+            return False
+    return True
+
+
+def _equal_UniformExcitationInput(
+    left: UniformExcitationInput, right: UniformExcitationInput
+) -> Bool:
+    if left.direction != right.direction:
+        return False
+    if left.accel != right.accel:
+        return False
+    if left.initial_velocity != right.initial_velocity:
+        return False
+    return True
+
+
+def _equal_PlainPatternInput(left: PlainPatternInput, right: PlainPatternInput) -> Bool:
+    if left.time_series != right.time_series:
+        return False
+    if len(left.loads) != len(right.loads):
+        return False
+    for i4 in range(len(left.loads)):
+        if not _equal_NodalLoadInput(left.loads[i4], right.loads[i4]):
+            return False
+    if len(left.element_loads) != len(right.element_loads):
+        return False
+    for i4 in range(len(left.element_loads)):
+        if not _equal_ElementLoadInput(left.element_loads[i4], right.element_loads[i4]):
+            return False
+    return True
+
+
+def same_stage_loads(left: StageInput, right: StageInput) -> Bool:
+    if len(left.constant_loads) != len(right.constant_loads):
+        return False
+    for i4 in range(len(left.constant_loads)):
+        if not _equal_NodalLoadInput(left.constant_loads[i4], right.constant_loads[i4]):
+            return False
+    if len(left.constant_element_loads) != len(right.constant_element_loads):
+        return False
+    for i4 in range(len(left.constant_element_loads)):
+        if not _equal_ElementLoadInput(
+            left.constant_element_loads[i4], right.constant_element_loads[i4]
+        ):
+            return False
+    if not _equal_PatternInput(left.pattern, right.pattern):
+        return False
+    if len(left.additional_plain_patterns) != len(right.additional_plain_patterns):
+        return False
+    for i4 in range(len(left.additional_plain_patterns)):
+        if not _equal_PlainPatternInput(
+            left.additional_plain_patterns[i4], right.additional_plain_patterns[i4]
+        ):
+            return False
+    if len(left.loads) != len(right.loads):
+        return False
+    for i4 in range(len(left.loads)):
+        if not _equal_NodalLoadInput(left.loads[i4], right.loads[i4]):
+            return False
+    if len(left.element_loads) != len(right.element_loads):
+        return False
+    for i4 in range(len(left.element_loads)):
+        if not _equal_ElementLoadInput(left.element_loads[i4], right.element_loads[i4]):
+            return False
+    return True
+
+
+def _equal_MaterialStageInput(left: MaterialStageInput, right: MaterialStageInput) -> Bool:
+    if left.material != right.material:
+        return False
+    if left.stage != right.stage:
+        return False
+    return True
+
+
+def _equal_PrescribedPressureInput(
+    left: PrescribedPressureInput, right: PrescribedPressureInput
+) -> Bool:
+    if left.node != right.node:
+        return False
+    if left.dof != right.dof:
+        return False
+    if left.velocity != right.velocity:
+        return False
+    if left.displacement != right.displacement:
+        return False
+    if left.acceleration != right.acceleration:
+        return False
+    return True
+
+
+def _equal_AnalysisInput(left: AnalysisInput, right: AnalysisInput) -> Bool:
+    if not _equal_AnalysisConstraintsInput(left.supplemental, right.supplemental):
+        return False
+    if left.gpu_requested != right.gpu_requested:
+        return False
+    if left.type != right.type:
+        return False
+    if left.type_tag != right.type_tag:
+        return False
+    if left.constraints != right.constraints:
+        return False
+    if left.constraints_tag != right.constraints_tag:
+        return False
+    if left.penalty_sp != right.penalty_sp:
+        return False
+    if left.penalty_mp != right.penalty_mp:
+        return False
+    if left.numberer_tag != right.numberer_tag:
+        return False
+    if left.num_modes != right.num_modes:
+        return False
+    if left.standard_eigen != right.standard_eigen:
+        return False
+    if left.force_beam_mode != right.force_beam_mode:
+        return False
+    if left.force_beam_mode_tag != right.force_beam_mode_tag:
+        return False
+    if left.system != right.system:
+        return False
+    if left.system_tag != right.system_tag:
+        return False
+    if left.system_options_serialized != right.system_options_serialized:
+        return False
+    if left.superlu_prefer_symmetric != right.superlu_prefer_symmetric:
+        return False
+    if left.superlu_enable_pivot != right.superlu_enable_pivot:
+        return False
+    if left.superlu_np_row != right.superlu_np_row:
+        return False
+    if left.superlu_np_col != right.superlu_np_col:
+        return False
+    if left.superlu_perm_spec != right.superlu_perm_spec:
+        return False
+    if left.umfpack_factor_once != right.umfpack_factor_once:
+        return False
+    if left.umfpack_print_time != right.umfpack_print_time:
+        return False
+    if left.umfpack_lvalue_fact != right.umfpack_lvalue_fact:
+        return False
+    if left.sparse_sym_ordering != right.sparse_sym_ordering:
+        return False
+    if left.band_threshold != right.band_threshold:
+        return False
+    if left.dt != right.dt:
+        return False
+    if left.algorithm != right.algorithm:
+        return False
+    if left.algorithm_tag != right.algorithm_tag:
+        return False
+    if left.max_iters != right.max_iters:
+        return False
+    if left.tol != right.tol:
+        return False
+    if left.test_type != right.test_type:
+        return False
+    if left.test_type_tag != right.test_type_tag:
+        return False
+    if not _equal_ConvergenceTestOptions(left.test_options, right.test_options):
+        return False
+    if left.step_retry_enabled != right.step_retry_enabled:
+        return False
+    if (
+        left.step_retry_restore_primary_after_success
+        != right.step_retry_restore_primary_after_success
+    ):
+        return False
+    if left.step_retry_continue_after_failure != right.step_retry_continue_after_failure:
+        return False
+    if left.step_retry_continue_target_disp != right.step_retry_continue_target_disp:
+        return False
+    if left.step_retry_continue_max_steps != right.step_retry_continue_max_steps:
+        return False
+    if left.has_solver_chain_override != right.has_solver_chain_override:
+        return False
+    if left.solver_chain_offset != right.solver_chain_offset:
+        return False
+    if left.solver_chain_count != right.solver_chain_count:
+        return False
+    if left.integrator_type != right.integrator_type:
+        return False
+    if left.integrator_tag != right.integrator_tag:
+        return False
+    if Bool(left.displacement_limit) != Bool(right.displacement_limit):
+        return False
+    if left.displacement_limit:
+        if left.displacement_limit.value() != right.displacement_limit.value():
+            return False
+    if left.integrator_gamma != right.integrator_gamma:
+        return False
+    if left.integrator_beta != right.integrator_beta:
+        return False
+    if left.integrator_form != right.integrator_form:
+        return False
+    if left.integrator_alpha_f != right.integrator_alpha_f:
+        return False
+    if left.integrator_alpha_m != right.integrator_alpha_m:
+        return False
+    if left.integrator_theta != right.integrator_theta:
+        return False
+    if left.integrator_euler_option != right.integrator_euler_option:
+        return False
+    if left.integrator_update_element_disp != right.integrator_update_element_disp:
+        return False
+    if left.integrator_initial_tangent != right.integrator_initial_tangent:
+        return False
+    if left.integrator_signed_bounds != right.integrator_signed_bounds:
+        return False
+    if left.integrator_num_iter != right.integrator_num_iter:
+        return False
+    if left.has_integrator_num_iter != right.has_integrator_num_iter:
+        return False
+    if left.integrator_step != right.integrator_step:
+        return False
+    if left.has_integrator_step != right.has_integrator_step:
+        return False
+    if left.integrator_min_step != right.integrator_min_step:
+        return False
+    if left.has_integrator_min_step != right.has_integrator_min_step:
+        return False
+    if left.integrator_max_step != right.integrator_max_step:
+        return False
+    if left.has_integrator_max_step != right.has_integrator_max_step:
+        return False
+    if left.integrator_node != right.integrator_node:
+        return False
+    if left.integrator_dof != right.integrator_dof:
+        return False
+    if left.integrator_cutback != right.integrator_cutback:
+        return False
+    if left.integrator_max_cutbacks != right.integrator_max_cutbacks:
+        return False
+    if left.integrator_min_du != right.integrator_min_du:
+        return False
+    if left.has_integrator_min_du != right.has_integrator_min_du:
+        return False
+    if left.integrator_max_du != right.integrator_max_du:
+        return False
+    if left.has_integrator_max_du != right.has_integrator_max_du:
+        return False
+    if left.has_integrator_du != right.has_integrator_du:
+        return False
+    if left.integrator_du != right.integrator_du:
+        return False
+    if not _equal_HSConstraint(left.hs_constraint, right.hs_constraint):
+        return False
+    if not _equal_ArcLength(left.arc_length, right.arc_length):
+        return False
+    if not _equal_MinUnbalDispNorm(left.min_unbal_disp_norm, right.min_unbal_disp_norm):
+        return False
+    if not _equal_EQPath(left.eq_path, right.eq_path):
+        return False
+    if left.integrator_targets_offset != right.integrator_targets_offset:
+        return False
+    if left.integrator_targets_count != right.integrator_targets_count:
+        return False
+    return True
+
+
+def _equal_AnalysisConstraintsInput(
+    left: AnalysisConstraintsInput, right: AnalysisConstraintsInput
+) -> Bool:
+    if len(left.modal_damping) != len(right.modal_damping):
+        return False
+    for i4 in range(len(left.modal_damping)):
+        if left.modal_damping[i4] != right.modal_damping[i4]:
+            return False
+    if left.modal_damping_num_modes != right.modal_damping_num_modes:
+        return False
+    if len(left.support_motions) != len(right.support_motions):
+        return False
+    for i4 in range(len(left.support_motions)):
+        if not _equal_SupportMotionInput(left.support_motions[i4], right.support_motions[i4]):
+            return False
+    return True
+
+
+def _equal_SupportMotionInput(left: SupportMotionInput, right: SupportMotionInput) -> Bool:
+    if left.node != right.node:
+        return False
+    if left.dof != right.dof:
+        return False
+    if left.time_series != right.time_series:
+        return False
+    if left.velocity_series != right.velocity_series:
+        return False
+    if left.acceleration_series != right.acceleration_series:
+        return False
+    if left.factor != right.factor:
+        return False
+    return True
+
+
+def _equal_ConvergenceTestOptions(
+    left: ConvergenceTestOptions, right: ConvergenceTestOptions
+) -> Bool:
+    if left.norm_type != right.norm_type:
+        return False
+    if left.print_flag != right.print_flag:
+        return False
+    if left.unbalance_tol != right.unbalance_tol:
+        return False
+    if left.max_incr != right.max_incr:
+        return False
+    if left.max_tol != right.max_tol:
+        return False
+    return True
+
+
+def _equal_HSConstraint(left: HSConstraint, right: HSConstraint) -> Bool:
+    if left.length != right.length:
+        return False
+    if left.displacement_weight != right.displacement_weight:
+        return False
+    if left.force_weight != right.force_weight:
+        return False
+    if left.reference_displacement != right.reference_displacement:
+        return False
+    return True
+
+
+def _equal_ArcLength(left: ArcLength, right: ArcLength) -> Bool:
+    if left.length_squared != right.length_squared:
+        return False
+    if left.alpha_squared != right.alpha_squared:
+        return False
+    if left.linearized != right.linearized:
+        return False
+    return True
+
+
+def _equal_MinUnbalDispNorm(left: MinUnbalDispNorm, right: MinUnbalDispNorm) -> Bool:
+    if left.increment != right.increment:
+        return False
+    if left.desired_updates != right.desired_updates:
+        return False
+    if left.minimum != right.minimum:
+        return False
+    if left.maximum != right.maximum:
+        return False
+    if left.use_determinant != right.use_determinant:
+        return False
+    return True
+
+
+def _equal_EQPath(left: EQPath, right: EQPath) -> Bool:
+    if left.length != right.length:
+        return False
+    if left.method != right.method:
+        return False
+    return True
+
+
+def _equal_SolverAttemptInput(left: SolverAttemptInput, right: SolverAttemptInput) -> Bool:
+    if left.algorithm != right.algorithm:
+        return False
+    if left.algorithm_tag != right.algorithm_tag:
+        return False
+    if left.broyden_count != right.broyden_count:
+        return False
+    if not _equal_LineSearchOptions(left.line_search, right.line_search):
+        return False
+    if not _equal_AccelerationOptions(left.acceleration, right.acceleration):
+        return False
+    if left.krylov_max_dim != right.krylov_max_dim:
+        return False
+    if left.test_type != right.test_type:
+        return False
+    if left.test_type_tag != right.test_type_tag:
+        return False
+    if not _equal_ConvergenceTestOptions(left.test_options, right.test_options):
+        return False
+    if left.max_iters != right.max_iters:
+        return False
+    if left.tol != right.tol:
+        return False
+    return True
+
+
+def _equal_LineSearchOptions(left: LineSearchOptions, right: LineSearchOptions) -> Bool:
+    if left.kind != right.kind:
+        return False
+    if left.tol != right.tol:
+        return False
+    if left.max_iters != right.max_iters:
+        return False
+    if left.min_eta != right.min_eta:
+        return False
+    if left.max_eta != right.max_eta:
+        return False
+    if left.print_flag != right.print_flag:
+        return False
+    return True
+
+
+def _equal_AccelerationOptions(left: AccelerationOptions, right: AccelerationOptions) -> Bool:
+    if left.increment != right.increment:
+        return False
+    if left.iterate != right.iterate:
+        return False
+    if left.max_dim != right.max_dim:
+        return False
+    if left.terms != right.terms:
+        return False
+    if left.cut_out != right.cut_out:
+        return False
+    if left.r1 != right.r1:
+        return False
+    if left.r2 != right.r2:
+        return False
+    if left.fixed_iterations != right.fixed_iterations:
+        return False
+    if left.factor_once != right.factor_once:
+        return False
+    if left.initial_weight != right.initial_weight:
+        return False
+    if left.current_weight != right.current_weight:
+        return False
+    if left.hall_method != right.hall_method:
+        return False
+    if left.hall_alpha != right.hall_alpha:
+        return False
+    if left.hall_midpoint != right.hall_midpoint:
+        return False
+    return True
+
+
+def _equal_RayleighInput(left: RayleighInput, right: RayleighInput) -> Bool:
+    if left.has_rayleigh != right.has_rayleigh:
+        return False
+    if left.alpha_m != right.alpha_m:
+        return False
+    if left.beta_k != right.beta_k:
+        return False
+    if left.beta_k_init != right.beta_k_init:
+        return False
+    if left.beta_k_comm != right.beta_k_comm:
+        return False
+    if len(left.node_alpha_m) != len(right.node_alpha_m):
+        return False
+    for i4 in range(len(left.node_alpha_m)):
+        if not _equal_RayleighCoefficient(left.node_alpha_m[i4], right.node_alpha_m[i4]):
+            return False
+    if len(left.element_beta_k_init) != len(right.element_beta_k_init):
+        return False
+    for i4 in range(len(left.element_beta_k_init)):
+        if not _equal_RayleighCoefficient(
+            left.element_beta_k_init[i4], right.element_beta_k_init[i4]
+        ):
+            return False
+    return True
+
+
+def _equal_RayleighCoefficient(left: RayleighCoefficient, right: RayleighCoefficient) -> Bool:
+    if left.tag != right.tag:
+        return False
+    if left.coefficient != right.coefficient:
+        return False
+    return True
+
+
+def same_stage_settings(left: StageInput, right: StageInput) -> Bool:
+    if len(left.material_stages) != len(right.material_stages):
+        return False
+    for i4 in range(len(left.material_stages)):
+        if not _equal_MaterialStageInput(left.material_stages[i4], right.material_stages[i4]):
+            return False
+    if len(left.prescribed_pressures) != len(right.prescribed_pressures):
+        return False
+    for i4 in range(len(left.prescribed_pressures)):
+        if not _equal_PrescribedPressureInput(
+            left.prescribed_pressures[i4], right.prescribed_pressures[i4]
+        ):
+            return False
+    if not _equal_AnalysisInput(left.analysis, right.analysis):
+        return False
+    if len(left.analysis_integrator_targets_pool) != len(right.analysis_integrator_targets_pool):
+        return False
+    for i4 in range(len(left.analysis_integrator_targets_pool)):
+        if left.analysis_integrator_targets_pool[i4] != right.analysis_integrator_targets_pool[i4]:
+            return False
+    if len(left.analysis_solver_chain_pool) != len(right.analysis_solver_chain_pool):
+        return False
+    for i4 in range(len(left.analysis_solver_chain_pool)):
+        if not _equal_SolverAttemptInput(
+            left.analysis_solver_chain_pool[i4], right.analysis_solver_chain_pool[i4]
+        ):
+            return False
+    if not _equal_RayleighInput(left.rayleigh, right.rayleigh):
+        return False
+    return True

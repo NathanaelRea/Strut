@@ -1,6 +1,9 @@
 from solver.run_case.input_types import (
     AnalysisInput,
     RayleighInput,
+    MaterialStageInput,
+    PermeabilityUpdate,
+    PrescribedPressureInput,
     SolverAttemptInput,
     analysis_algorithm_tag,
 )
@@ -8,18 +11,37 @@ from solver.run_case.nonlinear_convergence import ConvergenceTestOptions
 
 
 struct AnalysisState:
+    var pending_samples: List[Int]
+    var active_recorder_tags: List[Int]
+    var recorder_tags: List[Int]
+    var recorder_pools_need_compaction: Bool
+    var material_stages: List[MaterialStageInput]
+    var permeability_parameters: Dict[Int, Tuple[Int, String]]
+    var permeability_updates: List[PermeabilityUpdate]
+    var prescribed_pressures: List[PrescribedPressureInput]
+    var initial_state_active: Bool
+    var initial_state_reset: Optional[Bool]
+    var pending_contact_friction: Optional[Bool]
+    var pending_initialize: Bool
+    var previous_initialize: Bool
     var removed_nodes: List[Int]
     var removed_elements: List[Int]
     var pending_removed_nodes: List[Int]
     var pending_removed_elements: List[Int]
-    var region_tags: List[Int]
+    var regions: Dict[Int, Tuple[List[Int], List[Int]]]
     var rayleigh: RayleighInput
     var algorithm: SolverAttemptInput
     var load_control_has_run: Bool
-    var queried_analysis: Bool
+    var displacements: Dict[Tuple[Int, Int], Float64]
     var static_path_has_run: Bool
     var current_time: Float64
     var start_time: Optional[Float64]
+    var eigen_modes: Int
+    var eigen_standard: Bool
+    var eigen_initialized_transient: Bool
+    var modal_damping: List[Float64]
+    var modal_damping_modes: Int
+    var previous_pattern_tag: Int
     var steps: Int
     var has_system: Bool
     var system: String
@@ -39,20 +61,39 @@ struct AnalysisState:
     var max_iterations: Int
 
     def __init__(out self):
+        self.pending_samples = []
+        self.active_recorder_tags = []
+        self.recorder_tags = []
+        self.recorder_pools_need_compaction = False
+        self.material_stages = []
+        self.permeability_parameters = {}
+        self.permeability_updates = []
+        self.prescribed_pressures = []
+        self.initial_state_active = False
+        self.initial_state_reset = None
+        self.pending_contact_friction = None
+        self.pending_initialize = False
+        self.previous_initialize = False
         self.removed_nodes = []
         self.removed_elements = []
         self.pending_removed_nodes = []
         self.pending_removed_elements = []
-        self.region_tags = []
+        self.regions = {}
         self.rayleigh = RayleighInput()
         self.algorithm = SolverAttemptInput()
         self.algorithm.algorithm = "Newton"
         self.algorithm.algorithm_tag = analysis_algorithm_tag("Newton")
         self.load_control_has_run = False
-        self.queried_analysis = False
+        self.displacements = {}
         self.static_path_has_run = False
         self.current_time = 0.0
         self.start_time = None
+        self.eigen_modes = 0
+        self.eigen_standard = False
+        self.eigen_initialized_transient = False
+        self.modal_damping = []
+        self.modal_damping_modes = -1
+        self.previous_pattern_tag = -1
         self.steps = 0
         self.has_system = False
         self.system = "BandGeneral"

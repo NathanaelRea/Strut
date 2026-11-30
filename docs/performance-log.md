@@ -68,8 +68,22 @@ The mega-tall baseline here already has the model-build fix from the first row o
 | 2026-11-27 | Lazy session for every `--input-tcl` script, so batch and interactive scripts share one path. | Not built: it would change when Tcl commands observe solver results. | rejected |
 | 2026-11-29 | Embed Tcl 9 and submit the static truss model as typed `CaseInput` in the solver process. | Median end to end, Python → native: basic truss 39.89 → 6.67 ms, legacy example 2 39.53 → 6.68 ms, planar elastic truss 39.87 → 6.92 ms. OpenSees measured 6.90, 5.63, and 5.73 ms in the native pass. Bounds-checked build, 20 repeats and 3 warmups per engine. | kept |
 | 2026-11-29 | Extend the native Tcl builder to mixed-DOF topology and elastic beams. | Median end-to-end times for native Strut / OpenSees were 7.120 / 6.065 ms on RCFrame3, 7.112 / 7.449 ms on regression RCFrame3, and 7.010 / 6.087 ms on the 2D corotational elastic beam. Bounds-checked build, 20 runs and 3 warmups, default Strut threads, OpenSees BLAS pinned to one thread. | kept |
+| 2026-11-29 | Extend native batch Tcl to reconfigured analyses, retry chains, modal queries, staged recorders and domain updates. | Median end-to-end results for ten newly native cases are listed below. Bounds-checked build, 20 timed runs and three warmups per engine, default Strut threads, OpenSees BLAS pinned to one thread. | kept |
 
-Open: native Tcl covers 6 of 375 enabled direct-Tcl cases. All six match the full typed dump from the Python converter. The 369 fallbacks first stop at uniaxialMaterial (138), interactive or replay Tcl (107), nDMaterial (62), element (17), recorder (16), section (14), frictionModel (8), timeSeries (3), system (2), and eigen (1). Model declarations no longer appear as a first blocker.
+| Direct-Tcl case | Native Strut median (ms) | OpenSees median (ms) |
+| --- | ---: | ---: |
+| `strut_parity_analysis_algo_newton` | 10.895 | 10.060 |
+| `strut_parity_analysis_secant_newton_transient` | 7.531 | 5.796 |
+| `strut_parity_analysis_modal_damping_single_ratio` | 7.569 | 6.202 |
+| `strut_parity_geo_initial_state_wrapper` | 118.435 | 122.122 |
+| `strut_parity_geo_quadup_column` | 8.082 | 6.963 |
+| `strut_parity_geo_beam_contact2d_slide` | 8.091 | 6.222 |
+| `strut_shell_element_asdshellq4` | 7.582 | 7.132 |
+| `opensees_example_ex9_analyze_moment_curvature_2d` | 11.896 | 6.542 |
+| `opensees_source_verification_planar_truss_elastic_pp` | 7.561 | 5.994 |
+| `strut_parity_elem_flat_slider_2d_uniform` | 11.520 | 8.849 |
+
+Open: native Tcl covers all 268 batch cases in the 375 enabled direct-Tcl manifests, up from 82. The typed dumps match the Python converter byte for byte. The remaining 107 manifests use interactive Tcl or replay.
 
 ### Interactive Tcl scripts (`analyze` in a loop, queries between analyses)
 

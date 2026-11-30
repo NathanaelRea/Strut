@@ -47,13 +47,26 @@ regenerates `engine_api/debug.mojo`.
 
 ### Current batch scope
 
-The Tcl path can build 2D and 3D topology, including per-node DOF overrides,
-and lower 1D truss topology into the planar solver. The current analysis command
-subset produces one static LoadControl stage. A typed builder caller can
-populate its own `StageInput` values before model finalization. Native
-equalDOF and rigidDiaphragm currently require explicit Transformation
-constraints. The converter's Plain constraint promotion and flattening still
-use the Python fallback. The current typed element schema carries transform
+The batch Tcl frontend builds typed models with mixed node DOF counts and lowers
+1D trusses into the planar solver. Static and transient stages snapshot the
+analysis settings at each `analyze` call. Reconfiguration and `wipeAnalysis`
+can occur between calls. Adjacent equivalent stages merge using the converter's
+time, load, and recorder rules. Recognized Tcl failure branches become typed
+solver attempts, and displacement-controlled loops can supply an explicit
+displacement limit.
+
+Batch eigen queries can replay committed stages through the engine and return
+typed eigenvalues to Tcl. The planar batch eigen path follows the converter's
+initial-stiffness and mass condensation rules. `modalDamping` passes the requested
+ratios and mode count into the next transient stage. Recorder declarations can
+select a region and take effect at the current stage. The builder also stages
+material updates, permeability changes, initial-state resets, and load changes.
+
+The frontend supports the converter's restricted file operations for staged
+inputs, including case-insensitive path resolution and PEER motion aliases.
+The harness routes manifests marked interactive or replay to the Python driver.
+
+The current typed element schema carries transform
 type and orientation. The Python converter accepts a positional orientation
 in 3D and drops properties after that vector, including joint offsets. Its
 2D positional parser rejects an offset flag in the orientation position.
@@ -68,8 +81,10 @@ path also checks the source document before parsing to preserve the diagnostics
 for malformed input and options whose original spelling or presence is lost
 during parsing.
 
-
-The coverage run reports 155 native cases and 220 fallbacks. The 82 native
-batch cases match the Python converter's typed dumps, and the 73 native
-interactive cases match the Python runner's recorder and query files.
-Measurements are in the [performance log](performance-log.md#interactive-tcl-scripts-analyze-in-a-loop-queries-between-analyses).
+The enabled direct-Tcl corpus has COVERAGE_NATIVE native cases and COVERAGE_FALLBACK
+fallbacks under `uv run scripts/report_native_tcl.py --check --all-blockers`.
+Native batch cases match the Python converter's typed input byte for byte, and
+native interactive cases match the Python runner's recorder and query files.
+Measurements are in the performance log, under
+[start-up](performance-log.md#model-build-and-start-up) and
+[interactive scripts](performance-log.md#interactive-tcl-scripts-analyze-in-a-loop-queries-between-analyses).

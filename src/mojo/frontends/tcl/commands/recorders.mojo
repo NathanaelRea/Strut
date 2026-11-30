@@ -1,8 +1,9 @@
+from engine_api.builder.recorders import sample_displacement_recorders
 from tag_types import RecorderTypeTag
 from solver.run_case.input_types import RecorderInput
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.recorders import add_node_recorder, add_element_recorder, add_drift_recorder
-from ..arguments import Raw, Words, expect, require, word, number
+from ..arguments import Raw, Words, expect, require, word, number, integer
 
 
 def collect_ids(w: Words, var i: Int, n: Int) -> List[Int]:
@@ -100,11 +101,14 @@ def continuum_response(
 def handle(
     mut s: CaseBuilder, mut in_pattern: Bool, interp: Raw, command: String, n: Int, w: Words
 ) raises:
+    if command == "record":
+        require(n == 1, "record options")
+        sample_displacement_recorders(s)
+        return
     expect(n >= 2, "recorder type is required")
     var family = word(w, 1)
     if family in ["display", "plot", "plotDifferent"]:
         return
-    require(s.analysis_state.steps == 0, family + " recorder after analyze")
     var path = String("")
     var delta = 0.0
     var series = -1
@@ -135,6 +139,13 @@ def handle(
         elif flag == "-ele":
             elements = collect_ids(w, i, n)
             i += len(elements)
+        elif flag == "-region":
+            require(i < n, "recorder -region requires a tag")
+            var tag = integer(interp, w, i)
+            require(tag in s.analysis_state.regions, "unknown recorder region " + String(tag))
+            nodes = s.analysis_state.regions[tag][0].copy()
+            elements = s.analysis_state.regions[tag][1].copy()
+            i += 1
         elif flag == "-dof":
             dofs = collect_ids(w, i, n)
             i += len(dofs)

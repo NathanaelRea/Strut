@@ -5,6 +5,7 @@ from engine_api.builder.patterns_state import PlainDefinition, SeriesDefinition
 from solver.run_case.input_types import (
     PatternInput,
     PlainPatternInput,
+    PrescribedPressureInput,
     StageInput,
     SupportMotionInput,
     UniformExcitationInput,
@@ -18,9 +19,7 @@ def add_series(
     var times: Optional[List[Float64]] = None,
     generated: Bool = False,
 ) raises:
-    require_builder(
-        series.tag >= 0 and (self.analysis_state.steps == 0 or Bool(self.analysis_state.start_time))
-    )
+    require_builder(series.tag >= 0)
     var tag = series.tag
     if tag in self.patterns_state.series:
         require_builder(not generated and self.patterns_state.series[tag].generated)
@@ -89,7 +88,6 @@ def next_series_tag(self: CaseBuilder) -> Int:
 def add_plain_pattern(mut self: CaseBuilder, tag: Int, series: Int) raises:
     require_builder(tag >= 0 and series in self.patterns_state.series)
     require_builder(tag not in self.patterns_state.pattern_tags)
-    require_builder(self.analysis_state.steps == 0 or Bool(self.analysis_state.start_time))
     if self.input.pattern.has_pattern:
         require_builder(self.input.pattern.type_tag == PatternTypeTag.Plain)
         self.patterns_state.earlier_plain.append(
@@ -174,13 +172,36 @@ def add_uniform_excitation(
         and tag not in self.patterns_state.pattern_tags
         and series in self.patterns_state.series
         and 1 <= direction <= self.dofs
-        and (self.analysis_state.steps == 0 or Bool(self.analysis_state.start_time))
     )
-    if self.input.pattern.has_pattern:
-        if self.input.pattern.type_tag != PatternTypeTag.UniformExcitation:
-            raise Error("unsupported UniformExcitation combined with Plain patterns")
-        if self.dimension != 3 or self.dofs != 6:
-            raise Error("unsupported concurrent UniformExcitation outside 3D frames")
+    var coupled = has_coupled_soil(self)
+    if self.input.pattern.has_pattern and self.input.pattern.type_tag == PatternTypeTag.Plain:
+        var series = self.patterns_state.series[self.input.pattern.time_series].input
+        require_builder(len(self.input.pattern.sp_constraints) == 0)
+        if coupled:
+            require_builder(
+                len(self.input.loads) == 0 or series.type_tag == TimeSeriesTypeTag.Constant
+            )
+            for i in range(len(self.input.loads)):
+                self.input.loads[i].value *= series.factor
+            self.input.element_loads.clear()
+        else:
+            if series.type_tag == TimeSeriesTypeTag.Constant:
+                self.patterns_state.earlier_plain.append(
+                    PlainDefinition(
+                        self.patterns_state.active_plain_tag,
+                        self.input.pattern,
+                        self.input.loads.copy(),
+                        self.input.element_loads.copy(),
+                    )
+                )
+            self.input.loads.clear()
+            self.input.element_loads.clear()
+        self.input.pattern = PatternInput()
+        self.patterns_state.active_plain_tag = -1
+    elif self.input.pattern.has_pattern:
+        require_builder(self.input.pattern.type_tag == PatternTypeTag.UniformExcitation)
+        if not coupled and self.dimension != 3:
+            raise Error("unsupported concurrent UniformExcitation outside 3D and coupled soil")
     self.patterns_state.pattern_tags.append(tag)
     self.input.pattern.has_pattern = True
     self.input.pattern.type = "UniformExcitation"
@@ -188,11 +209,23 @@ def add_uniform_excitation(
     self.input.pattern.excitations.append(UniformExcitationInput(direction, series, velocity))
 
 
+def has_coupled_soil(self: CaseBuilder) -> Bool:
+    for element in self.input.elements:
+        if element.type in ["quadUP", "9_4_QuadUP", "SSPbrickUP"]:
+            return True
+    return False
+
+
 def remove_plain_pattern(mut self: CaseBuilder, tag: Int) raises:
     if self.patterns_state.has_support_pattern:
         raise Error("unsupported remove loadPattern with MultipleSupport")
     if self.input.pattern.type_tag == PatternTypeTag.UniformExcitation:
         raise Error("unsupported remove loadPattern on UniformExcitation")
+    self.patterns_state.removed_pattern = True
+    for i in range(len(self.patterns_state.pattern_tags)):
+        if self.patterns_state.pattern_tags[i] == tag:
+            _ = self.patterns_state.pattern_tags.pop(i)
+            break
     if tag == self.patterns_state.active_plain_tag and self.input.pattern.has_pattern:
         self.input.pattern = PatternInput()
         self.input.loads.clear()
@@ -214,19 +247,21 @@ def remove_plain_pattern(mut self: CaseBuilder, tag: Int) raises:
 
 
 def begin_multiple_support(mut self: CaseBuilder, tag: Int) raises:
-    require_builder(self.analysis_state.steps == 0 and not self.patterns_state.has_support_pattern)
-    for element in self.input.elements:
-        if element.type in ["quadUP", "9_4_QuadUP", "SSPbrickUP"]:
-            raise Error("unsupported MultipleSupport pore-pressure motions")
+    require_builder(tag not in self.patterns_state.pattern_tags)
+    if not has_coupled_soil(self):
+        require_builder(
+            self.analysis_state.steps == 0 and not self.patterns_state.has_support_pattern
+        )
+        self.patterns_state.has_support_pattern = True
     self.patterns_state.active_support = True
-    self.patterns_state.has_support_pattern = True
+    self.patterns_state.pressure_motions.clear()
     self.patterns_state.pattern_tags.append(tag)
 
 
 def end_pattern(mut self: CaseBuilder):
     if self.patterns_state.active_support:
         self.patterns_state.active_support = False
-        if not self.input.pattern.has_pattern:
+        if not self.input.pattern.has_pattern and not has_coupled_soil(self):
             self.patterns_state.removed_pattern = True
 
 
@@ -237,6 +272,23 @@ def add_ground_motion(
     for tag in [motion.time_series, motion.velocity_series, motion.acceleration_series]:
         if tag >= 0:
             require_builder(tag in self.patterns_state.series)
+    if has_coupled_soil(self):
+        require_builder(
+            motion.time_series < 0
+            and motion.velocity_series >= 0
+            and motion.acceleration_series < 0
+        )
+        var series = self.patterns_state.series[motion.velocity_series].input
+        require_builder(series.type_tag == TimeSeriesTypeTag.Constant)
+        var value = series.factor
+        var displacement = motion.factor * (0.5 * dt * value) if dt > 0.0 else 0.0
+        var acceleration = motion.factor * (2.0 * value / dt) if dt > 0.0 else 0.0
+        self.patterns_state.pressure_motions[id] = (
+            motion.factor * value,
+            displacement,
+            acceleration,
+        )
+        return
     if motion.velocity_series < 0 and motion.acceleration_series >= 0:
         motion.velocity_series = _sample_motion(self, motion.acceleration_series, dt, False)
     if motion.time_series < 0 and motion.velocity_series >= 0:
@@ -249,6 +301,23 @@ def add_ground_motion(
 
 
 def impose_ground_motion(mut self: CaseBuilder, node: Int, dof: Int, tag: Int) raises:
+    if has_coupled_soil(self):
+        require_builder(
+            self.patterns_state.active_support
+            and node in self.nodes
+            and dof == self.dimension + 1
+            and self.nodes[node].ndf == dof
+            and tag in self.patterns_state.pressure_motions
+        )
+        var (velocity, displacement, acceleration) = self.patterns_state.pressure_motions[tag]
+        var pressure = PrescribedPressureInput(node, dof, velocity, displacement, acceleration)
+        for i in range(len(self.analysis_state.prescribed_pressures)):
+            ref prior = self.analysis_state.prescribed_pressures[i]
+            if prior.node == node and prior.dof == dof:
+                prior = pressure
+                return
+        self.analysis_state.prescribed_pressures.append(pressure)
+        return
     require_builder(
         self.patterns_state.active_support
         and node in self.nodes

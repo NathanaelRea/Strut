@@ -591,7 +591,7 @@ checkTime .25
 
 
 @pytest.mark.parametrize("in_procedure", [False, True])
-def test_step_retry_requests_fallback(tmp_path, in_procedure):
+def test_step_retry_builds_solver_chain(tmp_path, in_procedure):
     script = """
 set status [analyze 2]
 if {$status != 0} {
@@ -612,13 +612,8 @@ analysis Static
         + script
     )
     solver = find_solver(ROOT)
-    result = subprocess.run(
-        [solver, "--input-tcl", entry, "--dump-case-input", tmp_path / "native.txt"],
-        capture_output=True,
-        text=True,
+    dump = tmp_path / "native.txt"
+    subprocess.run(
+        [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert result.returncode == 78
-    assert (
-        result.stderr
-        == "native Tcl fallback: analyze: unsupported analyze with a Tcl step retry\n"
-    )
+    assert_case_input_matches(solver, entry, dump)

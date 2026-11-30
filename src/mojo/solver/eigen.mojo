@@ -1,5 +1,6 @@
 from std.algorithm import vectorize
 from std.collections import List
+from std.ffi import external_call
 from std.math import atan2, cos, sin
 
 from solver.simd_contiguous import FLOAT64_SIMD_WIDTH
@@ -21,6 +22,7 @@ def jacobi_symmetric_eigen(
     mut eigenvectors: List[List[Float64]],
     max_sweeps: Int = 100,
     tol: Float64 = 1.0e-12,
+    legacy: Bool = False,
 ):
     var n = len(A)
     # Store eigenvectors as contiguous rows during the rotations.
@@ -61,15 +63,25 @@ def jacobi_symmetric_eigen(
                     p = i
                     q = j
                 j += 1
-        if max_off <= tol:
+        if max_off < tol or (not legacy and max_off == tol):
             break
 
         var app = A[p][p]
         var aqq = A[q][q]
         var apq = A[p][q]
         var phi = 0.5 * atan2(2.0 * apq, aqq - app)
-        var c = cos(phi)
-        var s = sin(phi)
+        var c: Float64
+        var s: Float64
+        if legacy:
+            # Python's batch converter calls the platform libm functions.
+            phi = 0.7853981633974483 if abs(app - aqq) < tol else (
+                0.5 * external_call["atan2", Float64](2.0 * apq, aqq - app)
+            )
+            c = external_call["cos", Float64](phi)
+            s = external_call["sin", Float64](phi)
+        else:
+            c = cos(phi)
+            s = sin(phi)
 
         for i in range(n):
             if i == p or i == q:

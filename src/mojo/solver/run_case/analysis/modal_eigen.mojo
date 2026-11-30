@@ -102,7 +102,7 @@ def _update_dense_row[
     vectorize[FLOAT64_SIMD_WIDTH](end - start, update)
 
 
-def _cholesky_factor_dense_spd(matrix: List[List[Float64]]) -> List[List[Float64]]:
+def _cholesky_factor_dense_spd(matrix: List[List[Float64]]) raises -> List[List[Float64]]:
     # Store L transposed so independent rows of a column update are contiguous.
     var n = len(matrix)
     var factor_t = _zero_dense_matrix(n, n)
@@ -113,7 +113,7 @@ def _cholesky_factor_dense_spd(matrix: List[List[Float64]]) -> List[List[Float64
     for k in range(n):
         var value = factor_t[k][k]
         if value <= 1.0e-18:
-            abort("modal_eigen matrix is not positive definite")
+            raise Error("modal_eigen matrix is not positive definite")
         var diagonal = sqrt(value)
         factor_t[k][k] = diagonal
         _divide_dense_row(factor_t[k], k + 1, diagonal)
@@ -290,7 +290,7 @@ def run_modal_eigen(
     finite_modes: Bool = False,
     standard: Bool = False,
     session_result: Optional[Pointer[SessionModes, MutUntrackedOrigin]] = None,
-) raises:
+) raises -> List[Float64]:
     var K = assemble_global_stiffness_typed(
         typed_nodes,
         typed_elements,
@@ -328,7 +328,7 @@ def run_modal_eigen(
 
     var free_count = len(free)
     if modal_num_modes > free_count:
-        abort("modal_eigen num_modes exceeds free dof count")
+        raise Error("modal_eigen num_modes exceeds free dof count")
 
     var K_ff = _zero_dense_matrix(free_count, free_count)
     for i in range(free_count):
@@ -389,7 +389,7 @@ def run_modal_eigen(
                 if M_ff[i][j] != 0.0:
                     has_mass = True
         if not has_mass:
-            abort("modal_eigen requires masses on free dofs")
+            raise Error("modal_eigen requires masses on free dofs")
         var matrix: List[List[Float64]]
         if reciprocal_eigenvalues:
             # Factor K instead of M so massless DOFs need no artificial mass.
@@ -435,7 +435,7 @@ def run_modal_eigen(
             for i in range(modal_num_modes):
                 var col = order[i]
                 if eigvals_raw[col] <= threshold:
-                    abort("modal_eigen num_modes exceeds the number of finite modes")
+                    raise Error("modal_eigen num_modes exceeds the number of finite modes")
                 eigvals_raw[col] = 1.0 / eigvals_raw[col]
 
     def mode_shape(mode_index: Int) {imm} -> List[Float64]:
@@ -471,6 +471,9 @@ def run_modal_eigen(
         for i in range(modal_num_modes):
             result.eigenvalues.append(eigvals_raw[order[i]])
             result.mode_shapes.append(mode_shape(i))
+    var values: List[Float64] = []
+    for i in range(modal_num_modes):
+        values.append(eigvals_raw[order[i]])
 
     var wrote_eigenvalues = False
     for r in range(len(recorders)):
@@ -519,3 +522,4 @@ def run_modal_eigen(
                     filename,
                     _format_values_line(values),
                 )
+    return values^

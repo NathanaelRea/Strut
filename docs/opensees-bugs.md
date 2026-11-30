@@ -88,3 +88,38 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect** Both legacy Tcl parsing paths select CBDI in two dimensions and use the regular force beam-column for the same spelling in three dimensions.
 - **Strut** Both Tcl front ends apply CBDI settings in two dimensions and lower the spatial spelling to `forceBeamColumn3d`.
 - **Cases** `strut_parity_elem_force_beam_cbdi` exercises the planar branch. The native element dump test compares both dimensions.
+
+## FullGenEigenSolver returns the smallest modes with `-findLargest`
+
+- **Source** `system_of_eqn/eigenSOE/FullGenEigenSolver.cpp:83,252–258,370–390`.
+- **Effect** The solver accepts `findSmallest` but always sorts eigenvalues in ascending order and selects from the beginning of that order.
+- **Strut** The batch Tcl front ends ignore `-findLargest` when a FullGenLapack alias selects this solver.
+- **Cases** The native batch eigen test exercises the flag combination. `strut_parity_analysis_modal_damping_single_ratio` uses FullGenLapack with its default ordering.
+
+## Legacy modalDamping can index past the available modes
+
+- **Source** `tcl/commands.cpp:8748–8759,8774–8783`.
+- **Effect** The command warns that it ignores excess factors but its assignment loop uses the argument count to index a vector sized to the mode count.
+- **Strut** Both batch Tcl front ends truncate excess factors to the available mode count.
+- **Cases** The native batch eigen test covers excess factors. No enabled recorder parity case using excess factors was identified.
+
+## SecantNewton ignores the bare `-initial` flag
+
+- **Source** `tcl/commands.cpp:3998–4039`.
+- **Effect** The option loop accepts `-initial` by skipping it. Both tangents keep their current settings unless changed through `-iterate` or `-increment`.
+- **Strut** Both batch Tcl front ends preserve the tangent settings when they encounter the bare flag.
+- **Cases** `strut_parity_analysis_secant_newton_static` and `strut_parity_analysis_secant_newton_transient` exercise the bare flag.
+
+## A BeamContact2D friction update applies to all ContactMaterial2D instances
+
+- **Source** `material/nD/UWmaterials/ContactMaterial2D.cpp:48,408–425,497`.
+- **Effect** Updating the friction flag on a selected element changes a static material flag. Other instances observe the same switch.
+- **Strut** Both batch Tcl front ends stage one domain-wide flag when the element selection intersects BeamContact2D.
+- **Cases** `strut_parity_geo_beam_contact2d_slide` and `strut_parity_geo_beam_contact2d_slide_displacement` exercise the staged update.
+
+## LoadControl ignores an incomplete adaptive argument list
+
+- **Source** `analysis/integrator/LoadControl.cpp:58–87`.
+- **Effect** The factory reads the iteration count and increment bounds only when all three arguments follow the initial increment. One or two trailing arguments leave the defaults in effect.
+- **Strut** Both batch Tcl front ends preserve the fixed increment for an incomplete list of positional adaptive arguments.
+- **Cases** `opensees_source_example_8_1` and the focused native batch analysis test exercise the partial form.
