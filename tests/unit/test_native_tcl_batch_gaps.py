@@ -17,6 +17,9 @@ from solver_runner import find_solver
     [
         "analyze 2",
         "integrator LoadControl 0.125\nanalyze 2",
+        "integrator LoadControl 0.125 7\nanalyze 2",
+        "mass 2 1 2 3\nanalyze 2",
+        "remove loadPattern 1\npattern Plain 1 1 {load 2 0 -2 0}\nanalyze 2",
         "algorithm ModifiedNewton\nanalyze 2",
         "algorithm NewtonHallM .15 -exp .25\nanalyze 2",
         "algorithm SecantNewton -initial -iterate current -cutOut 1.15 .15\nanalyze 2",

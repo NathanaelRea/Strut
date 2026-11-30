@@ -755,13 +755,24 @@ def _static_integrator(interp: Raw, n: Int, w: Words, kind: String) raises -> An
             kind == "MinUnbalDispNorm" and n >= 4 and word(w, n - 1) in ["-det", "-determinant"]
         )
         var end = n - Int(determinant)
-        require(end == 6 or (end == 3 and not determinant), kind + " integrator form")
+        if kind == "LoadControl":
+            expect(end >= 3, "LoadControl requires a load increment")
+            for i in range(3, end):
+                var option = word(w, i)
+                if option.startswith("-") and option.byte_length() > 1:
+                    var letter = Int(option.as_bytes()[1])
+                    require(
+                        not (65 <= letter <= 90 or 97 <= letter <= 122),
+                        "LoadControl option " + option,
+                    )
+        else:
+            require(end == 6 or (end == 3 and not determinant), kind + " integrator form")
         input.integrator_step = number(interp, w, 2)
         expect(isfinite(input.integrator_step), kind + " requires a finite step")
         input.has_integrator_step = True
         input.integrator_min_step = input.integrator_step
         input.integrator_max_step = input.integrator_step
-        if end == 6:
+        if end >= 6:
             input.integrator_num_iter = integer(interp, w, 3)
             input.has_integrator_num_iter = True
             input.integrator_min_step = number(interp, w, 4)

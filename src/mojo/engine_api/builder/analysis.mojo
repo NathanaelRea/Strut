@@ -20,6 +20,7 @@ from tag_types import (
 )
 from engine_api.case_builder import CaseBuilder, require_builder
 from engine_api.builder.patterns import finish_series, stage_plain_patterns
+from tag_types import TimeSeriesTypeTag
 from solver.run_case.input_types import PatternInput
 
 
@@ -79,7 +80,12 @@ def analyze(
         if integrator_tag == IntegratorTypeTag.LoadControl:
             stage.resume_load_control = self.analysis_state.load_control_has_run
         else:
-            require_builder(len(self.patterns_state.earlier_plain) == 0)
+            for i in range(len(self.patterns_state.earlier_plain)):
+                ref prior = self.patterns_state.earlier_plain[i]
+                require_builder(
+                    self.patterns_state.series[prior.pattern.time_series].input.type_tag
+                    == TimeSeriesTypeTag.Constant
+                )
             require_builder(
                 self.input.analysis.constraints_tag != ConstraintHandlerTag.Penalty
                 or integrator_tag == IntegratorTypeTag.DisplacementControl
@@ -169,6 +175,14 @@ def analyze(
     stage.analysis_solver_chain_pool.append(attempt)
     for retry in retries:
         stage.analysis_solver_chain_pool.append(retry)
+    if len(self.analysis_state.prescribed_pressures) > 0:
+        require_builder(
+            self.analysis_state.transient_analysis
+            and stage.analysis.constraints_tag == ConstraintHandlerTag.Transformation
+        )
+        stage.prescribed_pressures = self.analysis_state.prescribed_pressures.copy()
+        stage.analysis.type = "transient_nonlinear"
+        stage.analysis.type_tag = AnalysisTypeTag.TransientNonlinear
     stage.sample_before = self.analysis_state.pending_samples.copy()
     stage.material_stages = self.analysis_state.material_stages.copy()
     stage.permeability_updates = self.analysis_state.permeability_updates.copy()

@@ -29,6 +29,7 @@ struct PatternsState:
     var active_support: Bool
     var has_support_pattern: Bool
     var ground_motions: Dict[Int, SupportMotionInput]
+    var pressure_motions: Dict[Int, Tuple[Float64, Float64, Float64]]
     var imposed_motions: List[SupportMotionInput]
     var active_plain_tag: Int
     var removed_pattern: Bool
@@ -41,6 +42,7 @@ struct PatternsState:
         self.active_support = False
         self.has_support_pattern = False
         self.ground_motions = {}
+        self.pressure_motions = {}
         self.imposed_motions = []
         self.active_plain_tag = -1
         self.removed_pattern = False

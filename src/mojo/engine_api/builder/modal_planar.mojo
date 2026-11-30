@@ -1,5 +1,6 @@
 from std.math import atan2, cos, hypot, sin, sqrt
 from engine_api.case_builder import CaseBuilder, require_builder
+from solver.run_case.input_types import SectionInput
 from solver.eigen import jacobi_symmetric_eigen
 
 
@@ -64,10 +65,80 @@ def initial_modulus(self: CaseBuilder, tag: Int) raises -> Float64:
                 return material.E0
             if material.type in ["Concrete01", "Concrete02"] and material.epsc0 != 0.0:
                 return abs(2.0 * material.fpc / material.epsc0)
+            if material.type == "Bilin":
+                var model = material.direct_uniaxial_def.bilin
+                return model.Ke0 * (1.0 + model.nFactor)
+            if material.type == "ModIMKPeakOriented":
+                var model = material.direct_uniaxial_def.imk_peak
+                return model.stiffness * (1.0 + model.n_factor)
+            if material.type == "Hysteretic":
+                var backbone = material.direct_uniaxial_def.hysteretic.positive
+                return backbone.force1 / backbone.strain1
+            if material.type in ["IMKBilin", "IMKPinching", "ElasticBilin"]:
+                return material.direct_uniaxial_def.p0
             if material.type == "ViscousDamper":
                 return 0.0
             break
     raise Error("unsupported material for planar eigen stiffness")
+
+
+def section_rigidity(self: CaseBuilder, section: SectionInput) raises -> Tuple[Float64, Float64]:
+    if section.type == "ElasticSection2d":
+        return (section.E * section.A, section.E * section.I)
+    if section.type == "AggregatorSection2d" and section.base_section < 0:
+        return (
+            initial_modulus(self, section.axial_material),
+            initial_modulus(self, section.flexural_material),
+        )
+    require_builder(section.type == "FiberSection2d")
+    var ea = 0.0
+    var ei = 0.0
+    for i in range(section.fiber_patch_count):
+        var patch = self.input.fiber_patches[section.fiber_patch_offset + i]
+        var modulus = initial_modulus(self, patch.material)
+        var ny = max(1, patch.num_subdiv_y)
+        var nz = max(1, patch.num_subdiv_z)
+        if patch.type == "rect":
+            var dy = (patch.y_j - patch.y_i) / Float64(ny)
+            var dz = (patch.z_j - patch.z_i) / Float64(nz)
+            var rigidity = modulus * abs(dy * dz)
+            for j in range(ny):
+                var y = patch.y_i + (Float64(j) + 0.5) * dy
+                for _ in range(nz):
+                    ea += rigidity
+                    ei += rigidity * y * y
+        else:
+            require_builder(patch.type in ["quad", "quadr"])
+            var ys = [patch.y_i, patch.y_j, patch.y_k, patch.y_l]
+            var zs = [patch.z_i, patch.z_j, patch.z_k, patch.z_l]
+            var area = 0.0
+            for j in range(4):
+                var next = (j + 1) % 4
+                area += ys[j] * zs[next] - ys[next] * zs[j]
+            var rigidity = modulus * (abs(0.5 * area) / Float64(ny * nz))
+            for j in range(ny):
+                var u = (Float64(j) + 0.5) / Float64(ny)
+                for k in range(nz):
+                    var v = (Float64(k) + 0.5) / Float64(nz)
+                    var y = (
+                        (1.0 - u) * (1.0 - v) * ys[0]
+                        + u * (1.0 - v) * ys[1]
+                        + u * v * ys[2]
+                        + (1.0 - u) * v * ys[3]
+                    )
+                    ea += rigidity
+                    ei += rigidity * y * y
+    for i in range(section.fiber_layer_count):
+        var layer = self.input.fiber_layers[section.fiber_layer_offset + i]
+        require_builder(layer.type == "straight")
+        var rigidity = initial_modulus(self, layer.material) * layer.bar_area
+        var bars = max(1, layer.num_bars)
+        for j in range(bars):
+            var fraction = 0.5 if bars == 1 else Float64(j) / Float64(bars - 1)
+            var y = layer.y_start + fraction * (layer.y_end - layer.y_start)
+            ea += rigidity
+            ei += rigidity * y * y
+    return (ea, ei)
 
 
 def planar_modes(self: CaseBuilder, modes: Int, largest: Bool) raises -> List[Float64]:
@@ -176,9 +247,9 @@ def planar_modes(self: CaseBuilder, modes: Int, largest: Bool) raises -> List[Fl
             var ei = 0.0
             for section in self.input.sections:
                 if section.id == element.section:
-                    require_builder(section.type == "ElasticSection2d")
-                    ea = section.E * section.A
-                    ei = section.E * section.I
+                    var rigidity = section_rigidity(self, section)
+                    ea = rigidity[0]
+                    ei = rigidity[1]
                     break
             require_builder(ea != 0.0)
             var axial = ea / length
