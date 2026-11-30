@@ -627,10 +627,6 @@ def _direct_tcl_case_spec(manifest_path: Path) -> CaseSpec:
     )
 
 
-def _direct_case_root(case: CaseSpec) -> Path:
-    return _case_metadata_path(case).parent
-
-
 def _reference_output_path(reference_dir: Path, raw_path: str) -> Optional[Path]:
     path = Path(raw_path)
     current = reference_dir
@@ -1184,14 +1180,6 @@ def _compute_only_solver_input(case_data: dict, source: Path, output: Path) -> P
         stage.pop("sample_before", None)
     _absolutize_time_series_paths(case_data, source)
     return _write_solver_input_json(case_data, output)
-
-
-def _prepare_case_json_for_solver(case_json: Path, output_path: Path) -> Path:
-    case_data = _load_case_metadata(case_json)
-    _absolutize_time_series_paths(case_data, case_json)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(json.dumps(case_data, indent=2) + "\n", encoding="utf-8")
-    return output_path
 
 
 def _case_free_dofs(case_data: dict) -> Optional[int]:

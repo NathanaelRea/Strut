@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import importlib.util
-import json
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -229,91 +227,32 @@ def test_implementations_include_all_supported_uniaxial_materials():
     }
 
 
-def test_build_default_material_case_merges_and_deduplicates_materials(
-    monkeypatch, tmp_path: Path
+def test_default_material_comparison_passes_json_and_staged_tcl_to_binary(
+    monkeypatch, tmp_path
 ):
-    base_case = tmp_path / "base.json"
-    base_case.write_text(
-        json.dumps(
-            {
-                "metadata": {"name": "base"},
-                "materials": [],
-                "nodes": [],
-                "elements": [],
-                "constraints": [],
-                "loads": [],
-                "recorders": [],
-                "analysis": {"type": "static_linear"},
-            }
-        ),
-        encoding="utf-8",
-    )
-    steel_case = tmp_path / "steel.json"
-    steel_case.write_text(
-        json.dumps(
-            {
-                "materials": [
-                    {
-                        "id": 10,
-                        "type": "Steel01",
-                        "params": {"Fy": 50.0, "E0": 200.0, "b": 0.01},
-                    },
-                    {"id": 11, "type": "Elastic", "params": {"E": 300.0}},
-                ]
-            }
-        ),
-        encoding="utf-8",
-    )
-    concrete_case = tmp_path / "concrete.json"
-    concrete_case.write_text(
-        json.dumps(
-            {
-                "materials": [
-                    {
-                        "id": 20,
-                        "type": "Concrete01",
-                        "params": {
-                            "fpc": -6.0,
-                            "epsc0": -0.002,
-                            "fpcu": -5.0,
-                            "epscu": -0.006,
-                        },
-                    },
-                    {"id": 21, "type": "Elastic", "params": {"E": 300.0}},
-                ]
-            }
-        ),
-        encoding="utf-8",
-    )
+    base = tmp_path / "base.json"
+    tcl_manifest = tmp_path / "direct_tcl_case.json"
+    staged = tmp_path / "model.tcl"
+    binary = tmp_path / "material_compare_micro"
 
     monkeypatch.setattr(
-        run_material_compare,
-        "DEFAULT_MATERIAL_COVERAGE_CASES",
-        ("base", "steel", "concrete"),
+        run_material_compare, "DEFAULT_MATERIAL_COVERAGE_CASES", [base, tcl_manifest]
     )
+    monkeypatch.setattr(run_material_compare, "resolve_case_input", lambda path: path)
     monkeypatch.setattr(
         run_material_compare,
-        "resolve_case_input",
-        lambda raw: {"base": base_case, "steel": steel_case, "concrete": concrete_case}[
-            raw
-        ],
+        "stage_case_input",
+        lambda path: (staged if path == tcl_manifest else path, []),
     )
-    monkeypatch.setattr(
-        run_material_compare,
-        "prepare_case_json",
-        lambda path: (path, []),
-    )
+    monkeypatch.setattr(run_material_compare, "build_mojo_binary", lambda *_: binary)
+    monkeypatch.setattr(run_material_compare, "_summarize", lambda _: [])
+    monkeypatch.setattr(run_material_compare, "_print_summary", lambda _: None)
+    monkeypatch.setattr(sys, "argv", ["run_material_compare.py"])
 
-    case_json, temp_roots = run_material_compare._build_default_material_case()
-    try:
-        data = json.loads(case_json.read_text(encoding="utf-8"))
-    finally:
-        for root in temp_roots:
-            shutil.rmtree(root, ignore_errors=True)
+    def run_binary(path, inputs, *_):
+        assert path == binary
+        assert inputs == [base, staged]
+        return []
 
-    assert [material["type"] for material in data["materials"]] == [
-        "Steel01",
-        "Elastic",
-        "Concrete01",
-    ]
-    assert [material["id"] for material in data["materials"]] == [1, 2, 3]
+    monkeypatch.setattr(run_material_compare, "_run_binary", run_binary)
+    run_material_compare.main()

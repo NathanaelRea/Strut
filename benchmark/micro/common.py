@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-import json
 import shutil
 import sys
 import tempfile
@@ -14,7 +13,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import direct_tcl_support
-from compare_case import _load_direct_tcl_case_data
+from build_mojo_solver import tcl_link_args
 from mojo_tool_build import ensure_built
 
 
@@ -37,17 +36,23 @@ def resolve_case_input(case_arg: str) -> Path:
     return path
 
 
-def prepare_case_json(case_path: Path) -> tuple[Path, list[Path]]:
-    if case_path.suffix == ".json" and case_path.name != "direct_tcl_case.json":
+def stage_case_input(case_path: Path) -> tuple[Path, list[Path]]:
+    if case_path.name != "direct_tcl_case.json":
         return case_path, []
 
-    entry_tcl = direct_tcl_support.resolve_entry_tcl_from_manifest(case_path, REPO_ROOT)
-    case_root = case_path.parent
-    case_data = _load_direct_tcl_case_data(entry_tcl, REPO_ROOT, case_root, case_path)
-    mirror_root = Path(tempfile.mkdtemp(prefix="strut_microbench_case_"))
-    json_path = mirror_root / "case.json"
-    json_path.write_text(json.dumps(case_data, indent=2) + "\n", encoding="utf-8")
-    return json_path, [mirror_root]
+    source = direct_tcl_support.resolve_entry_tcl_from_manifest(case_path, REPO_ROOT)
+    temporary = Path(tempfile.mkdtemp(prefix="strut_microbench_case_"))
+    try:
+        entry, _ = direct_tcl_support.prepare_direct_tcl_entry(
+            source,
+            direct_tcl_support.resolve_direct_tcl_source_files(source, case_path),
+            temporary,
+            manifest_path=case_path,
+        )
+    except BaseException:
+        shutil.rmtree(temporary, ignore_errors=True)
+        raise
+    return entry, [temporary]
 
 
 def build_mojo_binary(source_name: str, binary_name: str) -> Path:
@@ -56,10 +61,12 @@ def build_mojo_binary(source_name: str, binary_name: str) -> Path:
         raise SystemExit("uv executable not found on PATH")
 
     bin_path = REPO_ROOT / "build" / "strut" / binary_name
-    src_roots = [
-        REPO_ROOT / "src" / "mojo" / source_name,
-        REPO_ROOT / "src" / "mojo" / "sections",
-        REPO_ROOT / "src" / "mojo" / "materials",
-        REPO_ROOT / "src" / "mojo" / "solver",
-    ]
-    return ensure_built(uv, src_roots[0], bin_path, src_roots, cwd=REPO_ROOT)
+    source_root = REPO_ROOT / "src/mojo"
+    return ensure_built(
+        uv,
+        source_root / source_name,
+        bin_path,
+        [source_root, SCRIPTS_DIR / "build_mojo_solver.py"],
+        extra_args=tuple(tcl_link_args()),
+        cwd=REPO_ROOT,
+    )

@@ -47,32 +47,16 @@ REPO_ROOT = SCRIPT_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-MEGATALL_CASE = "opensees_megatall_building_model1_dynamiccpu"
+from build_megatall_benchmark_case import load_megatall_case
+from heavy_lock import heavy_job
+
 ELEVATION_TOLERANCE = 1.0e-6
 ALL_DOFS = [1, 2, 3, 4, 5, 6]
 
 
-def convert_megatall() -> dict:
-    """Convert the installed mega-tall fixture the way the harness does.
-
-    Always converts, so a slice can never come from a copy that predates the
-    current fixture or converter. It takes about three seconds.
-    """
-    import run_benchmarks
-
-    case = run_benchmarks.resolve_case_from_name(
-        REPO_ROOT / "tests" / "validation", MEGATALL_CASE
-    )
-    if case is None:
-        raise SystemExit("mega-tall validation case not found")
-    return run_benchmarks._ensure_direct_tcl_case_artifacts(
-        case, REPO_ROOT, None, False, require_parser_check=False
-    )
-
-
 def load_source(path: Path | None) -> dict:
     if path is None:
-        return convert_megatall()
+        return load_megatall_case()
     if not path.is_file():
         raise SystemExit(f"source case not found: {path}")
     return json.loads(path.read_text(encoding="utf-8"))
@@ -322,7 +306,7 @@ def main() -> int:
         "--write-source",
         type=Path,
         default=None,
-        help="Only convert the fixture and write it here, for reuse with --source.",
+        help="Export the native fixture as JSON for reuse with --source.",
     )
     parser.add_argument("--z-min", type=float, default=None)
     parser.add_argument("--z-max", type=float, default=None)
@@ -344,7 +328,7 @@ def main() -> int:
     args = parser.parse_args()
     if args.write_source is not None:
         args.write_source.parent.mkdir(parents=True, exist_ok=True)
-        args.write_source.write_text(json.dumps(convert_megatall()), encoding="utf-8")
+        args.write_source.write_text(json.dumps(load_megatall_case()), encoding="utf-8")
         print(f"Wrote {args.write_source}")
         return 0
     if args.z_min is None or args.z_max is None:
@@ -395,4 +379,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    with heavy_job("build mega-tall slice"):
+        raise SystemExit(main())
