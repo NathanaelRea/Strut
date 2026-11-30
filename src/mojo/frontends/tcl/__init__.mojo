@@ -215,6 +215,9 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
         ],
     )
     register_family(interp, context, callback[recorders], ["recorder"])
+    register_family(
+        interp, context, callback[unsupported], ["eleForce", "eleResponse", "nodeAccel", "nodeVel"]
+    )
     var setup = """
         proc unknown {name args} {
             return -code error [format {invalid command name "%s"} $name]

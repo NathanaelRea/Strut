@@ -6,6 +6,8 @@ The Tcl front end in `src/mojo/frontends/tcl` embeds Tcl 9 and translates Tcl ob
 
 The staged dispatcher consumes typed session commands. The stdio adapter translates the existing Python runner's requests, including compact repeats, and preserves its line and binary replies. For in-process callers, `CaseSession` starts a solver worker and exchanges typed commands and responses with it. The worker keeps the analysis continuation on its own stack. A compatible repeat can continue inside the same static or transient driver with its workspaces, matrix structure, and factors still available. The caller waits synchronously for a committed result and can use Tcl or another interpreter on its original thread. Closing the domain joins the worker before its state is released.
 
+The standalone Tcl session driver opens a domain on its first static LoadControl analysis. It keeps the Tcl interpreter alive across analyses and wipes, and it records query results and finished-domain recorder data in the live replay layout. Convertible batch scripts still use the batch builder and its typed input dump. The session driver currently supports completed-domain recorder output. Live recorder reads, domain replay mode, and model changes after the session opens still require Python routing.
+
 Build with a uv-managed Python distribution that bundles Tcl 9. The build finds the shared library and its init scripts in the managed installation. At runtime, `TCL_LIBRARY` can point to a different Tcl 9 script library. Pass `--without-tcl` to `scripts/build_mojo_solver.py` to build the JSON-only binary `build/strut/strut_json`.
 
 ## Port a Tcl command family
