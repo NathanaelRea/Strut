@@ -40,13 +40,24 @@ def output_stem(path: String) -> String:
 
 
 def solid_points(kind: String) -> Int:
-    if kind in ["SSPbrick", "SSPbrickUP", "SSPquad", "SSPquadUP"]:
+    if kind in ["SSPbrick", "SSPbrickUP", "SSPquad", "SSPquadUP", "FourNodeTetrahedron"]:
         return 1
-    if kind in ["stdBrick", "bbarBrick"]:
+    if kind in ["stdBrick", "bbarBrick", "brickUP", "bbarBrickUP"]:
         return 8
     if kind in ["quad8n", "quad9n", "9_4_QuadUP"]:
         return 9
-    if kind in ["enhancedQuad", "bbarQuad", "quad3d", "fourNodeQuad", "quad", "quadUP"]:
+    if kind == "20_8_BrickUP":
+        return 27
+    if kind in [
+        "enhancedQuad",
+        "bbarQuad",
+        "quad3d",
+        "fourNodeQuad",
+        "quad",
+        "quadUP",
+        "bbarQuadUP",
+        "TenNodeTetrahedron",
+    ]:
         return 4
     return 0
 
@@ -363,6 +374,8 @@ def handle(
     require(family in ["Element", "EnvelopeElement"], "recorder type " + family)
     var selected: List[Int] = []
     var kinds: List[String] = []
+    var all_surface_contact = True
+    var all_pile_toe = True
     var all_contact = True
     var all_asd_contact = True
     var all_beam_column_joint = True
@@ -379,6 +392,11 @@ def handle(
                 selected.append(id)
                 kinds.append(element.type)
                 all_contact = all_contact and element.type == "BeamContact2D"
+                all_surface_contact = all_surface_contact and element.type in [
+                    "zeroLengthContactNTS2D",
+                    "zeroLengthInterface2D",
+                ]
+                all_pile_toe = all_pile_toe and element.type == "PileToe3D"
                 all_asd_contact = all_asd_contact and element.type == "zeroLengthContactASDimplex"
                 all_beam_column_joint = all_beam_column_joint and element.type == "beamColumnJoint"
                 all_joint2d = all_joint2d and element.type == "Joint2D"
@@ -444,6 +462,15 @@ def handle(
                 rec.type_tag = RecorderTypeTag.ContactScalarForce
             else:
                 rec.type_tag = RecorderTypeTag.ContactPrimaryForce
+        elif len(selected) > 0 and all_pile_toe and response in ["reaction", "reactions"]:
+            rec.type_tag = RecorderTypeTag.ElementForce
+        elif (
+            len(selected) > 0
+            and all_surface_contact
+            and response in ["pressure", "gap", "stiff", "stiffness", "localForce", "localForces"]
+        ):
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+            rec.local_element_response = response
         elif response in ["force", "forces", "globalForce", "globalForces"]:
             rec.type_tag = RecorderTypeTag.ElementForce
         elif any_multi_fp:

@@ -26,11 +26,12 @@ def handle(
     elif command == "parameter":
         require(n == 5 and word(w, 2) == "element", "parameter argument form")
         var name = word(w, 4)
-        require(name in ["hPerm", "vPerm"], "parameter " + name)
-        var tag = integer(interp, w, 1)
-        define_permeability_parameter(
-            s, tag, integer(interp, w, 3), "x" if name == "hPerm" else "y"
+        require(
+            name in ["hPerm", "vPerm", "xPerm", "yPerm", "zPerm", "pressure", "rho"],
+            "parameter " + name,
         )
+        var tag = integer(interp, w, 1)
+        define_permeability_parameter(s, tag, integer(interp, w, 3), name)
         result(interp, String(tag))
     elif command == "updateParameter":
         require(n == 3, "updateParameter argument form")

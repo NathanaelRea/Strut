@@ -1,3 +1,5 @@
+from std.utils import StaticTuple
+from .contact_elements import contact_element, pile_toe
 from .beam_integration import define_hinge_integration, define_user_hinge
 from engine_api.builder.beam_integration import hinge_quadrature
 from .joint2d import damage_model, joint2d
@@ -65,7 +67,27 @@ def handle(
         if kind in ["zeroLength", "zeroLengthSection", "CoupledZeroLength", "twoNodeLink"]:
             link(s, interp, n, w, kind)
             return
-        if kind in ["SSPbrickUP", "quadUP", "9_4_QuadUP"]:
+        if kind == "mixedQuad":
+            kind = "bbarQuad"
+        if kind in ["ElasticTimoshenkoBeam", "elasticTimoshenkoBeam"]:
+            timoshenko_beam(s, interp, n, w)
+            return
+        if kind in [
+            "zeroLengthContact2D",
+            "zeroLengthContact3D",
+            "zeroLengthContactNTS2D",
+            "zeroLengthInterface2D",
+        ]:
+            require(n >= 3, kind + " element tag")
+            contact_element(s, interp, n, w, kind)
+            return
+        if kind in ["PileToe3D", "PileToe3d"]:
+            pile_toe(s, interp, n, w)
+            return
+        if kind in ["brickUP", "bbarBrickUP", "20_8_BrickUP"]:
+            brick_up(s, interp, n, w, kind)
+            return
+        if kind in ["SSPbrickUP", "quadUP", "9_4_QuadUP", "bbarQuadUP"]:
             soil(s, interp, n, w, kind)
             return
         if kind in ["SSPquadUP", "SSPQuadUP"]:
@@ -441,6 +463,12 @@ def solid_properties(
             element.quad_body_x = number(interp, w, start + 1)
             element.quad_body_y = number(interp, w, start + 2)
             element.continuum_body_z = number(interp, w, start + 3)
+    elif kind in ["FourNodeTetrahedron", "TenNodeTetrahedron"]:
+        require(options in [1, 2, 3, 4], kind + " material or load form")
+        element.material = integer(interp, w, start)
+        element.quad_body_x = optional_number(interp, w, n, start + 1, 0.0)
+        element.quad_body_y = optional_number(interp, w, n, start + 2, 0.0)
+        element.continuum_body_z = optional_number(interp, w, n, start + 3, 0.0)
     elif kind == "bbarQuad":
         require(options in [1, 2], kind + " thickness/material form")
         element.material = integer(interp, w, n - 1)
@@ -1315,3 +1343,102 @@ def block(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, spatial: Bool) rais
             order.append(point)
         points[point] = doubles(interp, coordinates[1], i + 1, i + row)
     add_block(s, element, points^, order, (nx, ny, nz), first_node, first_element, count)
+
+
+def brick_up(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, kind: String) raises:
+    var count = 20 if kind == "20_8_BrickUP" else 8
+    var start = 3 + count
+    var end = start + 6
+    require(n >= end, kind + " arguments")
+    var element = ElementInput()
+    element.id = integer(interp, w, 2)
+    element.type = kind
+    var nodes = integers(interp, w, 3, start)
+    set_element_nodes(s, element, nodes)
+    if count == 8:
+        element.solid_extra_nodes = None
+        for i in range(4, count):
+            element.extra_nodes[i - 4] = nodes[i]
+    element.material = integer(interp, w, start)
+    element.up_bulk = number(interp, w, start + 1)
+    element.quad_density = number(interp, w, start + 2)
+    element.up_perm_x = number(interp, w, start + 3)
+    element.up_perm_y = number(interp, w, start + 4)
+    element.up_perm_z = number(interp, w, start + 5)
+    var body = StaticTuple[Float64, 3](fill=0.0)
+    var axis = 0
+    for i in range(end, n):
+        if word(w, i) == "-lumped":
+            require(count == 8, kind + " lumped mass")
+            element.up_lumped_mass = True
+        else:
+            require(axis < 3, kind + " body acceleration form")
+            body[axis] = number(interp, w, i)
+            axis += 1
+    element.quad_body_x = body[0]
+    element.quad_body_y = body[1]
+    element.up_body_z = body[2]
+    append_element(s, element^)
+
+
+def timoshenko_beam(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:
+    var spatial = s.dimension == 3
+    require(s.dimension in [2, 3] and n >= 7, "ElasticTimoshenkoBeam argument form")
+    var suffix = "3d" if spatial else "2d"
+    var section_type = "ElasticSection" + suffix
+    var start = 5
+    while start < n and word(w, start) not in ["-mass", "-cMass", "-geomNonlinear"]:
+        start += 1
+    var section = SectionInput()
+    section.type = section_type
+    if start == 7:
+        var section_tag = integer(interp, w, 5)
+        var found = False
+        for candidate in s.input.sections:
+            if candidate.id == section_tag:
+                require(candidate.type == section_type, "ElasticTimoshenkoBeam section type")
+                section = candidate.copy()
+                found = True
+                break
+        expect(found, "ElasticTimoshenkoBeam section not found")
+        if section.G == 0.0:
+            section.G = 1.0
+        if section.shear_rigidity_y == 0.0:
+            section.shear_rigidity_y = section.G * section.A
+        if spatial and section.shear_rigidity_z == 0.0:
+            section.shear_rigidity_z = section.G * section.A
+    else:
+        require(start == (14 if spatial else 11), "ElasticTimoshenkoBeam property form")
+        section.E = number(interp, w, 5)
+        section.G = number(interp, w, 6)
+        section.A = number(interp, w, 7)
+        if spatial:
+            section.J = number(interp, w, 8)
+            section.Iy = number(interp, w, 9)
+            section.Iz = number(interp, w, 10)
+            section.shear_rigidity_y = section.G * number(interp, w, 11)
+            section.shear_rigidity_z = section.G * number(interp, w, 12)
+        else:
+            section.I = number(interp, w, 8)
+            section.shear_rigidity_y = section.G * number(interp, w, 9)
+    var element = ElementInput()
+    element.type = "elasticBeamColumn" + suffix
+    element.id = integer(interp, w, 2)
+    set_element_nodes(s, element, integers(interp, w, 3, 5))
+    apply_beam_transform(s, element, integer(interp, w, start - 1))
+    section.timoshenko = True
+    while start < n:
+        var option = word(w, start)
+        if option == "-geomNonlinear":
+            section.timoshenko_geom_nonlinear = True
+        elif option == "-mass":
+            expect(start + 1 < n, "ElasticTimoshenkoBeam -mass expects a value")
+            start += 1
+            element.rho = number(interp, w, start)
+        elif option == "-cMass":
+            element.use_cmass = True
+        else:
+            require(False, "ElasticTimoshenkoBeam option " + option)
+        start += 1
+    element.section = add_hinge_section(s, section^)
+    append_element(s, element^)

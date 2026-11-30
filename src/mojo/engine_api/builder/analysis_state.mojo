@@ -3,6 +3,7 @@ from solver.run_case.input_types import (
     RayleighInput,
     MaterialStageInput,
     PermeabilityUpdate,
+    ElementParameterUpdate,
     PrescribedPressureInput,
     SolverAttemptInput,
     analysis_algorithm_tag,
@@ -18,6 +19,7 @@ struct AnalysisState:
     var material_stages: List[MaterialStageInput]
     var permeability_parameters: Dict[Int, Tuple[Int, String]]
     var permeability_updates: List[PermeabilityUpdate]
+    var quad_up_parameter_updates: List[ElementParameterUpdate]
     var prescribed_pressures: List[PrescribedPressureInput]
     var initial_state_active: Bool
     var initial_state_reset: Optional[Bool]
@@ -68,6 +70,7 @@ struct AnalysisState:
         self.material_stages = []
         self.permeability_parameters = {}
         self.permeability_updates = []
+        self.quad_up_parameter_updates = []
         self.prescribed_pressures = []
         self.initial_state_active = False
         self.initial_state_reset = None
