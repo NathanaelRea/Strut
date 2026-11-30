@@ -1,4 +1,5 @@
-from engine_api.case_builder import CaseBuilder
+from engine_api.case_builder import CaseBuilder, require_builder
+from elements.beam_integration import BeamPointQuadrature
 from engine_api.builder.materials import add_elastic_material
 from solver.run_case.input_types import SectionInput, ShellLayerInput
 from .sections_state import FiberSectionState, insert_section_pool
@@ -32,6 +33,72 @@ def add_generated_elastic_section(
         builder.materials_state.generated_elastic_moduli.append(modulus)
     builder.input.sections.append(section^)
     return section_id
+
+
+def add_integrated_beam_section(
+    mut builder: CaseBuilder,
+    points: List[Int],
+    mixed: Bool,
+    nonlinear: Bool,
+    quadrature: BeamPointQuadrature,
+) raises -> Int:
+    require_builder(1 <= len(points) <= 20)
+    var first = SectionInput()
+    var next_id = 1
+    var uniform = True
+    for point in points:
+        uniform = uniform and point == points[0]
+        var found = False
+        for section in builder.input.sections:
+            if section.id != point:
+                continue
+            require_builder(
+                section.type == "ElasticSection" + String(builder.dimension) + "d"
+                or section.type == "FiberSection" + String(builder.dimension) + "d"
+            )
+            require_builder(
+                not mixed or (section.shear_rigidity_y == 0.0 and section.shear_rigidity_z == 0.0)
+            )
+            if point == points[0]:
+                first = section
+            found = True
+            break
+        require_builder(found)
+    for section in builder.input.sections:
+        next_id = max(next_id, section.id + 1)
+    var fiber_type = "FiberSection" + String(builder.dimension) + "d"
+    var result = SectionInput()
+    var fibers = FiberSectionState()
+    if quadrature.count or not uniform or (not mixed and first.type == fiber_type):
+        result.type = fiber_type
+        result.mixed_fiber = mixed
+        if builder.dimension == 3:
+            result.G = first.G
+            result.J = first.J
+        result.mixed_point_count = len(points)
+        result.mixed_quadrature = quadrature
+        for i in range(len(points)):
+            result.mixed_sections[i] = points[i]
+    else:
+        result = first
+        result.mixed_fiber = mixed and first.type == fiber_type
+        result.mixed_elastic = mixed and not result.mixed_fiber
+        if result.mixed_fiber:
+            for i in range(
+                first.fiber_patch_offset, first.fiber_patch_offset + first.fiber_patch_count
+            ):
+                fibers.patches.append(builder.input.fiber_patches[i])
+            for i in range(
+                first.fiber_layer_offset, first.fiber_layer_offset + first.fiber_layer_count
+            ):
+                fibers.layers.append(builder.input.fiber_layers[i])
+            for i in range(first.fiber_offset, first.fiber_offset + first.fiber_count):
+                fibers.fibers.append(builder.input.fibers[i])
+    result.id = next_id
+    result.mixed_geom_nonlinear = nonlinear
+    result.elastic_force = not mixed
+    add_section(builder, result^, fibers)
+    return next_id
 
 
 def elastic_torsion(builder: CaseBuilder, material: Int) raises -> Float64:

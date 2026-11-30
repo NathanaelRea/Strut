@@ -4,6 +4,8 @@ from elements.rubber_bearing import RubberBearingParameters
 from ..arguments import optional_number, optional_integer
 from engine_api.builder.friction import use_friction_model
 from engine_api.builder.damping import has_damping
+from engine_api.builder.sections import add_integrated_beam_section
+from elements.beam_integration import BeamPointQuadrature
 from std.collections import Set
 from elements.catenary_cable import CatenaryCable
 from elements.continuum import continuum_nodes, continuum_dimension
@@ -37,7 +39,9 @@ from elements.force_beam_column_cbdi import CbdiSettings
 def handle(
     mut s: CaseBuilder, mut in_pattern: Bool, interp: Raw, command: String, n: Int, w: Words
 ) raises:
-    require(command != "beamIntegration", "tagged beamIntegration definition")
+    if command == "beamIntegration":
+        define_beam_integration(s, interp, n, w)
+        return
     if command in ["block2D", "block3D"]:
         block(s, interp, n, w, command == "block3D")
         return
@@ -119,6 +123,8 @@ def handle(
             "forceBeamColumnCBDI",
             "dispBeamColumn",
             "dispBeamColumnThermal",
+            "mixedBeamColumn",
+            "elasticForceBeamColumn",
         ]:
             integrated_beam(s, interp, n, w, kind)
             return
@@ -174,19 +180,27 @@ def elastic_beam(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:
     var transform = integer(interp, w, option_start - 1)
     expect(transform in s.transforms, "geomTransf tag " + String(transform) + " not defined")
     apply_beam_transform(s, element, transform)
-    beam_options(element, interp, n, w, option_start, False)
+    _ = beam_options(element, interp, n, w, option_start, False)
     if option_start == explicit_count:
         element.section = add_beam_section(s, section^)
     append_element(s, element^)
 
 
 def beam_options(
-    mut element: ElementInput, interp: Raw, n: Int, w: Words, start: Int, cbdi: Bool
-) raises:
+    mut element: ElementInput,
+    interp: Raw,
+    n: Int,
+    w: Words,
+    start: Int,
+    cbdi: Bool,
+    mixed: Bool = False,
+    elastic_force: Bool = False,
+) raises -> Bool:
     var i = start
     var iterations = 10
     var tolerance = 1.0e-12
     var has_density = False
+    var nonlinear = False
     while i < n:
         var option = word(w, i)
         if not has_density and option != "" and not option.startswith("-"):
@@ -197,7 +211,7 @@ def beam_options(
             i += 1
             element.rho = number(interp, w, i)
             has_density = True
-        elif option in ["-cMass", "cMass"]:
+        elif option in ["-cMass", "cMass"] or (elastic_force and option == "-cmass"):
             element.use_cmass = True
         elif option in ["-lMass", "lMass"]:
             element.use_cmass = False
@@ -206,12 +220,81 @@ def beam_options(
             iterations = integer(interp, w, i + 1)
             tolerance = number(interp, w, i + 2)
             i += 2
+        elif mixed and option == "-geomNonlinear":
+            nonlinear = True
+        elif mixed and option == "-doRayleigh":
+            expect(i + 1 < n, "mixedBeamColumn -doRayleigh expects an integer")
+            i += 1
+            element.do_rayleigh = integer(interp, w, i) == 1
         else:
             require(False, "beam element option " + option)
         i += 1
     if cbdi:
         expect(iterations > 0 and tolerance > 0.0, "invalid CBDI iteration limit or tolerance")
         element.cbdi = CbdiSettings(iterations, tolerance)
+    return nonlinear
+
+
+def validate_beam_rule(rule: String, count: Int) raises:
+    var minimum = 1 if rule in ["Legendre", "Radau"] else 3 if rule == "CompositeSimpson" else 2
+    require(count >= minimum, rule + " integration point count")
+    require(rule != "NewtonCotes" or count <= 10, "NewtonCotes integration point count")
+    require(
+        rule != "CompositeSimpson" or count % 2 == 1, "CompositeSimpson integration point count"
+    )
+
+
+def define_beam_integration(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:
+    expect(n >= 2, "beamIntegration expects a rule")
+    var rule = word(w, 1)
+    if rule == "NewtoCotes":
+        rule = "NewtonCotes"
+    var custom = rule in ["UserDefined", "MidDistance"]
+    require(
+        custom
+        or rule
+        in ["Lobatto", "Legendre", "Radau", "Trapezoidal", "NewtonCotes", "CompositeSimpson"],
+        "beamIntegration rule " + rule,
+    )
+    expect(n >= 5, "beamIntegration expects a tag and section data")
+    var tag = integer(interp, w, 2)
+    var points: List[Int] = []
+    var quadrature = BeamPointQuadrature()
+    if custom:
+        var count = integer(interp, w, 3)
+        require(1 <= count <= 20, rule + " integration point count")
+        var end = 4 + count
+        var expected = end + count * (2 if rule == "UserDefined" else 1)
+        require(n == expected, rule + " integration data form")
+        points = integers(interp, w, 4, end)
+        quadrature.count = count
+        for i in range(count):
+            quadrature.locations[i] = number(interp, w, end + i)
+        if rule == "UserDefined":
+            for i in range(count):
+                quadrature.weights[i] = number(interp, w, end + count + i)
+        else:
+            var previous = 0.0
+            for i in range(count - 1):
+                var boundary = 0.5 * (quadrature.locations[i] + quadrature.locations[i + 1])
+                quadrature.weights[i] = boundary - previous
+                previous = boundary
+            quadrature.weights[count - 1] = 1.0 - previous
+        rule = "Custom"
+    elif n == 5:
+        var section = integer(interp, w, 3)
+        var count = integer(interp, w, 4)
+        validate_beam_rule(rule, count)
+        require(count <= 20, "beamIntegration point count")
+        points.resize(count, section)
+    else:
+        var count = integer(interp, w, 3)
+        validate_beam_rule(rule, count)
+        expect(n - 4 == count, "beamIntegration section tags do not match the point count")
+        require(count <= 20, "beamIntegration point count")
+        points = integers(interp, w, 4, n)
+    expect(tag not in s.elements_state.beam_integrations, "duplicate beamIntegration tag")
+    s.elements_state.beam_integrations[tag] = (rule^, points^, quadrature)
 
 
 def integrated_beam(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, kind: String) raises:
@@ -223,16 +306,39 @@ def integrated_beam(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, kind: Str
     element.node_2 = integer(interp, w, 4)
     element.node_count = 2
     expect(element.node_1 in s.nodes and element.node_2 in s.nodes, kind + " node not found")
-    var force = kind in ["forceBeamColumn", "forceBeamColumnCBDI"]
+    var mixed = kind == "mixedBeamColumn"
+    var elastic_force = kind == "elasticForceBeamColumn"
+    var force = mixed or elastic_force or kind in ["forceBeamColumn", "forceBeamColumnCBDI"]
     element.type = ("forceBeamColumn" if force else "dispBeamColumn") + String(s.dimension) + "d"
     element.do_rayleigh = force
     element.thermal_beam = kind == "dispBeamColumnThermal"
     require(not element.thermal_beam or s.dimension == 2, kind + " model dimension")
-    var rules = ["Lobatto", "Legendre", "Radau"]
+    var rules = ["Lobatto", "Legendre", "Radau", "Trapezoidal", "NewtonCotes", "CompositeSimpson"]
     var specification = list_items(interp, w, 6)
     var transform: Int
     var options: Int
-    if specification[0] == 3:
+    var integration_tag: Optional[Int] = None
+    if specification[0] == 1 and (n == 7 or word(w, 7).startswith("-")):
+        try:
+            integration_tag = Int(word(w, 6))
+        except:
+            pass
+    var sections: List[Int] = []
+    var quadrature = BeamPointQuadrature()
+    if integration_tag and integration_tag.value() in s.elements_state.beam_integrations:
+        ref definition = s.elements_state.beam_integrations[integration_tag.value()]
+        element.integration = definition[0]
+        sections = definition[1].copy()
+        quadrature = definition[2]
+        element.section = sections[0]
+        element.num_int_pts = len(sections)
+        if not (mixed or elastic_force):
+            require(quadrature.count == 0, kind + " custom integration")
+            for section in sections:
+                require(section == element.section, kind + " nonuniform sections")
+        transform = integer(interp, w, 5)
+        options = 7
+    elif specification[0] == 3:
         transform = integer(interp, w, 5)
         element.integration = word(specification[1], 0)
         element.section = integer(interp, specification[1], 1)
@@ -252,14 +358,29 @@ def integrated_beam(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, kind: Str
         element.section = integer(interp, w, 6)
         transform = integer(interp, w, 7)
         options = 8
-    require(element.integration in rules, kind + " integration " + element.integration)
-    expect(
-        element.num_int_pts >= (2 if element.integration == "Lobatto" else 1),
-        "invalid integration point count",
-    )
+    require(not mixed or len(sections) > 0, "mixedBeamColumn requires a beamIntegration tag")
+    require(not mixed or element.num_int_pts <= 10, "mixedBeamColumn integration point count")
+    if not quadrature.count:
+        require(element.integration in rules, kind + " integration " + element.integration)
+        validate_beam_rule(element.integration, element.num_int_pts)
     expect(transform in s.transforms, "geomTransf tag " + String(transform) + " not defined")
     apply_beam_transform(s, element, transform)
-    beam_options(element, interp, n, w, options, kind == "forceBeamColumnCBDI" and s.dimension == 2)
+    var nonlinear = beam_options(
+        element,
+        interp,
+        n,
+        w,
+        options,
+        kind == "forceBeamColumnCBDI" and s.dimension == 2,
+        mixed,
+        elastic_force,
+    )
+    if mixed or elastic_force:
+        if len(sections) == 0:
+            require(1 <= element.num_int_pts <= 20, kind + " integration point count")
+            sections.resize(element.num_int_pts, element.section)
+        element.section = add_integrated_beam_section(s, sections, mixed, nonlinear, quadrature)
+        element.use_cmass = False
     append_element(s, element^)
 
 

@@ -447,9 +447,45 @@ analyze 1
     )
 
 
+@pytest.mark.parametrize(
+    ("definition", "element_type", "options"),
+    [
+        ("Lobatto 1 1 3", "forceBeamColumn", ""),
+        ("Legendre 1 3 1 2 1", "mixedBeamColumn", "-geomNonlinear -doRayleigh 0"),
+        ("NewtoCotes 1 1 4", "mixedBeamColumn", "-mass .1"),
+        ("Trapezoidal 1 1 3", "mixedBeamColumn", ""),
+        ("CompositeSimpson 1 1 5", "mixedBeamColumn", ""),
+        ("Radau 1 1 3", "elasticForceBeamColumn", ""),
+        ("UserDefined 1 2 1 2 .1 .9 .5 .5", "mixedBeamColumn", ""),
+        ("MidDistance 1 3 1 2 1 .1 .4 .9", "mixedBeamColumn", ""),
+        ("MidDistance 1 1 1 .5", "mixedBeamColumn", ""),
+    ],
+)
+def test_tagged_beam_integration(tmp_path, definition, element_type, options):
+    compare_input(
+        tmp_path,
+        f"""
+model basic -ndm 2 -ndf 3
+node 1 0 0
+node 2 1 0
+fix 1 1 1 1
+section Elastic 1 1000 2 3
+section Elastic 2 2000 2 3
+geomTransf Linear 1
+beamIntegration {definition}
+element {element_type} 1 1 2 1 1 {options}
+timeSeries Linear 1
+pattern Plain 1 1 {{load 2 0 1 0}}
+integrator LoadControl 1
+analysis Static
+analyze 1
+""",
+    )
+
+
 def test_tagged_beam_integration_reports_fallback(tmp_path):
     entry = tmp_path / "unsupported.tcl"
-    entry.write_text("beamIntegration Lobatto 1 1 3\n")
+    entry.write_text("beamIntegration FixedLocation 1 2 1 1 .1 .9\n")
     result = subprocess.run(
         [
             find_solver(ROOT),
@@ -464,5 +500,5 @@ def test_tagged_beam_integration_reports_fallback(tmp_path):
     assert result.returncode == 78
     assert (
         result.stderr
-        == "native Tcl fallback: beamIntegration: unsupported tagged beamIntegration definition\n"
+        == "native Tcl fallback: beamIntegration: unsupported beamIntegration rule FixedLocation\n"
     )

@@ -162,6 +162,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** Uses the same station and weight formulas.
 - **Tests:** `strut_parity_elem_mixed_beam_column_composite_simpson`.
 
+## MidDistance crashes with one integration point
+
+- **Source:** `element/forceBeamColumn/MidDistanceBeamIntegration.cpp:102–112`.
+- **Effect:** The constructor allocates an empty midpoint vector and then indexes it when assigning the two end weights. The pinned Tcl binary exits with SIGSEGV on `beamIntegration MidDistance 1 1 1 .5`.
+- **Strut:** Both Tcl front ends assign a single point weight of 1.0.
+- **Tests:** The native Tcl tagged integration oracle checks the one-point form. The enabled `strut_parity_elem_mixed_beam_column_mid_distance` case uses multiple points.
+
 ## MixedBeamColumn3d uses different sections for torsion force and stiffness
 
 - **Source:** `element/mixedBeamColumn/MixedBeamColumn3d.cpp:988–999` and
