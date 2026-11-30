@@ -1,3 +1,4 @@
+from .absorbing_elements import absorbing_boundary, lysmer_triangle, pml_element
 from std.utils import StaticTuple
 from .contact_elements import contact_element, pile_toe
 from .beam_integration import define_hinge_integration, define_user_hinge
@@ -67,6 +68,15 @@ def handle(
         if kind in ["zeroLength", "zeroLengthSection", "CoupledZeroLength", "twoNodeLink"]:
             link(s, interp, n, w, kind)
             return
+        if kind in ["ASDAbsorbingBoundary2D", "ASDAbsorbingBoundary3D"]:
+            absorbing_boundary(s, interp, n, w, kind)
+            return
+        if kind == "LysmerTriangle":
+            lysmer_triangle(s, interp, n, w)
+            return
+        if kind.upper() in ["PML", "PMLVISCOUS", "PML2D_12", "PML2D_3", "PML2D_5"]:
+            pml_element(s, interp, n, w, kind.upper())
+            return
         if kind == "mixedQuad":
             kind = "bbarQuad"
         if kind in ["ElasticTimoshenkoBeam", "elasticTimoshenkoBeam"]:
@@ -134,7 +144,7 @@ def handle(
         if kind in ["HDR", "LeadRubberX", "ElastomericX"]:
             rubber_bearing(s, interp, n, w, kind)
             return
-        if kind in ["MVLEM", "SFI_MVLEM"]:
+        if kind in ["MVLEM", "SFI_MVLEM", "MVLEM_3D", "SFI_MVLEM_3D"]:
             wall(s, interp, n, w, kind)
             return
         if kind == "BeamContact2D":
@@ -1155,10 +1165,11 @@ def beam_contact(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:
 
 
 def wall(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, kind: String) raises:
-    var sfi = kind == "SFI_MVLEM"
-    var start = 7 if sfi else 8
+    var spatial = kind in ["MVLEM_3D", "SFI_MVLEM_3D"]
+    var sfi = kind in ["SFI_MVLEM", "SFI_MVLEM_3D"]
+    var start = 8 if spatial or not sfi else 7
     expect(n >= start, kind + " expects tag, nodes, panel count and geometry options")
-    var count = integer(interp, w, start - 2)
+    var count = integer(interp, w, start - (1 if spatial else 2))
     expect(count > 0 and (not sfi or count <= 999), kind + " invalid panel count")
     var options: List[String] = ["-width", "-thick"]
     if sfi:
@@ -1168,10 +1179,38 @@ def wall(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, kind: String) raises
         options.append("-matConcrete")
         options.append("-matSteel")
         options.append("-matShear")
+    var element = ElementInput()
+    element.id = integer(interp, w, 2)
+    element.type = kind
+    element.do_rayleigh = True
+    if spatial:
+        element.wall.c = 0.4
+        element.wall3d_thickness_modifier = 0.63
+        element.wall3d_poisson = 0.25
+        set_element_nodes(s, element, integers(interp, w, 3, 7))
+    else:
+        var first = 3 if sfi else 4
+        set_element_nodes(s, element, integers(interp, w, first, first + 2))
+        element.wall.c = number(interp, w, start - 1)
     var offsets: Dict[String, Int] = {}
     var i = start
     while i < n:
         var flag = word(w, i)
+        if spatial and flag in ["-CoR", "-ThickMod", "-Poisson", "-Density", "-Eave"]:
+            require(i + 1 < n and (sfi or flag != "-Eave"), kind + " option " + flag)
+            var value = number(interp, w, i + 1)
+            if flag == "-CoR":
+                element.wall.c = value
+            elif flag == "-ThickMod":
+                element.wall3d_thickness_modifier = value
+            elif flag == "-Poisson":
+                element.wall3d_poisson = value
+            elif flag == "-Density":
+                element.rho = value
+            else:
+                element.wall3d_modulus = value
+            i += 2
+            continue
         require(flag in options, kind + " option " + flag)
         expect(flag not in offsets, kind + " repeated option " + flag)
         var size = 1 if flag == "-matShear" else count
@@ -1179,15 +1218,9 @@ def wall(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, kind: String) raises
         offsets[flag] = i + 1
         i += size + 1
     expect(len(offsets) == len(options), kind + " missing panel options")
-    var element = ElementInput()
-    element.id = integer(interp, w, 2)
-    element.type = kind
-    var first = 3 if sfi else 4
-    set_element_nodes(s, element, integers(interp, w, first, first + 2))
-    element.do_rayleigh = True
-    element.wall.c = number(interp, w, start - 1)
     if not sfi:
-        _ = number(interp, w, 3)
+        if not spatial:
+            _ = number(interp, w, 3)
         element.material = integer(interp, w, offsets["-matShear"])
     for j in range(count):
         var width = number(interp, w, offsets["-width"] + j)
@@ -1285,6 +1318,15 @@ def block(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, spatial: Bool) rais
         count = 8
     else:
         require(s.dimension in [2, 3], command + " model dimension")
+        if kind in ["ASDAbsorbingBoundary2D", "ASDAbsorbingBoundary3D"]:
+            absorbing_boundary(s, interp, n, w, kind)
+            return
+        if kind == "LysmerTriangle":
+            lysmer_triangle(s, interp, n, w)
+            return
+        if kind.upper() in ["PML", "PMLVISCOUS", "PML2D_12", "PML2D_3", "PML2D_5"]:
+            pml_element(s, interp, n, w, kind.upper())
+            return
         if kind == "mixedQuad":
             kind = "bbarQuad"
         elif kind in ["shell", "Shell", "shellMITC4", "ShellMITC4"]:

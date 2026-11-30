@@ -27,7 +27,19 @@ def handle(
         require(n == 5 and word(w, 2) == "element", "parameter argument form")
         var name = word(w, 4)
         require(
-            name in ["hPerm", "vPerm", "xPerm", "yPerm", "zPerm", "pressure", "rho"],
+            name
+            in [
+                "hPerm",
+                "vPerm",
+                "xPerm",
+                "yPerm",
+                "zPerm",
+                "pressure",
+                "rho",
+                "stage",
+                "Vp",
+                "Vs",
+            ],
             "parameter " + name,
         )
         var tag = integer(interp, w, 1)
@@ -40,7 +52,10 @@ def handle(
     elif command == "setParameter":
         require(n >= 6 and word(w, 1) == "-value", "setParameter argument form")
         var name = word(w, n - 1)
-        require(name in ["xPerm", "yPerm", "zPerm", "friction"], "setParameter " + name)
+        require(
+            name in ["xPerm", "yPerm", "zPerm", "friction", "stage", "G", "v", "rho"],
+            "setParameter " + name,
+        )
         var selection = word(w, 3)
         var ids: List[Int] = []
         if selection == "-eleRange":

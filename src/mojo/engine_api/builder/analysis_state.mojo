@@ -20,6 +20,8 @@ struct AnalysisState:
     var permeability_parameters: Dict[Int, Tuple[Int, String]]
     var permeability_updates: List[PermeabilityUpdate]
     var quad_up_parameter_updates: List[ElementParameterUpdate]
+    var asd_boundary_updates: List[ElementParameterUpdate]
+    var lysmer_updates: List[ElementParameterUpdate]
     var prescribed_pressures: List[PrescribedPressureInput]
     var initial_state_active: Bool
     var initial_state_reset: Optional[Bool]
@@ -71,6 +73,8 @@ struct AnalysisState:
         self.permeability_parameters = {}
         self.permeability_updates = []
         self.quad_up_parameter_updates = []
+        self.asd_boundary_updates = []
+        self.lysmer_updates = []
         self.prescribed_pressures = []
         self.initial_state_active = False
         self.initial_state_reset = None

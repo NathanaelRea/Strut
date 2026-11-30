@@ -572,6 +572,10 @@ def test_native_hinge_integration(tmp_path, form):
     ],
 )
 def test_native_additional_element_forms(tmp_path, case):
+    compare_fixture_input(tmp_path, case)
+
+
+def compare_fixture_input(tmp_path, case):
     manifest = (
         ROOT / "tests" / "validation" / f"strut_parity_{case}" / "direct_tcl_case.json"
     )
@@ -582,3 +586,54 @@ def test_native_additional_element_forms(tmp_path, case):
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
     assert_case_input_matches(solver, entry, dump)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "elem_mvlem_3d_cyclic",
+        "elem_sfi_mvlem_3d_cyclic",
+        "elem_sfi_mvlem_3d_cracking",
+        "geo_asd_boundary_2d_free_field_cyclic",
+        "geo_asd_boundary_2d_pimy_cyclic",
+        "geo_asd_boundary_3d_corner_cyclic",
+        "geo_asd_boundary_3d_drucker_prager_cyclic",
+        "geo_lysmertriangle_drucker_prager_cyclic",
+        "geo_pml2d_12_pimy_cyclic",
+        "geo_pml2d_3_pimy_cyclic",
+        "geo_pml2d_5_pimy_cyclic",
+        "geo_pml2d_pimy_cyclic",
+        "geo_pml2d_viscous_pimy_cyclic",
+        "geo_pml3d_drucker_prager_cyclic",
+    ],
+)
+def test_native_absorbing_elements_and_walls(tmp_path, case):
+    compare_fixture_input(tmp_path, case)
+
+
+@pytest.mark.parametrize("dimension", [2, 3])
+def test_native_beam_fiber_response(tmp_path, dimension):
+    ndf = 3 if dimension == 2 else 6
+    extra_coordinate = " 0" if dimension == 3 else ""
+    extra_dofs = " 0 0 0" if dimension == 3 else ""
+    orientation = " 0 0 1" if dimension == 3 else ""
+    torsion = " -GJ 1000" if dimension == 3 else ""
+    compare_input(
+        tmp_path,
+        f"""
+model basic -ndm {dimension} -ndf {ndf}
+node 1 0 0{extra_coordinate}
+node 2 1 0{extra_coordinate}
+fix 1 {" ".join(["1"] * ndf)}
+uniaxialMaterial Elastic 1 1000
+section Fiber 1{torsion} {{ fiber 0 0 1 1 }}
+geomTransf Linear 1{orientation}
+element forceBeamColumn 1 1 2 3 1 1
+recorder Element -file fiber.out -ele 1 section 1 fiber 0 0 1 stressStrain
+timeSeries Linear 1
+pattern Plain 1 1 {{ load 2 1 0 0{extra_dofs} }}
+integrator LoadControl 1
+analysis Static
+analyze 1
+""",
+    )

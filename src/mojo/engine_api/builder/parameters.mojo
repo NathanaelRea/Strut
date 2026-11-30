@@ -35,7 +35,9 @@ def define_permeability_parameter(
         if entry.id != element:
             continue
         var axis = name
-        if entry.type == "bbarQuadUP" and name in ["pressure", "rho"]:
+        if (entry.type == "bbarQuadUP" and name in ["pressure", "rho"]) or (
+            entry.type == "LysmerTriangle" and name in ["stage", "rho", "Vp", "Vs"]
+        ):
             pass
         elif entry.type == "brickUP" and name in ["xPerm", "yPerm", "zPerm"]:
             # OpenSees registers zPerm with the same parameter ID as yPerm.
@@ -74,6 +76,20 @@ def update_permeability_parameter(mut self: CaseBuilder, tag: Int, value: Float6
     if tag not in self.analysis_state.permeability_parameters:
         raise Error("unsupported permeability parameter tag " + String(tag))
     var (element, axis) = self.analysis_state.permeability_parameters[tag]
+    if axis in ["stage", "rho", "Vp", "Vs"]:
+        for entry in self.input.elements:
+            if entry.id == element and entry.type == "LysmerTriangle":
+                if not isfinite(value):
+                    raise Error("unsupported nonfinite LysmerTriangle parameter")
+                for i in range(len(self.analysis_state.lysmer_updates)):
+                    ref update = self.analysis_state.lysmer_updates[i]
+                    if update.element == element and update.parameter == axis:
+                        update.value = value
+                        return
+                self.analysis_state.lysmer_updates.append(
+                    ElementParameterUpdate(element, axis, value)
+                )
+                return
     if axis in ["pressure", "rho"]:
         if not isfinite(value):
             raise Error("unsupported nonfinite quadrilateral parameter")
@@ -92,6 +108,22 @@ def update_permeability_parameter(mut self: CaseBuilder, tag: Int, value: Float6
 def set_element_parameter(
     mut self: CaseBuilder, ids: List[Int], name: String, value: Float64
 ) raises:
+    if name in ["stage", "G", "v", "rho"]:
+        if not isfinite(value):
+            raise Error("unsupported nonfinite absorbing boundary parameter")
+        var updated = 0
+        for element in self.input.elements:
+            if element.id in ids and element.type in [
+                "ASDAbsorbingBoundary2D",
+                "ASDAbsorbingBoundary3D",
+            ]:
+                self.analysis_state.asd_boundary_updates.append(
+                    ElementParameterUpdate(element.id, name, value)
+                )
+                updated += 1
+        if updated != len(ids) or updated == 0:
+            raise Error("unsupported absorbing boundary parameter element selection")
+        return
     if name == "friction":
         for element in self.input.elements:
             if element.id in ids and element.type == "BeamContact2D":

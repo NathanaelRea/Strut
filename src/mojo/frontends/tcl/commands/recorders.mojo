@@ -376,12 +376,15 @@ def handle(
     var kinds: List[String] = []
     var all_surface_contact = True
     var all_pile_toe = True
+    var all_absorbing = True
+    var all_force_fiber = True
     var all_contact = True
     var all_asd_contact = True
     var all_beam_column_joint = True
     var all_joint2d = True
     var all_zero_length_nd = True
     var all_mvlem = True
+    var all_mvlem_3d = True
     var all_sfi = True
     var any_multi_fp = False
     var all_truss = True
@@ -402,7 +405,19 @@ def handle(
                 all_joint2d = all_joint2d and element.type == "Joint2D"
                 all_zero_length_nd = all_zero_length_nd and element.type == "zeroLengthND"
                 all_mvlem = all_mvlem and element.type == "MVLEM"
-                all_sfi = all_sfi and element.type == "SFI_MVLEM"
+                all_mvlem_3d = all_mvlem_3d and element.type == "MVLEM_3D"
+                all_sfi = all_sfi and element.type in ["SFI_MVLEM", "SFI_MVLEM_3D"]
+                all_absorbing = all_absorbing and element.type in [
+                    "ASDAbsorbingBoundary2D",
+                    "ASDAbsorbingBoundary3D",
+                ]
+                var fiber_beam = False
+                if element.type == "forceBeamColumn" + String(s.dimension) + "d":
+                    for section in s.input.sections:
+                        if section.id == element.section:
+                            fiber_beam = section.type == "FiberSection" + String(s.dimension) + "d"
+                            break
+                all_force_fiber = all_force_fiber and fiber_beam
                 any_multi_fp = any_multi_fp or element.type == "MultiFP2d"
                 all_truss = all_truss and element.type == "truss"
                 all_axial = all_axial and element.type in ["truss", "corotTruss"]
@@ -421,7 +436,14 @@ def handle(
             contact = String(
                 StringSlice(unsafe_from_utf8=response.as_bytes()[: response.byte_length() - 1])
             )
-        if len(selected) > 0 and all_zero_length_nd and response == "material":
+        var asd_response = response
+        if n - i == 3 and response in ["material", "integrPoint"] and word(w, i + 1) == "1":
+            asd_response = word(w, i + 2)
+        if len(selected) > 0 and all_absorbing and asd_response in ["stage", "G", "v", "rho", "E"]:
+            rec.type_tag = RecorderTypeTag.ASDResponse
+            rec.asd_response = asd_response^
+            dofs = []
+        elif len(selected) > 0 and all_zero_length_nd and response == "material":
             require(n - i in [2, 3], "zeroLengthND material recorder response form")
             rec.type_tag = RecorderTypeTag.ContinuumResponse
             rec.continuum_response = "material"
@@ -436,6 +458,22 @@ def handle(
         elif len(selected) > 0 and all_joint2d and joint2d_response(rec, interp, w, i, n):
             dofs = []
         elif len(selected) > 0 and all_beam_column_joint and joint_response(rec, w, i, n):
+            dofs = []
+        elif (
+            len(selected) > 0
+            and all_mvlem_3d
+            and response.lower()
+            in [
+                "curvature",
+                "fiber_strain",
+                "fiber_stress_concrete",
+                "fiber_stress_steel",
+                "shear_force_deformation",
+                "sheardef",
+            ]
+        ):
+            rec.type_tag = RecorderTypeTag.SfiWallResponse
+            rec.wall_response = response.lower()
             dofs = []
         elif all_sfi and response.lower() in ["rcpanel", "rc_panel", "sheardef", "curvature"]:
             rec.type_tag = RecorderTypeTag.SfiWallResponse
@@ -471,7 +509,7 @@ def handle(
         ):
             rec.type_tag = RecorderTypeTag.ElementLocalForce
             rec.local_element_response = response
-        elif response in ["force", "forces", "globalForce", "globalForces"]:
+        elif response in ["force", "forces", "forceG", "forcesG", "globalForce", "globalForces"]:
             rec.type_tag = RecorderTypeTag.ElementForce
         elif any_multi_fp:
             require(False, "MultiFP2d recorder response " + response)
@@ -539,15 +577,21 @@ def handle(
             section = Int(word(w, i + 1))
             var kind = word(w, i + 2)
             if kind == "fiber":
-                return
-            if kind in ["force", "forces"]:
+                if n - i != 7 or word(w, i + 6) != "stressStrain" or not all_force_fiber:
+                    return
+                rec.type_tag = RecorderTypeTag.SectionFiberStressStrain
+                rec.fiber_y = number(interp, w, i + 3)
+                rec.fiber_z = number(interp, w, i + 4) if s.dimension == 3 else 0.0
+                rec.fiber_material = integer(interp, w, i + 5)
+            elif kind in ["force", "forces"]:
                 rec.type_tag = RecorderTypeTag.SectionForce
             elif kind in ["deformation", "deformations"]:
                 rec.type_tag = RecorderTypeTag.SectionDeformation
             require(
                 rec.type_tag != RecorderTypeTag.Unknown, "Element section recorder response " + kind
             )
-            rec.delta_t = 0.0
+            if rec.type_tag != RecorderTypeTag.SectionFiberStressStrain:
+                rec.delta_t = 0.0
             dofs = []
     require(rec.type_tag != RecorderTypeTag.Unknown, family + " recorder response " + response)
     for id in selected:

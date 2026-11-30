@@ -40,6 +40,14 @@ def handle(
         var form = word(w, i + 1)
         var start = i + 2
         var payload: ElementLoadInput
+        if form == "-LysmerVelocityLoader":
+            # The pinned Tcl dispatcher accepts the spelling without creating a load.
+            for tag in tags:
+                var lysmer = False
+                for element in s.input.elements:
+                    lysmer = lysmer or (element.id == tag and element.type == "LysmerTriangle")
+                require(lysmer, "LysmerVelocityLoader element type")
+            return
         if form == "-beamUniform":
             var count = 2 if s.dimension == 3 else 1
             require(count <= n - start <= count + 1, "beamUniform argument form")
