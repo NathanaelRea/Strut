@@ -22,6 +22,7 @@ from .commands.transforms import handle as transforms
 from .commands.constraints import handle as constraints
 from .commands.materials import handle as materials
 from .commands.elements import handle as elements
+from .commands.friction import handle as friction
 from .commands.patterns import handle as patterns
 from .commands.loads import handle as loads
 from .commands.analysis import handle as analysis
@@ -190,7 +191,10 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
         ["fix", "fixX", "fixY", "fixZ", "equalDOF", "rigidDiaphragm", "rigidLink"],
     )
     register_family(interp, context, callback[materials], ["uniaxialMaterial"])
-    register_family(interp, context, callback[elements], ["element"])
+    register_family(
+        interp, context, callback[elements], ["element", "beamIntegration", "block2D", "block3D"]
+    )
+    register_family(interp, context, callback[friction], ["frictionModel"])
     register_family(
         interp,
         context,
