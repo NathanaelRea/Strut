@@ -79,6 +79,55 @@ for {set i 0} {$i < 4} {incr i} {
 DISPLACEMENT_CONTROL = BEAM.replace(
     "integrator LoadControl 0.25", "integrator DisplacementControl 2 2 -0.01"
 )
+LIVE_READ = """\
+analyze 1
+set fd [open disp.out]
+set rows [read $fd]
+if {[llength $rows] != 1 || [lindex $rows 0] != [nodeDisp 2 1]} {
+    error "the first recorder read did not see the committed step"
+}
+analyze 1
+set rows [read $fd]
+if {[llength $rows] != 1 || [lindex $rows 0] != [nodeDisp 2 1]} {
+    error "the open channel did not see the next committed step"
+}
+close $fd
+"""
+RENAMED = "rename model original_model\n" + TRUSS.replace(
+    "model basic", "original_model basic", 1
+)
+MODAL = (
+    TRUSS.replace(
+        "recorder Node -file disp.out -time -node 2 -dof 1 disp",
+        "mass 2 2.0 0.0\nrecorder Node -file modal.out -node 2 -dof 1 eigen 0",
+    )
+    + """\
+analyze 1
+set lambda [eigen 1]
+if {abs($lambda - 50.0) > 1e-12} { error "unexpected truss eigenvalue" }
+set vector [nodeEigenvector 2 1 1]
+if {abs($vector) < 0.5} { error "missing mode shape" }
+record
+analyze 1
+"""
+)
+PATTERN_CHANGE = """\
+analyze 1
+loadConst -time 0.0
+pattern Plain 2 Linear { load 2 10.0 0.0 }
+recorder Node -file later.out -node 2 -dof 1 disp
+analyze 1
+nodeDisp 2 1
+getTime
+"""
+PATTERN_REMOVAL = """\
+analyze 1
+remove loadPattern 1
+pattern Plain 2 Linear { load 2 10.0 0.0 }
+analyze 1
+nodeDisp 2 1
+getTime
+"""
 FALLBACK = """test NormDispIncr 1e-12 1
 if {[analyze 1] != 0} {
     algorithm Newton
@@ -103,6 +152,11 @@ def driver():
         BEAM,
         NEWMARK + TRANSIENT_LOOP,
         DISPLACEMENT_CONTROL,
+        TRUSS + LIVE_READ,
+        RENAMED + LOOP,
+        MODAL,
+        TRUSS + PATTERN_CHANGE,
+        TRUSS + PATTERN_REMOVAL,
         TRUSS + FALLBACK,
         "wipe\n" + TRUSS + LOOP + "wipe\n" + TRUSS.replace("20.0", "10.0") + LOOP,
     ],
@@ -111,6 +165,11 @@ def driver():
         "beam-loop",
         "newmark-loop",
         "displacement-control",
+        "live-recorder-read",
+        "renamed-builder-command",
+        "modal-recorder",
+        "pattern-and-recorder-change",
+        "pattern-removal",
         "failed-step-retry",
         "wipe-rebuild",
     ],
@@ -169,13 +228,13 @@ def test_unported_replay_falls_back(driver, tmp_path):
             "--output",
             tmp_path / "output",
             "--replay-mode",
-            "domains",
+            "invalid",
         ],
         capture_output=True,
         text=True,
     )
     assert proc.returncode == 78
-    assert proc.stderr == "native Tcl fallback: replay mode domains\n"
+    assert proc.stderr == "native Tcl fallback: replay mode invalid\n"
 
 
 def test_unported_elastic_beam_section_response_falls_back(driver, tmp_path):
@@ -204,7 +263,7 @@ def test_wrapper_replays_native_fallback(tmp_path):
     script_dir = tmp_path / "script"
     script_dir.mkdir()
     source = script_dir / "truss.tcl"
-    source.write_text(TRUSS + "analyze 1\n")
+    source.write_text(TRUSS + "set fd [open diagnostic.log w]\nclose $fd\nanalyze 1\n")
     proc = subprocess.run(
         [
             sys.executable,
@@ -222,6 +281,9 @@ def test_wrapper_replays_native_fallback(tmp_path):
         text=True,
         check=True,
     )
-    assert "native Tcl fallback: replay mode domains" in proc.stderr
+    assert (
+        "native Tcl fallback: open write mode w: unsupported session form"
+        in proc.stderr
+    )
     assert "Strut Tcl frontend: Python" in proc.stderr
     assert (tmp_path / "out/__strut_domains/1/disp.out").is_file()

@@ -1,4 +1,6 @@
+from std.collections import Set
 from std.ffi import external_call
+from std.memory.alloc import unsafe_alloc
 from std.os.path import dirname, realpath
 from std.pathlib import Path
 from engine_api.builder.analysis import analyze as build_analysis, finish_static_analysis
@@ -6,7 +8,10 @@ from engine_api.builder.model import finish
 from engine_api.case_builder import CaseBuilder
 from engine_api.session import CaseSession
 from strut_io import CaseSourceInfo, make_output_dir
-from tag_types import ConstraintHandlerTag, IntegratorTypeTag, RecorderTypeTag
+from solver.run_case.input_types import CaseInput, StageInput, PatternInput
+from engine_api.builder.patterns import finish_series
+from engine_api.builder.analysis import set_time as set_builder_time
+from tag_types import AnalysisTypeTag, ConstraintHandlerTag, IntegratorTypeTag, RecorderTypeTag
 from .arguments import (
     Raw,
     Words,
@@ -42,16 +47,33 @@ from .commands.transforms import handle as transforms
 from .commands.queries import node_response, element_response, value_list
 
 
+def recorder_snapshot(input: CaseInput) -> CaseInput:
+    var copy = CaseInput()
+    copy.recorders = input.recorders.copy()
+    copy.recorder_nodes_pool = input.recorder_nodes_pool.copy()
+    copy.recorder_elements_pool = input.recorder_elements_pool.copy()
+    copy.recorder_dofs_pool = input.recorder_dofs_pool.copy()
+    copy.recorder_modes_pool = input.recorder_modes_pool.copy()
+    copy.recorder_sections_pool = input.recorder_sections_pool.copy()
+    return copy^
+
+
 struct TclSession:
     var solver: CaseSession
     var source: CaseSourceInfo
     var output: String
     var opened: Bool
+    var modal_count: Int
+    var last_steps: Int
     var time: Float64
     var can_repeat: Bool
     var repeat_dt: Optional[Float64]
     var reported_transient_time: Optional[Float64]
     var integrator_changed: Bool
+    var pattern_changed: Bool
+    var frozen_loads: Bool
+    var recorder_changed: Bool
+    var known_series: Set[Int]
     var failed_increment: Optional[Float64]
     var failed_iterations: Int
     var settings_changed: Bool
@@ -67,11 +89,17 @@ struct TclSession:
         self.source = source^
         self.output = output^
         self.opened = False
+        self.modal_count = 0
+        self.last_steps = 0
         self.time = 0.0
         self.can_repeat = False
         self.repeat_dt = None
         self.reported_transient_time = None
         self.integrator_changed = True
+        self.pattern_changed = False
+        self.frozen_loads = False
+        self.recorder_changed = False
+        self.known_series = Set[Int]()
         self.failed_increment = None
         self.failed_iterations = 0
         self.settings_changed = True
@@ -118,9 +146,13 @@ struct TclSession:
             builder.input.analysis.constraints_tag != ConstraintHandlerTag.Penalty,
             "session Penalty constraints",
         )
+        self.last_steps = 0
+        if self.live and steps == 0:
+            return 0
         require(steps > 0, "analyze requires a positive step count")
         if self.opened and self.can_repeat and not self.settings_changed and self.repeat_dt == dt:
             var response = self.solver.repeat(steps)
+            self.last_steps = response.steps
             self.advance_time(response.time.or_else(self.time), response.steps, dt)
             builder.analysis_state.current_time = self.time
             self.can_repeat = response.status == 0
@@ -133,6 +165,11 @@ struct TclSession:
                 self.failed_iterations = response.iterations
             return response.status
         builder.analysis_state.current_time = self.time
+        var current_pattern = builder.input.pattern
+        var current_loads = builder.input.loads.copy()
+        var current_element_loads = builder.input.element_loads.copy()
+        if self.frozen_loads and not current_pattern.has_pattern:
+            builder.patterns_state.removed_pattern = True
         build_analysis(builder, steps, dt)
         if not self.opened:
             finish_static_analysis(builder)
@@ -147,20 +184,45 @@ struct TclSession:
         )
         for excitation in stage.pattern.excitations:
             require(excitation.initial_velocity == 0.0, "session UniformExcitation -vel0")
+        var recorder_input: Optional[CaseInput] = None
         if not self.opened:
             var analysis_settings = builder.input.analysis
-            var pattern = builder.input.pattern
             for element in builder.input.elements:
                 self.elements[element.id] = element.type
+            var recorders = recorder_snapshot(builder.input)
             var input = finish(builder, self.compute_only)
+            for series in input.time_series:
+                self.known_series.add(series.tag)
             builder.input.elements = input.elements.copy()
             builder.input.analysis = analysis_settings
-            builder.input.pattern = pattern
+            builder.input.pattern = current_pattern
+            builder.input.loads = current_loads^
+            builder.input.element_loads = current_element_loads^
+            builder.input.recorders = recorders.recorders.copy()
+            builder.input.recorder_nodes_pool = recorders.recorder_nodes_pool.copy()
+            builder.input.recorder_elements_pool = recorders.recorder_elements_pool.copy()
+            builder.input.recorder_dofs_pool = recorders.recorder_dofs_pool.copy()
+            builder.input.recorder_modes_pool = recorders.recorder_modes_pool.copy()
+            builder.input.recorder_sections_pool = recorders.recorder_sections_pool.copy()
             self.solver.open(input^, self.source, self.output.copy())
             self.opened = True
         else:
-            stage.pattern.has_pattern = False
-            stage.additional_plain_patterns.clear()
+            if not self.pattern_changed:
+                stage.pattern.has_pattern = False
+                stage.additional_plain_patterns.clear()
+                stage.loads.clear()
+                stage.element_loads.clear()
+            if len(builder.patterns_state.tags) != len(self.known_series):
+                finish_series(builder)
+                for series in builder.input.time_series:
+                    if series.tag not in self.known_series:
+                        stage.time_series.append(series)
+                        self.known_series.add(series.tag)
+                swap(stage.time_series_values, builder.input.time_series_values)
+                swap(stage.time_series_times, builder.input.time_series_times)
+                builder.input.time_series.clear()
+            if self.recorder_changed and not self.compute_only:
+                recorder_input = recorder_snapshot(builder.input)
         builder.analysis_state.steps = 0
         stage.analysis.has_start_time = True
         stage.analysis.start_time = self.time
@@ -183,8 +245,12 @@ struct TclSession:
             stage.resume_load_control = False
         self.failed_increment = None
         var response = self.solver.analyze(
-            stage^, resume_integrator=path and not self.integrator_changed
+            stage^,
+            resume_integrator=path and not self.integrator_changed,
+            refresh_static_reference=self.pattern_changed,
+            recorders=recorder_input^,
         )
+        self.last_steps = response.steps
         self.advance_time(response.time.or_else(self.time), response.steps, dt)
         self.can_repeat = response.status == 0
         self.repeat_dt = dt
@@ -201,6 +267,8 @@ struct TclSession:
         )
         self.settings_changed = False
         self.integrator_changed = False
+        self.pattern_changed = False
+        self.recorder_changed = False
         return response.status
 
     def set_time(mut self, time: Float64) raises:
@@ -214,6 +282,8 @@ struct TclSession:
     def load_const(mut self, time: Optional[Float64]) raises:
         require(self.opened, "loadConst before analyze")
         self.solver.load_const(time)
+        self.frozen_loads = True
+        self.reported_transient_time = None
         self.time = time.or_else(self.time)
         self.settings_changed = True
 
@@ -221,14 +291,75 @@ struct TclSession:
         self.solver.wipe()
         self.elements.clear()
         self.reactions.clear()
+        self.modal_count = 0
+        self.last_steps = 0
         self.opened = False
         self.can_repeat = False
         self.repeat_dt = None
         self.reported_transient_time = None
         self.failed_increment = None
         self.integrator_changed = True
+        self.pattern_changed = False
+        self.frozen_loads = False
+        self.recorder_changed = False
+        self.known_series.clear()
         self.settings_changed = True
         self.time = 0.0
+
+    def eigen(mut self, builder: CaseBuilder, interp: Raw, n: Int, words: Words) raises:
+        require(self.live and self.opened, "eigen before the first live analysis")
+        expect(n >= 2, "eigen expects a mode count")
+        var standard = False
+        var largest = False
+        var sorts_ascending = False
+        for i in range(1, n - 1):
+            var option = word(words, i).lower()
+            require(
+                option
+                in [
+                    "-standard",
+                    "-frequency",
+                    "-generalized",
+                    "-findlargest",
+                    "-findsmallest",
+                    "-fullgenlapack",
+                    "-fullgenlapackeigen",
+                    "-symmbandlapack",
+                    "-symmbandlapackeigen",
+                    "-genbandarpack",
+                ],
+                "eigen option " + option,
+            )
+            if option in ["-standard", "-frequency", "-generalized"]:
+                standard = option == "-standard"
+            largest = largest or option == "-findlargest"
+            sorts_ascending = sorts_ascending or option in [
+                "-fullgenlapack",
+                "-fullgenlapackeigen",
+                "-symmbandlapack",
+                "-symmbandlapackeigen",
+            ]
+        require(
+            standard or not largest or sorts_ascending,
+            "largest generalized eigenvalues after analyze",
+        )
+        var count = integer(interp, words, n - 1)
+        expect(count > 0, "eigen requires a positive mode count")
+        var stage = StageInput()
+        stage.analysis.type = "modal_eigen"
+        stage.analysis.type_tag = AnalysisTypeTag.ModalEigen
+        stage.analysis.steps = 1
+        stage.analysis.num_modes = count
+        stage.analysis.standard_eigen = standard
+        stage.analysis.constraints = builder.input.analysis.constraints
+        stage.analysis.constraints_tag = builder.input.analysis.constraints_tag
+        var eigenvalues = self.solver.eigen(stage^)
+        self.modal_count = len(eigenvalues)
+        self.can_repeat = False
+        var values: List[String] = []
+        for value in eigenvalues:
+            values.append(String(value))
+        result(interp, String(" ").join(values))
 
     def handle(
         mut self, mut builder: CaseBuilder, interp: Raw, command: String, n: Int, words: Words
@@ -239,6 +370,8 @@ struct TclSession:
             if n == 3:
                 dt = number(interp, words, 2)
             result(interp, String(self.analyze(builder, integer(interp, words, 1), dt)))
+        elif command == "eigen":
+            self.eigen(builder, interp, n, words)
         elif command in ["nodeDisp", "nodeVel", "nodeAccel", "nodeReaction"]:
             expect(n >= 2, "node query requires an existing node")
             var tag = integer(interp, words, 1)
@@ -305,26 +438,49 @@ struct TclSession:
             require(spec in ["%f", "%g", "%.17g", "%.15g"], "getTime format " + spec)
             var clock = self.reported_transient_time.or_else(self.time)
             result(interp, value_list(interp, [clock], 0, 1, spec))
+        elif command in ["getPID", "getNP"]:
+            expect(n == 1, command + " takes no arguments")
+            result(interp, "0" if command == "getPID" else "1")
         elif command == "setTime":
             expect(n == 2, "setTime expects one argument")
             self.set_time(number(interp, words, 1))
+            set_builder_time(builder, self.time)
         elif command == "loadConst":
             require(n == 1 or (n == 3 and word(words, 1) == "-time"), "loadConst arguments")
             var time: Optional[Float64] = None
             if n == 3:
                 time = number(interp, words, 2)
             self.load_const(time)
+            builder.input.pattern = PatternInput()
+            builder.input.loads.clear()
+            builder.input.element_loads.clear()
+            builder.patterns_state.earlier_plain.clear()
+            builder.patterns_state.active_plain_tag = -1
+            set_builder_time(builder, self.time)
         elif command == "remove":
-            require(n == 2 and word(words, 1) == "recorders", "remove arguments")
-            if self.opened:
-                self.solver.remove_recorders()
-            else:
+            require(n >= 2, "remove arguments")
+            var kind = word(words, 1)
+            if kind == "recorders":
+                require(n == 2, "remove recorders argument count")
+                if self.opened:
+                    for recorder in builder.input.recorders:
+                        require(recorder.delta_t == 0.0, "changed sampled recorder set")
+                    self.solver.remove_recorders()
                 builder.input.recorders.clear()
                 builder.input.recorder_nodes_pool.clear()
                 builder.input.recorder_elements_pool.clear()
                 builder.input.recorder_dofs_pool.clear()
                 builder.input.recorder_modes_pool.clear()
                 builder.input.recorder_sections_pool.clear()
+            elif kind == "loadPattern":
+                require(n == 3, "remove loadPattern expects a tag")
+                require(not self.frozen_loads, "remove loadPattern with committed constant loads")
+                var in_pattern = False
+                patterns(builder, in_pattern, interp, command, n, words)
+                self.pattern_changed = True
+                self.settings_changed = True
+            else:
+                require(False, "remove " + kind)
         else:
             raise Error("unsupported command")
 
@@ -344,33 +500,169 @@ struct _RecorderGroup(Movable):
         self.lower_force = False
 
 
+def check_recorder_path(name: String) raises:
+    require(name != "", "interactive recorder without -file")
+    require(not name.startswith("/"), "absolute interactive recorder filename")
+    for component in name.split("/"):
+        var part = String(component)
+        require(part != "" and part != "." and part != "..", "interactive recorder filename")
+    for char in name.as_bytes():
+        require(
+            (UInt8(48) <= char <= UInt8(57))
+            or (UInt8(65) <= char <= UInt8(90))
+            or (UInt8(97) <= char <= UInt8(122))
+            or char in [UInt8(45), UInt8(46), UInt8(47), UInt8(95)],
+            "recorder filename for interactive output",
+        )
+
+
+struct _ModalRecorder(Movable):
+    var name: String
+    var nodes: List[Int]
+    var dofs: List[Int]
+    var mode: Int
+    var include_time: Bool
+    var text: String
+
+    def __init__(
+        out self,
+        var name: String,
+        var nodes: List[Int],
+        var dofs: List[Int],
+        mode: Int,
+        include_time: Bool,
+    ):
+        self.name = name^
+        self.nodes = nodes^
+        self.dofs = dofs^
+        self.mode = mode
+        self.include_time = include_time
+        self.text = ""
+
+
 struct _TclSessionScript:
     var builder: CaseBuilder
     var session: TclSession
     var in_pattern: Bool
     var recorder_tag: Int
+    var next_recorder_output: Int
     var unsupported: String
     var analyzed: Bool
+    var domain_replay: Bool
     var output: String
     var domain: Int
     var recorder_groups: List[_RecorderGroup]
+    var modal_recorders: List[_ModalRecorder]
     var queries: Dict[String, String]
     var metadata: List[String]
+    var registrations: List[Raw]
 
     def __init__(
-        out self, var source: CaseSourceInfo, var output: String, live: Bool, compute_only: Bool
+        out self,
+        var source: CaseSourceInfo,
+        var output: String,
+        replay_mode: String,
+        compute_only: Bool,
     ):
         self.builder = CaseBuilder()
         self.output = output.copy()
         self.domain = 1
         self.recorder_groups = []
+        self.modal_recorders = []
         self.queries = {}
         self.metadata = []
-        self.session = TclSession(source^, output + "/.strut-session/1", live, compute_only)
+        self.registrations = []
+        self.session = TclSession(
+            source^, output + "/.strut-session/1", replay_mode != "", compute_only
+        )
+        self.domain_replay = replay_mode == "domains"
         self.in_pattern = False
         self.recorder_tag = 0
+        self.next_recorder_output = 0
         self.unsupported = ""
         self.analyzed = False
+
+    def track_modal(mut self, interp: Raw, words: Words, n: Int) raises -> Bool:
+        if n < 3 or word(words, 1) != "Node":
+            return False
+        var response = word(words, n - 1)
+        var response_index = n - 1
+        var mode = 0
+        if not response.startswith("eigen"):
+            if n < 4 or word(words, n - 2) != "eigen":
+                return False
+            response_index = n - 2
+            mode = integer(interp, words, n - 1)
+        elif response != "eigen":
+            var parts = response.split(" ")
+            require(len(parts) == 2, "Node eigen recorder mode")
+            mode = Int(parts[1])
+        require(self.session.live, "Node eigen recorder outside replay mode")
+        var name = String()
+        var nodes: List[Int] = []
+        var dofs: List[Int] = []
+        var include_time = False
+        var i = 2
+        while i < response_index:
+            var option = word(words, i)
+            i += 1
+            if option == "-file":
+                require(i < response_index, "Node eigen recorder filename")
+                name = word(words, i)
+                i += 1
+            elif option == "-precision":
+                require(i < response_index, "Node eigen recorder precision")
+                _ = integer(interp, words, i)
+                i += 1
+            elif option == "-time" or option == "-load":
+                include_time = True
+            elif option == "-nodeRange":
+                require(i + 1 < response_index, "Node eigen recorder range")
+                var first = integer(interp, words, i)
+                var last = integer(interp, words, i + 1)
+                for tag in range(first, last + 1):
+                    nodes.append(tag)
+                i += 2
+            elif option == "-node" or option == "-nodes" or option == "-dof":
+                while i < response_index and not word(words, i).startswith("-"):
+                    var id = integer(interp, words, i)
+                    if option == "-dof":
+                        dofs.append(id)
+                    else:
+                        nodes.append(id)
+                    i += 1
+            else:
+                require(False, "Node eigen recorder option " + option)
+        check_recorder_path(name)
+        expect(mode >= 0, "Node eigen recorder mode must be nonnegative")
+        if len(nodes) == 0:
+            for tag in self.builder.nodes.keys():
+                nodes.append(tag)
+            sort(nodes)
+        if not self.session.compute_only:
+            self.modal_recorders.append(_ModalRecorder(name^, nodes^, dofs^, mode, include_time))
+        return True
+
+    def sample_modes(mut self, interp: Raw, count: Int) raises:
+        if self.session.modal_count == 0 or count <= 0:
+            return
+        for i in range(len(self.modal_recorders)):
+            ref recorder = self.modal_recorders[i]
+            var first = recorder.mode if recorder.mode > 0 else 1
+            var last = recorder.mode if recorder.mode > 0 else self.session.modal_count
+            require(last <= self.session.modal_count, "Node eigen recorder missing mode")
+            var text = String()
+            for mode in range(first, last + 1):
+                var row: List[Float64] = []
+                for tag in recorder.nodes:
+                    if tag in self.builder.nodes:
+                        var values = self.session.solver.node_eigenvector(tag, mode)
+                        for dof in recorder.dofs:
+                            expect(1 <= dof <= len(values), "Node eigen recorder DOF out of range")
+                            row.append(values[dof - 1])
+                text += value_list(interp, row, 0, len(row), "%.17g") + "\n"
+            for _ in range(count):
+                recorder.text += text
 
     def track_recorder(mut self, words: Words, count: Int, start: Int) raises:
         if self.session.compute_only or start == len(self.builder.input.recorders):
@@ -383,19 +675,14 @@ struct _TclSessionScript:
                 name = word(words, i + 1)
             elif flag in ["-time", "-load"]:
                 include_time = True
-        require(name != "", "interactive recorder without -file")
-        for char in name.as_bytes():
-            require(
-                (UInt8(48) <= char <= UInt8(57))
-                or (UInt8(65) <= char <= UInt8(90))
-                or (UInt8(97) <= char <= UInt8(122))
-                or char in [UInt8(45), UInt8(46), UInt8(95)],
-                "recorder filename for interactive output",
-            )
+        check_recorder_path(name)
+        for i in range(len(self.recorder_groups)):
+            require(self.recorder_groups[i].name != name, "reused interactive recorder filename")
         var group = _RecorderGroup(name^, include_time)
         for i in range(start, len(self.builder.input.recorders)):
             ref rec = self.builder.input.recorders[i]
-            var stem = "__tcl_recorder_" + String(i)
+            var stem = "__tcl_recorder_" + String(self.next_recorder_output)
+            self.next_recorder_output += 1
             rec.output = stem
             if rec.type_tag in [
                 RecorderTypeTag.NodeDisplacement,
@@ -434,37 +721,57 @@ struct _TclSessionScript:
                     group.lower_force = self.builder.dimension == 1
         self.recorder_groups.append(group^)
 
+    def recorder_text(self, interp: Raw, group: _RecorderGroup) raises -> String:
+        var columns: List[List[String]] = []
+        for name in group.files:
+            var file = Path(self.session.output + "/" + name)
+            var lines: List[String] = []
+            if file.exists():
+                var contents = file.read_text()
+                for line_slice in contents.split("\n"):
+                    if line_slice.byte_length() != 0:
+                        lines.append(String(line_slice))
+            columns.append(lines^)
+        var buffer = String()
+        for j in range(len(columns[0])):
+            var row: List[Float64] = []
+            for i in range(len(columns)):
+                expect(len(columns[i]) == len(columns[0]), "inconsistent recorder histories")
+                var step = 2 if group.lower_force else 1
+                var column = 0
+                for part in columns[i][j].split(" "):
+                    if part.byte_length() != 0:
+                        if column % step == 0:
+                            row.append(Float64(part))
+                        column += 1
+            buffer += value_list(interp, row, 0, len(row), "%.17g") + "\n"
+        return buffer^
+
+    def readable_path(mut self, interp: Raw, name: String) raises -> String:
+        for i in range(len(self.recorder_groups)):
+            ref group = self.recorder_groups[i]
+            if group.name != name:
+                continue
+            if self.session.opened:
+                self.session.solver.flush_recorders()
+            var path = self.session.output + "/published/" + name
+            make_output_dir(dirname(path))
+            Path(path).write_text(self.recorder_text(interp, group))
+            return path
+        require(name != "" and not name.startswith("/") and not name.startswith("|"), "open path")
+        for component in name.split("/"):
+            var part = String(component)
+            require(part != "..", "open path outside the script directory")
+        return self.session.source.case_dir + "/" + name
+
     def finish_domain(mut self, interp: Raw) raises:
         self.session.wipe()
         for group_index in range(len(self.recorder_groups)):
             ref group = self.recorder_groups[group_index]
-            var columns: List[List[String]] = []
-            for name in group.files:
-                var file = Path(self.session.output + "/" + name)
-                var lines: List[String] = []
-                if file.exists():
-                    var contents = file.read_text()
-                    for line_slice in contents.split("\n"):
-                        if line_slice.byte_length() != 0:
-                            lines.append(String(line_slice))
-                columns.append(lines^)
-            var buffer = String()
-            for j in range(len(columns[0])):
-                var row: List[Float64] = []
-                for i in range(len(columns)):
-                    expect(len(columns[i]) == len(columns[0]), "inconsistent recorder histories")
-                    var step = 2 if group.lower_force else 1
-                    var column = 0
-                    for part in columns[i][j].split(" "):
-                        if part.byte_length() != 0:
-                            if column % step == 0:
-                                row.append(Float64(part))
-                            column += 1
-                buffer += value_list(interp, row, 0, len(row), "%.17g") + "\n"
+            var buffer = self.recorder_text(interp, group)
             var relative = group.name.copy()
             if self.session.live:
                 var folder = "__strut_domains/" + String(self.domain)
-                make_output_dir(self.output + "/" + folder)
                 relative = folder + "/" + group.name
                 self.metadata.append(
                     '"'
@@ -475,9 +782,23 @@ struct _TclSessionScript:
                     + ("true" if group.include_time else "false")
                     + "}"
                 )
-            else:
-                make_output_dir(self.output)
-            Path(self.output + "/" + relative).write_text(buffer)
+            var destination = self.output + "/" + relative
+            make_output_dir(dirname(destination))
+            Path(destination).write_text(buffer)
+        for i in range(len(self.modal_recorders)):
+            ref recorder = self.modal_recorders[i]
+            var relative = "__strut_domains/" + String(self.domain) + "/" + recorder.name
+            var destination = self.output + "/" + relative
+            make_output_dir(dirname(destination))
+            Path(destination).write_text(recorder.text)
+            self.metadata.append(
+                '"'
+                + relative
+                + '": {"category": "modal_eigen", "include_time": '
+                + ("true" if recorder.include_time else "false")
+                + "}"
+            )
+        self.modal_recorders.clear()
         self.recorder_groups.clear()
         self.domain += 1
         self.session.output = self.output + "/.strut-session/" + String(self.domain)
@@ -505,14 +826,27 @@ struct _TclSessionScript:
         return 1
 
 
+@fieldwise_init
+struct _RegisteredCommand(Movable):
+    var state: Raw
+    var name: String
+
+
+def _release_command(context: Raw):
+    var registration = context.unsafe_bitcast[_RegisteredCommand]()
+    registration.unsafe_deinit_pointee()
+    registration.unsafe_free()
+
+
 comptime BuilderCommand = def(mut CaseBuilder, mut Bool, Raw, String, Int, Words) thin raises
 
 
 def _builder_callback[
     handle: BuilderCommand, controls: Bool = False
 ](context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
-    var state = context.unsafe_bitcast[_TclSessionScript]()
-    var command = word(words, 0)
+    var registration = context.unsafe_bitcast[_RegisteredCommand]()
+    var state = registration[].state.unsafe_bitcast[_TclSessionScript]()
+    var command = registration[].name.copy()
     if command == "strut_begin_pattern" or command == "::strut_begin_pattern":
         command = "pattern"
     elif command == "strut_end_pattern":
@@ -528,11 +862,24 @@ def _builder_callback[
             )
             state[].finish_domain(interp)
             state[].recorder_tag = 0
+            state[].next_recorder_output = 0
         elif state[].session.opened and command not in ["print", "getNDM"]:
             require(
-                controls and command != "constraints",
+                (controls and command != "constraints")
+                or command in ["recorder", "pattern", "timeSeries", "::strut_end_pattern"]
+                or (state[].in_pattern and command in ["load", "eleLoad"]),
                 command + " after the session opened",
             )
+            if command == "recorder":
+                for recorder in state[].builder.input.recorders:
+                    require(recorder.delta_t == 0.0, "changed sampled recorder set")
+            if command == "timeSeries" and count > 2:
+                var tag = integer(interp, words, 2)
+                require(tag not in state[].session.known_series, "time-series tag reassigned")
+        if command == "recorder" and state[].track_modal(interp, words, Int(count)):
+            result(interp, String(state[].recorder_tag))
+            state[].recorder_tag += 1
+            return 0
         var recorder_start = len(state[].builder.input.recorders)
         handle(state[].builder, state[].in_pattern, interp, command, Int(count), words)
         if controls:
@@ -542,23 +889,73 @@ def _builder_callback[
                 state[].session.failed_increment = None
         elif command == "recorder":
             state[].track_recorder(words, Int(count), recorder_start)
+            state[].session.recorder_changed = True
+            state[].session.settings_changed = True
             result(interp, String(state[].recorder_tag))
             state[].recorder_tag += 1
+        if command in ["pattern", "timeSeries", "::strut_end_pattern"]:
+            state[].session.pattern_changed = True
+            state[].session.settings_changed = True
         return 0
     except error:
         return state[].fail(interp, command, error)
 
 
 def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
-    var state = context.unsafe_bitcast[_TclSessionScript]()
-    var command = word(words, 0)
+    var registration = context.unsafe_bitcast[_RegisteredCommand]()
+    var state = registration[].state.unsafe_bitcast[_TclSessionScript]()
+    var command = registration[].name.copy()
     if command.startswith("::"):
         var unqualified = String(command[byte=2:])
         command = unqualified^
     try:
+        if command == "initialize" or command == "record":
+            expect(count == 1, command + " takes no arguments")
+            require(
+                state[].session.live and not state[].builder.analysis_state.transient_analysis,
+                command + " outside static live analysis",
+            )
+            require(len(state[].recorder_groups) == 0, command + " with ordinary recorders")
+            state[].sample_modes(interp, 1)
+            result(interp, "")
+            return 0
+        if command == "nodeEigenvector":
+            expect(
+                count == 3 or count == 4, "nodeEigenvector expects a node, mode and optional DOF"
+            )
+            var tag = integer(interp, words, 1)
+            var mode = integer(interp, words, 2)
+            if state[].session.modal_count > 0 and len(state[].modal_recorders) > 0:
+                var values = state[].session.solver.node_eigenvector(tag, mode)
+                var dof = optional_integer(interp, words, Int(count), 3, 0)
+                expect(0 <= dof <= len(values), "nodeEigenvector DOF out of range")
+                result(
+                    interp,
+                    value_list(
+                        interp,
+                        values,
+                        dof - 1 if dof > 0 else 0,
+                        1 if dof > 0 else len(values),
+                        "%.17g",
+                    ),
+                )
+            else:
+                var values: List[String] = []
+                for _ in range(1 if count == 4 else state[].builder.dofs):
+                    values.append("1.0")
+                result(interp, String(" ").join(values))
+            return 0
+        if command == "remove":
+            require(len(state[].modal_recorders) == 0, "remove with modal recorders")
         state[].session.handle(state[].builder, interp, command, Int(count), words)
         if command == "analyze":
             state[].analyzed = True
+            var status = result_string(interp)
+            state[].sample_modes(interp, state[].session.last_steps)
+            result(interp, status)
+            if state[].domain_replay:
+                require(result_string(interp) == "0", "failed analysis during domains replay")
+                return 0
         if command == "remove" and not state[].session.opened:
             state[].recorder_groups.clear()
         if state[].session.live and command in [
@@ -582,11 +979,35 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
         return state[].fail(interp, command, error)
 
 
+def _file_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
+    var registration = context.unsafe_bitcast[_RegisteredCommand]()
+    var state = registration[].state.unsafe_bitcast[_TclSessionScript]()
+    var command = registration[].name.copy()
+    try:
+        expect(count == 2, "expected a path")
+        var name = word(words, 1)
+        if command == "strut_session_mkdir":
+            require(name != "" and not name.startswith("/"), "file mkdir path")
+            for component in name.split("/"):
+                var part = String(component)
+                require(part != "..", "file mkdir outside the output directory")
+            make_output_dir(state[].output + "/" + name)
+            result(interp, "")
+        else:
+            result(interp, state[].readable_path(interp, name))
+        return 0
+    except error:
+        return state[].fail(interp, "file" if command == "strut_session_mkdir" else "open", error)
+
+
 def _unsupported_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
-    var state = context.unsafe_bitcast[_TclSessionScript]()
-    var command = word(words, 0)
+    var registration = context.unsafe_bitcast[_RegisteredCommand]()
+    var state = registration[].state.unsafe_bitcast[_TclSessionScript]()
+    var command = registration[].name.copy()
     if command in ["unknown", "::unknown"] and count > 1:
         command = word(words, 1)
+    if command == "strut_unsupported_session":
+        return state[].fail(interp, word(words, 1), Error("unsupported session form"))
     if command == "strut_unsupported_file":
         return state[].fail(interp, "file", Error("unsupported subcommand " + word(words, 1)))
     return state[].fail(interp, command, Error("unsupported command"))
@@ -594,19 +1015,23 @@ def _unsupported_callback(context: Raw, interp: Raw, count: Int32, words: Words)
 
 def _register(interp: Raw, context: Raw, callback: Command, names: List[String]):
     for name in names:
-        register(interp, name, callback, context)
+        var registration = unsafe_alloc[_RegisteredCommand](1)
+        registration.unsafe_write(_RegisteredCommand(context, name.copy()))
+        var raw = registration.unsafe_bitcast[UInt8]()
+        context.unsafe_bitcast[_TclSessionScript]()[].registrations.append(raw)
+        register(interp, name, callback, raw)
 
 
 def run_tcl_session_script(
     input_path: String, output_path: String, replay_mode: String, compute_only: Bool = False
 ) raises:
-    if replay_mode != "live" and replay_mode != "":
+    if replay_mode not in ["live", "domains", ""]:
         raise Error("unsupported: replay mode " + replay_mode)
     var script = realpath(input_path)
     var state = _TclSessionScript(
         CaseSourceInfo(script.copy(), dirname(script)),
         output_path.copy(),
-        replay_mode == "live",
+        replay_mode.copy(),
         compute_only,
     )
     var interp = create_interpreter()
@@ -614,6 +1039,9 @@ def run_tcl_session_script(
     try:
         var setup = """
             proc pattern {kind args} {
+                if {$kind eq "MultipleSupport"} {
+                    return [strut_unsupported_session MultipleSupport]
+                }
                 if {$kind ne "Plain" || [llength $args] != 3} {
                     return [strut_begin_pattern $kind {*}$args]
                 }
@@ -627,10 +1055,57 @@ def run_tcl_session_script(
             }
             rename file ::strut_session_file
             proc file {subcommand args} {
+                if {$subcommand eq "mkdir" && [llength $args] == 1} {
+                    return [strut_session_mkdir {*}$args]
+                }
+                if {$subcommand eq "exists" && [llength $args] == 1} {
+                    return [::strut_session_file exists [strut_session_read_path {*}$args]]
+                }
                 if {$subcommand ni {dirname tail join extension rootname normalize split pathtype}} {
                     return [strut_unsupported_file $subcommand]
                 }
                 tailcall ::strut_session_file $subcommand {*}$args
+            }
+            rename open ::strut_session_open
+            rename read ::strut_session_read
+            rename close ::strut_session_close
+            rename gets ::strut_session_gets
+            namespace eval ::strut_session {variable readPaths {}}
+            proc open {path {mode r}} {
+                if {$mode ne "r"} {
+                    return [strut_unsupported_session "open write mode $mode"]
+                }
+                set resolved [strut_session_read_path $path]
+                if {![::strut_session_file isfile $resolved]} {
+                    return [strut_unsupported_session "open missing file $path"]
+                }
+                set chan [::strut_session_open $resolved r]
+                dict set ::strut_session::readPaths $chan $path
+                return $chan
+            }
+            proc read {args} {
+                set index [expr {[lindex $args 0] eq "-nonewline"}]
+                set chan [lindex $args $index]
+                if {![dict exists $::strut_session::readPaths $chan]} {
+                    return [strut_unsupported_session "read channel $chan"]
+                }
+                strut_session_read_path [dict get $::strut_session::readPaths $chan]
+                tailcall ::strut_session_read {*}$args
+            }
+            proc gets {chan args} {
+                if {![dict exists $::strut_session::readPaths $chan]} {
+                    return [strut_unsupported_session "gets channel $chan"]
+                }
+                strut_session_read_path [dict get $::strut_session::readPaths $chan]
+                tailcall ::strut_session_gets $chan {*}$args
+            }
+            proc close {chan} {
+                if {![dict exists $::strut_session::readPaths $chan]} {
+                    return [strut_unsupported_session "close channel $chan"]
+                }
+                ::strut_session_close $chan
+                dict unset ::strut_session::readPaths $chan
+                return {}
             }
             rename source ::strut_session_source
             proc source {path} {
@@ -649,16 +1124,20 @@ def run_tcl_session_script(
             _unsupported_callback,
             [
                 "unknown",
-                "open",
-                "close",
-                "read",
                 "exec",
                 "exit",
                 "interp",
                 "loadTk",
                 "socket",
                 "strut_unsupported_file",
+                "strut_unsupported_session",
             ],
+        )
+        _register(
+            interp,
+            context,
+            _file_callback,
+            ["strut_session_mkdir", "strut_session_read_path"],
         )
         _register(interp, context, _builder_callback[model], ["model", "wipe", "getNDM", "print"])
         _register(interp, context, _builder_callback[nodes], ["node"])
@@ -727,12 +1206,18 @@ def run_tcl_session_script(
             _session_callback,
             [
                 "analyze",
+                "eigen",
+                "nodeEigenvector",
+                "initialize",
+                "record",
                 "nodeDisp",
                 "nodeVel",
                 "nodeAccel",
                 "nodeReaction",
                 "reactions",
                 "getTime",
+                "getPID",
+                "getNP",
                 "setTime",
                 "loadConst",
                 "eleForce",
@@ -752,3 +1237,5 @@ def run_tcl_session_script(
         state.finish_output()
     finally:
         external_call["Tcl_DeleteInterp", NoneType](interp)
+        for registration in state.registrations:
+            _release_command(registration)
