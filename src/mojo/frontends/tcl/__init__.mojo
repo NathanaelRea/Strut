@@ -3,6 +3,7 @@ from std.os.path import realpath
 from solver.run_case.input_types import CaseInput
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.analysis import finish_static_analysis
+from engine_api.builder.modal import append_final_modal_stage
 from engine_api.builder.model import finish
 from .arguments import (
     Raw,
@@ -233,6 +234,8 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
             "setTime",
             "loadConst",
             "nodeDisp",
+            "eigen",
+            "modalDamping",
         ],
     )
     register_family(interp, context, callback[damping], ["rayleigh", "region"])
@@ -340,7 +343,8 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
         raise Error(message)
     if state.builder.dimension == 0:
         raise Error("model was never defined")
-    if state.builder.analysis_state.steps == 0:
+    append_final_modal_stage(state.builder)
+    if len(state.builder.input.stages) == 0:
         raise Error("no analysis stages were produced")
     try:
         finish_static_analysis(state.builder)

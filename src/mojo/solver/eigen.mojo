@@ -21,6 +21,7 @@ def jacobi_symmetric_eigen(
     mut eigenvectors: List[List[Float64]],
     max_sweeps: Int = 100,
     tol: Float64 = 1.0e-12,
+    legacy: Bool = False,
 ):
     var n = len(A)
     # Store eigenvectors as contiguous rows during the rotations.
@@ -61,13 +62,15 @@ def jacobi_symmetric_eigen(
                     p = i
                     q = j
                 j += 1
-        if max_off <= tol:
+        if max_off < tol or (not legacy and max_off == tol):
             break
 
         var app = A[p][p]
         var aqq = A[q][q]
         var apq = A[p][q]
         var phi = 0.5 * atan2(2.0 * apq, aqq - app)
+        if legacy and abs(app - aqq) < tol:
+            phi = 0.7853981633974483
         var c = cos(phi)
         var s = sin(phi)
 

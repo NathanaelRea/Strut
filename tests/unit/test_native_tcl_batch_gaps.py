@@ -72,3 +72,42 @@ if {$ok != 0} {
     )
     assert result.returncode == 78
     assert "analyze with a Tcl step retry" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "commands",
+    [
+        "eigen 1",
+        "eigen -standard 1",
+        "set value [eigen -fullGenLapack -findLargest 1]\n"
+        "pattern Plain 1 1 {load 2 0 $value 0}\n"
+        "integrator LoadControl .25\nanalysis Static\nanalyze 1",
+        "set value [eigen 1]\npattern Plain 1 1 {load 2 0 $value 0}\n"
+        "integrator LoadControl .25\nanalysis Static\nanalyze 1",
+        "pattern Plain 1 1 {load 2 0 -1 0}\nintegrator LoadControl .25\n"
+        "analysis Static\nanalyze 1\neigen -standard 1",
+        "eigen 1\nmodalDamping 0.02\nanalyze 2 .1",
+        "eigen 1\nmodalDamping 0.02 0.03\nanalyze 2 .1",
+    ],
+)
+def test_batch_eigen(tmp_path, commands):
+    entry = tmp_path / "entry.tcl"
+    entry.write_text(
+        """model basic -ndm 2 -ndf 3
+node 1 0 0
+node 2 1 0
+fix 1 1 1 1
+mass 2 1 2 0
+geomTransf Linear 1
+element elasticBeamColumn 1 1 2 2 10000 0.5 1
+timeSeries Linear 1
+"""
+        + commands
+        + "\n"
+    )
+    solver = find_solver(ROOT)
+    dump = tmp_path / "native.txt"
+    subprocess.run(
+        [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
+    )
+    assert_case_input_matches(solver, entry, dump)

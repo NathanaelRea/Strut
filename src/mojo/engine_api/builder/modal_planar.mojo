@@ -1,0 +1,310 @@
+from std.math import atan2, cos, hypot, sin, sqrt
+from engine_api.case_builder import CaseBuilder, require_builder
+from solver.eigen import jacobi_symmetric_eigen
+
+
+def zero_matrix(rows: Int, columns: Int) -> List[List[Float64]]:
+    var matrix: List[List[Float64]] = []
+    for _ in range(rows):
+        var row: List[Float64] = []
+        row.resize(columns, 0.0)
+        matrix.append(row^)
+    return matrix^
+
+
+def multiply(a: List[List[Float64]], b: List[List[Float64]]) -> List[List[Float64]]:
+    var result = zero_matrix(len(a), len(b[0]))
+    for i in range(len(a)):
+        for k in range(len(b)):
+            if a[i][k] != 0.0:
+                for j in range(len(b[0])):
+                    result[i][j] += a[i][k] * b[k][j]
+    return result^
+
+
+def inverse(a: List[List[Float64]]) raises -> List[List[Float64]]:
+    var n = len(a)
+    var augmented = zero_matrix(n, 2 * n)
+    for i in range(n):
+        for j in range(n):
+            augmented[i][j] = a[i][j]
+        augmented[i][i + n] = 1.0
+    for col in range(n):
+        var pivot = col
+        for i in range(col + 1, n):
+            if abs(augmented[i][col]) > abs(augmented[pivot][col]):
+                pivot = i
+        require_builder(abs(augmented[pivot][col]) >= 1.0e-14)
+        if pivot != col:
+            var pivot_row = augmented[pivot].copy()
+            augmented[pivot] = augmented[col].copy()
+            augmented[col] = pivot_row^
+        var divisor = augmented[col][col]
+        for j in range(2 * n):
+            augmented[col][j] /= divisor
+        for i in range(n):
+            if i != col:
+                var factor = augmented[i][col]
+                if factor != 0.0:
+                    for j in range(2 * n):
+                        augmented[i][j] -= factor * augmented[col][j]
+    var result = zero_matrix(n, n)
+    for i in range(n):
+        for j in range(n):
+            result[i][j] = augmented[i][j + n]
+    return result^
+
+
+def initial_modulus(self: CaseBuilder, tag: Int) raises -> Float64:
+    for material in self.input.materials:
+        if material.id == tag:
+            if material.type in ["Elastic", "ElasticPP"]:
+                return material.E
+            if material.type in ["Steel01", "Steel02", "SteelMPF"]:
+                return material.E0
+            if material.type in ["Concrete01", "Concrete02"] and material.epsc0 != 0.0:
+                return abs(2.0 * material.fpc / material.epsc0)
+            if material.type == "ViscousDamper":
+                return 0.0
+            break
+    raise Error("unsupported material for planar eigen stiffness")
+
+
+def planar_modes(self: CaseBuilder, modes: Int, largest: Bool) raises -> List[Float64]:
+    var ndf = self.dofs
+    require_builder(((self.dimension == 1 and ndf == 1) or (self.dimension == 2 and ndf in [2, 3])))
+    var ids: List[Int] = []
+    for id in self.nodes.keys():
+        ids.append(id)
+    sort(ids)
+    var index: Dict[Int, Int] = {}
+    var fixed: List[Bool] = []
+    fixed.resize(len(ids) * ndf, False)
+    for i in range(len(ids)):
+        var node = self.nodes[ids[i]]
+        require_builder(node.ndf == ndf)
+        index[ids[i]] = i * ndf
+        var constraints = [node.constraint_1, node.constraint_2, node.constraint_3]
+        for j in range(node.constraint_count):
+            fixed[i * ndf + constraints[j] - 1] = True
+
+    var stiffness = zero_matrix(len(fixed), len(fixed))
+    for element in self.input.elements:
+        require_builder(element.rho == 0.0)
+        var a = index[element.node_1]
+        var b = index[element.node_2]
+        var directions = [
+            element.dir_1,
+            element.dir_2,
+            element.dir_3,
+            element.dir_4,
+            element.dir_5,
+            element.dir_6,
+        ]
+        var materials = [
+            element.material_1,
+            element.material_2,
+            element.material_3,
+            element.material_4,
+            element.material_5,
+            element.material_6,
+        ]
+        if element.type == "twoNodeLink":
+            for i in range(element.material_count):
+                require_builder(initial_modulus(self, materials[i]) == 0.0)
+            continue
+        if element.type == "zeroLength":
+            var x1 = element.orient_x_1 if element.has_orient_x else 1.0
+            var x2 = element.orient_x_2 if element.has_orient_x else 0.0
+            var y1 = element.orient_y_1 if element.has_orient_y else 0.0
+            var y2 = element.orient_y_2 if element.has_orient_y else 1.0
+            var angle = atan2(x2, x1)
+            var sign = 1.0 if x1 * y2 >= x2 * y1 else -1.0
+            var c = cos(angle)
+            var s = sin(angle)
+            for i in range(element.material_count):
+                var direction = directions[i]
+                var axis = [0.0, 0.0, 0.0]
+                if direction == 1:
+                    axis[0] = c
+                    axis[1] = s
+                elif direction == 2 and ndf > 1:
+                    axis[0] = -sign * s
+                    axis[1] = sign * c
+                elif direction == 6 and ndf == 3:
+                    axis[2] = sign
+                else:
+                    continue
+                var modulus = initial_modulus(self, materials[i])
+                for row in range(ndf):
+                    for col in range(ndf):
+                        var value = modulus * axis[row] * axis[col]
+                        stiffness[a + row][a + col] += value
+                        stiffness[b + row][b + col] += value
+                        stiffness[a + row][b + col] -= value
+                        stiffness[b + row][a + col] -= value
+            continue
+        var node_i = self.nodes[element.node_1]
+        var node_j = self.nodes[element.node_2]
+        var dx = node_j.x - node_i.x
+        var dy = node_j.y - node_i.y
+        var length = hypot(dx, dy)
+        require_builder(length > 0.0)
+        var c = dx / length
+        var s = dy / length
+        if element.type in ["truss", "corotTruss"]:
+            var axial = initial_modulus(self, element.material) * element.area / length
+            var direction: List[Float64] = [c, s, -c, -s]
+            var dofs: List[Int] = [a, a + 1, b, b + 1]
+            if self.dimension == 1:
+                direction = [c, -c]
+                dofs = [a, b]
+            for i in range(len(dofs)):
+                for j in range(len(dofs)):
+                    stiffness[dofs[i]][dofs[j]] += axial * direction[i] * direction[j]
+        else:
+            require_builder(
+                ndf == 3
+                and element.type
+                in [
+                    "elasticBeamColumn2d",
+                    "forceBeamColumn2d",
+                    "dispBeamColumn2d",
+                ]
+            )
+            var ea = 0.0
+            var ei = 0.0
+            for section in self.input.sections:
+                if section.id == element.section:
+                    require_builder(section.type == "ElasticSection2d")
+                    ea = section.E * section.A
+                    ei = section.E * section.I
+                    break
+            require_builder(ea != 0.0)
+            var axial = ea / length
+            var l2 = length * length
+            var l3 = l2 * length
+            var k = 12.0 * ei / l3
+            var m = 6.0 * ei / l2
+            var d = 4.0 * ei / length
+            var o = 2.0 * ei / length
+            var local: List[List[Float64]] = [
+                [axial, 0.0, 0.0, -axial, 0.0, 0.0],
+                [0.0, k, m, 0.0, -k, m],
+                [0.0, m, d, 0.0, -m, o],
+                [-axial, 0.0, 0.0, axial, 0.0, 0.0],
+                [0.0, -k, -m, 0.0, k, -m],
+                [0.0, m, o, 0.0, -m, d],
+            ]
+            var transform = zero_matrix(6, 6)
+            var transpose = zero_matrix(6, 6)
+            for i in [0, 3]:
+                transform[i][i] = c
+                transform[i][i + 1] = s
+                transform[i + 1][i] = -s
+                transform[i + 1][i + 1] = c
+                transform[i + 2][i + 2] = 1.0
+            for i in range(6):
+                for j in range(6):
+                    transpose[j][i] = transform[i][j]
+            var global_matrix = multiply(multiply(transpose, local), transform)
+            var dofs = [a, a + 1, a + 2, b, b + 1, b + 2]
+            for i in range(6):
+                for j in range(6):
+                    stiffness[dofs[i]][dofs[j]] += global_matrix[i][j]
+
+    var mass: List[Float64] = []
+    mass.resize(len(fixed), 0.0)
+    for entry in self.input.masses:
+        mass[index[entry.node] + entry.dof - 1] += entry.value
+    if len(self.input.mp_constraints) > 0:
+        var aliases: Dict[Int, Int] = {}
+        for constraint in self.input.mp_constraints:
+            require_builder(constraint.type == "equalDOF")
+            var dofs = [
+                constraint.dof_1,
+                constraint.dof_2,
+                constraint.dof_3,
+                constraint.dof_4,
+                constraint.dof_5,
+                constraint.dof_6,
+            ]
+            for i in range(constraint.dof_count):
+                var offset = dofs[i] - 1
+                aliases[index[constraint.constrained_node] + offset] = (
+                    index[constraint.retained_node] + offset
+                )
+        var roots: List[Int] = []
+        var fixed_roots: List[Bool] = []
+        fixed_roots.resize(len(fixed), False)
+        for i in range(len(fixed)):
+            var root = i
+            var hops = 0
+            while root in aliases:
+                root = aliases[root]
+                hops += 1
+                require_builder(hops <= len(aliases))
+            roots.append(root)
+            fixed_roots[root] = fixed_roots[root] or fixed[i]
+        var reduced = zero_matrix(len(fixed), len(fixed))
+        var reduced_mass: List[Float64] = []
+        reduced_mass.resize(len(fixed), 0.0)
+        for i in range(len(fixed)):
+            var row = roots[i]
+            if not fixed_roots[row]:
+                reduced_mass[row] += mass[i]
+                for j in range(len(fixed)):
+                    var col = roots[j]
+                    if not fixed_roots[col]:
+                        reduced[row][col] += stiffness[i][j]
+        for i in range(len(fixed)):
+            fixed[i] = fixed_roots[i] or roots[i] != i
+        stiffness = reduced^
+        mass = reduced_mass^
+
+    var massful: List[Int] = []
+    var massless: List[Int] = []
+    for i in range(len(fixed)):
+        if not fixed[i]:
+            if mass[i] > 0.0:
+                massful.append(i)
+            else:
+                massless.append(i)
+    var n = len(massful)
+    require_builder(n >= modes)
+    var effective = zero_matrix(n, n)
+    for i in range(n):
+        for j in range(n):
+            effective[i][j] = stiffness[massful[i]][massful[j]]
+    var ns = len(massless)
+    if ns > 0:
+        var kss = zero_matrix(ns, ns)
+        var kms = zero_matrix(n, ns)
+        var ksm = zero_matrix(ns, n)
+        for i in range(ns):
+            for j in range(ns):
+                kss[i][j] = stiffness[massless[i]][massless[j]]
+            for j in range(n):
+                kms[j][i] = stiffness[massful[j]][massless[i]]
+                ksm[i][j] = stiffness[massless[i]][massful[j]]
+        var correction = multiply(multiply(kms, inverse(kss)), ksm)
+        for i in range(n):
+            for j in range(n):
+                effective[i][j] -= correction[i][j]
+    for i in range(n):
+        for j in range(n):
+            effective[i][j] /= sqrt(mass[massful[i]] * mass[massful[j]])
+    var values: List[Float64] = []
+    var vectors: List[List[Float64]] = []
+    jacobi_symmetric_eigen(effective, values, vectors, max(32, 16 * n * n), legacy=True)
+    sort(values)
+    var finite: List[Float64] = []
+    for value in values:
+        if value > 1.0e-12:
+            finite.append(value)
+    require_builder(len(finite) >= modes)
+    var first = len(finite) - modes if largest else 0
+    var selected: List[Float64] = []
+    for i in range(first, first + modes):
+        selected.append(finite[i])
+    return selected^

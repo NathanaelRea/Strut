@@ -88,3 +88,17 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect** Both legacy Tcl parsing paths select CBDI in two dimensions and use the regular force beam-column for the same spelling in three dimensions.
 - **Strut** Both Tcl front ends apply CBDI settings in two dimensions and lower the spatial spelling to `forceBeamColumn3d`.
 - **Cases** `strut_parity_elem_force_beam_cbdi` exercises the planar branch. The native element dump test compares both dimensions.
+
+## FullGenEigenSolver returns the smallest modes with `-findLargest`
+
+- **Source** `system_of_eqn/eigenSOE/FullGenEigenSolver.cpp:83,252–258,370–390`.
+- **Effect** The solver accepts `findSmallest` but always sorts eigenvalues in ascending order and selects from the beginning of that order.
+- **Strut** The batch Tcl front ends ignore `-findLargest` when a FullGenLapack alias selects this solver.
+- **Cases** The native batch eigen test exercises the flag combination. `strut_parity_analysis_modal_damping_single_ratio` uses FullGenLapack with its default ordering.
+
+## Legacy modalDamping can index past the available modes
+
+- **Source** `tcl/commands.cpp:8748–8759,8774–8783`.
+- **Effect** The command warns that it ignores excess factors but its assignment loop uses the argument count to index a vector sized to the mode count.
+- **Strut** Both batch Tcl front ends truncate excess factors to the available mode count.
+- **Cases** The native batch eigen test covers excess factors. No enabled recorder parity case using excess factors was identified.

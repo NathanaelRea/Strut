@@ -93,6 +93,8 @@ def _uniform_excitation(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raise
         else:
             require(False, "UniformExcitation option " + option)
     require(Bool(accel), "UniformExcitation without -accel")
+    if s.analysis_state.eigen_initialized_transient:
+        velocity = 0.0
     add_uniform_excitation(s, tag, direction, accel.value(), velocity)
     result(interp, "")
 

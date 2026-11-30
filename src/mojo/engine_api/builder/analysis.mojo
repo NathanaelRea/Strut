@@ -51,8 +51,13 @@ def analyze(mut self: CaseBuilder, steps: Int, dt: Optional[Float64] = None) rai
         require_builder(isfinite(dt.value()) and dt.value() > 0.0)
         require_builder(not explicit or self.analysis_state.linear_algorithm)
         require_builder(self.analysis_state.system != "Diagonal" or explicit)
+        stage.analysis.supplemental.modal_damping = self.analysis_state.modal_damping.copy()
+        stage.analysis.supplemental.modal_damping_num_modes = (
+            self.analysis_state.modal_damping_modes
+        )
         var nonlinear = (
-            not self.analysis_state.linear_algorithm
+            self.analysis_state.modal_damping_modes > 0
+            or not self.analysis_state.linear_algorithm
             or self.input.analysis.constraints_tag == ConstraintHandlerTag.Penalty
         )
         stage.analysis.type = "transient_nonlinear" if nonlinear else "transient_linear"
@@ -234,7 +239,7 @@ def can_merge_analysis_stage(
 
 def finish_static_analysis(mut self: CaseBuilder) raises:
     finish_series(self)
-    require_builder(self.analysis_state.steps > 0 and len(self.input.elements) > 0)
+    require_builder(len(self.input.stages) > 0 and len(self.input.elements) > 0)
     if self.input.analysis.constraints_tag == ConstraintHandlerTag.Penalty:
         for stage in self.input.stages:
             if stage.analysis.constraints_tag != ConstraintHandlerTag.Penalty:
@@ -289,6 +294,7 @@ def wipe_analysis(mut self: CaseBuilder):
     state.penalty_mp = 0.0
     state.numberer = ""
     state.transient_analysis = False
+    state.eigen_initialized_transient = False
     state.integrator = None
     state.static_integrator = False
     state.linear_algorithm = False

@@ -14,6 +14,7 @@ from solver.run_case.nonlinear_line_search import LineSearchKind
 from tag_types import AnalysisAlgorithmTag, PatternTypeTag
 from std.math import isfinite
 from engine_api.case_builder import CaseBuilder
+from engine_api.builder.modal import set_modal_damping, solve_eigen
 from solver.run_case.input_types import canonical_analysis_system_name, constraint_handler_tag
 from solver.run_case.nonlinear_convergence import ConvergenceTestOptions
 from ..arguments import (
@@ -106,6 +107,7 @@ def handle(
         require(kind in ["Static", "Transient"], "analysis " + kind)
         s.analysis_state.static_analysis = kind == "Static"
         s.analysis_state.transient_analysis = kind == "Transient"
+        s.analysis_state.eigen_initialized_transient = False
     elif command == "test":
         expect(n >= 2, "test type is required")
         var kind = word(w, 1)
@@ -164,6 +166,8 @@ def handle(
             s.analysis_state.integrator = _static_integrator(interp, n, w, kind)
         else:
             s.analysis_state.integrator = _transient_integrator(interp, n, w, kind)
+            if kind == "Newmark":
+                s.analysis_state.eigen_initialized_transient = False
         s.analysis_state.static_integrator = static
         s.analysis_state.load_control_has_run = False
         s.analysis_state.static_path_has_run = False
@@ -182,7 +186,59 @@ def handle(
             "loadConst without active Plain patterns",
         )
         load_const(s, number(interp, w, 2))
+    elif command == "eigen":
+        expect(n >= 2, "eigen requires a mode count")
+        var modes = integer(interp, w, n - 1)
+        require(modes > 0, "eigen with a nonpositive mode count")
+        var standard = False
+        var largest = False
+        var lapack = False
+        for i in range(1, n - 1):
+            var flag = word(w, i).lower()
+            while flag.startswith("-"):
+                var stripped = String(flag[byte=1:])
+                flag = stripped^
+            if flag in ["standard", "frequency", "generalized"]:
+                standard = flag == "standard"
+            elif flag == "findlargest":
+                largest = True
+            elif flag in [
+                "fullgenlapack",
+                "fullgenlapackeigen",
+                "symmbandlapack",
+                "symmbandlapackeigen",
+            ]:
+                lapack = True
+        var values = solve_eigen(s, modes, standard, largest and not lapack)
+        var text = String(values[0])
+        for i in range(1, len(values)):
+            text += " " + String(values[i])
+        result(interp, text)
+    elif command == "modalDamping":
+        expect(n >= 2, "modalDamping expects damping ratios")
+        var ratios: List[Float64] = []
+        for i in range(1, min(n, s.analysis_state.eigen_modes + 1)):
+            ratios.append(number(interp, w, i))
+        set_modal_damping(s, ratios^)
     elif command == "analyze":
+        if s.analysis_state.eigen_initialized_transient and not s.analysis_state.transient_analysis:
+            require(n == 3, "analyze arguments after eigen")
+            s.analysis_state.transient_analysis = True
+            if not s.analysis_state.integrator:
+                var integrator = AnalysisInput()
+                integrator.integrator_type = "Newmark"
+                integrator.integrator_tag = integrator_type_tag("Newmark")
+                integrator.integrator_gamma = 0.5
+                integrator.integrator_beta = 0.25
+                s.analysis_state.integrator = integrator
+            if not s.analysis_state.has_constraints:
+                s.input.analysis.constraints = "Transformation"
+                s.input.analysis.constraints_tag = constraint_handler_tag("Transformation")
+            if s.analysis_state.numberer == "":
+                s.analysis_state.numberer = "RCM"
+            if not s.analysis_state.has_system:
+                set_system(s, "ProfileSPD", [])
+
         expect(
             s.analysis_state.static_analysis or s.analysis_state.transient_analysis,
             "analysis type must be set before analyze",

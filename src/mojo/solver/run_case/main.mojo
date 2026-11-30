@@ -206,14 +206,15 @@ def run_case_input(
     source_info: CaseSourceInfo,
     backend: String = "",
     explain_backend: Bool = False,
+    modal_query: Optional[Pointer[List[Float64], MutUntrackedOrigin]] = None,
 ) raises:
     var session = step_result.enabled
     var out_dir = Path(output_path)
-    if not session:
+    if not session and not modal_query:
         make_output_dir(output_path)
     var progress_path = output_path + "/run_progress.json"
     var replay = getenv("STRUT_TCL_REPLAY")
-    if replay == "1" or session:
+    if replay == "1" or session or modal_query:
         progress_path = ""
     var replay_time = 0.0
     var t_start = Int(perf_counter_ns())
@@ -2128,7 +2129,7 @@ def run_case_input(
                 if session:
                     swap(transient_output_files, static_output_files)
                     swap(transient_output_buffers, static_output_buffers)
-                run_modal_eigen(
+                var modal_values = run_modal_eigen(
                     stage_analysis.num_modes,
                     typed_nodes,
                     typed_elements,
@@ -2175,6 +2176,9 @@ def run_case_input(
                     finite_modes=replay != "" or session or stage_idx > 0,
                     standard=stage_analysis.standard_eigen,
                 )
+                if modal_query:
+                    modal_query.value()[] = modal_values^
+                    return
                 if session:
                     var reply = '{"values":['
                     for i in range(len(transient_output_files)):
@@ -2249,7 +2253,7 @@ def run_case_input(
                 stage_uniform_excitations = []
                 replay_time = stage.load_const_time
     elif analysis_type_tag == AnalysisTypeTag.ModalEigen:
-        run_modal_eigen(
+        _ = run_modal_eigen(
             modal_num_modes,
             typed_nodes,
             typed_elements,
