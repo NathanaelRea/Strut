@@ -21,6 +21,8 @@ from .commands.nodes import handle as nodes
 from .commands.transforms import handle as transforms
 from .commands.constraints import handle as constraints
 from .commands.materials import handle as materials
+from .commands.nd_materials import handle as nd_materials
+from .commands.sections import handle as sections
 from .commands.elements import handle as elements
 from .commands.patterns import handle as patterns
 from .commands.loads import handle as loads
@@ -191,6 +193,8 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
         ["fix", "fixX", "fixY", "fixZ", "equalDOF", "rigidDiaphragm", "rigidLink"],
     )
     register_family(interp, context, callback[materials], ["uniaxialMaterial"])
+    register_family(interp, context, callback[nd_materials], ["nDMaterial"])
+    register_family(interp, context, callback[sections], ["section", "patch", "layer", "fiber"])
     register_family(interp, context, callback[elements], ["element"])
     register_family(
         interp,

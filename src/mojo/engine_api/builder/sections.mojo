@@ -1,6 +1,7 @@
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.materials import add_elastic_material
-from solver.run_case.input_types import SectionInput
+from solver.run_case.input_types import SectionInput, ShellLayerInput
+from .sections_state import FiberSectionState, insert_section_pool
 
 
 def add_generated_elastic_section(
@@ -31,3 +32,111 @@ def add_generated_elastic_section(
         builder.materials_state.generated_elastic_moduli.append(modulus)
     builder.input.sections.append(section^)
     return section_id
+
+
+def elastic_torsion(builder: CaseBuilder, material: Int) raises -> Float64:
+    for existing in builder.input.materials:
+        if existing.id == material and existing.type == "Elastic":
+            return existing.E
+    raise Error("section torsion requires an Elastic material")
+
+
+def add_section(
+    mut builder: CaseBuilder,
+    var section: SectionInput,
+    fibers: FiberSectionState = FiberSectionState(),
+    shell_layers: List[ShellLayerInput] = [],
+) raises:
+    if builder.analysis_state.steps != 0:
+        raise Error("unsupported section declaration after analyze")
+    for existing in builder.input.sections:
+        if existing.id == section.id:
+            raise Error("unsupported section tag redeclaration or generated tag collision")
+
+    if section.type in ["FiberSection2d", "FiberSection3d"]:
+        section.fiber_patch_offset = len(builder.input.fiber_patches)
+        section.fiber_patch_count = len(fibers.patches)
+        section.fiber_layer_offset = len(builder.input.fiber_layers)
+        section.fiber_layer_count = len(fibers.layers)
+        section.fiber_count = len(fibers.fibers)
+        section.fiber_offset = len(builder.input.fibers) if section.fiber_count else 0
+        for i in range(len(builder.input.sections)):
+            ref existing = builder.input.sections[i]
+            if existing.id <= section.id or existing.type not in [
+                "FiberSection2d",
+                "FiberSection3d",
+            ]:
+                continue
+            section.fiber_patch_offset = min(
+                section.fiber_patch_offset, existing.fiber_patch_offset
+            )
+            section.fiber_layer_offset = min(
+                section.fiber_layer_offset, existing.fiber_layer_offset
+            )
+            existing.fiber_patch_offset += section.fiber_patch_count
+            existing.fiber_layer_offset += section.fiber_layer_count
+            if existing.fiber_count:
+                section.fiber_offset = min(section.fiber_offset, existing.fiber_offset)
+                existing.fiber_offset += section.fiber_count
+        insert_section_pool(builder.input.fiber_patches, fibers.patches, section.fiber_patch_offset)
+        insert_section_pool(builder.input.fiber_layers, fibers.layers, section.fiber_layer_offset)
+        insert_section_pool(builder.input.fibers, fibers.fibers, section.fiber_offset)
+    elif section.type == "LayeredShellSection":
+        section.shell_layer_offset = len(builder.input.shell_layers)
+        section.shell_layer_count = len(shell_layers)
+        for i in range(len(builder.input.sections)):
+            ref existing = builder.input.sections[i]
+            if existing.id > section.id and existing.type == "LayeredShellSection":
+                section.shell_layer_offset = min(
+                    section.shell_layer_offset, existing.shell_layer_offset
+                )
+                existing.shell_layer_offset += section.shell_layer_count
+        insert_section_pool(builder.input.shell_layers, shell_layers, section.shell_layer_offset)
+    var tag = section.id
+    builder.input.sections.append(section^)
+    var index = len(builder.input.sections) - 1
+    while index > 0 and builder.input.sections[index - 1].id > tag:
+        var previous = builder.input.sections[index - 1]
+        builder.input.sections[index - 1] = builder.input.sections[index]
+        builder.input.sections[index] = previous
+        index -= 1
+
+
+def add_aggregator_section(mut builder: CaseBuilder, var section: SectionInput) raises:
+    for base in builder.input.sections:
+        if base.id != section.base_section or base.type not in [
+            "FiberSection3d",
+            "ElasticSection3d",
+        ]:
+            continue
+        if max(section.axial_material, section.flexural_material, section.moment_y_material) >= 0:
+            break
+        var has_shear = max(section.shear_y_material, section.shear_z_material) >= 0
+        if (has_shear and base.type != "FiberSection3d") or (
+            not has_shear and section.torsion_material < 0
+        ):
+            break
+        var clone = base
+        clone.id = section.id
+        if section.torsion_material >= 0:
+            var added = elastic_torsion(builder, section.torsion_material)
+            var original = base.G * base.J
+            if original > 0.0 and added > 0.0:
+                clone.base_torsional_rigidity = original
+                clone.added_torsional_rigidity = added
+            clone.G = original + added
+            clone.J = 1.0
+        if section.shear_y_material >= 0:
+            clone.shear_y_material = section.shear_y_material
+        if section.shear_z_material >= 0:
+            clone.shear_z_material = section.shear_z_material
+        var fibers = FiberSectionState()
+        for i in range(base.fiber_patch_offset, base.fiber_patch_offset + base.fiber_patch_count):
+            fibers.patches.append(builder.input.fiber_patches[i])
+        for i in range(base.fiber_layer_offset, base.fiber_layer_offset + base.fiber_layer_count):
+            fibers.layers.append(builder.input.fiber_layers[i])
+        for i in range(base.fiber_offset, base.fiber_offset + base.fiber_count):
+            fibers.fibers.append(builder.input.fibers[i])
+        add_section(builder, clone, fibers)
+        return
+    add_section(builder, section)
