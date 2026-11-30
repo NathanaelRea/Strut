@@ -1306,3 +1306,10 @@ nodal loading.
 - **Effect** The factory reads six values and supplies defaults for friction angle, reference pressure, pressure dependence and yield-surface count regardless of the optional argument text.
 - **Strut** Native Tcl accepts omitted options and explicit defaults. Other forms fall back while the Python converter still interprets the optional values.
 - **Tests** `strut_parity_geo_multi_yield_surface_clay_quad` supplies explicit defaults.
+
+## SteelMP silently ignores partial optional argument lists
+
+- **Source** `material/uniaxial/SteelMP.cpp:38–86`.
+- **Effect** Supplying one or two of the five optional values leaves all defaults in effect. Supplying three or four values reaches the five-value read and fails.
+- **Strut** The native Tcl parser follows the same argument-count behavior.
+- **Tests** The native Tcl SteelMP typed-input test covers default, partial, and complete optional arguments. The enabled `strut_parity_material_steel_mp` case uses the complete form.

@@ -1,3 +1,8 @@
+from std.math import sqrt
+from materials.uniaxial.confined_concrete01 import (
+    ConfinedConcreteParameters,
+    ConfinedTransverseSteel,
+)
 from engine_api.case_builder import CaseBuilder
 from materials.uniaxial.core import UniMaterialDef
 from tag_types import UniMaterialTypeTag
@@ -42,6 +47,12 @@ from engine_api.builder.materials import (
     add_parameterized_material,
     add_direct_uniaxial,
     add_bar_slip,
+    add_bilin02,
+    add_maxwell,
+    add_sand_cpt,
+    add_steel02_fatigue,
+    add_steel_mp,
+    add_confined_concrete,
 )
 
 
@@ -149,6 +160,9 @@ def handle(
                 drag,
                 dashpot,
             )
+        elif kind in ["QbSandCPT", "TzSandCPT"]:
+            expect(n == 7 if kind == "QbSandCPT" else n in [11, 12], kind + " parameter count")
+            add_sand_cpt(s, tag, kind, doubles(interp, w, 3, n))
         elif kind in ["PyLiq1", "TzLiq1"]:
             liquefaction(s, interp, n, w, tag, kind)
         elif kind == "PySimple3":
@@ -170,6 +184,45 @@ def handle(
                     0.0,
                     0.0,
                     0.0,
+                    0.0,
+                ),
+            )
+        elif kind in ["Maxwell", "MaxwellMaterial"]:
+            expect(n >= 7, "Maxwell expects tag K C alpha L ?-returnD?")
+            require(n <= 8, "Maxwell trailing arguments")
+            var displacement = n == 8 and word(w, 7) in ["-returnD", "-D"]
+            var p = doubles(interp, w, 3, 7)
+            add_maxwell(s, tag, p[0], p[1], p[2], p[3], displacement)
+        elif kind == "Hertzdamp":
+            expect(n >= 6, "Hertzdamp expects tag Kh xiNorm gap ?n?")
+            add_direct_uniaxial(
+                s,
+                tag,
+                kind,
+                UniMaterialDef(
+                    UniMaterialTypeTag.Hertzdamp,
+                    number(interp, w, 3),
+                    number(interp, w, 4),
+                    -abs(number(interp, w, 5)),
+                    optional_number(interp, w, n, 6, 1.5),
+                ),
+            )
+        elif kind == "CoulombDamper":
+            add_coulomb_damper(s, tag, interp, n, w)
+        elif kind in ["Damper", "DamperMaterial"]:
+            expect(n >= 4, "Damper expects tag material")
+            add_material_wrapper(s, tag, "Damper", integer(interp, w, 3))
+        elif kind == "ViscoelasticGap":
+            expect(n >= 6, "ViscoelasticGap expects tag K C gap")
+            add_direct_uniaxial(
+                s,
+                tag,
+                kind,
+                UniMaterialDef(
+                    UniMaterialTypeTag.ViscoelasticGap,
+                    number(interp, w, 3),
+                    number(interp, w, 4),
+                    -abs(number(interp, w, 5)),
                     0.0,
                 ),
             )
@@ -284,6 +337,30 @@ def handle(
                 optional_number(interp, w, n, 8, 0.0),
                 optional_number(interp, w, n, 9, 0.1),
             )
+        elif kind == "Concrete07":
+            expect(n >= 11, "Concrete07 expects eight parameters")
+            var p = doubles(interp, w, 3, 11)
+            add_direct_uniaxial(
+                s,
+                tag,
+                kind,
+                UniMaterialDef(
+                    UniMaterialTypeTag.Concrete07,
+                    p[0],
+                    p[1],
+                    p[2],
+                    p[3],
+                    p[4],
+                    p[5],
+                    p[6],
+                    p[7],
+                    0.0,
+                    0.0,
+                    0.0,
+                ),
+            )
+        elif kind in ["ConfinedConcrete01", "ConfinedConcrete"]:
+            add_confined(s, tag, interp, n, w)
         elif kind == "Concrete06":
             expect(n == 12, kind + " has an invalid number of parameters")
             add_concrete06(
@@ -299,6 +376,34 @@ def handle(
                 number(interp, w, 10),
                 number(interp, w, 11),
             )
+        elif kind == "Steel02Fatigue":
+            expect(n - 3 in [9, 12, 16, 17], "Steel02Fatigue expects 9, 12, 16, or 17 parameters")
+            add_steel02_fatigue(s, tag, doubles(interp, w, 3, n))
+        elif kind == "SteelBRB":
+            expect(n in [13, 14], "SteelBRB expects 10 parameters and optional tolerance")
+            var p = doubles(interp, w, 3, 13)
+            add_direct_uniaxial(
+                s,
+                tag,
+                kind,
+                UniMaterialDef(
+                    UniMaterialTypeTag.SteelBRB,
+                    p[0],
+                    p[1],
+                    p[2],
+                    p[3],
+                    p[4],
+                    p[5],
+                    p[6],
+                    p[7],
+                    p[8],
+                    p[9],
+                    optional_number(interp, w, n, 13, 1e-14),
+                ),
+            )
+        elif kind == "SteelMP":
+            expect(n >= 6 and (n <= 8 or n >= 11), "incomplete SteelMP parameters")
+            add_steel_mp(s, tag, doubles(interp, w, 3, 11 if n >= 11 else 6))
         elif kind == "SteelMPF":
             expect(n in [11, 15], kind + " has an invalid number of parameters")
             add_steelmpf(
@@ -381,6 +486,12 @@ def handle(
             parse_wrapper(s, interp, w, n, tag, kind)
         elif kind == "Parallel" or kind == "Series":
             parse_composite(s, interp, w, n, tag, kind)
+        elif kind == "Bilin02":
+            expect(n in [26, 27], "Bilin02 expects 23 or 24 parameters")
+            add_bilin02(s, tag, doubles(interp, w, 3, n))
+        elif kind == "ModIMKPinching":
+            expect(n in [29, 30], "ModIMKPinching expects 26 or 27 parameters")
+            add_parameterized_material(s, tag, kind, doubles(interp, w, 3, n))
         elif kind in ["Bilin", "ModIMKPeakOriented", "Hysteretic"]:
             var count = n - 3
             expect(
@@ -798,3 +909,197 @@ def parse_hysteretic_sm(mut s: CaseBuilder, interp: Raw, w: Words, n: Int, tag: 
     add_hysteretic_sm(
         s, tag, groups[0], groups[1], groups[2], groups[3], beta, groups[4], groups[5], xy_order
     )
+
+
+def add_coulomb_damper(mut builder: CaseBuilder, tag: Int, interp: Raw, n: Int, w: Words) raises:
+    expect(n >= 5, "CoulombDamper expects tangent and friction force")
+    var tangent = number(interp, w, 3)
+    var friction = number(interp, w, 4)
+    var tolerance = 1e-6
+    var damp_out_tangent = 1.0
+    var method = 1
+    var num_flipped = 2
+    var i = 5
+    while i < n:
+        var option = word(w, i)
+        i += 1
+        if option == "-reduceFc":
+            method = 2
+        elif i < n and option == "-tol":
+            tolerance = number(interp, w, i)
+            i += 1
+        elif i < n and option == "-numFlipped":
+            num_flipped = integer(interp, w, i)
+            i += 1
+        elif i < n and option == "-dampOutTangent":
+            damp_out_tangent = number(interp, w, i)
+            if damp_out_tangent > 0.0:
+                method = 3
+            i += 1
+    add_direct_uniaxial(
+        builder,
+        tag,
+        "CoulombDamper",
+        UniMaterialDef(
+            UniMaterialTypeTag.CoulombDamper,
+            tangent,
+            friction,
+            tolerance,
+            damp_out_tangent,
+            Float64(method),
+            Float64(num_flipped),
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        ),
+    )
+
+
+def _confined_word(w: Words, n: Int, mut i: Int) raises -> String:
+    expect(i < n, "ConfinedConcrete01 missing section or option")
+    var value = word(w, i)
+    i += 1
+    return value^
+
+
+def _confined_number(interp: Raw, w: Words, n: Int, mut i: Int) raises -> Float64:
+    expect(i < n, "ConfinedConcrete01 missing numeric parameter")
+    var value = number(interp, w, i)
+    i += 1
+    return value
+
+
+def _confined_reinforcement(
+    interp: Raw,
+    w: Words,
+    n: Int,
+    mut i: Int,
+    length: Float64,
+) raises -> ConfinedTransverseSteel:
+    expect(i + 6 <= n, "ConfinedConcrete01 incomplete transverse reinforcement")
+    var p = doubles(interp, w, i, i + 6)
+    i += 6
+    return ConfinedTransverseSteel(length, p[0], p[1], p[2], p[3], p[4], p[5])
+
+
+def add_confined(mut builder: CaseBuilder, tag: Int, interp: Raw, n: Int, w: Words) raises:
+    var i = 3
+    var shape = _confined_word(w, n, i)
+    var section: Int
+    if shape == "S1" or shape == "s1":
+        section = 1
+    elif shape == "S2" or shape == "s2":
+        section = 2
+    elif shape == "S3" or shape == "s3":
+        section = 3
+    elif shape == "S4a" or shape == "s4a":
+        section = 41
+    elif shape == "S4b" or shape == "s4b":
+        section = 42
+    elif shape == "S5" or shape == "s5":
+        section = 5
+    elif shape == "C" or shape == "c":
+        section = 6
+    elif shape == "R" or shape == "r":
+        section = 7
+    else:
+        require(False, "ConfinedConcrete01 section " + shape)
+        return
+
+    var strength = abs(_confined_number(interp, w, n, i))
+    var modulus = _confined_number(interp, w, n, i)
+    var params = ConfinedConcreteParameters(
+        section, strength, 1.0, modulus, 0, 0.0, 0.05, 0, 0.0, 0.0, False, False, 1.0e-6, 500
+    )
+    var ultimate = _confined_word(w, n, i)
+    if ultimate == "-scott" or ultimate == "-Scott":
+        params.ultimate_mode = 1
+    else:
+        if ultimate == "-gamma":
+            params.ultimate_mode = 2
+        params.ultimate = abs(_confined_number(interp, w, n, i))
+    var poisson = _confined_word(w, n, i)
+    if poisson == "-varub" or poisson == "-varUB":
+        params.poisson_mode = 1
+    elif poisson == "-varnoub" or poisson == "-varNoUB":
+        params.poisson_mode = 2
+    else:
+        params.poisson = _confined_number(interp, w, n, i)
+
+    var first_length = _confined_number(interp, w, n, i) / 2.0
+    var lengths = List[Float64]()
+    if section == 2 or section == 3:
+        lengths.append(first_length * sqrt(2.0) / 2.0)
+    elif section == 5 or section == 42:
+        lengths.append(first_length)
+    if section == 41 or section == 42 or section == 7:
+        lengths.append(_confined_number(interp, w, n, i) / 2.0)
+    if section == 41:
+        lengths.append(first_length)
+        lengths.append(_confined_number(interp, w, n, i) / 2.0)
+    var external = _confined_reinforcement(interp, w, n, i, first_length)
+    var steel: List[ConfinedTransverseSteel] = [external]
+    for i in range(len(lengths)):
+        var internal = external
+        internal.half_length = lengths[i]
+        if section == 2:
+            internal.area = external.area * sqrt(2.0) / 2.0 / 2.0
+            internal.inertia = 0.0
+        steel.append(internal)
+    params.longitudinal_diameter = _confined_number(interp, w, n, i)
+
+    while i < n:
+        var option = _confined_word(w, n, i)
+        if option == "-stRatio":
+            params.strength_ratio = _confined_number(interp, w, n, i)
+            if params.strength_ratio < 0.0 or params.strength_ratio > 1.0:
+                raise Error("ConfinedConcrete01 -stRatio must lie between zero and one")
+        elif option == "-epscuLimit":
+            params.ultimate_limit = _confined_number(interp, w, n, i)
+        elif option == "-internal" or option == "-internalT":
+            if section != 2 and section != 3 and section != 5 and section != 41 and section != 42:
+                raise Error("ConfinedConcrete01 -internal requires S2, S3, S4a, S4b, or S5")
+            var index = len(steel) - 1
+            var length = steel[index].half_length
+            var internal = _confined_reinforcement(interp, w, n, i, length)
+            if section == 2:
+                internal.area = internal.diameter * sqrt(2.0) / 2.0 / 2.0
+                internal.inertia = 0.0
+            steel[index] = internal
+        elif option == "-wrap":
+            var cover = _confined_number(interp, w, n, i)
+            var area = _confined_number(interp, w, n, i)
+            var spacing = _confined_number(interp, w, n, i)
+            var yield_stress = _confined_number(interp, w, n, i)
+            var elastic_modulus = _confined_number(interp, w, n, i)
+            var wrap = ConfinedTransverseSteel(
+                steel[0].half_length + steel[0].diameter / 2.0 + cover,
+                0.0,
+                spacing,
+                yield_stress,
+                elastic_modulus,
+                1.0,
+                1.0,
+            )
+            wrap.area = area
+            steel.append(wrap)
+            if section == 7:
+                var other = wrap
+                other.half_length = steel[1].half_length + steel[1].diameter / 2.0 + cover
+                steel.append(other)
+        elif option == "-gravel":
+            params.gravel = True
+        elif option == "-silica":
+            params.silica = True
+        elif option == "-tol":
+            params.tolerance = _confined_number(interp, w, n, i)
+        elif option == "-maxNumIter":
+            expect(i < n, "ConfinedConcrete01 expects max iterations")
+            params.max_iterations = integer(interp, w, i)
+            i += 1
+        else:
+            require(False, "ConfinedConcrete01 option " + option)
+
+    add_confined_concrete(builder, tag, params, steel)

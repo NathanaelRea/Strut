@@ -1,3 +1,9 @@
+from materials.uniaxial.confined_concrete01 import (
+    ConfinedConcreteParameters,
+    ConfinedTransverseSteel,
+    confined_concrete_envelope,
+)
+from materials.uniaxial.sand_cpt import qb_sand_cpt_points, tz_sand_cpt_points
 from std.memory import ArcPointer
 from materials.uniaxial.pinching4 import Pinching4History
 from materials.uniaxial.bar_slip import bar_slip_backbone
@@ -243,6 +249,14 @@ def add_direct_uniaxial(
         material.MaxHalf = definition.p8
     elif kind == "PySimple3":
         material.C = definition.p3
+    elif kind == "ViscoelasticGap":
+        material.K = definition.p0
+        material.C = definition.p1
+    elif kind == "SteelBRB":
+        material.E = definition.p0
+    elif kind == "Concrete07":
+        material.fpc = definition.p0
+        material.epsc0 = definition.p1
     material.direct_uniaxial_def = definition^
     add_material(self, material)
 
@@ -688,6 +702,13 @@ def add_parameterized_material(
     if kind == "IMKBilin":
         require_builder(len(values) == 21)
         definition = UniMaterialDef(UniMaterialTypeTag.IMKBilin, values[0], 0.0, 0.0, 0.0)
+    elif kind == "ModIMKPinching":
+        require_builder(len(values) in [26, 27])
+        if len(values) == 26:
+            values.append(0.0)
+        definition = UniMaterialDef(
+            UniMaterialTypeTag.ModIMKPinching, values[0] * (1.0 + values[26]), 0.0, 0.0, 0.0
+        )
     elif kind == "IMKPinching":
         require_builder(len(values) == 25)
         definition = UniMaterialDef(UniMaterialTypeTag.IMKPinching, values[0], 0.0, 0.0, 0.0)
@@ -797,3 +818,159 @@ def add_hysteretic_sm(
     append_hysteretic_pair(values, degradation, 0.0)
     append_hysteretic_pair(values, rotation, 0.0, True)
     add_parameterized_material(self, tag, "HystereticSM", values^)
+
+
+def add_bilin02(mut self: CaseBuilder, tag: Int, values: List[Float64]) raises:
+    require_builder(len(values) in [23, 24])
+    var parameters = Array[Float64, 24](fill=0.0)
+    for i in range(len(values)):
+        parameters[i] = values[i]
+    var definition = UniMaterialDef(UniMaterialTypeTag.Bilin, parameters)
+    definition.bilin.update_capping_slope = False
+    add_direct_uniaxial(self, tag, "Bilin02", definition^)
+
+
+def add_maxwell(
+    mut self: CaseBuilder,
+    tag: Int,
+    K: Float64,
+    C: Float64,
+    alpha: Float64,
+    length: Float64,
+    return_displacement: Bool,
+) raises:
+    var material = MaterialInput()
+    material.id = tag
+    material.type = "Maxwell"
+    material.K = K
+    material.C = C
+    material.alpha = alpha
+    material.direct_uniaxial_def = UniMaterialDef(
+        UniMaterialTypeTag.Maxwell,
+        K,
+        C,
+        1.0 if alpha < 0.0 else alpha,
+        length,
+        1.0 if return_displacement else 0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    )
+    add_material(self, material)
+
+
+def add_sand_cpt(mut self: CaseBuilder, tag: Int, kind: String, values: List[Float64]) raises:
+    var definition: UniMaterialDef
+    if kind == "QbSandCPT":
+        require_builder(len(values) == 4)
+        var points = qb_sand_cpt_points(values[0], values[1], values[2], values[3])
+        definition = UniMaterialDef(UniMaterialTypeTag.QbSandCPT, 0.0, 0.0, 0.0, 0.0)
+        definition.points = ArcPointer(points^)
+    else:
+        require_builder(kind == "TzSandCPT" and len(values) in [8, 9])
+        var points = tz_sand_cpt_points(
+            values[0],
+            values[1],
+            values[2],
+            values[3],
+            values[4],
+            values[5],
+            values[6],
+            values[7],
+            values[8] if len(values) == 9 else 29.0,
+        )
+        definition = UniMaterialDef(UniMaterialTypeTag.TzSandCPT, 0.0, 0.0, 0.0, 0.0)
+        definition.points = ArcPointer(points^)
+    add_direct_uniaxial(self, tag, kind, definition^)
+
+
+def add_steel02_fatigue(mut self: CaseBuilder, tag: Int, values: List[Float64]) raises:
+    var count = len(values)
+    require_builder(count in [9, 12, 16, 17])
+    var steel: List[Float64] = [15.0, 0.925, 0.15, 0.0, 1.0, 0.0, 1.0]
+    var fatigue_start = 3
+    if count >= 12:
+        for i in range(3):
+            steel[i] = values[3 + i]
+        fatigue_start = 6
+    if count >= 16:
+        for i in range(4):
+            steel[3 + i] = values[6 + i]
+        fatigue_start = 10
+    var definition = UniMaterialDef(
+        UniMaterialTypeTag.Steel02Fatigue,
+        values[0],
+        values[1],
+        values[2],
+        steel[0],
+        steel[1],
+        steel[2],
+        steel[3],
+        steel[4],
+        steel[5],
+        steel[6],
+        values[16] if count == 17 else 0.0,
+    )
+    var fatigue_values: List[Float64] = [
+        values[fatigue_start],
+        values[fatigue_start + 1],
+        values[fatigue_start + 2],
+        values[fatigue_start + 4],
+        values[fatigue_start + 5],
+    ]
+    definition.parameters = ArcPointer(fatigue_values^)
+    add_direct_uniaxial(self, tag, "Steel02Fatigue", definition^)
+
+
+def add_steel_mp(mut self: CaseBuilder, tag: Int, values: List[Float64]) raises:
+    var has_options = len(values) == 8
+    require_builder(len(values) == 3 or has_options)
+    var material = MaterialInput()
+    material.id = tag
+    material.type = "SteelMP"
+    material.Fy = values[0]
+    material.E0 = values[1]
+    material.b = values[2]
+    if has_options:
+        material.has_r0 = True
+        material.has_cr1 = True
+        material.has_cr2 = True
+        material.has_a1 = True
+        material.has_a2 = True
+        material.R0 = values[3]
+        material.cR1 = values[4]
+        material.cR2 = values[5]
+        material.a1 = values[6]
+        material.a2 = values[7]
+    material.direct_uniaxial_def = UniMaterialDef(
+        UniMaterialTypeTag.SteelMP,
+        material.Fy,
+        material.E0,
+        material.b,
+        material.R0 if has_options else 20.0,
+        material.cR1 if has_options else 18.5,
+        material.cR2 if has_options else 0.15,
+        material.a1,
+        material.a2,
+        0.0,
+        0.0,
+        0.0,
+    )
+    add_material(self, material)
+
+
+def add_confined_concrete(
+    mut self: CaseBuilder,
+    tag: Int,
+    params: ConfinedConcreteParameters,
+    steel: List[ConfinedTransverseSteel],
+) raises:
+    var envelope, tangent, peak_strain, ultimate_strain = confined_concrete_envelope(params, steel)
+    var definition = UniMaterialDef(
+        UniMaterialTypeTag.ConfinedConcrete01, tangent, peak_strain, ultimate_strain, 0.0
+    )
+    definition.parameters = envelope
+    add_direct_uniaxial(self, tag, "ConfinedConcrete01", definition^)
