@@ -1,0 +1,316 @@
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+import run_case
+
+
+def test_prepare_direct_tcl_entry_upgrades_versioned_sourced_series(tmp_path: Path):
+    bundle = tmp_path / "fixtures" / "example"
+    bundle.mkdir(parents=True)
+    entry = bundle / "entry.tcl"
+    entry.write_text("source motion.tcl\n", encoding="utf-8")
+    motion = bundle / "motion.tcl"
+    original = (
+        'set accel "Series -dt $dt -filePath $record -factor $scale"; # acceleration\n'
+        'set disp "Series -dT $dt -filePath $record"\n'
+        'set pathFirst "Path -filePath $record -dt $dt -factor $scale"\n'
+        'set tagged "Series 7 -dt $dt -filePath $record"\n'
+        "pattern UniformExcitation 2 1 -accel $accel\n"
+    )
+    motion.write_text(original, encoding="utf-8")
+    manifest = tmp_path / "direct_tcl_case.json"
+    manifest.write_text('{"tcl_source_version": "3.7.1"}', encoding="utf-8")
+
+    runtime_entry, inputs = run_case._prepare_direct_tcl_entry(
+        entry, tmp_path / "case", manifest_path=manifest
+    )
+    staged = runtime_entry.with_name(motion.name).read_text(encoding="utf-8")
+    assert "timeSeries Path $accel -dt $dt -filePath $record -factor $scale" in staged
+    assert "timeSeries Path $disp -dt $dt -filePath $record" in staged
+    assert (
+        "timeSeries Path $pathFirst -filePath $record -dt $dt -factor $scale" in staged
+    )
+    assert 'set tagged "Series 7 -dt $dt -filePath $record"' in staged
+    assert "pattern UniformExcitation 2 1 -accel $accel" in staged
+    assert motion in inputs
+    assert motion.read_text(encoding="utf-8") == original
+    assert runtime_entry.read_text(encoding="utf-8") == "source {entry.tcl}\n"
+
+    unversioned_entry, _ = run_case._prepare_direct_tcl_entry(
+        entry, tmp_path / "unversioned"
+    )
+    assert (
+        unversioned_entry.with_name(motion.name).read_text(encoding="utf-8") == original
+    )
+
+
+def test_prepare_direct_tcl_entry_preserves_legacy_mass_arity_in_source(tmp_path: Path):
+    bundle_root = tmp_path / "OpenSeesExamplesAdvanced"
+    script_dir = bundle_root / "example"
+    script_dir.mkdir(parents=True, exist_ok=True)
+    entry = script_dir / "Example.tcl"
+    entry.write_text(
+        "\n".join(
+            [
+                "model BasicBuilder -ndm 2 -ndf 3",
+                "node 21 0.0 0.0",
+                "set nodeID 21",
+                "set MassNode 1.0",
+                "mass $nodeID $MassNode 0.0 0.0 0.0 0.0 0.0;",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    runtime_entry, _ = run_case._prepare_direct_tcl_entry(
+        entry, tmp_path / "case_root", [entry]
+    )
+
+    mirrored_entry = runtime_entry.parent / "Example.tcl"
+    mirrored_text = mirrored_entry.read_text(encoding="utf-8")
+    assert "mass $nodeID $MassNode 0.0 0.0 0.0 0.0 0.0;" in mirrored_text
+
+    opensees_wrapper = run_case._prepare_opensees_compat_entry(runtime_entry)
+    wrapper_text = opensees_wrapper.read_text(encoding="utf-8")
+    assert "rename section __strut_builtin_section" in wrapper_text
+    assert "set args [linsert $args 2 -GJ 1.0e-12]" in wrapper_text
+    assert "rename nDMaterial" not in wrapper_text
+    assert "rename mass __strut_builtin_mass" in wrapper_text
+    assert f"source {{{runtime_entry.name}}}" in wrapper_text
+
+
+def test_legacy_fiber_upgrade_uses_active_dimension_and_hashes_helpers(
+    tmp_path: Path, monkeypatch
+):
+    from direct_tcl_dialects import PINNED_TCL_VERSION
+
+    bundle = tmp_path / "fixtures" / "bundle"
+    bundle.mkdir(parents=True)
+    entry = bundle / "entry.tcl"
+    entry.write_text("source fibers.tcl\n", encoding="utf-8")
+    helper = bundle / "fibers.tcl"
+    original = (
+        b"proc legacy {tag} {\r\n"
+        b"    section fiberSec $tag { fiber 1 2 1 1 }\r\n"
+        b"}\r\n"
+        b"section Fiber 3 -GJ 2.0 {}\r\n"
+        b"section Fiber 4 -torsion 8 {}\r\n"
+        b"# section Fiber 5 {}\r\n"
+    )
+    helper.write_bytes(original)
+    manifest = tmp_path / "direct_tcl_case.json"
+    manifest.write_text('{"tcl_source_version": "3.0.2"}', encoding="utf-8")
+
+    runtime_entry, hash_inputs = run_case._prepare_direct_tcl_entry(
+        entry, tmp_path / "case", manifest_path=manifest
+    )
+    mirrored_helper = runtime_entry.with_name(helper.name)
+    mirrored = mirrored_helper.read_bytes()
+    assert mirrored_helper in hash_inputs
+    assert helper.read_bytes() == original
+    assert (
+        mirrored.splitlines(keepends=True)[2:] == original.splitlines(keepends=True)[2:]
+    )
+
+    import tkinter
+
+    interp = tkinter.Tcl()
+    interp.eval(
+        "proc model {args} {set ::ndm [lindex $args 2]}; "
+        "proc getNDM {} {return $::ndm}; proc wipe {} {unset -nocomplain ::ndm}"
+    )
+    captured = []
+    interp.createcommand("section", lambda *args: captured.append(args) or "")
+    monkeypatch.chdir(runtime_entry.parent)
+    interp.eval(f"source {{{runtime_entry}}}")
+    interp.eval("model BasicBuilder -ndm 2; legacy 1; wipe")
+    interp.eval("set ndm 3; model BasicBuilder -ndm $ndm; legacy 2")
+    assert captured == [
+        ("Fiber", "3", "-GJ", "2.0", ""),
+        ("Fiber", "4", "-torsion", "8", ""),
+        ("fiberSec", "1", " fiber 1 2 1 1 "),
+        ("fiberSec", "2", "-GJ", "1.0e-10", " fiber 1 2 1 1 "),
+    ]
+
+    unversioned, _ = run_case._prepare_direct_tcl_entry(entry, tmp_path / "unversioned")
+    assert unversioned.with_name(helper.name).read_bytes() == original
+    manifest.write_text(json.dumps({"tcl_source_version": PINNED_TCL_VERSION}))
+    pinned, pinned_inputs = run_case._prepare_direct_tcl_entry(
+        entry, tmp_path / "pinned", manifest_path=manifest
+    )
+    assert pinned.with_name(helper.name).read_bytes() == original
+    assert pinned.with_name(helper.name) not in pinned_inputs
+
+
+def test_gallery_tcl_upgrade_translates_supported_forms(tmp_path: Path):
+    from direct_tcl_dialects import upgrade_mirrored_tcl
+
+    script = tmp_path / "gallery.tcl"
+    script.write_bytes(
+        b"# model basic 2 3\n"
+        b"model basic 2 3; # model dimensions\n"
+        b"model basic -ndm 3\n"
+        b"model BasicBuilder $ndm\n"
+        b"section FiberSec 8 -GJ 9.0 {}\n"
+        b"nDMaterial DruckerPrager 2 \\\n"
+        b"    -G $G -K $K -Fy 5 -Rvol 0.4 -Rbar 0.3 -Fo 6 -Fs 7 \\\n"
+        b"    -Hsat 0.8 -H 9 -theta 0.1 -delta2 0.2; # material\n"
+        b"nDMaterial DruckerPrager 3 -K 20 -unsupported 1\n"
+        b'element SSPquad $tag 1 2 3 4 0.5 "PlaneStrain" 2 7.0 8.0 9.0 10.0\n'
+        b"element SSPquad $tag 5 6 7 8 $thick PlaneStress $mat $p $rho\n"
+        b"section LayeredShell $numLayers $thickness 1 $thickness 1\n"
+        b"verify value [getTime] 3\n"
+    )
+    assert upgrade_mirrored_tcl("openseesrt-fd3958f", tmp_path) == [script]
+    assert script.read_bytes() == (
+        b"# model basic 2 3\n"
+        b"model BasicBuilder -ndm 2 -ndf 3; # model dimensions\n"
+        b"model basic -ndm 3\n"
+        b"model BasicBuilder -ndm $ndm\n"
+        b"section Fiber 8 -GJ 9.0 {}\n"
+        b"nDMaterial DruckerPrager 2 $K $G 5 0.4 0.3 7 6 0.8 0.2 9 0.1 0.0 101.0; # material\n"
+        b"nDMaterial DruckerPrager 3 -K 20 -unsupported 1\n"
+        b'element SSPquad $tag 1 2 3 4 2 "PlaneStrain" 0.5 9.0 10.0\n'
+        b"element SSPquad $tag 5 6 7 8 $mat PlaneStress $thick {*}[lrange [list $p $rho] 2 end]\n"
+        b"section LayeredShell $numLayers $thickness 1 $thickness 1\n"
+        b"verify value [getTime] 3\n"
+    )
+
+
+def test_tcl_dialect_upgrade_follows_registry_to_binary_pin(
+    tmp_path: Path, monkeypatch
+):
+    import direct_tcl_dialects as dialects
+
+    script = tmp_path / "legacy.tcl"
+    script.write_bytes(b"section Fiber 1 {}\n")
+    monkeypatch.setattr(dialects, "PINNED_TCL_VERSION", "3.8.0")
+    monkeypatch.setitem(
+        dialects.TCL_UPGRADES,
+        "3.7.1",
+        ("3.8.0", lambda text: text.replace(b"1.0e-10", b"checked-after-fiber")),
+    )
+    dialects.upgrade_mirrored_tcl("3.0.2", tmp_path)
+    assert b"-GJ checked-after-fiber" in script.read_bytes()
+    with pytest.raises(ValueError, match="no Tcl upgrade path"):
+        dialects.upgrade_mirrored_tcl("unknown", tmp_path)
+
+
+def test_prepare_direct_tcl_entry_injects_missing_w_section_tags(tmp_path: Path):
+    bundle_root = tmp_path / "OpenSeesExamplesAdvanced"
+    script_dir = (
+        bundle_root
+        / "opensees_example_6_generic_2d_frame_n_story_n_bay_reinforced_concrete_section_steel_w_section"
+    )
+    script_dir.mkdir(parents=True, exist_ok=True)
+    entry = script_dir / "Ex6.genericFrame2D.build.InelasticFiberWSection.tcl"
+    entry.write_text(
+        "\n".join(
+            [
+                "# define MATERIAL properties ----------------------------------------",
+                "set matIDhard 1",
+                "Wsection  $ColSecTag $matIDhard 1 1 1 1 1 1 1 1",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    runtime_entry, _ = run_case._prepare_direct_tcl_entry(
+        entry, tmp_path / "case_root", [entry]
+    )
+
+    mirrored_text = (runtime_entry.parent / entry.name).read_text(encoding="utf-8")
+    assert "set ColSecTag 1" in mirrored_text
+    assert "set BeamSecTag 4" in mirrored_text
+
+
+def test_prepare_direct_tcl_entry_trims_legacy_2d_pushover_load(tmp_path: Path):
+    script_dir = tmp_path / "bundle" / "example"
+    script_dir.mkdir(parents=True)
+    entry = script_dir / "Ex2a.Canti2D.ElasticElement.Push.tcl"
+    original = "load 2 0 -100 0\n\tload 2 $Hload 0.0 0.0 0.0 0.0 0.0; # lateral load\n"
+    entry.write_text(original, encoding="utf-8")
+
+    runtime_entry, _ = run_case._prepare_direct_tcl_entry(
+        entry, tmp_path / "case_root", [entry]
+    )
+    assert entry.read_text(encoding="utf-8") == original
+    assert (runtime_entry.parent / entry.name).read_text(encoding="utf-8") == (
+        "load 2 0 -100 0\n\tload 2 $Hload 0.0 0.0; # lateral load\n"
+    )
+
+
+def test_resolve_json_case_root_keeps_generated_case_json_in_canonical_case_dir(
+    tmp_path: Path,
+):
+    repo_root = tmp_path / "repo"
+    case_root = repo_root / "tests" / "validation" / "example_case"
+    generated_case_json = case_root / "generated" / "case.json"
+    generated_case_json.parent.mkdir(parents=True, exist_ok=True)
+    generated_case_json.write_text("{}\n", encoding="utf-8")
+
+    case_name, resolved_case_root, resolved_case_json = (
+        run_case._resolve_json_case_root(repo_root, generated_case_json)
+    )
+
+    assert case_name == "example_case"
+    assert resolved_case_root == case_root.resolve()
+    assert resolved_case_json == generated_case_json.resolve()
+
+
+def test_prepare_ex8_uniform_sine_uses_newton_in_runtime_mirror(tmp_path: Path):
+    bundle = tmp_path / "OpenSeesExamplesAdvanced" / "example"
+    bundle.mkdir(parents=True)
+    entry = bundle / "Ex8.genericFrame3D.analyze.Dynamic.sine.Uniform.tcl"
+    source = (
+        "source LibAnalysisDynamicParameters.tcl; # Analysis setup\nanalyze 10 0.005\n"
+    )
+    entry.write_text(source, encoding="utf-8")
+
+    runtime_entry, _ = run_case._prepare_direct_tcl_entry(
+        entry, tmp_path / "case_root", [entry]
+    )
+
+    assert entry.read_text(encoding="utf-8") == source
+    assert (runtime_entry.parent / entry.name).read_text(encoding="utf-8") == (
+        "source LibAnalysisDynamicParameters.tcl; # Analysis setup\n"
+        "set algorithmTypeDynamic Newton\n"
+        "algorithm $algorithmTypeDynamic\n"
+        "analyze 10 0.005\n"
+    )
+
+
+def test_inline_series_arguments_get_tagged_paths_for_3_8():
+    import tkinter
+
+    from direct_tcl_dialects import _upgrade_legacy_path_series
+
+    script = (
+        b"pattern Plain 10 {Series -time {0 10 20} -values {0 0 1} -factor 1} {\n"
+        b"  load 1 1.0\n}\n"
+        b'pattern UniformExcitation 2 1 -accel "Series -factor 9.81 -dt 0.01 -filePath a.txt"\n'
+        b"pattern Plain 3 1 {\n}\n"
+    )
+    upgraded = _upgrade_legacy_path_series(script)
+    assert b"{Series" not in upgraded and b'"Series' not in upgraded
+    assert upgraded.endswith(b"pattern Plain 3 1 {\n}\n")
+    tcl = tkinter.Tcl()
+    tcl.eval(
+        "proc timeSeries {args} {lappend ::made $args}\n"
+        "proc pattern {args} {lappend ::patterns [lrange $args 0 3]}"
+    )
+    tcl.eval(upgraded.decode())
+    assert tcl.eval("set made") == (
+        "{Path 1000000001 -time {0 10 20} -values {0 0 1} -factor 1} "
+        "{Path 1000000002 -factor 9.81 -dt 0.01 -filePath a.txt}"
+    )
+    assert tcl.eval("lrange [lindex $patterns 0] 0 2") == "Plain 10 1000000001"
+    assert tcl.eval("lrange [lindex $patterns 1] 0 3") == "UniformExcitation 2 1 -accel"

@@ -8,7 +8,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
-from report_native_tcl import ROOT, assert_case_input_matches
+from report_native_tcl import ROOT
+from native_tcl_goldens import assert_case_input_matches
 from solver_runner import find_solver
 
 FORMS = [
@@ -280,7 +281,7 @@ analyze 1
         text=True,
     )
     assert proc.returncode == 0, proc.stderr
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 @pytest.mark.parametrize(

@@ -94,4 +94,4 @@ jobs:
         env:
           STRUT_REFRESH_REFERENCE: "1"
         # The mega-tall slices and benchmark targets run outside this suite.
-        run: uv run pytest -q -n 4 tests/validation/test_parity_cases.py --durations=15
+        run: uv run pytest -q -n 4 tests/validation/test_parity_cases.py tests/validation/test_native_tcl_corpus.py --durations=15

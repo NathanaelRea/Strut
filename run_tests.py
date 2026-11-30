@@ -235,7 +235,14 @@ def main() -> int:
                 "-q",
                 "tests/validation/test_parity_cases.py",
                 # Slices of the mega-tall model; skipped when a case is named.
-                *([] if args.case else ["tests/validation/test_megatall_slices.py"]),
+                *(
+                    []
+                    if args.case
+                    else [
+                        "tests/validation/test_megatall_slices.py",
+                        "tests/validation/test_native_tcl_corpus.py",
+                    ]
+                ),
             ],
             args.parity_workers,
         ),

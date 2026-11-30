@@ -9,7 +9,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
-from report_native_tcl import ROOT, assert_case_input_matches, staged_case
+from report_native_tcl import ROOT, staged_case
+from native_tcl_goldens import assert_case_input_matches
 from solver_runner import find_solver
 from tcl_to_strut import TclStrutBuilder
 
@@ -31,7 +32,7 @@ def test_native_batch_case_input(tmp_path, name):
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 def test_unsupported_command_requests_fallback_even_if_caught(tmp_path):
@@ -174,7 +175,7 @@ analyze 4
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 @pytest.mark.parametrize(
@@ -201,11 +202,9 @@ analyze 1
 """
     native = tmp_path / "native.tcl"
     native.write_text(template.replace("LINK_COMMAND", f"rigidLink {kind} 2 3"))
-    oracle = tmp_path / "oracle.tcl"
-    oracle.write_text(template.replace("LINK_COMMAND", equivalent))
     solver = find_solver(ROOT)
     dump = tmp_path / "native-input.txt"
     subprocess.run(
         [solver, "--input-tcl", native, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, oracle, dump)
+    assert_case_input_matches(dump)

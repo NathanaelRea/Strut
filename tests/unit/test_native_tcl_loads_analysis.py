@@ -8,7 +8,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
-from report_native_tcl import ROOT, assert_case_input_matches, staged_case
+from report_native_tcl import ROOT, staged_case
+from native_tcl_goldens import assert_case_input_matches
 from solver_runner import find_solver
 
 MODEL = """
@@ -46,7 +47,7 @@ def check_input(tmp_path, series, loads="load 2 0 -1 0", settings=""):
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 @pytest.mark.parametrize(
@@ -197,7 +198,7 @@ analyze 2
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 @pytest.mark.parametrize(
@@ -251,7 +252,7 @@ analyze 4 .1
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 @pytest.mark.parametrize(
@@ -289,7 +290,7 @@ analyze 4
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 @pytest.mark.parametrize("velocity", ["", "-vel0 .2"])
@@ -311,7 +312,7 @@ analyze 4 .1
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 @pytest.mark.parametrize(
@@ -382,7 +383,7 @@ def test_inline_plain_series(tmp_path, spec):
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 @pytest.mark.parametrize("tag", [1, 2])
@@ -408,7 +409,7 @@ analyze 25 .01
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 def test_remove_last_load_pattern(tmp_path):
@@ -431,7 +432,7 @@ analyze 4 .1
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 @pytest.mark.parametrize("point_location", [".4", ".5"])
@@ -469,7 +470,7 @@ analyze 4 .1
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 @pytest.mark.parametrize("command", ["node 3", "element 2", "ele 2"])
@@ -491,7 +492,7 @@ pattern Plain 9 9 {{ load 2 0 -1 0 }}
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 @pytest.mark.parametrize(
@@ -532,7 +533,7 @@ def test_inline_series_families(tmp_path, kind, spec):
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 def test_explicit_tag_relocates_inline_series(tmp_path):
@@ -552,7 +553,7 @@ timeSeries Constant 2 -factor 2
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 def test_get_time_across_analysis_settings(tmp_path):
@@ -596,7 +597,7 @@ checkTime .25
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 @pytest.mark.parametrize("in_procedure", [False, True])
@@ -625,7 +626,7 @@ analysis Static
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 @pytest.mark.parametrize(
@@ -639,7 +640,7 @@ def test_staged_soil_parameter_updates(tmp_path, script):
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 @pytest.mark.parametrize(
@@ -659,4 +660,4 @@ def test_staged_diaphragm_analysis_input(tmp_path, case):
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)

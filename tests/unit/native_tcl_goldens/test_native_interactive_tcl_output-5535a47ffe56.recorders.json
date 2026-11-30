@@ -1,0 +1,23 @@
+{
+  "files": {
+    "__strut_domains/1/disp.out": "-0.01\n-0.02\n-0.029999999999999999\n",
+    "__strut_query_analyze.out": "0\n0\n0\n",
+    "__strut_query_eleResponse.out": "0 0.01 -0.0049999999999999992\n0 3 3 0 -3 0\n0 0.02 -0.0099999999999999985\n0 6 6 0 -6 0\n0 0.029999999999999999 -0.014999999999999999\n0 9 9 0 -9 0\n",
+    "__strut_query_nodeDisp.out": "-0.01\n-0.02\n-0.029999999999999999\n"
+  },
+  "index": {
+    "__strut_domains/1/disp.out": {
+      "category": "node_displacement",
+      "include_time": true
+    },
+    "__strut_query_analyze.out": {
+      "category": "raw_table"
+    },
+    "__strut_query_eleResponse.out": {
+      "category": "raw_table"
+    },
+    "__strut_query_nodeDisp.out": {
+      "category": "raw_table"
+    }
+  }
+}

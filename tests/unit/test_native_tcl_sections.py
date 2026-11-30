@@ -10,9 +10,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 from report_native_tcl import (
     ROOT,
-    assert_case_input_matches,
-    assert_interactive_matches,
 )
+from native_tcl_goldens import assert_case_input_matches
+from native_tcl_goldens import assert_interactive_matches
 from solver_runner import find_solver
 
 
@@ -241,7 +241,7 @@ analyze 1
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 @pytest.mark.parametrize(
@@ -303,7 +303,7 @@ def test_native_material_stage_inputs(tmp_path, fixture):
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 def test_native_interactive_material_stage(tmp_path):
@@ -326,4 +326,4 @@ def test_native_interactive_material_stage(tmp_path):
         ],
         check=True,
     )
-    assert_interactive_matches(solver, entry, output, "domains")
+    assert_interactive_matches(output, "domains")

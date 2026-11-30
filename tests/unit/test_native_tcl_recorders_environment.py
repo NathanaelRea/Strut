@@ -10,10 +10,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 from report_native_tcl import (
     ROOT,
-    assert_case_input_matches,
     staged_case,
     trace_blockers,
 )
+from native_tcl_goldens import assert_case_input_matches
 from solver_runner import find_solver
 
 MODEL = """
@@ -76,7 +76,7 @@ def test_tcl_recorder_environment_input(tmp_path, commands):
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 @pytest.mark.parametrize(
@@ -96,7 +96,7 @@ def test_native_material_recorder_input(tmp_path, name):
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 @pytest.mark.parametrize(
@@ -182,7 +182,7 @@ analysis Static
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 def test_staged_entry_reads_and_writes_a_sibling_motion_directory(tmp_path):
@@ -211,9 +211,7 @@ analyze 4
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    oracle = tmp_path / "equivalent.tcl"
-    oracle.write_text(source.read_text().replace("../motions/", "motions/"))
-    assert_case_input_matches(solver, oracle, dump)
+    assert_case_input_matches(dump)
 
 
 def test_force_beam_section_fiber_recorder_input(tmp_path):
@@ -249,7 +247,7 @@ analyze 1
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 def test_tri6n_integration_point_recorder_input(tmp_path):
@@ -262,4 +260,4 @@ def test_tri6n_integration_point_recorder_input(tmp_path):
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)

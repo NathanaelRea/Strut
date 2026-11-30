@@ -10,10 +10,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 from report_native_tcl import (
     ROOT,
-    assert_case_input_matches,
-    assert_interactive_matches,
     staged_case,
 )
+from native_tcl_goldens import assert_case_input_matches
+from native_tcl_goldens import assert_interactive_matches
 from solver_runner import find_solver
 
 
@@ -62,7 +62,7 @@ analyze 1
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 @pytest.mark.parametrize(
@@ -124,7 +124,7 @@ def compare_input(tmp_path, script):
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 @pytest.mark.parametrize(
@@ -606,7 +606,7 @@ def compare_fixture_input(tmp_path, case):
     subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
     )
-    assert_case_input_matches(solver, entry, dump)
+    assert_case_input_matches(dump)
 
 
 @pytest.mark.parametrize(
@@ -678,4 +678,4 @@ def test_native_live_beam_fiber_response(tmp_path):
         ],
         check=True,
     )
-    assert_interactive_matches(solver, entry, output, "live")
+    assert_interactive_matches(output, "live")

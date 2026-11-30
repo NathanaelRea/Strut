@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from native_tcl_goldens import assert_interactive_matches, read_golden
 from scripts.solver_runner import find_solver
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -259,13 +260,12 @@ element truss 1 1 2 2""",
         "wipe-rebuild",
     ],
 )
-def test_native_interactive_tcl_matches_python(driver, tmp_path, script):
+def test_native_interactive_tcl_output(driver, tmp_path, script):
     source_dir = tmp_path / "script"
     source_dir.mkdir()
     source = source_dir / "case.tcl"
     source.write_text(script)
     native = tmp_path / "native"
-    oracle = tmp_path / "oracle"
     subprocess.run(
         [
             driver,
@@ -278,30 +278,7 @@ def test_native_interactive_tcl_matches_python(driver, tmp_path, script):
         ],
         check=True,
     )
-    subprocess.run(
-        [
-            sys.executable,
-            ROOT / "scripts/run_strut_case.py",
-            "--interactive-tcl",
-            source,
-            "--replay-mode",
-            "live",
-            "--output",
-            oracle,
-        ],
-        cwd=ROOT,
-        env={
-            **os.environ,
-            "STRUT_TCL_SESSION": "required",
-            "STRUT_TCL_FRONTEND": "python",
-        },
-        check=True,
-    )
-    expected = json.loads((oracle / ".direct_tcl_recorders.json").read_text())
-    actual = json.loads((native / ".direct_tcl_recorders.json").read_text())
-    assert actual == expected
-    for name in expected:
-        assert (native / name).read_bytes() == (oracle / name).read_bytes(), name
+    assert_interactive_matches(native, "live")
 
 
 @pytest.mark.parametrize(
@@ -387,22 +364,8 @@ def test_interactive_staged_parameters(
         [driver, "--interactive-tcl", source, "--output", output],
         check=True,
     )
-    oracle = tmp_path / "python"
-    subprocess.run(
-        [
-            sys.executable,
-            ROOT / "scripts/run_strut_case.py",
-            "--input-tcl",
-            source,
-            "--output",
-            oracle,
-        ],
-        cwd=ROOT,
-        env={**os.environ, "STRUT_TCL_FRONTEND": "python"},
-        check=True,
-    )
     actual = [float(value) for value in (output / recorder).read_text().split()]
-    expected = [float(value) for value in (oracle / batch_recorder).read_text().split()]
+    expected = [float(value) for value in read_golden("response.txt").split()]
     assert actual == pytest.approx(expected, rel=1e-9, abs=1e-12)
 
 
