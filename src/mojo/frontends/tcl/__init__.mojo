@@ -26,6 +26,7 @@ from .commands.patterns import handle as patterns
 from .commands.loads import handle as loads
 from .commands.analysis import handle as analysis
 from .commands.recorders import handle as recorders
+from .commands.environment import handle as environment
 
 
 struct TclState:
@@ -56,7 +57,7 @@ def callback[handler: Handler](context: Raw, interp: Raw, count: Int32, words: W
         command = unqualified^
     try:
         handler(state[].builder, state[].in_pattern, interp, command, Int(count), words)
-        if command == "recorder":
+        if command == "recorder" and word(words, 1) not in ["display", "plot", "plotDifferent"]:
             result(interp, String(state[].next_recorder_tag))
             state[].next_recorder_tag += 1
         return 0
@@ -215,6 +216,33 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
         ],
     )
     register_family(interp, context, callback[recorders], ["recorder"])
+    register_family(
+        interp,
+        context,
+        callback[environment],
+        [
+            "getTime",
+            "getNodeTags",
+            "nodeBounds",
+            "exit",
+            "display",
+            "fill",
+            "plane",
+            "port",
+            "projection",
+            "prp",
+            "viewWindow",
+            "vpn",
+            "vrp",
+            "vup",
+            "reactions",
+            "nodeCoord",
+            "getEleTags",
+            "printModel",
+            "logFile",
+            "database",
+        ],
+    )
     var setup = """
         proc unknown {name args} {
             return -code error [format {invalid command name "%s"} $name]
