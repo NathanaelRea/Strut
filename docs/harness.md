@@ -532,7 +532,11 @@ the start of the run, the absolute peak, the final value, and the values at
 reference reversal rows after the prefix. Each difference is scaled by the
 full reference history's peak for its group of like components. Response parity
 uses the strict comparator's groups, such as beam forces and moments or nodal
-translations and rotations. Each component still has its own error check.
+translations and rotations. Compatible section-force recorders on the same
+beam share peaks across integration points, with axial force grouped
+separately from moment and torque. Section-deformation recorders likewise
+share peaks for axial strain and for curvature and twist. Each component
+still has its own error check.
 A recorder without a grouping for its output layout uses each column's own
 peak. The default strict absolute tolerance is the minimum scale.
 Set `response_load` to a recorder channel to use a common load

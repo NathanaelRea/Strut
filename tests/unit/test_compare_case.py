@@ -353,3 +353,40 @@ def test_response_scales_torque_by_moment_group(outputs, torque, passes):
         assert not failures
     else:
         assert any("residual column 4" in failure for failure in failures)
+
+
+@pytest.mark.parametrize("kind", ["section_force", "section_deformation"])
+def test_response_shares_section_scale_along_same_beam(tmp_path, kind):
+    reference = tmp_path / "reference"
+    actual = tmp_path / "strut"
+    reference.mkdir()
+    actual.mkdir()
+    recorders = [
+        {"type": kind, "elements": [1], "section": 1, "output": "end_i"},
+        {"type": kind, "elements": [1], "section": 5, "output": "end_j"},
+        {"type": kind, "elements": [2], "section": 1, "output": "other"},
+    ]
+    for file, peak in (
+        ("end_i_ele1_sec1.out", 1e-9),
+        ("end_j_ele1_sec5.out", 100),
+        ("other_ele2_sec1.out", 1e-9),
+    ):
+        text = f"0 0 0 0\n1000 {peak} 0 0\n"
+        (reference / file).write_text(text)
+        (actual / file).write_text(text)
+    case = {
+        "model": {"ndm": 3},
+        "elements": [{"id": i, "type": "forceBeamColumn"} for i in (1, 2)],
+        "recorders": recorders,
+        "parity_mode": "response",
+        "strict_until_step": 1,
+        "parity_mode_reason": "The linear solver perturbs the unloaded section.",
+    }
+    (actual / "end_i_ele1_sec1.out").write_text("0 0 0 0\n1000 0 0 0.05\n")
+    assert not compare_case._compare_output_dirs(case, reference, actual)
+    (actual / "other_ele2_sec1.out").write_text("0 0 0 0\n1000 0 0 0.05\n")
+    failures = compare_case._compare_output_dirs(case, reference, actual)
+    assert failures and all("element 2" in failure for failure in failures)
+    (actual / "end_i_ele1_sec1.out").write_text("0 0 0 0\n1000 0 0 0.2\n")
+    failures = compare_case._compare_output_dirs(case, reference, actual)
+    assert any("element 1 section 1 residual column 4" in f for f in failures)

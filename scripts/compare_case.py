@@ -175,6 +175,7 @@ def _compare_output_file(
     response_tolerance=response_parity.RESPONSE_TOLERANCE,
     response_load=None,
     response_metrics=None,
+    response_scale_floor=0,
 ):
     for path, engine in ((ref_file, "reference"), (strut_file, "strut")):
         if not path.is_file():
@@ -315,7 +316,7 @@ def _compare_output_file(
                 response_got,
                 strict_until_step,
                 None if response_load is None else response_load[0],
-                scale_floor=atol,
+                scale_floor=np.maximum(atol, response_scale_floor),
                 scale_groups=scale_groups,
             ).items():
                 worst = float(error.max())
@@ -639,6 +640,11 @@ def _compare_output_dirs(
         except (OSError, KeyError, IndexError, ValueError) as exc:
             failures.append(f"invalid response channel: {exc}")
 
+    section_scales = (
+        _section_response_scales(recorders, ndm, beam_tags, ref_dir)
+        if mode == "response"
+        else {}
+    )
     for rec in recorders:
         if rec.get("parity", True) is False:
             continue
@@ -687,6 +693,7 @@ def _compare_output_dirs(
                 file_mode,
                 scale_zero=scale_zero,
                 scale_groups=scale_groups,
+                response_scale_floor=section_scales.get(filename, 0),
                 **file_options,
                 **options,
             )
@@ -729,9 +736,60 @@ def _recorder_scale_groups(recorder, ndm, beam_tags):
         return ()
     if kind in {"element_force", "element_local_force"}:
         return {2: (0, 0, 1) * 2, 3: (0, 0, 0, 1, 1, 1) * 2}.get(ndm, ())
-    if kind == "section_force":
+    if kind == "section_force" and "fiber" not in recorder:
         return {2: (0, 1), 3: (0, 1, 1, 1)}.get(ndm, ())
     return ()
+
+
+def _section_response_scales(recorders, ndm, beam_tags, ref_dir):
+    """Scale compatible section channels by the recorded peaks along each beam."""
+    files = {}
+    peaks = {}
+    for recorder in recorders:
+        kind = recorder["type"]
+        if kind not in {"section_force", "section_deformation"} or not recorder.get(
+            "parity", True
+        ):
+            continue
+        # The section-deformation layout pairs axial strain with curvature
+        # and twist in the same positions as axial force and moments.
+        groups = _recorder_scale_groups(
+            {**recorder, "type": "section_force"}, ndm, beam_tags
+        )
+        if not groups:
+            continue
+        for element in recorder["elements"]:
+            beam_recorder = {**recorder, "elements": [element]}
+            scope = (kind, element)
+            for filename, _, _, options in _recorder_outputs(beam_recorder, "response"):
+                path = ref_dir / filename
+                try:
+                    with path.open() as stream:
+                        column_peaks = np.max(
+                            np.abs(
+                                list(
+                                    _read_rows(
+                                        stream,
+                                        path,
+                                        time_layout=options.get("time_layout"),
+                                    )
+                                )
+                            ),
+                            axis=0,
+                        )
+                except (OSError, ValueError):
+                    # The ordinary comparison reports missing or malformed histories.
+                    continue
+                if column_peaks.shape != (len(groups),):
+                    continue
+                files[filename] = (scope, groups)
+                for group, peak in zip(groups, column_peaks):
+                    key = (*scope, group)
+                    peaks[key] = max(peaks.get(key, 0.0), peak)
+    return {
+        filename: [peaks[(*scope, group)] for group in groups]
+        for filename, (scope, groups) in files.items()
+    }
 
 
 _NODE_OUTPUTS = {
