@@ -57,6 +57,13 @@ for {set i 0} {$i < 3} {incr i} {
     eleResponse 1 localForce
 }
 """
+FIBER_BEAM = BEAM.replace(
+    "element elasticBeamColumn 1 1 2 1.0 100.0 1.0 1",
+    """uniaxialMaterial Elastic 1 100
+section Fiber 1 {fiber -1 0 .5 1; fiber 1 0 .5 1}
+element forceBeamColumn 1 1 2 1 Lobatto 1 3
+recorder Element -file stress.out -time -ele 1 section 1 fiber -1 0 1 stressStrain""",
+)
 HINGE_BEAM_3D = """\
 model basic -ndm 3 -ndf 6
 node 1 0 0 0
@@ -215,6 +222,7 @@ element truss 1 1 2 2""",
         )
         + LOOP,
         BEAM,
+        FIBER_BEAM,
         HINGE_BEAM_3D,
         NEWMARK + TRANSIENT_LOOP,
         DISPLACEMENT_CONTROL,
@@ -234,6 +242,7 @@ element truss 1 1 2 2""",
         "truss-loop",
         "fiber-section-truss",
         "beam-loop",
+        "force-beam-fiber-recorder",
         "3d-elastic-hinge-beam",
         "newmark-loop",
         "displacement-control",
