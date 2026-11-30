@@ -1131,7 +1131,8 @@ def run_tcl_session_script(
     finally:
         var remove_file: def(Raw, Raw, Int32, Raw) thin -> Int32 = _remove_session_file
         # FTW_DEPTH removes children first. FTW_PHYS prevents following symlinks.
-        _ = external_call["nftw", Int32](created, remove_file, Int32(16), Int32(9))
+        var directory = scratch.as_c_string_span()
+        _ = external_call["nftw", Int32](directory.ptr(), remove_file, Int32(16), Int32(9))
 
 
 def _run_tcl_session_script(
