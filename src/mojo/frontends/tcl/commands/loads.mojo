@@ -8,7 +8,13 @@ from ..arguments import doubles, integers, optional_number
 def handle(
     mut s: CaseBuilder, mut in_pattern: Bool, interp: Raw, command: String, n: Int, w: Words
 ) raises:
-    require(in_pattern and not s.patterns_state.active_support, command + " outside pattern Plain")
+    if not in_pattern:
+        for i in range(1, n):
+            require(word(w, i) != "-pattern", command + " outside pattern Plain")
+        if command == "load":
+            expect(False, "load expects a node inside pattern Plain")
+        expect(False, command + " requires a load pattern")
+    require(not s.patterns_state.active_support, command + " outside pattern Plain")
     if command == "load":
         expect(n >= 3, "load expects a node and values")
         require(word(w, 2) not in ["-NodalThermal", "-nodalThermal"], "load nodal thermal action")
