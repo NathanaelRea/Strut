@@ -3,6 +3,27 @@ comptime STEP_RETRY_PARSER = """
 namespace eval ::strut_retry {}
 
 proc ::strut_retry::commands {script} {
+    # Pure in the script text. Retry loops call analyze once per step, so
+    # memoize the character scan instead of repeating it every step.
+    variable command_cache
+    if {[info exists command_cache($script)]} {
+        return $command_cache($script)
+    }
+    set command_cache($script) [commands_uncached $script]
+    return $command_cache($script)
+}
+
+proc ::strut_retry::has_retry {source pattern} {
+    # The backreference pattern runs on Tcl's slow matcher. Its result is
+    # pure in the source text, so match each script once.
+    variable retry_cache
+    if {![info exists retry_cache($source)]} {
+        set retry_cache($source) [regexp -- $pattern $source]
+    }
+    return $retry_cache($source)
+}
+
+proc ::strut_retry::commands_uncached {script} {
     set commands {}
     set command {}
     foreach character [split $script {}] {

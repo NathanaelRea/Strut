@@ -284,6 +284,15 @@ def _test(
     return (kind, tolerance, max_iterations, options)
 
 
+def _load_retry_parser(interp: Raw) -> Bool:
+    # Define the retry parser procs once per interpreter. Redefining them on
+    # every analyze call made Tcl recompile them once per step.
+    if eval(interp, "llength [info procs ::strut_retry::policy]") == 0:
+        if result_string(interp) == "1":
+            return True
+    return eval(interp, STEP_RETRY_PARSER) == 0
+
+
 def _set_retry_variable(interp: Raw, var name: String, value: Raw) raises:
     var key = name.as_c_string_span()
     var written = external_call["Tcl_SetVar2Ex", Int](interp, key.ptr(), Int(0), value, Int32(0))
@@ -335,17 +344,24 @@ def _step_retry(
     )
     var source_bytes = source.as_c_string_span()
     var retry_bytes = retry.as_c_string_span()
-    var matches = external_call["Tcl_RegExpMatch", Int32](
-        interp, source_bytes.ptr(), retry_bytes.ptr()
-    )
-    if matches == 0:
-        return (List[SolverAttemptInput](), no_continuation)
-    require(matches == 1 and eval(interp, STEP_RETRY_PARSER) == 0, "analyze retry parser")
+    require(_load_retry_parser(interp), "analyze retry parser")
     _set_retry_variable(
         interp,
         "::strut_retry::source",
         external_call["Tcl_NewStringObj", Raw](source_bytes.ptr(), source.byte_length()),
     )
+    _set_retry_variable(
+        interp,
+        "::strut_retry::pattern",
+        external_call["Tcl_NewStringObj", Raw](retry_bytes.ptr(), retry.byte_length()),
+    )
+    require(
+        eval(interp, "::strut_retry::has_retry $::strut_retry::source $::strut_retry::pattern")
+        == 0,
+        "analyze retry parser",
+    )
+    if result_string(interp) != "1":
+        return (List[SolverAttemptInput](), no_continuation)
     _set_retry_variable(
         interp,
         "::strut_retry::args",
@@ -436,7 +452,7 @@ def _displacement_limit(interp: Raw, integrator: AnalysisInput) raises -> Option
         var source = read_script_source(interp, path)
         if "while " not in source or "nodeDisp" not in source:
             return None
-        require(eval(interp, STEP_RETRY_PARSER) == 0, "displacement loop parser")
+        require(_load_retry_parser(interp), "displacement loop parser")
         var source_bytes = source.as_c_string_span()
         _set_retry_variable(
             interp,
@@ -456,7 +472,7 @@ def _displacement_limit(interp: Raw, integrator: AnalysisInput) raises -> Option
         outer = result_string(interp)
     if not outer.startswith("while ") or "nodeDisp" not in outer:
         return None
-    require(eval(interp, STEP_RETRY_PARSER) == 0, "displacement loop parser")
+    require(_load_retry_parser(interp), "displacement loop parser")
     var bytes = outer.as_c_string_span()
     _set_retry_variable(
         interp,
