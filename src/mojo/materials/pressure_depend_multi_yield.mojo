@@ -596,15 +596,9 @@ struct PressureDependMultiYieldState(Copyable, Movable):
         self._history02_t = self._history02_c
         self._rate02 = increment
         var committed_stress = self.stress_c
-        if (
-            material.variant_02.enabled
-            and not material.variant_03
-            and _dot(increment.vector(), increment.vector()) == 0.0
-        ):
-            # Reprojecting a zero strain increment can round the reconstructed
-            # stress below the active surface and spuriously trigger reversal.
-            self.stress_t = committed_stress
-            return
+        # OpenSees tests for a reversal before testing whether the
+        # increment is zero. Reprojecting committed stress can change the
+        # sign of the reversal test at an otherwise stationary point.
         self._predict(material, committed_stress, increment)
         self._reverse_if_unloading(material, committed_stress)
         if self._active_t == 0 and not self._crosses_next(material):

@@ -1734,6 +1734,7 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
     var material_stress: Bool
     var integration_point: Int
     var stress_components: Int
+    var shell_fiber: Int
     var material_response: String
     var material_response_average: Bool
     var material_response_args: SIMD[DType.float64, 4]
@@ -1767,6 +1768,7 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
         self.material_stress = False
         self.integration_point = 0
         self.stress_components = 0
+        self.shell_fiber = 0
         self.material_response = ""
         self.material_response_average = False
         self.material_response_args = SIMD[DType.float64, 4](0.0)
@@ -6711,6 +6713,7 @@ def parse_case_input_native_from_source(
                 if parsed.integration_point < -1 or parsed.integration_point >= 27:
                     abort("solid material recorder integration point must be in 0..27")
                 parsed.stress_components = _json_get_int(doc, rec, "stress_components", 0)
+                parsed.shell_fiber = _json_get_int(doc, rec, "shell_fiber", 0)
             elif parsed.type_tag == RecorderTypeTag.ContinuumResponse:
                 parsed.output = _json_get_string(doc, rec, "output", "continuum_response")
                 parsed.continuum_response = _json_get_string(doc, rec, "response", "")

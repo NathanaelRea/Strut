@@ -1019,7 +1019,7 @@ def _emit_recorders(
     ndf,
     direct_material_recorders,
     ssp_quad_tags,
-    mitc4_tags,
+    shell_section_recorder_tags,
     wall3d_tags,
 ):
     for rec in recorders:
@@ -1093,9 +1093,11 @@ def _emit_recorders(
                     and suffix == " 3"
                 ):
                     command = "stress2D3"
-                if elem_id in mitc4_tags and point == 0:
+                if rec.get("shell_fiber"):
+                    command = f"section {point} fiber {rec['shell_fiber']} {response}"
+                elif elem_id in shell_section_recorder_tags and point == 0:
                     command = "stresses" if response == "stress" else "strains"
-                elif elem_id in mitc4_tags:
+                elif elem_id in shell_section_recorder_tags:
                     response_name = "forces" if response == "stress" else "deformations"
                     command = f"section {point} {response_name}"
                 f.write(
@@ -1278,7 +1280,21 @@ def main():
     wall3d_tags = {
         element["id"] for element in elements if element["type"] == "MVLEM_3D"
     }
-    mitc4_tags = {element["id"] for element in elements if element["type"] == "shell"}
+    shell_section_recorder_tags = {
+        element["id"]
+        for element in elements
+        if element["type"]
+        in {
+            "shell",
+            "ShellMITC9",
+            "ShellDKGT",
+            "ShellDKGQ",
+            "ShellNLDKGT",
+            "ShellNLDKGQ",
+            "ASDShellT3",
+            "ASDShellQ4",
+        }
+    }
     direct_material_recorders = {
         element["id"]
         for element in elements
@@ -1984,6 +2000,12 @@ def main():
                 )
                 f.write(
                     f"uniaxialMaterial Fatigue {mat['id']} {params['material']}{options}\n"
+                )
+            elif mat["type"] == "Viscous":
+                min_vel = f" {params['minVel']}" if "minVel" in params else ""
+                f.write(
+                    f"uniaxialMaterial Viscous {mat['id']} {params['C']} "
+                    f"{params.get('alpha', 1.0)}{min_vel}\n"
                 )
             elif mat["type"] == "ViscousDamper":
                 K = params["K"]
@@ -3627,7 +3649,7 @@ def main():
                     ndf,
                     direct_material_recorders,
                     ssp_quad_tags,
-                    mitc4_tags,
+                    shell_section_recorder_tags,
                     wall3d_tags,
                 )
                 if not isinstance(stage, dict):
@@ -4413,7 +4435,7 @@ def main():
             ndf,
             direct_material_recorders,
             ssp_quad_tags,
-            mitc4_tags,
+            shell_section_recorder_tags,
             wall3d_tags,
         )
 

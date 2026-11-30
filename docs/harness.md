@@ -245,6 +245,15 @@ Minimum required fields (v1.0):
   - `{ type: "section_force", elements, section | sections, output }` (`forceBeamColumn2d`, `forceBeamColumn3d`, `dispBeamColumn2d`, `dispBeamColumn3d`)
   - `{ type: "section_deformation", elements, section | sections, output }` (`forceBeamColumn2d`, `forceBeamColumn3d`, `dispBeamColumn2d`, `dispBeamColumn3d`)
   - `{ type: "modal_eigen", modes, nodes, dofs, output }`
+  - Shell global resisting forces use `element_force`. Tcl accepts `globalForce` and `force`.
+  - Shell section resultants and deformations use `quad_stress` and `quad_strain`
+    with a one-based `integration_point`. Tcl uses `section N forces` and
+    `section N deformations`. The bulk Tcl `stresses` and `strains` responses
+    use `integration_point: 0`. ShellMITC9 requires a point-specific response
+    because its bulk recorder changes vector size in OpenSees.
+  - Set the one-based `shell_fiber` field on a point-specific shell recorder
+    for PlateRebar layers in LayeredShell and elastic isotropic PlateFiber
+    sections. Tcl uses `section N fiber M stress` or `section N fiber M strain`.
   - In staged cases, `start_stage` optionally sets the zero-based index at
     which a recorder starts collecting output.
 - `parity_mode`: `"step"` (default) or `"max_abs"` (optional; top-level)

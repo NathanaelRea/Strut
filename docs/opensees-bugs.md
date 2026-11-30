@@ -29,15 +29,15 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 
 - **Source:** `element/shell/ShellNLDKGQ.cpp:942–962`. `getInitialStiff()` fills the global-to-local matrix with the basis vectors as columns. The residual and current tangent use rows, at `:1602–1622`.
 - **Effect:** after cyclic loading, `betaKinit` damping is applied in the inverse frame.
-- **Strut:** uses the consistent rotation.
-- **Tests:** disabled, `strut_parity_elem_shell_nldkgq_nonlinear`. With the OpenSees matrix corrected, the two engines differ by at most 1.1e-11 in displacement.
+- **Strut:** transposes the transformation for the initial-stiffness matrix and uses the current-frame transformation for the residual and tangent.
+- **Tests:** `strut_parity_elem_shell_nldkgq_nonlinear` exercises cyclic loading followed by Newmark response with `betaKinit` damping.
 
 ## PressureDependMultiYield02 has no zero-increment guard on load reversal
 
 - **Source:** `material/nD/soil/PressureDependMultiYield02.cpp:830–836` and `:2085–2097`.
 - **Effect:** with a zero strain increment, such as a hold step, roundoff around 1e-16 can make `(trialStress - currentStress)` look like a load reversal. That resets the active yield surface to the elastic one. The result depends on roundoff. Perturbing the loads by one ULP, or switching between RCM and Plain numbering, changes the OpenSees path.
-- **Strut:** guards an exact zero increment and stays on the current surface.
-- **Tests:** disabled, `strut_parity_geo_pdmy02_plastic_hold_bifurcation`, `strut_parity_geo_pdmy02_single_brick`, and `strut_parity_geo_pdmy02_single_sspquad`. Removing the zero-increment hold steps passes strict parity.
+- **Strut:** reprojects stress and tests for reversal before checking for a zero increment. When the reconstructed stress lies on the unloading side, the trial surface resets to zero even though the committed strain is unchanged.
+- **Tests:** the material-point regression replays a stationary Gauss point from `strut_parity_pdmy02_quad9up_compliant_column` and checks its stage-entry tangent. The column uses a tighter Newton convergence test through plastic gravity and shaking because roundoff can still change the Newton path among integration points.
 
 ## ArcLength1 adds a scalar to a vector before a dot product
 
@@ -230,8 +230,8 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 
 - **Source:** `element/shell/ShellMITC9.cpp:481–506` allocates 72 response entries for `stresses` and `strains`. Lines 518–556 pass back an 84-entry vector with 72 entries filled.
 - **Effect:** the pinned 3.8.0 binary aborts with a heap allocator error when the cyclic ShellMITC9 model records whole-element strains and stresses alongside forces.
-- **Strut:** ShellMITC9 parity uses nodal displacements and reactions. Whole-element section recorder parity is unavailable.
-- **Tests:** the pinned binary completes `strut_parity_elem_shell_mitc9_nonlinear` with the nodal recorders.
+- **Strut:** ShellMITC9 uses point-specific `section N forces` and `section N deformations` recorders. Whole-element section recorder parity is unavailable.
+- **Tests:** `strut_parity_elem_shell_mitc9_nonlinear` records the first section through cyclic loading and Newmark response.
 
 ## TenNodeTetrahedron scales its determinant before quadrature
 
@@ -1173,3 +1173,10 @@ routine. Strut uses the same lumped mass based on the unstretched cable
 length. The `strut_parity_elem_catenary_cable_transient_mass` case checks
 the effect on displacement, reaction and resisting force during transient
 nodal loading.
+
+## Viscous material stress ignores the minimum-velocity floor
+
+- **Source:** `material/uniaxial/ViscousMaterial.cpp`, `getStress()` computes a floor-limited magnitude, then overwrites it with `C*pow(absRate, Alpha)`. The separate damping tangent still uses the floor.
+- **Effect:** the reported material force can fall below the floor-limited magnitude, including at zero velocity for a positive exponent.
+- **Strut:** the supported linear Viscous material reports the signed relative velocity times its coefficient, including zero at rest.
+- **Tests:** `strut_parity_pm4sand_quadup_column_shaking` records the dashpot force through consolidation and base shaking.

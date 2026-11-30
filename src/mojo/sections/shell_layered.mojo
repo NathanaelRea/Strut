@@ -208,6 +208,7 @@ struct LayeredShellSectionDef(Defaultable, ImplicitlyCopyable, Movable):
     var rho_area: Float64
     var elastic_tangent: Array[Float64, 64]
     var rebars: List[ShellRebarLayer]
+    var rebar_slot_by_layer: List[Int]
     var concretes: List[ShellConcreteLayer]
     var j2_layers: List[ShellNDLayer]
     var shear_scale: Float64
@@ -218,6 +219,7 @@ struct LayeredShellSectionDef(Defaultable, ImplicitlyCopyable, Movable):
         self.rho_area = 0.0
         self.elastic_tangent = Array[Float64, 64](fill=0.0)
         self.rebars = []
+        self.rebar_slot_by_layer = []
         self.concretes = []
         self.j2_layers = []
         self.shear_scale = 1.0
@@ -227,6 +229,7 @@ struct LayeredShellSectionDef(Defaultable, ImplicitlyCopyable, Movable):
         self.rho_area = copy.rho_area
         self.elastic_tangent = copy.elastic_tangent.copy()
         self.rebars = copy.rebars.copy()
+        self.rebar_slot_by_layer = copy.rebar_slot_by_layer.copy()
         self.concretes = copy.concretes.copy()
         self.j2_layers = copy.j2_layers.copy()
         self.shear_scale = copy.shear_scale
@@ -374,6 +377,7 @@ def append_layered_shell_section_from_input(
             abort("LayeredShellSection layer thickness must be > 0")
         total_thickness += layer.thickness
 
+    sec_def.rebar_slot_by_layer.resize(sec.shell_layer_count, -1)
     var curr_loc = 0.0
     var inverse_thickness = 1.0 / total_thickness
     for i in range(sec.shell_layer_count):
@@ -524,6 +528,7 @@ def append_layered_shell_section_from_input(
                 or uniaxial_def_by_id[mat.base_material] < 0
             ):
                 abort("PlateRebar base material must be a supported uniaxial material")
+            sec_def.rebar_slot_by_layer[i] = len(sec_def.rebars)
             sec_def.rebars.append(
                 ShellRebarLayer(uniaxial_def_by_id[mat.base_material], mat.angle, weight, z)
             )

@@ -8637,9 +8637,21 @@ class TclStrutBuilder:
                         )
                     return
             if elements and all(
-                element_by_id[elem]["type"] == "shell" for elem in elements
+                element_by_id[elem]["type"]
+                in {
+                    "shell",
+                    "ShellMITC9",
+                    "ShellDKGT",
+                    "ShellDKGQ",
+                    "ShellNLDKGT",
+                    "ShellNLDKGQ",
+                    "ASDShellT3",
+                    "ASDShellQ4",
+                }
+                for elem in elements
             ):
                 point = 0
+                fiber = 0
                 response = kind
                 if (
                     kind in {"material", "Material", "section"}
@@ -8648,14 +8660,47 @@ class TclStrutBuilder:
                     in {"force", "forces", "deformation", "deformations"}
                 ):
                     point = int(remainder[1])
-                    if not 1 <= point <= 4:
+                    if any(
+                        not 1
+                        <= point
+                        <= {
+                            "ShellMITC9": 9,
+                            "ASDShellT3": 3,
+                        }.get(element_by_id[elem]["type"], 4)
+                        for elem in elements
+                    ):
                         raise self._error(
-                            "invalid ShellMITC4 Gauss point", "recorder", args
+                            "invalid shell recorder integration point", "recorder", args
                         )
                     response = (
                         "stresses" if remainder[2] in {"force", "forces"} else "strains"
                     )
+                if (
+                    kind in {"material", "Material", "section"}
+                    and len(remainder) == 5
+                    and remainder[2] in {"fiber", "Fiber"}
+                    and remainder[4] in {"stress", "strain"}
+                ):
+                    point = int(remainder[1])
+                    fiber = int(remainder[3])
+                    if point < 1 or fiber < 1:
+                        raise self._error(
+                            "shell section and fiber indices must be positive",
+                            "recorder",
+                            args,
+                        )
+                    response = remainder[4] + (
+                        "es" if remainder[4] == "stress" else "s"
+                    )
                 if response in {"stresses", "strains"}:
+                    if point == 0 and any(
+                        element_by_id[elem]["type"] == "ShellMITC9" for elem in elements
+                    ):
+                        raise self._error(
+                            "ShellMITC9 requires a point-specific section recorder",
+                            "recorder",
+                            args,
+                        )
                     for elem_id in elements:
                         self._append_recorder(
                             {
@@ -8664,6 +8709,7 @@ class TclStrutBuilder:
                                 else "quad_strain",
                                 "elements": [elem_id],
                                 "integration_point": point,
+                                **({"shell_fiber": fiber} if fiber else {}),
                                 "output": output,
                                 "raw_path": raw_file,
                                 "include_time": include_time,

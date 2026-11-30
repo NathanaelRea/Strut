@@ -192,15 +192,15 @@ def _dk_geometry_in_basis[
         var relative = xyz[i] - xyz[0]
         xl[i] = (relative * basis[0]).reduce_add()
         yl[i] = (relative * basis[1]).reduce_add()
+    var transform = basis.copy()
+    if transpose_transform:
+        for i in range(3):
+            for j in range(3):
+                transform[i][j] = basis[j][i]
     if count == 3:
-        var transform = basis.copy()
-        if transpose_transform:
-            for i in range(3):
-                for j in range(3):
-                    transform[i][j] = basis[j][i]
         _triangle_geometry(transform, xl, yl, geometry, geometric)
     else:
-        _quad_geometry(basis, xl, yl, geometry, geometric)
+        _quad_geometry(transform, xl, yl, geometry, geometric)
 
 
 def _triangle_geometry[

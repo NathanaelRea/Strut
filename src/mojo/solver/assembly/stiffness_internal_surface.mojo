@@ -200,6 +200,47 @@ struct _ShellComputeData(ImplicitlyCopyable):
                     compact_shell_matrix(matrix, entry.dof_count)
 
 
+def record_shell_resisting_force(
+    index: Int,
+    elem: ElementInput,
+    mut cache: ShellAssemblyCache,
+    section_defs: List[LayeredShellSectionDef],
+    definitions: List[UniMaterialDef],
+    mut states: List[UniMaterialState],
+    u: List[Float64],
+) -> List[Float64]:
+    var entry = cache.entries[cache.entry_by_element[index]]
+    var data = _ShellComputeData(
+        unsafe_untrack(section_defs.unsafe_ptr()),
+        unsafe_untrack(definitions.unsafe_ptr()),
+        unsafe_untrack(states.unsafe_ptr()),
+        unsafe_untrack(cache.concrete_states.unsafe_ptr()),
+        cache.material_dt,
+        unsafe_untrack(cache.j2_states.unsafe_ptr()),
+        unsafe_untrack(cache.layered_geometry.unsafe_ptr()),
+        unsafe_untrack(cache.elastic_matrices.unsafe_ptr()),
+        unsafe_untrack(cache.nonlinear.unsafe_ptr()),
+        unsafe_untrack(cache.corotational.unsafe_ptr()),
+        unsafe_untrack(cache.asd_triangles.unsafe_ptr()),
+    )
+    var local = Array[Float64, SHELL9_DOFS](fill=0.0)
+    var scratch = Array[Float64, SHELL4_SCRATCH_SIZE](fill=0.0)
+    var force = Array[Float64, SHELL9_DOFS](fill=0.0)
+    for i in range(entry.dof_count):
+        local[i] = u[_elem_dof(elem, i)]
+    data.evaluate[False](
+        entry,
+        Pointer(to=local[0]),
+        cache.work.matrices.unsafe_ptr(),
+        Pointer(to=force[0]),
+        Pointer(to=scratch[0]),
+    )
+    var values = List[Float64](capacity=entry.dof_count)
+    for i in range(entry.dof_count):
+        values.append(force[i])
+    return values^
+
+
 @always_inline
 def _scatter_shell_dense(
     mut K: List[List[Float64]],
