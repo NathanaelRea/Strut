@@ -1276,8 +1276,13 @@ def _emit_recorders(
                 for sec_no in sections:
                     sec_idx = int(sec_no)
                     filename = f"{output}_ele{elem_id}_sec{sec_idx}.out"
+                    section_response = response
+                    if "fiber" in rec:
+                        section_response = (
+                            f"fiber {_format_list(rec['fiber'])} stressStrain"
+                        )
                     f.write(
-                        f"recorder Element -file {filename} -ele {elem_id} section {sec_idx} {response}\n"
+                        f"recorder Element -file {filename} -ele {elem_id} section {sec_idx} {section_response}\n"
                     )
         elif rec_type == "modal_eigen":
             # Modal outputs are emitted explicitly after `eigen`, not through recorder commands.

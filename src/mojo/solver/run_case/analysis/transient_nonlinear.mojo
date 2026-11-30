@@ -5166,6 +5166,7 @@ def run_transient_nonlinear(
                                 force_basic_q,
                                 want_defo,
                                 shell_cache.coupled_sections,
+                                rec.section_fiber,
                             )
                         var file_index = recorder_section_file_indices[
                             section_file_index_offset + eidx * rec.section_count + sidx

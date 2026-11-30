@@ -1728,6 +1728,7 @@ struct StageInput(ImplicitlyCopyable, Movable):
 
 
 struct RecorderInput(ImplicitlyCopyable, Movable):
+    var section_fiber: SIMD[DType.float64, 4]
     var material_stress: Bool
     var integration_point: Int
     var stress_components: Int
@@ -1766,6 +1767,7 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
         self.integration_point = 0
         self.stress_components = 0
         self.shell_fiber = 0
+        self.section_fiber = SIMD[DType.float64, 4](0.0)
         self.material_response = ""
         self.material_response_average = False
         self.material_response_args = SIMD[DType.float64, 4](0.0)
@@ -6804,6 +6806,16 @@ def parse_case_input_native_from_source(
                         doc, doc.array_item(recorder_elements, j), "section recorder elements"
                     )
                 )
+            var fiber = _json_key(doc, rec, "fiber")
+            if _json_has_value(doc, fiber):
+                var size = _json_expect_array_len(doc, fiber, "section recorder fiber")
+                if parsed.type_tag != RecorderTypeTag.SectionForce or size < 1 or size > 3:
+                    abort("section force fiber requires an index or y, z, and optional material")
+                parsed.section_fiber[0] = Float64(size)
+                for i in range(size):
+                    parsed.section_fiber[i + 1] = _json_number_value(
+                        doc, doc.array_item(fiber, i), "section recorder fiber"
+                    )
             var sections_node = _json_key(doc, rec, "sections")
             if not _json_has_value(doc, sections_node):
                 sections_node = _json_key(doc, rec, "section")

@@ -13,6 +13,7 @@ from elements.mvlem_3d import mvlem_3d_recorded_response, mvlem_3d_response
 from elements.force_beam_column2d import force_beam_column2d_basic_displacement
 from elements.beam_loads import beam2d_thermal_load
 from sections.thermal_profile2d import ThermalProfile2d
+from sections.fiber3d import fiber_section3d_stress_strain
 from elements.force_beam_column2d import elastic_beam_column2d_global_tangent_and_internal
 from elements.force_beam_column3d import (
     Beam3dVec12,
@@ -3585,7 +3586,35 @@ def _section_response_for_recorder(
     mut force_basic_q: List[Float64],
     want_deformation: Bool,
     coupled_sections: CoupledSectionCache,
+    section_fiber: SIMD[DType.float64, 4] = SIMD[DType.float64, 4](0.0),
 ) raises -> List[Float64]:
+    if section_fiber[0] != 0.0:
+        if (
+            elem.type_tag != ElementTypeTag.ForceBeamColumn3d
+            or elem.section < 0
+            or elem.section >= len(fiber_section3d_index_by_id)
+            or fiber_section3d_index_by_id[elem.section] < 0
+            or section_no < 1
+            or section_no > elem.num_int_pts
+        ):
+            abort("fiber recorder requires a forceBeamColumn3d fiber integration point")
+        ref section = fiber_section3d_defs[fiber_section3d_index_by_id[elem.section]]
+        if section.fiber_count <= 0 or section.nd_section or section.mixed:
+            abort("fiber recorder requires a uniaxial FiberSection3d")
+        var local_offset = elem_uniaxial_offsets[elem_index] - section.runtime_state_offset_base
+        var point = section_no - 1
+        var instance = local_offset // section.fiber_count + point
+        var eps0 = force_basic_offsets[elem_index] + 5 + point
+        return fiber_section3d_stress_strain(
+            section,
+            fiber_section3d_cells,
+            uniaxial_defs,
+            instance,
+            section_fiber,
+            force_basic_q[eps0],
+            force_basic_q[eps0 + elem.num_int_pts],
+            force_basic_q[eps0 + 2 * elem.num_int_pts],
+        )
     if coupled_sections.contains(elem_index):
         if section_no != 1:
             abort("zeroLengthSection has one section")

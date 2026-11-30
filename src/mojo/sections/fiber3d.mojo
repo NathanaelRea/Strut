@@ -53,6 +53,15 @@ from tag_types import UniMaterialTypeTag
 from materials.uniaxial.hardening import HardeningTrial
 
 
+struct Fiber3dStateFamily:
+    comptime Elastic = 0
+    comptime Steel02 = 1
+    comptime Concrete02 = 2
+    comptime Concrete01 = 3
+    comptime Steel01 = 4
+    comptime Other = 5
+
+
 struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
     var elastic_force_points: Bool
     var mixed: Bool
@@ -69,6 +78,9 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
     var has_nonelastic: Bool
     var steel02_only_single_def: Bool
     var all_def_indices: List[Int]
+    var fiber_material_tags: List[Int]
+    var fiber_state_slots: List[Int]
+    var fiber_state_families: List[Int]
 
     # Precomputed O(1) elastic fiber contributions
     var elastic_k11: Float64
@@ -245,6 +257,9 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.has_nonelastic = False
         self.steel02_only_single_def = False
         self.all_def_indices = []
+        self.fiber_material_tags = []
+        self.fiber_state_slots = []
+        self.fiber_state_families = []
         self.elastic_k11 = 0.0
         self.elastic_k12 = 0.0
         self.elastic_k13 = 0.0
@@ -402,6 +417,9 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.nonlinear_count = copy.nonlinear_count
         self.has_nonelastic = copy.has_nonelastic
         self.all_def_indices = copy.all_def_indices.copy()
+        self.fiber_material_tags = copy.fiber_material_tags.copy()
+        self.fiber_state_slots = copy.fiber_state_slots.copy()
+        self.fiber_state_families = copy.fiber_state_families.copy()
         self.elastic_k11 = copy.elastic_k11
         self.elastic_k12 = copy.elastic_k12
         self.elastic_k13 = copy.elastic_k13
@@ -587,6 +605,8 @@ def _resolve_uniaxial_def_index(mat_id: Int, uniaxial_def_by_id: List[Int]) -> I
 
 def _fiber_section3d_pack_grouped_family(
     raw_def_indices: List[Int],
+    raw_fiber_indices: List[Int],
+    mut fiber_state_slots: List[Int],
     raw_y_rel: List[Float64],
     raw_z_rel: List[Float64],
     raw_area: List[Float64],
@@ -622,6 +642,7 @@ def _fiber_section3d_pack_grouped_family(
         for i in range(raw_count):
             if raw_def_indices[i] != def_index:
                 continue
+            fiber_state_slots[raw_fiber_indices[i]] = len(grouped_y_rel)
             grouped_y_rel.append(raw_y_rel[i])
             grouped_z_rel.append(raw_z_rel[i])
             grouped_area.append(raw_area[i])
@@ -658,6 +679,8 @@ def _build_fiber_section3d_def(
 ) -> FiberSection3dDef:
     var sec_def = FiberSection3dDef(fiber_offset, fiber_count, y_bar, z_bar)
     sec_def.all_def_indices.reserve(fiber_count)
+    sec_def.fiber_state_slots.resize(fiber_count, 0)
+    sec_def.fiber_state_families.resize(fiber_count, Fiber3dStateFamily.Elastic)
 
     var elastic_count = 0
     var elastic_k11 = 0.0
@@ -670,24 +693,28 @@ def _build_fiber_section3d_def(
     var elastic_uniform_modulus = True
 
     var s2_def_indices: List[Int] = []
+    var s2_fiber_indices: List[Int] = []
     var s2_y: List[Float64] = []
     var s2_z: List[Float64] = []
     var s2_area: List[Float64] = []
     var s2_defs: List[UniMaterialDef] = []
 
     var c2_def_indices: List[Int] = []
+    var c2_fiber_indices: List[Int] = []
     var c2_y: List[Float64] = []
     var c2_z: List[Float64] = []
     var c2_area: List[Float64] = []
     var c2_defs: List[UniMaterialDef] = []
 
     var c1_def_indices: List[Int] = []
+    var c1_fiber_indices: List[Int] = []
     var c1_y: List[Float64] = []
     var c1_z: List[Float64] = []
     var c1_area: List[Float64] = []
     var c1_defs: List[UniMaterialDef] = []
 
     var s1_def_indices: List[Int] = []
+    var s1_fiber_indices: List[Int] = []
     var s1_y: List[Float64] = []
     var s1_z: List[Float64] = []
     var s1_area: List[Float64] = []
@@ -722,23 +749,31 @@ def _build_fiber_section3d_def(
             nonlinear_count += 1
             sec_def.has_nonelastic = True
             if mat_def.strain_limits:
+                sec_def.fiber_state_families[i] = Fiber3dStateFamily.Other
+                sec_def.fiber_state_slots[i] = len(sec_def.other_y_rel)
                 sec_def.other_y_rel.append(y_rel)
                 sec_def.other_z_rel.append(z_rel)
                 sec_def.other_area.append(cell.area)
                 sec_def.other_mat_defs.append(mat_def)
             elif mat_def.mat_type == UniMaterialTypeTag.Steel02 and not mat_def.fatigue.enabled:
+                sec_def.fiber_state_families[i] = Fiber3dStateFamily.Steel02
+                s2_fiber_indices.append(i)
                 s2_def_indices.append(def_index)
                 s2_y.append(y_rel)
                 s2_z.append(z_rel)
                 s2_area.append(cell.area)
                 s2_defs.append(mat_def)
             elif mat_def.mat_type == UniMaterialTypeTag.Concrete02:
+                sec_def.fiber_state_families[i] = Fiber3dStateFamily.Concrete02
+                c2_fiber_indices.append(i)
                 c2_def_indices.append(def_index)
                 c2_y.append(y_rel)
                 c2_z.append(z_rel)
                 c2_area.append(cell.area)
                 c2_defs.append(mat_def)
             elif mat_def.mat_type == UniMaterialTypeTag.Concrete01:
+                sec_def.fiber_state_families[i] = Fiber3dStateFamily.Concrete01
+                c1_fiber_indices.append(i)
                 c1_def_indices.append(def_index)
                 c1_y.append(y_rel)
                 c1_z.append(z_rel)
@@ -748,12 +783,16 @@ def _build_fiber_section3d_def(
                 mat_def.mat_type == UniMaterialTypeTag.Steel01 and not mat_def.steel01_isotropic()
             ) or mat_def.mat_type == UniMaterialTypeTag.Hardening:
                 sec_def.steel01_has_hardening |= mat_def.mat_type == UniMaterialTypeTag.Hardening
+                sec_def.fiber_state_families[i] = Fiber3dStateFamily.Steel01
+                s1_fiber_indices.append(i)
                 s1_def_indices.append(def_index)
                 s1_y.append(y_rel)
                 s1_z.append(z_rel)
                 s1_area.append(cell.area)
                 s1_defs.append(mat_def)
             else:
+                sec_def.fiber_state_families[i] = Fiber3dStateFamily.Other
+                sec_def.fiber_state_slots[i] = len(sec_def.other_y_rel)
                 sec_def.other_y_rel.append(y_rel)
                 sec_def.other_z_rel.append(z_rel)
                 sec_def.other_area.append(cell.area)
@@ -772,6 +811,8 @@ def _build_fiber_section3d_def(
 
     var s2_meta = _fiber_section3d_pack_grouped_family(
         s2_def_indices,
+        s2_fiber_indices,
+        sec_def.fiber_state_slots,
         s2_y,
         s2_z,
         s2_area,
@@ -792,6 +833,8 @@ def _build_fiber_section3d_def(
 
     var c2_meta = _fiber_section3d_pack_grouped_family(
         c2_def_indices,
+        c2_fiber_indices,
+        sec_def.fiber_state_slots,
         c2_y,
         c2_z,
         c2_area,
@@ -812,6 +855,8 @@ def _build_fiber_section3d_def(
 
     var c1_meta = _fiber_section3d_pack_grouped_family(
         c1_def_indices,
+        c1_fiber_indices,
+        sec_def.fiber_state_slots,
         c1_y,
         c1_z,
         c1_area,
@@ -832,6 +877,8 @@ def _build_fiber_section3d_def(
 
     var s1_meta = _fiber_section3d_pack_grouped_family(
         s1_def_indices,
+        s1_fiber_indices,
+        sec_def.fiber_state_slots,
         s1_y,
         s1_z,
         s1_area,
@@ -2868,6 +2915,64 @@ def append_fiber_section3d_from_input(
     defs.append(
         _build_fiber_section3d_def(fiber_offset, fiber_count, y_bar, z_bar, fibers, uniaxial_defs)
     )
+
+
+def fiber_section3d_stress_strain(
+    section: FiberSection3dDef,
+    cells: List[FiberCell],
+    materials: List[UniMaterialDef],
+    instance: Int,
+    selector: SIMD[DType.float64, 4],
+    eps0: Float64,
+    kappa_y: Float64,
+    kappa_z: Float64,
+) -> List[Float64]:
+    var fiber = -1
+    if selector[0] == 1.0:
+        fiber = Int(selector[1])
+    else:
+        var minimum = 1.7976931348623157e308
+        for i in range(section.fiber_count):
+            if selector[0] == 3.0 and section.fiber_material_tags[i] != Int(selector[3]):
+                continue
+            ref cell = cells[section.fiber_offset + i]
+            var dy = cell.y - selector[1]
+            var dz = cell.z - selector[2]
+            var distance = dy * dy + dz * dz
+            if distance < minimum:
+                minimum = distance
+                fiber = i
+    if fiber < 0 or fiber >= section.fiber_count:
+        abort("3D section fiber recorder found no matching fiber")
+
+    var family = section.fiber_state_families[fiber]
+    var offset = section.fiber_state_slots[fiber]
+    ref cell = cells[section.fiber_offset + fiber]
+    var y = cell.y - section.y_bar
+    var z = cell.z - section.z_bar
+    if family == Fiber3dStateFamily.Steel02:
+        var slot = instance * section.steel02_instance_stride + offset
+        return [section.runtime_s2_sig_c[slot], section.runtime_s2_eps_c[slot]]
+    if family == Fiber3dStateFamily.Concrete01:
+        var slot = instance * section.concrete01_instance_stride + offset
+        return [section.runtime_c1_sig_c[slot], section.runtime_c1_eps_c[slot]]
+    if family == Fiber3dStateFamily.Steel01:
+        var slot = instance * section.steel01_instance_stride + offset
+        return [section.runtime_s1_sig_c[slot], section.runtime_s1_eps_c[slot]]
+    if family == Fiber3dStateFamily.Concrete02:
+        var slot = instance * section.concrete02_instance_stride + offset
+        var deformation = section.runtime_c2_deformation_c[instance]
+        var strain = deformation[0] + z * deformation[1] - y * deformation[2]
+        var stress = section.runtime_c2_sig_c[slot]
+        if section.runtime_c2_committed_in_trial_bank[instance]:
+            stress = section.runtime_c2_sig_t[slot]
+        return [stress, strain]
+    if family == Fiber3dStateFamily.Other:
+        var slot = instance * section.other_count + offset
+        ref state = section.runtime_other_states[slot]
+        return [state.sig_c, state.eps_c]
+    var strain = eps0 + z * kappa_y - y * kappa_z
+    return [strain * uni_mat_initial_tangent(materials[cell.def_index]), strain]
 
 
 def fiber_section3d_init_states(

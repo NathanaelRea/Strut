@@ -8957,9 +8957,30 @@ class TclStrutBuilder:
                 else:
                     section_idx = int(remainder[1])
                     response = remainder[2]
+                fiber = None
                 if response == "fiber":
-                    return ""
-                if response in {"force", "forces"}:
+                    if self.model["ndm"] != 3 or any(
+                        element_by_id[e]["type"] != "forceBeamColumn3d"
+                        or self.sections_by_id[element_by_id[e]["section"]]["type"]
+                        != "FiberSection3d"
+                        for e in elements
+                    ):
+                        return ""
+                    selector = remainder[3:-1]
+                    if remainder[-1] != "stressStrain" or len(selector) not in (
+                        1,
+                        2,
+                        3,
+                    ):
+                        return ""
+                    if len(selector) == 1:
+                        fiber = [int(selector[0])]
+                    else:
+                        fiber = [float(selector[0]), float(selector[1])]
+                        if len(selector) == 3:
+                            fiber.append(int(selector[2]))
+                    rec_type = "section_force"
+                elif response in {"force", "forces"}:
                     rec_type = "section_force"
                 elif response in {"deformation", "deformations"}:
                     rec_type = "section_deformation"
@@ -8988,6 +9009,7 @@ class TclStrutBuilder:
                             "output": output,
                             "raw_path": raw_file,
                             "include_time": include_time,
+                            **({"fiber": fiber} if fiber is not None else {}),
                         }
                     )
                 return

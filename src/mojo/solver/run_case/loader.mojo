@@ -1165,9 +1165,11 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         id_to_index[nid] = i
 
     var material_index_by_raw_id: List[Int] = []
+    var raw_material_tags: List[Int] = []
     material_index_by_raw_id.resize(10000, -1)
     for i in range(len(materials)):
         var raw_id = materials[i].id
+        raw_material_tags.append(raw_id)
         _ensure_id_slot(material_index_by_raw_id, raw_id)
         material_index_by_raw_id[raw_id] = i
     for i in range(len(input.stages)):
@@ -1756,6 +1758,13 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
     var fiber_section_cells: List[FiberCell] = []
     var fiber_section_index_by_id: List[Int] = []
     fiber_section_index_by_id.resize(len(typed_sections_by_id), -1)
+    var material_tag_by_def: List[Int] = []
+    material_tag_by_def.resize(len(uniaxial_defs), -1)
+    for tag in range(len(uniaxial_def_by_id)):
+        var index = uniaxial_def_by_id[tag]
+        if index >= 0:
+            material_tag_by_def[index] = raw_material_tags[tag]
+
     var fiber_section3d_defs: List[FiberSection3dDef] = []
     var fiber_section3d_cells: List[FiberCell] = []
     var fiber_section3d_index_by_id: List[Int] = []
@@ -1820,6 +1829,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             )
             fiber_section3d_index_by_id[sid] = len(fiber_section3d_defs) - 1
             ref fiber = fiber_section3d_defs[fiber_section3d_index_by_id[sid]]
+            for index in fiber.all_def_indices:
+                fiber.fiber_material_tags.append(material_tag_by_def[index])
             ref mapped = typed_sections_by_id[sid]
             fiber.mixed = sec.mixed_fiber
             fiber.mixed_geom_nonlinear = sec.mixed_geom_nonlinear

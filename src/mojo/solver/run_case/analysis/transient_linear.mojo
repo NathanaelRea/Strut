@@ -1756,6 +1756,7 @@ def run_transient_linear(
                             force_basic_q,
                             want_defo,
                             shell_cache.coupled_sections,
+                            rec.section_fiber,
                         )
                         var filename = (
                             rec.output + "_ele" + String(elem_id) + "_sec" + String(sec_no) + ".out"
