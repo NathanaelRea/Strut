@@ -11,6 +11,8 @@ def handle(
     require(kind in ["Linear", "PDelta", "Corotational"], "geomTransf type " + kind)
     var tag = integer(interp, w, 2)
     var orientation: Optional[Tuple[Float64, Float64, Float64]] = None
+    # The converter reads exactly three positional values and drops the tail.
     if n >= 6:
+        require(word(w, 3) != "-jntOffset", "geomTransf -jntOffset in positional orientation")
         orientation = (number(interp, w, 3), number(interp, w, 4), number(interp, w, 5))
     s.transforms[tag] = TransformInput(kind, orientation)

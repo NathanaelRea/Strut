@@ -139,3 +139,16 @@ def number_option(
 ) raises -> Float64:
     expect(flag(words, count, index, name) and index + 1 < count, name + " expects a numeric value")
     return number(interp, words, index + 1)
+
+
+def list_items(interp: Raw, words: Words, index: Int) raises -> Tuple[Int, Words]:
+    var count: Int = 0
+    var items = words
+    if (
+        external_call["Tcl_ListObjGetElements", Int32](
+            interp, words[unsafe_offset=index], Pointer(to=count), Pointer(to=items)
+        )
+        != 0
+    ):
+        raise Error(result_string(interp))
+    return (count, items)

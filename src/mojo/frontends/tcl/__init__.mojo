@@ -21,12 +21,16 @@ from .commands.nodes import handle as nodes
 from .commands.transforms import handle as transforms
 from .commands.constraints import handle as constraints
 from .commands.materials import handle as materials
+from .commands.nd_materials import handle as nd_materials
+from .commands.sections import handle as sections
 from .commands.elements import handle as elements
+from .commands.friction import handle as friction
 from .commands.patterns import handle as patterns
 from .commands.loads import handle as loads
 from .commands.analysis import handle as analysis
 from .commands.damping import handle as damping
 from .commands.recorders import handle as recorders
+from .commands.environment import handle as environment
 
 
 struct TclState:
@@ -57,7 +61,7 @@ def callback[handler: Handler](context: Raw, interp: Raw, count: Int32, words: W
         command = unqualified^
     try:
         handler(state[].builder, state[].in_pattern, interp, command, Int(count), words)
-        if command == "recorder":
+        if command == "recorder" and word(words, 1) not in ["display", "plot", "plotDifferent"]:
             result(interp, String(state[].next_recorder_tag))
             state[].next_recorder_tag += 1
         return 0
@@ -191,7 +195,12 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
         ["fix", "fixX", "fixY", "fixZ", "equalDOF", "rigidDiaphragm", "rigidLink"],
     )
     register_family(interp, context, callback[materials], ["uniaxialMaterial"])
-    register_family(interp, context, callback[elements], ["element"])
+    register_family(interp, context, callback[nd_materials], ["nDMaterial"])
+    register_family(interp, context, callback[sections], ["section", "patch", "layer", "fiber"])
+    register_family(
+        interp, context, callback[elements], ["element", "beamIntegration", "block2D", "block3D"]
+    )
+    register_family(interp, context, callback[friction], ["frictionModel"])
     register_family(
         interp,
         context,
@@ -228,6 +237,33 @@ def load_tcl_case(input_path: String, compute_only: Bool) raises -> CaseInput:
     )
     register_family(interp, context, callback[damping], ["rayleigh", "region"])
     register_family(interp, context, callback[recorders], ["recorder"])
+    register_family(
+        interp,
+        context,
+        callback[environment],
+        [
+            "getTime",
+            "getNodeTags",
+            "nodeBounds",
+            "exit",
+            "display",
+            "fill",
+            "plane",
+            "port",
+            "projection",
+            "prp",
+            "viewWindow",
+            "vpn",
+            "vrp",
+            "vup",
+            "reactions",
+            "nodeCoord",
+            "getEleTags",
+            "printModel",
+            "logFile",
+            "database",
+        ],
+    )
     var setup = """
         proc unknown {name args} {
             return -code error [format {invalid command name "%s"} $name]

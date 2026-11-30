@@ -1,70 +1,343 @@
 from tag_types import RecorderTypeTag
+from solver.run_case.input_types import RecorderInput
 from engine_api.case_builder import CaseBuilder
-from ..arguments import Raw, Words, require, word, integer, number, result
-from engine_api.builder.recorders import add_node_recorder, add_element_force_recorder
+from engine_api.builder.recorders import add_node_recorder, add_element_recorder, add_drift_recorder
+from ..arguments import Raw, Words, expect, require, word, number
+
+
+def collect_ids(w: Words, var i: Int, n: Int) -> List[Int]:
+    var ids: List[Int] = []
+    while i < n:
+        try:
+            ids.append(Int(word(w, i)))
+        except:
+            break
+        i += 1
+    return ids^
+
+
+def output_stem(path: String) -> String:
+    var start = 0
+    var dot = 0
+    var first_non_dot = -1
+    var bytes = path.as_bytes()
+    for i in range(len(bytes)):
+        if bytes[i] == 47:
+            start = i + 1
+            dot = start
+            first_non_dot = -1
+        elif bytes[i] == 46:
+            dot = i
+        elif first_non_dot < 0:
+            first_non_dot = i
+    var stop = len(bytes)
+    if first_non_dot >= start and first_non_dot < dot and dot < stop - 1:
+        stop = dot
+    return String(StringSlice(unsafe_from_utf8=bytes[start:stop]))
+
+
+def solid_points(kind: String) -> Int:
+    if kind in ["SSPbrick", "SSPbrickUP", "SSPquad"]:
+        return 1
+    if kind in ["stdBrick", "bbarBrick"]:
+        return 8
+    if kind in ["quad8n", "quad9n", "9_4_QuadUP"]:
+        return 9
+    if kind in ["Brick8N", "Brick27N"]:
+        return 27
+    if kind in ["enhancedQuad", "bbarQuad", "quad3d", "fourNodeQuad", "quad", "quadUP"]:
+        return 4
+    return 0
+
+
+def continuum_response(
+    mut rec: RecorderInput, kinds: List[String], w: Words, i: Int, n: Int
+) raises -> Bool:
+    var kind = word(w, i)
+    var response = kind
+    var point = 1
+    var shell = len(kinds) > 0
+    var ssp = True
+    for element_kind in kinds:
+        shell = shell and element_kind == "shell"
+        ssp = ssp and element_kind in ["SSPbrickUP", "SSPquad"]
+    if shell and kind in ["stresses", "strains"]:
+        point = 0
+    elif (
+        shell
+        and kind in ["material", "Material", "section"]
+        and n - i == 3
+        and word(w, i + 2) in ["force", "forces", "deformation", "deformations"]
+    ):
+        point = Int(word(w, i + 1))
+        require(1 <= point <= 4, "ShellMITC4 recorder Gauss point")
+        response = "stresses" if word(w, i + 2) in ["force", "forces"] else "strains"
+    elif kind in ["material", "integrPoint"] and n - i in [3, 4]:
+        point = Int(word(w, i + 1))
+        response = word(w, i + 2)
+        require(point >= 1, "solid recorder integration point")
+        for element_kind in kinds:
+            require(
+                point <= solid_points(element_kind),
+                "solid recorder integration point for " + element_kind,
+            )
+    elif not (ssp and kind in ["stress", "stresses", "strain", "strains"]):
+        return False
+    if response in ["stress", "stresses"]:
+        rec.type_tag = RecorderTypeTag.QuadStress
+        if n - i == 4 and kind in ["material", "integrPoint"]:
+            rec.stress_components = Int(word(w, i + 3))
+    elif response in ["strain", "strains"]:
+        rec.type_tag = RecorderTypeTag.QuadStrain
+    elif response == "state":
+        rec.type_tag = RecorderTypeTag.QuadState
+    else:
+        require(False, "solid recorder response " + response)
+    rec.integration_point = point - 1
+    return True
 
 
 def handle(
     mut s: CaseBuilder, mut in_pattern: Bool, interp: Raw, command: String, n: Int, w: Words
 ) raises:
-    if command == "recorder":
-        recorder(s, interp, n, w)
-
-
-def recorder(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:
-    require(n >= 7 and s.analysis_state.steps == 0)
+    expect(n >= 2, "recorder type is required")
+    var family = word(w, 1)
+    if family in ["display", "plot", "plotDifferent"]:
+        return
+    require(s.analysis_state.steps == 0, family + " recorder after analyze")
+    var path = String("")
+    var delta = 0.0
+    var series = -1
+    var perp: Optional[Int] = None
+    var nodes: List[Int] = []
+    var elements: List[Int] = []
+    var dofs: List[Int] = []
+    var i_nodes: List[Int] = []
+    var j_nodes: List[Int] = []
     var i = 2
-    if word(w, i) == "-precision":
-        _ = integer(interp, w, i + 1)
-        i += 2
-    require(i + 4 < n and word(w, i) == "-file")
-    var path = word(w, i + 1)
-    require(path.endswith(".out") and "/" not in path and "\\" not in path)
-    var output = String(StringSlice(unsafe_from_utf8=path.as_bytes()[: path.byte_length() - 4]))
-    i += 2
-    if word(w, i) in ["-time", "-load"]:
+    while i < n:
+        var flag = word(w, i)
+        if not flag.startswith("-"):
+            break
         i += 1
-    require(i + 2 < n)
-    if word(w, 1) == "Node":
-        var response = word(w, n - 1)
-        require(
-            word(w, i) in ["-node", "-nodes"] and response in ["disp", "reaction"],
-            "Node recorder " + response,
-        )
-        var kind = (
-            RecorderTypeTag.NodeReaction if response
-            == "reaction" else RecorderTypeTag.NodeDisplacement
-        )
-        i += 1
-        var nodes = List[Int]()
-        while i < n - 1 and word(w, i) != "-dof":
-            nodes.append(integer(interp, w, i))
-            i += 1
-        require(len(nodes) > 0 and i + 1 < n - 1)
-        var dofs = List[Int]()
-        for j in range(i + 1, n - 1):
-            dofs.append(integer(interp, w, j))
-        add_node_recorder(s, output, nodes, dofs, kind)
-    else:
-        require(word(w, 1) == "Element" and word(w, i) == "-ele")
-        var response = word(w, n - 1)
-        var kind = RecorderTypeTag.ElementForce
-        if response in ["localForce", "localForces"]:
-            kind = RecorderTypeTag.ElementLocalForce
-        elif response in ["basicForce", "basicForces"]:
-            kind = RecorderTypeTag.ElementBasicForce
-            var all_truss = True
-            for j in range(i + 1, n - 1):
-                var id = integer(interp, w, j)
+        if flag in ["-time", "-load", "-closeOnWrite", "-wipe"]:
+            continue
+        if flag in ["-node", "-nodes"]:
+            if i < n and word(w, i) == "all":
+                nodes = []
+                for id in s.nodes.keys():
+                    nodes.append(id)
+                sort(nodes)
+                i += 1
+            else:
+                nodes = collect_ids(w, i, n)
+                i += len(nodes)
+        elif flag == "-ele":
+            elements = collect_ids(w, i, n)
+            i += len(elements)
+        elif flag == "-dof":
+            dofs = collect_ids(w, i, n)
+            i += len(dofs)
+        elif flag == "-iNode":
+            i_nodes = collect_ids(w, i, n)
+            i += len(i_nodes)
+        elif flag == "-jNode":
+            j_nodes = collect_ids(w, i, n)
+            i += len(j_nodes)
+        elif flag in ["-nodeRange", "-eleRange"]:
+            expect(i + 1 < n, flag + " expects two tags")
+            var first = Int(word(w, i))
+            var last = Int(word(w, i + 1))
+            if flag == "-nodeRange":
+                nodes = []
+                for id in s.nodes.keys():
+                    if min(first, last) <= id <= max(first, last):
+                        nodes.append(id)
+                sort(nodes)
+            else:
+                elements = []
                 for element in s.input.elements:
-                    if element.id == id and element.type != "truss":
-                        all_truss = False
-            if all_truss:
-                return
+                    if first <= element.id <= last:
+                        elements.append(element.id)
+                sort(elements)
+            i += 2
         else:
             require(
-                response in ["forces", "force", "globalForce", "globalForces"],
-                "Element recorder " + response,
+                flag in ["-file", "-xml", "-precision", "-dT", "-timeSeries", "-perpDirn"],
+                family + " recorder flag " + flag,
             )
-        for j in range(i + 1, n - 1):
-            add_element_force_recorder(s, output, integer(interp, w, j), kind)
+            expect(i < n, flag + " expects a value")
+            if flag in ["-file", "-xml"]:
+                path = word(w, i)
+            elif flag == "-precision":
+                _ = Int(word(w, i))
+            elif flag == "-dT":
+                delta = number(interp, w, i)
+            elif flag == "-timeSeries":
+                series = Int(word(w, i))
+            else:
+                perp = Int(word(w, i))
+            i += 1
+
+    expect(path != "", "recorder requires -file")
+    var rec = RecorderInput()
+    rec.output = output_stem(path)
+    if family == "Drift":
+        expect(
+            len(i_nodes) > 0 and len(i_nodes) == len(j_nodes) and Bool(perp),
+            "Drift recorder requires paired nodes and -perpDirn",
+        )
+        var dof = dofs[0] if len(dofs) else 0
+        for index in range(len(i_nodes)):
+            add_drift_recorder(s, rec.output, i_nodes[index], j_nodes[index], dof, perp.value())
+        return
+    expect(i < n, family + " recorder response is required")
+    var response = word(w, i)
+    if family == "Node" or family == "EnvelopeNode":
+        if family == "Node":
+            if response == "eigen" or response.startswith("eigen "):
+                return
+            rec.delta_t = delta
+            if response == "disp":
+                rec.type_tag = RecorderTypeTag.NodeDisplacement
+            elif response == "vel":
+                rec.type_tag = RecorderTypeTag.NodeVelocity
+            elif response == "accel":
+                rec.type_tag = RecorderTypeTag.NodeAcceleration
+            elif response == "reaction":
+                rec.type_tag = RecorderTypeTag.NodeReaction
+        else:
+            expect(
+                len(nodes) > 0 and len(dofs) > 0, "EnvelopeNode recorder requires -node and -dof"
+            )
+            if response == "disp":
+                rec.type_tag = RecorderTypeTag.EnvelopeNodeDisplacement
+            elif response == "accel":
+                rec.type_tag = RecorderTypeTag.EnvelopeNodeAcceleration
+        require(rec.type_tag != RecorderTypeTag.Unknown, family + " recorder response " + response)
+        if response == "accel":
+            rec.time_series_tag = series
+        for node in nodes:
+            if family == "EnvelopeNode" or node in s.nodes:
+                add_node_recorder(s, rec, node, dofs)
+        return
+
+    require(family in ["Element", "EnvelopeElement"], "recorder type " + family)
+    var selected: List[Int] = []
+    var kinds: List[String] = []
+    var all_contact = True
+    var all_mvlem = True
+    var all_sfi = True
+    var any_multi_fp = False
+    var all_truss = True
+    var all_axial = True
+    for id in elements:
+        for element in s.input.elements:
+            if element.id == id:
+                selected.append(id)
+                kinds.append(element.type)
+                all_contact = all_contact and element.type == "BeamContact2D"
+                all_mvlem = all_mvlem and element.type == "MVLEM"
+                all_sfi = all_sfi and element.type == "SFI_MVLEM"
+                any_multi_fp = any_multi_fp or element.type == "MultiFP2d"
+                all_truss = all_truss and element.type == "truss"
+                all_axial = all_axial and element.type in ["truss", "corotTruss"]
+                break
+    var section: Optional[Int] = None
+    if family == "EnvelopeElement":
+        if response in ["force", "forces"]:
+            rec.type_tag = RecorderTypeTag.EnvelopeElementForce
+        elif response == "localForce":
+            rec.type_tag = RecorderTypeTag.EnvelopeElementLocalForce
+        dofs = []
+    else:
+        rec.delta_t = delta
+        var contact = response
+        if contact.endswith("s"):
+            contact = String(
+                StringSlice(unsafe_from_utf8=response.as_bytes()[: response.byte_length() - 1])
+            )
+        if continuum_response(rec, kinds, w, i, n):
+            dofs = []
+        elif all_sfi and response.lower() in ["rcpanel", "rc_panel", "sheardef", "curvature"]:
+            rec.type_tag = RecorderTypeTag.SfiWallResponse
+            rec.wall_response = response.lower()
+            if rec.wall_response in ["rcpanel", "rc_panel"]:
+                expect(n - i == 3, "RCPanel recorder expects panel and response")
+                var panel = Int(word(w, i + 1))
+                expect(panel >= 1, "RCPanel recorder expects positive panel")
+                rec.integration_point = panel - 1
+                rec.wall_response = word(w, i + 2).lower()
+            dofs = []
+        elif all_contact and contact in [
+            "force",
+            "frictionforce",
+            "forcescalar",
+            "masterforce",
+            "primaryforce",
+        ]:
+            if contact == "force":
+                rec.type_tag = RecorderTypeTag.ContactSecondaryForce
+            elif contact == "frictionforce":
+                rec.type_tag = RecorderTypeTag.ContactFrictionForce
+            elif contact == "forcescalar":
+                rec.type_tag = RecorderTypeTag.ContactScalarForce
+            else:
+                rec.type_tag = RecorderTypeTag.ContactPrimaryForce
+        elif response in ["force", "forces", "globalForce", "globalForces"]:
+            rec.type_tag = RecorderTypeTag.ElementForce
+        elif any_multi_fp:
+            require(False, "MultiFP2d recorder response " + response)
+        elif response in ["localForce", "localForces"]:
+            rec.type_tag = RecorderTypeTag.ElementLocalForce
+        elif response in ["basicForce", "basicForces"]:
+            if all_truss:
+                return
+            rec.type_tag = RecorderTypeTag.ElementBasicForce
+        elif all_axial and (
+            response == "axialForce"
+            or (response == "material" and i + 2 == n and word(w, i + 1) == "stress")
+        ):
+            rec.type_tag = RecorderTypeTag.ElementBasicForce
+            rec.material_stress = response == "material"
+        elif response in [
+            "deformation",
+            "deformations",
+            "basicDeformation",
+            "basicDeformations",
+            "basicDisplacement",
+            "basicDisplacements",
+            "chordRotation",
+            "chordDeformation",
+        ]:
+            rec.type_tag = RecorderTypeTag.ElementDeformation
+        elif response == "plasticRotation" or (
+            all_mvlem
+            and response.lower()
+            in [
+                "curvature",
+                "fiber_strain",
+                "fiber_stress_concrete",
+                "fiber_stress_steel",
+                "shear_force_deformation",
+            ]
+        ):
+            return
+        elif response == "section":
+            expect(i + 2 < n, "section recorder expects index and response")
+            section = Int(word(w, i + 1))
+            var kind = word(w, i + 2)
+            if kind == "fiber":
+                return
+            if kind in ["force", "forces"]:
+                rec.type_tag = RecorderTypeTag.SectionForce
+            elif kind in ["deformation", "deformations"]:
+                rec.type_tag = RecorderTypeTag.SectionDeformation
+            require(
+                rec.type_tag != RecorderTypeTag.Unknown, "Element section recorder response " + kind
+            )
+            rec.delta_t = 0.0
+            dofs = []
+    require(rec.type_tag != RecorderTypeTag.Unknown, family + " recorder response " + response)
+    for id in selected:
+        add_element_recorder(s, rec, id, dofs, section)
