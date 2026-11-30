@@ -101,14 +101,30 @@ Open:
 | 2026-11-27 | Parallel scatter of element matrices for frame models. | Not built: ordered scatter is 3% of the synthetic 3D frame run at 1 and 8 threads. | rejected for frames; open for the mega-tall, see below |
 | 2026-11-27 | Skip the global stiffness rotation in residual-only 3D sweeps. | Dropped: the rotation is 0.4% after the rewrite. | rejected |
 | 2026-11-27 | Parallel copies of 2D fiber histories. | 1.7% slower on Ex5 and 0.9% slower on Ex6 at 1t. | rejected |
+| 2026-11-28 | Unroll quad4 strain interpolation, extract the plane tangent by fixed indices, and assemble accepted transient trial states without a tangent when committed-stiffness damping and reaction recorders do not need it. | `total_stress_single` 1t tangent/residual sweeps 18,018/0 → 9,978/8,040. Final quiet median 5.538 s → 3.929 s. All 4,492 recorder files per pair matched byte for byte. | kept |
+| 2026-11-28 | Retain the last trial response for each 2D and 3D fiber section with built-in constitutive kernels. Exact deformation keys apply only while its trial and committed histories are unchanged. | Full bounds-checked suite and zero-tolerance Ex7 cycle comparison passed. Ex5 and synthetic RC frame pass the first paired byte comparisons in the combined build. Isolated time unmeasured. | kept |
+| 2026-11-28 | Reuse the serial 2D fiber worker’s element tangent and force buffers across elements and sweeps. | Combined Ex5 build, first locked 1t pair 626 → 339 ms at loads 9.22 and 7.65, with byte-identical recorders. Isolated time unmeasured. | kept |
+| 2026-11-28 | Reconstruct 3D Concrete02 fiber strain from section deformation using its original arithmetic. | The 768-element synthetic frame removes about 32.6 MiB of Concrete02 strain storage at five points per element. First combined 1t pair 1.239 → 0.846 s at load 1.13–1.15, byte-identical, peak RSS 212,604 → 179,692 KiB. The biaxial history regression passed with bounds checks. Isolated time unmeasured. | kept |
+| 2026-11-28 | Skip SIMD Steel02 reversal powers with zero isotropic hardening and the second power when its base is one and the exponent is finite. | Byte-identical Ex5 in the combined build and full bounds-checked suite passed. Isolated timing unmeasured. | kept |
+| 2026-11-28 | ConcreteS reuses principal stresses when there is no compressive correction and skips the damage exponential when it cannot change the stress. | Full bounds-checked suite passed, including the ConcreteS material paths and mega-tall slices. Isolated timing unmeasured. | kept |
+| 2026-11-29 | Reuse the accepted-state committed-stiffness Rayleigh tangent in the next Newton iteration. | The acceptance sweep forms the tangent before material commit, and the next iteration sees the new committed history. Equal displacement does not establish equivalent inputs. | rejected by state trace |
+| 2026-11-29 | Skip the implicit Transformation reaction sweep by passing through the accepted internal force vector. | The nonlinear post-acceptance path already passes this vector. The linear path solves in reduced coordinates and still needs the full internal force for reactions. | already implemented for nonlinear acceptance |
 
-Known limit: the 3D fiber sweep stops scaling at 4 threads. On the 768-element synthetic frame, tangent compute takes 1024 / 576 / 400 / 386 ms at 1 / 2 / 4 / 8 threads. The fiber state it touches is 183 MB against 96 MB of L3; with a quarter of the concrete fibers the same sweep scales 4.8x on 8 threads. Workers are busy (83% of region wall time) and dispatch is microseconds, so this is memory traffic, not scheduling.
+Against `64cc5a7`, the combined build reduced median one-thread analysis time on Ex5 from 0.554 s to 0.331 s (1.67x), on the synthetic 3D RC frame from 1.217 s to 0.883 s (1.38x), on Ex8 from 5.181 s to 3.265 s (1.59x), on `total_stress_single` from 5.538 s to 3.929 s (1.41x), and on the mega-tall slice from 0.865 s to 0.777 s (1.11x). Each result comes from three quiet pairs. Recorder files matched in every pair, and one-minute loads ranged from 0.50 to 1.19.
+
+One-thread validation matched 18,409 recorder files over 278 case entries, including seven mega-tall slices. The static-input A/B check used zero relative and absolute tolerance, and cases needing Tcl replay or generated inputs matched through their regular entry points. The five smaller benchmark cases also matched byte for byte at 2, 4, and 8 threads.
+
+On the 40-step mega-tall, instrumented sweep phases took 16.17 s → 14.62 s (1.11x, median of two pairs, load 1.13–3.33). Both builds made 81 tangent sweeps and 10 residual sweeps and produced the same 371 recorder files. Frame tangent work took 5.12 s → 3.94 s. Shell tangent work still took 6.57 s on the candidate.
+
+The November 27 3D fiber sweep stopped scaling at 4 threads. On the 768-element synthetic frame, tangent compute took 1024 / 576 / 400 / 386 ms at 1 / 2 / 4 / 8 threads. The fiber state it touched was 183 MB against 96 MB of L3. Using a quarter of the concrete fibers gave 4.8x scaling on 8 threads. Workers were busy (83% of region wall time) and dispatch took microseconds, which pointed to memory traffic.
+
+On November 29, the 768-element frame's tangent compute took 378 → 347 ms (1.09x) from 4 to 8 threads on the baseline and 263 → 234 ms (1.12x) on the combined candidate. These are medians of three quiet pairs per thread count at loads of 0.70–1.28. The candidate was 1.48x faster than the baseline at 8 threads. All recorder outputs matched.
 
 Open:
 
-- A smaller fiber state: committed and trial strain are derivable from the section deformation, and material parameters are per material, not per fiber. Estimated 10 to 25%; not built.
-- Steel02's Menegotto-Pinto powers (`simd_exp` and `simd_log`, 19% of Ex8 pushover at 1t) run for every vector with an active lane.
-- 2D force-based frames still allocate 11 times per element evaluation (693 per step on Ex5).
+- The Concrete02 3D strain arrays are now stored as section deformation. Material parameter tables and separation of hot and cold history fields remain open.
+- Steel02's Menegotto-Pinto powers (`simd_exp` and `simd_log`, 19% of the Ex8 pushover baseline at 1t) still run when any SIMD lane needs them after the exact shortcuts.
+- The 2D force-based frame baseline allocated 11 times per element evaluation (693 per step on Ex5). Warm serial evaluations now reuse the output buffers. The remaining allocation rate is unmeasured.
 
 ### Per-step overhead on small models
 
@@ -124,11 +140,16 @@ Open:
 | 2026-11-27 | LU workspace as eager fields of the solver backend struct. | Slowed an unrelated 5 ms BandGeneral cantilever by 6%, from the changed field layout. Fixed by restoring the field offsets and creating the workspace on first use. | reverted |
 | 2026-11-28 | Measure the effect of the Broyden parity fix in `b36baca`, which applies secant corrections before displacement-control projection and reforms the tangent after the configured number of corrections. | Compared `22df51a` with the BFGS branch on identical Broyden inputs. `strut_parity_analysis_algo_broyden` took 5.08 → 5.86 ms with 615 → 803 nonlinear iterations and 240 factorizations in both builds. `strut_parity_analysis_algo_broyden_count_one` took 4.53 → 5.61 ms with 507 → 730 iterations and 507 → 434 factorizations. The original Tcl parser's implicit count of 8 took 5.15 ms and 615 iterations on `22df51a`. Timings are medians of 60 alternating 1t runs on one pinned CPU under load, with profiling disabled. Iterations and factorizations come from separate profile runs. Time per iteration fell on both inputs. | kept |
 | 2026-11-28 | Reuse the factorized reference-load solution and Broyden history buffers during displacement control. Apply the projection once, after each secant correction. | `strut_parity_analysis_algo_broyden` 5.64 → 5.54 ms and `strut_parity_analysis_algo_broyden_count_one` 5.14 → 5.12 ms against `9b9fca6`. Median of 60 alternating 1t runs on one pinned CPU under load. All 12 recorder files are byte-identical. Timings overlap the BFGS build with the original Broyden loop (5.51 and 5.08 ms), so the gain from avoiding a triangular solve and allocations per correction is below measurement noise on these cases. | kept |
+| 2026-11-28 | Write Float64 recorder rows through a bounded stack buffer, using the same formatter. Append whole chunks to the recorder string. | 500,000-row microbenchmark 346.2 → 126.1 ms at 1t, under load. Bounds-checked writer matches `String(Float64)` for more than one million generated values. Moment-frame string reallocations 1,183,582 → 853 with all recorder changes. | kept |
+| 2026-11-28 | Resolve active transient recorder indices once per stage, skip unsampled steps, write selected element DOFs directly, and reuse the nodal row buffer. | Soil recorder cadence no longer scans all entries when the next sample is in the future. Moment-frame row-copy allocation site 943,650 calls → 0. Zero-tolerance A/B and file bytes agree on the soil column and moment frame. | kept |
+| 2026-11-28 | Reuse current raw internal forces for compatible reaction recorders, current Bilin hinge responses and elastic PDelta end forces. Return PDelta force scratch in a fixed-width array. | Final moment-frame allocation count across these recorder changes 258.17 → 50.13 per committed step at 1t. The old PDelta force scratch site made 1,227,746 allocations and disappeared from the native assembly path. Four cases passed a bounds-checked byte comparison. | kept |
+| 2026-11-28 | Recorder changes together against `64cc5a7`. | Three alternating 1t pairs. `mrf_dynamic_concentrated` median 1.266 → 0.766 s (−39.5%, load 1.99–2.15). `total_stress_single` 5.531 → 4.938 s (−10.7%, load 1.69–2.06). All 4,527 recorder files byte-identical. | kept |
+| 2026-11-28 | Relink both recorder binaries with 0, 16, 32 and 48 bytes of text padding to check small-case timing flags. | At 1t, plane strain, source Examples 6.1 and 7.1, Ex5 dynamic and shell circle all switched the sign of their before-and-after timing gap across placements. No sub-10% gain or slowdown is attributed to the change on these cases. | kept |
 
 Open:
 
 - `mrf_panel_zone_pushover` is 1.32 s against 1.05 s in OpenSees with one BLAS thread. `mrf_pushover_distributed` is 89 ms against 43 ms, and `mrf_pushover_concentrated` 71 ms against 51 ms.
-- Remaining per-step allocations: 2D PDelta force scratch (64 per step on the MRF model), `assemble_internal_forces_typed_soa` residual and local storage, `add_uniform_excitation_load`, the coupled Krylov QR helper, and deep copies of Parallel-material child states on rollback.
+- Remaining per-step allocations: `assemble_internal_forces_typed_soa` residual and local storage, `add_uniform_excitation_load`, the coupled Krylov QR helper, and deep copies of Parallel-material child states on rollback.
 - `corotational02_05_test05_prism_linear` barely moved and is 6.2 ms against 3.7 ms in OpenSees: its transformation is on the linear element path, which the corotational rewrite did not touch.
 
 ### Sparse factorization and large models
@@ -186,6 +207,45 @@ All of the kept rows together against d6b1cf5, with `scripts/ab_compare.py` (rep
 | 2026-11-27 | Time the `analyze` and `eigen` calls themselves, instead of inserting Tcl statements around source lines. | Removes broken syntax, double counting and missed nested commands. | kept |
 | 2026-11-27 | `--e2e`: wall time from the Tcl script to results for both engines, including live cases. | 33 interactive cases are measured for the first time. | kept |
 | 2026-11-27 | Pin OpenSees to one BLAS and OpenMP thread, and record it in `metadata.json` and the Markdown header. | See "Measuring" above. | kept |
+
+### Element sweeps and recorders on `5c6fc05`
+
+The baseline is the unmodified Mojo 1.2.0 CPU build of `5c6fc05`. The combined build applies both performance branches to that revision.
+
+| Date | Change | Result | Status |
+| --- | --- | --- | --- |
+| 2026-11-29 | Unroll quad4 strain interpolation and plane tangent extraction. Use a force-only accepted-state sweep in default Newmark soil analyses without bearings, reaction output or committed-stiffness damping. | Soil tangent / force-only sweeps changed from 18,018 / 0 to 9,978 / 8,040 at one thread. All 4,492 recorder files matched byte for byte. | kept |
+| 2026-11-29 | Reuse bit-identical 2D and 3D fiber trials until commit or revert. | Bounds-checked builds recompute the force and tangent on each cache hit. | kept |
+| 2026-11-29 | Reuse the serial 2D fiber force and matrix buffers while retaining parallel worker state and failure propagation. | Ex5 recorder files matched at one and eight threads. | kept |
+| 2026-11-29 | Store 3D Concrete02 strain history as section deformation and keep the previous trial stress and tangent for near-zero increments. | The synthetic RC frame and 3D parity cases matched the baseline bytes. | kept |
+| 2026-11-29 | Skip Steel02 powers when zero isotropic hardening or a unit second base gives an exact result. | Ex5, Ex8 and the synthetic RC frame matched the baseline bytes. | kept |
+| 2026-11-29 | Reuse ConcreteS principal stresses and skip damage evaluation when it leaves stress unchanged. | ConcreteS and the seven mega-tall slices matched the baseline bytes. | kept |
+| 2026-11-29 | Format recorder rows in a bounded stack buffer, including contact force rows. | The bounds-checked formatter test compares more than one million Float64 bit patterns with the former formatting path. | kept |
+| 2026-11-29 | Plan active transient recorders once per stage, skip dispatch before the earliest deadline, and emit selected DOFs directly. | Recorder histories matched, including the soil column's 4,492 files. | kept |
+| 2026-11-29 | Reuse compatible Newmark reaction probes and Bilin hinge responses and retain elastic P-Delta end forces in stack-width storage. | Across the combined changes, the moment frame made 275.18 → 63.12 Mojo aligned allocations per committed step at one thread. All 35 recorder files matched. | kept |
+| 2026-11-29 | Publish committed recorder rows on demand in live Tcl sessions. | Tests read the committed prefix across failed and retried steps and read explicit static `record` samples from an open channel. | kept |
+| 2026-11-29 | Apply the accepted-state force-only shortcut outside the default Newmark soil path. | The rebase keeps tangent assembly for other integrators, bearings and frame-only stages. Reaction probe reuse also excludes damped Elastic materials and uses main's nonlinear shell reaction handling. | broader routing dropped |
+| 2026-11-29 | Combine the element-sweep and recorder changes on `5c6fc05`. | Strut-to-Strut validation matched across 432 current cases, including seven tower slices and all 107 cases added in #25, plus 32 additional cases from the previous performance branches. | kept |
+
+The work counts use the release executables at one thread. An allocator interposer counted calls to the Mojo aligned allocator over all 34,960 moment-frame steps. Debugger breakpoints counted entries into the tangent and force-only assembly specializations on the soil column.
+
+The solver-ready inputs passed A/B at zero relative and absolute tolerance. The 33 cases requiring native Tcl replay matched through that entry point. The two disabled Ex5 and Ex8 OpenSees comparisons reproduced their documented discrepancies in the pinned baseline. The bounds-checked candidate and baseline produced the same 40 recorder files for those two cases.
+
+The timing table uses analysis seconds with recorders enabled. Each cell reports median / minimum from accepted `headroom run --quiet` samples. The six shorter workloads use three alternating pairs.
+
+| Workload | Threads | Baseline (s) | Combined (s) | Median ratio | 1-minute load |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Ex5 dynamic | 1 | 0.239 / 0.229 | 0.156 / 0.130 | 1.53× | 0.64–1.12 |
+| Ex8 pushover | 1 | 4.226 / 4.203 | 3.064 / 3.046 | 1.38× | 0.56–1.15 |
+| Soil column | 1 | 5.584 / 5.559 | 3.316 / 3.285 | 1.68× | 0.75–1.25 |
+| Synthetic 3D fiber frame | 1 | 1.209 / 1.187 | 0.879 / 0.873 | 1.38× | 0.58–0.91 |
+| Moment frame | 1 | 1.424 / 1.423 | 0.911 / 0.909 | 1.56× | 0.61–1.03 |
+| Mega-tall slice | 1 | 0.857 / 0.846 | 0.739 / 0.729 | 1.16× | 1.82–2.97 |
+| Mega-tall, 40 steps | 1 | 58.300 / 58.228 | 54.690 / 54.594 | 1.07× | 1.18–1.79 |
+
+The tower row uses the two accepted one-thread pairs. Foreground activity prevented completing the third one-thread pair and the quiet eight-thread series. The one-thread timing difference is below 10% and remains unattributed pending code-placement controls.
+
+The six shorter workloads and the 40-step tower matched the baseline recorder bytes on both one and eight threads. The 40-step inputs wrote 371 matched files. The all-node variants matched 1,448 slice files and 27,591 tower files at one thread.
 
 ## Earlier work
 

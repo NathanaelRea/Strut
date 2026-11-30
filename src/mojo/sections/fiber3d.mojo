@@ -25,6 +25,9 @@ from materials import (
 )
 from sections.fiber2d import FiberCell
 from sections.fiber_kernels import (
+    CHECK_FIBER_TRIAL_RESPONSE,
+    FiberTrialResponse,
+    fiber_same_bits,
     _concrete01_eval_simd_step,
     _concrete02_eval_simd_step,
     _fiber_copy_float64_range_simd,
@@ -141,6 +144,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
     var other_mat_defs: List[UniMaterialDef]
 
     # Per-definition runtime state bookkeeping
+    var trial_response: List[FiberTrialResponse[FiberSection3dResponse, 4]]
     var runtime_state_offset_base: Int
     var runtime_state_count: Int
     var runtime_instance_count: Int
@@ -175,12 +179,14 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
     var runtime_c2_committed_in_trial_bank: List[Bool]
     var runtime_c2_has_trial: List[Bool]
     var runtime_c2_state_count: Int
-    var runtime_c2_eps_c: List[Float64]
+    # Concrete02 needs the previous fiber strain, which can be reconstructed
+    # from the section deformation. Lane 3 marks an initialized deformation.
+    var runtime_c2_deformation_c: List[SIMD[DType.float64, 4]]
     var runtime_c2_sig_c: List[Float64]
     var runtime_c2_tangent_c: List[Float64]
     var runtime_c2_ecmin_c: List[Float64]
     var runtime_c2_dept_c: List[Float64]
-    var runtime_c2_eps_t: List[Float64]
+    var runtime_c2_deformation_t: List[SIMD[DType.float64, 4]]
     var runtime_c2_sig_t: List[Float64]
     var runtime_c2_tangent_t: List[Float64]
     var runtime_c2_ecmin_t: List[Float64]
@@ -300,6 +306,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.other_z_rel = []
         self.other_area = []
         self.other_mat_defs = []
+        self.trial_response = []
         self.runtime_state_offset_base = 0
         self.runtime_state_count = 0
         self.runtime_instance_count = 0
@@ -329,12 +336,12 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_c2_committed_in_trial_bank = []
         self.runtime_c2_has_trial = []
         self.runtime_c2_state_count = 0
-        self.runtime_c2_eps_c = []
+        self.runtime_c2_deformation_c = []
         self.runtime_c2_sig_c = []
         self.runtime_c2_tangent_c = []
         self.runtime_c2_ecmin_c = []
         self.runtime_c2_dept_c = []
-        self.runtime_c2_eps_t = []
+        self.runtime_c2_deformation_t = []
         self.runtime_c2_sig_t = []
         self.runtime_c2_tangent_t = []
         self.runtime_c2_ecmin_t = []
@@ -457,6 +464,7 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.other_z_rel = copy.other_z_rel.copy()
         self.other_area = copy.other_area.copy()
         self.other_mat_defs = copy.other_mat_defs.copy()
+        self.trial_response = copy.trial_response.copy()
         self.runtime_state_offset_base = copy.runtime_state_offset_base
         self.runtime_state_count = copy.runtime_state_count
         self.runtime_instance_count = copy.runtime_instance_count
@@ -486,12 +494,12 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.runtime_c2_committed_in_trial_bank = copy.runtime_c2_committed_in_trial_bank.copy()
         self.runtime_c2_has_trial = copy.runtime_c2_has_trial.copy()
         self.runtime_c2_state_count = copy.runtime_c2_state_count
-        self.runtime_c2_eps_c = copy.runtime_c2_eps_c.copy()
+        self.runtime_c2_deformation_c = copy.runtime_c2_deformation_c.copy()
         self.runtime_c2_sig_c = copy.runtime_c2_sig_c.copy()
         self.runtime_c2_tangent_c = copy.runtime_c2_tangent_c.copy()
         self.runtime_c2_ecmin_c = copy.runtime_c2_ecmin_c.copy()
         self.runtime_c2_dept_c = copy.runtime_c2_dept_c.copy()
-        self.runtime_c2_eps_t = copy.runtime_c2_eps_t.copy()
+        self.runtime_c2_deformation_t = copy.runtime_c2_deformation_t.copy()
         self.runtime_c2_sig_t = copy.runtime_c2_sig_t.copy()
         self.runtime_c2_tangent_t = copy.runtime_c2_tangent_t.copy()
         self.runtime_c2_ecmin_t = copy.runtime_c2_ecmin_t.copy()
@@ -885,12 +893,12 @@ def fiber_section3d_runtime_reserve_instances(mut sec_def: FiberSection3dDef, to
         var cap = total_instances * sec_def.concrete02_instance_stride
         sec_def.runtime_c2_committed_in_trial_bank.reserve(total_instances)
         sec_def.runtime_c2_has_trial.reserve(total_instances)
-        sec_def.runtime_c2_eps_c.reserve(cap)
+        sec_def.runtime_c2_deformation_c.reserve(total_instances)
         sec_def.runtime_c2_sig_c.reserve(cap)
         sec_def.runtime_c2_tangent_c.reserve(cap)
         sec_def.runtime_c2_ecmin_c.reserve(cap)
         sec_def.runtime_c2_dept_c.reserve(cap)
-        sec_def.runtime_c2_eps_t.reserve(cap)
+        sec_def.runtime_c2_deformation_t.reserve(total_instances)
         sec_def.runtime_c2_sig_t.reserve(cap)
         sec_def.runtime_c2_tangent_t.reserve(cap)
         sec_def.runtime_c2_ecmin_t.reserve(cap)
@@ -1037,23 +1045,19 @@ def fiber_section3d_runtime_alloc_instances(
         if sec_def.concrete02_single_definition:
             var mat_def = sec_def.concrete02_single_mat_def.params()
             var ec0 = (2.0 * mat_def.p0) / mat_def.p1
-            sec_def.runtime_c2_eps_c.resize(new_c2, 0.0)
             sec_def.runtime_c2_sig_c.resize(new_c2, 0.0)
             sec_def.runtime_c2_tangent_c.resize(new_c2, ec0)
             sec_def.runtime_c2_ecmin_c.resize(new_c2, 0.0)
             sec_def.runtime_c2_dept_c.resize(new_c2, 0.0)
-            sec_def.runtime_c2_eps_t.resize(new_c2, 0.0)
             sec_def.runtime_c2_sig_t.resize(new_c2, 0.0)
             sec_def.runtime_c2_tangent_t.resize(new_c2, ec0)
             sec_def.runtime_c2_ecmin_t.resize(new_c2, 0.0)
             sec_def.runtime_c2_dept_t.resize(new_c2, 0.0)
         else:
-            sec_def.runtime_c2_eps_c.resize(new_c2, 0.0)
             sec_def.runtime_c2_sig_c.resize(new_c2, 0.0)
             sec_def.runtime_c2_tangent_c.resize(new_c2, 0.0)
             sec_def.runtime_c2_ecmin_c.resize(new_c2, 0.0)
             sec_def.runtime_c2_dept_c.resize(new_c2, 0.0)
-            sec_def.runtime_c2_eps_t.resize(new_c2, 0.0)
             sec_def.runtime_c2_sig_t.resize(new_c2, 0.0)
             sec_def.runtime_c2_tangent_t.resize(new_c2, 0.0)
             sec_def.runtime_c2_ecmin_t.resize(new_c2, 0.0)
@@ -1071,6 +1075,9 @@ def fiber_section3d_runtime_alloc_instances(
                     for k in range(g_pad):
                         tan_c_ptr[unsafe_offset=base + k] = ec0
                         tan_t_ptr[unsafe_offset=base + k] = ec0
+        var instances = sec_def.runtime_instance_count + instance_count
+        sec_def.runtime_c2_deformation_c.resize(instances, SIMD[DType.float64, 4](0.0))
+        sec_def.runtime_c2_deformation_t.resize(instances, SIMD[DType.float64, 4](0.0))
         sec_def.runtime_c2_committed_in_trial_bank.resize(
             sec_def.runtime_instance_count + instance_count, False
         )
@@ -1176,6 +1183,11 @@ def fiber_section3d_runtime_alloc_instances(
             for i in range(sec_def.other_count):
                 sec_def.runtime_other_states.append(UniMaterialState(sec_def.other_mat_defs[i]))
 
+    if sec_def.nonlinear_count > 0 and sec_def.other_count == 0:
+        sec_def.trial_response.resize(
+            sec_def.runtime_instance_count + instance_count,
+            FiberTrialResponse[FiberSection3dResponse, 4](),
+        )
     sec_def.runtime_state_count = new_count
     sec_def.runtime_instance_count += instance_count
     return sec_def.runtime_state_offset_base + old_count
@@ -1356,6 +1368,7 @@ def _fiber_section3d_runtime_apply_concrete02_group_simd[
     mat_def: UniMaterialParams,
     committed_in_trial_bank: Bool,
     has_trial: Bool,
+    deformation_c: SIMD[DType.float64, 4],
     eps0: Float64,
     kappa_y: Float64,
     kappa_z: Float64,
@@ -1395,19 +1408,16 @@ def _fiber_section3d_runtime_apply_concrete02_group_simd[
     var y_ptr = sec_def.concrete02_y_rel.unsafe_ptr()
     var z_ptr = sec_def.concrete02_z_rel.unsafe_ptr()
     var area_ptr = sec_def.concrete02_area.unsafe_ptr()
-    var eps_c_ptr = unsafe_untrack(sec_def.runtime_c2_eps_c.unsafe_ptr())
     var sig_c_ptr = unsafe_untrack(sec_def.runtime_c2_sig_c.unsafe_ptr())
     var tan_c_ptr = unsafe_untrack(sec_def.runtime_c2_tangent_c.unsafe_ptr())
     var ecmin_c_ptr = unsafe_untrack(sec_def.runtime_c2_ecmin_c.unsafe_ptr())
     var dept_c_ptr = unsafe_untrack(sec_def.runtime_c2_dept_c.unsafe_ptr())
 
-    var eps_t_ptr = unsafe_untrack(sec_def.runtime_c2_eps_t.unsafe_ptr())
     var sig_t_ptr = unsafe_untrack(sec_def.runtime_c2_sig_t.unsafe_ptr())
     var tan_t_ptr = unsafe_untrack(sec_def.runtime_c2_tangent_t.unsafe_ptr())
     var ecmin_t_ptr = unsafe_untrack(sec_def.runtime_c2_ecmin_t.unsafe_ptr())
     var dept_t_ptr = unsafe_untrack(sec_def.runtime_c2_dept_t.unsafe_ptr())
     if committed_in_trial_bank:
-        swap(eps_c_ptr, eps_t_ptr)
         swap(sig_c_ptr, sig_t_ptr)
         swap(tan_c_ptr, tan_t_ptr)
         swap(ecmin_c_ptr, ecmin_t_ptr)
@@ -1426,6 +1436,11 @@ def _fiber_section3d_runtime_apply_concrete02_group_simd[
     var acc_k23_neg = SIMD[DType.float64, width](0.0)
     var acc_k33 = SIMD[DType.float64, width](0.0)
 
+    var eps0_c = SIMD[DType.float64, width](deformation_c[0])
+    var ky_c = SIMD[DType.float64, width](deformation_c[1])
+    var kz_c = SIMD[DType.float64, width](deformation_c[2])
+    var uninitialized = SIMD[DType.bool, width](fill=deformation_c[3] == 0.0)
+
     var i = 0
     while i < count:
         var fi = family_offset + i
@@ -1437,7 +1452,9 @@ def _fiber_section3d_runtime_apply_concrete02_group_simd[
 
         var step = _concrete02_eval_simd_step[width](
             strain,
-            eps_c_ptr.unsafe_load[width=width, alignment=1](slot),
+            uninitialized.select(
+                SIMD[DType.float64, width](0.0), eps0_c + z_vec * ky_c - y_vec * kz_c
+            ),
             sig_c_ptr.unsafe_load[width=width, alignment=1](slot),
             previous_stress_ptr.unsafe_load[width=width, alignment=1](slot),
             previous_tangent_ptr.unsafe_load[width=width, alignment=1](slot),
@@ -1455,7 +1472,6 @@ def _fiber_section3d_runtime_apply_concrete02_group_simd[
             epsr,
             sigmr,
         )
-        eps_t_ptr.unsafe_store[width=width, alignment=1](slot, strain)
         sig_t_ptr.unsafe_store[width=width, alignment=1](slot, step[0])
         tan_t_ptr.unsafe_store[width=width, alignment=1](slot, step[1])
         ecmin_t_ptr.unsafe_store[width=width, alignment=1](slot, step[2])
@@ -1917,6 +1933,7 @@ def _fiber_section3d_finish_concrete02_trial[
         comptime if commit:
             if has_trial[unsafe_offset=inst]:
                 committed[unsafe_offset=inst] = not committed[unsafe_offset=inst]
+                sec_def.runtime_c2_deformation_c[inst] = sec_def.runtime_c2_deformation_t[inst]
         has_trial[unsafe_offset=inst] = False
 
 
@@ -2916,6 +2933,42 @@ def fiber_section3d_set_trial_instance(
     kappa_y: Float64,
     kappa_z: Float64,
 ) -> FiberSection3dResponse:
+    if len(sec_def.trial_response) == 0:
+        return _fiber_section3d_evaluate_trial(sec_def, inst, eps0, kappa_y, kappa_z)
+    var deformation = SIMD[DType.float64, 4](eps0, kappa_y, kappa_z, 0.0)
+    # The indexed material kernels overwrite trial histories from the
+    # committed histories. The previous trial is still live until commit,
+    # revert, or another evaluation of this section instance.
+    if sec_def.trial_response[inst].matches(deformation):
+        var cached = sec_def.trial_response[inst].response
+        comptime if CHECK_FIBER_TRIAL_RESPONSE:
+            var recomputed = _fiber_section3d_evaluate_trial(sec_def, inst, eps0, kappa_y, kappa_z)
+            debug_assert[assert_mode="safe"](
+                fiber_same_bits(cached.axial_force, recomputed.axial_force)
+                and fiber_same_bits(cached.moment_y, recomputed.moment_y)
+                and fiber_same_bits(cached.moment_z, recomputed.moment_z)
+                and fiber_same_bits(cached.k11, recomputed.k11)
+                and fiber_same_bits(cached.k12, recomputed.k12)
+                and fiber_same_bits(cached.k13, recomputed.k13)
+                and fiber_same_bits(cached.k22, recomputed.k22)
+                and fiber_same_bits(cached.k23, recomputed.k23)
+                and fiber_same_bits(cached.k33, recomputed.k33),
+                "cached 3D fiber trial response differs from recomputation",
+            )
+        return cached
+
+    var value = _fiber_section3d_evaluate_trial(sec_def, inst, eps0, kappa_y, kappa_z)
+    sec_def.trial_response[inst] = FiberTrialResponse[FiberSection3dResponse, 4](deformation, value)
+    return value
+
+
+def _fiber_section3d_evaluate_trial(
+    mut sec_def: FiberSection3dDef,
+    inst: Int,
+    eps0: Float64,
+    kappa_y: Float64,
+    kappa_z: Float64,
+) -> FiberSection3dResponse:
     var axial_force = 0.0
     var moment_y = 0.0
     var moment_z = 0.0
@@ -3033,6 +3086,8 @@ def fiber_section3d_set_trial_instance(
     if sec_def.concrete02_padded_count > 0:
         var committed_in_trial_bank = sec_def.runtime_c2_committed_in_trial_bank[inst]
         var has_trial = sec_def.runtime_c2_has_trial[inst]
+        var deformation_c = sec_def.runtime_c2_deformation_c[inst]
+        sec_def.runtime_c2_deformation_t[inst] = SIMD[DType.float64, 4](eps0, kappa_y, kappa_z, 1.0)
         sec_def.runtime_c2_has_trial[inst] = True
         var slot_start = inst * sec_def.concrete02_instance_stride
         if sec_def.concrete02_single_definition:
@@ -3045,6 +3100,7 @@ def fiber_section3d_set_trial_instance(
                 mat_def,
                 committed_in_trial_bank,
                 has_trial,
+                deformation_c,
                 eps0,
                 kappa_y,
                 kappa_z,
@@ -3070,6 +3126,7 @@ def fiber_section3d_set_trial_instance(
                     mat_def,
                     committed_in_trial_bank,
                     has_trial,
+                    deformation_c,
                     eps0,
                     kappa_y,
                     kappa_z,
@@ -3257,6 +3314,8 @@ def fiber_section3d_commit_from_offset(
     var inst = _fiber_section3d_runtime_instance_index(
         sec_def, section_state_offset, section_state_count
     )
+    if len(sec_def.trial_response) > 0:
+        sec_def.trial_response[inst].valid = False
     if sec_def.steel02_padded_count > 0:
         _fiber_section3d_commit_steel02_range_simd[FLOAT64_SIMD_WIDTH](
             sec_def,
@@ -3292,6 +3351,8 @@ def fiber_section3d_revert_trial_from_offset(
     var inst = _fiber_section3d_runtime_instance_index(
         sec_def, section_state_offset, section_state_count
     )
+    if len(sec_def.trial_response) > 0:
+        sec_def.trial_response[inst].valid = False
     if sec_def.steel02_padded_count > 0:
         _fiber_section3d_revert_steel02_range_simd[FLOAT64_SIMD_WIDTH](
             sec_def,
@@ -3387,6 +3448,8 @@ def _fiber_section3d_store_runtime[commit: Bool](mut defs: List[FiberSection3dDe
         var instances = sec_def.runtime_instance_count
         if instances <= 0:
             continue
+        for inst in range(len(sec_def.trial_response)):
+            sec_def.trial_response[inst].valid = False
         var work = (
             sec_def.runtime_s2_state_count
             + sec_def.runtime_c1_state_count

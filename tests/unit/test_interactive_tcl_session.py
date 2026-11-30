@@ -67,7 +67,17 @@ integrator LoadControl 1
 analysis Static
 initialize
 analyze 1
+set recorded [open disp.out]
+set prefix [read $recorded]
+if {[llength $prefix] != 2 || abs([lindex $prefix 1] - 0.1) > 1e-12} {
+    error "wrong recorder history before explicit record"
+}
 record
+set row [read $recorded]
+close $recorded
+if {[llength $row] != 1 || abs([lindex $row 0] - 0.1) > 1e-12} {
+    error "live recorder missed the explicit sample at the same committed step"
+}
 analyze 1
 record
 """,
@@ -98,16 +108,33 @@ algorithm Newton
 integrator LoadControl 1
 analysis Static
 if {[analyze 1] != 0} {error "first command failed"}
+if {![file exists disp.out]} {error "missing committed recorder file"}
+set recorded [open disp.out]
+set row [read $recorded]
+if {[llength $row] != 1 || abs([lindex $row 0] - 0.005) > 1e-12} {
+    error "wrong first committed recorder row"
+}
 if {abs([nodeDisp 2 1] - 0.005) > 1e-12} {error "wrong committed displacement"}
 if {abs([eleForce 1 2] - 0.05) > 1e-12} {error "wrong committed element force"}
 reactions
 if {abs([nodeReaction 1 1] + 0.05) > 1e-12} {error "wrong committed reaction"}
 if {[analyze 2] != -3} {error "expected failure after one step in the continued command"}
+set row [read $recorded]
+close $recorded
+if {[llength $row] != 1 || abs([lindex $row 0] - 0.01) > 1e-12} {
+    error "the recorder did not expose exactly the committed prefix"
+}
 if {[getTime] != 2} {error "failed step changed the clock"}
 if {abs([nodeDisp 2 1] - 0.01) > 1e-12} {error "failed step changed displacement"}
 test NormDispIncr 1e-12 3
 algorithm ModifiedNewton -initial
 if {[analyze 1] != 0} {error "retry failed"}
+set recorded [open disp.out]
+set rows [read $recorded]
+close $recorded
+if {[llength $rows] != 3 || abs([lindex $rows 2] - 0.1) > 1e-12} {
+    error "wrong committed recorder history after retry"
+}
 if {[getTime] != 3} {error "retry did not advance the clock"}
 if {abs([nodeDisp 2 1] - 0.1) > 1e-12} {error "wrong displacement after retry"}
 if {abs([eleForce 1 2] - 1) > 1e-12} {error "wrong element force after retry"}
@@ -196,6 +223,7 @@ uniaxialMaterial Steel01 1 100 10 0.1
 element zeroLength 1 1 2 -mat 1 -dir 1
 timeSeries Path 1 -dt 1 -values {0 0.1 0.15 1 0} -useLast
 pattern Plain 1 1 {load 2 1}
+recorder Node -file transient.out -node 2 -dof 1 disp
 constraints Plain
 numberer Plain
 system BandGeneral
@@ -211,13 +239,24 @@ if {[analyze 1 1] != 0} {error "second step failed"}
 set displacement [nodeDisp 2 1]
 set velocity [nodeVel 2 1]
 set acceleration [nodeAccel 2 1]
+set recorded [open transient.out]
+set rows [read $recorded]
+if {[llength $rows] != 2 || abs([lindex $rows 1] - $displacement) > 1e-12} {
+    error "wrong recorder history before transient failure"
+}
 if {[analyze 1 1] != -3} {error "expected third-step failure"}
 if {[getTime] != 2} {error "failed step changed the clock"}
+if {[read $recorded] ne ""} {error "failed step wrote a recorder row"}
 if {[nodeDisp 2 1] != $displacement || [nodeVel 2 1] != $velocity ||
     [nodeAccel 2 1] != $acceleration} {error "failed step changed node state"}
 test NormDispIncr 1e-12 3
 if {[analyze 1 1] != 0} {error "retry failed"}
 if {[getTime] != 3} {error "retry did not advance the clock"}
+set row [read $recorded]
+close $recorded
+if {[llength $row] != 1 || abs([lindex $row 0] - [nodeDisp 2 1]) > 1e-12} {
+    error "incremental recorder read missed the successful transient retry"
+}
 """,
         encoding="utf-8",
     )

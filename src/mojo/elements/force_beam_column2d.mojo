@@ -13,7 +13,7 @@ from elements.mixed_beam_column import (
 )
 from elements.mixed_beam_column_geometry import mixed_elastic_geometric_response
 from elements.mixed_beam_column_elastic import mixed_elastic_bending
-from std.collections import List
+from std.collections import Array, List
 from std.math import atan2, hypot, sqrt
 from std.os import abort
 from std.time import perf_counter_ns
@@ -93,6 +93,8 @@ struct ForceBeamColumn2dScratch(Copyable, Movable):
     var section_batch_points: List[FiberSection2dBatchPoint]
     var section_batch_results: List[FiberSection2dBatchResult]
     var section_batch_profile: FiberSection2dBatchProfile
+    var recorder_force_slots: List[Int]
+    var recorder_forces: List[Array[Float64, 6]]
 
     def __init__(out self):
         self.reuse_trial_state = False
@@ -129,10 +131,14 @@ struct ForceBeamColumn2dScratch(Copyable, Movable):
         self.section_batch_points = []
         self.section_batch_results = []
         self.section_batch_profile = FiberSection2dBatchProfile()
+        self.recorder_force_slots = []
+        self.recorder_forces = []
 
 
 def reset_force_beam_column2d_scratch(mut scratch: ForceBeamColumn2dScratch):
     scratch.integration_cache.is_valid = False
+    scratch.recorder_force_slots.clear()
+    scratch.recorder_forces.clear()
     scratch.geometry_valid = []
     scratch.load_valid = []
     scratch.cached_length = []

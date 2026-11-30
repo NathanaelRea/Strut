@@ -699,7 +699,8 @@ Tcl can inspect nodal displacement, velocity, acceleration and reactions,
 element responses, time, and eigenvalues between calls. An unsuccessful
 equilibrium iteration returns `-3`. Node and material state and the domain clock
 return to the last committed step. Any successful steps in the same call remain
-committed. `wipe` closes the domain and flushes its recorders. The next analysis
+committed. Reading a recorder file during the session publishes its committed
+rows on demand. `wipe` closes the domain and flushes its recorders. The next analysis
 sends the new model over the existing process's input pipe.
 
 Consecutive `analyze` calls with the same settings keep the static nonlinear

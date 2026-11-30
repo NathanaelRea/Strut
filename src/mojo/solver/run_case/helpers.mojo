@@ -92,6 +92,7 @@ from solver.run_case.input_types import (
     RecorderInput,
     SectionInput,
 )
+from solver.run_case.recorder_text import append_recorder_row
 from sections import (
     LayeredShellSectionDef,
     FiberCell,
@@ -1462,6 +1463,7 @@ def _zero_length_element_force_global(
     elem_uniaxial_counts: List[Int],
     elem_uniaxial_state_ids: List[Int],
     velocity: List[Float64] = List[Float64](),
+    use_bilin_trial: Bool = False,
 ) raises -> List[Float64]:
     var node1 = nodes[elem.node_index_1]
     var node2 = nodes[elem.node_index_2]
@@ -1484,7 +1486,9 @@ def _zero_length_element_force_global(
         False,
     )
     var dof_map = _elem_dof_map(elem)
-    var ug = _gather_element_u(dof_map, u)
+    var ug: List[Float64] = []
+    if not use_bilin_trial:
+        ug = _gather_element_u(dof_map, u)
     var f_elem: List[Float64] = []
     f_elem.resize(elem.dof_count, 0.0)
     var offset = elem_uniaxial_offsets[elem_index]
@@ -1506,16 +1510,13 @@ def _zero_length_element_force_global(
         return f_elem^
     for m in range(count):
         var row = _zero_length_row(_elem_dir(elem, m), ndm, ndf, trans)
-        var strain = 0.0
-        var rate = 0.0
-        for i in range(elem.dof_count):
-            strain += row[i] * ug[i]
-            if len(velocity) == len(u):
-                rate += row[i] * velocity[dof_map[i]]
         var state_index = elem_uniaxial_state_ids[offset + m]
-        var def_index = uniaxial_state_defs[state_index]
-        var mat_def = uniaxial_defs[def_index]
         ref state = uniaxial_states[state_index]
+        var mat_def = uniaxial_defs[uniaxial_state_defs[state_index]]
+        var rate = 0.0
+        if len(velocity) == len(u):
+            for i in range(elem.dof_count):
+                rate += row[i] * velocity[dof_map[i]]
         var force = state.sig_t
         if len(state.liquefied_spring) > 0:
             force = state.liquefied_spring[0].reported_stress(
@@ -1528,7 +1529,10 @@ def _zero_length_element_force_global(
         elif mat_def.mat_type == UniMaterialTypeTag.Viscous:
             # Viscous assemblies apply this force through the damping matrix.
             force = mat_def.p0 * rate
-        elif mat_def.mat_type != UniMaterialTypeTag.PySimple3:
+        elif not use_bilin_trial and mat_def.mat_type != UniMaterialTypeTag.PySimple3:
+            var strain = 0.0
+            for i in range(elem.dof_count):
+                strain += row[i] * ug[i]
             if mat_def.mat_type == UniMaterialTypeTag.PySimple2:
                 uniaxial_set_trial_strain_rate(mat_def, state, strain, rate, 0.0)
             else:
@@ -3723,10 +3727,35 @@ def _append_output(
     buffers[index] += line
 
 
-def _append_output_at_index(mut buffers: List[String], file_index: Int, line: String) raises:
+def _append_recorder_row(
+    mut filenames: List[String], mut buffers: List[String], filename: String, values: List[Float64]
+):
+    for i in range(len(filenames)):
+        if filenames[i] == filename:
+            append_recorder_row(buffers[i], values)
+            return
+    filenames.append(filename)
+    buffers.append(_format_values_line(values))
+
+
+def _append_recorder_row(mut buffers: List[String], file_index: Int, values: List[Float64]) raises:
     if file_index < 0 or file_index >= len(buffers):
         abort("output buffer index out of range")
-    buffers[file_index] += line
+    append_recorder_row(buffers[file_index], values)
+
+
+def _append_recorder_row(mut buffers: List[String], file_index: Int, value: Float64):
+    append_recorder_row(buffers[file_index], value)
+
+
+def _append_recorder_row(
+    mut buffers: List[String],
+    file_index: Int,
+    values: List[Float64],
+    recorder: RecorderInput,
+    dofs: List[Int],
+):
+    append_recorder_row(buffers[file_index], values, dofs, recorder.dof_offset, recorder.dof_count)
 
 
 def _has_recorder_type(recorders: List[RecorderInput], wanted_tag: Int) -> Bool:
@@ -3738,11 +3767,7 @@ def _has_recorder_type(recorders: List[RecorderInput], wanted_tag: Int) -> Bool:
 
 def _format_values_line(values: List[Float64]) -> String:
     var line = String()
-    for i in range(len(values)):
-        if i > 0:
-            line += " "
-        line += String(values[i])
-    line += "\n"
+    append_recorder_row(line, values)
     return line
 
 
@@ -4015,6 +4040,7 @@ def _element_force_global_for_recorder(
     layered_shell_sections: List[LayeredShellSectionDef],
     mut frame3d: Frame3dAssemblyScratch,
     velocity: List[Float64] = List[Float64](),
+    use_bilin_trial: Bool = False,
 ) raises -> List[Float64]:
     if surface.coupled_sections.contains(elem_index):
         ref entry = surface.coupled_sections.elements[
@@ -4359,6 +4385,7 @@ def _element_force_global_for_recorder(
             elem_uniaxial_counts,
             elem_uniaxial_state_ids,
             velocity=velocity,
+            use_bilin_trial=use_bilin_trial,
         )
     if elem.type_tag == ElementTypeTag.TwoNodeLink:
         return _two_node_link_element_force_global(

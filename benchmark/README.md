@@ -199,6 +199,18 @@ recorder work they perform. Strut live replay currently provides only
 end-to-end timings. Native Tcl output stays in its staged bundle under
 `benchmark/results-e2e/tcl/opensees/`.
 
+The published validation suite starts from the enabled cases and excludes
+`opensees_megatall_building_model1_dynamiccpu`, which runs 2,000 earthquake
+steps. The separate MegaTall measurements use the shortened cases below.
+Run the suite with `--engine both --no-batch --strut-single-thread --repeat 3`
+and `STRUT_THREADS=8`, once for analysis timing and once with `--e2e`.
+To regenerate the report from the default output directories:
+
+```bash
+uv run scripts/plot_markdown_benchmarks.py --preserve-large-models \
+    --e2e-results benchmark/results-e2e/summary.json
+```
+
 A direct Tcl manifest can set `benchmark_skip` to a reason string. The runner
 then leaves the case out and logs the reason. Use it when the two engines do
 different work on the same script, so a pair of times would not be a
@@ -214,18 +226,37 @@ kinds of larger input fill that gap. Both are generated, so build them first;
 they are timed separately from the examples because OpenSees needs minutes on
 them.
 
-**Mega-tall building.** The full model runs 10 gravity and 2000 transient steps,
-which takes hours in OpenSees. `scripts/build_megatall_benchmark_case.py` writes the
-same model with the transient stage cut to 30 steps, as one input every engine runs:
+**MegaTall building.** The headline benchmark uses all 10 gravity steps and the
+first 500 of 2,000 earthquake steps. With a 0.02 s step, this covers 10 of the
+40 simulated seconds. Both engines use the same reconstructed model, synthetic
+ground motion, and solver settings. See the [measured results](../docs/benchmark-opensees-examples.md#megatall_model1_510steps).
 
 ```bash
-uv run scripts/build_megatall_benchmark_case.py
-uv run scripts/run_benchmarks.py --engine both --no-batch --strut-single-thread --no-archive \
-    --cases benchmark/.tmp/megatall_model1_40steps/megatall_model1_40steps.json \
-    --output-root benchmark/results-megatall
+uv run scripts/build_megatall_benchmark_case.py --gravity-steps 10 --transient-steps 500
+STRUT_THREADS=8 uv run scripts/run_benchmarks.py --engine both --no-batch --strut-single-thread --no-archive \
+    --cases benchmark/.tmp/megatall_model1_510steps/megatall_model1_510steps.json \
+    --output-root benchmark/results-megatall-510steps
 ```
 
-Expect about 15 minutes, nearly all of it OpenSees.
+Allow roughly five hours for OpenSees on the benchmark machine. Check that
+OpenSees reaches 10 s of simulated time before using its timing. The case builder
+defaults to 30 earthquake steps for a shorter run of roughly 15 minutes.
+
+To refresh Strut timings against the recorded OpenSees baseline, use
+`--engine strut` in the benchmark command. The resource runner also reports peak
+memory for a single Strut configuration:
+
+```bash
+STRUT_THREADS=8 uv run scripts/measure_megatall_resources.py \
+    --input benchmark/.tmp/megatall_model1_510steps/megatall_model1_510steps.json \
+    --compute-only --timeout-seconds 3600 --output-report benchmark/.tmp/megatall-8.json
+```
+
+For a CPU comparison between Strut revisions, feed the generated 40-step JSON
+to each solver binary with recorders enabled. The
+[paired CPU results](../docs/performance-log.md#element-sweeps-and-recorders-on-5c6fc05)
+record analysis time and one-minute load from quiet runs, alongside byte
+comparisons of all 371 files at one and eight threads.
 
 **Mega-tall Mojo GPU spike.** Run the same 10 gravity and 30 earthquake steps
 with eight CPU threads and with the experimental Mojo GPU numeric LDLᵀ
@@ -383,12 +414,13 @@ uv run scripts/parity_report.py --strut-system SparseSYM \
 | Seven slices of the model, static and under the strongest part of the record (`tests/validation/test_megatall_slices.py`) | 4e-6 |
 | Synthetic 3D frames, roof displacement over the run | 5e-6 |
 
-The mega-tall comparison runs OpenSees with `UmfPack` and a tolerance of `1e-7`
+The 30-step mega-tall comparison runs OpenSees with `UmfPack` and a tolerance of `1e-7`
 instead of the model's own `SparseSYM` and `NormDispIncr 0.05`. With the model's own
 settings OpenSees stops 2.5% (story displacements) and 4.5% (drifts) away from its
 own converged answer, because its `SparseSYM` is inexact on rigid-diaphragm systems.
 Strut, with the same loose settings, is within 0.01% and 0.1% of that answer. The
-timings above use the model's own settings in both engines.
+timings use the model's own settings in both engines. The 500-step run verified
+completion in each engine with recorders disabled.
 
 `scripts/megatall_slice.py` cuts a few stories out of the model, with their real
 nodes, sections, beam orientations and diaphragms, fixes the lowest level and loads
@@ -481,7 +513,7 @@ uv run scripts/plot_markdown_benchmarks.py --large-results benchmark/results-meg
 ```
 
 Benchmark PDFs use a log-scale y-axis for both recent-case and archive charts.
-The Markdown mode groups the measured validation cases by source family and OpenSees run time (over one second, 10 ms to one second, under 10 ms). It lists every case where Strut takes longer, in descending order of extra time. Pass `--e2e-results benchmark/results-e2e/summary.json` to append a separate wall-clock table, and `--preserve-large-models` to retain the large-model measurements already in the output. Pass `--mp` to include OpenSeesMP.
+The Markdown mode groups the measured validation cases by source family and OpenSees run time (over one second, under one second). Cases where every engine took under 10 ms still run, but the page leaves them out and only counts them, because timing noise dominates at that size. Cases with no timing at all stay listed. The same cutoff applies to the end-to-end table and the validation suite total. It lists every case where Strut takes longer, in descending order of extra time. Pass `--e2e-results benchmark/results-e2e/summary.json` to append a separate wall-clock table, and `--preserve-large-models` to retain the large-model measurements already in the output. Pass `--mp` to include OpenSeesMP.
 When the summary came from a `--strut-single-thread` run, the charts show `opensees`, `strut` (one thread) and `strut-<threads>`.
 `--large-results` takes the summary of a separate run and gives each of its cases its own chart under "Large models".
 `--note "..."` prints a sentence under the header; use it to say what else the machine was doing during the run.

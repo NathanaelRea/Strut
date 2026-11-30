@@ -28,6 +28,9 @@ from materials.uniaxial.steel01_thermal import steel01_thermal_set_trial
 from sections.thermal_profile2d import ThermalProfile2d
 from simd_math import pow_nonneg
 from sections.fiber_kernels import (
+    CHECK_FIBER_TRIAL_RESPONSE,
+    FiberTrialResponse,
+    fiber_same_bits,
     _concrete02_eval_simd_step,
     _fiber_copy_float64_range_simd,
     _fiber_copy_int_range,
@@ -157,6 +160,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
     var concrete02_instance_stride: Int
     var other_nonlinear_indices: List[Int]
     var runtime_other_states: List[UniMaterialState]
+    var trial_response: List[FiberTrialResponse[FiberSection2dResponse, 2]]
     var runtime_state_offset_base: Int
     var runtime_state_count: Int
     var runtime_s2_state_count: Int
@@ -294,6 +298,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.concrete02_instance_stride = 0
         self.other_nonlinear_indices = []
         self.runtime_other_states = []
+        self.trial_response = []
         self.runtime_state_offset_base = 0
         self.runtime_state_count = 0
         self.runtime_s2_state_count = 0
@@ -431,6 +436,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.concrete02_instance_stride = 0
         self.other_nonlinear_indices = []
         self.runtime_other_states = []
+        self.trial_response = []
         self.runtime_state_offset_base = 0
         self.runtime_state_count = 0
         self.runtime_s2_state_count = 0
@@ -572,6 +578,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.concrete02_instance_stride = copy.concrete02_instance_stride
         self.other_nonlinear_indices = copy.other_nonlinear_indices.copy()
         self.runtime_other_states = copy.runtime_other_states.copy()
+        self.trial_response = copy.trial_response.copy()
         self.runtime_state_offset_base = copy.runtime_state_offset_base
         self.runtime_state_count = copy.runtime_state_count
         self.runtime_s2_state_count = copy.runtime_s2_state_count
@@ -1040,6 +1047,10 @@ def fiber_section2d_runtime_alloc_instances(
                 _fiber_section2d_runtime_init_slot(
                     sec_def, instance_offset + sec_def.elastic_count + i, mat_def
                 )
+    if sec_def.nonlinear_count > 0 and len(sec_def.other_nonlinear_indices) == 0:
+        sec_def.trial_response.resize(
+            new_count // sec_def.fiber_count, FiberTrialResponse[FiberSection2dResponse, 2]()
+        )
     sec_def.runtime_state_count = new_count
     sec_def.runtime_s2_state_count = new_s2_count
     sec_def.runtime_c2_state_count = new_c2_count
@@ -3788,6 +3799,41 @@ def fiber_section2d_set_trial_from_offset(
         sec_def, section_state_offset, section_state_count
     )
 
+    if len(sec_def.trial_response) == 0:
+        return _fiber_section2d_evaluate_trial(sec_def, local_offset, eps0, kappa, thermal)
+    var inst = local_offset // sec_def.fiber_count
+    var deformation = SIMD[DType.float64, 2](eps0, kappa)
+    # The indexed material kernels overwrite trial histories from the
+    # committed histories. The previous trial is still live until commit,
+    # revert, or another evaluation of this section instance.
+    if sec_def.trial_response[inst].matches(deformation):
+        var cached = sec_def.trial_response[inst].response
+        comptime if CHECK_FIBER_TRIAL_RESPONSE:
+            var recomputed = _fiber_section2d_evaluate_trial(
+                sec_def, local_offset, eps0, kappa, thermal
+            )
+            debug_assert[assert_mode="safe"](
+                fiber_same_bits(cached.axial_force, recomputed.axial_force)
+                and fiber_same_bits(cached.moment_z, recomputed.moment_z)
+                and fiber_same_bits(cached.k11, recomputed.k11)
+                and fiber_same_bits(cached.k12, recomputed.k12)
+                and fiber_same_bits(cached.k22, recomputed.k22),
+                "cached 2D fiber trial response differs from recomputation",
+            )
+        return cached
+
+    var value = _fiber_section2d_evaluate_trial(sec_def, local_offset, eps0, kappa, thermal)
+    sec_def.trial_response[inst] = FiberTrialResponse[FiberSection2dResponse, 2](deformation, value)
+    return value
+
+
+def _fiber_section2d_evaluate_trial(
+    mut sec_def: FiberSection2dDef,
+    local_offset: Int,
+    eps0: Float64,
+    kappa: Float64,
+    thermal: ThermalProfile2d,
+) -> FiberSection2dResponse:
     var elastic_resp = _fiber_section2d_elastic_response_simd[FLOAT64_SIMD_WIDTH](
         sec_def.elastic_y_rel,
         sec_def.elastic_area,
@@ -3862,6 +3908,8 @@ def fiber_section2d_commit_from_offset(
     var local_offset = _fiber_section2d_runtime_local_offset(
         sec_def, section_state_offset, section_state_count
     )
+    if len(sec_def.trial_response) > 0:
+        sec_def.trial_response[local_offset // sec_def.fiber_count].valid = False
     var nonlinear_state_offset = local_offset + sec_def.elastic_count
     for j in range(len(sec_def.steel01_nonlinear_indices)):
         _fiber_section2d_commit_steel01_slot(
@@ -3899,6 +3947,8 @@ def fiber_section2d_revert_trial_from_offset(
     var local_offset = _fiber_section2d_runtime_local_offset(
         sec_def, section_state_offset, section_state_count
     )
+    if len(sec_def.trial_response) > 0:
+        sec_def.trial_response[local_offset // sec_def.fiber_count].valid = False
     var nonlinear_state_offset = local_offset + sec_def.elastic_count
     for j in range(len(sec_def.steel01_nonlinear_indices)):
         _fiber_section2d_revert_steel01_slot(
@@ -3994,6 +4044,8 @@ def fiber_section2d_commit_runtime_all(mut defs: List[FiberSection2dDef]):
             continue
         if sec_def.fiber_count <= 0:
             continue
+        for inst in range(len(sec_def.trial_response)):
+            sec_def.trial_response[inst].valid = False
         var instance_count = sec_def.runtime_state_count // sec_def.fiber_count
         for inst in range(instance_count):
             var base = inst * sec_def.fiber_count + sec_def.elastic_count
@@ -4027,6 +4079,8 @@ def fiber_section2d_revert_trial_runtime_all(mut defs: List[FiberSection2dDef]):
             continue
         if sec_def.fiber_count <= 0:
             continue
+        for inst in range(len(sec_def.trial_response)):
+            sec_def.trial_response[inst].valid = False
         var instance_count = sec_def.runtime_state_count // sec_def.fiber_count
         for inst in range(instance_count):
             var base = inst * sec_def.fiber_count + sec_def.elastic_count

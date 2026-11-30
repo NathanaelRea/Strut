@@ -11,6 +11,7 @@ from solver.run_case.helpers import (
     _element_force_global_for_recorder,
     _element_local_force_for_recorder,
     _section_response_for_recorder,
+    _merge_envelope_rows,
 )
 from solver.run_case.input_types import (
     ElementLoadInput,
@@ -28,6 +29,8 @@ from solver.run_case.load_state import (
 )
 from solver.time_series import TimeSeriesInput, eval_time_series_input
 from tag_types import PatternTypeTag
+from std.pathlib import Path
+from strut_io import make_output_dir, output_file_path
 from std.ffi import c_int, c_ssize_t, external_call
 from std.sys._libc import close, dup, fclose, fdopen, FILE_ptr
 
@@ -148,6 +151,7 @@ struct SessionProgress(Movable):
     var pattern_element_loads: SessionBorrow[List[ElementLoadInput]]
     var uniform_excitations: SessionBorrow[List[UniformExcitationInput]]
     var pattern_type_tag: Int
+    var recorder_output_path: String
 
     def __init__(out self, enabled: Bool) raises:
         self.enabled = enabled
@@ -181,6 +185,7 @@ struct SessionProgress(Movable):
         self.pattern_element_loads = SessionBorrow[List[ElementLoadInput]].unsafe_dangling()
         self.uniform_excitations = SessionBorrow[List[UniformExcitationInput]].unsafe_dangling()
         self.pattern_type_tag = PatternTypeTag.Plain
+        self.recorder_output_path = ""
 
     def reset_static_integrator(mut self):
         self.displacement_increment = None
@@ -297,6 +302,12 @@ struct SessionProgress(Movable):
             observations += "]"
         self.protocol.reply(self.result(self.requested_steps, time, observations))
 
+    def write_recorder_files(self, filenames: List[String], buffers: List[String]) raises:
+        make_output_dir(self.recorder_output_path)
+        var directory = Path(self.recorder_output_path)
+        for i in range(len(filenames)):
+            output_file_path(directory, filenames[i]).write_text(buffers[i])
+
     def continue_steps(
         mut self,
         completed_steps: Int,
@@ -311,6 +322,12 @@ struct SessionProgress(Movable):
         mut fiber_section3d_defs: List[FiberSection3dDef],
         mut shell_cache: SurfaceAssemblyCache,
         mut frame3d: Frame3dAssemblyScratch,
+        recorder_files: List[String],
+        recorder_buffers: List[String],
+        envelope_files: List[String],
+        envelope_min: List[List[Float64]],
+        envelope_max: List[List[Float64]],
+        envelope_abs: List[List[Float64]],
         can_continue: Bool = True,
     ) raises -> Int:
         self.reply_result(time, u, v, a)
@@ -327,6 +344,22 @@ struct SessionProgress(Movable):
             var command = self.protocol.decode(line)
             var root = command.root_index
             var op = _json_get_string(command, root, "op", "")
+            if op == "flush_recorders":
+                self.write_recorder_files(recorder_files, recorder_buffers)
+                var directory = Path(self.recorder_output_path)
+                for i in range(len(envelope_files)):
+                    var previous = String()
+                    for j in range(len(recorder_files)):
+                        if recorder_files[j] == envelope_files[i]:
+                            previous = recorder_buffers[j]
+                            break
+                    output_file_path(directory, envelope_files[i]).write_text(
+                        _merge_envelope_rows(
+                            previous, envelope_min[i], envelope_max[i], envelope_abs[i]
+                        )
+                    )
+                self.protocol.reply('{"status":0}')
+                continue
             if (
                 can_continue
                 and op == "repeat"

@@ -17,13 +17,31 @@ from elements.continuum import (
     isotropic_continuum_tangent,
     prepare_continuum,
 )
-from materials.multi_yield import SoilTensor, SoilVector
+from materials.multi_yield import SoilTangent, SoilTensor, SoilVector
 from materials.pressure_depend_multi_yield import (
     PressureDependMultiYieldDef,
     PressureDependMultiYieldState,
 )
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
+from elements.quad4 import QuadPoint, QuadVector, quad4_plane_tangent
 from std.testing import assert_almost_equal, assert_equal, assert_true
+
+
+def test_quad4_plane_response() raises:
+    var point = QuadPoint(0.0, 0.0, 1.0, [0.0, 2.0, 2.0, 0.0], [0.0, 0.0, 2.0, 2.0])
+    # u_x = 2x + 3y, u_y = 5x + 7y.
+    var strain = point.strain(QuadVector(0.0, 0.0, 4.0, 10.0, 10.0, 24.0, 6.0, 14.0))
+    assert_equal(strain[0], 2.0)
+    assert_equal(strain[1], 7.0)
+    assert_equal(strain[3], 8.0)
+
+    var tangent = SoilTangent(fill=0.0)
+    for i in range(36):
+        tangent[i] = Float64(i)
+    var plane = quad4_plane_tangent(tangent)
+    var expected = [0.0, 1.0, 3.0, 6.0, 7.0, 9.0, 18.0, 19.0, 21.0]
+    for i in range(9):
+        assert_equal(plane[i], expected[i])
 
 
 def test_continuum(kind: String) raises:
@@ -99,6 +117,7 @@ def test_continuum(kind: String) raises:
 
 
 def main() raises:
+    test_quad4_plane_response()
     test_drucker_prager_history()
     test_sspbrick_warped_mass()
     test_pdmy02_stationary_stage_entry()
