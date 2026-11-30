@@ -1,6 +1,7 @@
 from std.collections import List
 from std.os import abort
-from std.sys import is_defined, simd_width_of
+from std.sys import is_defined
+from solver.simd_contiguous import FLOAT64_REDUCTION_WIDTH
 from std.time import perf_counter_ns
 
 from solver.profile import _append_event
@@ -59,6 +60,8 @@ def _assembly_filter_accepts_element(elem: ElementInput, filter_mode: Int) -> Bo
         or elem.type_tag == ElementTypeTag.TwoNodeLink
         or elem.type_tag == ElementTypeTag.Bearing
         or elem.type_tag == ElementTypeTag.MVLEM
+        or elem.type_tag == ElementTypeTag.MVLEM3D
+        or elem.type_tag == ElementTypeTag.SFIMVLEM3D
         or elem.type_tag == ElementTypeTag.SFIMVLEM
         or elem.type_tag == ElementTypeTag.Truss
     )
@@ -91,6 +94,14 @@ def _beam_integration_name_from_tag(integration_tag: Int) -> String:
         return "Legendre"
     if integration_tag == BeamIntegrationTag.Radau:
         return "Radau"
+    if integration_tag == BeamIntegrationTag.Trapezoidal:
+        return "Trapezoidal"
+    if integration_tag == BeamIntegrationTag.NewtonCotes:
+        return "NewtonCotes"
+    if integration_tag == BeamIntegrationTag.CompositeSimpson:
+        return "CompositeSimpson"
+    if integration_tag == BeamIntegrationTag.Custom:
+        return "Custom"
     abort("unsupported beam integration tag")
 
 
@@ -146,7 +157,7 @@ def _scatter_add_and_dot_row_simd(
     u: List[Float64],
     count: Int,
 ) -> Float64:
-    return _scatter_add_and_dot_row_simd_impl[simd_width_of[DType.float64]()](
+    return _scatter_add_and_dot_row_simd_impl[FLOAT64_REDUCTION_WIDTH](
         K, row_index, k_row, dof_map, u, count
     )
 
@@ -178,7 +189,7 @@ def _dot_row_simd(
     k_row: List[Float64], dof_map: List[Int], u: List[Float64], count: Int, k_offset: Int = 0
 ) -> Float64:
     """Dot of `k_row[k_offset : k_offset + count]` with `u` gathered through `dof_map`."""
-    return _dot_row_simd_impl[simd_width_of[DType.float64]()](k_row, dof_map, u, count, k_offset)
+    return _dot_row_simd_impl[FLOAT64_REDUCTION_WIDTH](k_row, dof_map, u, count, k_offset)
 
 
 def _elem_node(elem: ElementInput, idx: Int) -> Int:
@@ -234,6 +245,14 @@ def _elem_dir(elem: ElementInput, idx: Int) -> Int:
 
 
 def _elem_dof(elem: ElementInput, idx: Int) -> Int:
+    if idx >= 24 and elem.type == "ShellMITC9":
+        return 6 * elem.extra_node_indices[idx // 6 - 4] + idx % 6
+    if elem.type_tag == ElementTypeTag.SFIMVLEM3D and idx >= 24:
+        return 6 * (elem.wall_internal_node_start + idx - 24)
+    if elem.pml_dofs:
+        return elem.pml_dofs.value()[idx]
+    if elem.variable_dofs:
+        return elem.variable_dofs.value()[idx]
     if elem.type_tag == ElementTypeTag.SFIMVLEM and idx >= 6:
         return 3 * (elem.wall_internal_node_start + idx - 6)
     if idx == 0:
@@ -284,6 +303,8 @@ def _elem_dof(elem: ElementInput, idx: Int) -> Int:
         return elem.dof_23
     if idx == 23:
         return elem.dof_24
+    if idx >= 32 and elem.type_tag == ElementTypeTag.SSPBrickUP:
+        return elem.brick_up_midside_dof(idx)
     return elem.extra_dofs[idx - 24]
 
 

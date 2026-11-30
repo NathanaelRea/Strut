@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_elem_joint2d_large_displacement_2",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_joint2d_large_displacement_2.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0"
+}

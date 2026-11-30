@@ -1,0 +1,33 @@
+# A mixed-DOF PML connected to a plane-strain cyclic soil layer.
+wipe
+model BasicBuilder -ndm 2 -ndf 2
+node 1 -0.5 -1
+node 2 0.5 -1
+node 3 0.5 0
+node 4 -0.5 0
+nDMaterial PressureIndependMultiYield 1 2 1.8 40000.0 120000.0 12.0 0.1 0.0 100.0 0.0 20
+element quad 1 1 2 3 4 1.0 PlaneStrain 1
+updateMaterialStage -material 1 -stage 1
+node 5 -0.5 -2
+node 6 0.5 -2
+fix 5 1 1
+fix 6 1 1
+node 7 0 -1.5 -ndf 12
+element PML2D_12 2 5 6 2 1 7 100000.0 0.25 1.8 0.0 1.0 2.0 0.001 1.0 1.0 0.0 0.0
+timeSeries Path 1 -dt 0.06 -values {0 5 10 18 25 10 0 -10 -25 -10 0 10 25 0}
+pattern Plain 1 1 {
+    load 3 0.65 0.0
+    load 4 0.65 0.0
+}
+recorder Node -file disp.out -time -node 1 3 -dof 1 2 disp
+recorder Node -file aux.out -time -node 7 -dof 3 4 5 9 12 disp
+recorder Element -file stress.out -time -ele 1 material 1 stress
+constraints Transformation
+numberer RCM
+system BandGeneral
+test NormDispIncr 1.0e-12 250
+algorithm Newton
+integrator Newmark 0.5 0.25
+analysis Transient
+analyze 40 0.02
+wipe

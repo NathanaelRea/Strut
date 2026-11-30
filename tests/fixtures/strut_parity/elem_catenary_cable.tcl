@@ -19,9 +19,10 @@ set dT 35.0
 set rho 0.015
 set tol 1.0e-9
 set substeps 20
+if {![info exists cableMassType]} {set cableMassType 0}
 
-element CatenaryCable 1 1 2 $w $E $A 27.5 $alpha $dT $rho $tol $substeps 0
-element CatenaryCable 2 2 3 $w $E $A 26.8 $alpha $dT $rho $tol $substeps 0
+element CatenaryCable 1 1 2 $w $E $A 27.5 $alpha $dT $rho $tol $substeps $cableMassType
+element CatenaryCable 2 2 3 $w $E $A 26.8 $alpha $dT $rho $tol $substeps $cableMassType
 
 recorder Node -precision 16 -file disp.out -node 2 -dof 1 2 3 disp
 recorder Node -precision 16 -file react.out -node 1 3 -dof 1 2 3 reaction
@@ -51,3 +52,18 @@ pattern Plain 2 2 {
 }
 integrator LoadControl 0.1
 analyze 50
+
+if {[info exists cableTransient]} {
+    loadConst -time 0.0
+    wipeAnalysis
+    timeSeries Path 3 -dt 0.05 -values {0 0.5 1.0 0.2 -0.6 -0.3 0.1 0.0 0.0}
+    pattern Plain 3 3 {load 2 0.8 -0.4 -1.6}
+    constraints Plain
+    numberer Plain
+    system BandGeneral
+    test NormDispIncr 1.0e-10 50
+    algorithm Newton
+    integrator Newmark 0.5 0.25
+    analysis Transient
+    analyze 20 0.02
+}

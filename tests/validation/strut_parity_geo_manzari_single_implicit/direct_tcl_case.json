@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_manzari_single_implicit",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/manzari_single_implicit.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Plane strain cyclic shear with the Backward Euler scheme selected through setParameter after elastic confinement."
+}

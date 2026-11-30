@@ -1,4 +1,7 @@
+from elements.shell_asd_t3 import ASDShellT3State
+from elements.shell_mitc9 import SHELL9_DOFS, shell9_response
 from std.collections import Array, List
+from elements.lysmer_triangle import LysmerTriangleVector
 from elements.quad4 import QuadMatrix, QuadVector
 from elements.quad_up import QuadUPVector
 from elements.ssp_brick_up import BrickUPVector
@@ -15,6 +18,7 @@ from elements.shell_nldkgq import ShellNLDKGQState
 from elements.tri31 import tri31_elastic_stiffness
 from materials import UniMaterialDef, UniMaterialState
 from materials.concrete_s import ConcreteSState
+from sections.shell_layered import ShellNDLayerState
 from sections import LayeredShellSectionDef
 from solver.parallel import unsafe_untrack
 from solver.assembly.shell_cache import ShellAssemblyCache, ShellAssemblyEntry
@@ -37,10 +41,13 @@ struct _ShellComputeData(ImplicitlyCopyable):
     var definitions: Pointer[UniMaterialDef, ImmUntrackedOrigin]
     var states: Pointer[UniMaterialState, MutUntrackedOrigin]
     var concrete_states: Pointer[ConcreteSState, MutUntrackedOrigin]
+    var dt: Float64
+    var j2_states: Pointer[ShellNDLayerState, MutUntrackedOrigin]
     var geometry: Pointer[Float64, ImmUntrackedOrigin]
     var elastic: Pointer[Float64, ImmUntrackedOrigin]
     var nonlinear: Pointer[ShellNLDKGQState, MutUntrackedOrigin]
     var corotational: Pointer[ASDCorotational, MutUntrackedOrigin]
+    var asd_triangles: Pointer[ASDShellT3State, MutUntrackedOrigin]
 
     @always_inline
     def evaluate_special[
@@ -54,6 +61,33 @@ struct _ShellComputeData(ImplicitlyCopyable):
         force: MutPointer[Float64, _],
         scratch: MutPointer[Float64, _],
     ) -> Bool:
+        if entry.asd_triangle_index >= 0:
+            ref state = self.asd_triangles[unsafe_offset=entry.asd_triangle_index]
+            if entry.section < 0:
+                state.evaluate_for_assembly[tangent](
+                    state.elastic.copy(),
+                    self.definitions,
+                    self.states,
+                    self.concrete_states,
+                    self.j2_states,
+                    u,
+                    matrix,
+                    force,
+                    dt=self.dt,
+                )
+            else:
+                state.evaluate_for_assembly[tangent](
+                    self.section_defs[unsafe_offset=entry.section],
+                    self.definitions,
+                    self.states.unsafe_offset(entry.state_offset),
+                    self.concrete_states.unsafe_offset(entry.concrete_offset),
+                    self.j2_states.unsafe_offset(entry.j2_offset),
+                    u,
+                    matrix,
+                    force,
+                    dt=self.dt,
+                )
+            return True
         if entry.nonlinear_index >= 0:
             ref state = self.nonlinear[unsafe_offset=entry.nonlinear_index]
             if entry.section < 0:
@@ -62,10 +96,12 @@ struct _ShellComputeData(ImplicitlyCopyable):
                     self.definitions,
                     self.states,
                     self.concrete_states,
+                    self.j2_states,
                     u,
                     matrix,
                     force,
                     scratch,
+                    self.dt,
                 )
             else:
                 state.evaluate[tangent, initial](
@@ -73,11 +109,16 @@ struct _ShellComputeData(ImplicitlyCopyable):
                     self.definitions,
                     self.states.unsafe_offset(entry.state_offset),
                     self.concrete_states.unsafe_offset(entry.concrete_offset),
+                    self.j2_states.unsafe_offset(entry.j2_offset),
                     u,
                     matrix,
                     force,
                     scratch,
+                    self.dt,
                 )
+            comptime if tangent:
+                if entry.dof_count != SHELL4_DOFS:
+                    compact_shell_matrix(matrix, entry.dof_count)
             return True
         if entry.corotational_index >= 0:
             var local = Array[Float64, SHELL4_DOFS](fill=0.0)
@@ -125,21 +166,79 @@ struct _ShellComputeData(ImplicitlyCopyable):
                     stiffness.unsafe_offset(row * SHELL4_DOFS), u
                 )
         else:
+            comptime if not standard:
+                if entry.dof_count == SHELL9_DOFS:
+                    shell9_response[tangent](
+                        self.section_defs[unsafe_offset=entry.section],
+                        self.definitions,
+                        self.states.unsafe_offset(entry.state_offset),
+                        self.concrete_states.unsafe_offset(entry.concrete_offset),
+                        self.j2_states.unsafe_offset(entry.j2_offset),
+                        self.geometry.unsafe_offset(entry.offset),
+                        u,
+                        matrix,
+                        force,
+                        dt=self.dt,
+                    )
+                    return
             shell4_layered_stiffness_and_residual[tangent](
                 self.section_defs[unsafe_offset=entry.section],
                 self.definitions,
                 self.states.unsafe_offset(entry.state_offset),
                 self.concrete_states.unsafe_offset(entry.concrete_offset),
+                self.j2_states.unsafe_offset(entry.j2_offset),
                 self.geometry.unsafe_offset(entry.offset),
                 u,
                 matrix,
                 force,
                 scratch,
+                dt=self.dt,
             )
 
             comptime if tangent and not standard:
                 if entry.dof_count != SHELL4_DOFS:
                     compact_shell_matrix(matrix, entry.dof_count)
+
+
+def record_shell_resisting_force(
+    index: Int,
+    elem: ElementInput,
+    mut cache: ShellAssemblyCache,
+    section_defs: List[LayeredShellSectionDef],
+    definitions: List[UniMaterialDef],
+    mut states: List[UniMaterialState],
+    u: List[Float64],
+) -> List[Float64]:
+    var entry = cache.entries[cache.entry_by_element[index]]
+    var data = _ShellComputeData(
+        unsafe_untrack(section_defs.unsafe_ptr()),
+        unsafe_untrack(definitions.unsafe_ptr()),
+        unsafe_untrack(states.unsafe_ptr()),
+        unsafe_untrack(cache.concrete_states.unsafe_ptr()),
+        cache.material_dt,
+        unsafe_untrack(cache.j2_states.unsafe_ptr()),
+        unsafe_untrack(cache.layered_geometry.unsafe_ptr()),
+        unsafe_untrack(cache.elastic_matrices.unsafe_ptr()),
+        unsafe_untrack(cache.nonlinear.unsafe_ptr()),
+        unsafe_untrack(cache.corotational.unsafe_ptr()),
+        unsafe_untrack(cache.asd_triangles.unsafe_ptr()),
+    )
+    var local = Array[Float64, SHELL9_DOFS](fill=0.0)
+    var scratch = Array[Float64, SHELL4_SCRATCH_SIZE](fill=0.0)
+    var force = Array[Float64, SHELL9_DOFS](fill=0.0)
+    for i in range(entry.dof_count):
+        local[i] = u[_elem_dof(elem, i)]
+    data.evaluate[False](
+        entry,
+        Pointer(to=local[0]),
+        cache.work.matrices.unsafe_ptr(),
+        Pointer(to=force[0]),
+        Pointer(to=scratch[0]),
+    )
+    var values = List[Float64](capacity=entry.dof_count)
+    for i in range(entry.dof_count):
+        values.append(force[i])
+    return values^
 
 
 @always_inline
@@ -208,7 +307,7 @@ def _compute_shell[
         scratch,
         matrix,
         force,
-        scratch.unsafe_offset(SHELL4_DOFS),
+        scratch.unsafe_offset(max(dof_count, SHELL4_DOFS)),
     )
 
 
@@ -294,10 +393,13 @@ def _assemble_shell_soa[
         unsafe_untrack(definitions.unsafe_ptr()),
         unsafe_untrack(states.unsafe_ptr()),
         unsafe_untrack(cache.concrete_states.unsafe_ptr()),
+        cache.material_dt,
+        unsafe_untrack(cache.j2_states.unsafe_ptr()),
         unsafe_untrack(cache.layered_geometry.unsafe_ptr()),
         unsafe_untrack(cache.elastic_matrices.unsafe_ptr()),
         unsafe_untrack(cache.nonlinear.unsafe_ptr()),
         unsafe_untrack(cache.corotational.unsafe_ptr()),
+        unsafe_untrack(cache.asd_triangles.unsafe_ptr()),
     )
     var maps = _ShellElementMaps(
         unsafe_untrack(shell_indices.unsafe_ptr()),
@@ -391,6 +493,7 @@ struct _SurfaceComputeContext(ImplicitlyCopyable):
     var materials: Pointer[MaterialInput, ImmUntrackedOrigin]
     var displacements: Pointer[List[Float64], ImmUntrackedOrigin]
     var tangent: Bool
+    var initial: Bool
 
 
 def _compute_surface_element(
@@ -409,6 +512,18 @@ def _compute_surface_element(
     ref dofs = ctx.dof_pool[]
     var tangent = ctx.tangent
     var flat: List[Float64] = []
+    if elem.type_tag == ElementTypeTag.PileToe3D or elem.type_tag == ElementTypeTag.ASDEmbeddedNode:
+        ref stiffness = cache.penalty_matrices[cache.penalty_matrix_index[e]]
+        var size = elem.dof_count
+        for i in range(size):
+            var total = 0.0
+            for j in range(size):
+                var k = stiffness[i * size + j]
+                total += k * u[dofs[dof_offset + j]]
+                if tangent:
+                    matrix[unsafe_offset=i * size + j] = k
+            force[unsafe_offset=i] = total
+        return
     if elem.type_tag == ElementTypeTag.Tri31:
         var node_offset = ctx.node_offsets[unsafe_offset=e]
         ref mat = ctx.materials[unsafe_offset=ctx.material_ids[unsafe_offset=e]]
@@ -428,9 +543,40 @@ def _compute_surface_element(
                 for b in range(elem.dof_count):
                     matrix[unsafe_offset=a * elem.dof_count + b] = local_matrix[a][b]
         return
-    if elem.type_tag == ElementTypeTag.BeamContact2D:
+    if (
+        elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+        or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
+    ):
+        var local_force = cache.evaluate_segment_contact(e, u, tangent, flat)
+        for j in range(elem.dof_count):
+            force[unsafe_offset=j] = local_force[j]
+    elif (
+        elem.type_tag == ElementTypeTag.ZeroLengthContact2D
+        or elem.type_tag == ElementTypeTag.ZeroLengthContact3D
+        or elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex
+    ):
+        var local_force = cache.evaluate_zero_length_contact(e, u, tangent, flat, ctx.initial)
+        for a in range(elem.dof_count):
+            force[unsafe_offset=a] = local_force[a]
+    elif elem.type_tag == ElementTypeTag.BeamContact2D:
         var local_force = cache.evaluate_contact(e, u, tangent, flat)
         for a in range(elem.dof_count):
+            force[unsafe_offset=a] = local_force[a]
+    elif elem.type_tag == ElementTypeTag.PML:
+        ref entry = cache.pml_elements[cache.pml_index[e]]
+        var local_force = entry.force(u, dofs, dof_offset, history=True)
+        for a in range(entry.dofs):
+            force[unsafe_offset=a] = local_force[a]
+        if tangent:
+            flat = entry.tangent.copy()
+    elif elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary:
+        var local_force = cache.evaluate_asd_boundary(e, dof_offset, dofs, u, tangent, flat)
+        for a in range(elem.dof_count):
+            force[unsafe_offset=a] = local_force[a]
+    elif elem.type_tag == ElementTypeTag.LysmerTriangle:
+        var local_force = LysmerTriangleVector(fill=0.0)
+        cache.evaluate_lysmer_triangle(e, dof_offset, dofs, u, tangent, local_force, flat)
+        for a in range(9):
             force[unsafe_offset=a] = local_force[a]
     elif elem.type_tag == ElementTypeTag.SSPBrickUP:
         var local_force = BrickUPVector(fill=0.0)
@@ -490,6 +636,7 @@ def _assemble_quad_family[
     mut K: List[List[Float64]],
     mut F_int: List[Float64],
     mut runtime_metrics: RuntimeProfileMetrics,
+    initial: Bool = False,
 ):
     var length = len(indices)
     if length == 0:
@@ -510,6 +657,7 @@ def _assemble_quad_family[
         unsafe_untrack(materials_by_id.unsafe_ptr()),
         unsafe_untrack(Pointer(to=u)),
         tangent,
+        initial,
     )
     ref work = cache.quad_work
     var batch_size = work.capacity
@@ -579,6 +727,7 @@ def _assemble_surface_native_soa_indices[
     mut backend: S,
     mut F_int: List[Float64],
     mut runtime_metrics: RuntimeProfileMetrics,
+    initial: Bool = False,
 ) raises:
     var K: List[List[Float64]] = []
     _assemble_quad_family[S, False](
@@ -601,6 +750,7 @@ def _assemble_surface_native_soa_indices[
         K,
         F_int,
         runtime_metrics,
+        initial,
     )
 
     shell_cache.continuum.assemble_native[S](elem_free_offsets, elem_free_pool, u, backend, F_int)
@@ -700,6 +850,17 @@ def _assemble_surface_element(
     mut K: List[List[Float64]],
     mut F_int: List[Float64],
 ) raises:
+    if elem.type_tag == ElementTypeTag.PileToe3D or elem.type_tag == ElementTypeTag.ASDEmbeddedNode:
+        ref stiffness = shell_cache.penalty_matrices[shell_cache.penalty_matrix_index[e]]
+        var size = elem.dof_count
+        for i in range(size):
+            var row = _elem_dof(elem, i)
+            for j in range(size):
+                var col = _elem_dof(elem, j)
+                var k = stiffness[i * size + j]
+                K[row][col] += k
+                F_int[row] += k * u[col]
+        return
     if elem.type_tag == ElementTypeTag.Tri31:
         var node_indices: List[_] = [
             elem.node_index_1,
@@ -724,6 +885,31 @@ def _assemble_surface_element(
             )
         return
 
+    if (
+        elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+        or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
+    ):
+        var flat: List[Float64] = []
+        var force = shell_cache.evaluate_segment_contact(e, u, True, flat)
+        for i in range(elem.dof_count):
+            var row = _elem_dof(elem, i)
+            F_int[row] += force[i]
+            for j in range(elem.dof_count):
+                K[row][_elem_dof(elem, j)] += flat[i * elem.dof_count + j]
+        return
+    if (
+        elem.type_tag == ElementTypeTag.ZeroLengthContact2D
+        or elem.type_tag == ElementTypeTag.ZeroLengthContact3D
+        or elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex
+    ):
+        var flat: List[Float64] = []
+        var force = shell_cache.evaluate_zero_length_contact(e, u, True, flat)
+        for i in range(elem.dof_count):
+            var row = _elem_dof(elem, i)
+            F_int[row] += force[i]
+            for j in range(elem.dof_count):
+                K[row][_elem_dof(elem, j)] += flat[i * elem.dof_count + j]
+        return
     if elem.type_tag == ElementTypeTag.BeamContact2D:
         var flat: List[Float64] = []
         var force = shell_cache.evaluate_contact(e, u, True, flat)
@@ -734,6 +920,40 @@ def _assemble_surface_element(
                 K[row][_elem_dof(elem, j)] += flat[i * elem.dof_count + j]
         return
 
+    if elem.type_tag == ElementTypeTag.PML:
+        ref entry = shell_cache.pml_elements[shell_cache.pml_index[e]]
+        var dof_map: List[Int] = []
+        for i in range(entry.dofs):
+            dof_map.append(_elem_dof(elem, i))
+        var force = entry.force(u, dof_map, 0)
+        for i in range(entry.dofs):
+            F_int[dof_map[i]] += force[i]
+            for j in range(entry.dofs):
+                K[dof_map[i]][dof_map[j]] += entry.tangent[entry.dofs * i + j]
+        return
+    if elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary:
+        var dof_map: List[Int] = []
+        for i in range(elem.dof_count):
+            dof_map.append(_elem_dof(elem, i))
+        var flat: List[Float64] = []
+        var force = shell_cache.evaluate_asd_boundary(e, 0, dof_map, u, True, flat)
+        for i in range(elem.dof_count):
+            F_int[dof_map[i]] += force[i]
+            for j in range(elem.dof_count):
+                K[dof_map[i]][dof_map[j]] += flat[elem.dof_count * i + j]
+        return
+    if elem.type_tag == ElementTypeTag.LysmerTriangle:
+        var dof_map: List[Int] = []
+        for i in range(9):
+            dof_map.append(_elem_dof(elem, i))
+        var force = LysmerTriangleVector(fill=0.0)
+        var flat: List[Float64] = []
+        shell_cache.evaluate_lysmer_triangle(e, 0, dof_map, u, True, force, flat)
+        for i in range(9):
+            F_int[dof_map[i]] += force[i]
+            for j in range(9):
+                K[dof_map[i]][dof_map[j]] += flat[9 * i + j]
+        return
     if elem.type_tag == ElementTypeTag.SSPBrickUP:
         var dof_map: List[Int] = []
         for i in range(elem.dof_count):
@@ -781,14 +1001,17 @@ def _assemble_surface_element(
             unsafe_untrack(uniaxial_defs.unsafe_ptr()),
             unsafe_untrack(uniaxial_states.unsafe_ptr()),
             unsafe_untrack(shell_cache.shell.concrete_states.unsafe_ptr()),
+            shell_cache.shell.material_dt,
+            unsafe_untrack(shell_cache.shell.j2_states.unsafe_ptr()),
             unsafe_untrack(shell_cache.shell.layered_geometry.unsafe_ptr()),
             unsafe_untrack(shell_cache.shell.elastic_matrices.unsafe_ptr()),
             unsafe_untrack(shell_cache.shell.nonlinear.unsafe_ptr()),
             unsafe_untrack(shell_cache.shell.corotational.unsafe_ptr()),
+            unsafe_untrack(shell_cache.shell.asd_triangles.unsafe_ptr()),
         )
         var entry = shell_cache.shell.entries[shell_cache.shell.entry_by_element[e]]
-        var dof_map = Array[Int, SHELL4_DOFS](fill=0)
-        var scratch = Array[Float64, SHELL4_DOFS + SHELL4_SCRATCH_SIZE](fill=0.0)
+        var dof_map = Array[Int, SHELL9_DOFS](fill=0)
+        var scratch = Array[Float64, SHELL9_DOFS + SHELL4_SCRATCH_SIZE](fill=0.0)
         for a in range(entry.dof_count):
             dof_map[a] = _elem_dof(elem, a)
             scratch[a] = u[dof_map[a]]
@@ -800,7 +1023,7 @@ def _assemble_surface_element(
             displacement,
             matrix,
             force,
-            unsafe_untrack(displacement.unsafe_offset(SHELL4_DOFS)),
+            unsafe_untrack(displacement.unsafe_offset(max(entry.dof_count, SHELL4_DOFS))),
         )
         var tangent = data.elastic.unsafe_offset(
             entry.offset

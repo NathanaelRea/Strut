@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_manzari_foundation_absorbing",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/manzari_foundation_absorbing.tcl",
+  "tcl_source_version": "3.8.0",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true
+}

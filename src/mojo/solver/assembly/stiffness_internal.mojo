@@ -1,3 +1,4 @@
+from materials.uniaxial.core import uni_mat_needs_trial_rate
 from std.collections import List
 from std.math import hypot, sqrt
 from std.os import abort
@@ -67,7 +68,8 @@ from solver.profile import (
 )
 from solver.run_case.helpers import (
     aggregator_section2d_set_trial_from_offset,
-    aggregator_section3d_set_trial_from_offset,
+    eval_zero_length_section2d,
+    eval_zero_length_section3d,
 )
 from solver.sparse_pattern import ElementMatrixSink, NullMatrixSink
 from solver.run_case.input_types import (
@@ -83,9 +85,8 @@ from sections import (
     FiberSection3dDef,
     LayeredShellSectionDef,
     fiber_section2d_set_trial_from_offset,
-    fiber_section3d_set_trial_from_offset,
 )
-from tag_types import BeamIntegrationTag, ElementTypeTag, GeomTransfTag
+from tag_types import BeamIntegrationTag, ElementTypeTag, GeomTransfTag, UniMaterialTypeTag
 
 
 def _initial_fiber_section_tangent(
@@ -116,110 +117,6 @@ def _initial_fiber_section_tangent(
         k23 += bending_z * z
         k33 += bending_z * -y
     return (k11, k12, k13, k22, k23, k33)
-
-
-def _eval_zero_length_section3d(
-    sec: SectionInput,
-    sec_id: Int,
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_state_ids: List[Int],
-    elem_offset: Int,
-    elem_state_count: Int,
-    fiber_section3d_index_by_id: List[Int],
-    mut fiber_section3d_defs: List[FiberSection3dDef],
-    delta_p: Float64,
-    delta_vy: Float64,
-    delta_vz: Float64,
-    delta_t: Float64,
-    delta_my: Float64,
-    delta_mz: Float64,
-    mut f_sec: List[Float64],
-    mut k_sec: List[Float64],
-) raises:
-    for i in range(6):
-        f_sec[i] = 0.0
-    for i in range(36):
-        k_sec[i] = 0.0
-    if sec.type == "ElasticSection3d":
-        var k_p = sec.E * sec.A
-        var k_t = sec.G * sec.J
-        var k_my = sec.E * sec.Iy
-        var k_mz = sec.E * sec.Iz
-        f_sec[0] = k_p * delta_p
-        f_sec[3] = k_t * delta_t
-        f_sec[4] = k_my * delta_my
-        f_sec[5] = k_mz * delta_mz
-        k_sec[0 * 6 + 0] = k_p
-        k_sec[3 * 6 + 3] = k_t
-        k_sec[4 * 6 + 4] = k_my
-        k_sec[5 * 6 + 5] = k_mz
-    elif sec.type == "AggregatorSection3d":
-        var resp = aggregator_section3d_set_trial_from_offset(
-            sec,
-            uniaxial_defs,
-            uniaxial_state_defs,
-            uniaxial_states,
-            elem_uniaxial_state_ids,
-            elem_offset,
-            elem_state_count,
-            delta_p,
-            delta_vy,
-            delta_vz,
-            delta_t,
-            delta_my,
-            delta_mz,
-        )
-        f_sec[0] = resp[0]
-        f_sec[1] = resp[1]
-        f_sec[2] = resp[2]
-        f_sec[3] = resp[3]
-        f_sec[4] = resp[4]
-        f_sec[5] = resp[5]
-        k_sec[0 * 6 + 0] = resp[6]
-        k_sec[1 * 6 + 1] = resp[7]
-        k_sec[2 * 6 + 2] = resp[8]
-        k_sec[3 * 6 + 3] = resp[9]
-        k_sec[4 * 6 + 4] = resp[10]
-        k_sec[5 * 6 + 5] = resp[11]
-    elif sec.type == "FiberSection3d":
-        var sec_index = fiber_section3d_index_by_id[sec_id]
-        if sec_index < 0 or sec_index >= len(fiber_section3d_defs):
-            abort("zeroLengthSection 3D fiber section not found")
-        ref sec_def = fiber_section3d_defs[sec_index]
-        if elem_state_count != sec_def.fiber_count:
-            abort("zeroLengthSection 3D fiber state count mismatch")
-        var resp = fiber_section3d_set_trial_from_offset(
-            sec_def,
-            uniaxial_states,
-            elem_offset,
-            elem_state_count,
-            delta_p,
-            delta_my,
-            delta_mz,
-        )
-        f_sec[0] = resp.axial_force
-        f_sec[4] = resp.moment_y
-        f_sec[5] = resp.moment_z
-        k_sec[0 * 6 + 0] = resp.k11
-        k_sec[0 * 6 + 4] = resp.k12
-        k_sec[0 * 6 + 5] = resp.k13
-        k_sec[4 * 6 + 0] = resp.k12
-        k_sec[4 * 6 + 4] = resp.k22
-        k_sec[4 * 6 + 5] = resp.k23
-        k_sec[5 * 6 + 0] = resp.k13
-        k_sec[5 * 6 + 4] = resp.k23
-        k_sec[5 * 6 + 5] = resp.k33
-        if sec.G > 0.0 and sec.J > 0.0:
-            var k_t = sec.G * sec.J
-            f_sec[3] = k_t * delta_t
-            k_sec[3 * 6 + 3] = k_t
-    else:
-        abort(
-            "zeroLengthSection (3D) requires FiberSection3d, ElasticSection3d, or"
-            " AggregatorSection3d"
-        )
 
 
 def assemble_global_stiffness_typed(
@@ -736,6 +633,7 @@ def assemble_internal_forces_typed_soa(
     v: List[Float64] = List[Float64](),
     dt: Float64 = 0.0,
     domain_time: Optional[Float64] = None,
+    material_domain_step: Optional[Float64] = None,
     update_bearing: Bool = True,
 ) raises -> List[Float64]:
     var total_dofs = node_count * ndf
@@ -823,6 +721,7 @@ def assemble_internal_forces_typed_soa(
         v,
         dt,
         domain_time=domain_time,
+        material_domain_step=material_domain_step,
         update_bearing=update_bearing,
     )
     return F_int^
@@ -1827,6 +1726,17 @@ def assemble_global_stiffness_and_internal_soa(
         zls_k_sec36.resize(36, 0.0)
     for idx in range(len(zero_length_section_elem_indices)):
         var e = zero_length_section_elem_indices[idx]
+        if shell_cache.coupled_sections.contains(e):
+            ref entry = shell_cache.coupled_sections.elements[
+                shell_cache.coupled_sections.index_by_element[e]
+            ]
+            var result = entry.evaluate(u, False)
+            var dofs = len(entry.dofs)
+            for a in range(dofs):
+                F_int[entry.dofs[a]] += result.force[a]
+                for b in range(dofs):
+                    K[entry.dofs[a]][entry.dofs[b]] += result.tangent[a * dofs + b]
+            continue
         var t_elem_start = 0
         if runtime_metrics.enabled:
             t_elem_start = Int(perf_counter_ns())
@@ -1863,7 +1773,7 @@ def assemble_global_stiffness_and_internal_soa(
                 PROFILE_FRAME_ASSEMBLE_FIBER_GEOMETRY,
                 t0,
             )
-            _eval_zero_length_section3d(
+            eval_zero_length_section3d(
                 sec,
                 sec_id,
                 uniaxial_defs,
@@ -2083,6 +1993,7 @@ def assemble_global_stiffness_and_internal_soa(
                 Int(perf_counter_ns()) - t_elem_start,
             )
 
+    shell_cache.apply_up_self_weight(element_loads, elem_load_offsets, elem_load_pool)
     _assemble_surface_soa_indices(
         elements,
         quad_elem_indices,
@@ -2263,10 +2174,23 @@ def assemble_global_stiffness_and_internal_native_soa[
     initial_wall_tangent: Bool = False,
     initial_element_tangent: Bool = False,
     domain_time: Optional[Float64] = None,
+    material_domain_step: Optional[Float64] = None,
     update_bearing: Bool = True,
+    reuse_sfi3d_trial: Bool = False,
 ) raises:
+    if shell_cache.has_viscous_j2:
+        shell_cache.update_j2_time(domain_time.value() if domain_time else load_scale, dt)
     _zero_vector(F_int)
     backend.zero_matrix()
+    shell_cache.set_material_time(
+        domain_time.value() if domain_time else shell_cache.material_committed_time
+    )
+    for i in range(len(fiber_section_defs)):
+        if fiber_section_defs[i].nd_section:
+            fiber_section_defs[i].nd_section.value().dt = shell_cache.continuum.material_dt
+    for i in range(len(fiber_section3d_defs)):
+        if fiber_section3d_defs[i].nd_section:
+            fiber_section3d_defs[i].nd_section.value().dt = shell_cache.continuum.material_dt
 
     var elem_count = len(elements)
     if len(elem_dof_offsets) != elem_count + 1:
@@ -2449,7 +2373,11 @@ def assemble_global_stiffness_and_internal_native_soa[
                 PROFILE_FRAME_UNIAXIAL_TRIAL_UPDATE,
                 t0,
             )
-            uniaxial_set_trial_strain(mat_def, state, eps)
+            if len(v) != 0 and uni_mat_needs_trial_rate(mat_def):
+                var rate = ((v[d2] - v[d0]) * c + (v[d3] - v[d1]) * s) / L
+                uniaxial_set_trial_strain_rate(mat_def, state, eps, rate, dt)
+            else:
+                uniaxial_set_trial_strain(mat_def, state, eps)
             _profile_scope_close(
                 do_profile,
                 events,
@@ -2491,7 +2419,11 @@ def assemble_global_stiffness_and_internal_native_soa[
                 PROFILE_FRAME_UNIAXIAL_TRIAL_UPDATE,
                 t0,
             )
-            uniaxial_set_trial_strain(mat_def, state, eps)
+            if len(v) != 0 and uni_mat_needs_trial_rate(mat_def):
+                var rate = ((v[d3] - v[d0]) * l + (v[d4] - v[d1]) * m + (v[d5] - v[d2]) * n) / L
+                uniaxial_set_trial_strain_rate(mat_def, state, eps, rate, dt)
+            else:
+                uniaxial_set_trial_strain(mat_def, state, eps)
             _profile_scope_close(
                 do_profile,
                 events,
@@ -2543,6 +2475,38 @@ def assemble_global_stiffness_and_internal_native_soa[
             PROFILE_FRAME_UNIAXIAL_TRIAL_UPDATE,
             t0,
         )
+        if shell_cache.has_liquefied_springs and (dt != 0.0 or material_domain_step):
+            for m in range(elem_uniaxial_counts[e]):
+                var state_index = elem_uniaxial_state_ids[elem_uniaxial_offsets[e] + m]
+                ref state = uniaxial_states[state_index]
+                if len(state.liquefied_spring) == 0:
+                    continue
+                ref definition = uniaxial_defs[uniaxial_state_defs[state_index]]
+                ref history = state.liquefied_spring[0]
+                history.stage = (
+                    shell_cache.py_liq_stage if definition.mat_type
+                    == UniMaterialTypeTag.PyLiq1 else shell_cache.tz_liq_stage
+                )
+                if history.stage == 0:
+                    continue
+                var mean: Float64
+                if definition.p8 >= 0.0:
+                    mean = shell_cache.liquefied_spring_series_stress(
+                        Int(definition.p8), domain_time.value() if domain_time else 0.0
+                    )
+                else:
+                    var first = Int(definition.p6)
+                    var second = Int(definition.p7)
+                    mean = shell_cache.liquefied_spring_soil_stress(
+                        first,
+                        second,
+                        elements[e].id,
+                        elements,
+                        elem_dof_offsets,
+                        elem_dof_pool,
+                        u,
+                    )
+                history.mean_stress = mean
         _assemble_zero_length_element_native(
             e,
             elements[e],
@@ -2561,6 +2525,9 @@ def assemble_global_stiffness_and_internal_native_soa[
             backend,
             F_int,
             initial_element_tangent,
+            v=v,
+            dt=dt,
+            material_domain_step=material_domain_step,
         )
         _profile_scope_close(
             do_profile,
@@ -2629,6 +2596,7 @@ def assemble_global_stiffness_and_internal_native_soa[
             initial_tangent=initial_element_tangent,
             update_bearing=update_bearing,
             domain_time=domain_time,
+            reuse_sfi3d_trial=reuse_sfi3d_trial,
         )
         _profile_scope_close(
             do_profile,
@@ -2658,6 +2626,18 @@ def assemble_global_stiffness_and_internal_native_soa[
         zls_k_sec36.resize(36, 0.0)
     for idx in range(len(zero_length_section_elem_indices)):
         var e = zero_length_section_elem_indices[idx]
+        if shell_cache.coupled_sections.contains(e):
+            ref entry = shell_cache.coupled_sections.elements[
+                shell_cache.coupled_sections.index_by_element[e]
+            ]
+            var result = entry.evaluate(u, initial_element_tangent)
+            var dofs = len(entry.dofs)
+            backend.add_element_matrix_flat(
+                e, elem_free_pool, elem_free_offsets[e], dofs, result.tangent
+            )
+            for a in range(dofs):
+                F_int[entry.dofs[a]] += result.force[a]
+            continue
         var t_elem_start = 0
         if runtime_metrics.enabled:
             t_elem_start = Int(perf_counter_ns())
@@ -2695,7 +2675,7 @@ def assemble_global_stiffness_and_internal_native_soa[
                 PROFILE_FRAME_ASSEMBLE_FIBER_GEOMETRY,
                 t0,
             )
-            _eval_zero_length_section3d(
+            eval_zero_length_section3d(
                 sec,
                 sec_id,
                 uniaxial_defs,
@@ -2935,6 +2915,7 @@ def assemble_global_stiffness_and_internal_native_soa[
                 Int(perf_counter_ns()) - t_elem_start,
             )
 
+    shell_cache.apply_up_self_weight(element_loads, elem_load_offsets, elem_load_pool)
     _assemble_surface_native_soa_indices(
         elements,
         quad_elem_indices,
@@ -2958,6 +2939,7 @@ def assemble_global_stiffness_and_internal_native_soa[
         backend,
         F_int,
         runtime_metrics,
+        initial_element_tangent,
     )
 
 
@@ -3519,6 +3501,8 @@ def _assemble_global_stiffness_and_internal_filtered[
         elif (
             elem_type == ElementTypeTag.TwoNodeLink
             or elem_type == ElementTypeTag.MVLEM
+            or elem_type == ElementTypeTag.MVLEM3D
+            or elem_type == ElementTypeTag.SFIMVLEM3D
             or elem_type == ElementTypeTag.SFIMVLEM
             or elem_type == ElementTypeTag.CatenaryCable
             or elem_type == ElementTypeTag.Bearing
@@ -3545,6 +3529,17 @@ def _assemble_global_stiffness_and_internal_filtered[
                 update_bearing=filter_mode == 0,
             )
         elif elem_type == ElementTypeTag.ZeroLengthSection:
+            if shell_cache.coupled_sections.contains(e):
+                ref entry = shell_cache.coupled_sections.elements[
+                    shell_cache.coupled_sections.index_by_element[e]
+                ]
+                var result = entry.evaluate(u, False)
+                var dofs = len(entry.dofs)
+                for a in range(dofs):
+                    F_int[entry.dofs[a]] += result.force[a]
+                    for b in range(dofs):
+                        K[entry.dofs[a]][entry.dofs[b]] += result.tangent[a * dofs + b]
+                continue
             var sec = sections_by_id[elem.section]
             var elem_offset = elem_uniaxial_offsets[e]
             var elem_state_count = elem_uniaxial_counts[e]
@@ -3567,7 +3562,7 @@ def _assemble_global_stiffness_and_internal_filtered[
                 var k_sec36: List[Float64] = []
                 f_sec6.resize(6, 0.0)
                 k_sec36.resize(36, 0.0)
-                _eval_zero_length_section3d(
+                eval_zero_length_section3d(
                     sec,
                     elem.section,
                     uniaxial_defs,
@@ -3616,65 +3611,21 @@ def _assemble_global_stiffness_and_internal_filtered[
             var delta_shear_y = u[dof_map[4]] - u[dof_map[1]]
             var delta_curv = u[dof_map[5]] - u[dof_map[2]]
 
-            var axial_force = 0.0
-            var shear_y = 0.0
-            var moment_z = 0.0
-            var k11 = 0.0
-            var k12 = 0.0
-            var k22 = 0.0
-            var k_vy = 0.0
-            if sec.type == "ElasticSection2d":
-                k11 = sec.E * sec.A
-                k22 = sec.E * sec.I
-                axial_force = k11 * delta_axial
-                moment_z = k22 * delta_curv
-            elif sec.type == "AggregatorSection2d":
-                (
-                    axial_force,
-                    shear_y,
-                    moment_z,
-                    k11,
-                    k_vy,
-                    k22,
-                ) = aggregator_section2d_set_trial_from_offset(
-                    sec,
-                    uniaxial_defs,
-                    uniaxial_state_defs,
-                    uniaxial_states,
-                    elem_uniaxial_state_ids,
-                    elem_offset,
-                    elem_state_count,
-                    delta_axial,
-                    delta_shear_y,
-                    delta_curv,
-                )
-            elif sec.type == "FiberSection2d":
-                var sec_index = fiber_section_index_by_id[elem.section]
-                if sec_index < 0 or sec_index >= len(fiber_section_defs):
-                    abort("zeroLengthSection fiber section not found")
-                ref sec_def = fiber_section_defs[sec_index]
-                if elem_state_count != sec_def.fiber_count:
-                    abort("zeroLengthSection fiber state count mismatch")
-                if elem_offset < 0 or elem_offset + elem_state_count > len(elem_uniaxial_state_ids):
-                    abort("zeroLengthSection fiber state range out of bounds")
-                var resp = fiber_section2d_set_trial_from_offset(
-                    sec_def,
-                    uniaxial_states,
-                    elem_offset,
-                    elem_state_count,
-                    delta_axial,
-                    delta_curv,
-                )
-                axial_force = resp.axial_force
-                moment_z = resp.moment_z
-                k11 = resp.k11
-                k12 = resp.k12
-                k22 = resp.k22
-            else:
-                abort(
-                    "zeroLengthSection requires FiberSection2d, ElasticSection2d, or"
-                    " AggregatorSection2d"
-                )
+            var (axial_force, shear_y, moment_z, k11, k12, k22, k_vy) = eval_zero_length_section2d(
+                sec,
+                elem.section,
+                uniaxial_defs,
+                uniaxial_state_defs,
+                uniaxial_states,
+                elem_uniaxial_state_ids,
+                elem_offset,
+                elem_state_count,
+                fiber_section_index_by_id,
+                fiber_section_defs,
+                delta_axial,
+                delta_shear_y,
+                delta_curv,
+            )
 
             var u1 = dof_map[0]
             var v1 = dof_map[1]
@@ -3720,6 +3671,13 @@ def _assemble_global_stiffness_and_internal_filtered[
         elif (
             elem_type == ElementTypeTag.FourNodeQuad
             or elem_type == ElementTypeTag.BeamContact2D
+            or elem_type == ElementTypeTag.ZeroLengthContact2D
+            or elem_type == ElementTypeTag.ZeroLengthContact3D
+            or elem_type == ElementTypeTag.ZeroLengthContactNTS2D
+            or elem_type == ElementTypeTag.ZeroLengthInterface2D
+            or elem_type == ElementTypeTag.ZeroLengthContactASDimplex
+            or elem_type == ElementTypeTag.PileToe3D
+            or elem_type == ElementTypeTag.ASDEmbeddedNode
             or elem_type == ElementTypeTag.QuadUP
             or elem_type == ElementTypeTag.SSPBrickUP
             or elem_type == ElementTypeTag.Tri31
@@ -3833,6 +3791,7 @@ def assemble_link_stiffness_native[
             elem_free_pool,
             sink,
             F_scratch,
+            reuse_rate_response=True,
         )
     for idx in range(len(two_node_link_elem_indices)):
         var e = two_node_link_elem_indices[idx]
@@ -3856,4 +3815,5 @@ def assemble_link_stiffness_native[
             sink,
             F_scratch,
             update_bearing=False,
+            reuse_rate_response=True,
         )

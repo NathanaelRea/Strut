@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_elem_beam_column_joint_3d",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_beam_column_joint_3d.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0"
+}

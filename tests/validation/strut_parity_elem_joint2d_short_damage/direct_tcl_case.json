@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_elem_joint2d_short_damage",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_joint2d_short_damage.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0"
+}

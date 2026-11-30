@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_elem_mixed_beam_column_concentrated_plasticity",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_mixed_beam_column_concentrated_plasticity.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0"
+}

@@ -5,7 +5,15 @@ from simd_math import pow_nonneg
 def _steel02_set_trial(
     mat_def: UniMaterialDefinition, mut state: UniMaterialPointState, trial_eps: Float64
 ):
-    var Fy = mat_def.p0
+    steel02_set_trial_at_yield(mat_def, state, trial_eps, mat_def.p0)
+
+
+def steel02_set_trial_at_yield(
+    mat_def: UniMaterialDefinition,
+    mut state: UniMaterialPointState,
+    trial_eps: Float64,
+    Fy: Float64,
+):
     var E0 = mat_def.p1
     var b = mat_def.p2
     var R0 = mat_def.p3

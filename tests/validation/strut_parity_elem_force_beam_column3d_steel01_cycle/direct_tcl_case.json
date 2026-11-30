@@ -1,0 +1,9 @@
+{
+  "name": "strut_parity_elem_force_beam_column3d_steel01_cycle",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/force_beam_column3d_steel01_cycle.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "notes": "Cyclic displacement control of a force-based beam with explicit Steel01 fibers."
+}

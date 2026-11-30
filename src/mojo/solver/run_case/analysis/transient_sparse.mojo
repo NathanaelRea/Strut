@@ -23,6 +23,7 @@ from std.collections import Array, List
 from elements.shell4 import SHELL4_MATRIX_SIZE
 
 from solver.run_case.analysis.penalty import PenaltyConstraints
+from solver.run_case.analysis.ssp_quad_up_rayleigh import SSPQuadUPRayleigh
 from solver.run_case.analysis.support_motion import SupportKinematics
 from std.os import abort
 
@@ -30,6 +31,7 @@ from solver.run_case.linear_solver_backend import (
     LinearSolverBackend,
     load_pattern_values,
 )
+from solver.assembly.surface_cache import SurfaceAssemblyCache
 from solver.sparse_pattern import SparseAssembler, SparsePattern
 from elements.shell_mass import ShellMass
 
@@ -44,15 +46,23 @@ struct TransientSparseMatrices(Movable):
     var k_damp: List[Float64]
     var k_current_damp: List[Float64]
     var k_init: List[Float64]
+    var asd_t3_initial_tangents: List[Array[Float64, 18 * 18]]
     var asd_initial_tangents: List[Array[Float64, SHELL4_MATRIX_SIZE]]
     var k_init_damp: List[Float64]
     var k_comm: List[Float64]
     var k_comm_damp: List[Float64]
     var mass: List[Float64]
+    var inertia_mass_correction: List[Float64]
     var mass_rayleigh: List[Float64]
     var updating_shell_masses: List[ShellMass]
     var c_zero_length: List[Float64]
+    var c_boundary: List[Float64]
+    var support_c_boundary: List[Float64]
     var c_coupled: List[Float64]
+    var lysmer_tangent_damping: List[Float64]
+    var lysmer_stiffness: List[Float64]
+    var support_lysmer_stiffness: List[Float64]
+    var ssp_quad_up_rayleigh: SSPQuadUPRayleigh
     var penalty: PenaltyConstraints
     var supports: SupportKinematics
     var support_k_current: List[Float64]
@@ -60,9 +70,12 @@ struct TransientSparseMatrices(Movable):
     var support_k_comm: List[Float64]
     var support_c_material: List[Float64]
     var support_mass: List[Float64]
+    var support_inertia_correction: List[Float64]
     var support_mass_rayleigh: List[Float64]
     var regional_damping: List[Float64]
     var modal_damping: List[Float64]
+    var c_trial_material: List[Float64]
+    var c_pile_toe_tangent: List[Float64]
     var k_zero_length_damp: List[Float64]
     var k_link_all: List[Float64]
     var k_link_rayleigh: List[Float64]
@@ -92,14 +105,22 @@ struct TransientSparseMatrices(Movable):
         self.k_current_damp = []
         self.k_init = []
         self.asd_initial_tangents = []
+        self.asd_t3_initial_tangents = []
         self.k_init_damp = []
         self.k_comm = []
         self.k_comm_damp = []
         self.mass = []
+        self.inertia_mass_correction = []
         self.mass_rayleigh = []
         self.updating_shell_masses = []
         self.c_zero_length = []
+        self.c_boundary = []
+        self.support_c_boundary = []
         self.c_coupled = []
+        self.lysmer_tangent_damping = []
+        self.lysmer_stiffness = []
+        self.support_lysmer_stiffness = []
+        self.ssp_quad_up_rayleigh = SSPQuadUPRayleigh()
         self.penalty = PenaltyConstraints()
         self.supports = SupportKinematics([], [], [], 0, [])
         self.support_k_current = []
@@ -107,9 +128,12 @@ struct TransientSparseMatrices(Movable):
         self.support_k_comm = []
         self.support_c_material = []
         self.support_mass = []
+        self.support_inertia_correction = []
         self.support_mass_rayleigh = []
         self.regional_damping = []
         self.modal_damping = []
+        self.c_trial_material = []
+        self.c_pile_toe_tangent = []
         self.k_zero_length_damp = []
         self.k_link_all = []
         self.k_link_rayleigh = []
@@ -158,8 +182,14 @@ struct TransientSparseMatrices(Movable):
                 c += self.beta_k_comm * self.k_comm[s]
         if self.has_c_zero_length:
             c += self.c_zero_length[s]
+        if len(self.c_boundary) > 0:
+            c += self.c_boundary[s]
         if len(self.c_coupled) > 0:
             c += self.c_coupled[s]
+        if len(self.lysmer_stiffness) > 0:
+            c -= (self.beta_k + self.beta_k_init + self.beta_k_comm) * self.lysmer_stiffness[s]
+        if len(self.ssp_quad_up_rayleigh.values) > 0:
+            c += self.ssp_quad_up_rayleigh.values[s]
         if len(self.regional_damping) > 0:
             c += self.regional_damping[s]
         if len(self.modal_damping) > 0:
@@ -221,6 +251,12 @@ struct TransientSparseMatrices(Movable):
             for s in range(self.pattern.row_start[i], self.pattern.row_start[i + 1]):
                 sum += self.mass[s] * a[self.pattern.col_index[s]]
             self.inertia_force[i] = sum
+        if len(self.inertia_mass_correction) > 0:
+            for i in range(self.pattern.n):
+                for s in range(self.pattern.row_start[i], self.pattern.row_start[i + 1]):
+                    self.inertia_force[i] += (
+                        self.inertia_mass_correction[s] * a[self.pattern.col_index[s]]
+                    )
 
     def subtract_stiffness_force(
         self,
@@ -248,10 +284,42 @@ struct TransientSparseMatrices(Movable):
             value += stiffness_scale * self.k_zero_length_damp[s]
         if self.has_effective_damping:
             value += damping_scale * self.damping_value(s)
+        if damping_scale != 0.0 and len(self.c_trial_material) != 0:
+            value += damping_scale * self.c_trial_material[s]
+        if len(self.lysmer_tangent_damping) > 0:
+            value += damping_scale * self.lysmer_tangent_damping[s]
+        # PileToe3D inherits getDamp() but excludes it from its resisting force.
+        if len(self.c_pile_toe_tangent) > 0:
+            value += damping_scale * self.c_pile_toe_tangent[s]
         value += mass_scale * self.mass[s]
         if len(self.penalty.stiffness) > 0:
             value += self.penalty.stiffness[s]
         return value
+
+    def prepare_pile_toe_damping(
+        mut self,
+        surface: SurfaceAssemblyCache,
+        free_pool: List[Int],
+        dof_offsets: List[Int],
+        beta_sum: Float64,
+    ):
+        if len(surface.pile_toe_elements) == 0 or beta_sum == 0.0:
+            return
+        var support = self.assembler.support_values.copy()
+        self.c_pile_toe_tangent.resize(self.nnz(), 0.0)
+        swap(self.assembler.values, self.c_pile_toe_tangent)
+        for e in surface.pile_toe_elements:
+            self.assembler.add_element_matrix_flat(
+                e,
+                free_pool,
+                dof_offsets[e],
+                6,
+                surface.penalty_matrices[surface.penalty_matrix_index[e]],
+            )
+        swap(self.assembler.values, self.c_pile_toe_tangent)
+        swap(self.assembler.support_values, support)
+        for i in range(len(self.c_pile_toe_tangent)):
+            self.c_pile_toe_tangent[i] *= beta_sum
 
     def load_effective(
         mut self,

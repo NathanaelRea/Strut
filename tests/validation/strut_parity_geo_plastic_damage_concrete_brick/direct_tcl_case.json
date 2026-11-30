@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_plastic_damage_concrete_brick",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/plastic_damage_concrete_brick.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "3D damage and plasticity under confined axial reversals."
+}

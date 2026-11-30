@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_pm4sand_quadup_column_shaking",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/pm4sand_quadup_column_shaking.tcl",
+  "tcl_source_version": "3.8.0",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true
+}

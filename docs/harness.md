@@ -28,7 +28,14 @@ Minimum required fields (v1.0):
   - `z` is required when `ndm=3`.
   - `constraints` DOF indices must be in `1..ndf`.
 - `materials`: list of `{ id, type, params }` (`Elastic`, `ElasticIsotropic`, `Steel01`, `Steel02`, `Concrete01`, `Concrete02`, `ENT`, `Parallel`)
+  - `Steel01` accepts `Fy`, `E0`, and `b`, with optional isotropic hardening parameters `a1`, `a2`, `a3`, and `a4`. Tcl supplies all four together. The JSON defaults are `0`, `1`, `0`, and `1`, respectively. Envelope shifts take effect after the reversal trial is committed.
   - `Elastic` takes `params.E` and optional `params.eta` and `params.Eneg`. The compression modulus defaults to `E`, and the viscous coefficient defaults to zero.
+  - `PySimple2` takes `params.soilType` (1 for clay or 2 for sand), `params.pult`, `params.y50`, `params.Cd`, and optional `params.c` (default 0). The Tcl command takes the same arguments in that order. In nonlinear transient analysis with a zero-length element, the dashpot acts on the far-field share of the relative velocity. The combined material force is capped at the spring capacity.
+  - `PySimple3` takes `params.pult`, `params.pyield`, `params.ke`, `params.C`, and optional `params.dashpot` (default 0). Tcl takes these in the same order. The spring uses the signed domain-time increment during static load and displacement control.
+  - `PyLiq1` takes `params.soilType`, `params.pult`, `params.y50`, `params.Cd`, `params.c`, and `params.pRes`. `TzLiq1` takes `params.tzType`, `params.tult`, `params.z50`, and `params.c`. Both accept `params.solidElem1` and `params.solidElem2` or `params.timeSeries`. Tcl takes the material parameters in that order, followed by the two tags or `-timeSeries tag`. Use `updateMaterialStage -material tag -stage 1` to capture the consolidation stress on the next trial update.
+  - The liquefied springs read the effective normal stresses at the soil integration points. For `quadUP`, `9_4_QuadUP`, or `SSPquadUP`, use a `PressureDependMultiYield` or `PressureDependMultiYield02` solid. `SSPquadUP` also accepts an `InitialStateAnalysisWrapper` around either solid and preserves its strain offset through an initial-state reset. For a staged reset that reuses the active Newmark integrator, `preserve_newmark_on_initial_state_reset: true` carries its kinematic history forward. Tcl import sets that field for a reset followed by analysis with the same Newmark integrator. For a displacement-based `quad` or `SSPquad`, use `FluidSolidPorous` with `params.nd: 2`, `params.material` for the multi-yield skeleton, `params.bulkModulus`, and optional `params.atmPressure` (default 101). Its own stage change activates excess pore pressure. The spring subtracts that pressure from the stress read through the wrapper.
+  - `TzSandCPT` takes `params.qc`, `params.sigma`, `params.D`, `params.t`, `params.h`, `params.dz`, `params.dcpt`, `params.pa`, and optional `params.delta_f` (default 29 degrees), in Tcl order. Positive and negative displacements follow the compression and tension curves, respectively.
+  - `QbSandCPT` takes `params.qp`, `params.D`, `params.t`, and `params.dcpt`, in Tcl order. Positive displacement mobilizes the discretized tip resistance. Negative displacement gives zero force.
   - `HystereticSmooth` takes `ka`, `kb`, `fbar`, and `beta`. `HystereticAsym` takes `ka`, `kb`, `fbar`, `beta1`, `beta2`, and `gamma`.
   - `TensionOnly` takes the child material tag in `params.material`. The pinned OpenSees 3.8.0 Tcl executable rejects this command, so its unit and Mojo material-path tests use hand-derived responses.
   - `Series` takes a list of material tags in `params.materials`. The optional `params.maxIterations` and `params.tolerance` fields default to `1` and `1e-10`.
@@ -37,17 +44,32 @@ Minimum required fields (v1.0):
   - `ElasticMultiLinear` takes equally sized `params.strains` and `params.stresses` lists with at least two points. `params.eta` defaults to zero.
   - `MultiLinear` takes `params.strains` in increasing positive order and the corresponding `params.stresses`. It uses the supplied points to form the symmetric initial backbone.
   - `ElasticPPGap` takes `params.E`, `params.Fy`, and `params.gap`. Optional `params.eta` sets the post-yield stiffness ratio and `params.damage` enables gap growth without recentering.
+  - `ViscoelasticGap` takes `K`, `C`, and `gap`. OpenSees converts a positive gap to a negative gap. The material applies its spring and rate-dependent forces while the gap is closed.
+  - `ViscousDamper` takes `K`, `C`, and `alpha`, with optional `LGap` and integration controls `NM`, `RelTol`, `AbsTol`, and `MaxHalf`.
+  - `BilinearOilDamper` takes `K` and `C`. Optional `Fr` and `p` default to one, and `LGap` defaults to zero. The optional integration controls `NM`, `RelTol`, `AbsTol`, and `MaxHalf` default to 1, 1e-6, 1e-10, and 15.
+  - `Maxwell` takes `K`, `C`, `alpha`, and `L`. Boolean `returnD` enables the OpenSees damping tangent option.
+  - `Hertzdamp` takes `Kh`, `xiNorm`, and `gap`. Its optional compression exponent `n` defaults to 1.5.
+  - `CoulombDamper` takes `Tangent` and `FrictionForce`. Optional `tol` and `numFlipped` default to 1e-6 and 2. The optional `method` is 1 by default, 2 for Tcl `-reduceFc`, or 3 for Tcl `-dampOutTangent` with the specified `dampOutTangent`.
+  - `Damper` takes the base material tag as `params.material`. It passes the current strain rate to that material as strain and uses its stress as the damping force.
   - `ElasticBilin` takes `E1P`, `E2P`, and `eps2P`, plus the optional group `E1N`, `E2N`, and `eps2N`. The Tcl alias `ElasticBilinear` uses the same schema.
   - `Pinching4` takes `params.values` in OpenSees argument order, with 27 values for symmetric or 38 values for asymmetric behavior. Set `params.damage` to `cycle` or `energy`.
+  - `BarSlip` takes `params.values` as ten numbers in OpenSees order, `fc fy Es fu Eh db ld nb width depth`. Set `params.bond` to `strong` or `weak`, and `params.location` to `beamtop`, `beambottom`, or `column`. The optional pair `params.damage` and `params.unit` selects one of `nodamage`, `damage1`, and `damage2`, with units `mpa`, `psi`, `pa`, `psf`, `ksi`, or `ksf`.
   - `ReinforcingSteel` takes the six base OpenSees numbers in `params.values`. When Tcl options are present the converter appends the buckling model (0, 1 for Gomes–Appleton, 2 for Dhakal–Maekawa), slenderness, buckling coefficient, reduction and residual fraction, the three fatigue numbers, the three Menegotto–Pinto numbers, and the two isotropic hardening numbers.
+  - `ConfinedConcrete01` takes `params.args` as an ordered list of section, options, and numeric values following the material tag. For example, `["S1", 35, 30000, "-epscu", 0.02, "-varub", 300, 10, 90, 420, 200000, 0.01, 12, 20]`. The section geometry controls the number of lengths. Optional transverse reinforcement, wrapping, and envelope settings follow the OpenSees order.
   - `Concrete04` takes `fpc`, `epsc0`, `epscu` and `Ec`, with optional `ft` and `etu` as a pair. The optional terminal tensile stress ratio `beta` defaults to `0.1`.
   - `Concrete06` takes `fc`, `eo`, `r`, `k`, `alphaC`, `fcr`, `ecr`, `b` and `alphaT`.
+  - `Concrete07` takes `fpc`, `epsc0`, `Ec`, `fpt`, `epst0`, `xcrp`, `xcrn`, and `r`. The compression peak stress and strain are treated as negative magnitudes.
   - `Steel4` uses 25 normalized `params.values` entries. They contain yield stress and elastic modulus, four kinematic numbers for each direction, five positive and four negative isotropic numbers, two ultimate-strength numbers for each direction, memory size, and initial stress.
+  - `SteelMP` takes `Fy`, `E0`, and `b`. The optional parameters `R0`, `cR1`, `cR2`, `a1`, and `a2` default to 20, 18.5, 0.15, 0, and 0. Tcl supplies these five as a group.
+  - `SteelBRB` takes `E`, `sigmaY0`, `sigmaY_T`, `alpha_T`, `beta_T`, `delta_T`, `sigmaY_C`, `alpha_C`, `beta_C`, and `delta_C`. The local Newton tolerance `Tol` defaults to `1e-14`.
+  - `Steel02Fatigue` takes 9, 12, 16, or 17 numbers in `params.values`. All forms start with `Fy E0 b`. The 12-, 16-, and 17-value forms then include `R0 cR1 cR2`. The 16- and 17-value forms next include `a1 a2 a3 a4`. The fatigue group `Cd Cf alpha beta minStrain maxStrain` follows. The 17-value form ends with initial stress. This is the order used by the OpenSees constructor.
   - `BoucWen` takes `alpha`, `k0`, `n`, `gamma`, `beta`, `A0`, `deltaA`, `deltaNu` and `deltaEta`. Optional `tolerance` and `maxIterations` default to `1e-8` and `20`.
   - `SelfCentering` takes `k1`, `k2`, `ActF` and `beta`. The optional slip deformation `SlipDef`, bearing deformation `BearDef`, and bearing stiffness ratio `rBear` default to zero.
   - `HystereticSM` uses normalized `params.values` with seven force-deformation pairs in each direction, oriented as magnitudes. The final nine entries are the two pinch ratios, the two damage coefficients, `beta`, the two envelope degradation coefficients, and the two yield rotations as magnitudes. The Tcl converter expands shorter envelopes using the OpenSees interpolation points and supports the symmetric, asymmetric, and XY-order forms. The limit-state recorder flags and input-printing flags produce unsupported-option errors.
+  - `Bilin02` takes 23 or 24 numeric arguments in OpenSees order in `params.values`. The optional final value is `nFactor`.
   - `IMKBilin` takes the 21 numeric parameters in OpenSees order in `params.values`.
   - `IMKPinching` takes the 25 numeric parameters in OpenSees order in `params.values`.
+  - `ModIMKPinching` takes 26 or 27 numeric arguments in OpenSees order in `params.values`. The optional final value is `nFactor`.
 - `friction_models`: optional list of definitions with `id`, `type`, and these type-specific fields.
   - `Coulomb`: `mu`.
   - `VelDependent`: `muSlow`, `muFast`, `transRate`.
@@ -64,6 +86,11 @@ Minimum required fields (v1.0):
     - `params.layers`: list of `straight` layers:
       - `{ type: "straight", material, num_bars, bar_area, y_start, z_start, y_end, z_end }`
 - `elements`: list of `{ id, type, nodes, section, geomTransf }`
+  - `tri6n` requires `ndm=2`, `ndf=2`, `thickness`, a `formulation` of `PlaneStress` or `PlaneStrain`, and a `material` tag. The six `nodes` list the three corners and then midsides 1–2, 2–3, 3–1. The optional `pressure`, `rho`, `body_x`, and `body_y` fields map to the complete Tcl load group. The element uses three Gauss points and lumped mass.
+  - `FourNodeTetrahedron` and `TenNodeTetrahedron` require `ndm=3`, `ndf=3`, a 3D `material` tag, and the corresponding number of `nodes`. Ten-node connectivity lists the corners first and midsides in the order 1–2, 2–3, 3–1, 1–4, 3–4, 2–4. Optional `body_x`, `body_y`, and `body_z` specify body force per unit volume.
+  - `ASDShellT3` requires `ndm=3`, `ndf=6`, three corner `nodes`, and a shell `section`. Set `geomTransf` to `Corotational` for a rotating frame. Optional `local_x` supplies the three components of the section axis. The `reduced_integration` and `nonlinear_drilling` booleans map to the Tcl switches of the same purpose. Nonlinear drilling is used with reduced integration. An optional `damp` tag enables a top-level `dampings` entry of type `SecStif` with `id`, `beta`, and optional `activate_time`, `deactivate_time`, and `factor_time_series` fields.
+  - `ShellNLDKGT` requires `ndm=3` and `ndf=6`. Supply `id`, `type: "ShellNLDKGT"`, `section`, and three corner `nodes`. The element updates its frame from the trial positions and retains four independent section histories.
+  - `ShellMITC9` requires `ndm=3` and `ndf=6`. Supply `id`, `type: "ShellMITC9"`, `section`, and nine `nodes` in OpenSees order (four corners, the four successive edge midpoints, then the center). The element uses nine Gauss points with independent layered section histories and consistent translational mass.
   - The elastomeric plasticity, elastomeric Bouc-Wen, flat-slider, single-FP, and RJWatson bearings connect two 2D/3-DOF or 3D/6-DOF nodes. They take `kInit` and a `materials` array. The first four types use material order `P, Mz` (2D) or `P, T, My, Mz` (3D). Optional fields are `orient: {x?, y}`, `shearDist: [ratio]`, `doRayleigh`, and `mass`. The 2D orientation requires both axes when supplied. Coincident end nodes require both axes in either dimension.
     - `elastomericBearingPlasticity` requires `qd`, `alpha1`, `alpha2`, and `mu`.
     - `elastomericBearingBoucWen` also requires `eta`, `beta`, and `gamma`. Its local Newton iteration uses `maxIter` and `tol` (Tcl `-iter maxIter tol`), which default to 25 and `1e-12`. OpenSees rejects an update that reaches the iteration cap, even when the final correction is below tolerance.
@@ -84,8 +111,33 @@ Minimum required fields (v1.0):
   - `MVLEM`: `{ id, type, nodes, density, c, shear_material, fibers }`.
     Each fiber contains `width`, `thickness`, `rho`, `concrete`, and `steel`.
     The element connects two 2D, 3-DOF nodes ordered vertically from bottom to top.
+  - `MVLEM_3D` uses the `MVLEM` fiber and shear fields with four 3D, 6-DOF nodes, ordered bottom left, bottom right, top right, top left. Optional `c`, `thickness_modifier`, `poisson`, and `density` correspond to Tcl `-CoR`, `-ThickMod`, `-Poisson`, and `-Density`, with defaults 0.4, 0.63, 0.25, and 0. The `element_force` recorder maps to Tcl `forceG`. Its columns use the internal order bottom left, bottom right, top left, top right. The optional density produces four lumped translational masses transformed by the wall frame. The `mvlem_wall_response` recorder takes `elements` and a `response` of `curvature`, `fiber_strain`, `fiber_stress_concrete`, `fiber_stress_steel`, `sheardef`, or `shear_force_deformation`.
+  - `SFI_MVLEM_3D` uses the same corner order and the same `c`, `thickness_modifier`, `poisson`, and `density` options as `MVLEM_3D`. Supply `panels` with `width`, `thickness`, and an FSAM `material` tag for each panel. Each panel adds one internal transverse DOF. The optional `elastic_modulus` maps to Tcl `-Eave`. Positive values override the area-weighted concrete modulus used by the elastic plate and horizontal beams. Use `sfi_wall_response` for curvature, shear deformation, and the FSAM panel outputs, and `element_force` for the 24 corner forces.
   - `tri31` uses three counterclockwise nodes, `thickness`, `material` referencing an `ElasticIsotropic` material, and `formulation: "PlaneStress" | "PlaneStrain"`. Its supported Tcl form takes no optional element pressure, density override, or body-force arguments.
-  - The direct Tcl reader supports `quadUP`, `9_4_QuadUP`, and `SSPbrickUP` in transient analyses. Corner node velocity on DOF 3 in 2D or DOF 4 in 3D gives pore pressure. The five midside and center nodes of `9_4_QuadUP` have translational DOFs only.
+  - The direct Tcl reader supports `quadUP`, `9_4_QuadUP`, `SSPquadUP`, `bbarQuadUP`, `brickUP`, `bbarBrickUP`, `20_8_BrickUP`, and `SSPbrickUP` in transient analyses. Corner node velocity on DOF 3 in 2D or DOF 4 in 3D gives pore pressure. The five midside and center nodes of `9_4_QuadUP` have translational DOFs only.
+  - `SSPquadUP` connects four counterclockwise 2D nodes with three DOFs each. Its required fields after `nodes` are `material`, `thickness`, `fluid_bulk`, `fluid_density`, `perm_x`, `perm_y`, `void_ratio`, and `stabilization`, in Tcl order. Tcl optionally takes `body_x` and `body_y`, followed by all four of `pressure_upper`, `pressure_lower`, `pressure_left`, and `pressure_right`. These optional fields default to zero. Use `stress` or `strain` on the element's single material point, or `stress2D3` and `strain2D3` for the three plane-strain components. Use `hPerm` or `vPerm` for permeability updates. The Tcl parameters `b1`, `b2`, `pressureUpperSide`, `pressureLowerSide`, `pressureLeftSide`, and `pressureRightSide` map to stage `quad_up_parameter_updates` entries with `element`, `parameter`, and `value` fields. A `selfWeight` element load takes `factor_x` and `factor_y`, plus an optional `factor_z`. The active pattern scales these factors before they multiply the element's body accelerations.
+  - `bbarQuadUP` uses the `quadUP` JSON fields and Tcl argument order. It uses volume-averaged solid gradients for the volumetric strain and displacement–pressure coupling. The fluid permeability and body-force terms use the corresponding modified gradients. The element supports `selfWeight`, `hPerm` and `vPerm`, and the `pressure` and `rho` parameters in stage `quad_up_parameter_updates`. The latter updates fluid density.
+  - `brickUP` connects eight 3D nodes with four DOFs each. Its required fields after `nodes` are `material`, `fluid_bulk`, `fluid_density`, `perm_x`, `perm_y`, and `perm_z`, in Tcl order. Optional `body_x`, `body_y`, and `body_z` default to zero. `lumped_mass: true` emits `-lumped` and row-sum lumps both solid mass and fluid compressibility. Use `material point stress` or `material point strain` with points numbered 1–8. The element supports `selfWeight` with three axis factors. Tcl `hPerm` and `xPerm` update X, `vPerm` updates Y and Z, and `yPerm` and `zPerm` both update Y.
+  - `bbarBrickUP` shares the `brickUP` argument order, JSON fields, and mass options. It uses volume-averaged solid gradients for volumetric strain and solid–fluid coupling. Its fluid terms use modified pressure gradients. The Tcl `hPerm` and `vPerm` parameters update X and Y plus Z, respectively.
+  - `20_8_BrickUP` follows the `brickUP` argument order with 20 nodes and consistent mass. The first eight entries are the corner nodes with four DOFs. The next 12 are midside nodes with three DOFs, ordered along the four lower edges, four upper edges, and four vertical edges. The solid uses 27 integration points and the pressure and coupling matrices use eight. Material recorders take point numbers 1–27. Tcl `hPerm` updates X and `vPerm` updates Y and Z.
+  - `ASDAbsorbingBoundary2D` connects four 2D nodes and takes `G`, `v`, `rho`, `thickness`, and `boundary` in Tcl order. Boundary flags are `B`, `L`, and `R` and may be combined at a corner. Bottom boundaries accept optional `fx` and `fy` velocity time-series tags. The element begins with gravity-stage penalty constraints. A staged `asd_boundary_updates` entry with `element`, `parameter` equal to `stage`, and `value` equal to one switches to the absorbing stage and retains the gravity reactions. The other supported parameters are `G`, `v`, and `rho`.
+  - `ASDAbsorbingBoundary3D` connects eight 3D nodes in standard brick order. It takes `G`, `v`, `rho`, and `boundary` in Tcl order. Use `B` for bottom, `L`/`R` for left/right, and `F`/`K` for front/back. The flags combine at edges and bottom corners. Bottom boundaries accept optional `fx`, `fy`, and `fz` velocity time-series tags. Stage-1 activation and element property changes use the same `asd_boundary_updates` as the 2D element.
+  - Both ASD absorbing boundaries accept `asd_response` element recorders for `stage`, `G`, `v`, `rho`, and `E`.
+  - `PML2D` has four nodes with five DOFs each, two displacements and three stress variables. The eleven `properties` values are Young's modulus, Poisson ratio, density, element type, layer thickness, stretching exponent, reflection coefficient, regular-domain half-width and depth, and mass- and stiffness-proportional damping. The pinned Tcl command is `PML`. `PML2D_12` uses the same properties with four two-DOF displacement nodes and a fifth node carrying twelve stress DOFs.
+  - `PML2D_3` and `PML2D_5` connect four two-DOF corner nodes and a stress node at the upper-right corner. Their canonical `properties` contain Young's modulus, Poisson ratio, density, horizontal and vertical layer thickness, regular-domain half-width and depth, characteristic-length coefficient, reflection coefficient, and wave speed. The last three Tcl values default to `1.25`, `0.001`, and the material shear-wave speed.
+  - `PML2DVISCOUS` uses the `PML2D` layout and a `newmark` array containing `eta`, `beta`, and `gamma`. The pinned Tcl command is `PMLVISCOUS`, with those three values preceding the eleven properties.
+  - `PML3DVISCOUS` and its Strut alias `PML3D` use eight nine-DOF brick nodes, an `ElasticIsotropic` `material` tag, and layer `thickness`. `mesh` is `General` with six `geometry` values for the reference point and stretching normal, or `Box` with the box's surface center and three dimensions. Optional fields `newmark`, `wave_speed`, `exponent`, `reflection`, and `stretch` correspond to Tcl `-Newmark`, `-Cp`, `-m`, `-R`, and `-alphabeta`. The four `newmark` values are `gamma`, `beta`, `eta`, and `keisi`. The two `stretch` values override calculated alpha and beta. In the pinned Tcl binary both `PML` and `PMLVISCOUS` select this 3D formulation. The viscous PML histories use displacement-form Newmark analysis.
+  - `LysmerTriangle` connects three 3D nodes with three translation DOFs each. It takes `rho`, `vp`, and `vs`, then optional `length` and `stage`, in Tcl order. Zero or omitted length uses the mean side length. Stages 0, 1, 2, and 3 select the damping tangent, spring tangent, both tangents, and a damping tangent with the stored spring reaction, respectively. Stage `lysmer_updates` entries take `element`, `parameter`, and `value` fields for Tcl `stage`, `rho`, `Vp`, or `Vs`. The pinned Tcl executable accepts `-LysmerVelocityLoader` without applying a load.
+
+  - `zeroLengthContact2D` connects two planar nodes with matching DOF counts. Supply the secondary node first and the primary node second. The JSON fields are `nodes`, `Kn`, `Kt`, `friction`, and `normal: [Nx, Ny]`. Tcl takes `tag secondary primary Kn Kt friction -normal Nx Ny`. The normal points outward from the primary node. The element assembles penalty normal force and Coulomb stick-slip shear, and supports the global force recorder.
+  - `zeroLengthContact3D` connects secondary and primary nodes with three translational DOFs each. Supply `nodes`, `Kn`, `Kt`, `friction`, `cohesion`, and `direction` in Tcl order. Directions 1 through 3 use the corresponding positive global axis. Direction 0 uses cylindrical contact about optional `origin: [x, y]`, which defaults to `[0, 0]`. The global force recorder reports both nodes' force components.
+  - `zeroLengthContactNTS2D` takes `nodes` with the secondary group first, `secondary_count`, `Kn`, `Kt`, and the friction angle `phi` in degrees. Tcl takes `tag -sNdNum secondaryCount -pNdNum primaryCount -Nodes nodeTags Kn Kt phi`. The order within each group defines the segments and the orientation of their normals. All participating nodes have two translational DOFs.
+  - `ASDEmbeddedNodeElement` takes `nodes: [constrained, retained1, retained2, retained3]` for triangular support. Append a fourth retained node for a spatial tetrahedron. Set `K` for the displacement penalty, which defaults to `1e18`. Set `rot: true` to couple the constrained node's rotations to the retained displacement gradients when it has rotational DOFs. Set `p: true` to couple pore pressure when every node has a pressure DOF (three DOFs in 2D or four in 3D). `KP` defaults to `K`. Use only one of `rot` and `p`. The Tcl options are `-rot`, `-p`, `-K K`, and `-KP KP`.
+  - `PileToe3D` takes `nodes: [toe, beamI, beamJ]`, `radius`, and the subgrade coefficient `k`. The beam nodes initialize the spatial coordinate transformation, specified in JSON by `geomTransf` and optional `vecxz` as for a spatial beam. Tcl takes `tag toe beamI beamJ radius k transfTag`. The six-DOF toe node contributes global `Uz`, `Rx`, and `Ry` stiffness. Use the Tcl element recorder response `reaction` or `reactions`, or JSON `type: element_force` with `response: reaction`.
+  - `zeroLengthInterface2D` uses the ordered node groups and penalties of `zeroLengthContactNTS2D`, with `secondary_dof` and `primary_dof` specifying two or three DOFs per group. The Tcl command adds `-dof secondaryDof primaryDof` before `-Nodes`. Both segment contact commands accept `-pNdNum` or `-mNdNum`. Use `type: element_local_force` with `response: pressure`, `gap`, or `stiffness` to record nodal pressure, the last tested gap at each node, or the row-major element tangent.
+  - `zeroLengthContactASDimplex` takes two `nodes`, normal and tangential penalties `Kn` and `Kt`, and the friction coefficient `mu`. Optional `orient: [x, y, z]` sets the contact normal and defaults to `[1, 0, 0]`. Tcl takes `-orient x y z` in both dimensions. Set `intType: 1` (`-intType 1`) for IMPL-EX. The default is implicit. Planar nodes can have two or three DOFs. Spatial nodes can have three, four, or six DOFs. The element force recorder reports only translational components. Use `type: element_local_force` with `response` for `localForce`, `localForceImplex`, `displacement`, `localDisplacement`, `slip`, `normalContactForce`, `tangentialContactForce`, or `cres`.
+  - The direct Tcl reader supports `quadUP`, `9_4_QuadUP`, `SSPquadUP`, and `SSPbrickUP` in transient analyses. Corner node velocity on DOF 3 in 2D or DOF 4 in 3D gives pore pressure. The five midside and center nodes of `9_4_QuadUP` have translational DOFs only.
+  - `SSPquadUP` connects four counterclockwise 2D nodes with three DOFs each. Its required fields after `nodes` are `material`, `thickness`, `fluid_bulk`, `fluid_density`, `perm_x`, `perm_y`, `void_ratio`, and `stabilization`, in Tcl order. Tcl optionally takes `body_x` and `body_y`, followed by all four of `pressure_upper`, `pressure_lower`, `pressure_left`, and `pressure_right`. These optional fields default to zero. Use `stress` or `strain` on the element's single material point, or `stress2D3` and `strain2D3` for the three plane-strain components. Use `hPerm` or `vPerm` for permeability updates. The Tcl parameters `b1`, `b2`, `pressureUpperSide`, `pressureLowerSide`, `pressureLeftSide`, and `pressureRightSide` map to stage `ssp_quad_up_updates` entries with `element`, `parameter`, and `value` fields. A `selfWeight` element load takes `factor_x` and `factor_y`, plus an optional `factor_z`. The active pattern scales these factors before they multiply the element's body accelerations.
   - In a plane-strain `quad` domain, `InitialStateAnalysisWrapper` can wrap a 2D multi-yield soil material. `InitialStateAnalysis on` followed by `off` resets nodal response and time and applies the captured strain at each material point in the next stage.
   - A Tcl `recorder` returns its tag. `remove recorder $tag` ends that recorder at the current stage boundary, including all nodes or elements covered by the Tcl command.
   - `remove element` and `remove node` rebuild the active equations between static `LoadControl` stages of a `quad` domain without MPCs. Remove attached elements and their recorders before removing a node.
@@ -192,6 +244,15 @@ Minimum required fields (v1.0):
   - `{ type: "section_force", elements, section | sections, output }` (`forceBeamColumn2d`, `forceBeamColumn3d`, `dispBeamColumn2d`, `dispBeamColumn3d`)
   - `{ type: "section_deformation", elements, section | sections, output }` (`forceBeamColumn2d`, `forceBeamColumn3d`, `dispBeamColumn2d`, `dispBeamColumn3d`)
   - `{ type: "modal_eigen", modes, nodes, dofs, output }`
+  - Shell global resisting forces use `element_force`. Tcl accepts `globalForce` and `force`.
+  - Shell section resultants and deformations use `quad_stress` and `quad_strain`
+    with a one-based `integration_point`. Tcl uses `section N forces` and
+    `section N deformations`. The bulk Tcl `stresses` and `strains` responses
+    use `integration_point: 0`. ShellMITC9 requires a point-specific response
+    because its bulk recorder changes vector size in OpenSees.
+  - Set the one-based `shell_fiber` field on a point-specific shell recorder
+    for PlateRebar layers in LayeredShell and elastic isotropic PlateFiber
+    sections. Tcl uses `section N fiber M stress` or `section N fiber M strain`.
   - In staged cases, `start_stage` optionally sets the zero-based index at
     which a recorder starts collecting output.
 - `parity_mode`: `"step"` (default) or `"max_abs"` (optional; top-level)
@@ -218,6 +279,226 @@ Current limitation: `forceBeamColumn3d`/`dispBeamColumn3d` support is currently 
 - `num_int_pts`: scheme-valid (`Lobatto >= 2`, `Legendre >= 1`, `Radau >= 1`)
 - `FiberSection3d` runtime use requires positive `G` and `J` in section params.
 - 3D section recorders are available for `section_force` (`N`, `Mz`, `My`, `T`) and `section_deformation` (`eps0`, `kappa_z`, `kappa_y`, `twist`), matching OpenSees recorder ordering. For a 3D section with an additional elastic torsion response from `section Aggregator`, the final recorder column contains that response. Force-based elements add the two torsional flexibilities and displacement-based elements add the two stiffnesses.
+
+### ElasticTimoshenkoBeam
+
+Use an `elasticBeamColumn2d` or `elasticBeamColumn3d` element with the
+corresponding elastic section type. Set `timoshenko: true` in the section
+`params` and supply `G`, `shear_rigidity_y` (`G * Avy`), and in 3D
+`shear_rigidity_z` (`G * Avz`). Set `timoshenko_geom_nonlinear: true` for
+Tcl's `-geomNonlinear` option. The Tcl converter accepts explicit properties
+and references to elastic sections. The exporter emits explicit properties.
+The 3D explicit form uses the pinned Tcl binary's order
+`E G A J Iy Iz Avy Avz`.
+
+Nodal loads, `beamUniform` element loads, global and local end forces, and
+lumped or consistent mass (`rho` and `cMass` on the element) are supported.
+
+### elasticForceBeamColumn
+
+Use a `forceBeamColumn2d` or `forceBeamColumn3d` element with
+`elastic_force: true` in the section's `params`. The converter accepts
+a tagged beam integration rule, inline integration, and the legacy
+point-count syntax. A generated section can refer to elastic and fiber
+sections through `mixed_sections` in integration order. Elastic
+sections can include shear rigidity. OpenSees uses initial section
+flexibility for the element response and updates each actual section's
+material state for its recorder response. Element mass (`rho`) is
+lumped. OpenSees accepts `-cmass` and still returns lumped mass.
+
+### mixedBeamColumn
+
+Use a `forceBeamColumn2d` or `forceBeamColumn3d` element with
+`mixed_elastic: true` in the matching elastic section's `params`, or
+`mixed_fiber: true` in the matching fiber section's `params`.
+The Tcl form uses a tagged `beamIntegration` rule with sections without
+shear. A generated fiber section with `mixed_sections` lists the section
+tags for nonuniform rules, in integration order. Elastic and fiber
+sections may be mixed at different points. The Tcl spelling for the
+canonical `NewtonCotes` rule is `NewtoCotes`. `Trapezoidal`,
+`CompositeSimpson`, and the custom rules registered by the pinned
+OpenSees Tcl dispatcher are also supported. The converter stores custom
+rules as `integration: "Custom"` and places the locations, weights,
+length-dependent location terms, and original Tcl parameters in the
+generated section.
+
+External coordinate transformations support PDelta and Corotational
+response. Set `mixed_geom_nonlinear: true` for internal
+`-geomNonlinear`. Set `doRayleigh: false` on the element to exclude its
+mass and stiffness from Rayleigh damping.
+
+### zeroLengthND
+
+Use `{type: "zeroLengthND", id, nodes: [i, j], material}` with a compatible
+nD material. The element takes plane-strain material in 2D with three DOFs
+per node and three-dimensional material in 3D with six DOFs per node.
+Set `uniaxial_material` for Tcl's optional uniaxial tag. Set `orient.x`
+and `orient.y` for Tcl's six-value `-orient` option. The global force
+recorder reports both nodes' force vectors in DOF order. Tcl
+`recorder Element ... material stress|strain|tangent` records the nD
+material directly. If the nD material declines a response, OpenSees
+and Strut query the optional uniaxial spring. This includes
+`material stressStrain` and `material energy` for the elastic-perfectly
+plastic spring. Use `type: "continuum_response"`, `response: "material"`,
+and `material_response` for JSON recorders. Soil stress output can set
+`stress_components` for the optional Tcl stress width.
+
+### beamColumnJoint
+
+Use `{type: "beamColumnJoint", id, nodes: [n1, n2, n3, n4], joint_materials}`.
+Supply the 13 uniaxial material tags in Tcl command order. The node pairs
+`n1–n3` and `n2–n4` define the panel height and width. The optional
+`height_factor` and `width_factor` default to `1`. OpenSees applies them
+to the 2D kinematic interpolation and scales the corresponding bar-slip
+spring rows in 3D. The element condenses four internal displacement DOFs.
+Use nodal reaction recorders for the joint's global forces in the Tcl harness.
+Joint outputs include `externalDisplacement`, `internalDisplacement`,
+`deformation`, and the named spring responses. JSON uses
+`type: "continuum_response"` with `response` set to the Tcl response.
+For a named spring also supply its one-based `component` and
+`material_response`.
+
+### Joint2D
+
+Use `{type: "Joint2D", id, nodes: [n1, n2, n3, n4], center_node, joint_materials}`
+in a 2D model with three DOFs per exterior node. The opposing arms
+`n1–n3` and `n2–n4` must have the same midpoint. Use a fresh node tag for
+`center_node`. Supply four end spring tags followed by the panel spring
+tag. An end tag of `0` constrains its rotation. An optional four-entry
+`center_fix` array sets the fixities of the generated center's translations
+and two rotations in that order.
+
+Static analyses with Transformation support `large_displacement` modes
+`0`, `1`, and `2`. Modes `1` and `2` update the arm geometry from
+the previous step. Mode `2` also projects trial arm lengths. Record all
+four generated center DOFs with `internalNode`. Other joint outputs
+include `jointSize`, `moment`, `deformation`, `deformationANDforce`,
+`stiffness`, `plasticRotation`, `damage`, `energy`, and individual
+spring responses. Use `type: "continuum_response"` and a one-based
+`component` with `material_response` for a spring recorder.
+
+For full Tcl damage syntax, place five damage tags after `-damage`.
+The converted element's `joint_damage` contains five entries in spring
+order. Each entry is null or contains `model`, `parameters`, and (for
+NormalizedPeak) `measure`. Supported models are NormalizedPeak,
+ParkAng, HystereticEnergy, and Mehanny. The short syntax reproduces
+OpenSees' zero damage history.
+
+### PM4Sand plane-strain material
+
+Use `{"id": 1, "type": "PM4Sand", "params": {"values": [0.55, 500, 0.5, 1.8]}}`.
+The four required values are `Dr G0 hpo rho`. Append any prefix of the
+OpenSees optional arguments in constructor order:
+`P_atm h0 emax emin nb nd Ado z_max cz ce phi_cv nu Cgd C_DR Ckaf Q R m Fsed_min p_sdeo IntScheme TanType TolF TolR`.
+Use `quad` in plane strain, `SSPquad` in plane strain, `quadUP`, or
+`9_4_QuadUP`.
+
+In a staged analysis, `nd_material_parameters` applies PM4Sand updates
+in order at the start of the stage. Use `{"material": 1, "name":
+"updateMaterialStage", "value": 1}` to select the class-wide stage.
+Stage 0 is elastic. Nonzero stages select elastoplastic response.
+The `material_stages` field also supports a class-wide stage selection
+before those ordered updates. For example, `{"element": 1, "material": 1,
+"name": "FirstCall", "value": 0}` initializes the integration points from
+their committed effective stress. An optional one-based `point` selects a
+material point on `quad`, `quadUP`, or `9_4_QuadUP`. Omitting it updates
+all points in the selected element.
+
+### ManzariDafalias soil material
+
+Use `"type": "ManzariDafalias"` and place its numerical constructor
+arguments in `params.values`. The required values, in order, are
+`G0 nu e_init Mc c lambda_c e0 ksi P_atm m h0 Ch nb A0 nd z_max cz rho`.
+Optional values are `IntScheme TanType JacoType TolF TolR`, with defaults
+`1 0 1 1e-7 1e-7`. The element selects the plane-strain or 3D form.
+Use the plane-strain quadrilaterals listed for PM4Sand or a 3D
+`stdBrick` or `SSPbrickUP`.
+
+Staged analyses use the same ordered `nd_material_parameters` format.
+`updateMaterialStage` applies a class-wide stage and runs the
+elastic-to-plastic initialization on the first element that accepts the
+material tag. `materialState` can run initialization at an element or
+point selected by `setParameter` where the element accepts that command.
+Other element updates include `IntegrationScheme`, `Jacobian`,
+`refShearModulus`, `ShearModulus`, `poissonRatio`, `voidRatio`, and
+`stressCorrection`.
+
+### PressureDependMultiYield03 soil material
+
+Use `"type": "PressureDependMultiYield03"` with the following named
+fields in `params`, listed in Tcl argument order.
+
+| Tcl arguments | JSON fields |
+| --- | --- |
+| `nd rho refShearModul refBulkModul` | `nd rho G K` |
+| `frictionAng peakShearStra refPress pressDependCoe phaseTransformAngle` | `friction_angle peak_shear_strain reference_pressure pressure_exponent phase_angle` |
+| `mType ca cb cc cd ce` | `stress_path contraction contraction2 contraction3 contraction4 contraction5` |
+| `da db dc` | `dilate1 dilate2 dilate3` |
+
+Stress paths 0, 1, and 2 select triaxial compression, triaxial extension,
+and simple shear surface calibration. The optional `yield_surfaces`
+defaults to 20. To supply the modulus reduction curve, provide
+`reduction_curve` as alternating strain and G/Gmax values and set
+`yield_surfaces` to the point count. Other optional fields are
+`liquefy1`, `liquefy2`, `atmospheric_pressure`, and `cohesion`. Their
+defaults are 1.0, 0.0, 101.0, and 1.73.
+
+Use `material_stages` for stage changes and `nd_material_parameters` for
+element-targeted `shearModulus`, `bulkModulus`, `frictionAngle`, and
+`cohesion` updates. These updates change material properties shared by the
+tag. The strength updates also rebuild the selected points' yield surfaces.
+
+### PM4Silt plane-strain material
+
+Use `"type": "PM4Silt"` with the numerical constructor arguments in
+`params.values`. The required values are `Su Su_rate G0 hpo rho`.
+Append any prefix of the optional OpenSees arguments
+`Fsu P_atm nu nG h0 e_init lambda phi_cv nb_wet nb_dry nd Ado ru_max z_max Cz Ce Cgd Ckaf m CG_consol IntScheme TanType TolF TolR`.
+Use the plane-strain quadrilaterals listed for PM4Sand.
+
+The `nd_material_parameters` format is the same as PM4Sand. The stage
+is shared among PM4Silt points in the domain. Apply `FirstCall` after
+elastic confinement to initialize the pressure-dependent strength
+surface from the committed effective stress. Element-targeted
+parameters include `IntegrationScheme`, `refShearModulus`, `ShearModulus`,
+`poissonRatio`, `voidRatio`, `PostShake`, and `Su_factor`.
+
+### SAniSandMS soil material
+
+Use `"type": "SAniSandMS"` with the OpenSees constructor arguments in
+`params.values`. Its 19 required values are
+`G0 nu e_init Mc c lambda_c e0 ksi P_atm m h0 Ch nb A0 nd zeta mu0 beta rho`.
+Optional arguments are `IntScheme TanType JacoType TolF TolR`.
+The pinned Tcl factory defaults to `3 2 1 1e-7 1e-7` and drops some
+optional tolerance values. The element selects the plane-strain or 3D
+form. The element choices are the same as for ManzariDafalias.
+
+Use `nd_material_parameters` for class-wide `updateMaterialStage` and
+`materialState` and for element-targeted `IntegrationScheme`, `Jacobian`,
+`refShearModulus`, `ShearModulus`, `poissonRatio`, and `voidRatio`.
+Stage 0 is elastic. The default plastic integration uses an adaptive
+six-stage Runge–Kutta scheme and tracks the center and radius of the
+memory surface. OpenSees does not implement the implicit or subdivided
+schemes for this material.
+
+### stressDensity plane-strain material
+
+Use `"type": "stressDensity"` with the numerical arguments in
+`params.values`. The pinned Tcl factory accepts the `stressDensity` and
+`StressDensity` spellings. Its 17 mandatory arguments are
+`rho eNot A n nu a1 b1 a2 b2 a3 b3 fd muNot muCyc sc M patm`.
+Append all nine optional arguments `ssl1 ssl2 ssl3 ssl4 ssl5 ssl6 ssl7 hsl pmin`
+to replace the default steady-state line. The pinned factory creates
+plane-strain points for `quad`, `SSPquad`, `quadUP`, and `9_4_QuadUP`.
+The [legacy OpenSees material reference](https://opensees.berkeley.edu/wiki/index.php/Stress_Density_Material)
+describes this constructor.
+
+Stage 1 enables SDM-UC integration. Other stages use the elastic
+tangent. Use `updateMaterialStage` to change the first element that
+accepts the parameter, or `setParameter` with `materialState` for
+supported element and point selections. `poissonRatio` can also change
+at a selected element or material point. In JSON, put these stage
+and parameter commands in `nd_material_parameters`.
 
 ## Harness Workflow
 
@@ -325,6 +606,65 @@ upgrade under `3.7.1` so both existing dialects pick it up automatically.
   parser requires friction angle, reference pressure, and pressure exponent.
   The legacy Tcl parser defaults them to 0, 100, and 0. [Quad parameter routing](https://github.com/OpenSees/OpenSees/blob/v3.8.0/SRC/element/fourNodeQuad/FourNodeQuad.cpp) · [KrylovNewton](https://github.com/OpenSees/OpenSees/blob/v3.8.0/SRC/analysis/algorithm/equiSolnAlgo/KrylovNewton.cpp) · [Tcl material parser](https://github.com/OpenSees/OpenSees/blob/v3.8.0/SRC/material/nD/TclModelBuilderNDMaterialCommand.cpp)
 
+- `MultiYieldSurfaceClay` accepts `nd`, `rho`, `G`, `K`, `cohesion`,
+  `peak_shear_strain`, `friction_angle`, `reference_pressure`, `pressure_exponent`,
+  and `yield_surfaces`. Use `reduction_curve` for a flat list of strain and
+  modulus-ratio pairs. OpenSees creates this material in plastic mode.
+  A staged analysis can supply `soil_parameter_updates` entries with `element`,
+  `name` (`G`, `K`, or `cohesion`), `value`, and optional one-based
+  `point`. Omit `point` to update all integration points of the element.
+  The Tcl equivalent is `setParameter -value value -ele tag ?material point? name`.
+
+- `BoundingCamClay` takes `rho`, `C`, `bulk`, `OCR`, `mu_o`, `alpha`,
+  `lambda`, `h`, and `m` in Tcl argument order. A staged analysis can set
+  `bounding_cam_clay_stage` to 0 for elastic initialization or 1 for plastic
+  response. In Tcl this uses `setParameter -value stage -ele tag materialState`.
+  For `quad` and `stdBrick`, route the command through an integration point
+  with `material point materialState`. The stage is shared across all
+  BoundingCamClay instances. The material `state` recorder returns mean
+  stress, deviatoric stress invariant, plastic volumetric strain, plastic
+  deviatoric strain norm, plastic strain norm, loading radius, and bounding
+  radius.
+
+- `J2CyclicBoundingSurface` takes `G`, `K`, `su`, `rho`, `h`, `m`, `h0`,
+  `chi`, and `beta` in Tcl argument order. A staged analysis can specify
+  `j2_cyclic_bounding_surface_stage` as 0 (elastic), 1 (elastoplastic), or 2
+  (viscoelastic). Tcl uses `updateMaterialStage -material tag -stage stage`
+  or `setParameter -value stage -ele tag materialState materialTag`.
+  Route the latter through `material point` for `quad` and `stdBrick`.
+
+- `PressureDependentElastic3D` takes `E`, `nu`, and `rho`. Optional
+  `pressure_exponent`, `reference_pressure`, and `cutoff_pressure` default to
+  0.6, 100, and 0.5. It provides three-dimensional copies for `stdBrick` and
+  `SSPbrickUP`. The same `soil_parameter_updates` entries support `E`, `nu`
+  (or `v`), and `rho`. Use a one-based integration point for a targeted
+  `stdBrick` update or omit the point to update the element's copies.
+
+- `CycLiqCP` takes `G0`, `kappa`, `h`, `Mfc`, `dre1`, `Mdc`, `dre2`,
+  `rdr`, `eta`, `dir`, and `ein`, with optional `rho` defaulting to 0.
+  The default elastic initialization uses `cyc_liq_cp_stage` 0. Use stage 1
+  for the plastic response. Tcl sets the shared stage with
+  `updateMaterialStage -material tag -stage stage`.
+
+- `CycLiqCPSP` takes `G0`, `kappa`, `h`, `Mfc`, `dre1`, `dre2`,
+  `rdr`, `eta`, `dir`, `lamdac`, `ksi`, `e0`, `nb`, `nd`, and
+  `ein`, with optional `rho` defaulting to 0. Use `cyc_liq_cpsp_stage` 0
+  for pressure-dependent elastic initialization, 1 for plastic response, and
+  2 for constant elastic initialization. Tcl sets the shared stage with
+  `updateMaterialStage -material tag -stage stage`.
+
+- `FluidSolidPorous` takes `nd`, the underlying `material` tag,
+  `bulkModulus`, and optional `atmPressure` (default 101). The wrapper works
+  with multi-yield soils of the same dimension and with
+  `PressureDependentElastic3D` in three dimensions. It has its own
+  `updateMaterialStage` tag. A `combinedBulkModulus` entry in
+  `soil_parameter_updates` changes the bulk modulus of all copies of the
+  selected wrapper. Tcl uses
+  `setParameter -value value -ele elementTag combinedBulkModulus materialTag`.
+  A `quad_pressure` recorder returns the committed excess pressure and the
+  ratio to the initial minimum normal stress. Regular material stress
+  recorders return the effective stress from the underlying soil.
+
 ### Multi-domain and live Tcl
 
 Replay keeps a single Tcl interpreter, so script variables and procedures
@@ -428,9 +768,10 @@ sweeps, using SSPbrick and stdBrick respectively.
 
 Continuum integration-point recorders use OpenSees' one-based `material` index.
 They expose stress and strain for the implemented continuum elements and the
-five Drucker–Prager state values for stdBrick. The pinned OpenSees executable
-does not register the legacy Brick8N, Brick27N, or ElasticCrossAnisotropic
-commands.
+five Drucker–Prager state values for stdBrick. The B-bar quad returns its
+four-component OpenSees material copy in `xx yy zz xy` order. `SSPbrick` uses
+direct `stress` and `strain` Tcl responses for its single material point. Tri31
+supports a global `force` recorder for its elastic response.
 
 For a published script with multiple analysis phases, the manifest can point to
 a generated capped Tcl entry. Both engines receive the same entry. The
@@ -531,3 +872,143 @@ displacement is checked in its original units and sign.
 - OpenSees reference outputs are cached by JSON content hash in `tests/validation/<case>/reference/.ref_hash`. Set `STRUT_REFRESH_REFERENCE=1` to regenerate.
 - Benchmarks use `scripts/run_benchmarks.py`. The latest run is written to `benchmark/results/` (`benchmark/results-profile/` when `--profile`), and summary snapshots are archived in `benchmark/archive/` (both ignored by git). Runs with `--profile` default to `--no-archive`.
 - `scripts/run_benchmarks.py` is compute-only and does not run parity comparisons; run `uv run run_tests.py` first when you need correctness gates.
+
+## Prescribed material paths
+
+The material path runner reads a single `material` definition and a `strain_history` array. For rate-dependent materials, supply a `strain_rate_history` array of the same length. The optional fixed step `dt` is used by materials that integrate their response in time.
+
+
+### J2Plasticity
+
+The `J2Plasticity` nD material accepts `K` (bulk modulus), `G` (shear
+modulus), `sig0` (initial yield stress), `sigInf` (saturation stress),
+`delta` (saturation rate), `H` (linear hardening modulus) and optional
+`eta` (viscosity, default zero) in the material's `params` object.
+Strut integrates J2 in `stdBrick` and in `SSPquad` with either
+`PlaneStress` or `PlaneStrain`. For `eta > 0`, the return mapping uses
+`eta / Δt` when the trial domain time exceeds the last accepted time.
+Each integration point stores its own committed plastic strain and
+hardening variable.
+
+`LayeredShellSection` supports J2 layers directly and through a
+`PlateFiber` material. It also accepts `PlateFromPlaneStress` over a
+`PlaneStress` wrapper of J2. Both `PlaneStress` and `PlateFiber` accept
+`params.material` as the base nD material ID. `PlateFromPlaneStress`
+adds its `params.gmod` transverse shear modulus. The standalone
+`PlateFiber` section accepts native J2 or a `PlateFiber` material over J2.
+Its five thickness points use `params.integration` (`Lobatto` by default,
+or `Gauss`/`Legendre`). The section scales transverse shear strain and
+resultants by `sqrt(5/6)`. J2 viscosity also applies in shell fibers.
+
+### ElasticOrthotropic
+
+The 3D nD material uses `params.Ex`, `Ey`, `Ez`, `vxy`, `vyz`, `vzx`,
+`Gxy`, `Gyz`, `Gzx`, and optional mass density `rho` (default zero).
+The Tcl alias `ElasticOrthotropic3D` maps to the same JSON type.
+Use `PlateFiber` or `PlateFromPlaneStress` over `PlaneStress` to use
+the material in a `LayeredShellSection`. The standalone `PlateFiber` section
+also accepts the `PlateFiber` material wrapper.
+
+### NDFiber beam-column sections
+
+`NDFiberSection2d` and `NDFiberSection3d` accept the same geometric `patches`,
+`layers`, and `fibers` as their uniaxial counterparts, with nD material IDs.
+The Tcl command is `section NDFiber`. A 3D Tcl section includes `-GJ`
+(`params.GJ`) or `-torsion` for the builder. The section computes its
+torsion response from the fibers. Use `ElasticIsotropic` directly, or
+`BeamFiber2d` (2D) and `BeamFiber` (3D) wrappers over `J2Plasticity` or
+`ElasticOrthotropic`. These wrappers take `params.material` as the base
+material ID.
+
+Force-based beam columns carry the full section flexibility and all
+resultants through compatibility. Displacement-based beam columns use
+the OpenSees axial and curvature interpolation and a 3D twist gradient.
+Their section shear deformations are zero. Section recorders return
+`P, Mz, Vy` in 2D and `P, Mz, My, Vy, Vz, T` in 3D, or the matching
+generalized deformations.
+
+### WFSection2d
+
+`WFSection2d` takes `params.material`, overall depth `d`, web thickness
+`tw`, flange width `bf`, flange thickness `tf`, web-depth subdivisions
+`nfdw`, and flange-thickness subdivisions `nftf`. Flange-width subdivisions
+`nfbf` and web-thickness subdivisions `nftw` default to one. Tcl accepts
+`WFSection2d` and `WSection2d`. The `-nd alpha` option maps to
+`params.alpha` and uses the coupled nD beam-column path.
+
+### RCSection2d
+
+`RCSection2d` uses the uniaxial material IDs `params.core`,
+`cover_material`, and `steel`. Geometry uses `h`, `b`, and `cover`.
+The per-bar reinforcement areas are `Atop`, `Abottom`, and `Aside`.
+OpenSees uses at least one subdivision for `nfcore` and `nfcover`
+and at least two bars for `nfs`. The section integrates concrete slices
+across the depth and places the steel at the face and side bar elevations.
+
+### Elliptical2
+
+`Elliptical2` uses `params.E1`, `E2`, `sigY1`, `sigY2`, `Hiso`,
+`Hkin1`, and `Hkin2`. The ordered response codes `code1` and `code2`
+default to `Mz` and `Vy`. Each code may be `P`, `Vy`, `Vz`, `T`,
+`My`, or `Mz`. Tcl accepts `Elliptical` and `Elliptical2`.
+Use the section with `zeroLengthSection` in 2D or 3D. The element applies
+its orientation to the section deformation and reports section forces
+and deformations in the specified code order.
+
+### Iso2spring
+
+`Iso2spring` accepts `params.tol`, initial shear stiffness `k1`, yield
+force `Fy`, post-yield shear stiffness `k2`, vertical stiffness `kv`,
+bearing height `hb`, Euler load `Pe`, and optional degradation reference
+load `Po` (default zero). Use it in a `zeroLengthSection` with the local
+x axis along shear and local y along compression. As in OpenSees, the
+section returns two deformations and three resultants, including the
+induced moment.
+
+### Plastic-damage concrete
+
+`PlasticDamageConcrete3d` and `PlasticDamageConcretePlaneStress` use
+`params.E`, `params.nu`, `params.ft`, and `params.fc`. The optional
+parameters `beta`, `Ap`, `An`, and `Bn` default to 0.6, 0.5, 2.0,
+and 0.75. Tcl also accepts `PlasticDamageConcrete` as the 3D material name.
+
+Use the 3D definition in bricks or under `PlateFiber` in a shell section.
+A `PlateFromPlaneStress` layer can use the native plane-stress definition
+or use `PlaneStress` over the 3D definition.
+
+### ASDConcrete3D
+
+Set `params.E` and `params.nu`. Supply `fc` with optional `ft` to
+generate both hardening curves, or supply the equivalent strain and
+stress arrays `Te`, `Ts`, `Ce`, and `Cs` with optional damage arrays
+`Td` and `Cd`. Tcl accepts individual numbers or Tcl lists for curve data.
+When `fc` is supplied, OpenSees generates curves and uses `0.1 * fc` if
+`ft` is omitted.
+
+Optional parameters include `rho`, `Kc`, `eta`, `cdf`, `tangent`,
+`lch_ref` (enables element-length regularization), `nct`, `ncc`, and
+`smoothingAngle` in degrees. IMPL-EX is selected with `implex`. Set
+`implexAlpha` to change its extrapolation factor and
+`implexErrorTolerance` or `implexTimeReductionLimit` to enable error
+control. Use the 3D material in bricks or through `PlateFiber` or
+`PlaneStress` plus `PlateFromPlaneStress` in shells.
+
+For a continuum material point, `quad_state` accepts an ASDConcrete3D
+`response` such as `damage`, `equivalentPlasticStrain`,
+`equivalentTotalStrain`, `crackWidth`, `crackPattern`, or `crushPattern`.
+Add `average: true` to the strain, damage, or crack-width responses for
+the mean over tracked planes. `crackInfo` and `crushInfo` take a
+three-component `response_args` direction. The `crackStrain` and
+`crushStrain` responses take one reference length. The adjusted curve
+responses are `Te`, `Ts`, `Tq`, `Ce`, `Cs`, and `Cq`. Use
+`implexError` or `time` for the integration diagnostics.
+
+The `elem_beam_column_joint_recorders_2d` and
+`elem_beam_column_joint_recorders_3d` cases compare spring and joint recorder
+histories over cyclic loading. The `elem_beam_column_joint_fallback_3d` case
+exercises the local line search and substep cutback when the spring response
+changes rapidly.
+
+The Joint2D recorder cases cover the Transformation handler’s static
+displacement reset, both time-varying arm modes with a connected truss, and
+cyclic NormalizedPeak, ParkAng, Mehanny, and HystereticEnergy histories.

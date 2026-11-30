@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_manzari_single_sspbrickup",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/manzari_single_sspbrickup.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Drained ManzariDafalias SSPbrickUP under confinement and cyclic shear."
+}

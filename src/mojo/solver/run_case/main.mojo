@@ -1,3 +1,4 @@
+from elements.asd_absorbing_boundary import BoundaryVector
 from solver.assembly.frame3d_scratch import Frame3dAssemblyScratch
 from solver.run_case.analysis.transient_state import TransientState
 from std.collections import List
@@ -51,6 +52,7 @@ from solver.run_case.analysis.static_nonlinear import (
 )
 from solver.run_case.analysis.transient_linear import run_transient_linear
 from solver.run_case.analysis.transient_nonlinear import run_transient_nonlinear
+from solver.run_case.analysis.wall3d_rayleigh import capture_wall3d_committed_rayleigh
 from solver.run_case.analysis.modal_eigen import run_modal_eigen
 from solver.run_case.input_types import (
     is_arc_length_integrator,
@@ -100,6 +102,7 @@ from solver.run_case.load_state import (
     build_active_element_load_state,
     build_active_nodal_load,
 )
+from materials.uniaxial.core import CoupledForceHistory, UniMaterialState
 from solver.run_case.loader import load_case_state_from_input, resolve_uniform_excitations
 from solver.run_case.precheck import precheck_case_input_native
 from solver.run_case.quad_stage_domain import QuadStageDomain
@@ -312,6 +315,10 @@ def run_case_input(
     var modal_num_modes = state.modal_num_modes
     var has_transformation_mpc = state.has_transformation_mpc
     var supports_linear_transient_fast_path = state.supports_linear_transient_fast_path
+    var has_boundary_dynamics = (
+        len(state.shell_cache.asd_boundaries) > 0 or len(state.shell_cache.pml_elements) > 0
+    )
+    var has_lysmer_triangles = len(state.shell_cache.lysmer_triangles) > 0
     ref time_series = state.time_series
     ref time_series_values = state.time_series_values
     ref time_series_times = state.time_series_times
@@ -422,6 +429,14 @@ def run_case_input(
 
     if session and analysis_type_tag != AnalysisTypeTag.Staged:
         abort("--session requires staged analysis input")
+    if analysis_type_tag != AnalysisTypeTag.Staged:
+        shell_cache.configure_cpsp_transformation(
+            analysis.constraints == "Transformation",
+            elem_dof_offsets,
+            elem_dof_pool,
+            constrained,
+            mpc_slave_dof,
+        )
     if analysis_type_tag == AnalysisTypeTag.StaticLinear:
         run_static_linear(
             typed_nodes,
@@ -619,6 +634,7 @@ def run_case_input(
                 runtime_metrics,
                 step_result,
                 transient_state,
+                committed_rayleigh=rayleigh_beta_k_comm != 0.0,
             )
         elif (
             integrator_tag == IntegratorTypeTag.DisplacementControl
@@ -730,6 +746,7 @@ def run_case_input(
                 runtime_metrics,
                 step_result,
                 transient_state,
+                committed_rayleigh=rayleigh_beta_k_comm != 0.0,
             )
         else:
             abort("unsupported static_nonlinear integrator: " + integrator_type)
@@ -744,6 +761,8 @@ def run_case_input(
                 and len(analysis.supplemental.modal_damping) == 0
             )
         )
+        and not has_boundary_dynamics
+        and not has_lysmer_triangles
         and not rayleigh.has_regional_damping()
         and uses_default_newmark(analysis)
     ):
@@ -851,7 +870,12 @@ def run_case_input(
         )
     elif analysis_type_tag == AnalysisTypeTag.TransientNonlinear or (
         analysis_type_tag == AnalysisTypeTag.TransientLinear
-        and (rayleigh.has_regional_damping() or not uses_default_newmark(analysis))
+        and (
+            has_boundary_dynamics
+            or has_lysmer_triangles
+            or rayleigh.has_regional_damping()
+            or not uses_default_newmark(analysis)
+        )
     ):
         var penalty_sp = _build_penalty_sp(
             state.penalty_sp_dofs, root_sp_constraints, id_to_index, typed_nodes, ndf
@@ -1181,9 +1205,21 @@ def run_case_input(
                 has_removed_entities = True
             if stage.has_initial_state_reset:
                 if len(shell_cache.quads) + len(shell_cache.contacts) + len(
-                    frame2d_elem_indices
-                ) != len(typed_elements):
+                    shell_cache.up_quads
+                ) + len(frame2d_elem_indices) + len(zero_length_elem_indices) != len(
+                    typed_elements
+                ):
                     abort("InitialStateAnalysis reset requires a planar quad/beam/contact domain")
+                for e in zero_length_elem_indices:
+                    for i in range(elem_uniaxial_counts[e]):
+                        var p = elem_uniaxial_state_ids[elem_uniaxial_offsets[e] + i]
+                        ref definition = uniaxial_defs[uniaxial_state_defs[p]]
+                        var reset = UniMaterialState(definition)
+                        if uniaxial_states[p].coupled_force:
+                            reset.coupled_force = CoupledForceHistory()
+                        uniaxial_states[p] = reset^
+                shell_cache.py_liq_stage = 0
+                shell_cache.tz_liq_stage = 0
                 for e in frame2d_elem_indices:
                     ref beam = typed_elements[e]
                     if typed_sections_by_id[beam.section].type != "ElasticSection2d":
@@ -1194,8 +1230,12 @@ def run_case_input(
 
                 if stage.capture_initial_state:
                     shell_cache.capture_initial_state()
-                u = _zero_nodal_force_vector(total_dofs)
-                transient_state = TransientState(total_dofs, len(recorders))
+                if stage.preserve_newmark_on_initial_state_reset:
+                    for i in range(len(transient_state.next_sample_times)):
+                        transient_state.next_sample_times[i] = 0.0
+                else:
+                    u = _zero_nodal_force_vector(total_dofs)
+                    transient_state = TransientState(total_dofs, len(recorders))
                 committed_pattern_scale = 0.0
                 for i in range(len(force_basic_q)):
                     force_basic_q[i] = 0.0
@@ -1224,7 +1264,88 @@ def run_case_input(
                     material.base_material if material.type
                     == "InitialStateAnalysisWrapper" else update.material
                 )
-                shell_cache.update_material_stage(stage_material, update.stage)
+                if material.type == "PyLiq1" or material.type == "TzLiq1":
+                    if update.stage != 0 and update.stage != 1:
+                        abort("liquefied spring material stage must be 0 or 1")
+                    if material.type == "PyLiq1":
+                        shell_cache.py_liq_stage = update.stage
+                    else:
+                        shell_cache.tz_liq_stage = update.stage
+                elif material.type == "stressDensity":
+                    shell_cache.update_stress_density_stage(update.stage)
+                elif material.pm4sand:
+                    shell_cache.update_pm4sand_stage(
+                        update.material, update.stage, material.type == "PM4Silt"
+                    )
+                elif material.manzari:
+                    shell_cache.update_manzari_stage(
+                        update.material, update.stage, memory=material.type == "SAniSandMS"
+                    )
+                else:
+                    shell_cache.update_material_stage(stage_material, update.stage)
+            if stage.cyc_liq_cp_stage:
+                shell_cache.update_cyclic_soil_stage(stage.cyc_liq_cp_stage.value(), False)
+            if stage.cyc_liq_cpsp_stage:
+                shell_cache.update_cyclic_soil_stage(stage.cyc_liq_cpsp_stage.value(), True)
+            if stage.bounding_cam_clay_stage:
+                shell_cache.update_bounding_surface_stage(
+                    stage.bounding_cam_clay_stage.value(), True
+                )
+            if stage.j2_cyclic_bounding_surface_stage:
+                shell_cache.update_bounding_surface_stage(
+                    stage.j2_cyclic_bounding_surface_stage.value(), False
+                )
+            for update in stage.soil_parameter_updates:
+                var id = update.element
+                if id < 0 or id >= len(elem_id_to_index) or elem_id_to_index[id] < 0:
+                    abort("soil parameter update references a missing element")
+                shell_cache.update_soil_parameter(
+                    elem_id_to_index[id], update.point, update.name, update.value
+                )
+            for update in stage.nd_material_parameters:
+                ref material = typed_materials_by_id[update.material]
+                var id = update.element
+                var element = elem_id_to_index[id] if 0 <= id and id < len(elem_id_to_index) else -1
+                if update.name == "updateMaterialStage" or update.name == "materialState":
+                    if material.type == "stressDensity":
+                        if element < 0:
+                            shell_cache.update_stress_density_stage(Int(update.value))
+                        else:
+                            shell_cache.apply_pm4sand_parameter(
+                                element, update.material, update.point, update.name, update.value
+                            )
+                    elif material.manzari:
+                        shell_cache.update_manzari_stage(
+                            update.material,
+                            Int(update.value),
+                            element,
+                            update.point,
+                            material.type == "SAniSandMS",
+                        )
+                    else:
+                        shell_cache.update_pm4sand_stage(
+                            update.material, Int(update.value), material.type == "PM4Silt"
+                        )
+                    continue
+                if element < 0:
+                    abort("nD material update references a missing element")
+                if material.manzari:
+                    shell_cache.apply_manzari_parameter(
+                        element, update.material, update.point, update.name, update.value
+                    )
+                elif material.type == "PressureDependMultiYield03":
+                    shell_cache.apply_pdmy03_parameter(
+                        element,
+                        update.material,
+                        material.pdmy_index,
+                        update.point,
+                        update.name,
+                        update.value,
+                    )
+                else:
+                    shell_cache.apply_pm4sand_parameter(
+                        element, update.material, update.point, update.name, update.value
+                    )
             for update in stage.permeability_updates:
                 var id = update.element
                 if id < 0 or id >= len(elem_id_to_index) or elem_id_to_index[id] < 0:
@@ -1241,9 +1362,53 @@ def run_case_input(
                     )
                 else:
                     abort("permeability update requires a coupled soil element")
+            for update in stage.quad_up_parameter_updates:
+                var id = update.element
+                if id < 0 or id >= len(elem_id_to_index) or elem_id_to_index[id] < 0:
+                    abort("u-p quadrilateral update references a missing element")
+                var idx = elem_id_to_index[id]
+                if (
+                    typed_elements[idx].type != "SSPquadUP"
+                    and typed_elements[idx].type != "bbarQuadUP"
+                ):
+                    abort("u-p quadrilateral parameter update requires an SSPquadUP or bbarQuadUP")
+                shell_cache.up_quads[shell_cache.up_quad_index[idx]].update_quad_up_parameter(
+                    update.parameter, update.value
+                )
+            for update in stage.asd_boundary_updates:
+                var id = update.element
+                if id < 0 or id >= len(elem_id_to_index) or elem_id_to_index[id] < 0:
+                    abort("ASD boundary update references a missing element")
+                var idx = elem_id_to_index[id]
+                if typed_elements[idx].type_tag != ElementTypeTag.ASDAbsorbingBoundary:
+                    abort("ASD boundary update requires an ASD absorbing boundary element")
+                ref entry = shell_cache.asd_boundaries[shell_cache.asd_boundary_index[idx]]
+                var local = BoundaryVector(fill=0.0)
+                for i in range(entry.dofs if len(u) > 0 else 0):
+                    local[i] = u[elem_dof_pool[elem_dof_offsets[idx] + entry.input_dof(i)]]
+                entry.update_parameter(update.parameter, update.value, local)
+            for update in stage.lysmer_updates:
+                var id = update.element
+                if id < 0 or id >= len(elem_id_to_index) or elem_id_to_index[id] < 0:
+                    abort("LysmerTriangle update references a missing element")
+                var idx = elem_id_to_index[id]
+                if typed_elements[idx].type_tag != ElementTypeTag.LysmerTriangle:
+                    abort("LysmerTriangle parameter update requires a LysmerTriangle element")
+                shell_cache.lysmer_triangles[
+                    shell_cache.lysmer_triangle_index[idx]
+                ].update_parameter(update.parameter, update.value)
             var stage_analysis_targets_pool = stage.analysis_integrator_targets_pool.copy()
             var stage_analysis_solver_chain_pool = stage.analysis_solver_chain_pool.copy()
             var stage_analysis = stage.analysis
+            shell_cache.configure_cpsp_transformation(
+                stage_analysis.constraints == "Transformation",
+                elem_dof_offsets,
+                elem_dof_pool,
+                constrained,
+                mpc_slave_dof,
+            )
+            if shell_cache.has_viscous_j2 and stage_analysis.has_start_time:
+                shell_cache.reset_j2_time(stage_analysis.start_time)
             if (
                 len(shell_cache.contacts) > 0
                 and stage_analysis.system_tag == AnalysisSystemTag.SuperLU
@@ -1285,6 +1450,10 @@ def run_case_input(
                     time_series_values,
                     time_series_times,
                 )
+                if shell_cache.has_liq_stress_series:
+                    shell_cache.liq_time_series = time_series.copy()
+                    shell_cache.liq_series_values = time_series_values.copy()
+                    shell_cache.liq_series_times = time_series_times.copy()
 
             var has_stage_loads = len(stage.loads) > 0
             var has_stage_element_loads = len(stage.element_loads) > 0
@@ -1312,7 +1481,14 @@ def run_case_input(
                                 id_to_index,
                                 ndf,
                                 total_dofs,
-                                has_transformation_mpc and not stage_is_penalty,
+                                has_transformation_mpc
+                                and not stage_is_penalty
+                                and not (
+                                    len(shell_cache.continuum.joint2d_arms) > 0
+                                    and stage_analysis.type_tag == AnalysisTypeTag.StaticNonlinear
+                                    and stage_analysis.constraints_tag
+                                    == ConstraintHandlerTag.Transformation
+                                ),
                                 mpc_row_offsets,
                                 mpc_dof_pool,
                                 mpc_coeff_pool,
@@ -1326,7 +1502,14 @@ def run_case_input(
                             id_to_index,
                             ndf,
                             total_dofs,
-                            has_transformation_mpc and not stage_is_penalty,
+                            has_transformation_mpc
+                            and not stage_is_penalty
+                            and not (
+                                len(shell_cache.continuum.joint2d_arms) > 0
+                                and stage_analysis.type_tag == AnalysisTypeTag.StaticNonlinear
+                                and stage_analysis.constraints_tag
+                                == ConstraintHandlerTag.Transformation
+                            ),
                             mpc_row_offsets,
                             mpc_dof_pool,
                             mpc_coeff_pool,
@@ -1353,7 +1536,14 @@ def run_case_input(
                         id_to_index,
                         ndf,
                         total_dofs,
-                        has_transformation_mpc and not stage_is_penalty,
+                        has_transformation_mpc
+                        and not stage_is_penalty
+                        and not (
+                            len(shell_cache.continuum.joint2d_arms) > 0
+                            and stage_analysis.type_tag == AnalysisTypeTag.StaticNonlinear
+                            and stage_analysis.constraints_tag
+                            == ConstraintHandlerTag.Transformation
+                        ),
                         mpc_row_offsets,
                         mpc_dof_pool,
                         mpc_coeff_pool,
@@ -1382,6 +1572,18 @@ def run_case_input(
                 stage_rayleigh_beta_k = stage.rayleigh.beta_k
                 stage_rayleigh_beta_k_init = stage.rayleigh.beta_k_init
                 stage_rayleigh_beta_k_comm = stage.rayleigh.beta_k_comm
+            capture_wall3d_committed_rayleigh(
+                shell_cache.shell,
+                stage_rayleigh_beta_k_comm != 0.0,
+                typed_elements,
+                two_node_link_elem_indices,
+                u,
+                uniaxial_defs,
+                uniaxial_state_defs,
+                uniaxial_states,
+                elem_uniaxial_offsets,
+                elem_uniaxial_state_ids,
+            )
             _write_run_progress_throttled(
                 progress_path,
                 "running_stage",
@@ -1686,6 +1888,7 @@ def run_case_input(
                         load_control_step,
                         load_control_iterations,
                         stage_plain_loads,
+                        committed_rayleigh=stage_rayleigh_beta_k_comm != 0.0,
                     )
                     load_control_time = completed[0]
                     load_control_step = completed[1]
@@ -1827,6 +2030,8 @@ def run_case_input(
                         runtime_metrics,
                         step_result,
                         transient_state,
+                        committed_rayleigh=stage_rayleigh_beta_k_comm != 0.0,
+                        use_domain_reference=stage.has_resume_static_path,
                     )
                     replay_time = stage_final_pattern_scale
                     if (
@@ -1848,6 +2053,8 @@ def run_case_input(
                         and len(stage_analysis.supplemental.modal_damping) == 0
                     )
                 )
+                and not has_boundary_dynamics
+                and not has_lysmer_triangles
                 and not stage_rayleigh.has_regional_damping()
                 and uses_default_newmark(stage_analysis)
             ):
@@ -1969,7 +2176,9 @@ def run_case_input(
             elif stage_type_tag == AnalysisTypeTag.TransientNonlinear or (
                 stage_type_tag == AnalysisTypeTag.TransientLinear
                 and (
-                    stage_rayleigh.has_regional_damping()
+                    has_boundary_dynamics
+                    or has_lysmer_triangles
+                    or stage_rayleigh.has_regional_damping()
                     or not uses_default_newmark(stage_analysis)
                 )
             ):
@@ -2473,6 +2682,8 @@ def run_case_input(
                 or rec.type_tag == RecorderTypeTag.QuadStrain
                 or rec.type_tag == RecorderTypeTag.QuadState
                 or rec.type_tag == RecorderTypeTag.SfiWallResponse
+                or rec.type_tag == RecorderTypeTag.ContinuumResponse
+                or rec.type_tag == RecorderTypeTag.ASDResponse
             ):
                 for eidx in range(rec.element_count):
                     var elem_id = recorder_elements_pool[rec.element_offset + eidx]
@@ -2573,6 +2784,8 @@ def run_case_input(
                         force_basic_counts,
                         force_basic_q,
                         frame3d_scratch,
+                        shell_cache,
+                        rec.local_element_response,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     var file_path = output_file_path(out_dir, filename)
@@ -2723,6 +2936,8 @@ def run_case_input(
                         force_basic_counts,
                         force_basic_q,
                         frame3d_scratch,
+                        shell_cache,
+                        rec.local_element_response,
                     )
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     _update_envelope(
@@ -2773,6 +2988,7 @@ def run_case_input(
                             force_basic_counts,
                             force_basic_q,
                             want_defo,
+                            shell_cache.coupled_sections,
                         )
                         var filename = (
                             rec.output + "_ele" + String(elem_id) + "_sec" + String(sec_no) + ".out"

@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_elem_asd_embedded_node_triangle_spatial_pressure",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_asd_embedded_node_triangle_spatial_pressure.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0"
+}

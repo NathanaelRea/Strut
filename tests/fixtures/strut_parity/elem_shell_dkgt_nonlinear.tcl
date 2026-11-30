@@ -43,6 +43,11 @@ element ShellDKGT 4 2 6 5 1
 
 recorder Node -precision 16 -file disp.out -node 2 3 5 6 -dof 1 2 3 4 5 6 disp
 recorder Node -precision 16 -file react.out -node 1 4 -dof 1 2 3 4 5 6 reaction
+recorder Element -precision 16 -file element_force.out -ele 1 globalForce
+recorder Element -precision 16 -file section_force.out -ele 1 section 1 forces
+recorder Element -precision 16 -file section_deformation.out -ele 1 section 1 deformations
+recorder Element -precision 16 -file fiber_stress.out -ele 1 section 1 fiber 2 stress
+recorder Element -precision 16 -file fiber_strain.out -ele 1 section 1 fiber 2 strain
 
 # Stage 1: cyclic static nonlinear bending (rebar yields deeply in both +Z and -Z bending)
 timeSeries Linear 1

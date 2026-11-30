@@ -84,6 +84,7 @@ def mvlem_response(
     mut states: List[UniMaterialState],
     initial_tangent: Bool = False,
     form_tangent: Bool = True,
+    update_materials: Bool = True,
 ) -> MVLEMResponse:
     var result = MVLEMResponse()
     var height = geometry.height
@@ -100,8 +101,9 @@ def mvlem_response(
         var strain = (-u[1] - x * u[2] + u[4] + x * u[5]) / height
         var concrete = state_ids[offset + i]
         var steel = state_ids[offset + count + i]
-        uniaxial_set_trial_strain(defs[state_defs[concrete]], states[concrete], strain)
-        uniaxial_set_trial_strain(defs[state_defs[steel]], states[steel], strain)
+        if update_materials:
+            uniaxial_set_trial_strain(defs[state_defs[concrete]], states[concrete], strain)
+            uniaxial_set_trial_strain(defs[state_defs[steel]], states[steel], strain)
         var force_concrete = states[concrete].sig_t * fiber.concrete_area
         var force_steel = states[steel].sig_t * fiber.steel_area
         axial += force_concrete + force_steel
@@ -124,7 +126,10 @@ def mvlem_response(
     var shear_j = (1.0 - c) * height
     var shear_deformation = u[0] - u[3] - shear_i * u[2] - shear_j * u[5]
     var shear_state = state_ids[offset + 2 * count]
-    uniaxial_set_trial_strain(defs[state_defs[shear_state]], states[shear_state], shear_deformation)
+    if update_materials:
+        uniaxial_set_trial_strain(
+            defs[state_defs[shear_state]], states[shear_state], shear_deformation
+        )
     var shear_force = states[shear_state].sig_t
     result.force = [
         shear_force,

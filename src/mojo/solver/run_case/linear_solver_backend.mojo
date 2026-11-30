@@ -1,3 +1,4 @@
+from solver.simd_contiguous import FLOAT64_REDUCTION_WIDTH
 from std.algorithm import vectorize
 from std.collections import List
 from std.math import isfinite, sqrt
@@ -1041,7 +1042,7 @@ def _vector_axpy_from(
 def _vector_dot(
     a_ptr: MutPointer[Float64, _], a: Int, b_ptr: MutPointer[Float64, _], b: Int, count: Int
 ) -> Float64:
-    comptime width = simd_width_of[DType.float64]()
+    comptime width = FLOAT64_REDUCTION_WIDTH
     var acc = SIMD[DType.float64, width](0.0)
     var j = 0
     while j + width <= count:

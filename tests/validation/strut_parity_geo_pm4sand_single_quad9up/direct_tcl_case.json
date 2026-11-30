@@ -1,0 +1,11 @@
+{
+  "name": "strut_parity_geo_pm4sand_single_quad9up",
+  "entry_tcl": "tests/fixtures/strut_parity_geo/pm4sand_single_quad9up.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "parity_tolerance": {},
+  "parity_tolerance_by_category": {},
+  "parity_tolerance_by_recorder": {},
+  "notes": "Drained nine-node quadUP with elastic confinement, a PM4Sand stage switch, and cyclic shear loads."
+}

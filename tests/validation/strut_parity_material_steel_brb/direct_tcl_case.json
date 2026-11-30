@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_material_steel_brb",
+  "entry_tcl": "tests/fixtures/strut_parity/material_steel_brb.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0"
+}

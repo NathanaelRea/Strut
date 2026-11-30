@@ -32,7 +32,7 @@ from std.os import abort, getenv
 from solver.cholmod_order import nested_dissection_order
 from solver.linear_trace import LinearTrace
 from solver.panel_update import PanelUpdate
-from solver.simd_contiguous import FLOAT64_SIMD_WIDTH
+from solver.simd_contiguous import FLOAT64_REDUCTION_WIDTH, FLOAT64_SIMD_WIDTH
 from std.sys import CompilationTarget, num_performance_cores
 from std.ffi import external_call
 from std.time import perf_counter_ns
@@ -949,7 +949,7 @@ def _scale_column(column: Pointer[Float64, MutUntrackedOrigin], count: Int, alph
 def _dot_tail(
     lhs: Pointer[Float64, MutUntrackedOrigin], rhs: Pointer[Float64, MutUntrackedOrigin], count: Int
 ) -> Float64:
-    comptime lanes = FLOAT64_SIMD_WIDTH
+    comptime lanes = FLOAT64_REDUCTION_WIDTH
     var total = SIMD[DType.float64, lanes](0.0)
     var i = 0
     while i + lanes <= count:

@@ -11,6 +11,13 @@ struct ElementTypeTag:
     comptime SFIMVLEM = 28
     comptime CatenaryCable = 29
     comptime BeamContact2D = 30
+    comptime ZeroLengthContact2D = 37
+    comptime ZeroLengthContact3D = 38
+    comptime ZeroLengthContactNTS2D = 39
+    comptime ZeroLengthContactASDimplex = 40
+    comptime ZeroLengthInterface2D = 41
+    comptime PileToe3D = 42
+    comptime ASDEmbeddedNode = 43
     comptime FourNodeQuad = 8
     comptime Shell = 9
     comptime ZeroLengthSection = 10
@@ -21,6 +28,11 @@ struct ElementTypeTag:
     comptime SSPBrickUP = 27
     comptime Continuum = 15
     comptime Bearing = 31
+    comptime MVLEM3D = 32
+    comptime SFIMVLEM3D = 33
+    comptime LysmerTriangle = 35
+    comptime ASDAbsorbingBoundary = 36
+    comptime PML = 34
 
 
 struct ElementLoadTypeTag:
@@ -28,6 +40,7 @@ struct ElementLoadTypeTag:
     comptime BeamUniform = 1
     comptime BeamPoint = 2
     comptime BeamThermal = 3
+    comptime SelfWeight = 4
 
 
 struct GeomTransfTag:
@@ -43,6 +56,10 @@ struct BeamIntegrationTag:
     comptime Legendre = 2
     comptime Radau = 3
     comptime HingeRadau = 4
+    comptime Trapezoidal = 5
+    comptime NewtonCotes = 6
+    comptime CompositeSimpson = 7
+    comptime Custom = 8
 
 
 struct NumbererTag:
@@ -180,6 +197,8 @@ struct RecorderTypeTag:
     comptime ContactScalarForce = 22
     comptime ContactPrimaryForce = 23
     comptime SfiWallResponse = 24
+    comptime ContinuumResponse = 25
+    comptime ASDResponse = 26
 
 
 struct TimeSeriesTypeTag:
@@ -231,7 +250,26 @@ struct UniMaterialTypeTag:
     comptime SelfCentering = 37
     comptime HystereticSM = 38
     comptime IMKBilin = 39
+    comptime SteelMP = 41
     comptime IMKPinching = 40
+    comptime ModIMKPinching = 43
+    comptime SteelBRB = 44
+    comptime Steel02Fatigue = 45
+    comptime ConfinedConcrete01 = 46
+    comptime Concrete07 = 47
+    comptime BarSlip = 48
+    comptime ViscoelasticGap = 49
+    comptime BilinearOilDamper = 50
+    comptime Maxwell = 51
+    comptime Hertzdamp = 52
+    comptime CoulombDamper = 53
+    comptime Damper = 54
+    comptime PySimple2 = 55
+    comptime PySimple3 = 56
+    comptime PyLiq1 = 57
+    comptime TzLiq1 = 58
+    comptime QbSandCPT = 59
+    comptime TzSandCPT = 60
 
 
 struct NonlinearAlgorithmMode:

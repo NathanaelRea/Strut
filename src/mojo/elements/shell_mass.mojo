@@ -4,20 +4,71 @@ from std.collections import Array, List
 from std.math import sqrt
 
 
-@fieldwise_init
 struct ShellMass(ImplicitlyCopyable, Movable):
     var element: Int
     var dofs: Array[Int, 4]
     var weights: Array[Float64, 16]
     var node_count: Int
+    var extra_dofs: Int
     var rho_area: Float64
+    var translation_metric: Optional[Array[Float64, 9]]
+
+    var wide_dofs: List[Int]
+    var wide_weights: List[Float64]
+
+    def __init__(
+        out self,
+        element: Int,
+        var dofs: Array[Int, 4],
+        var weights: Array[Float64, 16],
+        node_count: Int,
+        rho_area: Float64,
+        var translation_metric: Optional[Array[Float64, 9]] = None,
+        extra_dofs: Int = 0,
+    ):
+        self.element = element
+        self.dofs = dofs^
+        self.weights = weights^
+        self.node_count = node_count
+        self.extra_dofs = extra_dofs
+        self.rho_area = rho_area
+        self.translation_metric = translation_metric^
+        self.wide_dofs = []
+        self.wide_weights = []
+
+    def __init__(
+        out self, element: Int, var dofs: List[Int], var weights: List[Float64], rho_area: Float64
+    ):
+        self.element = element
+        self.dofs = Array[Int, 4](fill=0)
+        self.weights = Array[Float64, 16](fill=0.0)
+        self.node_count = len(dofs)
+        self.extra_dofs = 0
+        self.rho_area = rho_area
+        self.translation_metric = None
+        self.wide_dofs = dofs^
+        self.wide_weights = weights^
+
+    def node_dof(self, i: Int) -> Int:
+        if self.node_count > 4:
+            return self.wide_dofs[i]
+        return self.dofs[i]
+
+    def weight(self, i: Int, j: Int) -> Float64:
+        if self.node_count > 4:
+            return self.wide_weights[self.node_count * i + j]
+        return self.weights[4 * i + j]
 
     def __init__(out self, *, copy: Self):
         self.element = copy.element
         self.dofs = copy.dofs.copy()
         self.weights = copy.weights.copy()
         self.node_count = copy.node_count
+        self.extra_dofs = copy.extra_dofs
         self.rho_area = copy.rho_area
+        self.translation_metric = copy.translation_metric.copy()
+        self.wide_dofs = copy.wide_dofs.copy()
+        self.wide_weights = copy.wide_weights.copy()
 
 
 def shell_quad_mass(

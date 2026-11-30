@@ -1,3 +1,15 @@
+from materials.uniaxial.core import uni_mat_needs_trial_rate
+from solver.assembly.coupled_section_cache import CoupledSectionCache
+from elements.nd_beam_column import nd_section_record
+from elements.mixed_beam_column import read_mixed_beam_history
+from elements.force_beam_column2d import force_beam_column2d_fiber_state_count
+from elements.force_beam_column3d import force_beam_column3d_fiber_state_count
+from elements.mixed_beam_column_geometry import mixed_moment_lever
+from solver.assembly.frame_mass import add_frame_recorded_excitation
+from elements.elastic_timoshenko import add_timoshenko_uniform_load
+from elements.elastic_timoshenko import elastic_timoshenko_2d, elastic_timoshenko_3d
+from elements.sfi_mvlem_3d import sfi_mvlem_3d_in_plane, sfi_mvlem_3d_recorded_force
+from elements.mvlem_3d import mvlem_3d_recorded_response, mvlem_3d_response
 from elements.force_beam_column2d import force_beam_column2d_basic_displacement
 from elements.beam_loads import beam2d_thermal_load
 from sections.thermal_profile2d import ThermalProfile2d
@@ -16,6 +28,7 @@ from solver.assembly.stiffness_internal_bearings import (
     bearing_vector_to_list,
 )
 from solver.assembly.stiffness_internal_links import _catenary_response
+from solver.assembly.stiffness_internal_surface import record_shell_resisting_force
 from elements.sfi_mvlem import (
     sfi_mvlem_panel_response,
     sfi_mvlem_recorded_force,
@@ -23,6 +36,8 @@ from elements.sfi_mvlem import (
 )
 from elements.mvlem import mvlem_response
 from elements.link import LinkOrientation
+from elements.asd_absorbing_boundary import BoundaryVector
+from elements.lysmer_triangle import LysmerTriangleVector
 from std.collections import Dict, List
 from std.math import atan2, sqrt
 from std.os import abort
@@ -84,6 +99,7 @@ from sections import (
     FiberSection2dDef,
     FiberSection3dDef,
     fiber_section2d_set_trial_from_offset,
+    fiber_section3d_set_trial_from_offset,
     fiber_section2d_trial_resultants,
 )
 from tag_types import ElementTypeTag, GeomTransfTag, RecorderTypeTag, UniMaterialTypeTag
@@ -104,6 +120,12 @@ def _elem_dir(elem: ElementInput, idx: Int) -> Int:
 
 
 def _elem_dof(elem: ElementInput, idx: Int) -> Int:
+    if elem.type_tag == ElementTypeTag.SFIMVLEM3D and idx >= 24:
+        return 6 * (elem.wall_internal_node_start + idx - 24)
+    if elem.pml_dofs:
+        return elem.pml_dofs.value()[idx]
+    if elem.variable_dofs:
+        return elem.variable_dofs.value()[idx]
     if elem.type_tag == ElementTypeTag.SFIMVLEM and idx >= 6:
         return 3 * (elem.wall_internal_node_start + idx - 6)
     if idx == 0:
@@ -778,6 +800,23 @@ def _beam2d_element_force_global(
 
     var geom = elem.geom_tag
     var f_elem: List[Float64] = []
+    if sec.timoshenko:
+        var tangent: List[List[Float64]] = []
+        elastic_timoshenko_2d(sec, node2.x - node1.x, node2.y - node1.y, u_elem, tangent, f_elem)
+        add_timoshenko_uniform_load(
+            element_loads,
+            elem_load_offsets,
+            elem_load_pool,
+            elem_index,
+            load_scale,
+            node2.x - node1.x,
+            node2.y - node1.y,
+            0.0,
+            f_elem,
+        )
+        if local:
+            return _beam2d_force_global_to_local(node1, node2, f_elem)
+        return f_elem^
     if geom == GeomTransfTag.Corotational:
         var scratch = ForceBeamColumn2dScratch()
         var tangent: List[List[Float64]] = []
@@ -948,6 +987,7 @@ def _beam_column3d_element_force_global(
     elem_load_offsets: List[Int],
     elem_load_pool: List[Int],
     load_scale: Float64,
+    local_elastic_force: Bool = False,
 ) raises -> List[Float64]:
     var beam_col_type = elem.type
     if ndf != 6:
@@ -998,8 +1038,39 @@ def _beam_column3d_element_force_global(
 
     var k_global: List[List[Float64]] = []
     var f_elem: List[Float64] = []
+    if elem.type_tag == ElementTypeTag.ElasticBeamColumn3d and sec.timoshenko:
+        elastic_timoshenko_3d(
+            sec,
+            node2.x - node1.x,
+            node2.y - node1.y,
+            node2.z - node1.z,
+            elem.has_geom_vecxz,
+            elem.geom_vecxz_1,
+            elem.geom_vecxz_2,
+            elem.geom_vecxz_3,
+            u_elem,
+            k_global,
+            f_elem,
+        )
+        add_timoshenko_uniform_load(
+            element_loads,
+            elem_load_offsets,
+            elem_load_pool,
+            elem_index,
+            load_scale,
+            node2.x - node1.x,
+            node2.y - node1.y,
+            node2.z - node1.z,
+            f_elem,
+            elem.has_geom_vecxz,
+            elem.geom_vecxz_1,
+            elem.geom_vecxz_2,
+            elem.geom_vecxz_3,
+        )
+        return f_elem^
     if sec.type == "ElasticSection3d":
         if elem.type_tag == ElementTypeTag.ForceBeamColumn3d:
+            var scratch = ForceBeamColumn3dScratch()
             force_beam_column3d_global_tangent_and_internal(
                 elem_index,
                 node1.x,
@@ -1024,6 +1095,7 @@ def _beam_column3d_element_force_global(
                 sec.Iz,
                 sec.beam_shear_modulus(elem.type_tag),
                 sec.J,
+                scratch,
                 k_global,
                 f_elem,
                 sec.shear_rigidity_y,
@@ -1031,7 +1103,42 @@ def _beam_column3d_element_force_global(
                 elem.integration,
                 elem.num_int_pts,
                 elem.cbdi,
+                sec.elastic_force,
+                sec.mixed_elastic,
+                sec.mixed_geom_nonlinear,
             )
+            if local_elastic_force:
+                var q = scratch.elastic_basic_force
+                var dx = node2.x - node1.x
+                var dy = node2.y - node1.y
+                var dz = node2.z - node1.z
+                var length = sqrt(dx * dx + dy * dy + dz * dz)
+                var vy = (q[1] + q[2]) / length
+                var vz = (q[3] + q[4]) / length
+                if sec.mixed_elastic:
+                    var fixed = beam3d_basic_fixed_end_and_reactions(
+                        element_loads,
+                        elem_load_offsets,
+                        elem_load_pool,
+                        elem_index,
+                        load_scale,
+                        length,
+                    )
+                    return [
+                        -q[0] + fixed[5],
+                        vy + fixed[6],
+                        -vz + fixed[8],
+                        -q[5],
+                        q[3],
+                        q[1],
+                        q[0],
+                        -vy + fixed[7],
+                        vz + fixed[9],
+                        q[5],
+                        q[4],
+                        q[2],
+                    ]
+                return [-q[0], vy, -vz, -q[5], q[3], q[1], q[0], -vy, vz, q[5], q[4], q[2]]
         elif elem.type_tag == ElementTypeTag.DispBeamColumn3d:
             disp_beam_column3d_global_tangent_and_internal(
                 elem_index,
@@ -1093,6 +1200,9 @@ def _beam_column3d_element_force_global(
         if sec_index < 0 or sec_index >= len(fiber_section3d_defs):
             abort(beam_col_type + " fiber section not found")
         if elem.type_tag == ElementTypeTag.ForceBeamColumn3d:
+            var scratch = ForceBeamColumn3dScratch()
+            if sec.mixed_fiber or sec.elastic_force:
+                scratch.reuse_trial_state = True
             force_beam_column3d_fiber_global_tangent_and_internal(
                 elem_index,
                 node1.x,
@@ -1125,9 +1235,42 @@ def _beam_column3d_element_force_global(
                 force_basic_q,
                 force_basic_offsets[elem_index],
                 force_basic_counts[elem_index],
+                scratch,
                 k_global,
                 f_elem,
             )
+            if local_elastic_force and (sec.mixed_fiber or sec.elastic_force):
+                var q = scratch.elastic_basic_force
+                var dx = node2.x - node1.x
+                var dy = node2.y - node1.y
+                var dz = node2.z - node1.z
+                var length = sqrt(dx * dx + dy * dy + dz * dz)
+                var fixed = beam3d_basic_fixed_end_and_reactions(
+                    element_loads,
+                    elem_load_offsets,
+                    elem_load_pool,
+                    elem_index,
+                    load_scale,
+                    length,
+                )
+                var vy = (q[1] + q[2]) / length
+                var vz = (q[3] + q[4]) / length
+                if sec.elastic_force:
+                    return [-q[0], vy, -vz, -q[5], q[3], q[1], q[0], -vy, vz, q[5], q[4], q[2]]
+                return [
+                    -q[0] + fixed[5],
+                    vy + fixed[6],
+                    -vz + fixed[8],
+                    -q[5],
+                    q[3],
+                    q[1],
+                    q[0],
+                    -vy + fixed[7],
+                    vz + fixed[9],
+                    q[5],
+                    q[4],
+                    q[2],
+                ]
         else:
             beam_column3d_fiber_global_tangent_and_internal(
                 elem_index,
@@ -1164,6 +1307,22 @@ def _beam_column3d_element_force_global(
     else:
         abort(beam_col_type + " requires ElasticSection3d or FiberSection3d")
     return f_elem^
+
+
+def _evaluate_uniaxial_for_recorder(
+    material: UniMaterialDef,
+    mut state: UniMaterialState,
+    strain: Float64,
+    rate: Float64,
+    dt: Float64,
+):
+    # Record the response evaluated at the accepted trial time, before
+    # commit changes the starting state for a subsequent trial.
+    if material.mat_type != UniMaterialTypeTag.Steel02Fatigue and (
+        not uni_mat_needs_trial_rate(material)
+        or material.mat_type == UniMaterialTypeTag.ViscoelasticGap
+    ):
+        uniaxial_set_trial_strain_rate(material, state, strain, rate, dt)
 
 
 def _truss_element_force_global(
@@ -1212,7 +1371,7 @@ def _truss_element_force_global(
                 relative_velocity[i] = velocity[j] - velocity[k]
         var chord = CorotTrussChord(reference, relative_disp)
         if mat_def.mat_type != UniMaterialTypeTag.ViscousDamper:
-            uniaxial_set_trial_strain_rate(
+            _evaluate_uniaxial_for_recorder(
                 mat_def, state, chord.strain(), chord.strain_rate(relative_velocity), 0.0
             )
         var force = A * state.sig_t
@@ -1247,7 +1406,7 @@ def _truss_element_force_global(
                 (velocity[dof_map[2]] - velocity[dof_map[0]]) * c
                 + (velocity[dof_map[3]] - velocity[dof_map[1]]) * s
             ) / L
-        uniaxial_set_trial_strain_rate(mat_def, state, eps, rate, 0.0)
+        _evaluate_uniaxial_for_recorder(mat_def, state, eps, rate, 0.0)
         var N = state.sig_t * A
         if axial_response:
             return [state.sig_t if material_stress else N]
@@ -1283,7 +1442,7 @@ def _truss_element_force_global(
             + (velocity[dof_map[4]] - velocity[dof_map[1]]) * m
             + (velocity[dof_map[5]] - velocity[dof_map[2]]) * n
         ) / L
-    uniaxial_set_trial_strain_rate(mat_def, state, eps, rate, 0.0)
+    _evaluate_uniaxial_for_recorder(mat_def, state, eps, rate, 0.0)
     var N = state.sig_t * A
     if axial_response:
         return [state.sig_t if material_stress else N]
@@ -1353,17 +1512,34 @@ def _zero_length_element_force_global(
         var row = _zero_length_row(_elem_dir(elem, m), ndm, ndf, trans)
         var state_index = elem_uniaxial_state_ids[offset + m]
         ref state = uniaxial_states[state_index]
-        if not use_bilin_trial:
+        var mat_def = uniaxial_defs[uniaxial_state_defs[state_index]]
+        var rate = 0.0
+        if len(velocity) == len(u):
+            for i in range(elem.dof_count):
+                rate += row[i] * velocity[dof_map[i]]
+        var force = state.sig_t
+        if len(state.liquefied_spring) > 0:
+            force = state.liquefied_spring[0].reported_stress(
+                mat_def.mat_type == UniMaterialTypeTag.PyLiq1,
+                state.py_tz_qz,
+                mat_def.p1,
+                mat_def.p4,
+                rate,
+            )
+        elif mat_def.mat_type == UniMaterialTypeTag.Viscous:
+            # Viscous assemblies apply this force through the damping matrix.
+            force = mat_def.p0 * rate
+        elif not use_bilin_trial and mat_def.mat_type != UniMaterialTypeTag.PySimple3:
             var strain = 0.0
-            var rate = 0.0
             for i in range(elem.dof_count):
                 strain += row[i] * ug[i]
-                if len(velocity) == len(u):
-                    rate += row[i] * velocity[dof_map[i]]
-            var mat_def = uniaxial_defs[uniaxial_state_defs[state_index]]
-            uniaxial_set_trial_strain_rate(mat_def, state, strain, rate, 0.0)
+            if mat_def.mat_type == UniMaterialTypeTag.PySimple2:
+                uniaxial_set_trial_strain_rate(mat_def, state, strain, rate, 0.0)
+            else:
+                _evaluate_uniaxial_for_recorder(mat_def, state, strain, rate, 0.0)
+            force = state.sig_t
         for i in range(elem.dof_count):
-            f_elem[i] += row[i] * state.sig_t
+            f_elem[i] += row[i] * force
     return f_elem^
 
 
@@ -1420,8 +1596,22 @@ def _zero_length_basic_force_for_recorder(
         var def_index = uniaxial_state_defs[state_index]
         var mat_def = uniaxial_defs[def_index]
         ref state = uniaxial_states[state_index]
-        uniaxial_set_trial_strain_rate(mat_def, state, strain, rate, 0.0)
-        q_basic[m] = state.sig_t
+        var force = state.sig_t
+        if len(state.liquefied_spring) > 0:
+            force = state.liquefied_spring[0].reported_stress(
+                mat_def.mat_type == UniMaterialTypeTag.PyLiq1,
+                state.py_tz_qz,
+                mat_def.p1,
+                mat_def.p4,
+                rate,
+            )
+        elif mat_def.mat_type != UniMaterialTypeTag.PySimple3:
+            if mat_def.mat_type == UniMaterialTypeTag.PySimple2:
+                uniaxial_set_trial_strain_rate(mat_def, state, strain, rate, 0.0)
+            else:
+                _evaluate_uniaxial_for_recorder(mat_def, state, strain, rate, 0.0)
+            force = state.sig_t
+        q_basic[m] = force
     return q_basic^
 
 
@@ -1468,7 +1658,11 @@ def _zero_length_deformation_for_recorder(
         ref material = uniaxial_defs[uniaxial_state_defs[state_index]]
         # These materials can report a strain different from the spring displacement.
         if state.min_max or (
-            material.mat_type == UniMaterialTypeTag.Steel02 and material.p10 != 0.0
+            (
+                material.mat_type == UniMaterialTypeTag.Steel02
+                or material.mat_type == UniMaterialTypeTag.Steel02Fatigue
+            )
+            and material.p10 != 0.0
         ):
             deformation[m] = state.eps_t
             continue
@@ -1552,7 +1746,7 @@ def _two_node_link_element_force_global(
             var rate = 0.0
             for j in range(elem.dof_count):
                 rate += tlb[m][j] * vl[j]
-            uniaxial_set_trial_strain_rate(mat_def, state, ub, rate, 0.0)
+            _evaluate_uniaxial_for_recorder(mat_def, state, ub, rate, 0.0)
             q_basic[m] = state.sig_t
     var p_local: List[Float64] = []
     p_local.resize(elem.dof_count, 0.0)
@@ -1642,7 +1836,7 @@ def _two_node_link_local_force_for_recorder(
             var rate = 0.0
             for j in range(elem.dof_count):
                 rate += tlb[m][j] * vl[j]
-            uniaxial_set_trial_strain_rate(mat_def, state, ub, rate, 0.0)
+            _evaluate_uniaxial_for_recorder(mat_def, state, ub, rate, 0.0)
             q_basic[m] = state.sig_t
     var p_local: List[Float64] = []
     p_local.resize(elem.dof_count, 0.0)
@@ -1727,7 +1921,7 @@ def _two_node_link_basic_force_for_recorder(
             var rate = 0.0
             for j in range(elem.dof_count):
                 rate += tlb[m][j] * vl[j]
-            uniaxial_set_trial_strain_rate(mat_def, state, ub, rate, 0.0)
+            _evaluate_uniaxial_for_recorder(mat_def, state, ub, rate, 0.0)
             q_basic[m] = state.sig_t
     return q_basic^
 
@@ -1902,6 +2096,7 @@ def _force_beam_column2d_element_force_global(
     elem_load_offsets: List[Int],
     elem_load_pool: List[Int],
     load_scale: Float64,
+    local_elastic_force: Bool = False,
 ) raises -> List[Float64]:
     var beam_col_type = elem.type
     if ndf != 3:
@@ -1939,6 +2134,8 @@ def _force_beam_column2d_element_force_global(
     if sec.type == "ElasticSection2d":
         if (
             sec.cbdi.enabled()
+            or sec.elastic_force
+            or sec.mixed_elastic
             or sec.shear_rigidity_y != 0.0
             or sec.hinge_radau.is_defined()
             or geom == GeomTransfTag.Corotational
@@ -1974,6 +2171,31 @@ def _force_beam_column2d_element_force_global(
                 force_basic_q[q_offset] = q[0]
                 force_basic_q[q_offset + 1] = q[1]
                 force_basic_q[q_offset + 2] = q[2]
+            if local_elastic_force:
+                var dx = node2.x - node1.x
+                var dy = node2.y - node1.y
+                var length = sqrt(dx * dx + dy * dy)
+                var fixed = beam2d_basic_fixed_end_and_reactions(
+                    element_loads,
+                    elem_load_offsets,
+                    elem_load_pool,
+                    elem_index,
+                    load_scale,
+                    length,
+                    include_point_loads=not sec.mixed_elastic,
+                )
+                var moment_i = scratch.mixed_end_force[1] if sec.mixed_elastic else q[1]
+                var moment_j = scratch.mixed_end_force[2] if sec.mixed_elastic else q[2]
+                var normal = scratch.mixed_end_force[0] if sec.mixed_elastic else q[0]
+                var shear = (moment_i + moment_j) / length
+                return [
+                    -normal + fixed[3],
+                    shear + fixed[4],
+                    moment_i,
+                    normal,
+                    -shear + fixed[5],
+                    moment_j,
+                ]
             return force^
         var k_global: List[List[Float64]] = []
         if geom == GeomTransfTag.Linear:
@@ -2426,6 +2648,7 @@ def _disp_beam_column2d_element_force_global(
         num_int_pts,
         k_dummy,
         f_global,
+        record_committed=elem.thermal_beam,
     )
     return f_global^
 
@@ -2605,6 +2828,14 @@ def _force_beam_column2d_section_response_from_basic_state(
     if section_no < 1 or section_no > num_int_pts:
         abort("section recorder section index out of range")
     var ip = section_no - 1
+    if sections_by_id[elem.section].nd_fiber:
+        return nd_section_record(
+            fiber_section_defs[fiber_section_index_by_id[elem.section]].nd_section.value(),
+            elem_uniaxial_offsets[elem_index],
+            ip,
+            want_deformation,
+        )
+
     var i1 = elem.node_index_1
     var i2 = elem.node_index_2
     var node1 = nodes[i1]
@@ -2626,6 +2857,31 @@ def _force_beam_column2d_section_response_from_basic_state(
     var q1 = force_basic_q[q_offset + 1]
     var q2 = force_basic_q[q_offset + 2]
     var sec = sections_by_id[elem.section]
+    if sec.mixed_point_count != 0:
+        var history = read_mixed_beam_history(
+            force_basic_q,
+            q_offset + force_beam_column2d_fiber_state_count(num_int_pts),
+            3,
+            num_int_pts,
+        )
+        ref point = fiber_section_defs[fiber_section_index_by_id[elem.section]].mixed_points[ip]
+        var values = (
+            history.sections[ip]
+            .deformation.copy() if want_deformation else history.sections[ip]
+            .stress.copy()
+        )
+        if sec.elastic_force and point.shear_y > 0.0:
+            var xi = sec.mixed_quadrature.locations[
+                ip
+            ] if sec.mixed_quadrature.count != 0 else _beam_integration_xi_for_section(
+                elem.integration, num_int_pts, ip
+            )
+            var load = beam2d_section_load_response(
+                element_loads, elem_load_offsets, elem_load_pool, elem_index, load_scale, xi * L, L
+            )
+            var shear = (q1 + q2) / L + load[2]
+            values.append(shear / point.shear_y if want_deformation else shear)
+        return values^
     if sec.cbdi.enabled():
         var curvature = cbdi_elastic_curvature(
             L, sec.E * sec.I, elem.integration, num_int_pts, ip, q0, q1, q2
@@ -2646,11 +2902,21 @@ def _force_beam_column2d_section_response_from_basic_state(
         load_scale,
         xi * L,
         L,
+        include_point_loads=not sec.mixed_elastic,
     )
     var axial_force = q0 + load_response[0]
     var moment_z = (xi - 1.0) * q1 + xi * q2 + load_response[1]
+    if sec.mixed_geom_nonlinear:
+        moment_z += q0 * mixed_moment_lever(
+            xi,
+            force_basic_q[q_offset + 5],
+            force_basic_q[q_offset + 3],
+            force_basic_q[q_offset + 4],
+        )
     if sec.type == "ElasticSection2d" and (
-        sec.shear_rigidity_y != 0.0
+        sec.elastic_force
+        or sec.mixed_elastic
+        or sec.shear_rigidity_y != 0.0
         or sec.hinge_radau.is_defined()
         or elem.geom_tag == GeomTransfTag.Corotational
     ):
@@ -2803,6 +3069,13 @@ def _disp_beam_column2d_section_response(
     var elem_offset = elem_uniaxial_offsets[elem_index]
     var fibers_per_section = sec_def.fiber_count
     var ip_offset = elem_offset + ip * fibers_per_section
+    if elem.thermal_beam:
+        # OpenSees reports the resultants from the last accepted section update.
+        # Evaluating a new trial against the committed thermal modulus changes them.
+        var resultants = fiber_section2d_trial_resultants(
+            sec_def, ip_offset, eps0, kappa, committed=True
+        )
+        return [resultants[0] + load_response[0], resultants[1] + load_response[1]]
     var section_force = _fiber_section_force_from_offset(
         sec_def,
         fiber_section_cells,
@@ -2924,7 +3197,11 @@ def _beam_column3d_section_response(
                 elem_load_pool,
                 load_scale,
             )
-            var xi = _beam_integration_xi_for_section(elem.integration, num_int_pts, section_no - 1)
+            var xi = sec.mixed_quadrature.locations[
+                section_no - 1
+            ] if sec.mixed_quadrature.count > 0 else _beam_integration_xi_for_section(
+                elem.integration, num_int_pts, section_no - 1
+            )
             var q_offset = force_basic_offsets[elem_index]
             var q0 = force_basic_q[q_offset]
             var q1 = force_basic_q[q_offset + 1]
@@ -2943,6 +3220,44 @@ def _beam_column3d_section_response(
             var rot_i = (dx * u_elem[3] + dy * u_elem[4] + dz * u_elem[5]) / L
             var rot_j = (dx * u_elem[9] + dy * u_elem[10] + dz * u_elem[11]) / L
             var twist = (rot_j - rot_i) / L
+            if sec.elastic_force and sec.mixed_point_count != 0:
+                var history = read_mixed_beam_history(
+                    force_basic_q,
+                    q_offset + force_beam_column3d_fiber_state_count(num_int_pts),
+                    5,
+                    num_int_pts,
+                )
+                ref point = fiber_section3d_defs[sec_index].mixed_points[section_no - 1]
+                ref section = history.sections[section_no - 1]
+                var torsion = force_basic_q[kz_offset + num_int_pts + 5]
+                var torsion_value = (
+                    torsion / point.torsional_rigidity if want_deformation else torsion
+                )
+                var response = (
+                    section.deformation.copy() if want_deformation else section.stress.copy()
+                )
+                if point.shear_y > 0.0 or point.shear_z > 0.0:
+                    var load = beam3d_section_load_response(
+                        element_loads,
+                        elem_load_offsets,
+                        elem_load_pool,
+                        elem_index,
+                        load_scale,
+                        xi * L,
+                        L,
+                    )
+                    var shear_y = (q1 + q2) / L + load[3]
+                    var shear_z = (q3 + q4) / L - load[4]
+                    return [
+                        response[0],
+                        response[1],
+                        shear_y / point.shear_y if want_deformation else shear_y,
+                        response[2],
+                        shear_z / point.shear_z if want_deformation else shear_z,
+                        torsion_value,
+                    ]
+                response.append(torsion_value)
+                return response^
             if want_deformation:
                 return _expand_torsion_response(
                     sec,
@@ -2955,6 +3270,22 @@ def _beam_column3d_section_response(
                     ],
                     True,
                 )
+            if sec.mixed_fiber:
+                var history = read_mixed_beam_history(
+                    force_basic_q,
+                    q_offset + force_beam_column3d_fiber_state_count(num_int_pts),
+                    5,
+                    num_int_pts,
+                )
+                ref stress = history.sections[section_no - 1].stress
+                var torsional_rigidity = sec.beam_shear_modulus(elem.type_tag) * sec.J
+                if sec.mixed_point_count != 0:
+                    torsional_rigidity = (
+                        fiber_section3d_defs[sec_index]
+                        .mixed_points[section_no - 1]
+                        .torsional_rigidity
+                    )
+                return [stress[0], stress[1], stress[2], torsional_rigidity * twist]
             var load_response = beam3d_section_load_response(
                 element_loads,
                 elem_load_offsets,
@@ -3040,7 +3371,9 @@ def _beam_column3d_section_response(
     var shear_y = sec.shear_rigidity_y
     var shear_z = sec.shear_rigidity_z
     var has_shear = shear_y != 0.0 or shear_z != 0.0
-    if elem.type_tag == ElementTypeTag.ForceBeamColumn3d and (has_shear or elem.cbdi.enabled()):
+    if elem.type_tag == ElementTypeTag.ForceBeamColumn3d and (
+        sec.elastic_force or sec.mixed_elastic or has_shear or elem.cbdi.enabled()
+    ):
         var scratch = ForceBeamColumn3dScratch()
         var stiffness: List[List[Float64]] = []
         var force: List[Float64] = []
@@ -3076,14 +3409,21 @@ def _beam_column3d_section_response(
             elem.integration,
             num_int_pts,
             elem.cbdi,
+            sec.elastic_force,
+            sec.mixed_elastic,
+            sec.mixed_geom_nonlinear,
         )
-        var q = scratch.elastic_basic_force
+        var q = scratch.mixed_section_force if sec.mixed_elastic else scratch.elastic_basic_force
         var sp = beam3d_section_load_response(
             element_loads, elem_load_offsets, elem_load_pool, elem_index, load_scale, xi * L, L
         )
         var axial = q[0] + sp[0]
         var mz = (xi - 1.0) * q[1] + xi * q[2] + sp[2]
         var my = (xi - 1.0) * q[3] + xi * q[4] + sp[1]
+        if sec.mixed_geom_nonlinear:
+            ref g = scratch.mixed_geometry
+            mz += q[0] * mixed_moment_lever(xi, g[0], g[1], g[2])
+            my += q[0] * mixed_moment_lever(xi, g[0], g[3], g[4])
         if elem.cbdi.enabled():
             var mz_load: List[Float64] = []
             var my_load: List[Float64] = []
@@ -3130,7 +3470,7 @@ def _beam_column3d_section_response(
                 )
             )
         var vy = (q[1] + q[2]) / L + sp[3]
-        var vz = (q[3] + q[4]) / L + sp[4]
+        var vz = (q[3] + q[4]) / L + (-sp[4] if sec.elastic_force else sp[4])
         var torsion = q[5]
         if want_deformation:
             axial /= sec.E * sec.A
@@ -3244,7 +3584,28 @@ def _section_response_for_recorder(
     force_basic_counts: List[Int],
     mut force_basic_q: List[Float64],
     want_deformation: Bool,
+    coupled_sections: CoupledSectionCache,
 ) raises -> List[Float64]:
+    if coupled_sections.contains(elem_index):
+        if section_no != 1:
+            abort("zeroLengthSection has one section")
+        return coupled_sections.record(elem_index, want_deformation)
+    if elem.section >= 0 and sections_by_id[elem.section].nd_fiber:
+        if section_no < 1 or section_no > elem.num_int_pts:
+            abort("NDFiber section recorder index out of range")
+        if ndf == 3:
+            return nd_section_record(
+                fiber_section_defs[fiber_section_index_by_id[elem.section]].nd_section.value(),
+                elem_uniaxial_offsets[elem_index],
+                section_no - 1,
+                want_deformation,
+            )
+        return nd_section_record(
+            fiber_section3d_defs[fiber_section3d_index_by_id[elem.section]].nd_section.value(),
+            elem_uniaxial_offsets[elem_index],
+            section_no - 1,
+            want_deformation,
+        )
     if elem.type_tag == ElementTypeTag.ForceBeamColumn2d:
         return _force_beam_column2d_section_response(
             elem_index,
@@ -3410,6 +3771,184 @@ def _format_values_line(values: List[Float64]) -> String:
     return line
 
 
+def eval_zero_length_section2d(
+    sec: SectionInput,
+    section_id: Int,
+    uniaxial_defs: List[UniMaterialDef],
+    uniaxial_state_defs: List[Int],
+    mut uniaxial_states: List[UniMaterialState],
+    elem_uniaxial_state_ids: List[Int],
+    elem_offset: Int,
+    elem_state_count: Int,
+    fiber_section_index_by_id: List[Int],
+    mut fiber_section_defs: List[FiberSection2dDef],
+    delta_axial: Float64,
+    delta_shear_y: Float64,
+    delta_curv: Float64,
+) raises -> Tuple[Float64, Float64, Float64, Float64, Float64, Float64, Float64]:
+    var axial_force = 0.0
+    var shear_y = 0.0
+    var moment_z = 0.0
+    var k11 = 0.0
+    var k12 = 0.0
+    var k22 = 0.0
+    var k_vy = 0.0
+    if sec.type == "ElasticSection2d":
+        k11 = sec.E * sec.A
+        k22 = sec.E * sec.I
+        axial_force = k11 * delta_axial
+        moment_z = k22 * delta_curv
+    elif sec.type == "AggregatorSection2d":
+        (
+            axial_force,
+            shear_y,
+            moment_z,
+            k11,
+            k_vy,
+            k22,
+        ) = aggregator_section2d_set_trial_from_offset(
+            sec,
+            uniaxial_defs,
+            uniaxial_state_defs,
+            uniaxial_states,
+            elem_uniaxial_state_ids,
+            elem_offset,
+            elem_state_count,
+            delta_axial,
+            delta_shear_y,
+            delta_curv,
+        )
+    elif sec.type == "FiberSection2d":
+        var sec_index = fiber_section_index_by_id[section_id]
+        if sec_index < 0 or sec_index >= len(fiber_section_defs):
+            abort("zeroLengthSection fiber section not found")
+        ref sec_def = fiber_section_defs[sec_index]
+        if elem_state_count != sec_def.fiber_count:
+            abort("zeroLengthSection fiber state count mismatch")
+        if elem_offset < 0 or elem_offset + elem_state_count > len(elem_uniaxial_state_ids):
+            abort("zeroLengthSection fiber state range out of bounds")
+        var resp = fiber_section2d_set_trial_from_offset(
+            sec_def,
+            uniaxial_states,
+            elem_offset,
+            elem_state_count,
+            delta_axial,
+            delta_curv,
+        )
+        axial_force = resp.axial_force
+        moment_z = resp.moment_z
+        k11 = resp.k11
+        k12 = resp.k12
+        k22 = resp.k22
+    else:
+        abort("zeroLengthSection requires FiberSection2d, ElasticSection2d, or AggregatorSection2d")
+    return (axial_force, shear_y, moment_z, k11, k12, k22, k_vy)
+
+
+def eval_zero_length_section3d(
+    sec: SectionInput,
+    sec_id: Int,
+    uniaxial_defs: List[UniMaterialDef],
+    uniaxial_state_defs: List[Int],
+    mut uniaxial_states: List[UniMaterialState],
+    elem_uniaxial_state_ids: List[Int],
+    elem_offset: Int,
+    elem_state_count: Int,
+    fiber_section3d_index_by_id: List[Int],
+    mut fiber_section3d_defs: List[FiberSection3dDef],
+    delta_p: Float64,
+    delta_vy: Float64,
+    delta_vz: Float64,
+    delta_t: Float64,
+    delta_my: Float64,
+    delta_mz: Float64,
+    mut f_sec: List[Float64],
+    mut k_sec: List[Float64],
+) raises:
+    for i in range(6):
+        f_sec[i] = 0.0
+    for i in range(36):
+        k_sec[i] = 0.0
+    if sec.type == "ElasticSection3d":
+        var k_p = sec.E * sec.A
+        var k_t = sec.G * sec.J
+        var k_my = sec.E * sec.Iy
+        var k_mz = sec.E * sec.Iz
+        f_sec[0] = k_p * delta_p
+        f_sec[3] = k_t * delta_t
+        f_sec[4] = k_my * delta_my
+        f_sec[5] = k_mz * delta_mz
+        k_sec[0 * 6 + 0] = k_p
+        k_sec[3 * 6 + 3] = k_t
+        k_sec[4 * 6 + 4] = k_my
+        k_sec[5 * 6 + 5] = k_mz
+    elif sec.type == "AggregatorSection3d":
+        var resp = aggregator_section3d_set_trial_from_offset(
+            sec,
+            uniaxial_defs,
+            uniaxial_state_defs,
+            uniaxial_states,
+            elem_uniaxial_state_ids,
+            elem_offset,
+            elem_state_count,
+            delta_p,
+            delta_vy,
+            delta_vz,
+            delta_t,
+            delta_my,
+            delta_mz,
+        )
+        f_sec[0] = resp[0]
+        f_sec[1] = resp[1]
+        f_sec[2] = resp[2]
+        f_sec[3] = resp[3]
+        f_sec[4] = resp[4]
+        f_sec[5] = resp[5]
+        k_sec[0 * 6 + 0] = resp[6]
+        k_sec[1 * 6 + 1] = resp[7]
+        k_sec[2 * 6 + 2] = resp[8]
+        k_sec[3 * 6 + 3] = resp[9]
+        k_sec[4 * 6 + 4] = resp[10]
+        k_sec[5 * 6 + 5] = resp[11]
+    elif sec.type == "FiberSection3d":
+        var sec_index = fiber_section3d_index_by_id[sec_id]
+        if sec_index < 0 or sec_index >= len(fiber_section3d_defs):
+            abort("zeroLengthSection 3D fiber section not found")
+        ref sec_def = fiber_section3d_defs[sec_index]
+        if elem_state_count != sec_def.fiber_count:
+            abort("zeroLengthSection 3D fiber state count mismatch")
+        var resp = fiber_section3d_set_trial_from_offset(
+            sec_def,
+            uniaxial_states,
+            elem_offset,
+            elem_state_count,
+            delta_p,
+            delta_my,
+            delta_mz,
+        )
+        f_sec[0] = resp.axial_force
+        f_sec[4] = resp.moment_y
+        f_sec[5] = resp.moment_z
+        k_sec[0 * 6 + 0] = resp.k11
+        k_sec[0 * 6 + 4] = resp.k12
+        k_sec[0 * 6 + 5] = resp.k13
+        k_sec[4 * 6 + 0] = resp.k12
+        k_sec[4 * 6 + 4] = resp.k22
+        k_sec[4 * 6 + 5] = resp.k23
+        k_sec[5 * 6 + 0] = resp.k13
+        k_sec[5 * 6 + 4] = resp.k23
+        k_sec[5 * 6 + 5] = resp.k33
+        if sec.G > 0.0 and sec.J > 0.0:
+            var k_t = sec.G * sec.J
+            f_sec[3] = k_t * delta_t
+            k_sec[3 * 6 + 3] = k_t
+    else:
+        abort(
+            "zeroLengthSection (3D) requires FiberSection3d, ElasticSection3d, or"
+            " AggregatorSection3d"
+        )
+
+
 def _element_force_global_for_recorder(
     elem_index: Int,
     elem: ElementInput,
@@ -3503,6 +4042,121 @@ def _element_force_global_for_recorder(
     velocity: List[Float64] = List[Float64](),
     use_bilin_trial: Bool = False,
 ) raises -> List[Float64]:
+    if surface.coupled_sections.contains(elem_index):
+        ref entry = surface.coupled_sections.elements[
+            surface.coupled_sections.index_by_element[elem_index]
+        ]
+        return entry.evaluate(u, False).force.copy()
+    if elem.type_tag == ElementTypeTag.ZeroLengthSection:
+        var dofs = elem.dof_count // 2
+        var delta = List[Float64](capacity=dofs)
+        for i in range(dofs):
+            delta.append(u[_elem_dof(elem, dofs + i)] - u[_elem_dof(elem, i)])
+        ref section = sections_by_id[elem.section]
+        var offset = elem_uniaxial_offsets[elem_index]
+        var count = elem_uniaxial_counts[elem_index]
+        var force: List[Float64] = []
+        if dofs == 6:
+            force.resize(6, 0.0)
+            var tangent: List[Float64] = []
+            tangent.resize(36, 0.0)
+            eval_zero_length_section3d(
+                section,
+                elem.section,
+                uniaxial_defs,
+                uniaxial_state_defs,
+                uniaxial_states,
+                elem_uniaxial_state_ids,
+                offset,
+                count,
+                fiber_section3d_index_by_id,
+                fiber_section3d_defs,
+                delta[0],
+                delta[1],
+                delta[2],
+                delta[3],
+                delta[4],
+                delta[5],
+                force,
+                tangent,
+            )
+        else:
+            var result = eval_zero_length_section2d(
+                section,
+                elem.section,
+                uniaxial_defs,
+                uniaxial_state_defs,
+                uniaxial_states,
+                elem_uniaxial_state_ids,
+                offset,
+                count,
+                fiber_section_index_by_id,
+                fiber_section_defs,
+                delta[0],
+                delta[1],
+                delta[2],
+            )
+            force = [result[0], result[1], result[2]]
+        var global_force = List[Float64](capacity=2 * dofs)
+        for i in range(dofs):
+            global_force.append(-force[i])
+        for i in range(dofs):
+            global_force.append(force[i])
+        return global_force^
+    if elem.type_tag == ElementTypeTag.PML:
+        return surface.pml_elements[surface.pml_index[elem_index]].force(u, _elem_dof_map(elem), 0)
+    if elem.type_tag == ElementTypeTag.ASDAbsorbingBoundary:
+        ref entry = surface.asd_boundaries[surface.asd_boundary_index[elem_index]]
+        var displacement = BoundaryVector(fill=0.0)
+        for i in range(entry.dofs):
+            displacement[i] = u[_elem_dof(elem, entry.input_dof(i))]
+        var force = entry.resisting_force(displacement)
+        var response: List[Float64] = []
+        response.resize(entry.dofs, 0.0)
+        for i in range(entry.dofs):
+            response[entry.input_dof(i)] = force[i]
+        return response^
+    if elem.type_tag == ElementTypeTag.LysmerTriangle:
+        var displacement = LysmerTriangleVector(fill=0.0)
+        for i in range(9):
+            displacement[i] = u[_elem_dof(elem, i)]
+        return surface.lysmer_triangles[surface.lysmer_triangle_index[elem_index]].record(
+            displacement
+        )
+    if elem.type_tag == ElementTypeTag.ASDEmbeddedNode or elem.type_tag == ElementTypeTag.Tri31:
+        ref stiffness = surface.penalty_matrices[surface.penalty_matrix_index[elem_index]]
+        var size = elem.dof_count
+        var force = List[Float64](capacity=size)
+        for i in range(size):
+            var total = 0.0
+            for j in range(size):
+                total += stiffness[i * size + j] * u[_elem_dof(elem, j)]
+            force.append(total)
+        return force^
+    if elem.type_tag == ElementTypeTag.PileToe3D:
+        ref stiffness = surface.penalty_matrices[surface.penalty_matrix_index[elem_index]]
+        var reaction = List[Float64](capacity=6)
+        for i in range(6):
+            reaction.append(-stiffness[i * 6 + i] * u[_elem_dof(elem, i)])
+        return reaction^
+    if elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex:
+        return surface.committed_asd_contact_force(elem_index)
+    if (
+        elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+        or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
+    ):
+        var scratch: List[Float64] = []
+        return surface.evaluate_segment_contact(elem_index, u, False, scratch)
+    if (
+        elem.type_tag == ElementTypeTag.ZeroLengthContact2D
+        or elem.type_tag == ElementTypeTag.ZeroLengthContact3D
+    ):
+        var scratch: List[Float64] = []
+        var local_force = surface.evaluate_zero_length_contact(elem_index, u, False, scratch)
+        var force = List[Float64](capacity=elem.dof_count)
+        for i in range(elem.dof_count):
+            force.append(local_force[i])
+        return force^
     if elem.type_tag == ElementTypeTag.Continuum:
         return surface.continuum.resisting_force(elem_index, u)
     if elem.type_tag == ElementTypeTag.Shell and elem.type == "shell":
@@ -3517,8 +4171,18 @@ def _element_force_global_for_recorder(
             u,
             force=True,
         )
+    if elem.type_tag == ElementTypeTag.Shell:
+        return record_shell_resisting_force(
+            elem_index,
+            elem,
+            surface.shell,
+            layered_shell_sections,
+            uniaxial_defs,
+            uniaxial_states,
+            u,
+        )
     if elem.type_tag == ElementTypeTag.ElasticBeamColumn2d:
-        return _beam2d_element_force_global(
+        var force = _beam2d_element_force_global(
             elem_index,
             elem,
             nodes,
@@ -3530,9 +4194,12 @@ def _element_force_global_for_recorder(
             elem_load_pool,
             load_scale,
         )
+        add_frame_recorded_excitation(surface.frame_masses, elem_index, force)
+        return force^
     if (
         elem.type_tag == ElementTypeTag.ElasticBeamColumn3d
         and elem.geom_tag == GeomTransfTag.Corotational
+        and not sections_by_id[elem.section].timoshenko
     ):
         return _corotational_elastic_beam3d_force(
             elem_index,
@@ -3552,7 +4219,7 @@ def _element_force_global_for_recorder(
         or elem.type_tag == ElementTypeTag.ForceBeamColumn3d
         or elem.type_tag == ElementTypeTag.DispBeamColumn3d
     ):
-        return _beam_column3d_element_force_global(
+        var force = _beam_column3d_element_force_global(
             elem_index,
             elem,
             nodes,
@@ -3575,6 +4242,9 @@ def _element_force_global_for_recorder(
             elem_load_pool,
             load_scale,
         )
+        if elem.type_tag == ElementTypeTag.ElasticBeamColumn3d:
+            add_frame_recorded_excitation(surface.frame_masses, elem_index, force)
+        return force^
     if elem.type_tag == ElementTypeTag.ForceBeamColumn2d:
         return _force_beam_column2d_element_force_global(
             elem_index,
@@ -3657,6 +4327,31 @@ def _element_force_global_for_recorder(
             elem_uniaxial_state_ids,
             uniaxial_states,
         )
+    if elem.type_tag == ElementTypeTag.SFIMVLEM3D:
+        return sfi_mvlem_3d_recorded_force(
+            elem.wall3d[0],
+            elem.wall,
+            _gather_element_u(_elem_dof_map(elem), u),
+            elem_uniaxial_offsets[elem_index],
+            elem_uniaxial_state_ids,
+            uniaxial_states,
+        )
+    if elem.type_tag == ElementTypeTag.MVLEM3D:
+        var response = mvlem_3d_response(
+            elem.wall3d[0],
+            elem.wall,
+            _gather_element_u(_elem_dof_map(elem), u),
+            elem_uniaxial_offsets[elem_index],
+            elem_uniaxial_state_ids,
+            uniaxial_state_defs,
+            uniaxial_defs,
+            uniaxial_states,
+            False,
+            False,
+            False,
+            update_materials=False,
+        )
+        return response.force.copy()
     if elem.type_tag == ElementTypeTag.MVLEM:
         var response = mvlem_response(
             elem.wall,
@@ -3740,8 +4435,17 @@ def _element_local_force_for_recorder(
     force_basic_counts: List[Int],
     mut force_basic_q: List[Float64],
     mut frame3d: Frame3dAssemblyScratch,
+    surface: SurfaceAssemblyCache,
+    response: String = "",
     velocity: List[Float64] = List[Float64](),
 ) raises -> List[Float64]:
+    if elem.type_tag == ElementTypeTag.ZeroLengthContactASDimplex:
+        return surface.asd_contact_response(elem_index, response)
+    if (
+        elem.type_tag == ElementTypeTag.ZeroLengthContactNTS2D
+        or elem.type_tag == ElementTypeTag.ZeroLengthInterface2D
+    ):
+        return surface.segment_contact_response(elem_index, response, u)
     if elem.type_tag == ElementTypeTag.Bearing:
         var id = elem_uniaxial_state_ids[elem_uniaxial_offsets[elem_index]]
         ref history = uniaxial_states[id].bearing_history[0]
@@ -3788,7 +4492,10 @@ def _element_local_force_for_recorder(
     ):
         var f_global: List[Float64]
         if elem.type_tag == ElementTypeTag.ElasticBeamColumn2d:
-            if elem.geom_tag == GeomTransfTag.Corotational:
+            if (
+                sections_by_id[elem.section].timoshenko
+                or elem.geom_tag == GeomTransfTag.Corotational
+            ):
                 return _beam2d_element_force_global(
                     elem_index,
                     elem,
@@ -3840,7 +4547,14 @@ def _element_local_force_for_recorder(
                 elem_load_offsets,
                 elem_load_pool,
                 1.0,
+                local_elastic_force=sections_by_id[elem.section].elastic_force
+                or sections_by_id[elem.section].mixed_elastic,
             )
+            if (
+                sections_by_id[elem.section].elastic_force
+                or sections_by_id[elem.section].mixed_elastic
+            ):
+                return f_global^
         else:
             f_global = _disp_beam_column2d_element_force_global(
                 elem_index,
@@ -3864,6 +4578,7 @@ def _element_local_force_for_recorder(
     if (
         elem.type_tag == ElementTypeTag.ElasticBeamColumn3d
         and elem.geom_tag == GeomTransfTag.Corotational
+        and not sections_by_id[elem.section].timoshenko
     ):
         return _corotational_elastic_beam3d_force(
             elem_index,
@@ -3905,7 +4620,16 @@ def _element_local_force_for_recorder(
             elem_load_offsets,
             elem_load_pool,
             1.0,
+            local_elastic_force=sections_by_id[elem.section].elastic_force
+            or sections_by_id[elem.section].mixed_elastic
+            or sections_by_id[elem.section].mixed_fiber,
         )
+        if (
+            sections_by_id[elem.section].elastic_force
+            or sections_by_id[elem.section].mixed_elastic
+            or sections_by_id[elem.section].mixed_fiber
+        ):
+            return f_global^
         return _beam3d_force_global_to_local(
             elem, nodes[elem.node_index_1], nodes[elem.node_index_2], f_global
         )
@@ -4057,6 +4781,18 @@ def _element_deformation_for_recorder(
     var elem_ndm = 2
     if ndf >= 6 or nodes[elem.node_index_1].has_z or nodes[elem.node_index_2].has_z:
         elem_ndm = 3
+    if elem.type_tag == ElementTypeTag.Truss:
+        ref a = nodes[elem.node_index_1]
+        ref b = nodes[elem.node_index_2]
+        var reference = TrussVector(b.x - a.x, b.y - a.y, b.z - a.z, 0.0)
+        var relative = TrussVector(0.0)
+        for i in range(elem_ndm):
+            relative[i] = u[_elem_dof(elem, ndf + i)] - u[_elem_dof(elem, i)]
+        var length = sqrt((reference * reference).reduce_add())
+        if elem.type == "corotTruss":
+            var chord = CorotTrussChord(reference, relative)
+            return [chord.strain() * length]
+        return [(reference * relative).reduce_add() / length]
     if elem.type_tag == ElementTypeTag.ZeroLength:
         return _zero_length_deformation_for_recorder(
             elem_index,
@@ -4459,14 +5195,27 @@ def _refresh_sfi_reactions(
 ):
     for e in wall_indices:
         ref elem = elements[e]
-        var correction = sfi_mvlem_recorded_force(
-            elem.wall,
-            state_offsets[e],
-            state_ids,
-            states,
-            refresh_for_reaction=True,
-            assembled_after_commit=assembled_after_commit,
-        )
+        var correction: List[Float64]
+        if elem.type_tag == ElementTypeTag.SFIMVLEM3D:
+            correction = sfi_mvlem_3d_recorded_force(
+                elem.wall3d[0],
+                elem.wall,
+                [],
+                state_offsets[e],
+                state_ids,
+                states,
+                refresh_for_reaction=True,
+                assembled_after_commit=assembled_after_commit,
+            )
+        else:
+            correction = sfi_mvlem_recorded_force(
+                elem.wall,
+                state_offsets[e],
+                state_ids,
+                states,
+                refresh_for_reaction=True,
+                assembled_after_commit=assembled_after_commit,
+            )
         for j in range(elem.dof_count):
             internal_force[_elem_dof(elem, j)] += correction[j]
 
@@ -4487,15 +5236,65 @@ def _solid_response_for_recorder(
     state_offsets: List[Int],
     state_ids: List[Int],
 ) -> List[Float64]:
+    if recorder.type_tag == RecorderTypeTag.ContinuumResponse:
+        return surface.continuum.record_response(
+            index,
+            recorder.continuum_response,
+            recorder.stress_components if recorder.continuum_response
+            == "material" else recorder.integration_point,
+            recorder.continuum_material_response,
+            u,
+        )
+    if recorder.type_tag == RecorderTypeTag.ASDResponse:
+        if elem.type_tag != ElementTypeTag.ASDAbsorbingBoundary:
+            abort("ASD recorder requires an ASD absorbing boundary")
+        return [
+            surface.asd_boundaries[surface.asd_boundary_index[index]].response(
+                recorder.asd_response
+            )
+        ]
     if recorder.type_tag == RecorderTypeTag.SfiWallResponse:
-        if elem.type_tag != ElementTypeTag.SFIMVLEM:
-            abort("wall response recorder requires SFI_MVLEM")
-        if recorder.wall_response == "sheardef":
-            return [
-                sfi_mvlem_shear_deformation(elem.wall, _gather_element_u(_elem_dof_map(elem), u))
-            ]
-        if recorder.wall_response == "curvature":
-            return [(u[_elem_dof(elem, 5)] - u[_elem_dof(elem, 2)]) / elem.wall.height]
+        if elem.type_tag == ElementTypeTag.MVLEM3D:
+            return mvlem_3d_recorded_response(
+                elem.wall3d[0],
+                elem.wall,
+                _gather_element_u(_elem_dof_map(elem), u),
+                state_offsets[index],
+                state_ids,
+                uniaxial_states,
+                recorder.wall_response,
+            )
+        if elem.type_tag != ElementTypeTag.SFIMVLEM and elem.type_tag != ElementTypeTag.SFIMVLEM3D:
+            abort("wall response recorder requires an SFI_MVLEM element")
+        if elem.type_tag == ElementTypeTag.SFIMVLEM3D:
+            if recorder.wall_response == "sheardef":
+                return [
+                    sfi_mvlem_shear_deformation(
+                        elem.wall,
+                        sfi_mvlem_3d_in_plane(
+                            elem.wall3d[0], _gather_element_u(_elem_dof_map(elem), u)
+                        ),
+                    )
+                ]
+            if recorder.wall_response == "curvature":
+                return mvlem_3d_recorded_response(
+                    elem.wall3d[0],
+                    elem.wall,
+                    _gather_element_u(_elem_dof_map(elem), u),
+                    state_offsets[index],
+                    state_ids,
+                    uniaxial_states,
+                    "curvature",
+                )
+        else:
+            if recorder.wall_response == "sheardef":
+                return [
+                    sfi_mvlem_shear_deformation(
+                        elem.wall, _gather_element_u(_elem_dof_map(elem), u)
+                    )
+                ]
+            if recorder.wall_response == "curvature":
+                return [(u[_elem_dof(elem, 5)] - u[_elem_dof(elem, 2)]) / elem.wall.height]
         var panel = recorder.integration_point
         if panel < 0 or panel >= len(elem.wall.fibers):
             abort("SFI_MVLEM recorder panel index out of range")
@@ -4507,7 +5306,7 @@ def _solid_response_for_recorder(
     var stress = recorder.type_tag == RecorderTypeTag.QuadStress
     var want_state = recorder.type_tag == RecorderTypeTag.QuadState
     if elem.type_tag == ElementTypeTag.Shell and not want_state:
-        return surface.shell.record_mitc4(
+        var values = surface.shell.record_mitc4(
             index,
             elem,
             nodes,
@@ -4517,15 +5316,45 @@ def _solid_response_for_recorder(
             uniaxial_states,
             u,
             recorder.integration_point,
-            stress,
+            stress and recorder.shell_fiber == 0,
         )
+        if recorder.shell_fiber > 0:
+            if recorder.integration_point < 0:
+                abort("shell fiber recorder requires a section integration point")
+            return surface.shell.record_fiber(
+                index,
+                sections[elem.section],
+                layered_shell_sections,
+                uniaxial_states,
+                values,
+                recorder.integration_point,
+                recorder.shell_fiber - 1,
+                stress,
+            )
+        return values^
     if recorder.integration_point < 0:
         abort("solid material recorder requires a positive integration point")
+    if want_state and recorder.material_response.byte_length() > 0:
+        return surface.continuum.asd_response(
+            index,
+            recorder.integration_point,
+            recorder.material_response,
+            recorder.material_response_average,
+            [
+                recorder.material_response_args[0],
+                recorder.material_response_args[1],
+                recorder.material_response_args[2],
+            ],
+        )
+    var components = recorder.stress_components
+    if elem.type == "bbarQuad" and not want_state:
+        # OpenSees records the four-component AxiSymmetric2D material copy.
+        components = min(components, 4) if components > 0 else 4
     return surface.record_quad(
         index,
         recorder.integration_point,
         stress,
-        recorder.stress_components,
+        components,
         dof_offset,
         dof_pool,
         u,

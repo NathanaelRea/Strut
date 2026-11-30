@@ -5,6 +5,8 @@ import math
 import re
 from pathlib import Path
 
+from beam_quadrature import CUSTOM_BEAM_RULES
+
 
 def _constraints_to_fix(ndf, constraints):
     if constraints is None:
@@ -123,14 +125,19 @@ _BEAM_INTEGRATION_MIN_POINTS = {
     "Lobatto": 2,
     "Legendre": 1,
     "Radau": 1,
+    "Trapezoidal": 2,
+    "NewtonCotes": 2,
+    "CompositeSimpson": 3,
 }
 
 
 def _validate_beam_integration(elem_type, integration, num_int_pts):
     if integration not in _BEAM_INTEGRATION_MIN_POINTS:
-        raise ValueError(
-            f"{elem_type} supports integration Lobatto, Legendre, or Radau"
-        )
+        raise ValueError(f"{elem_type} has an unsupported beam integration rule")
+    if integration == "NewtonCotes" and num_int_pts > 10:
+        raise ValueError("NewtonCotes requires at most 10 points")
+    if integration == "CompositeSimpson" and num_int_pts % 2 == 0:
+        raise ValueError("CompositeSimpson requires an odd point count")
     min_points = _BEAM_INTEGRATION_MIN_POINTS[integration]
     if num_int_pts < min_points:
         raise ValueError(
@@ -370,17 +377,26 @@ def _load_path_time_series_values(ts, case_dir: Path, case_data: dict):
 def _material_dependency_ids(material):
     mat_type = material.get("type")
     params = material.get("params", {})
+    if material.get("type") == "FluidSolidPorous":
+        return [params["material"]]
     if mat_type in {"Parallel", "Series"}:
         return params["materials"]
     if mat_type in {
         "Fatigue",
         "MinMax",
         "TensionOnly",
+        "Damper",
+        "DamperMaterial",
         "InitStrainMaterial",
         "InitStressMaterial",
+        "PlaneStress",
+        "BeamFiber",
+        "BeamFiber2d",
         "PlateFiber",
         "PlateFromPlaneStress",
         "PlateRebar",
+        "FluidSolidPorous",
+        "InitialStateAnalysisWrapper",
     }:
         dep_id = params.get("material")
         if isinstance(dep_id, int):
@@ -441,6 +457,8 @@ def _emit_time_series(f, ts, case_dir: Path, case_data: dict):
         else:
             raise ValueError("Path time_series requires dt or time")
         line += f"-values {{{_format_list(values)}}} -factor {factor}"
+        if "start_time" in ts:
+            line += f" -startTime {ts['start_time']}"
         if ts.get("use_last", False):
             line += " -useLast"
         f.write(line + "\n")
@@ -479,12 +497,14 @@ def _emit_damping(f, damping):
     if "beta" not in damping:
         raise ValueError("SecStif damping requires beta")
     line = f"damping SecStif {damping_tag} {damping['beta']}"
-    if "activateTime" in damping:
-        line += f" -activateTime {damping['activateTime']}"
-    if "deactivateTime" in damping:
-        line += f" -deactivateTime {damping['deactivateTime']}"
-    if "factor" in damping:
-        line += f" -factor {damping['factor']}"
+    for flag, field in (
+        ("activateTime", "activate_time"),
+        ("deactivateTime", "deactivate_time"),
+        ("factor", "factor_time_series"),
+    ):
+        value = damping.get(flag, damping.get(field))
+        if value is not None:
+            line += f" -{flag} {value}"
     f.write(line + "\n")
 
 
@@ -531,9 +551,34 @@ def _emit_rayleigh(f, rayleigh):
         )
 
 
+def _emit_plain_nodal_loads(f, loads, nodes, ndm, ndf, builder_ndf):
+    loads_by_node = {}
+    for load in loads:
+        node_id = load["node"]
+        node_ndf = nodes[node_id].get("ndf", ndf)
+        values = loads_by_node.setdefault(node_id, [0.0] * node_ndf)
+        dof = load["dof"]
+        if not 1 <= dof <= node_ndf:
+            raise ValueError(f"load dof {dof} out of range 1..{node_ndf}")
+        values[dof - 1] += load["value"]
+    for node_id, values in loads_by_node.items():
+        if len(values) != builder_ndf:
+            f.write(f"  model BasicBuilder -ndm {ndm} -ndf {len(values)}\n")
+        f.write(f"  load {node_id} {_format_list(values)}\n")
+        if len(values) != builder_ndf:
+            f.write(f"  model BasicBuilder -ndm {ndm} -ndf {builder_ndf}\n")
+
+
 def _emit_element_load(f, elem_load, ndm):
     elem_id = _require_field(elem_load, "element")
     load_type = _require_field(elem_load, "type")
+
+    if load_type == "selfWeight":
+        factors = [elem_load.get("factor_x", 0.0), elem_load.get("factor_y", 0.0)]
+        if "factor_z" in elem_load:
+            factors.append(elem_load["factor_z"])
+        f.write(f"  eleLoad -ele {elem_id} -type -selfWeight {_format_list(factors)}\n")
+        return
 
     if load_type == "beamThermal":
         pairs = zip(elem_load["temperatures"], elem_load["locations"], strict=True)
@@ -967,7 +1012,16 @@ def _static_nonlinear_displacement_control_post_lines(
     return lines
 
 
-def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
+def _emit_recorders(
+    f,
+    recorders,
+    node_by_id,
+    ndf,
+    direct_material_recorders,
+    ssp_quad_tags,
+    shell_section_recorder_tags,
+    wall3d_tags,
+):
     for rec in recorders:
         rec_type = rec["type"]
         # Direct Tcl imports emit canonical recorder files with values only.
@@ -986,16 +1040,20 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
                 f.write(
                     f"recorder Node {precision_flag}-file {filename} {sampling}-node {node_id} -dof {' '.join(str(d) for d in dofs)} disp\n"
                 )
-        elif rec_type == "node_acceleration":
+        elif rec_type in {"node_acceleration", "node_velocity"}:
             dofs = rec["dofs"]
-            output = rec.get("output", "node_accel")
+            acceleration = rec_type == "node_acceleration"
+            output = rec.get(
+                "output", "node_accel" if acceleration else "node_velocity"
+            )
+            response = "accel" if acceleration else "vel"
             time_series_flag = ""
             if "time_series" in rec:
                 time_series_flag = f"-timeSeries {int(rec['time_series'])} "
             for node_id in rec["nodes"]:
                 filename = f"{output}_node{node_id}.out"
                 f.write(
-                    f"recorder Node {precision_flag}-file {filename} {sampling}{time_series_flag}-node {node_id} -dof {' '.join(str(d) for d in dofs)} accel\n"
+                    f"recorder Node {precision_flag}-file {filename} {time_flag}{sampling}{time_series_flag}-node {node_id} -dof {' '.join(str(d) for d in dofs)} {response}\n"
                 )
         elif rec_type == "element_force":
             output = rec.get("output", "element_force")
@@ -1004,35 +1062,76 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
                 dof_flag = f"-dof {' '.join(str(d) for d in rec['dofs'])} "
             for elem_id in rec["elements"]:
                 filename = f"{output}_ele{elem_id}.out"
+                response = "forceG" if elem_id in wall3d_tags else "force"
                 f.write(
-                    f"recorder Element {precision_flag}-file {filename} {sampling}-ele {elem_id} {dof_flag}force\n"
+                    f"recorder Element {precision_flag}-file {filename} {sampling}-ele {elem_id} {dof_flag}{response}\n"
                 )
-        elif rec_type in {"quad_stress", "quad_strain", "quad_state"}:
+        elif rec_type in {"quad_stress", "quad_strain", "quad_state", "quad_pressure"}:
             output = rec.get("output", rec_type)
             point = rec.get("integration_point", 1)
-            response = rec_type.removeprefix("quad_")
+            response = rec.get("response", rec_type.removeprefix("quad_"))
             suffix = (
                 f" {rec['stress_components']}" if "stress_components" in rec else ""
             )
+            if rec.get("average"):
+                suffix = " -avg"
+            if rec.get("response_args"):
+                prefix = (
+                    " -lchRef" if response in {"crackStrain", "crushStrain"} else ""
+                )
+                suffix = prefix + " " + " ".join(map(str, rec["response_args"]))
             for elem_id in rec["elements"]:
                 filename = f"{output}_ele{elem_id}.out"
                 material_prefix = (
-                    "" if elem_id in ssp_quad_tags else f"material {point} "
+                    "" if elem_id in direct_material_recorders else f"material {point} "
                 )
                 command = f"{material_prefix}{response}{suffix}"
-                if elem_id in mitc4_tags and point == 0:
+                if (
+                    ssp_quad_tags.get(elem_id) == "SSPquadUP"
+                    and response == "stress"
+                    and point == 1
+                    and suffix == " 3"
+                ):
+                    command = "stress2D3"
+                if rec.get("shell_fiber"):
+                    command = f"section {point} fiber {rec['shell_fiber']} {response}"
+                elif elem_id in shell_section_recorder_tags and point == 0:
                     command = "stresses" if response == "stress" else "strains"
-                elif elem_id in mitc4_tags:
+                elif elem_id in shell_section_recorder_tags:
                     response_name = "forces" if response == "stress" else "deformations"
                     command = f"section {point} {response_name}"
                 f.write(
                     f"recorder Element {precision_flag}-file {filename} {sampling}"
                     f"-ele {elem_id} {command}\n"
                 )
-        elif rec_type == "sfi_wall_response":
+        elif rec_type == "continuum_response":
+            output = rec.get("output", "continuum_response")
+            response = rec["response"]
+            if "material_response" in rec:
+                if response == "spring":
+                    response += " " + str(rec["component"])
+                response += " " + rec["material_response"]
+                if rec["response"] == "material" and "stress_components" in rec:
+                    response += " " + str(rec["stress_components"])
+            for elem_id in rec["elements"]:
+                f.write(
+                    f"recorder Element {precision_flag}-file {output}_ele{elem_id}.out "
+                    f"{sampling}-ele {elem_id} {response}\n"
+                )
+        elif rec_type == "asd_response":
+            output = rec.get("output", rec_type)
+            for elem_id in rec["elements"]:
+                f.write(
+                    f"recorder Element {precision_flag}-file {output}_ele{elem_id}.out "
+                    f"{sampling}-ele {elem_id} {rec['response']}\n"
+                )
+        elif rec_type in {"sfi_wall_response", "mvlem_wall_response"}:
             output = rec.get("output", rec_type)
             response = rec["response"]
-            if response not in {"sheardef", "curvature"}:
+            if rec_type == "sfi_wall_response" and response not in {
+                "sheardef",
+                "curvature",
+            }:
                 response = {
                     "strain_stress_steelx": "strain_stress_steelX",
                     "strain_stress_steely": "strain_stress_steelY",
@@ -1050,9 +1149,14 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
                 dof_flag = f"-dof {' '.join(str(d) for d in rec['dofs'])} "
             for elem_id in rec["elements"]:
                 filename = f"{output}_ele{elem_id}.out"
-                f.write(
-                    f"recorder Element -file {filename} -ele {elem_id} {dof_flag}localForce\n"
-                )
+                if "response" in rec:
+                    f.write(
+                        f"recorder Element {precision_flag}-file {filename} {sampling}-ele {elem_id} {dof_flag}{rec['response']}\n"
+                    )
+                else:
+                    f.write(
+                        f"recorder Element -file {filename} -ele {elem_id} {dof_flag}localForce\n"
+                    )
         elif rec_type == "element_basic_force":
             output = rec.get("output", "element_basic_force")
             dof_flag = ""
@@ -1098,8 +1202,9 @@ def _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags):
             output = rec.get("output", "envelope_element_force")
             for elem_id in rec["elements"]:
                 filename = f"{output}_ele{elem_id}.out"
+                response = "forcesG" if elem_id in wall3d_tags else "forces"
                 f.write(
-                    f"recorder EnvelopeElement {time_flag}-file {filename} -ele {elem_id} forces\n"
+                    f"recorder EnvelopeElement {time_flag}-file {filename} -ele {elem_id} {response}\n"
                 )
         elif rec_type == "envelope_element_local_force":
             output = rec.get("output", "envelope_element_local_force")
@@ -1172,13 +1277,62 @@ def main():
 
     nodes = _require_field(data, "nodes")
     elements = _require_field(data, "elements")
-    mitc4_tags = {element["id"] for element in elements if element["type"] == "shell"}
+    wall3d_tags = {
+        element["id"] for element in elements if element["type"] == "MVLEM_3D"
+    }
+    shell_section_recorder_tags = {
+        element["id"]
+        for element in elements
+        if element["type"]
+        in {
+            "shell",
+            "ShellMITC9",
+            "ShellDKGT",
+            "ShellDKGQ",
+            "ShellNLDKGT",
+            "ShellNLDKGQ",
+            "ASDShellT3",
+            "ASDShellQ4",
+        }
+    }
+    direct_material_recorders = {
+        element["id"]
+        for element in elements
+        if element["type"] in {"SSPquad", "SSPbrick", "SSPbrickUP", "SSPquadUP"}
+    }
     ssp_quad_tags = {
-        element["id"] for element in elements if element["type"] == "SSPquad"
+        element["id"]: element["type"]
+        for element in elements
+        if element["type"] in {"SSPquad", "SSPquadUP"}
+    }
+    parameterized_quad_up_tags = {
+        element["id"]
+        for element in elements
+        if element["type"] in {"SSPquadUP", "bbarQuadUP"}
+    }
+    brick_up_tags = {
+        element["id"]
+        for element in elements
+        if element["type"] in {"brickUP", "bbarBrickUP", "20_8_BrickUP"}
     }
     sections = {sec["id"]: sec for sec in data.get("sections", [])}
     materials = {mat["id"]: mat for mat in data.get("materials", [])}
+    porous_atmospheric = next(
+        (
+            mat.get("params", {}).get("atmPressure", 101.0)
+            for mat in reversed(materials.values())
+            if mat["type"] == "FluidSolidPorous"
+        ),
+        101.0,
+    )
     node_by_id = {node["id"]: node for node in nodes}
+    # The OpenSees quad factory and the load command consult the builder's
+    # default width. Explicit node widths retain the auxiliary PML DOFs.
+    builder_ndf = ndf
+    if any(elem["type"].startswith("PML") for elem in elements) and any(
+        node.get("ndf", ndf) == ndm for node in nodes
+    ):
+        builder_ndf = ndm
 
     recorders = data.get("recorders", [])
 
@@ -1187,12 +1341,12 @@ def main():
 
     with tcl_path.open("w", encoding="utf-8") as f:
         _write_header(f)
-        f.write(f"model BasicBuilder -ndm {ndm} -ndf {ndf}\n")
+        f.write(f"model BasicBuilder -ndm {ndm} -ndf {builder_ndf}\n")
 
         for node in nodes:
             node_id = node["id"]
             node_ndf = node.get("ndf", ndf)
-            ndf_option = f" -ndf {node_ndf}" if node_ndf != ndf else ""
+            ndf_option = f" -ndf {node_ndf}" if node_ndf != builder_ndf else ""
             if ndm == 1:
                 f.write(f"node {node_id} {node['x']}{ndf_option}\n")
             elif ndm == 2:
@@ -1250,14 +1404,39 @@ def main():
                 node_id = entry["node"]
                 dof = entry["dof"]
                 value = entry["value"]
-                if dof < 1 or dof > ndf:
-                    raise ValueError(f"mass dof {dof} out of range 1..{ndf}")
-                vec = mass_map.setdefault(node_id, [0.0] * ndf)
+                node_ndf = node_by_id.get(node_id, {}).get("ndf", ndf)
+                if not 1 <= dof <= node_ndf:
+                    raise ValueError(f"mass dof {dof} out of range 1..{node_ndf}")
+                vec = mass_map.setdefault(node_id, [0.0] * node_ndf)
                 vec[dof - 1] += value
             for node_id, vec in mass_map.items():
                 if node_id not in node_by_id:
                     raise ValueError(f"mass node {node_id} not found")
                 f.write(f"mass {node_id} {' '.join(str(v) for v in vec)}\n")
+
+        ts_list = _normalize_time_series(data.get("time_series"))
+        effective_stress_tags = {
+            mat["params"]["timeSeries"]
+            for mat in materials.values()
+            if mat["type"] in {"PyLiq1", "TzLiq1"} and "timeSeries" in mat["params"]
+        }
+        early_ts_tags = set()
+        if effective_stress_tags:
+            analysis_cfg = data.get("analysis", {})
+            material_series = ts_list + [
+                ts
+                for stage in analysis_cfg.get("stages", [])
+                for ts in _normalize_time_series(stage.get("time_series"))
+            ]
+            for ts in material_series:
+                tag = ts["tag"]
+                if tag in effective_stress_tags and tag not in early_ts_tags:
+                    _emit_time_series(f, ts, case_dir, data)
+                    early_ts_tags.add(tag)
+            if effective_stress_tags - early_ts_tags:
+                raise ValueError(
+                    "liquefied spring effective stress time series was not found"
+                )
 
         # Materials (Elastic/Steel01/Steel02/Concrete01/Concrete02 uniaxial or ElasticIsotropic)
         for mat in _ordered_materials(materials):
@@ -1437,6 +1616,111 @@ def main():
                     str(values[24]),
                 ]
                 f.write(f"uniaxialMaterial Steel4 {mat['id']} {' '.join(tokens)}\n")
+            elif mat["type"] == "BilinearOilDamper":
+                values = [params["K"], params["C"]]
+                numerical = {"NM": 1, "RelTol": 1e-6, "AbsTol": 1e-10, "MaxHalf": 15}
+                if params.keys() & ({"Fr", "p", "LGap"} | numerical.keys()):
+                    values.extend((params.get("Fr", 1.0), params.get("p", 1.0)))
+                if "LGap" in params or params.keys() & numerical.keys():
+                    values.append(params.get("LGap", 0.0))
+                if params.keys() & numerical.keys():
+                    values.extend(
+                        params.get(key, default) for key, default in numerical.items()
+                    )
+                f.write(
+                    f"uniaxialMaterial BilinearOilDamper {mat['id']} {_format_list(values)}\n"
+                )
+            elif mat["type"] in {"Maxwell", "MaxwellMaterial"}:
+                values = [params[key] for key in ("K", "C", "alpha", "L")]
+                option = " -returnD" if params.get("returnD") else ""
+                f.write(
+                    f"uniaxialMaterial Maxwell {mat['id']} {_format_list(values)}{option}\n"
+                )
+            elif mat["type"] in {"Hertzdamp", "HertzDamp"}:
+                values = [params[key] for key in ("Kh", "xiNorm", "gap")]
+                if "n" in params:
+                    values.append(params["n"])
+                f.write(
+                    f"uniaxialMaterial Hertzdamp {mat['id']} {_format_list(values)}\n"
+                )
+            elif mat["type"] == "CoulombDamper":
+                values = [params["Tangent"], params["FrictionForce"]]
+                options = [
+                    f"-{key} {params[key]}"
+                    for key in ("tol", "numFlipped")
+                    if key in params
+                ]
+                method = params.get("method", 1)
+                if method == 3:
+                    options.append(
+                        f"-dampOutTangent {params.get('dampOutTangent', 1.0)}"
+                    )
+                elif method == 2:
+                    options.append("-reduceFc")
+                suffix = " " + " ".join(options) if options else ""
+                f.write(
+                    f"uniaxialMaterial CoulombDamper {mat['id']} {_format_list(values)}{suffix}\n"
+                )
+            elif mat["type"] in {"Damper", "DamperMaterial"}:
+                f.write(f"uniaxialMaterial Damper {mat['id']} {params['material']}\n")
+            elif mat["type"] == "ViscoelasticGap":
+                values = [params[key] for key in ("K", "C", "gap")]
+                f.write(
+                    f"uniaxialMaterial ViscoelasticGap {mat['id']} {_format_list(values)}\n"
+                )
+            elif mat["type"] == "BarSlip":
+                tokens = [
+                    *map(str, params["values"]),
+                    params["bond"],
+                    params["location"],
+                ]
+                if "unit" in params:
+                    tokens.extend((params.get("damage", "damage1"), params["unit"]))
+                f.write(f"uniaxialMaterial BarSlip {mat['id']} {' '.join(tokens)}\n")
+            elif mat["type"] == "Concrete07":
+                keys = ("fpc", "epsc0", "Ec", "fpt", "epst0", "xcrp", "xcrn", "r")
+                values = [params[key] for key in keys]
+                f.write(
+                    f"uniaxialMaterial Concrete07 {mat['id']} {_format_list(values)}\n"
+                )
+            elif mat["type"] == "ConfinedConcrete01":
+                args = params["args"]
+                tokens = " ".join(
+                    str(int(value))
+                    if i and args[i - 1] == "-maxNumIter"
+                    else str(value)
+                    for i, value in enumerate(args)
+                )
+                f.write(f"uniaxialMaterial ConfinedConcrete01 {mat['id']} {tokens}\n")
+            elif mat["type"] == "SteelBRB":
+                keys = (
+                    "E",
+                    "sigmaY0",
+                    "sigmaY_T",
+                    "alpha_T",
+                    "beta_T",
+                    "delta_T",
+                    "sigmaY_C",
+                    "alpha_C",
+                    "beta_C",
+                    "delta_C",
+                )
+                values = [params[key] for key in keys]
+                if "Tol" in params:
+                    values.append(params["Tol"])
+                f.write(
+                    f"uniaxialMaterial SteelBRB {mat['id']} {_format_list(values)}\n"
+                )
+            elif mat["type"] == "SteelMP":
+                values = [params[key] for key in ("Fy", "E0", "b")]
+                optional = {"R0": 20.0, "cR1": 18.5, "cR2": 0.15, "a1": 0.0, "a2": 0.0}
+                if optional.keys() & params.keys():
+                    values.extend(
+                        params.get(key, default) for key, default in optional.items()
+                    )
+                f.write(
+                    f"uniaxialMaterial SteelMP {mat['id']} {_format_list(values)}\n"
+                )
             elif mat["type"] == "BoucWen":
                 keys = (
                     "alpha",
@@ -1510,10 +1794,56 @@ def main():
                 fy = params["Fy"]
                 E0 = params["E0"]
                 b = params["b"]
-                f.write(f"uniaxialMaterial {mat['type']} {mat['id']} {fy} {E0} {b}\n")
-            elif mat["type"] in {"PySimple1", "TzSimple1", "QzSimple1"}:
+                iso = ("a1", "a2", "a3", "a4")
+                suffix = ""
+                if mat["type"] == "Steel01" and any(name in params for name in iso):
+                    suffix = " " + " ".join(
+                        str(params.get(name, default))
+                        for name, default in zip(iso, (0.0, 1.0, 0.0, 1.0))
+                    )
+                f.write(
+                    f"uniaxialMaterial {mat['type']} {mat['id']} {fy} {E0} {b}{suffix}\n"
+                )
+            elif mat["type"] == "TzSandCPT":
+                values = [
+                    params[name]
+                    for name in ("qc", "sigma", "D", "t", "h", "dz", "dcpt", "pa")
+                ]
+                if "delta_f" in params:
+                    values.append(params["delta_f"])
+                f.write(
+                    f"uniaxialMaterial TzSandCPT {mat['id']} {' '.join(map(str, values))}\n"
+                )
+            elif mat["type"] == "QbSandCPT":
+                values = [params[name] for name in ("qp", "D", "t", "dcpt")]
+                f.write(
+                    f"uniaxialMaterial QbSandCPT {mat['id']} {' '.join(map(str, values))}\n"
+                )
+            elif mat["type"] in {"PyLiq1", "TzLiq1"}:
+                names = (
+                    ("soilType", "pult", "y50", "Cd", "c", "pRes")
+                    if mat["type"] == "PyLiq1"
+                    else ("tzType", "tult", "z50", "c")
+                )
+                values = [params[name] for name in names]
+                if "timeSeries" in params:
+                    values.extend(("-timeSeries", params["timeSeries"]))
+                else:
+                    values.extend((params["solidElem1"], params["solidElem2"]))
+                f.write(
+                    f"uniaxialMaterial {mat['type']} {mat['id']} {' '.join(map(str, values))}\n"
+                )
+            elif mat["type"] == "PySimple3":
+                values = [params[name] for name in ("pult", "pyield", "ke", "C")]
+                if "dashpot" in params:
+                    values.append(params["dashpot"])
+                f.write(
+                    f"uniaxialMaterial PySimple3 {mat['id']} {' '.join(map(str, values))}\n"
+                )
+            elif mat["type"] in {"PySimple1", "PySimple2", "TzSimple1", "QzSimple1"}:
                 required, optional = {
                     "PySimple1": (("soilType", "pult", "y50", "Cd"), ("c",)),
+                    "PySimple2": (("soilType", "pult", "y50", "Cd"), ("c",)),
                     "TzSimple1": (("tzType", "tult", "z50"), ("c",)),
                     "QzSimple1": (("qzType", "qult", "z50"), ("suction", "c")),
                 }[mat["type"]]
@@ -1647,7 +1977,14 @@ def main():
                     f.write(
                         f"uniaxialMaterial Concrete02 {mat['id']} {fpc} {epsc0} {fpcu} {epscu}\n"
                     )
-            elif mat["type"] in {"Bilin", "Hysteretic", "ModIMKPeakOriented"}:
+            elif mat["type"] in {
+                "Bilin",
+                "Steel02Fatigue",
+                "Bilin02",
+                "Hysteretic",
+                "ModIMKPinching",
+                "ModIMKPeakOriented",
+            }:
                 values = " ".join(map(str, params["values"]))
                 f.write(f"uniaxialMaterial {mat['type']} {mat['id']} {values}\n")
             elif mat["type"] == "Fatigue":
@@ -1658,6 +1995,12 @@ def main():
                 )
                 f.write(
                     f"uniaxialMaterial Fatigue {mat['id']} {params['material']}{options}\n"
+                )
+            elif mat["type"] == "Viscous":
+                min_vel = f" {params['minVel']}" if "minVel" in params else ""
+                f.write(
+                    f"uniaxialMaterial Viscous {mat['id']} {params['C']} "
+                    f"{params.get('alpha', 1.0)}{min_vel}\n"
                 )
             elif mat["type"] == "ViscousDamper":
                 K = params["K"]
@@ -1681,11 +2024,358 @@ def main():
                     f.write(
                         f"uniaxialMaterial ViscousDamper {mat['id']} {K} {C} {alpha}\n"
                     )
+            elif mat["type"] == "InitialStateAnalysisWrapper":
+                f.write(
+                    f"nDMaterial InitialStateAnalysisWrapper {mat['id']} "
+                    f"{params['material']} {params.get('nd', 2)}\n"
+                )
+            elif mat["type"] in {
+                "PressureDependMultiYield",
+                "PressureDependMultiYield02",
+            }:
+                variant_02 = mat["type"].endswith("02")
+                prefix = (
+                    ("nd", 2),
+                    ("rho", 0.0),
+                    ("G", 0.0),
+                    ("K", 0.0),
+                    ("friction_angle", 0.0),
+                    ("peak_shear_strain", 0.0),
+                    ("reference_pressure", 100.0),
+                    ("pressure_exponent", 0.0),
+                    ("phase_angle", 0.0),
+                    ("contraction", 0.0),
+                )
+                if variant_02:
+                    prefix += (
+                        ("contraction3", 0.0),
+                        ("dilate1", 0.0),
+                        ("dilate3", 0.0),
+                    )
+                    suffix = (
+                        ("contraction2", 5.0),
+                        ("dilate2", 3.0),
+                        ("liquefy1", 1.0),
+                        ("liquefy2", 0.0),
+                    )
+                else:
+                    prefix += (
+                        ("dilate1", 0.0),
+                        ("dilate2", 0.0),
+                        ("liquefy_pressure", 0.0),
+                        ("liquefy_size", 0.0),
+                        ("liquefy_translation", 0.0),
+                    )
+                    suffix = ()
+                suffix += (
+                    ("void_ratio", 0.6),
+                    ("vol_limit1", 0.9),
+                    ("vol_limit2", 0.02),
+                    ("vol_limit3", 0.7),
+                    ("atmospheric_pressure", 101.0),
+                    ("cohesion", 0.1 if variant_02 else 0.3),
+                    ("hv", 0.0),
+                    ("pv", 1.0),
+                )
+                values = [params.get(key, default) for key, default in prefix]
+                curve = params.get("reduction_curve", [])
+                if len(curve) % 2:
+                    raise ValueError("soil reduction curves require pairs of values")
+                values.append(
+                    -(len(curve) // 2) if curve else params.get("yield_surfaces", 20)
+                )
+                values.extend(curve)
+                values.extend(params.get(key, default) for key, default in suffix)
+                f.write(
+                    f"nDMaterial {mat['type']} {mat['id']} {_format_list(values)}\n"
+                )
+            elif mat["type"] == "FluidSolidPorous":
+                values = [params[name] for name in ("nd", "material", "bulkModulus")]
+                if "atmPressure" in params:
+                    values.append(params["atmPressure"])
+                f.write(
+                    f"nDMaterial FluidSolidPorous {mat['id']} {' '.join(map(str, values))}\n"
+                )
             elif mat["type"] == "ElasticIsotropic":
                 E = params["E"]
                 nu = params["nu"]
                 rho = params.get("rho", 0.0)
                 f.write(f"nDMaterial ElasticIsotropic {mat['id']} {E} {nu} {rho}\n")
+            elif mat["type"] == "ASDConcrete3D":
+                words = [
+                    "nDMaterial",
+                    "ASDConcrete3D",
+                    str(mat["id"]),
+                    str(params["E"]),
+                    str(params["nu"]),
+                ]
+                for key in ("fc", "ft", "rho", "Kc", "eta", "cdf", "implexAlpha"):
+                    if key in params:
+                        words.extend([f"-{key}", str(params[key])])
+                for key in ("Te", "Ts", "Td", "Ce", "Cs", "Cd"):
+                    if key in params:
+                        words.extend(
+                            [f"-{key}", "{" + " ".join(map(str, params[key])) + "}"]
+                        )
+                for key in ("tangent", "implex"):
+                    if params.get(key):
+                        words.append(f"-{key}")
+                if "lch_ref" in params:
+                    words.extend(["-autoRegularization", str(params["lch_ref"])])
+                if "nct" in params or "ncc" in params:
+                    words.extend(
+                        [
+                            "-crackPlanes",
+                            str(params.get("nct", 0)),
+                            str(params.get("ncc", 0)),
+                            str(params.get("smoothingAngle", 45)),
+                        ]
+                    )
+                if (
+                    "implexErrorTolerance" in params
+                    or "implexTimeReductionLimit" in params
+                ):
+                    words.extend(
+                        [
+                            "-implexControl",
+                            str(params.get("implexErrorTolerance", 0.05)),
+                            str(params.get("implexTimeReductionLimit", 0.01)),
+                        ]
+                    )
+                f.write(" ".join(words) + "\n")
+            elif mat["type"] in {
+                "PlasticDamageConcrete3d",
+                "PlasticDamageConcretePlaneStress",
+            }:
+                keys = ("E", "nu", "ft", "fc")
+                values = [params[key] for key in keys]
+                values.extend(
+                    params.get(key, default)
+                    for key, default in (
+                        ("beta", 0.6),
+                        ("Ap", 0.5),
+                        ("An", 2.0),
+                        ("Bn", 0.75),
+                    )
+                )
+                f.write(
+                    f"nDMaterial {mat['type']} {mat['id']} {' '.join(map(str, values))}\n"
+                )
+            elif mat["type"] == "J2Plasticity":
+                params = mat["params"]
+                values = " ".join(
+                    str(params[key])
+                    for key in ("K", "G", "sig0", "sigInf", "delta", "H")
+                )
+                f.write(
+                    f"nDMaterial J2Plasticity {mat['id']} {values} {params.get('eta', 0)}\n"
+                )
+            elif mat["type"] == "FluidSolidPorous":
+                values = [
+                    params["nd"],
+                    params["material"],
+                    params["bulkModulus"],
+                    porous_atmospheric,
+                ]
+                f.write(
+                    f"nDMaterial FluidSolidPorous {mat['id']} {_format_list(values)}\n"
+                )
+            elif mat["type"] == "CycLiqCP":
+                keys = (
+                    "G0",
+                    "kappa",
+                    "h",
+                    "Mfc",
+                    "dre1",
+                    "Mdc",
+                    "dre2",
+                    "rdr",
+                    "eta",
+                    "dir",
+                    "ein",
+                )
+                values = _format_list(
+                    [params[key] for key in keys] + [params.get("rho", 0.0)]
+                )
+                f.write(f"nDMaterial CycLiqCP {mat['id']} {values}\n")
+            elif mat["type"] == "CycLiqCPSP":
+                keys = (
+                    "G0",
+                    "kappa",
+                    "h",
+                    "Mfc",
+                    "dre1",
+                    "dre2",
+                    "rdr",
+                    "eta",
+                    "dir",
+                    "lamdac",
+                    "ksi",
+                    "e0",
+                    "nb",
+                    "nd",
+                    "ein",
+                )
+                values = _format_list(
+                    [params[key] for key in keys] + [params.get("rho", 0.0)]
+                )
+                f.write(f"nDMaterial CycLiqCPSP {mat['id']} {values}\n")
+            elif mat["type"] == "PressureDependentElastic3D":
+                values = [
+                    params["E"],
+                    params["nu"],
+                    params.get("rho", 0.0),
+                    params.get("pressure_exponent", 0.6),
+                    params.get("reference_pressure", 100.0),
+                    params.get("cutoff_pressure", 0.5),
+                ]
+                f.write(
+                    f"nDMaterial PressureDependentElastic3D {mat['id']} {_format_list(values)}\n"
+                )
+            elif mat["type"] == "J2CyclicBoundingSurface":
+                keys = ("G", "K", "su", "rho", "h", "m", "h0", "chi", "beta")
+                values = _format_list([params[key] for key in keys])
+                f.write(f"nDMaterial J2CyclicBoundingSurface {mat['id']} {values}\n")
+            elif mat["type"] == "BoundingCamClay":
+                keys = ("rho", "C", "bulk", "OCR", "mu_o", "alpha", "lambda", "h", "m")
+                values = _format_list([params[key] for key in keys])
+                f.write(f"nDMaterial BoundingCamClay {mat['id']} {values}\n")
+            elif mat["type"] in {"PressureIndependMultiYield", "MultiYieldSurfaceClay"}:
+                values = [
+                    params.get("nd", 2),
+                    params.get("rho", 0.0),
+                    params["G"],
+                    params["K"],
+                    params.get("cohesion", 0.0),
+                    params["peak_shear_strain"],
+                    params.get("friction_angle", 0.0),
+                    params.get("reference_pressure", 100.0),
+                    params.get("pressure_exponent", 0.0),
+                ]
+                curve = params.get("reduction_curve", [])
+                values.append(
+                    -(len(curve) // 2) if curve else params.get("yield_surfaces", 20)
+                )
+                f.write(
+                    f"nDMaterial {mat['type']} {mat['id']} {_format_list(values + curve)}\n"
+                )
+            elif mat["type"] in {
+                "PressureDependMultiYield",
+                "PressureDependMultiYield02",
+            }:
+                variant_02 = mat["type"].endswith("02")
+                common = (
+                    "rho",
+                    "G",
+                    "K",
+                    "friction_angle",
+                    "peak_shear_strain",
+                    "reference_pressure",
+                    "pressure_exponent",
+                    "phase_angle",
+                    "contraction",
+                )
+                required = (
+                    ("contraction3", "dilate1", "dilate3")
+                    if variant_02
+                    else (
+                        "dilate1",
+                        "dilate2",
+                        "liquefy_pressure",
+                        "liquefy_size",
+                        "liquefy_translation",
+                    )
+                )
+                values = [params.get("nd", 2)]
+                values.extend(
+                    params.get(key, 100.0 if key == "reference_pressure" else 0.0)
+                    for key in common + required
+                )
+                curve = params.get("reduction_curve", [])
+                values.append(
+                    -(len(curve) // 2) if curve else params.get("yield_surfaces", 20)
+                )
+                values.extend(curve)
+                optional = (
+                    (
+                        ("contraction2", 5.0),
+                        ("dilate2", 3.0),
+                        ("liquefy1", 1.0),
+                        ("liquefy2", 0.0),
+                    )
+                    if variant_02
+                    else ()
+                )
+                optional += (
+                    ("void_ratio", 0.6),
+                    ("vol_limit1", 0.9),
+                    ("vol_limit2", 0.02),
+                    ("vol_limit3", 0.7),
+                    ("atmospheric_pressure", 101.0),
+                    ("cohesion", 0.1 if variant_02 else 0.3),
+                    ("hv", 0.0),
+                    ("pv", 1.0),
+                )
+                values.extend(params.get(name, default) for name, default in optional)
+                f.write(
+                    f"nDMaterial {mat['type']} {mat['id']} {_format_list(values)}\n"
+                )
+            elif mat["type"] == "PressureDependMultiYield03":
+                keys = (
+                    "nd",
+                    "rho",
+                    "G",
+                    "K",
+                    "friction_angle",
+                    "peak_shear_strain",
+                    "reference_pressure",
+                    "pressure_exponent",
+                    "phase_angle",
+                    "stress_path",
+                    "contraction",
+                    "contraction2",
+                    "contraction3",
+                    "contraction4",
+                    "contraction5",
+                    "dilate1",
+                    "dilate2",
+                    "dilate3",
+                )
+                values = [params[key] for key in keys]
+                values[0] = int(values[0])
+                curve = params.get("reduction_curve", [])
+                values.append(
+                    -len(curve) // 2 if curve else int(params.get("yield_surfaces", 20))
+                )
+                values.extend(curve)
+                values.extend(
+                    params.get(key, default)
+                    for key, default in (
+                        ("liquefy1", 1.0),
+                        ("liquefy2", 0.0),
+                        ("atmospheric_pressure", 101.0),
+                        ("cohesion", 1.73),
+                    )
+                )
+                f.write(
+                    f"nDMaterial {mat['type']} {mat['id']} {_format_list(values)}\n"
+                )
+            elif mat["type"] in {
+                "PM4Sand",
+                "PM4Silt",
+                "ManzariDafalias",
+                "SAniSandMS",
+                "stressDensity",
+                "StressDensity",
+            }:
+                values = list(params["values"])
+                if mat["type"] in {"ManzariDafalias", "SAniSandMS"}:
+                    optional = 19 if mat["type"] == "SAniSandMS" else 18
+                    for index in range(optional, min(optional + 3, len(values))):
+                        values[index] = int(values[index])
+                f.write(
+                    f"nDMaterial {mat['type']} {mat['id']} {_format_list(values)}\n"
+                )
             elif mat["type"] == "DruckerPrager":
                 keys = (
                     "bulk",
@@ -1711,17 +2401,19 @@ def main():
                     str(params[key]) for key in ("E", "nu", "fc", "ft", "Es")
                 )
                 f.write(f"nDMaterial ConcreteS {mat['id']} {values}\n")
-            elif mat["type"] == "PlaneStressUserMaterial":
-                nstatevs = params["nstatevs"]
-                nprops = params["nprops"]
-                props = params.get("props", [])
-                if len(props) != nprops:
-                    raise ValueError(
-                        "PlaneStressUserMaterial props length must match nprops"
-                    )
-                prop_text = " ".join(str(value) for value in props)
+            elif mat["type"] == "ElasticOrthotropic":
+                keys = ("Ex", "Ey", "Ez", "vxy", "vyz", "vzx", "Gxy", "Gyz", "Gzx")
+                values = " ".join(str(params[key]) for key in keys)
                 f.write(
-                    f"nDMaterial PlaneStressUserMaterial {mat['id']} {nstatevs} {nprops} {prop_text}\n"
+                    f"nDMaterial ElasticOrthotropic {mat['id']} {values} {params.get('rho', 0)}\n"
+                )
+            elif mat["type"] in {"BeamFiber", "BeamFiber2d"}:
+                f.write(
+                    f"nDMaterial {mat['type']} {mat['id']} {int(params['material'])}\n"
+                )
+            elif mat["type"] == "PlaneStress":
+                f.write(
+                    f"nDMaterial PlaneStress {mat['id']} {int(params['material'])}\n"
                 )
             elif mat["type"] == "PlateFiber":
                 material = int(params["material"])
@@ -1859,7 +2551,50 @@ def main():
                         f"{sec_type} requires at least one uniaxial response"
                     )
                 f.write(f"section Aggregator {sec['id']} {' '.join(tokens)}\n")
-            elif sec["type"] in ("FiberSection2d", "FiberSection3d"):
+            elif sec["type"] == "Iso2spring":
+                keys = ("tol", "k1", "Fy", "k2", "kv", "hb", "Pe")
+                values = " ".join(str(params[key]) for key in keys)
+                f.write(
+                    f"section Iso2spring {sec['id']} {values} {params.get('Po', 0)}\n"
+                )
+            elif sec["type"] == "Elliptical2":
+                keys = ("E1", "E2", "sigY1", "sigY2", "Hiso", "Hkin1", "Hkin2")
+                values = " ".join(str(params[key]) for key in keys)
+                codes = f"{params.get('code1', 'Mz')} {params.get('code2', 'Vy')}"
+                f.write(f"section Elliptical2 {sec['id']} {values} {codes}\n")
+            elif sec["type"] == "RCSection2d":
+                keys = (
+                    "core",
+                    "cover_material",
+                    "steel",
+                    "h",
+                    "b",
+                    "cover",
+                    "Atop",
+                    "Abottom",
+                    "Aside",
+                )
+                values = " ".join(str(params[key]) for key in keys)
+                counts = f"{params.get('nfcore', 1)} {params.get('nfcover', 1)} {params.get('nfs', 2)}"
+                f.write(f"section RCSection2d {sec['id']} {values} {counts}\n")
+            elif sec["type"] == "WFSection2d":
+                keys = ("material", "d", "tw", "bf", "tf", "nfdw", "nftf")
+                values = " ".join(str(params[key]) for key in keys)
+                counts = f" {params.get('nfbf', 1)} {params.get('nftw', 1)}"
+                flags = f" -nd {params['alpha']}" if "alpha" in params else ""
+                if "GJ" in params:
+                    flags += f" -GJ {params['GJ']}"
+                if params.get("warping"):
+                    flags += " -warping"
+                f.write(f"section WFSection2d {sec['id']} {values}{counts}{flags}\n")
+            elif sec["type"] in (
+                "FiberSection2d",
+                "FiberSection3d",
+                "NDFiberSection2d",
+                "NDFiberSection3d",
+            ):
+                if params.get("mixed_sections"):
+                    continue
                 sec_type = sec["type"]
                 patches = params.get("patches", [])
                 layers = params.get("layers", [])
@@ -1868,7 +2603,13 @@ def main():
                     raise ValueError(
                         f"{sec_type} requires at least one patch, layer, or fiber"
                     )
-                if sec_type == "FiberSection3d":
+                nd_fiber = sec_type.startswith("ND")
+                if nd_fiber:
+                    flags = " -noCentroid" if params.get("no_centroid") else ""
+                    if sec_type.endswith("3d"):
+                        flags += f" -GJ {params.get('GJ', 1.0)}"
+                    f.write(f"section NDFiber {sec['id']}{flags} {{\n")
+                elif sec_type == "FiberSection3d":
                     G = params.get("G", 0.0)
                     J = params.get("J", 0.0)
                     if G > 0.0 and J > 0.0:
@@ -1885,7 +2626,7 @@ def main():
                     mat = patch["material"]
                     if mat not in materials:
                         raise ValueError(f"{sec_type} patch material {mat} not found")
-                    if materials[mat]["type"] == "ElasticIsotropic":
+                    if not nd_fiber and materials[mat]["type"] == "ElasticIsotropic":
                         raise ValueError(
                             f"{sec_type} patch requires uniaxial material (not ElasticIsotropic)"
                         )
@@ -1947,7 +2688,7 @@ def main():
                     mat = layer["material"]
                     if mat not in materials:
                         raise ValueError(f"{sec_type} layer material {mat} not found")
-                    if materials[mat]["type"] == "ElasticIsotropic":
+                    if not nd_fiber and materials[mat]["type"] == "ElasticIsotropic":
                         raise ValueError(
                             f"{sec_type} layer requires uniaxial material (not ElasticIsotropic)"
                         )
@@ -1991,7 +2732,7 @@ def main():
                     mat = fiber["material"]
                     if mat not in materials:
                         raise ValueError(f"{sec_type} fiber material {mat} not found")
-                    if materials[mat]["type"] == "ElasticIsotropic":
+                    if not nd_fiber and materials[mat]["type"] == "ElasticIsotropic":
                         raise ValueError(
                             f"{sec_type} fiber requires uniaxial material (not ElasticIsotropic)"
                         )
@@ -2003,7 +2744,7 @@ def main():
             elif sec["type"] != "HingeRadauSection2d":
                 raise ValueError(f"unsupported section type: {sec['type']}")
 
-        # Geometric transformations (only for beam-column elements)
+        # Geometric transformations shared by beam and pile toe elements
         transf_tags = {}
         next_tag = 1
         for elem in elements:
@@ -2014,10 +2755,15 @@ def main():
                 "dispBeamColumn2d",
                 "forceBeamColumn3d",
                 "dispBeamColumn3d",
+                "PileToe3D",
+                "PileToe3d",
             ):
                 continue
             name = elem.get("geomTransf", "Linear")
-            if elem["type"] in (
+            if elem["type"] in {"PileToe3D", "PileToe3d"}:
+                vecxz = _element_vecxz({**elem, "nodes": elem["nodes"][1:]}, node_by_id)
+                key = (name, vecxz)
+            elif elem["type"] in (
                 "elasticBeamColumn3d",
                 "forceBeamColumn3d",
                 "dispBeamColumn3d",
@@ -2055,6 +2801,7 @@ def main():
                 if sec["type"] not in (
                     "ElasticSection3d",
                     "FiberSection3d",
+                    "NDFiberSection3d",
                     "AggregatorSection3d",
                 ):
                     raise ValueError(
@@ -2062,6 +2809,9 @@ def main():
                     )
             elif sec["type"] not in (
                 "FiberSection2d",
+                "NDFiberSection2d",
+                "WFSection2d",
+                "RCSection2d",
                 "ElasticSection2d",
                 "AggregatorSection2d",
             ):
@@ -2080,28 +2830,132 @@ def main():
                 )
             integration = elem.get("integration", "Lobatto")
             num_int_pts = int(elem.get("num_int_pts", 3))
-            _validate_beam_integration(elem_type, integration, num_int_pts)
+            if integration != "Custom":
+                _validate_beam_integration(elem_type, integration, num_int_pts)
             key = (integration, elem["section"], num_int_pts)
             if key in integration_tags:
                 continue
             integration_tags[key] = next_int_tag
-            f.write(
-                f"beamIntegration {integration} {next_int_tag} {elem['section']} {num_int_pts}\n"
-            )
+            tcl_rule = "NewtoCotes" if integration == "NewtonCotes" else integration
+            if integration == "Custom":
+                fields = sec["params"].get("mixed_quadrature_tcl")
+                if not fields or fields[0] not in CUSTOM_BEAM_RULES:
+                    raise ValueError("Custom integration requires mixed_quadrature_tcl")
+                values = " ".join(format(float(field), ".17g") for field in fields[1:])
+                f.write(f"beamIntegration {fields[0]} {next_int_tag} {values}\n")
+                next_int_tag += 1
+                continue
+            point_sections = sec["params"].get("mixed_sections")
+            if point_sections:
+                if len(point_sections) != num_int_pts:
+                    raise ValueError(
+                        "mixedBeamColumn section count must match num_int_pts"
+                    )
+                arguments = " ".join(map(str, (num_int_pts, *point_sections)))
+            else:
+                arguments = f"{elem['section']} {num_int_pts}"
+            f.write(f"beamIntegration {tcl_rule} {next_int_tag} {arguments}\n")
             next_int_tag += 1
 
-        ts_tags = set()
-        ts_list = _normalize_time_series(data.get("time_series"))
+        ts_tags = set(early_ts_tags)
         for ts in ts_list:
-            _emit_time_series(f, ts, case_dir, data)
-        ts_tags = {ts["tag"] for ts in ts_list}
+            if ts["tag"] not in early_ts_tags:
+                _emit_time_series(f, ts, case_dir, data)
+                ts_tags.add(ts["tag"])
 
         for damping in _normalize_dampings(data.get("dampings")):
             _emit_damping(f, damping)
 
         # Elements (elasticBeamColumn2d, truss, zeroLength, zeroLengthSection, twoNodeLink, fourNodeQuad/bbarQuad, shell)
+        emitted_joint_damage = set()
         for elem in elements:
-            if (
+            if elem["type"] == "ASDEmbeddedNodeElement":
+                cmd = f"element ASDEmbeddedNodeElement {elem['id']} {_format_list(elem['nodes'])}"
+                if elem.get("rot"):
+                    cmd += " -rot"
+                if elem.get("p"):
+                    cmd += " -p"
+                for key in ("K", "KP"):
+                    if key in elem:
+                        cmd += f" -{key} {elem[key]}"
+                f.write(cmd + "\n")
+                continue
+            if elem["type"] in {"PileToe3D", "PileToe3d"}:
+                name = elem.get("geomTransf", "Linear")
+                vecxz = _element_vecxz({**elem, "nodes": elem["nodes"][1:]}, node_by_id)
+                tf = transf_tags[(name, vecxz)]
+                f.write(
+                    f"element PileToe3D {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{elem['radius']} {elem['k']} {tf}\n"
+                )
+                continue
+            if elem["type"] == "zeroLengthContactASDimplex":
+                cmd = (
+                    f"element zeroLengthContactASDimplex {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{elem['Kn']} {elem['Kt']} {elem['mu']}"
+                )
+                if "orient" in elem:
+                    cmd += f" -orient {_format_list(elem['orient'])}"
+                if "intType" in elem:
+                    cmd += f" -intType {elem['intType']}"
+                f.write(cmd + "\n")
+                continue
+            if elem["type"] in {"zeroLengthContactNTS2D", "zeroLengthInterface2D"}:
+                secondary = elem["secondary_count"]
+                primary = len(elem["nodes"]) - secondary
+                dofs = ""
+                if elem["type"] == "zeroLengthInterface2D":
+                    dofs = f" -dof {elem['secondary_dof']} {elem['primary_dof']}"
+                f.write(
+                    f"element {elem['type']} {elem['id']} -sNdNum {secondary} "
+                    f"-pNdNum {primary}{dofs} -Nodes {_format_list(elem['nodes'])} "
+                    f"{elem['Kn']} {elem['Kt']} {elem['phi']}\n"
+                )
+                continue
+            if elem["type"] == "zeroLengthContact3D":
+                nodes_text = _format_list(elem["nodes"])
+                direction = elem.get("direction", 0)
+                origin = (
+                    " " + _format_list(elem["origin"])
+                    if direction == 0 and "origin" in elem
+                    else ""
+                )
+                f.write(
+                    f"element zeroLengthContact3D {elem['id']} {nodes_text} "
+                    f"{elem['Kn']} {elem['Kt']} {elem['friction']} {elem['cohesion']} {direction}{origin}\n"
+                )
+                continue
+            if elem["type"] == "zeroLengthContact2D":
+                nodes_text = _format_list(elem["nodes"])
+                normal = _format_list(elem["normal"])
+                f.write(
+                    f"element zeroLengthContact2D {elem['id']} {nodes_text} "
+                    f"{elem['Kn']} {elem['Kt']} {elem['friction']} -normal {normal}\n"
+                )
+                continue
+            if elem["type"] in ("elasticBeamColumn2d", "elasticBeamColumn3d") and (
+                params := sections[elem["section"]]["params"]
+            ).get("timoshenko"):
+                n1, n2 = elem["nodes"]
+                is_3d = elem["type"] == "elasticBeamColumn3d"
+                vecxz = _element_vecxz(elem, node_by_id) if is_3d else None
+                transf = transf_tags[(elem.get("geomTransf", "Linear"), vecxz)]
+                values = [params[key] for key in ("E", "G", "A")]
+                values.extend(
+                    params[key] for key in (("J", "Iy", "Iz") if is_3d else ("I",))
+                )
+                values.append(params["shear_rigidity_y"] / params["G"])
+                if is_3d:
+                    values.append(params["shear_rigidity_z"] / params["G"])
+                properties = " ".join(map(str, values))
+                nonlinear = (
+                    " -geomNonlinear" if params.get("timoshenko_geom_nonlinear") else ""
+                )
+                f.write(
+                    f"element ElasticTimoshenkoBeam {elem['id']} {n1} {n2} "
+                    f"{properties} {transf}{_element_mass_option(elem)}{nonlinear}\n"
+                )
+            elif (
                 elem["type"] == "forceBeamColumn2d"
                 and elem.get("integration") == "HingeRadau"
             ):
@@ -2148,6 +3002,7 @@ def main():
                     if sec["type"] not in (
                         "ElasticSection3d",
                         "FiberSection3d",
+                        "NDFiberSection3d",
                         "AggregatorSection3d",
                     ):
                         raise ValueError(
@@ -2155,6 +3010,9 @@ def main():
                         )
                 elif sec["type"] not in (
                     "FiberSection2d",
+                    "NDFiberSection2d",
+                    "WFSection2d",
+                    "RCSection2d",
                     "ElasticSection2d",
                     "AggregatorSection2d",
                 ):
@@ -2178,11 +3036,27 @@ def main():
                     element_cmd = "dispBeamColumn"
                 if elem.get("thermal"):
                     element_cmd = "dispBeamColumnThermal"
+                if sec["params"].get("elastic_force"):
+                    element_cmd = "elasticForceBeamColumn"
+                if sec["params"].get("mixed_elastic") or sec["params"].get(
+                    "mixed_fiber"
+                ):
+                    element_cmd = "mixedBeamColumn"
                 if elem.get("cbdi"):
                     element_cmd = "forceBeamColumnCBDI"
+                geometry_option = (
+                    " -geomNonlinear"
+                    if sec["params"].get("mixed_geom_nonlinear")
+                    else ""
+                )
+                damping_option = ""
+                if element_cmd == "mixedBeamColumn" and not elem.get(
+                    "doRayleigh", True
+                ):
+                    damping_option = " -doRayleigh 0"
                 f.write(
                     f"element {element_cmd} {elem['id']} {n1} {n2} {transf_tag} {int_tag}"
-                    f"{_element_mass_option(elem)}\n"
+                    f"{_element_mass_option(elem)}{geometry_option}{damping_option}\n"
                 )
             elif elem["type"] == "elasticBeamColumn3d":
                 sec = sections[elem["section"]]
@@ -2227,6 +3101,53 @@ def main():
                 f.write(
                     "element CoupledZeroLength " + " ".join(map(str, values)) + "\n"
                 )
+            elif elem["type"] == "Joint2D":
+                tags = elem.get("joint_damage_tags", [])
+                for tag, args in elem.get("joint_damage_tcl", {}).items():
+                    if tag not in emitted_joint_damage:
+                        f.write("damageModel " + " ".join(args) + "\n")
+                        emitted_joint_damage.add(tag)
+                material_tags = elem["joint_materials"]
+                if len(tags) == 1:
+                    material_tags = material_tags[-1:]
+                values = [
+                    elem["id"],
+                    *elem["nodes"],
+                    elem["center_node"],
+                    *material_tags,
+                    elem.get("large_displacement", 0),
+                ]
+                if tags:
+                    values.extend(["-damage", *tags])
+                f.write("element Joint2D " + " ".join(map(str, values)) + "\n")
+                if any(elem.get("center_fix", ())):
+                    f.write(
+                        f"fix {elem['center_node']} "
+                        + " ".join(map(str, elem["center_fix"]))
+                        + "\n"
+                    )
+            elif elem["type"] == "beamColumnJoint":
+                values = [elem["id"], *elem["nodes"], *elem["joint_materials"]]
+                if "height_factor" in elem or "width_factor" in elem:
+                    values.extend(
+                        (elem.get("height_factor", 1), elem.get("width_factor", 1))
+                    )
+                f.write("element beamColumnJoint " + " ".join(map(str, values)) + "\n")
+            elif elem["type"] == "zeroLengthND":
+                n1, n2 = elem["nodes"]
+                values = [elem["id"], n1, n2, elem["material"]]
+                if "uniaxial_material" in elem:
+                    values.append(elem["uniaxial_material"])
+                orient = elem.get("orient")
+                if orient:
+                    values.extend(
+                        (
+                            "-orient",
+                            *orient.get("x", (1, 0, 0)),
+                            *orient.get("y", (0, 1, 0)),
+                        )
+                    )
+                f.write("element zeroLengthND " + " ".join(map(str, values)) + "\n")
             elif elem["type"] == "zeroLength":
                 n1, n2 = elem["nodes"]
                 mats = " ".join(str(mid) for mid in elem["materials"])
@@ -2252,12 +3173,18 @@ def main():
                 if ndm == 2 and ndf == 3:
                     allowed_sec_types = (
                         "FiberSection2d",
+                        "WFSection2d",
+                        "RCSection2d",
+                        "Elliptical2",
+                        "Iso2spring",
                         "ElasticSection2d",
                         "AggregatorSection2d",
                     )
                 elif ndm == 3 and ndf == 6:
                     allowed_sec_types = (
                         "FiberSection3d",
+                        "Elliptical2",
+                        "Iso2spring",
                         "ElasticSection3d",
                         "AggregatorSection3d",
                     )
@@ -2269,7 +3196,17 @@ def main():
                     raise ValueError(
                         f"zeroLengthSection requires one of {', '.join(allowed_sec_types)}"
                     )
-                f.write(f"element zeroLengthSection {elem['id']} {n1} {n2} {sec_id}\n")
+                line = f"element zeroLengthSection {elem['id']} {n1} {n2} {sec_id}"
+                orient = elem.get("orient", {})
+                if orient:
+                    x = orient.get("x", (1.0, 0.0, 0.0))
+                    y = orient.get(
+                        "y", (-x[1], x[0], 0.0) if ndm == 2 else _choose_ref_y_from_x(x)
+                    )
+                    line += f" -orient {_format_list(x)} {_format_list(y)}"
+                if "doRayleigh" in elem:
+                    line += f" -doRayleigh {int(elem['doRayleigh'])}"
+                f.write(line + "\n")
             elif elem["type"] == "CatenaryCable":
                 n1, n2 = elem["nodes"]
                 keys = (
@@ -2286,21 +3223,38 @@ def main():
                 )
                 values = _format_list(elem[key] for key in keys)
                 f.write(f"element CatenaryCable {elem['id']} {n1} {n2} {values}\n")
-            elif elem["type"] == "SFI_MVLEM":
-                n1, n2 = elem["nodes"]
+            elif elem["type"] in {"SFI_MVLEM", "SFI_MVLEM_3D"}:
+                spatial = elem["type"] == "SFI_MVLEM_3D"
+                nodes = _format_list(elem["nodes"])
                 panels = elem["panels"]
-                line = f"element SFI_MVLEM {elem['id']} {n1} {n2} {len(panels)} {elem['c']}"
+                line = f"element {elem['type']} {elem['id']} {nodes} {len(panels)}"
+                if not spatial:
+                    line += f" {elem['c']}"
                 for flag, key in (
                     ("-thick", "thickness"),
                     ("-width", "width"),
                     ("-mat", "material"),
                 ):
                     line += f" {flag} {_format_list(panel[key] for panel in panels)}"
+                if spatial:
+                    for flag, key in (
+                        ("CoR", "c"),
+                        ("ThickMod", "thickness_modifier"),
+                        ("Poisson", "poisson"),
+                        ("Density", "density"),
+                        ("Eave", "elastic_modulus"),
+                    ):
+                        if key in elem:
+                            line += f" -{flag} {elem[key]}"
                 f.write(line + "\n")
-            elif elem["type"] == "MVLEM":
-                n1, n2 = elem["nodes"]
+            elif elem["type"] in {"MVLEM", "MVLEM_3D"}:
                 fibers = elem["fibers"]
-                line = f"element MVLEM {elem['id']} {elem['density']} {n1} {n2} {len(fibers)} {elem['c']}"
+                spatial = elem["type"] == "MVLEM_3D"
+                nodes = _format_list(elem["nodes"])
+                if spatial:
+                    line = f"element MVLEM_3D {elem['id']} {nodes} {len(fibers)}"
+                else:
+                    line = f"element MVLEM {elem['id']} {elem['density']} {nodes} {len(fibers)} {elem['c']}"
                 for flag, key in (
                     ("thick", "thickness"),
                     ("width", "width"),
@@ -2309,7 +3263,17 @@ def main():
                     ("matSteel", "steel"),
                 ):
                     line += f" -{flag} {_format_list(fiber[key] for fiber in fibers)}"
-                f.write(f"{line} -matShear {elem['shear_material']}\n")
+                line += f" -matShear {elem['shear_material']}"
+                if spatial:
+                    for flag, key in (
+                        ("CoR", "c"),
+                        ("ThickMod", "thickness_modifier"),
+                        ("Poisson", "poisson"),
+                        ("Density", "density"),
+                    ):
+                        if key in elem:
+                            line += f" -{flag} {elem[key]}"
+                f.write(line + "\n")
             elif elem["type"] == "twoNodeLink":
                 n1, n2 = elem["nodes"]
                 mats = " ".join(str(mid) for mid in elem["materials"])
@@ -2331,7 +3295,128 @@ def main():
                 if mass != 0.0:
                     line += f" -mass {mass}"
                 f.write(line + "\n")
+            elif elem["type"] in {"quadUP", "9_4_QuadUP", "SSPbrickUP"}:
+                kind = elem["type"]
+                values = [elem["id"], *elem["nodes"]]
+                if kind != "SSPbrickUP":
+                    values.append(elem["thickness"])
+                values.extend(
+                    [
+                        elem["material"],
+                        elem["fluid_bulk"],
+                        elem["fluid_density"],
+                        elem["perm_x"],
+                        elem["perm_y"],
+                    ]
+                )
+                if kind == "SSPbrickUP":
+                    values.extend(
+                        [elem["perm_z"], elem["void_ratio"], elem["stabilization"]]
+                    )
+                values.extend([elem.get("body_x", 0.0), elem.get("body_y", 0.0)])
+                if kind == "SSPbrickUP":
+                    values.append(elem.get("body_z", 0.0))
+                elif kind == "quadUP" and "pressure" in elem:
+                    values.append(elem["pressure"])
+                f.write(f"element {kind} {_format_list(values)}\n")
+            elif elem["type"] in {"brickUP", "bbarBrickUP", "20_8_BrickUP"}:
+                fields = ("fluid_bulk", "fluid_density", "perm_x", "perm_y", "perm_z")
+                values = [elem[key] for key in fields]
+                values.extend(
+                    elem.get(key, 0.0) for key in ("body_x", "body_y", "body_z")
+                )
+                lumped = " -lumped" if elem.get("lumped_mass") else ""
+                f.write(
+                    f"element {elem['type']} {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{elem['material']} {_format_list(values)}{lumped}\n"
+                )
+            elif elem["type"] in {"PML3D", "PML3DVISCOUS"}:
+                mesh = elem.get("mesh", "General")
+                f.write(
+                    f"element PML {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{elem['material']} {elem['thickness']} {mesh} {_format_list(elem['geometry'])}"
+                )
+                for key, flag in (
+                    ("newmark", "-Newmark"),
+                    ("wave_speed", "-Cp"),
+                    ("exponent", "-m"),
+                    ("reflection", "-R"),
+                    ("stretch", "-alphabeta"),
+                ):
+                    if key in elem:
+                        values = (
+                            elem[key] if isinstance(elem[key], list) else [elem[key]]
+                        )
+                        f.write(f" {flag} {_format_list(values)}")
+                f.write("\n")
+            elif elem["type"] == "PML2DVISCOUS":
+                f.write(
+                    f"element PMLVISCOUS {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{_format_list(elem['newmark'])} {_format_list(elem['properties'])}\n"
+                )
+            elif elem["type"] in {"PML2D", "PML2D_12", "PML2D_3", "PML2D_5"}:
+                command = "PML" if elem["type"] == "PML2D" else elem["type"]
+                f.write(
+                    f"element {command} {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{_format_list(elem['properties'])}\n"
+                )
+            elif elem["type"] in {"ASDAbsorbingBoundary2D", "ASDAbsorbingBoundary3D"}:
+                values = [elem[key] for key in ("G", "v", "rho")]
+                if elem["type"] == "ASDAbsorbingBoundary2D":
+                    values.append(elem["thickness"])
+                values.append(elem["boundary"])
+                flags = "".join(
+                    f" -{key} {elem[key]}" for key in ("fx", "fy", "fz") if key in elem
+                )
+                f.write(
+                    f"element {elem['type']} {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{_format_list(values)}{flags}\n"
+                )
+            elif elem["type"] == "LysmerTriangle":
+                values = [elem[key] for key in ("rho", "vp", "vs")]
+                values.extend((elem.get("length", 0.0), elem.get("stage", 0)))
+                f.write(
+                    f"element LysmerTriangle {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{_format_list(values)}\n"
+                )
+            elif elem["type"] == "bbarQuadUP":
+                fields = ("fluid_bulk", "fluid_density", "perm_x", "perm_y")
+                values = [elem[key] for key in fields]
+                values.extend(
+                    elem.get(key, 0.0) for key in ("body_x", "body_y", "pressure")
+                )
+                f.write(
+                    f"element bbarQuadUP {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{elem['thickness']} {elem['material']} {_format_list(values)}\n"
+                )
+            elif elem["type"] == "SSPquadUP":
+                fields = (
+                    "thickness",
+                    "fluid_bulk",
+                    "fluid_density",
+                    "perm_x",
+                    "perm_y",
+                    "void_ratio",
+                    "stabilization",
+                )
+                options = (
+                    "body_x",
+                    "body_y",
+                    "pressure_upper",
+                    "pressure_lower",
+                    "pressure_left",
+                    "pressure_right",
+                )
+                values = [elem[key] for key in fields]
+                values.extend(elem.get(key, 0.0) for key in options)
+                f.write(
+                    f"element SSPquadUP {elem['id']} {_format_list(elem['nodes'])} "
+                    f"{elem['material']} {_format_list(values)}\n"
+                )
             elif elem["type"] in {
+                "tri6n",
+                "FourNodeTetrahedron",
+                "TenNodeTetrahedron",
                 "stdBrick",
                 "bbarBrick",
                 "SSPbrick",
@@ -2350,6 +3435,10 @@ def main():
                 body = _format_list([elem.get("body_x", 0.0), elem.get("body_y", 0.0)])
                 if kind in {"stdBrick", "bbarBrick", "SSPbrick"}:
                     options = f"{material} {body} {elem.get('body_z', 0.0)}"
+                elif kind in {"FourNodeTetrahedron", "TenNodeTetrahedron"}:
+                    options = f"{material} {body} {elem.get('body_z', 0.0)}"
+                    if elem.get("do_init_disp"):
+                        options += " -doInitDisp 1"
                 elif kind == "bbarQuad":
                     options = f"{elem['thickness']} {material}"
                 else:
@@ -2373,6 +3462,9 @@ def main():
                 "ShellDKGT",
                 "ShellDKGQ",
                 "ShellNLDKGQ",
+                "ShellNLDKGT",
+                "ShellMITC9",
+                "ASDShellT3",
                 "ASDShellQ4",
             }:
                 shell_type = "ShellMITC4" if elem["type"] == "shell" else elem["type"]
@@ -2385,6 +3477,17 @@ def main():
                         options += " -noeas"
                     if "drilling_stab" in elem:
                         options += f" -drillingStab {elem['drilling_stab']}"
+                if shell_type == "ASDShellT3":
+                    if elem.get("geomTransf") == "Corotational":
+                        options += " -corotational"
+                    if elem.get("reduced_integration"):
+                        options += " -reducedIntegration"
+                    if elem.get("nonlinear_drilling"):
+                        options += " -drillingNL"
+                    if "local_x" in elem:
+                        options += " -local " + " ".join(map(str, elem["local_x"]))
+                    if "damp" in elem:
+                        options += f" -damp {elem['damp']}"
                 f.write(
                     f"element {shell_type} {elem['id']} {shell_nodes} {elem['section']}{options}\n"
                 )
@@ -2438,17 +3541,7 @@ def main():
                 if ts_tag not in ts_tags:
                     raise ValueError(f"pattern time_series tag {ts_tag} not found")
                 f.write(f"pattern Plain {pattern_tag} {ts_tag} {{\n")
-                if loads:
-                    load_map = {}
-                    for load in loads:
-                        node_id = load["node"]
-                        vec = load_map.setdefault(node_id, [0.0] * ndf)
-                        dof = load["dof"]
-                        if dof < 1 or dof > ndf:
-                            raise ValueError(f"load dof {dof} out of range 1..{ndf}")
-                        vec[dof - 1] += load["value"]
-                    for node_id, vec in load_map.items():
-                        f.write(f"  load {node_id} {' '.join(str(v) for v in vec)}\n")
+                _emit_plain_nodal_loads(f, loads, node_by_id, ndm, ndf, builder_ndf)
                 for elem_load in element_loads:
                     _emit_element_load(f, elem_load, ndm)
                 for sp in pattern.get("sp_constraints", []):
@@ -2508,7 +3601,26 @@ def main():
             active_constant_tag = None
             previous_stage_constants = ([], [])
             previous_plain_pattern = None
+            next_parameter_tag = 1
+            material_stages = {}
             for stage_idx, stage in enumerate(stages):
+                for update in stage.get("material_stages", []):
+                    f.write(
+                        f"updateMaterialStage -material {update['material']} -stage {update['stage']}\n"
+                    )
+                for update in stage.get("nd_material_parameters", []):
+                    if update["name"] == "updateMaterialStage":
+                        f.write(
+                            f"updateMaterialStage -material {update['material']} -stage {int(update['value'])}\n"
+                        )
+                        continue
+                    point = (
+                        f"material {update['point']} " if update.get("point", 0) else ""
+                    )
+                    f.write(
+                        f"setParameter -value {update['value']} -ele {update['element']} "
+                        f"{point}{update['name']} {update['material']}\n"
+                    )
                 _emit_recorders(
                     f,
                     [
@@ -2518,11 +3630,69 @@ def main():
                     ],
                     node_by_id,
                     ndf,
+                    direct_material_recorders,
                     ssp_quad_tags,
-                    mitc4_tags,
+                    shell_section_recorder_tags,
+                    wall3d_tags,
                 )
                 if not isinstance(stage, dict):
                     raise ValueError("analysis.stages entries must be objects")
+                for update in stage.get("material_stages", []):
+                    f.write(
+                        f"updateMaterialStage -material {update['material']} -stage {update['stage']}\n"
+                    )
+                if "cyc_liq_cp_stage" in stage:
+                    for elem in elements:
+                        mat = materials.get(elem.get("material"), {})
+                        if mat.get("type") == "CycLiqCP":
+                            f.write(
+                                f"updateMaterialStage -material {mat['id']} -stage {stage['cyc_liq_cp_stage']}\n"
+                            )
+                            break
+                if "cyc_liq_cpsp_stage" in stage:
+                    for elem in elements:
+                        mat = materials.get(elem.get("material"), {})
+                        if mat.get("type") == "CycLiqCPSP":
+                            f.write(
+                                f"updateMaterialStage -material {mat['id']} -stage {stage['cyc_liq_cpsp_stage']}\n"
+                            )
+                            break
+                if "j2_cyclic_bounding_surface_stage" in stage:
+                    for elem in elements:
+                        mat = materials.get(elem.get("material"), {})
+                        if mat.get("type") == "J2CyclicBoundingSurface":
+                            f.write(
+                                f"updateMaterialStage -material {mat['id']} "
+                                f"-stage {stage['j2_cyclic_bounding_surface_stage']}\n"
+                            )
+                            break
+                if "bounding_cam_clay_stage" in stage:
+                    for elem in elements:
+                        mat = materials.get(elem.get("material"), {})
+                        if mat.get("type") == "BoundingCamClay":
+                            prefix = (
+                                "material 1 "
+                                if elem["type"] in {"fourNodeQuad", "stdBrick"}
+                                else ""
+                            )
+                            f.write(
+                                f"setParameter -value {stage['bounding_cam_clay_stage']} "
+                                f"-ele {elem['id']} {prefix}materialState\n"
+                            )
+                            break
+                for update in stage.get("soil_parameter_updates", []):
+                    point = update.get("point", 0)
+                    prefix = f"material {point} " if point else ""
+                    suffix = ""
+                    if update["name"] == "combinedBulkModulus":
+                        target = next(
+                            elem for elem in elements if elem["id"] == update["element"]
+                        )
+                        suffix = f" {target['material']}"
+                    f.write(
+                        f"setParameter -value {update['value']} -ele {update['element']} "
+                        f"{prefix}{update['name']}{suffix}\n"
+                    )
                 stage_analysis = stage.get("analysis", stage)
                 if not isinstance(stage_analysis, dict):
                     raise ValueError("analysis.stages[].analysis must be an object")
@@ -2530,10 +3700,72 @@ def main():
                 if stage_type is None:
                     raise ValueError("analysis.stages[].analysis missing type")
 
+                preserve_newmark = stage.get(
+                    "preserve_newmark_on_initial_state_reset", False
+                )
+                if "initial_state_reset" in stage:
+                    if stage_idx == 0 and stage["initial_state_reset"]:
+                        f.write("InitialStateAnalysis on\nremove parameter 0\n")
+                    f.write("InitialStateAnalysis off\nremove parameter 0\n")
+                if stage_idx + 1 < len(stages) and stages[stage_idx + 1].get(
+                    "initial_state_reset", False
+                ):
+                    f.write("InitialStateAnalysis on\nremove parameter 0\n")
+
+                for update in stage.get("material_stages", []):
+                    material, value = update["material"], update["stage"]
+                    if material_stages.get(material) != value:
+                        f.write(
+                            f"updateMaterialStage -material {material} -stage {value}\n"
+                        )
+                        material_stages[material] = value
+                for update in stage.get("permeability_updates", []):
+                    element = update["element"]
+                    if (
+                        element in parameterized_quad_up_tags
+                        or element in brick_up_tags
+                    ):
+                        params = {"x": "hPerm", "y": "vPerm"}
+                        if element in brick_up_tags:
+                            params = {"x": "hPerm", "y": "yPerm", "yz": "vPerm"}
+                        axis = params[update["axis"]]
+                        f.write(
+                            f"parameter {next_parameter_tag} element {element} {axis}\n"
+                        )
+                        f.write(
+                            f"updateParameter {next_parameter_tag} {update['value']}\n"
+                        )
+                        next_parameter_tag += 1
+                for update in stage.get(
+                    "quad_up_parameter_updates", stage.get("ssp_quad_up_updates", [])
+                ):
+                    element = update["element"]
+                    name = update["parameter"]
+                    f.write(
+                        f"parameter {next_parameter_tag} element {element} {name}\n"
+                    )
+                    f.write(f"updateParameter {next_parameter_tag} {update['value']}\n")
+                    next_parameter_tag += 1
+                for update in (
+                    *stage.get("asd_boundary_updates", ()),
+                    *stage.get("lysmer_updates", ()),
+                ):
+                    f.write(
+                        f"parameter {next_parameter_tag} element {update['element']} "
+                        f"{update['parameter']}\n"
+                    )
+                    f.write(f"updateParameter {next_parameter_tag} {update['value']}\n")
+                    next_parameter_tag += 1
                 stage_ts_list = _normalize_time_series(stage.get("time_series"))
                 for ts in stage_ts_list:
-                    _emit_time_series(f, ts, case_dir, data)
-                    ts_tags.add(ts["tag"])
+                    if ts["tag"] not in early_ts_tags:
+                        _emit_time_series(f, ts, case_dir, data)
+                        ts_tags.add(ts["tag"])
+
+                for update in stage.get("material_stages", []):
+                    f.write(
+                        f"updateMaterialStage -material {update['material']} -stage {update['stage']}\n"
+                    )
 
                 stage_pattern = stage.get(
                     "pattern", pattern if stage_idx == 0 else None
@@ -2551,6 +3783,13 @@ def main():
                     and pattern_snapshot != previous_plain_pattern
                 ):
                     stage_pattern_type = stage_pattern.get("type", "Plain")
+                    if previous_plain_pattern is not None:
+                        previous_pattern = previous_plain_pattern[0]
+                        if previous_pattern.get("sp_constraints"):
+                            # Each stage supplies its complete active prescribed displacement set.
+                            f.write(
+                                f"remove loadPattern {previous_pattern.get('tag', 1)}\n"
+                            )
                     previous_plain_pattern = (
                         pattern_snapshot if stage_pattern_type == "Plain" else None
                     )
@@ -2569,21 +3808,9 @@ def main():
                                 f"pattern time_series tag {ts_tag} not found"
                             )
                         f.write(f"pattern Plain {pattern_tag} {ts_tag} {{\n")
-                        if stage_loads:
-                            load_map = {}
-                            for load in stage_loads:
-                                node_id = load["node"]
-                                vec = load_map.setdefault(node_id, [0.0] * ndf)
-                                dof = load["dof"]
-                                if dof < 1 or dof > ndf:
-                                    raise ValueError(
-                                        f"load dof {dof} out of range 1..{ndf}"
-                                    )
-                                vec[dof - 1] += load["value"]
-                            for node_id, vec in load_map.items():
-                                f.write(
-                                    f"  load {node_id} {' '.join(str(v) for v in vec)}\n"
-                                )
+                        _emit_plain_nodal_loads(
+                            f, stage_loads, node_by_id, ndm, ndf, builder_ndf
+                        )
                         for elem_load in stage_element_loads:
                             _emit_element_load(f, elem_load, ndm)
                         for sp in stage_pattern.get("sp_constraints", []):
@@ -2620,19 +3847,9 @@ def main():
                         active_constant_tag = next_constant_tag
                         next_constant_tag += 1
                         f.write(f"pattern Plain {active_constant_tag} Constant {{\n")
-                        constant_nodes = {}
-                        for load in stage_constants[0]:
-                            dof = int(load["dof"])
-                            if not 1 <= dof <= ndf:
-                                raise ValueError(
-                                    f"load dof {dof} out of range 1..{ndf}"
-                                )
-                            values = constant_nodes.setdefault(
-                                load["node"], [0.0] * ndf
-                            )
-                            values[dof - 1] += load["value"]
-                        for node_id, values in constant_nodes.items():
-                            f.write(f"  load {node_id} {' '.join(map(str, values))}\n")
+                        _emit_plain_nodal_loads(
+                            f, stage_constants[0], node_by_id, ndm, ndf, builder_ndf
+                        )
                         for element_load in stage_constants[1]:
                             _emit_element_load(f, element_load, ndm)
                         f.write("}\n")
@@ -2656,9 +3873,10 @@ def main():
                 )
                 if bool(stage.get("initialize", False)):
                     f.write("initialize\n")
-                f.write(_constraints_line(stage_analysis, stage_constraints) + "\n")
-                f.write(f"numberer {stage_numberer}\n")
-                f.write(stage_system_line + "\n")
+                if not preserve_newmark:
+                    f.write(_constraints_line(stage_analysis, stage_constraints) + "\n")
+                    f.write(f"numberer {stage_numberer}\n")
+                    f.write(stage_system_line + "\n")
 
                 stage_steps = int(stage_analysis.get("steps", 1))
                 if "start_time" in stage_analysis:
@@ -2689,7 +3907,9 @@ def main():
                 stage_dt = None
                 stage_static_nl_post_lines = None
                 stage_transient_nl_emits_analyze = True
-                if stage_type == "static_linear":
+                if preserve_newmark:
+                    stage_dt = float(stage_analysis["dt"])
+                elif stage_type == "static_linear":
                     f.write("test NormUnbalance 1.0e-12 10\n")
                     f.write("algorithm Linear\n")
                     f.write("integrator LoadControl 1.0\n")
@@ -3191,7 +4411,16 @@ def main():
             raise ValueError(f"unsupported analysis type: {analysis_type}")
 
         # Recorders
-        _emit_recorders(f, recorders, node_by_id, ndf, ssp_quad_tags, mitc4_tags)
+        _emit_recorders(
+            f,
+            recorders,
+            node_by_id,
+            ndf,
+            direct_material_recorders,
+            ssp_quad_tags,
+            shell_section_recorder_tags,
+            wall3d_tags,
+        )
 
         if analysis_type == "transient_linear" or (
             analysis_type == "transient_nonlinear" and transient_nonlinear_emits_analyze

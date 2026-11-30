@@ -254,7 +254,7 @@ def _patch_direct_tcl_compatibility(
             # with the same modulus as all three FEAP elements.
             text = re.sub(
                 r"(?m)^element fTruss (\S+ \S+ \S+ \S+) (\S+)$",
-                r"if {[catch {element fTruss \1 \2}]} {element truss \1 1}",
+                r"element truss \1 1",
                 text,
             )
             text = re.sub(r"(?m)^playback [^\n]*$", "", text)

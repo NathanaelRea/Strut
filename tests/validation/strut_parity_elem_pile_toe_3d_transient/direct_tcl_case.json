@@ -1,0 +1,8 @@
+{
+  "name": "strut_parity_elem_pile_toe_3d_transient",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_pile_toe_3d_transient.tcl",
+  "enabled": true,
+  "parity_mode": "step",
+  "parity_history": true,
+  "tcl_source_version": "3.8.0"
+}

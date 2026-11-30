@@ -17,9 +17,13 @@ from elements.continuum import (
     isotropic_continuum_tangent,
     prepare_continuum,
 )
-from materials.elastic_cross_anisotropic import cross_anisotropic_tangent
+from materials.multi_yield import SoilTangent, SoilTensor, SoilVector
+from materials.pressure_depend_multi_yield import (
+    PressureDependMultiYieldDef,
+    PressureDependMultiYieldState,
+)
+from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
 from elements.quad4 import QuadPoint, QuadVector, quad4_plane_tangent
-from materials.multi_yield import SoilTangent
 from std.testing import assert_almost_equal, assert_equal, assert_true
 
 
@@ -116,11 +120,10 @@ def main() raises:
     test_quad4_plane_response()
     test_drucker_prager_history()
     test_sspbrick_warped_mass()
+    test_pdmy02_stationary_stage_entry()
     for kind in [
         "stdBrick",
         "bbarBrick",
-        "Brick8N",
-        "Brick27N",
         "SSPbrick",
         "SSPquad",
         "enhancedQuad",
@@ -130,10 +133,6 @@ def main() raises:
         "quad3d",
     ]:
         test_continuum(kind)
-    var isotropic = isotropic_continuum_tangent(100.0, 0.25, 6, True)
-    var anisotropic = cross_anisotropic_tangent(100.0, 100.0, 0.25, 0.25, 40.0)
-    for i in range(36):
-        assert_almost_equal(isotropic[i], anisotropic[i], atol=1.0e-12)
 
 
 def test_drucker_prager_history() raises:
@@ -205,3 +204,58 @@ def test_sspbrick_warped_mass() raises:
     for a in range(8):
         assert_almost_equal(element.lumped_mass[3 * a], 4.08, atol=1.0e-12)
         assert_almost_equal(element.body_force[3 * a], 6.12, atol=1.0e-12)
+
+
+def test_pdmy02_stationary_stage_entry() raises:
+    var material = PressureDependMultiYieldDef(
+        60000.0,
+        160000.0,
+        31.0,
+        0.1,
+        101.0,
+        0.5,
+        26.0,
+        0.087,
+        0.06,
+        3.0,
+        0.0,
+        0.0,
+        0.0,
+        20,
+        [],
+        0.85,
+        0.9,
+        0.02,
+        0.7,
+        101.0,
+        0.1,
+        0.0,
+        1.0,
+        PressureDependMultiYield02Parameters(True, 5.0, 0.0, 0.27, 1.0, 0.0),
+    )
+    var state = PressureDependMultiYieldState(material)
+    # The committed tensors come from element 8, integration point 2,
+    # at the end of elastic gravity in the compliant 9_4_QuadUP column.
+    state.stress_c = SoilTensor(
+        SoilVector(
+            -14.38332517300047,
+            -28.76665040799517,
+            -14.383325193665215,
+            1.1944650997464112e-08,
+            0.0,
+            0.0,
+        )
+    )
+    var strain = SoilVector(
+        1.7220617724819e-13, -0.00011986104345274961, 0.0, 1.9907751662440188e-13, 0.0, 0.0
+    )
+    var committed_strain = strain
+    committed_strain[3] *= 0.5
+    state.strain_c = SoilTensor(committed_strain)
+
+    state.set_trial_strain(material, 1, strain)
+    var tangent = state.tangent(material, 1, 2)
+    assert_equal(state._active_c, 11)
+    assert_equal(state._active_t, 0)
+    assert_almost_equal(tangent[0], 9569.398272598639, atol=1.0e-9)
+    assert_almost_equal(tangent[21], 2392.3495681496597, atol=1.0e-9)

@@ -1,3 +1,5 @@
+from solver.assembly.frame_mass import FrameMass, add_frame_excitation, clear_frame_excitation
+from tag_types import ElementLoadTypeTag
 from std.collections import List
 from std.os import abort
 
@@ -94,15 +96,21 @@ def add_uniform_excitation_load(
     mpc_dof_pool: List[Int],
     mpc_coeff_pool: List[Float64],
     mut load: List[Float64],
+    mut frame_masses: List[FrameMass],
+    frame_excitation_scale: Float64 = 2.0,
 ) raises:
     var inertia: List[Float64] = []
     inertia.resize(len(mass), 0.0)
+    clear_frame_excitation(frame_masses)
     for excitation in excitations:
         var accel = eval_time_series_input(
             time_series[excitation.accel], t, time_series_values, time_series_times
         )
         for idx in range(excitation.direction - 1, len(mass), ndf):
             inertia[idx] -= mass[idx] * accel
+        add_frame_excitation(
+            frame_masses, excitation.direction - 1, accel, frame_excitation_scale, inertia
+        )
     if has_transformation_mpc:
         inertia = _collapse_load_keeping_restrained(
             inertia, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
@@ -129,10 +137,10 @@ def append_scaled_element_loads(
     src: List[ElementLoadInput],
     scale: Float64,
 ):
-    if scale == 0.0:
-        return
     for i in range(len(src)):
-        dst.append(_scaled_element_load(src[i], scale))
+        # A zero-factor SelfWeight still replaces the element's default body force.
+        if scale != 0.0 or src[i].type_tag == ElementLoadTypeTag.SelfWeight:
+            dst.append(_scaled_element_load(src[i], scale))
 
 
 def append_plain_pattern_element_loads(

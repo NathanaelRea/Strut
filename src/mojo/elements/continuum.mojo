@@ -1,6 +1,41 @@
+from elements.joint_material_response import joint_uniaxial_response, joint_uniaxial_commit_energy
+from elements.joint2d import Joint2D
+from elements.beam_column_joint import BeamColumnJoint
+from materials import UniMaterialDef, UniMaterialState, uniaxial_commit, uniaxial_set_trial_strain
+from elements.continuum_tetrahedron import tetrahedron_quadrature
+from elements.continuum_tri6 import tri6_shape, apply_tri6_pressure
+from materials.manzari_dafalias import ManzariParameters, ManzariState
+from elements.manzari_response import manzari_record, manzari_trial
+from materials.pm4sand import PM4SandDefinition, PM4SandState, PM4SandTensor
+from elements.pm4sand_plane import pm4sand_plane_tangent
 from std.collections import Array, List
 from dense_linalg import lu_factorize_into, lu_solve_into
 from std.math import sqrt
+from materials.asd_concrete_response import asd_material_response
+from materials.asd_concrete_3d import (
+    ASDConcrete3D,
+    ASDConcreteHistory,
+    ASDConcreteTrial,
+    asd_concrete_trial,
+    asd_concrete_commit,
+    asd_trial_failed,
+)
+from materials.plastic_damage_plane_stress import plane_damage_initial_history, plane_damage_trial
+from materials.plastic_damage_concrete import (
+    PlasticDamageConcrete,
+    ConcreteDamageHistory,
+    ConcreteDamageTrial,
+    concrete_damage_trial,
+)
+from materials.j2_plasticity import (
+    J2Definition,
+    J2History,
+    J2Trial,
+    j2_plane_stress_trial,
+    j2_trial,
+)
+from materials.fluid_solid_porous import FluidSolidPorousPoints
+from materials.soil_material_points import SoilMaterialPoints
 from materials.drucker_prager import (
     DruckerPragerDefinition,
     DruckerPragerHistory,
@@ -112,23 +147,81 @@ comptime BRICK_T: Array[Int, 27] = [
     1,
     0,
 ]
+# TwentyEightNodeBrickUP uses its own edge-node ordering.
+comptime BRICK20_ORDER: Array[Int, 27] = [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    8,
+    9,
+    10,
+    11,
+    21,
+    22,
+    25,
+    23,
+    20,
+    24,
+    26,
+]
+comptime BRICK20_CORNER_EDGES: Array[Int, 24] = [
+    16,
+    11,
+    8,
+    17,
+    9,
+    8,
+    10,
+    9,
+    18,
+    19,
+    11,
+    10,
+    16,
+    15,
+    12,
+    17,
+    12,
+    13,
+    18,
+    13,
+    14,
+    19,
+    15,
+    14,
+]
 comptime GAUSS_2 = 0.5773502691896258
 comptime GAUSS_3 = 0.7745966692414834
 
 
 def continuum_nodes(kind: String) -> Int:
-    if (
-        kind == "quad8n"
-        or kind == "stdBrick"
-        or kind == "bbarBrick"
-        or kind == "SSPbrick"
-        or kind == "Brick8N"
-    ):
+    if kind == "zeroLengthND":
+        return 2
+    if kind == "beamColumnJoint" or kind == "Joint2D":
+        return 4
+    if kind == "tri6n":
+        return 6
+    if kind == "FourNodeTetrahedron":
+        return 4
+    if kind == "TenNodeTetrahedron":
+        return 10
+    if kind == "quad8n" or kind == "stdBrick" or kind == "bbarBrick" or kind == "SSPbrick":
         return 8
     if kind == "quad9n":
         return 9
-    if kind == "Brick27N":
-        return 27
     if kind == "quad3d" or kind == "enhancedQuad" or kind == "bbarQuad" or kind == "SSPquad":
         return 4
     return 0
@@ -139,9 +232,12 @@ def continuum_dimension(kind: String) -> Int:
         kind == "stdBrick"
         or kind == "bbarBrick"
         or kind == "SSPbrick"
-        or kind == "Brick8N"
-        or kind == "Brick27N"
+        or kind == "FourNodeTetrahedron"
+        or kind == "TenNodeTetrahedron"
         or kind == "quad3d"
+        or kind == "brickUP"
+        or kind == "bbarBrickUP"
+        or kind == "20_8_BrickUP"
     ):
         return 3
     return 2
@@ -196,11 +292,35 @@ def _quadrilateral_shape(r: Float64, s: Float64, a: Int, count: Int) -> Continuu
     return ContinuumVector(rx[0] * sy[0], rx[1] * sy[0], rx[0] * sy[1], 0.0)
 
 
+def _brick20_provisional_shape(r: Float64, s: Float64, t: Float64, node: Int) -> ContinuumVector:
+    var a = materialize[BRICK20_ORDER]()[node]
+    var i = materialize[BRICK_R]()[a]
+    var j = materialize[BRICK_S]()[a]
+    var k = materialize[BRICK_T]()[a]
+    var rx = _basis(r, i, i == 0)
+    var sy = _basis(s, j, j == 0)
+    var tz = _basis(t, k, k == 0)
+    return ContinuumVector(
+        rx[0] * sy[0] * tz[0], rx[1] * sy[0] * tz[0], rx[0] * sy[1] * tz[0], rx[0] * sy[0] * tz[1]
+    )
+
+
 def _brick_shape(r: Float64, s: Float64, t: Float64, a: Int, count: Int) -> ContinuumVector:
-    var quadratic = count == 27
-    var rx = _basis(r, materialize[BRICK_R]()[a], quadratic)
-    var sy = _basis(s, materialize[BRICK_S]()[a], quadratic)
-    var tz = _basis(t, materialize[BRICK_T]()[a], quadratic)
+    if count == 20:
+        var shape = _brick20_provisional_shape(r, s, t, a)
+        if a < 8:
+            var first = materialize[BRICK20_CORNER_EDGES]()[3 * a]
+            var second = materialize[BRICK20_CORNER_EDGES]()[3 * a + 1]
+            var third = materialize[BRICK20_CORNER_EDGES]()[3 * a + 2]
+            shape -= 0.5 * (
+                _brick20_provisional_shape(r, s, t, first)
+                + _brick20_provisional_shape(r, s, t, second)
+                + _brick20_provisional_shape(r, s, t, third)
+            )
+        return shape
+    var rx = _basis(r, materialize[BRICK_R]()[a], False)
+    var sy = _basis(s, materialize[BRICK_S]()[a], False)
+    var tz = _basis(t, materialize[BRICK_T]()[a], False)
     return ContinuumVector(
         rx[0] * sy[0] * tz[0], rx[1] * sy[0] * tz[0], rx[0] * sy[1] * tz[0], rx[0] * sy[0] * tz[1]
     )
@@ -228,14 +348,22 @@ def _point(
 ) -> ContinuumPoint:
     var shape: List[ContinuumVector] = []
     var jacobian = Jacobian(fill=0.0)
+    var tri6 = dim == 2 and len(coords) == 6
     for a in range(len(coords)):
-        var value = _brick_shape(r, s, t, a, len(coords)) if dim == 3 else _quadrilateral_shape(
-            r, s, a, len(coords)
-        )
+        var value: ContinuumVector
+        if tri6:
+            value = tri6_shape(r, s, a)
+        elif dim == 3:
+            value = _brick_shape(r, s, t, a, len(coords))
+        else:
+            value = _quadrilateral_shape(r, s, a, len(coords))
         shape.append(value)
         for i in range(dim):
+            var position = coords[a][axes[i]]
+            if not tri6:
+                position -= coords[0][axes[i]]
             for j in range(dim):
-                jacobian[3 * i + j] += (coords[a][axes[i]] - coords[0][axes[i]]) * value[j + 1]
+                jacobian[3 * i + j] += position * value[j + 1]
     if membrane:
         # FourNodeQuad3d uses the second node's global x coordinate in J[0,1].
         jacobian[1] += 0.25 * (1.0 + r) * (coords[1][axes[0]] - coords[1][0])
@@ -253,7 +381,6 @@ def _point(
                 - jacobian[3 * j + f] * jacobian[3 * k + e]
             )
     var det = jacobian[0] * inverse[0] + jacobian[1] * inverse[3] + jacobian[2] * inverse[6]
-    # Legacy brick connectivity can traverse the natural thickness in reverse.
     if det == 0.0:
         abort("singular continuum element Jacobian")
     for i in range(9):
@@ -265,8 +392,45 @@ def _point(
             for j in range(dim):
                 shape[a][i + 1] += value[j + 1] * inverse[3 * j + i]
     return ContinuumPoint(
-        weight * abs(det), shape^, jacobian^, inverse^, det, ContinuumVector(r, s, t, 0.0)
+        weight * (det if tri6 else abs(det)),
+        shape^,
+        jacobian^,
+        inverse^,
+        det,
+        ContinuumVector(r, s, t, 0.0),
     )
+
+
+def brick20_integration_points(
+    coords: List[ContinuumVector], point_count: Int
+) -> List[ContinuumPoint]:
+    var points: List[ContinuumPoint] = []
+    var axes: Array[Int, 3] = [0, 1, 2]
+    var location = GAUSS_2 if point_count == 8 else GAUSS_3
+    var edge_weight = 1.0 if point_count == 8 else 5.0 / 9.0
+    for p in range(point_count):
+        var a = materialize[BRICK20_ORDER]()[p]
+        var i = materialize[BRICK_R]()[a]
+        var j = materialize[BRICK_S]()[a]
+        var k = materialize[BRICK_T]()[a]
+        var weight = (
+            (8.0 / 9.0 if i == 0 else edge_weight)
+            * (8.0 / 9.0 if j == 0 else edge_weight)
+            * (8.0 / 9.0 if k == 0 else edge_weight)
+        )
+        var point = _point(
+            coords,
+            axes,
+            3,
+            location * Float64(i),
+            location * Float64(j),
+            location * Float64(k),
+            weight,
+        )
+        if point.determinant <= 0.0:
+            abort("20_8_BrickUP requires a positive Jacobian")
+        points.append(point^)
+    return points^
 
 
 def _points(
@@ -276,7 +440,40 @@ def _points(
     dim: Int,
     thickness: Float64,
 ) -> List[ContinuumPoint]:
+    if kind == "20_8_BrickUP":
+        return brick20_integration_points(coords, 27)
     var points: List[ContinuumPoint] = []
+    if kind == "FourNodeTetrahedron" or kind == "TenNodeTetrahedron":
+        var simplex = tetrahedron_quadrature(coords)
+        for i in range(len(simplex)):
+            ref p = simplex[i]
+            points.append(
+                ContinuumPoint(
+                    p.weight,
+                    p.shape.copy(),
+                    Jacobian(fill=0.0),
+                    Jacobian(fill=0.0),
+                    p.determinant,
+                    ContinuumVector(0.0),
+                )
+            )
+        return points^
+    if kind == "tri6n":
+        var low = 1.0 / 6.0
+        var high = 2.0 / 3.0
+        for gp in range(3):
+            points.append(
+                _point(
+                    coords,
+                    axes,
+                    dim,
+                    high if gp == 0 else low,
+                    high if gp == 1 else low,
+                    0.0,
+                    thickness * low,
+                )
+            )
+        return points^
     if dim == 2:
         var order = 9 if len(coords) > 4 else 4
         var g = GAUSS_3 if order == 9 else GAUSS_2
@@ -290,23 +487,19 @@ def _points(
                 )
             points.append(_point(coords, axes, dim, r, s, 0.0, weight, kind == "quad3d"))
     else:
-        var order = 3 if kind == "Brick8N" or kind == "Brick27N" or kind == "SSPbrick" else 2
+        var order = 3 if kind == "SSPbrick" else 2
         var gauss: List[Float64] = [-GAUSS_2, GAUSS_2] if order == 2 else [-GAUSS_3, 0.0, GAUSS_3]
         var weights: List[Float64] = [1.0, 1.0] if order == 2 else [5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0]
         for i in range(order):
             for j in range(order):
                 for k in range(order):
-                    points.append(
-                        _point(
-                            coords,
-                            axes,
-                            dim,
-                            gauss[i],
-                            gauss[j],
-                            gauss[k],
-                            weights[i] * weights[j] * weights[k],
-                        )
+                    var quadrature_weight = weights[i] * weights[j] * weights[k]
+                    var point = _point(
+                        coords, axes, dim, gauss[i], gauss[j], gauss[k], quadrature_weight
                     )
+                    if kind == "brickUP" or kind == "bbarBrickUP":
+                        point.weight = quadrature_weight * point.determinant
+                    points.append(point^)
     return points^
 
 
@@ -386,18 +579,38 @@ def _condensation(K: List[Float64], retained: Int, internal: Int) -> List[Float6
 struct ContinuumSoil(Copyable, Movable):
     var material: Int
     var stage: Int
+    var soil_points: SoilMaterialPoints
+    var porous: FluidSolidPorousPoints
     var pimy: Optional[PressureIndependMultiYieldDef]
     var pdmy: Optional[PressureDependMultiYieldDef]
     var independent: List[PressureIndependMultiYieldState]
     var dependent: List[PressureDependMultiYieldState]
+    var pm4sand_definition: Optional[PM4SandDefinition]
+    var pm4sand: List[PM4SandState]
+    var manzari_definition: Optional[ManzariParameters]
+    var manzari: List[ManzariState]
 
     def commit(mut self):
+        self.porous.commit()
+        self.soil_points.commit()
+        for i in range(len(self.manzari)):
+            self.manzari[i].commit(self.stage == 0)
+        for i in range(len(self.pm4sand)):
+            self.pm4sand[i].commit(self.stage == 0)
         for i in range(len(self.independent)):
             self.independent[i].commit(self.stage)
         for i in range(len(self.dependent)):
             self.dependent[i].commit(self.stage)
 
     def record(self, point: Int, stress: Bool, dimensions: Int, components: Int) -> List[Float64]:
+        if self.manzari_definition:
+            return manzari_record(self.manzari[point], stress, dimensions == 2)
+        if self.pm4sand_definition:
+            ref state = self.pm4sand[point]
+            var response = -(
+                state.committed.stress + state.offset
+            ) if stress else -state.committed_strain
+            return [response[0], response[1], response[2]]
         var value: SoilVector
         var ratio = 0.0
         if self.pimy:
@@ -414,7 +627,12 @@ struct ContinuumSoil(Copyable, Movable):
                 for j in range(3, 6):
                     value[j] *= 2.0
         if dimensions == 2:
-            if not stress or components == 3:
+            if (
+                not stress
+                or components == 3
+                or self.porous.tag >= 0
+                or (self.pimy and self.pimy.value().clay)
+            ):
                 return [value[0], value[1], value[3]]
             if components == 4:
                 return [value[0], value[1], value[2], value[3]]
@@ -422,9 +640,19 @@ struct ContinuumSoil(Copyable, Movable):
         var result: List[Float64] = []
         for j in range(6):
             result.append(value[j])
-        if stress and components != 6:
+        if stress and components != 6 and self.porous.tag < 0:
             result.append(ratio)
         return result^
+
+
+def pm4sand_continuum_tangent(state: PM4SandState) -> SoilTangent:
+    var plane = pm4sand_plane_tangent(state)
+    var tangent = SoilTangent(fill=0.0)
+    for i in range(2):
+        for j in range(2):
+            tangent[6 * i + j] = plane[3 * i + j]
+    tangent[21] = plane[8]
+    return tangent
 
 
 def continuum_soil_tangent(tangent: SoilTangent, components: Int) -> ContinuumTangent:
@@ -438,6 +666,24 @@ def continuum_soil_tangent(tangent: SoilTangent, components: Int) -> ContinuumTa
     return result^
 
 
+def continuum_plane_tangent(tangent: ContinuumTangent) -> ContinuumTangent:
+    var result = ContinuumTangent(fill=0.0)
+    for i in range(3):
+        var row = 3 if i == 2 else i
+        for j in range(3):
+            var col = 3 if j == 2 else j
+            result[6 * i + j] = tangent[6 * row + col]
+    return result^
+
+
+@fieldwise_init
+struct ContinuumPointSpring(Copyable, Movable):
+    var definition: UniMaterialDef
+    var state: UniMaterialState
+    var initial_stiffness: List[Float64]
+    var energy: Float64
+
+
 @fieldwise_init
 struct ContinuumElement(Copyable, Movable):
     var dofs: Int
@@ -449,53 +695,246 @@ struct ContinuumElement(Copyable, Movable):
     var strains: List[List[Float64]]
     var tangent: ContinuumTangent
     var weights: List[Float64]
+    var asd: Optional[ASDConcrete3D]
+    var asd_committed: List[ASDConcreteHistory]
+    var asd_trials: List[ASDConcreteTrial]
+    var concrete_damage: Optional[PlasticDamageConcrete]
+    var concrete_damage_plane: Bool
+    var concrete_damage_committed: List[ConcreteDamageHistory]
+    var concrete_damage_trials: List[ConcreteDamageTrial]
+    var j2_plane_stress: Bool
+    var j2: Optional[J2Definition]
+    var j2_committed: List[J2History]
+    var j2_committed_thickness: List[Float64]
+    var j2_trials: List[J2Trial]
     var drucker_prager: Optional[DruckerPragerDefinition]
     var committed: List[DruckerPragerHistory]
     var trial: List[DruckerPragerTrial]
     var trial_force: List[Float64]
     var soil: Optional[ContinuumSoil]
     var stabilization: List[Float64]
+    var parallel_spring: Optional[ContinuumPointSpring]
+    var beam_column_joint: Optional[BeamColumnJoint]
+    var joint2d: Optional[Joint2D]
+    var density_shapes: List[List[Float64]]
 
     def is_nonlinear(self) -> Bool:
-        return Bool(self.drucker_prager) or Bool(self.soil)
+        return (
+            Bool(self.asd)
+            or Bool(self.concrete_damage)
+            or Bool(self.j2)
+            or Bool(self.drucker_prager)
+            or Bool(self.soil)
+            or Bool(self.parallel_spring)
+            or Bool(self.beam_column_joint)
+            or Bool(self.joint2d)
+        )
+
+    def set_asd(mut self, var definition: ASDConcrete3D, length: Float64):
+        definition.regularize_for_length(length)
+        self.asd_committed.resize(len(self.strains), ASDConcreteHistory(definition))
+        self.asd = definition^
+
+    def asd_update_failed(self) -> Bool:
+        if self.asd:
+            ref definition = self.asd.value()
+            if definition.implex_control:
+                for trial in self.asd_trials:
+                    if asd_trial_failed(definition, trial):
+                        return True
+        return False
+
+    def set_concrete_damage(mut self, definition: PlasticDamageConcrete, plane: Bool):
+        self.concrete_damage = definition
+        self.concrete_damage_plane = plane
+        var history = plane_damage_initial_history(definition) if plane else ConcreteDamageHistory(
+            definition
+        )
+        self.concrete_damage_committed.resize(len(self.strains), history)
+
+    def set_j2(mut self, definition: J2Definition, plane_stress: Bool):
+        self.j2_plane_stress = self.components == 3 and plane_stress
+        self.j2 = definition
+        self.j2_committed.resize(len(self.strains), J2History())
+        if self.j2_plane_stress:
+            self.j2_committed_thickness.resize(len(self.strains), 0.0)
 
     def set_drucker_prager(mut self, definition: DruckerPragerDefinition):
         self.drucker_prager = definition
         self.committed.resize(len(self.strains), DruckerPragerHistory())
 
+    def set_parallel_spring(mut self, definition: UniMaterialDef):
+        self.parallel_spring = ContinuumPointSpring(
+            definition.copy(), UniMaterialState(definition), self.stiffness.copy(), 0.0
+        )
+
+    def update_pressure_elastic_parameter(mut self, point: Int, name: String, value: Float64):
+        ref points = self.soil.value().soil_points.pressure_elastic_points
+        if point < 0 or point > len(points):
+            abort("invalid PressureDependentElastic3D parameter point")
+        var start = 0 if point == 0 else point - 1
+        var stop = len(points) if point == 0 else point
+        for p in range(start, stop):
+            var previous_density = points[p].definition.density
+            points[p].update_parameter(name, value)
+            if name == "rho":
+                if len(self.mass) == 0:
+                    self.mass.resize(self.dofs * self.dofs, 0.0)
+                ref shape = self.density_shapes[p]
+                var delta = (value - previous_density) * self.weights[p]
+                for a in range(len(shape)):
+                    for b in range(len(shape)):
+                        var entry = delta * shape[a] * shape[b]
+                        for d in range(3):
+                            self.mass[(3 * a + d) * self.dofs + 3 * b + d] += entry
+
     def commit(mut self):
+        if self.joint2d:
+            self.joint2d.value().commit()
+        if self.beam_column_joint:
+            self.beam_column_joint.value().commit()
+        if self.parallel_spring:
+            ref spring = self.parallel_spring.value()
+            spring.energy += joint_uniaxial_commit_energy(spring.definition, spring.state)
+            uniaxial_commit(spring.state)
         if self.soil:
             self.soil.value().commit()
+        for p in range(len(self.asd_trials)):
+            ref trial = self.asd_trials[p]
+            asd_concrete_commit(self.asd.value(), self.asd_committed[p], trial)
+            self.asd_committed[p] = trial.history
+        for p in range(len(self.concrete_damage_trials)):
+            self.concrete_damage_committed[p] = self.concrete_damage_trials[p].history
+        for p in range(len(self.j2_trials)):
+            self.j2_committed[p] = self.j2_trials[p].history
+            if self.j2_plane_stress:
+                self.j2_committed_thickness[p] = self.j2_trials[p].strain[2]
         for p in range(len(self.trial)):
             self.committed[p] = self.trial[p].history
 
-    def evaluate(mut self, u: List[Float64], tangent: Bool) -> List[Float64]:
+    def revert_trial(mut self):
+        if self.j2_plane_stress:
+            for p in range(len(self.j2_trials)):
+                self.j2_trials[p].strain[2] = self.j2_committed_thickness[p]
+
+    def evaluate(mut self, u: List[Float64], tangent: Bool, dt: Float64 = 0.0) -> List[Float64]:
+        if self.joint2d:
+            var force = self.joint2d.value().evaluate(u, tangent, self.stiffness)
+            self.trial_force = force.copy()
+            return force^
+        if self.beam_column_joint:
+            var force = self.beam_column_joint.value().evaluate(u, tangent, self.stiffness)
+            self.trial_force = force.copy()
+            return force^
+        if not self.parallel_spring:
+            return self.evaluate_continuum(u, tangent, dt)
+        ref spring = self.parallel_spring.value()
+        var force: List[Float64]
+        if self.soil or self.drucker_prager or self.j2 or self.concrete_damage or self.asd:
+            force = self.evaluate_continuum(u, tangent, dt)
+        else:
+            force = _zeros(self.dofs)
+            for i in range(self.dofs):
+                for j in range(self.dofs):
+                    force[i] += spring.initial_stiffness[i * self.dofs + j] * u[j]
+            if tangent:
+                self.stiffness = spring.initial_stiffness.copy()
+        ref B = self.strains[0]
+        var offset = 2 * self.dofs
+        var deformation = 0.0
+        for i in range(self.dofs):
+            deformation += B[offset + i] * u[i]
+        uniaxial_set_trial_strain(spring.definition, spring.state, deformation)
+        for i in range(self.dofs):
+            force[i] += B[offset + i] * spring.state.sig_t
+            if tangent:
+                for j in range(self.dofs):
+                    self.stiffness[i * self.dofs + j] += (
+                        B[offset + i] * spring.state.tangent_t * B[offset + j]
+                    )
+        self.trial_force = force.copy()
+        return force^
+
+    def evaluate_continuum(
+        mut self, u: List[Float64], tangent: Bool, dt: Float64 = 0.0
+    ) -> List[Float64]:
         if self.soil:
             return self.evaluate_soil(u, tangent)
-        if not self.drucker_prager:
+        if not self.drucker_prager and not self.j2 and not self.concrete_damage and not self.asd:
             return self.resisting_force(u)
         var force = self.body_force.copy()
         for i in range(self.dofs):
             force[i] = -force[i]
+            if len(self.stabilization) > 0:
+                for j in range(self.dofs):
+                    force[i] += self.stabilization[i * self.dofs + j] * u[j]
         if tangent:
-            for i in range(len(self.stiffness)):
-                self.stiffness[i] = 0.0
+            if len(self.stabilization) > 0:
+                self.stiffness = self.stabilization.copy()
+            else:
+                for i in range(len(self.stiffness)):
+                    self.stiffness[i] = 0.0
         self.trial.clear()
-        var definition = self.drucker_prager.value()
+        self.asd_trials.clear()
+        self.concrete_damage_trials.clear()
+        var plane = self.components == 3
         for p in range(len(self.strains)):
             ref B = self.strains[p]
             var strain = DruckerPragerVector(fill=0.0)
-            for i in range(6):
+            for i in range(self.components):
+                var component = 3 if plane and i == 2 else i
                 for j in range(self.dofs):
-                    strain[i] += B[i * self.dofs + j] * u[j]
-            var trial = drucker_prager_trial(definition, self.committed[p], strain)
+                    strain[component] += B[i * self.dofs + j] * u[j]
+            var stress: DruckerPragerVector
+            var material_tangent: ContinuumTangent
+            if self.asd:
+                var asd_trial = asd_concrete_trial(
+                    self.asd.value(), self.asd_committed[p], strain, dt
+                )
+                stress = asd_trial.stress.copy()
+                material_tangent = asd_trial.tangent.copy()
+                self.asd_trials.append(asd_trial^)
+            elif self.concrete_damage:
+                ref definition = self.concrete_damage.value()
+                ref committed = self.concrete_damage_committed[p]
+                var damage = plane_damage_trial(
+                    definition, committed, strain
+                ) if self.concrete_damage_plane else concrete_damage_trial(
+                    definition, committed, strain
+                )
+                stress = damage.stress.copy()
+                material_tangent = damage.tangent.copy()
+                self.concrete_damage_trials.append(damage^)
+            elif self.j2:
+                if self.j2_plane_stress and p < len(self.j2_trials):
+                    strain[2] = self.j2_trials[p].strain[2]
+                var trial = j2_plane_stress_trial(
+                    self.j2.value(), self.j2_committed[p], strain, dt=dt
+                ) if self.j2_plane_stress else j2_trial(
+                    self.j2.value(), self.j2_committed[p], strain, dt=dt
+                )
+                stress = trial.stress.copy()
+                material_tangent = trial.tangent.copy()
+                if p < len(self.j2_trials):
+                    self.j2_trials[p] = trial^
+                else:
+                    self.j2_trials.append(trial^)
+            else:
+                var trial = drucker_prager_trial(
+                    self.drucker_prager.value(), self.committed[p], strain
+                )
+                stress = trial.stress.copy()
+                material_tangent = trial.tangent.copy()
+                self.trial.append(trial^)
             var weight = self.weights[p]
-            for i in range(6):
+            for i in range(self.components):
+                var component = 3 if plane and i == 2 else i
                 for j in range(self.dofs):
-                    force[j] += weight * B[i * self.dofs + j] * trial.stress[i]
+                    force[j] += weight * B[i * self.dofs + j] * stress[component]
             if tangent:
-                _add_energy(self.stiffness, B, trial.tangent, self.dofs, 6, weight)
-            self.trial.append(trial)
+                if plane:
+                    material_tangent = continuum_plane_tangent(material_tangent)
+                _add_energy(self.stiffness, B, material_tangent, self.dofs, self.components, weight)
         self.trial_force = force.copy()
         return force^
 
@@ -522,9 +961,29 @@ struct ContinuumElement(Copyable, Movable):
                 var component = 3 if plane and j == 2 else j
                 for a in range(self.dofs):
                     strain[component] += B[j * self.dofs + a] * u[a]
-            var stress: SoilVector
+            var stress = SoilVector(fill=0.0)
             var tangent = SoilTangent(fill=0.0)
-            if soil.pimy:
+            if soil.soil_points.active():
+                soil.soil_points.step(p, strain)
+                stress = soil.soil_points.stress(p)
+                tangent = soil.soil_points.tangent(p)
+            elif soil.manzari_definition:
+                ref state = soil.manzari[p]
+                stress = manzari_trial(state, strain, soil.stage)
+                if form_tangent:
+                    tangent = state.tangent()
+            elif soil.pm4sand_definition:
+                ref state = soil.pm4sand[p]
+                state.set_trial(
+                    PM4SandTensor(strain[0], strain[1], strain[3], 0.0), soil.stage == 0
+                )
+                var t = state.stress()
+                stress[0] = t[0]
+                stress[1] = t[1]
+                stress[3] = t[2]
+                if form_tangent:
+                    tangent = pm4sand_continuum_tangent(state)
+            elif soil.pimy:
                 ref definition = soil.pimy.value()
                 ref state = soil.independent[p]
                 state.set_trial_strain(definition, soil.stage, strain)
@@ -538,6 +997,10 @@ struct ContinuumElement(Copyable, Movable):
                 stress = state.stress_t.vector()
                 if form_tangent:
                     tangent = state.tangent(definition, soil.stage, dimensions)
+            var pressure = soil.porous.trial_pressure(p, strain, stress)
+            for i in range(dimensions):
+                stress[i] += pressure
+            soil.porous.add_tangent(tangent)
             var weight = self.weights[p]
             for j in range(self.components):
                 var component = 3 if plane and j == 2 else j
@@ -563,11 +1026,83 @@ struct ContinuumElement(Copyable, Movable):
                 result[i] += self.stiffness[i * self.dofs + j] * u[j]
         return result^
 
+    def asd_response(
+        self, point: Int, name: String, average: Bool, args: Array[Float64, 3]
+    ) -> List[Float64]:
+        if not self.asd or point < 0 or point >= len(self.asd_trials):
+            abort("ASDConcrete3D recorder has no trial response")
+        return asd_material_response(self.asd.value(), self.asd_trials[point], name, average, args)
+
+    def record_point_material(
+        mut self, response: String, component: Int, u: List[Float64]
+    ) -> List[Float64]:
+        if response == "stress" or response == "stresses":
+            var count = self.components
+            if self.soil:
+                count = component if component >= 3 and component <= 7 else 0
+            return self.response(u, 0, True, components=count)
+        if response == "strain" or response == "strains":
+            return self.response(u, 0, False)
+        if response == "tangent":
+            var constitutive = self.tangent.copy()
+            if self.drucker_prager:
+                constitutive = self.trial[0].tangent.copy()
+            elif self.soil:
+                ref soil = self.soil.value()
+                var dimensions = 2 if self.components == 3 else 3
+                constitutive = continuum_soil_tangent(
+                    soil.independent[0]
+                    .tangent(soil.pimy.value(), soil.stage) if soil.pimy else soil.dependent[0]
+                    .tangent(soil.pdmy.value(), soil.stage, dimensions),
+                    self.components,
+                )
+            var values: List[Float64] = []
+            for i in range(self.components):
+                for j in range(self.components):
+                    values.append(constitutive[i * 6 + j])
+            return values^
+        if response == "TempAndElong" and not self.soil:
+            return [0.0]
+        if self.parallel_spring:
+            ref spring = self.parallel_spring.value()
+            return joint_uniaxial_response(spring.definition, spring.state, response, spring.energy)
+        abort("unsupported zeroLengthND material recorder response " + response)
+
     def response(
         self, u: List[Float64], point: Int, stress: Bool, state: Bool = False, components: Int = 0
     ) -> List[Float64]:
         if point < 0 or point >= len(self.strains):
             abort("continuum material recorder integration point out of range")
+        if self.asd and not state:
+            if point >= len(self.asd_trials):
+                abort("ASDConcrete3D recorder has no trial response")
+            ref trial = self.asd_trials[point]
+            var values: List[Float64] = []
+            for i in range(6):
+                values.append(trial.stress[i] if stress else trial.history.strain[i])
+            return values^
+        if self.concrete_damage and not state:
+            if point >= len(self.concrete_damage_trials):
+                abort("PlasticDamageConcrete recorder has no trial response")
+            ref damage = self.concrete_damage_trials[point]
+            var result: List[Float64] = []
+            for i in range(self.components):
+                var component = 3 if self.components == 3 and i == 2 else i
+                result.append(
+                    damage.stress[component] if stress else (
+                        0.0 if self.concrete_damage_plane else damage.history.strain[component]
+                    )
+                )
+            return result^
+        if self.j2 and not state:
+            if point >= len(self.j2_trials):
+                abort("J2Plasticity recorder has no trial response")
+            ref trial = self.j2_trials[point]
+            var result: List[Float64] = []
+            for i in range(self.components):
+                var component = 3 if self.components == 3 and i == 2 else i
+                result.append(trial.stress[component] if stress else trial.strain[component])
+            return result^
         if self.drucker_prager:
             if point >= len(self.trial):
                 abort("DruckerPrager recorder has no trial response")
@@ -578,8 +1113,18 @@ struct ContinuumElement(Copyable, Movable):
             for i in range(6):
                 result.append(trial.stress[i] if stress else trial.strain[i])
             return result^
+        if state and self.soil and self.soil.value().porous.tag >= 0:
+            return self.soil.value().porous.record(point)
+        if self.soil and self.soil.value().soil_points.active():
+            return self.soil.value().soil_points.record(
+                point, stress, 2 if self.components == 3 else 3, state
+            )
         if state:
-            abort("material state recorder requires DruckerPrager")
+            if self.soil and self.soil.value().manzari_definition:
+                return manzari_record(
+                    self.soil.value().manzari[point], stress, self.components == 3, True
+                )
+            abort("material state recorder requires a supported material")
         if self.soil:
             return self.soil.value().record(
                 point, stress, 2 if self.components == 3 else 3, components
@@ -775,6 +1320,7 @@ def prepare_continuum(
     pressure: Float64,
     tangent: ContinuumTangent,
     var soil: Optional[ContinuumSoil] = None,
+    stabilize_nonlinear: Bool = False,
 ) -> ContinuumElement:
     var ndf = continuum_dimension(kind)
     var axes: Array[Int, 3] = [0, 1, 2]
@@ -794,7 +1340,7 @@ def prepare_continuum(
 
     var count = len(coords)
     var dofs = ndf * count
-    var mixed = kind == "bbarBrick" or kind == "bbarQuad"
+    var mixed = kind == "bbarBrick" or kind == "bbarQuad" or kind == "bbarBrickUP"
     var components = 6 if dim == 3 or mixed else 3
     var enhanced = kind == "enhancedQuad"
     var ssp_quad = kind == "SSPquad"
@@ -822,7 +1368,11 @@ def prepare_continuum(
             average[a] += point.weight * point.shape[a]
     for a in range(count):
         average[a] /= volume
-    var center = _point(coords, axes, dim, 0.0, 0.0, 0.0, 1.0)
+    var center: ContinuumPoint
+    if kind == "FourNodeTetrahedron" or kind == "TenNodeTetrahedron" or kind == "tri6n":
+        center = points[0].copy()
+    else:
+        center = _point(coords, axes, dim, 0.0, 0.0, 0.0, 1.0)
     if ssp_quad:
         volume = 4.0 * thickness * center.determinant
     var ssp_linear = _ssp_brick_linear_jacobian(coords) if ssp_brick else ContinuumVector(0.0)
@@ -874,7 +1424,10 @@ def prepare_continuum(
                 force[row] = weight * body[d]
                 lumped[row] = weight * density
     if pressure != 0.0:
-        _apply_quad_pressure(force, coords, axes, ndf, pressure)
+        if kind == "tri6n":
+            apply_tri6_pressure(force, coords, pressure)
+        else:
+            _apply_quad_pressure(force, coords, axes, ndf, pressure)
     for i in range(1 if ssp else len(points)):
         var point = center.copy() if ssp else points[i].copy()
         var B = _zeros(components * width)
@@ -922,7 +1475,7 @@ def prepare_continuum(
 
     var stabilization: List[Float64] = []
     if ssp_quad:
-        if soil:
+        if soil or stabilize_nonlinear:
             stabilization = _zeros(width * width)
             _add_quad_stabilization(stabilization, coords, center, tangent, thickness)
             for j in range(len(K)):
@@ -930,14 +1483,38 @@ def prepare_continuum(
         else:
             _add_quad_stabilization(K, coords, center, tangent, thickness)
     elif ssp_brick:
-        _add_brick_stabilization(K, coords, points, center, average, tangent)
+        if stabilize_nonlinear:
+            stabilization = _zeros(dofs * dofs)
+            _add_brick_stabilization(stabilization, coords, points, center, average, tangent)
+            for j in range(len(K)):
+                K[j] += stabilization[j]
+        else:
+            _add_brick_stabilization(K, coords, points, center, average, tangent)
     if soil:
         ref material = soil.value()
-        for _ in range(len(strains)):
-            if material.pimy:
-                material.independent.append(PressureIndependMultiYieldState(material.pimy.value()))
-            else:
-                material.dependent.append(PressureDependMultiYieldState(material.pdmy.value()))
+        if material.porous.tag >= 0:
+            material.porous.add_points(len(strains))
+        if material.soil_points.active():
+            material.soil_points.add_points(len(strains))
+        else:
+            for _ in range(len(strains)):
+                if material.manzari_definition:
+                    material.manzari.append(ManzariState(material.manzari_definition.value()))
+                elif material.pm4sand_definition:
+                    material.pm4sand.append(PM4SandState(material.pm4sand_definition.value()))
+                elif material.pimy:
+                    material.independent.append(
+                        PressureIndependMultiYieldState(material.pimy.value())
+                    )
+                else:
+                    material.dependent.append(PressureDependMultiYieldState(material.pdmy.value()))
+    var density_shapes: List[List[Float64]] = []
+    if soil and soil.value().soil_points.pressure_elastic_definition:
+        for i in range(len(points)):
+            var shape: List[Float64] = []
+            for a in range(count):
+                shape.append(points[i].shape[a][0])
+            density_shapes.append(shape^)
     return ContinuumElement(
         dofs,
         components,
@@ -951,7 +1528,147 @@ def prepare_continuum(
         None,
         [],
         [],
+        None,
+        False,
+        [],
+        [],
+        False,
+        None,
+        [],
+        [],
+        [],
+        None,
+        [],
+        [],
         [],
         soil^,
         stabilization^,
+        None,
+        None,
+        None,
+        density_shapes^,
+    )
+
+
+def prepare_constitutive_point(
+    dofs: Int,
+    components: Int,
+    var strain_operator: List[Float64],
+    tangent: ContinuumTangent,
+    var soil: Optional[ContinuumSoil],
+) -> ContinuumElement:
+    var stiffness = _zeros(dofs * dofs)
+    _add_energy(stiffness, strain_operator, tangent, dofs, components, 1.0)
+    if soil:
+        ref material = soil.value()
+        if material.pimy:
+            material.independent.append(PressureIndependMultiYieldState(material.pimy.value()))
+        else:
+            material.dependent.append(PressureDependMultiYieldState(material.pdmy.value()))
+    var strains: List[List[Float64]] = []
+    strains.append(strain_operator^)
+    return ContinuumElement(
+        dofs,
+        components,
+        stiffness^,
+        [],
+        _zeros(dofs),
+        _zeros(dofs),
+        strains^,
+        tangent.copy(),
+        [1.0],
+        None,
+        [],
+        [],
+        None,
+        False,
+        [],
+        [],
+        False,
+        None,
+        [],
+        [],
+        [],
+        None,
+        [],
+        [],
+        [],
+        soil^,
+        [],
+        None,
+        None,
+        None,
+        [],
+    )
+
+
+def prepare_joint_element(dofs: Int, var joint: BeamColumnJoint) -> ContinuumElement:
+    return ContinuumElement(
+        dofs,
+        0,
+        _zeros(dofs * dofs),
+        [],
+        _zeros(dofs),
+        _zeros(dofs),
+        [],
+        ContinuumTangent(fill=0.0),
+        [],
+        None,
+        [],
+        [],
+        None,
+        False,
+        [],
+        [],
+        False,
+        None,
+        [],
+        [],
+        [],
+        None,
+        [],
+        [],
+        _zeros(dofs),
+        None,
+        [],
+        None,
+        joint^,
+        None,
+        [],
+    )
+
+
+def prepare_joint2d_element(dofs: Int, var joint: Joint2D) -> ContinuumElement:
+    return ContinuumElement(
+        dofs,
+        0,
+        _zeros(dofs * dofs),
+        [],
+        _zeros(dofs),
+        _zeros(dofs),
+        [],
+        ContinuumTangent(fill=0.0),
+        [],
+        None,
+        [],
+        [],
+        None,
+        False,
+        [],
+        [],
+        False,
+        None,
+        [],
+        [],
+        [],
+        None,
+        [],
+        [],
+        _zeros(dofs),
+        None,
+        [],
+        None,
+        None,
+        joint^,
+        [],
     )
