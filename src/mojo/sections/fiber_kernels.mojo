@@ -9,7 +9,7 @@ from materials.uniaxial.concrete01 import _concrete01_reload
 from materials.uniaxial.core import _abs, _sign
 from simd_math import simd_pow_nonneg
 from solver.simd_contiguous import (
-    FLOAT64_SIMD_WIDTH,
+    FLOAT64_REDUCTION_WIDTH,
     copy_float64_contiguous_simd,
     load_float64_contiguous_simd,
     store_float64_contiguous_simd,
@@ -54,7 +54,9 @@ struct FiberTrialResponse[Response: Defaultable & ImplicitlyCopyable & Deinitabl
 def _fiber_padded_family_count(count: Int) -> Int:
     if count <= 0:
         return 0
-    return ((count + FLOAT64_SIMD_WIDTH - 1) // FLOAT64_SIMD_WIDTH) * FLOAT64_SIMD_WIDTH
+    return (
+        (count + FLOAT64_REDUCTION_WIDTH - 1) // FLOAT64_REDUCTION_WIDTH
+    ) * FLOAT64_REDUCTION_WIDTH
 
 
 @always_inline

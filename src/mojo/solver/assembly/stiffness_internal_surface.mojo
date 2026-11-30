@@ -24,8 +24,8 @@ from solver.parallel import unsafe_untrack
 from solver.assembly.shell_cache import ShellAssemblyCache, ShellAssemblyEntry
 from solver.assembly.surface_cache import SurfaceAssemblyCache
 from solver.assembly.stiffness_internal_shared import (
-    _dot_row,
-    _scatter_add_and_dot_row,
+    _dot_row_simd,
+    _scatter_add_and_dot_row_simd,
     _elem_dof,
 )
 from solver.profile import RuntimeProfileMetrics, _profile_metrics_note_element_timing
@@ -538,7 +538,7 @@ def _compute_surface_element(
         for a in range(elem.dof_count):
             local_dofs.append(dofs[dof_offset + a])
         for a in range(elem.dof_count):
-            force[unsafe_offset=a] = _dot_row(local_matrix[a], local_dofs, u, elem.dof_count)
+            force[unsafe_offset=a] = _dot_row_simd(local_matrix[a], local_dofs, u, elem.dof_count)
             if tangent:
                 for b in range(elem.dof_count):
                     matrix[unsafe_offset=a * elem.dof_count + b] = local_matrix[a][b]
@@ -880,7 +880,7 @@ def _assemble_surface_element(
             dof_map.append(_elem_dof(elem, a))
         for a in range(elem.dof_count):
             var global_dof = dof_map[a]
-            F_int[global_dof] += _scatter_add_and_dot_row(
+            F_int[global_dof] += _scatter_add_and_dot_row_simd(
                 K, global_dof, k_global[a], dof_map, u, elem.dof_count
             )
         return

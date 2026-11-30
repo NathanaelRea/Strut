@@ -44,6 +44,7 @@ from solver.run_case.input_types import (
     SectionInput,
 )
 from solver.simd_contiguous import (
+    FLOAT64_REDUCTION_WIDTH,
     FLOAT64_SIMD_WIDTH,
     load_float64_contiguous_simd,
     store_float64_contiguous_simd,
@@ -1493,14 +1494,11 @@ def _fiber_section2d_accumulate_concrete02_response_simd[
 ):
     var fs_vec = sig_t * area_vec
     var ks_vec = tangent_t * area_vec
-    comptime for lane in range(width):
-        var y = -y_vec[lane]
-        var ks = ks_vec[lane]
-        axial_force += fs_vec[lane]
-        moment_z += fs_vec[lane] * y
-        k11 += ks
-        k12 += ks * y
-        k22 += ks * y * y
+    axial_force += fs_vec.reduce_add()
+    moment_z += (-fs_vec * y_vec).reduce_add()
+    k11 += ks_vec.reduce_add()
+    k12 += (-ks_vec * y_vec).reduce_add()
+    k22 += (ks_vec * y_vec * y_vec).reduce_add()
 
 
 @always_inline
@@ -1763,14 +1761,11 @@ def _fiber_section2d_accumulate_steel02_response_simd[
 ):
     var fs_vec = sig_t * area_vec
     var ks_vec = tangent_t * area_vec
-    comptime for lane in range(width):
-        var y = -y_vec[lane]
-        var ks = ks_vec[lane]
-        axial_force += fs_vec[lane]
-        moment_z += fs_vec[lane] * y
-        k11 += ks
-        k12 += ks * y
-        k22 += ks * y * y
+    axial_force += fs_vec.reduce_add()
+    moment_z += (-fs_vec * y_vec).reduce_add()
+    k11 += ks_vec.reduce_add()
+    k12 += (-ks_vec * y_vec).reduce_add()
+    k22 += (ks_vec * y_vec * y_vec).reduce_add()
 
 
 @always_inline
@@ -2934,14 +2929,11 @@ def _fiber_section2d_elastic_response_simd[
         var fs_vec = ks_vec * (
             SIMD[DType.float64, chunk](eps0) - y_vec * SIMD[DType.float64, chunk](kappa)
         )
-        comptime for lane in range(chunk):
-            var y = -y_vec[lane]
-            var ks = ks_vec[lane]
-            axial_force += fs_vec[lane]
-            moment_z += fs_vec[lane] * y
-            k11 += ks
-            k12 += ks * y
-            k22 += ks * y * y
+        axial_force += fs_vec.reduce_add()
+        moment_z += (-fs_vec * y_vec).reduce_add()
+        k11 += ks_vec.reduce_add()
+        k12 += (-ks_vec * y_vec).reduce_add()
+        k22 += (ks_vec * y_vec * y_vec).reduce_add()
 
     vectorize[width](count, accumulate_chunk)
 
@@ -3759,7 +3751,7 @@ def fiber_section2d_trial_resultants(
     var local_offset = _fiber_section2d_runtime_local_offset(
         sec_def, section_state_offset, sec_def.fiber_count
     )
-    var elastic = _fiber_section2d_elastic_response_simd[FLOAT64_SIMD_WIDTH](
+    var elastic = _fiber_section2d_elastic_response_simd[FLOAT64_REDUCTION_WIDTH](
         sec_def.elastic_y_rel,
         sec_def.elastic_area,
         sec_def.elastic_modulus,
@@ -3843,7 +3835,7 @@ def _fiber_section2d_evaluate_trial(
     kappa: Float64,
     thermal: ThermalProfile2d,
 ) -> FiberSection2dResponse:
-    var elastic_resp = _fiber_section2d_elastic_response_simd[FLOAT64_SIMD_WIDTH](
+    var elastic_resp = _fiber_section2d_elastic_response_simd[FLOAT64_REDUCTION_WIDTH](
         sec_def.elastic_y_rel,
         sec_def.elastic_area,
         sec_def.elastic_modulus,
@@ -3857,10 +3849,10 @@ def _fiber_section2d_evaluate_trial(
     var k12 = elastic_resp[3]
     var k22 = elastic_resp[4]
 
-    _fiber_section2d_apply_steel02_range[FLOAT64_SIMD_WIDTH](
+    _fiber_section2d_apply_steel02_range[FLOAT64_REDUCTION_WIDTH](
         sec_def, local_offset, eps0, kappa, axial_force, moment_z, k11, k12, k22
     )
-    _fiber_section2d_apply_concrete02_range[FLOAT64_SIMD_WIDTH](
+    _fiber_section2d_apply_concrete02_range[FLOAT64_REDUCTION_WIDTH](
         sec_def, local_offset, eps0, kappa, axial_force, moment_z, k11, k12, k22
     )
     _fiber_section2d_apply_steel01_family_from_offset(

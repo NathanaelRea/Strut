@@ -1,6 +1,7 @@
 from std.collections import List
 from std.os import abort
 from std.sys import is_defined
+from solver.simd_contiguous import FLOAT64_REDUCTION_WIDTH
 from std.time import perf_counter_ns
 
 from solver.profile import _append_event
@@ -114,7 +115,9 @@ def _scatter_add_row[
 
 
 @always_inline
-def _scatter_add_and_dot_row(
+def _scatter_add_and_dot_row_simd_impl[
+    width: Int
+](
     mut K: List[List[Float64]],
     row_index: Int,
     k_row: List[Float64],
@@ -123,23 +126,70 @@ def _scatter_add_and_dot_row(
     count: Int,
 ) -> Float64:
     var sum = 0.0
-    for b in range(count):
+    var b = 0
+    while b + width <= count:
+        var k_vec = SIMD[DType.float64, width](0.0)
+        var u_vec = SIMD[DType.float64, width](0.0)
+
+        comptime for lane in range(width):
+            var bidx = dof_map[b + lane]
+            var kval = k_row[b + lane]
+            K[row_index][bidx] += kval
+            k_vec[lane] = kval
+            u_vec[lane] = u[bidx]
+        sum += (k_vec * u_vec).reduce_add()
+        b += width
+    while b < count:
         var bidx = dof_map[b]
         var kval = k_row[b]
         K[row_index][bidx] += kval
         sum += kval * u[bidx]
+        b += 1
     return sum
 
 
 @always_inline
-def _dot_row(
+def _scatter_add_and_dot_row_simd(
+    mut K: List[List[Float64]],
+    row_index: Int,
+    k_row: List[Float64],
+    dof_map: List[Int],
+    u: List[Float64],
+    count: Int,
+) -> Float64:
+    return _scatter_add_and_dot_row_simd_impl[FLOAT64_REDUCTION_WIDTH](
+        K, row_index, k_row, dof_map, u, count
+    )
+
+
+@always_inline
+def _dot_row_simd_impl[
+    width: Int
+](k_row: List[Float64], dof_map: List[Int], u: List[Float64], count: Int, k_offset: Int) -> Float64:
+    var sum = 0.0
+    var b = 0
+    while b + width <= count:
+        var k_vec = SIMD[DType.float64, width](0.0)
+        var u_vec = SIMD[DType.float64, width](0.0)
+
+        comptime for lane in range(width):
+            var bidx = dof_map[b + lane]
+            k_vec[lane] = k_row[k_offset + b + lane]
+            u_vec[lane] = u[bidx]
+        sum += (k_vec * u_vec).reduce_add()
+        b += width
+    while b < count:
+        sum += k_row[k_offset + b] * u[dof_map[b]]
+        b += 1
+    return sum
+
+
+@always_inline
+def _dot_row_simd(
     k_row: List[Float64], dof_map: List[Int], u: List[Float64], count: Int, k_offset: Int = 0
 ) -> Float64:
-    """Apply a stiffness row in element DOF order, as in Vector::addMatrixVector."""
-    var sum = 0.0
-    for b in range(count):
-        sum += k_row[k_offset + b] * u[dof_map[b]]
-    return sum
+    """Dot of `k_row[k_offset : k_offset + count]` with `u` gathered through `dof_map`."""
+    return _dot_row_simd_impl[FLOAT64_REDUCTION_WIDTH](k_row, dof_map, u, count, k_offset)
 
 
 def _elem_node(elem: ElementInput, idx: Int) -> Int:

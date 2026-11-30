@@ -1,3 +1,4 @@
+from solver.simd_contiguous import FLOAT64_REDUCTION_WIDTH
 from std.algorithm import vectorize
 from std.collections import List
 from std.math import isfinite, sqrt
@@ -981,10 +982,9 @@ def _try_factorize_band_general_loaded(mut backend: LinearSolverBackend) -> Bool
         var diag = values[unsafe_offset=diag_slot]
         if abs(diag) <= pivot_tol:
             return False
-        var inverse_pivot = 1.0 / diag
         for offset in range(1, count + 1):
             var ik_slot = diag_slot + offset * column_stride
-            var factor = values[unsafe_offset=ik_slot] * inverse_pivot
+            var factor = values[unsafe_offset=ik_slot] / diag
             # The active matrix remains row-oriented. Slots left of
             # the current pivot have been eliminated and can store
             # the step's lower column contiguously for forward solve.
@@ -1036,6 +1036,23 @@ def _vector_axpy_from(
         dst_ptr.unsafe_store(dst + j, d - s * SIMD[DType.float64, w](factor))
 
     vectorize[width](count, body)
+
+
+@always_inline
+def _vector_dot(
+    a_ptr: MutPointer[Float64, _], a: Int, b_ptr: MutPointer[Float64, _], b: Int, count: Int
+) -> Float64:
+    comptime width = FLOAT64_REDUCTION_WIDTH
+    var acc = SIMD[DType.float64, width](0.0)
+    var j = 0
+    while j + width <= count:
+        acc += a_ptr.unsafe_load[width=width](a + j) * b_ptr.unsafe_load[width=width](b + j)
+        j += width
+    var sum = acc.reduce_add()
+    while j < count:
+        sum += a_ptr[unsafe_offset=a + j] * b_ptr[unsafe_offset=b + j]
+        j += 1
+    return sum
 
 
 def _try_factorize_band_general_pivoted(
@@ -1092,11 +1109,9 @@ def _try_factorize_band_general_pivoted(
         var diag = backend.band_lu_values[k * width + kl]
         if abs(diag) <= eps:
             return False
-        # DGBTF2 scales the lower column with the reciprocal pivot.
-        var inverse_pivot = 1.0 / diag
         for i in range(k + 1, i1 + 1):
             var ik_slot = i * width + (k - i + kl)
-            var factor = backend.band_lu_values[ik_slot] * inverse_pivot
+            var factor = backend.band_lu_values[ik_slot] / diag
             backend.band_lu_values[ik_slot] = factor
             backend.band_lu_lower[k * kl + (i - k - 1)] = factor
             if factor == 0.0:
@@ -1147,15 +1162,13 @@ def _solve_band_general_pivoted(
     var lu_ptr = backend.band_lu_values.unsafe_ptr()
     var x_ptr = solution_out.unsafe_ptr()
     for i in range(n - 1, -1, -1):
-        var diagonal = i * width + kl
-        var sum = backend.solve_work[i]
-        # OpenSees calls DGBTRS, which applies the upper-band columns in
-        # descending order. Apply those updates per row to use the existing row storage.
-        for j in range(min(n - 1, i + kl + ku), i, -1):
-            var x = x_ptr[unsafe_offset=j]
-            sum -= x * lu_ptr[unsafe_offset=diagonal + (j - i)]
-        sum /= lu_ptr[unsafe_offset=diagonal]
-        x_ptr[unsafe_offset=i] = sum
+        var j1 = i + kl + ku
+        if j1 > n - 1:
+            j1 = n - 1
+        var sum = backend.solve_work[i] - _vector_dot(
+            lu_ptr, i * width + kl + 1, x_ptr, i + 1, j1 - i
+        )
+        solution_out[i] = sum / backend.band_lu_values[i * width + kl]
 
 
 def _factorize_band_general(mut backend: LinearSolverBackend, A: List[List[Float64]]):

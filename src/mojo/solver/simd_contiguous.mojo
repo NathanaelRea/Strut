@@ -4,6 +4,8 @@ from std.sys import align_of, simd_width_of, size_of
 
 
 comptime FLOAT64_SIMD_WIDTH = simd_width_of[DType.float64]()
+# Keep the native eight-lane accumulation and tail order on every CPU target.
+comptime FLOAT64_REDUCTION_WIDTH = 8
 
 
 @always_inline
@@ -206,10 +208,7 @@ def vectorize_contiguous_binary_map_reduce_float64_simd[
     def reduce_values[width: Int](i: Int) {ref}:
         var lhs_vec = load_float64_ptr_contiguous_simd[width](lhs_ptr, lhs_offset + i)
         var rhs_vec = load_float64_ptr_contiguous_simd[width](rhs_ptr, rhs_offset + i)
-        var products = (lhs_vec * rhs_vec) * SIMD[DType.float64, width](factor_value)
-        # Match OpenSees Vector::operator^ and Vector::Norm in index order.
-        comptime for lane in range(width):
-            sum += products[lane]
+        sum += ((lhs_vec * rhs_vec) * SIMD[DType.float64, width](factor_value)).reduce_add()
 
     vectorize[simd_width](count, reduce_values)
     return sum
@@ -236,7 +235,7 @@ def dot_float64_contiguous_simd[
 
 @always_inline
 def dot_float64_contiguous(lhs: List[Float64], rhs: List[Float64], count: Int) -> Float64:
-    return dot_float64_contiguous_simd[FLOAT64_SIMD_WIDTH](lhs, rhs, count)
+    return dot_float64_contiguous_simd[FLOAT64_REDUCTION_WIDTH](lhs, rhs, count)
 
 
 @always_inline
@@ -246,7 +245,7 @@ def sum_sq_float64_contiguous_simd[width: Int](values: List[Float64], count: Int
 
 @always_inline
 def sum_sq_float64_contiguous(values: List[Float64], count: Int) -> Float64:
-    return sum_sq_float64_contiguous_simd[FLOAT64_SIMD_WIDTH](values, count)
+    return sum_sq_float64_contiguous_simd[FLOAT64_REDUCTION_WIDTH](values, count)
 
 
 @always_inline
@@ -306,4 +305,4 @@ def dot_float64_segments(
     rhs_start: Int,
     count: Int,
 ) -> Float64:
-    return dot_float64_segments_simd[FLOAT64_SIMD_WIDTH](lhs, lhs_start, rhs, rhs_start, count)
+    return dot_float64_segments_simd[FLOAT64_REDUCTION_WIDTH](lhs, lhs_start, rhs, rhs_start, count)

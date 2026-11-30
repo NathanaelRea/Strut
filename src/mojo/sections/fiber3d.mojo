@@ -45,6 +45,7 @@ from solver.run_case.input_types import (
     SectionInput,
 )
 from solver.simd_contiguous import (
+    FLOAT64_REDUCTION_WIDTH,
     FLOAT64_SIMD_WIDTH,
 )
 from strut_io import py_len
@@ -1272,6 +1273,16 @@ def _fiber_section3d_runtime_apply_steel02_group_simd[
     var sr_t_ptr = sec_def.runtime_s2_sigr_t.unsafe_ptr()
     var kon_t_ptr = sec_def.runtime_s2_kon_t.unsafe_ptr()
 
+    var acc_n = SIMD[DType.float64, width](0.0)
+    var acc_my = SIMD[DType.float64, width](0.0)
+    var acc_mz_neg = SIMD[DType.float64, width](0.0)
+    var acc_k11 = SIMD[DType.float64, width](0.0)
+    var acc_k12 = SIMD[DType.float64, width](0.0)
+    var acc_k13_neg = SIMD[DType.float64, width](0.0)
+    var acc_k22 = SIMD[DType.float64, width](0.0)
+    var acc_k23_neg = SIMD[DType.float64, width](0.0)
+    var acc_k33 = SIMD[DType.float64, width](0.0)
+
     var i = 0
     while i < count:
         var fi = family_offset + i
@@ -1323,23 +1334,28 @@ def _fiber_section3d_runtime_apply_steel02_group_simd[
 
         var fs = step[1] * area_vec
         var ks = step[2] * area_vec
-        # Accumulate in fiber order, as in FiberSection3d::setTrialSectionDeformation.
-        comptime for lane in range(width):
-            var y = -y_vec[lane]
-            var z = z_vec[lane]
-            var stiffness = ks[lane]
-            var stiffness_y = stiffness * y
-            var stiffness_z = stiffness * z
-            axial_force += fs[lane]
-            moment_y += fs[lane] * z
-            moment_z += fs[lane] * y
-            k11 += stiffness
-            k12 += stiffness_z
-            k13 += stiffness_y
-            k22 += stiffness_z * z
-            k23 += stiffness_y * z
-            k33 += stiffness_y * y
+        var ks_z = ks * z_vec
+        var ks_y = ks * y_vec
+        acc_n += fs
+        acc_my += fs * z_vec
+        acc_mz_neg += fs * y_vec
+        acc_k11 += ks
+        acc_k12 += ks_z
+        acc_k13_neg += ks_y
+        acc_k22 += ks_z * z_vec
+        acc_k23_neg += ks_z * y_vec
+        acc_k33 += ks_y * y_vec
         i += width
+
+    axial_force += acc_n.reduce_add()
+    moment_y += acc_my.reduce_add()
+    moment_z -= acc_mz_neg.reduce_add()
+    k11 += acc_k11.reduce_add()
+    k12 += acc_k12.reduce_add()
+    k13 -= acc_k13_neg.reduce_add()
+    k22 += acc_k22.reduce_add()
+    k23 -= acc_k23_neg.reduce_add()
+    k33 += acc_k33.reduce_add()
 
 
 @always_inline
@@ -1411,6 +1427,16 @@ def _fiber_section3d_runtime_apply_concrete02_group_simd[
     var previous_stress_ptr = sig_t_ptr if has_trial else sig_c_ptr
     var previous_tangent_ptr = tan_t_ptr if has_trial else tan_c_ptr
 
+    var acc_n = SIMD[DType.float64, width](0.0)
+    var acc_my = SIMD[DType.float64, width](0.0)
+    var acc_mz_neg = SIMD[DType.float64, width](0.0)
+    var acc_k11 = SIMD[DType.float64, width](0.0)
+    var acc_k12 = SIMD[DType.float64, width](0.0)
+    var acc_k13_neg = SIMD[DType.float64, width](0.0)
+    var acc_k22 = SIMD[DType.float64, width](0.0)
+    var acc_k23_neg = SIMD[DType.float64, width](0.0)
+    var acc_k33 = SIMD[DType.float64, width](0.0)
+
     var eps0_c = SIMD[DType.float64, width](deformation_c[0])
     var ky_c = SIMD[DType.float64, width](deformation_c[1])
     var kz_c = SIMD[DType.float64, width](deformation_c[2])
@@ -1454,23 +1480,28 @@ def _fiber_section3d_runtime_apply_concrete02_group_simd[
 
         var fs = step[0] * area_vec
         var ks = step[1] * area_vec
-        # Accumulate in fiber order, as in FiberSection3d::setTrialSectionDeformation.
-        comptime for lane in range(width):
-            var y = -y_vec[lane]
-            var z = z_vec[lane]
-            var stiffness = ks[lane]
-            var stiffness_y = stiffness * y
-            var stiffness_z = stiffness * z
-            axial_force += fs[lane]
-            moment_y += fs[lane] * z
-            moment_z += fs[lane] * y
-            k11 += stiffness
-            k12 += stiffness_z
-            k13 += stiffness_y
-            k22 += stiffness_z * z
-            k23 += stiffness_y * z
-            k33 += stiffness_y * y
+        var ks_z = ks * z_vec
+        var ks_y = ks * y_vec
+        acc_n += fs
+        acc_my += fs * z_vec
+        acc_mz_neg += fs * y_vec
+        acc_k11 += ks
+        acc_k12 += ks_z
+        acc_k13_neg += ks_y
+        acc_k22 += ks_z * z_vec
+        acc_k23_neg += ks_z * y_vec
+        acc_k33 += ks_y * y_vec
         i += width
+
+    axial_force += acc_n.reduce_add()
+    moment_y += acc_my.reduce_add()
+    moment_z -= acc_mz_neg.reduce_add()
+    k11 += acc_k11.reduce_add()
+    k12 += acc_k12.reduce_add()
+    k13 -= acc_k13_neg.reduce_add()
+    k22 += acc_k22.reduce_add()
+    k23 -= acc_k23_neg.reduce_add()
+    k33 += acc_k33.reduce_add()
 
 
 @always_inline
@@ -1533,6 +1564,16 @@ def _fiber_section3d_runtime_apply_concrete01_group_simd[
     var end_t_ptr = sec_def.runtime_c1_end_strain_t.unsafe_ptr()
     var us_t_ptr = sec_def.runtime_c1_unload_slope_t.unsafe_ptr()
 
+    var acc_n = SIMD[DType.float64, width](0.0)
+    var acc_my = SIMD[DType.float64, width](0.0)
+    var acc_mz_neg = SIMD[DType.float64, width](0.0)
+    var acc_k11 = SIMD[DType.float64, width](0.0)
+    var acc_k12 = SIMD[DType.float64, width](0.0)
+    var acc_k13_neg = SIMD[DType.float64, width](0.0)
+    var acc_k22 = SIMD[DType.float64, width](0.0)
+    var acc_k23_neg = SIMD[DType.float64, width](0.0)
+    var acc_k33 = SIMD[DType.float64, width](0.0)
+
     var i = 0
     while i < count:
         var fi = family_offset + i
@@ -1570,23 +1611,28 @@ def _fiber_section3d_runtime_apply_concrete01_group_simd[
 
         var fs = step[0] * area_vec
         var ks = step[1] * area_vec
-        # Accumulate in fiber order, as in FiberSection3d::setTrialSectionDeformation.
-        comptime for lane in range(width):
-            var y = -y_vec[lane]
-            var z = z_vec[lane]
-            var stiffness = ks[lane]
-            var stiffness_y = stiffness * y
-            var stiffness_z = stiffness * z
-            axial_force += fs[lane]
-            moment_y += fs[lane] * z
-            moment_z += fs[lane] * y
-            k11 += stiffness
-            k12 += stiffness_z
-            k13 += stiffness_y
-            k22 += stiffness_z * z
-            k23 += stiffness_y * z
-            k33 += stiffness_y * y
+        var ks_z = ks * z_vec
+        var ks_y = ks * y_vec
+        acc_n += fs
+        acc_my += fs * z_vec
+        acc_mz_neg += fs * y_vec
+        acc_k11 += ks
+        acc_k12 += ks_z
+        acc_k13_neg += ks_y
+        acc_k22 += ks_z * z_vec
+        acc_k23_neg += ks_z * y_vec
+        acc_k33 += ks_y * y_vec
         i += width
+
+    axial_force += acc_n.reduce_add()
+    moment_y += acc_my.reduce_add()
+    moment_z -= acc_mz_neg.reduce_add()
+    k11 += acc_k11.reduce_add()
+    k12 += acc_k12.reduce_add()
+    k13 -= acc_k13_neg.reduce_add()
+    k22 += acc_k22.reduce_add()
+    k23 -= acc_k23_neg.reduce_add()
+    k33 += acc_k33.reduce_add()
 
 
 @always_inline
@@ -1648,6 +1694,16 @@ def _fiber_section3d_runtime_apply_steel01_group_simd[
     var tan_t_ptr = sec_def.runtime_s1_tangent_t.unsafe_ptr()
     var eps_p_t_ptr = sec_def.runtime_s1_eps_p_t.unsafe_ptr()
     var alpha_t_ptr = sec_def.runtime_s1_alpha_t.unsafe_ptr()
+
+    var acc_n = SIMD[DType.float64, width](0.0)
+    var acc_my = SIMD[DType.float64, width](0.0)
+    var acc_mz_neg = SIMD[DType.float64, width](0.0)
+    var acc_k11 = SIMD[DType.float64, width](0.0)
+    var acc_k12 = SIMD[DType.float64, width](0.0)
+    var acc_k13_neg = SIMD[DType.float64, width](0.0)
+    var acc_k22 = SIMD[DType.float64, width](0.0)
+    var acc_k23_neg = SIMD[DType.float64, width](0.0)
+    var acc_k33 = SIMD[DType.float64, width](0.0)
 
     var i = 0
     while i < count:
@@ -1714,23 +1770,28 @@ def _fiber_section3d_runtime_apply_steel01_group_simd[
 
         var fs = step[0] * area_vec
         var ks = step[1] * area_vec
-        # Accumulate in fiber order, as in FiberSection3d::setTrialSectionDeformation.
-        comptime for lane in range(width):
-            var y = -y_vec[lane]
-            var z = z_vec[lane]
-            var stiffness = ks[lane]
-            var stiffness_y = stiffness * y
-            var stiffness_z = stiffness * z
-            axial_force += fs[lane]
-            moment_y += fs[lane] * z
-            moment_z += fs[lane] * y
-            k11 += stiffness
-            k12 += stiffness_z
-            k13 += stiffness_y
-            k22 += stiffness_z * z
-            k23 += stiffness_y * z
-            k33 += stiffness_y * y
+        var ks_z = ks * z_vec
+        var ks_y = ks * y_vec
+        acc_n += fs
+        acc_my += fs * z_vec
+        acc_mz_neg += fs * y_vec
+        acc_k11 += ks
+        acc_k12 += ks_z
+        acc_k13_neg += ks_y
+        acc_k22 += ks_z * z_vec
+        acc_k23_neg += ks_z * y_vec
+        acc_k33 += ks_y * y_vec
         i += width
+
+    axial_force += acc_n.reduce_add()
+    moment_y += acc_my.reduce_add()
+    moment_z -= acc_mz_neg.reduce_add()
+    k11 += acc_k11.reduce_add()
+    k12 += acc_k12.reduce_add()
+    k13 -= acc_k13_neg.reduce_add()
+    k22 += acc_k22.reduce_add()
+    k23 -= acc_k23_neg.reduce_add()
+    k33 += acc_k33.reduce_add()
 
 
 @always_inline
@@ -2922,7 +2983,7 @@ def _fiber_section3d_evaluate_trial(
     if sec_def.steel02_only_single_def:
         var slot_start = inst * sec_def.steel02_instance_stride
         var mat_def = sec_def.steel02_single_mat_def.params()
-        _fiber_section3d_runtime_apply_steel02_group_simd[FLOAT64_SIMD_WIDTH](
+        _fiber_section3d_runtime_apply_steel02_group_simd[FLOAT64_REDUCTION_WIDTH](
             sec_def,
             0,
             slot_start,
@@ -2980,7 +3041,7 @@ def _fiber_section3d_evaluate_trial(
         var slot_start = inst * sec_def.steel02_instance_stride
         if sec_def.steel02_single_definition:
             var mat_def = sec_def.steel02_single_mat_def.params()
-            _fiber_section3d_runtime_apply_steel02_group_simd[FLOAT64_SIMD_WIDTH](
+            _fiber_section3d_runtime_apply_steel02_group_simd[FLOAT64_REDUCTION_WIDTH](
                 sec_def,
                 0,
                 slot_start,
@@ -3003,7 +3064,7 @@ def _fiber_section3d_evaluate_trial(
             for g in range(len(sec_def.steel02_group_offsets)):
                 var g_off = sec_def.steel02_group_offsets[g]
                 var mat_def = sec_def.steel02_group_mat_defs[g].params()
-                _fiber_section3d_runtime_apply_steel02_group_simd[FLOAT64_SIMD_WIDTH](
+                _fiber_section3d_runtime_apply_steel02_group_simd[FLOAT64_REDUCTION_WIDTH](
                     sec_def,
                     g_off,
                     slot_start + g_off,
@@ -3032,7 +3093,7 @@ def _fiber_section3d_evaluate_trial(
         var slot_start = inst * sec_def.concrete02_instance_stride
         if sec_def.concrete02_single_definition:
             var mat_def = sec_def.concrete02_single_mat_def.params()
-            _fiber_section3d_runtime_apply_concrete02_group_simd[FLOAT64_SIMD_WIDTH](
+            _fiber_section3d_runtime_apply_concrete02_group_simd[FLOAT64_REDUCTION_WIDTH](
                 sec_def,
                 0,
                 slot_start,
@@ -3058,7 +3119,7 @@ def _fiber_section3d_evaluate_trial(
             for g in range(len(sec_def.concrete02_group_offsets)):
                 var g_off = sec_def.concrete02_group_offsets[g]
                 var mat_def = sec_def.concrete02_group_mat_defs[g].params()
-                _fiber_section3d_runtime_apply_concrete02_group_simd[FLOAT64_SIMD_WIDTH](
+                _fiber_section3d_runtime_apply_concrete02_group_simd[FLOAT64_REDUCTION_WIDTH](
                     sec_def,
                     g_off,
                     slot_start + g_off,
@@ -3085,7 +3146,7 @@ def _fiber_section3d_evaluate_trial(
         var slot_start = inst * sec_def.concrete01_instance_stride
         if sec_def.concrete01_single_definition:
             var mat_def = sec_def.concrete01_single_mat_def.params()
-            _fiber_section3d_runtime_apply_concrete01_group_simd[FLOAT64_SIMD_WIDTH](
+            _fiber_section3d_runtime_apply_concrete01_group_simd[FLOAT64_REDUCTION_WIDTH](
                 sec_def,
                 0,
                 slot_start,
@@ -3108,7 +3169,7 @@ def _fiber_section3d_evaluate_trial(
             for g in range(len(sec_def.concrete01_group_offsets)):
                 var g_off = sec_def.concrete01_group_offsets[g]
                 var mat_def = sec_def.concrete01_group_mat_defs[g].params()
-                _fiber_section3d_runtime_apply_concrete01_group_simd[FLOAT64_SIMD_WIDTH](
+                _fiber_section3d_runtime_apply_concrete01_group_simd[FLOAT64_REDUCTION_WIDTH](
                     sec_def,
                     g_off,
                     slot_start + g_off,
@@ -3132,7 +3193,7 @@ def _fiber_section3d_evaluate_trial(
         var slot_start = inst * sec_def.steel01_instance_stride
         if sec_def.steel01_single_definition:
             var mat_def = sec_def.steel01_single_mat_def.params()
-            _fiber_section3d_runtime_apply_steel01_group_simd[FLOAT64_SIMD_WIDTH](
+            _fiber_section3d_runtime_apply_steel01_group_simd[FLOAT64_REDUCTION_WIDTH](
                 sec_def,
                 0,
                 slot_start,
@@ -3155,7 +3216,7 @@ def _fiber_section3d_evaluate_trial(
             for g in range(len(sec_def.steel01_group_offsets)):
                 var g_off = sec_def.steel01_group_offsets[g]
                 var mat_def = sec_def.steel01_group_mat_defs[g].params()
-                _fiber_section3d_runtime_apply_steel01_group_simd[FLOAT64_SIMD_WIDTH](
+                _fiber_section3d_runtime_apply_steel01_group_simd[FLOAT64_REDUCTION_WIDTH](
                     sec_def,
                     g_off,
                     slot_start + g_off,
