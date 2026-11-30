@@ -2,6 +2,7 @@ from engine_api.builder.modal import solve_eigen
 from std.collections import Set
 from std.ffi import external_call
 from std.memory.alloc import unsafe_alloc
+from std.math import isfinite
 from std.os import getenv
 from std.os.path import dirname, realpath
 from std.pathlib import Path
@@ -63,6 +64,7 @@ from .commands.model import handle as model
 from .commands.nodes import handle as nodes
 from .commands.patterns import handle as patterns
 from .commands.recorders import handle as recorders
+from .commands.session_elements import prepare_truss_section, add_uniform_elastic_hinge_beam
 from .commands.transforms import handle as transforms
 from .commands.queries import node_response, element_response, value_list
 
@@ -314,6 +316,13 @@ struct TclSession:
         builder.input.recorder_dofs_pool = recorders.recorder_dofs_pool.copy()
         builder.input.recorder_modes_pool = recorders.recorder_modes_pool.copy()
         builder.input.recorder_sections_pool = recorders.recorder_sections_pool.copy()
+        if (
+            not self.live
+            and builder.analysis_state.static_analysis
+            and builder.analysis_state.linear_algorithm
+        ):
+            builder.input.materials = input.materials.copy()
+            builder.input.mp_constraints = input.mp_constraints.copy()
         self.open_constraints = input.analysis.constraints
         self.solver.open(input^, self.source, self.output.copy())
         self.opened = True
@@ -441,6 +450,48 @@ struct TclSession:
         _ = self.solve_session_modes(builder, self.modal_count, self.modal_standard)
         self.can_repeat = False
 
+    def set_truss_parameter(
+        mut self, mut builder: CaseBuilder, interp: Raw, n: Int, words: Words
+    ) raises:
+        require(
+            not self.live
+            and builder.analysis_state.static_analysis
+            and builder.analysis_state.linear_algorithm
+            and not self.frozen_loads
+            and len(builder.input.recorders) == 0
+            and len(builder.input.mp_constraints) == 0,
+            "setParameter outside a linear static truss re-solve",
+        )
+        require(
+            n >= 5 and word(words, 1) == "-value" and word(words, 3) == "-ele",
+            "setParameter selection",
+        )
+        var name = word(words, n - 1)
+        require(name in ["A", "rho"], "setParameter " + name)
+        var value = number(interp, words, 2)
+        require(
+            isfinite(value) and (value > 0.0 if name == "A" else value >= 0.0),
+            "setParameter nonpositive area or negative density",
+        )
+        var selected: List[Int] = []
+        for i in range(4, n - 1):
+            selected.append(integer(interp, words, i))
+        var updated = 0
+        for i in range(len(builder.input.elements)):
+            ref element = builder.input.elements[i]
+            require(element.type in ["truss", "corotTruss"], "setParameter non-truss model")
+            if len(selected) == 0 or element.id in selected:
+                if name == "A":
+                    element.area = value
+                else:
+                    element.rho = value
+                updated += 1
+        expect(updated > 0, "setParameter matched no truss elements")
+        if self.opened:
+            self.wipe()
+        builder.analysis_state.current_time = 0.0
+        builder.analysis_state.load_control_has_run = False
+
     def handle(
         mut self, mut builder: CaseBuilder, interp: Raw, command: String, n: Int, words: Words
     ) raises:
@@ -472,6 +523,11 @@ struct TclSession:
             result(interp, String(self.analyze(builder, integer(interp, words, 1), dt)))
         elif command == "eigen":
             self.eigen(builder, interp, n, words)
+        elif command == "setParameter":
+            self.set_truss_parameter(builder, interp, n, words)
+        elif command == "exit":
+            expect(n == 1, "exit takes no arguments")
+            result(interp, "")
         elif command in ["nodeDisp", "nodeVel", "nodeAccel", "nodeReaction"]:
             expect(n >= 2, "node query requires an existing node")
             var tag = integer(interp, words, 1)
@@ -675,6 +731,7 @@ struct _TclSessionScript:
     var domain: Int
     var recorder_groups: List[_RecorderGroup]
     var modal_recorders: List[_ModalRecorder]
+    var uniform_hinge_elements: Set[Int]
     var queries: Dict[String, String]
     var metadata: List[String]
     var registrations: List[Raw]
@@ -694,6 +751,7 @@ struct _TclSessionScript:
         self.domain = 1
         self.recorder_groups = []
         self.modal_recorders = []
+        self.uniform_hinge_elements = Set[Int]()
         self.queries = {}
         self.metadata = []
         self.registrations = []
@@ -819,6 +877,8 @@ struct _TclSessionScript:
                 RecorderTypeTag.NodeReaction,
                 RecorderTypeTag.NodeVelocity,
                 RecorderTypeTag.NodeAcceleration,
+                RecorderTypeTag.EnvelopeNodeDisplacement,
+                RecorderTypeTag.EnvelopeNodeAcceleration,
             ]:
                 var tag = self.builder.input.recorder_nodes_pool[rec.node_offset]
                 group.files.append(stem + "_node" + String(tag) + ".out")
@@ -828,6 +888,10 @@ struct _TclSessionScript:
                     group.category = "node_velocity"
                 elif rec.type_tag == RecorderTypeTag.NodeAcceleration:
                     group.category = "node_acceleration"
+                elif rec.type_tag == RecorderTypeTag.EnvelopeNodeDisplacement:
+                    group.category = "envelope_node_displacement"
+                elif rec.type_tag == RecorderTypeTag.EnvelopeNodeAcceleration:
+                    group.category = "envelope_node_acceleration"
                 else:
                     group.category = "node_reaction"
             elif rec.type_tag == RecorderTypeTag.Drift:
@@ -953,7 +1017,11 @@ struct _TclSessionScript:
                         if column % step == 0:
                             row.append(Float64(part))
                         column += 1
-            buffer += value_list(interp, row, 0, len(row), "%.17g") + "\n"
+            var fmt = (
+                "%.15g" if not self.session.live
+                and group.category.startswith("envelope_node_") else "%.17g"
+            )
+            buffer += value_list(interp, row, 0, len(row), fmt) + "\n"
         return buffer^
 
     def scratch_path(self, name: String) raises -> String:
@@ -1026,6 +1094,7 @@ struct _TclSessionScript:
                 + "}"
             )
         self.modal_recorders.clear()
+        self.uniform_hinge_elements.clear()
         self.recorder_groups.clear()
         self.committed_steps = 0
         self.domain += 1
@@ -1125,6 +1194,23 @@ def _builder_callback[
             result(interp, String(state[].recorder_tag))
             state[].recorder_tag += 1
             return 0
+        if command == "element" and count >= 2:
+            var kind = word(words, 1)
+            if kind == "beamWithHinges" and state[].builder.dimension == 3:
+                var tag = add_uniform_elastic_hinge_beam(state[].builder, interp, Int(count), words)
+                state[].uniform_hinge_elements.add(tag)
+                return 0
+            if count == 6 and kind.lower() in ["truss", "corottruss"]:
+                prepare_truss_section(state[].builder, integer(interp, words, 5))
+        if len(state[].uniform_hinge_elements) > 0:
+            if command == "eleLoad":
+                require(False, "eleLoad with a lowered 3D beamWithHinges")
+            if command == "recorder" and count > 3 and word(words, 1) == "Element":
+                for i in range(2, Int(count)):
+                    require(
+                        word(words, i) != "section",
+                        "section recorder with a lowered 3D beamWithHinges",
+                    )
         var recorder_start = len(state[].builder.input.recorders)
         handle(state[].builder, state[].in_pattern, interp, command, Int(count), words)
         if controls:
@@ -1491,7 +1577,6 @@ def _run_tcl_session_script(
             [
                 "unknown",
                 "exec",
-                "exit",
                 "interp",
                 "loadTk",
                 "socket",
@@ -1584,6 +1669,8 @@ def _run_tcl_session_script(
                 "analyze",
                 "eigen",
                 "nodeEigenvector",
+                "exit",
+                "setParameter",
                 "initialize",
                 "record",
                 "nodeDisp",

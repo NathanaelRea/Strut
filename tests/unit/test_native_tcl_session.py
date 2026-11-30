@@ -188,6 +188,12 @@ def driver():
     "script",
     [
         TRUSS + LOOP,
+        TRUSS.replace(
+            "element truss 1 1 2 1.0 1",
+            """section Fiber 2 { patch rect 1 1 1 -0.5 -0.5 0.5 0.5 }
+element truss 1 1 2 2""",
+        )
+        + LOOP,
         BEAM,
         NEWMARK + TRANSIENT_LOOP,
         DISPLACEMENT_CONTROL,
@@ -205,6 +211,7 @@ def driver():
     ],
     ids=[
         "truss-loop",
+        "fiber-section-truss",
         "beam-loop",
         "newmark-loop",
         "displacement-control",
