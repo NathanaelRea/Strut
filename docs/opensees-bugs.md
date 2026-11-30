@@ -712,12 +712,23 @@ The pinned binary cannot run these command forms.
 - **`ArcLength`/`ArcLength1`:** the Tcl parser accepts only `s alpha` and rejects the determinant and adaptive options.
 - **`DistributedDisplacementControl`, `ParallelDisplacementControl`, `LoadPath`:** rejected by the single-process executable.
 - **`ASDShellT3 -damp` with a SecStif factor time series:** the pinned binary recorded all 104 steps and segfaulted during teardown. `damping/SecStifDamping.cpp:69–75,161–167` passes the time-series pointer to every copy and deletes it in the destructor. Strut evaluates the factor by its time-series index. The standalone section test covers this option.
-- `fTruss` is rejected by the pinned binary. The factory is guarded by `OPSDEF_ELEMENT_FEAP` in `element/TclElementCommands.cpp:1824–1832`. Strut converts the command to an elastic truss. `opensees_source_legacy_example1` falls back to an ordinary truss on OpenSees.
-- `PlaneStressUserMaterial` constructs the wrapper and prints `PSUMAT - NOT DEFINED IN THIS VERSION`. The stub in `material/nD/PlaneStressUserMaterial.cpp:38–58` provides no stress update. Strut rejects the material during solver precheck. There is no parity case.
 - `patch circ` requires start and end angles in the pinned Tcl reader. See `material/section/TclModelBuilderSectionCommand.cpp:998–1005`. Strut accepts the short syntax as a full circle. `strut_parity_section_fiber_circular_sector` supplies `0 360` for its full ring.
 - **`TensionOnly`:** registered only for Python. The Tcl interpreter rejects it, so Strut tests it against hand-derived strain histories.
 - **`Joint2D` with the Penalty handler:** both fixed-center cyclic Joint2D models crashed in the pinned binary. The parity cases use Transformation.
 - **`beamIntegration Chebyshev` and `beamIntegration Simpson`:** the pinned Tcl dispatcher rejects these rule names. The newer interpreter API registers both.
+
+## Commands that were never available in released OpenSees
+
+Strut does not accept these commands.
+
+- `RambergOsgoodSteel` (also `RambergOsgood`) was withdrawn in May 2024 because it gave unreliable results. The factory returns null in `SRC/material/uniaxial/RambergOsgoodSteel.cpp:51–63`.
+- `fTruss` is a FEAP interface demo gated by `OPSDEF_ELEMENT_FEAP` in `SRC/element/TclElementCommands.cpp:1824–1832`.
+- `PlaneStressUserMaterial` needs the restricted PSUMAT source. Public builds use the stub in `SRC/material/nD/PlaneStressUserMaterial.cpp:38–58`.
+- `Brick8N` is a legacy UC Davis element with no Tcl registration. See `SRC/doc/BrickCommands.tex:7`.
+- `Brick27N` is a legacy UC Davis element with no Tcl registration. See `EXAMPLES/ExampleScripts/PureShearTest_27NodeElement.ops:80`.
+- `ElasticCrossAnisotropic` is a legacy UC Davis material with no Tcl registration. See `SRC/material/nD/ElasticCrossAnisotropic.cpp`.
+
+OpenSees master added Tcl support for TensionOnly, Chebyshev, Simpson, and Penalty on 2026-11-28 (`f85dec89`). Those changes are still unreleased. Upstream restored BarSlip's `ancLratio` on 2026-06-01 (`d8ebe567`) after 3.8.0. Strut matches 3.8.0.
 
 ## Adding an entry
 
@@ -729,13 +740,6 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect:** When the strain increment is at most machine epsilon, the trial call restores committed history but leaves stress and tangent from the previous trial. The Tcl factory at lines 68–78 also ignores one or two trailing optional arguments before switching to a five-number read.
 - **Strut:** reproduces both behaviors.
 - **Tests:** `strut_parity_material_steel_mp` covers the cyclic constitutive path.
-
-## RambergOsgoodSteel indexes past its Newton scratch array
-
-- **Source:** `material/uniaxial/RambergOsgoodSteel.cpp:252–276`.
-- **Effect:** The iteration that reaches the limit writes and reads `trialSig[1000]` in a 1000-entry array before checking the limit.
-- **Strut:** computes the same 999 scalar Newton updates without array indexing.
-- **Tests:** `tests/mojo/ramberg_osgood_steel_path.mojo` exercises convergent cyclic loading. The pinned Tcl factory rejects the command before parsing parameters at lines 51–61, so the test uses hand-derived stresses and tangents.
 
 ## ModIMKPinching treats zero capping capacity as exhausted
 

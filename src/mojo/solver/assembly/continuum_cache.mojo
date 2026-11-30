@@ -25,7 +25,6 @@ from materials.asd_concrete_3d import asd_characteristic_length
 from materials.j2_plasticity import J2History, J2Vector, j2_trial
 from materials.plastic_damage_plane_stress import plane_damage_initial_tangent
 from materials.multi_yield import SoilVector
-from materials.elastic_cross_anisotropic import cross_anisotropic_tangent
 from materials.fluid_solid_porous import FluidSolidPorousPoints
 from materials.soil_material_points import SoilMaterialPoints
 from materials.pressure_depend_multi_yield import (
@@ -239,11 +238,6 @@ struct ContinuumAssemblyCache(Movable):
             var tangent = isotropic_continuum_tangent(
                 mat.E, mat.nu, components, elem.formulation == "PlaneStrain"
             )
-            if mat.type == "ElasticCrossAnisotropic":
-                var p = mat.cross_anisotropic.copy()
-                if p[0] <= 0.0 or p[1] <= 0.0 or p[4] <= 0.0:
-                    abort("ElasticCrossAnisotropic requires positive moduli")
-                tangent = cross_anisotropic_tangent(p[0], p[1], p[2], p[3], p[4])
             if mat.type == "ElasticOrthotropic":
                 tangent = elastic_orthotropic_tangent(mat.orthotropic)
             if mat.asd_concrete:
@@ -390,8 +384,6 @@ struct ContinuumAssemblyCache(Movable):
             var body = ContinuumVector(
                 elem.quad_body_x, elem.quad_body_y, elem.continuum_body_z, 0.0
             )
-            if elem.type == "Brick8N" or elem.type == "Brick27N":
-                body *= density
             self.index_by_element[i] = len(self.entries)
             var solid: ContinuumElement
             if elem.type == "zeroLengthND":

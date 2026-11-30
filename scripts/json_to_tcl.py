@@ -1616,11 +1616,6 @@ def main():
                     str(values[24]),
                 ]
                 f.write(f"uniaxialMaterial Steel4 {mat['id']} {' '.join(tokens)}\n")
-            elif mat["type"] == "RambergOsgoodSteel":
-                values = [params[key] for key in ("Fy", "E0", "a", "n")]
-                f.write(
-                    f"uniaxialMaterial RambergOsgoodSteel {mat['id']} {_format_list(values)}\n"
-                )
             elif mat["type"] == "BilinearOilDamper":
                 values = [params["K"], params["C"]]
                 numerical = {"NM": 1, "RelTol": 1e-6, "AbsTol": 1e-10, "MaxHalf": 15}
@@ -2411,18 +2406,6 @@ def main():
                 values = " ".join(str(params[key]) for key in keys)
                 f.write(
                     f"nDMaterial ElasticOrthotropic {mat['id']} {values} {params.get('rho', 0)}\n"
-                )
-            elif mat["type"] == "PlaneStressUserMaterial":
-                nstatevs = params["nstatevs"]
-                nprops = params["nprops"]
-                props = params.get("props", [])
-                if len(props) != nprops:
-                    raise ValueError(
-                        "PlaneStressUserMaterial props length must match nprops"
-                    )
-                prop_text = " ".join(str(value) for value in props)
-                f.write(
-                    f"nDMaterial PlaneStressUserMaterial {mat['id']} {nstatevs} {nprops} {prop_text}\n"
                 )
             elif mat["type"] in {"BeamFiber", "BeamFiber2d"}:
                 f.write(

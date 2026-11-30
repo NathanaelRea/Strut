@@ -26,7 +26,6 @@ from materials.uniaxial.concrete07 import Concrete07History, Concrete07Parameter
 from materials.uniaxial.concrete06 import Concrete06History, concrete06_initial_tangent
 from materials.uniaxial.steel4 import Steel4History
 from materials.uniaxial.bouc_wen import BoucWenHistory, bouc_wen_initial_tangent
-from materials.uniaxial.ramberg_osgood_steel import RambergOsgoodHistory
 from materials.uniaxial.steel02_fatigue import Steel02FatigueHistory
 from materials.uniaxial.steel_brb import SteelBRBHistory
 from materials.uniaxial.steel_mp import SteelMPHistory
@@ -416,7 +415,6 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
     var concrete04: List[Concrete04History]
     var concrete06: List[Concrete06History]
     var steel4: List[Steel4History]
-    var ramberg_osgood: List[RambergOsgoodHistory]
     var steel02_fatigue: List[Steel02FatigueHistory]
     var concrete07: List[Concrete07History]
     var steel_brb: List[SteelBRBHistory]
@@ -506,7 +504,6 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.concrete04 = []
         self.concrete06 = []
         self.steel4 = []
-        self.ramberg_osgood = []
         self.steel02_fatigue = []
         self.concrete07 = []
         self.steel_brb = []
@@ -611,7 +608,6 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         self.concrete04 = []
         self.concrete06 = []
         self.steel4 = []
-        self.ramberg_osgood = []
         self.steel02_fatigue = []
         self.concrete07 = []
         self.steel_brb = []
@@ -633,9 +629,6 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         if mat_def.mat_type == UniMaterialTypeTag.SelfCentering:
             var history = SelfCenteringHistory(mat_def.p0, mat_def.p2, mat_def.p3)
             self.self_centering = [history, history]
-        if mat_def.mat_type == UniMaterialTypeTag.RambergOsgoodSteel:
-            var history = RambergOsgoodHistory(0, 0.0, 0.0)
-            self.ramberg_osgood = [history, history]
         if mat_def.mat_type == UniMaterialTypeTag.Steel02Fatigue:
             ref fatigue_params = mat_def.parameters.value()[]
             self.steel02_fatigue.append(
@@ -966,11 +959,6 @@ struct UniMaterialPointState[Components: Defaultable & Copyable & Deinitable](
         else:
             for i in range(len(self.self_centering)):
                 self.self_centering[i] = existing.self_centering[i]
-        if len(self.ramberg_osgood) != len(existing.ramberg_osgood):
-            self.ramberg_osgood = existing.ramberg_osgood.copy()
-        else:
-            for i in range(len(self.ramberg_osgood)):
-                self.ramberg_osgood[i] = existing.ramberg_osgood[i]
         if len(self.steel02_fatigue) != len(existing.steel02_fatigue):
             self.steel02_fatigue = existing.steel02_fatigue.copy()
         else:
@@ -1119,8 +1107,6 @@ def uni_mat_initial_tangent(mat_def: UniMaterialDefinition) -> Float64:
         return mat_def.p0
     if mat_def.mat_type == UniMaterialTypeTag.HystereticSM:
         return mat_def.p0
-    if mat_def.mat_type == UniMaterialTypeTag.RambergOsgoodSteel:
-        return mat_def.p1
     if (
         mat_def.mat_type == UniMaterialTypeTag.ViscoelasticGap
         or mat_def.mat_type == UniMaterialTypeTag.Hertzdamp

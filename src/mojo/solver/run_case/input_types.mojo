@@ -463,7 +463,6 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
     var orthotropic: OrthotropicProperties
     var pm4sand: Optional[PM4SandDefinition]
     var manzari: Optional[ManzariParameters]
-    var cross_anisotropic: Array[Float64, 5]
     var viscous_coefficient: Float64
     var elastic_negative_modulus: Optional[Float64]
     var viscous_exponent: Float64
@@ -560,7 +559,6 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.orthotropic = OrthotropicProperties(fill=0.0)
         self.pm4sand = None
         self.manzari = None
-        self.cross_anisotropic = Array[Float64, 5](fill=0.0)
         self.viscous_coefficient = 0.0
         self.elastic_negative_modulus = None
         self.viscous_exponent = 1.0
@@ -655,7 +653,6 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.orthotropic = copy.orthotropic.copy()
         self.pm4sand = copy.pm4sand
         self.manzari = copy.manzari
-        self.cross_anisotropic = copy.cross_anisotropic.copy()
         self.viscous_coefficient = copy.viscous_coefficient
         self.elastic_negative_modulus = copy.elastic_negative_modulus
         self.viscous_exponent = copy.viscous_exponent
@@ -2694,14 +2691,6 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
         var definition = UniMaterialDef(UniMaterialTypeTag.Bilin, parameters)
         definition.bilin.update_capping_slope = False
         return definition^
-    if kind == "RambergOsgoodSteel":
-        return UniMaterialDef(
-            UniMaterialTypeTag.RambergOsgoodSteel,
-            _required_material_param(doc, params, "Fy"),
-            _required_material_param(doc, params, "E0"),
-            _required_material_param(doc, params, "a"),
-            _required_material_param(doc, params, "n"),
-        )
     if kind == "ViscousDamper":
         var exponent = _required_material_param(doc, params, "alpha")
         return UniMaterialDef(
@@ -5259,7 +5248,6 @@ def parse_case_input_native_from_source(
                 or parsed.type == "Steel4"
                 or parsed.type == "ModIMKPinching"
                 or parsed.type == "Bilin02"
-                or parsed.type == "RambergOsgoodSteel"
                 or parsed.type == "BilinearOilDamper"
                 or parsed.type == "CoulombDamper"
                 or parsed.type == "Hertzdamp"
@@ -5465,14 +5453,6 @@ def parse_case_input_native_from_source(
                     _json_get_float(doc, params, "Gxy", 0.0),
                     _json_get_float(doc, params, "Gyz", 0.0),
                     _json_get_float(doc, params, "Gzx", 0.0),
-                ]
-            if parsed.type == "ElasticCrossAnisotropic":
-                parsed.cross_anisotropic = [
-                    _json_get_float(doc, params, "Eh", 0.0),
-                    _json_get_float(doc, params, "Ev", 0.0),
-                    _json_get_float(doc, params, "nuhv", 0.0),
-                    _json_get_float(doc, params, "nuhh", 0.0),
-                    _json_get_float(doc, params, "Ghv", 0.0),
                 ]
             if parsed.type == "PySimple1" or parsed.type == "PySimple2":
                 parsed.soil_type = _json_get_int(doc, params, "soilType", 0)

@@ -147,7 +147,7 @@ comptime BRICK_T: Array[Int, 27] = [
     1,
     0,
 ]
-# TwentyEightNodeBrickUP numbers edge and face nodes differently from Brick27N.
+# TwentyEightNodeBrickUP uses its own edge-node ordering.
 comptime BRICK20_ORDER: Array[Int, 27] = [
     0,
     1,
@@ -218,18 +218,10 @@ def continuum_nodes(kind: String) -> Int:
         return 4
     if kind == "TenNodeTetrahedron":
         return 10
-    if (
-        kind == "quad8n"
-        or kind == "stdBrick"
-        or kind == "bbarBrick"
-        or kind == "SSPbrick"
-        or kind == "Brick8N"
-    ):
+    if kind == "quad8n" or kind == "stdBrick" or kind == "bbarBrick" or kind == "SSPbrick":
         return 8
     if kind == "quad9n":
         return 9
-    if kind == "Brick27N":
-        return 27
     if kind == "quad3d" or kind == "enhancedQuad" or kind == "bbarQuad" or kind == "SSPquad":
         return 4
     return 0
@@ -240,8 +232,6 @@ def continuum_dimension(kind: String) -> Int:
         kind == "stdBrick"
         or kind == "bbarBrick"
         or kind == "SSPbrick"
-        or kind == "Brick8N"
-        or kind == "Brick27N"
         or kind == "FourNodeTetrahedron"
         or kind == "TenNodeTetrahedron"
         or kind == "quad3d"
@@ -328,10 +318,9 @@ def _brick_shape(r: Float64, s: Float64, t: Float64, a: Int, count: Int) -> Cont
                 + _brick20_provisional_shape(r, s, t, third)
             )
         return shape
-    var quadratic = count == 27
-    var rx = _basis(r, materialize[BRICK_R]()[a], quadratic)
-    var sy = _basis(s, materialize[BRICK_S]()[a], quadratic)
-    var tz = _basis(t, materialize[BRICK_T]()[a], quadratic)
+    var rx = _basis(r, materialize[BRICK_R]()[a], False)
+    var sy = _basis(s, materialize[BRICK_S]()[a], False)
+    var tz = _basis(t, materialize[BRICK_T]()[a], False)
     return ContinuumVector(
         rx[0] * sy[0] * tz[0], rx[1] * sy[0] * tz[0], rx[0] * sy[1] * tz[0], rx[0] * sy[0] * tz[1]
     )
@@ -392,7 +381,6 @@ def _point(
                 - jacobian[3 * j + f] * jacobian[3 * k + e]
             )
     var det = jacobian[0] * inverse[0] + jacobian[1] * inverse[3] + jacobian[2] * inverse[6]
-    # Legacy brick connectivity can traverse the natural thickness in reverse.
     if det == 0.0:
         abort("singular continuum element Jacobian")
     for i in range(9):
@@ -499,7 +487,7 @@ def _points(
                 )
             points.append(_point(coords, axes, dim, r, s, 0.0, weight, kind == "quad3d"))
     else:
-        var order = 3 if kind == "Brick8N" or kind == "Brick27N" or kind == "SSPbrick" else 2
+        var order = 3 if kind == "SSPbrick" else 2
         var gauss: List[Float64] = [-GAUSS_2, GAUSS_2] if order == 2 else [-GAUSS_3, 0.0, GAUSS_3]
         var weights: List[Float64] = [1.0, 1.0] if order == 2 else [5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0]
         for i in range(order):

@@ -63,7 +63,6 @@ def _is_supported_material_type(type_name: String) -> Bool:
         or _is_supported_uniaxial_material(type_name)
         or type_name == "ElasticIsotropic"
         or type_name == "ElasticOrthotropic"
-        or type_name == "ElasticCrossAnisotropic"
         or type_name == "J2Plasticity"
         or type_name == "PlasticDamageConcrete3d"
         or type_name == "ASDConcrete3D"
@@ -96,7 +95,6 @@ def _is_supported_material_type(type_name: String) -> Bool:
         or type_name == "PlateFromPlaneStress"
         or type_name == "PlateFiber"
         or type_name == "PlateRebar"
-        or type_name == "PlaneStressUserMaterial"
         or type_name == "ConcreteS"
     )
 
@@ -171,7 +169,6 @@ def _is_supported_uniaxial_material(type_name: String) -> Bool:
         or type_name == "Steel4"
         or type_name == "ModIMKPinching"
         or type_name == "Bilin02"
-        or type_name == "RambergOsgoodSteel"
         or type_name == "BilinearOilDamper"
         or type_name == "CoulombDamper"
         or type_name == "Hertzdamp"
@@ -408,8 +405,6 @@ def _precheck_layered_shell_sections(
                 if base_id < 0 or base_id >= len(material_types_by_id):
                     continue
                 var base_type = material_types_by_id[base_id]
-                if base_type == "PlaneStressUserMaterial":
-                    _precheck_abort("PlaneStressUserMaterial requires the unreleased PSUMAT")
                 if (
                     base_type != "ElasticIsotropic"
                     and base_type != "ConcreteS"
@@ -436,8 +431,6 @@ def _precheck_layered_shell_sections(
                 or material_type == "J2Plasticity"
             ):
                 continue
-            if material_type == "PlaneStressUserMaterial":
-                _precheck_abort("PlaneStressUserMaterial requires the unreleased PSUMAT")
             if material_type.byte_length() > 0:
                 _precheck_abort("unsupported LayeredShellSection material: " + material_type)
 

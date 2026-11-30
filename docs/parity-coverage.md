@@ -1,14 +1,12 @@
 # OpenSees parity coverage
 
-The index covers 188 converter families and 707 validation entries.
+The index covers 182 converter families and 706 validation entries.
 
 The inventory follows the Tcl converter dispatch and folds legacy JSON type names into their Tcl families. The direct Tcl index uses the harness compatibility rewrites and manifest setup. The index includes enabled and disabled validation manifests and legacy JSON inputs that reference an audited family. The audit excludes shell and joint elements and sections used exclusively by shells. Existing multi-element soil cases appear as evidence for the types they use.
 
 Case numbers refer to the index below. Recorder names and options describe the whole case. Parentheses after recorder names identify the element families targeted by converted element recorders where the tags could be resolved. In a mixed model, element coverage does not imply every material or section has a response recorder. Reversing displacement identifies both signs of displacement-control increments on the same DOF. Actual yielding and damage require inspecting the response histories. Replay-incomplete entries include source declarations and may omit sourced files or later commands.
 
-The pinned Tcl binary rejects fTruss with “element of type fTruss not known.” Its OpenSees factory in SRC/element/TclElementCommands.cpp depends on OPSDEF_ELEMENT_FEAP. The legacy example uses a plain truss fallback on OpenSees, so it compares equivalent elements without exercising the FEAP factory. RambergOsgoodSteel and TensionOnly have hand-derived path tests because the pinned Tcl binary rejects both. See [Possible OpenSees bugs](opensees-bugs.md#commands-the-pinned-binary-rejects-or-crashes-on).
-
-The pinned binary reports PSUMAT - NOT DEFINED IN THIS VERSION for PlaneStressUserMaterial. The converter can parse the declaration and the solver rejects it in precheck. The pinned binary also lacks Brick8N, Brick27N, and ElasticCrossAnisotropic. See the [harness notes](harness.md#multi-domain-and-live-tcl).
+The legacy example runs an ordinary truss in both engines. Strut checks TensionOnly against a hand-derived path. See [Possible OpenSees bugs](opensees-bugs.md#commands-the-pinned-binary-rejects-or-crashes-on).
 
 PlaneStrain is a continuum formulation. The converter has no standalone nDMaterial dispatch for PlaneStrain, InitStrain or InitStress. The InitStrain and InitStress commands are accepted through uniaxialMaterial. Parallel is also a uniaxialMaterial command and has no section dispatch.
 
@@ -27,8 +25,6 @@ PlaneStrain is a continuum formulation. The converter has no standalone nDMateri
 | `bbarQuadUP` |  | 500, 501 |
 | `BeamContact2D` |  | 200, 502, 503 |
 | `beamWithHinges` |  | 57, 97, 98, 101, 102, 206, 361, 362 |
-| `Brick27N` |  | — (pinned binary rejects the type) |
-| `Brick8N` |  | 227 (pinned binary rejects the type) |
 | `brickUP` |  | 506, 507 |
 | `CatenaryCable` |  | 87, 365, 366 |
 | `corotTruss` | `CorotTruss` | 212, 228, 300, 301, 302, 303, 304, 305, 306, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 321, 327, 328, 329, 330, 331, 367 |
@@ -46,7 +42,6 @@ PlaneStrain is a continuum formulation. The converter has no standalone nDMateri
 | `forceBeamColumn` | `forceBeamColumn2d`, `forceBeamColumn3d`, `nonlinearBeamColumn` | 38, 39, 40, 41, 42, 46, 48, 49, 50, 51, 52, 55, 57, 59, 62, 68, 71, 73, 95, 97, 98, 101, 102, 127, 128, 129, 130, 131, 132, 134, 135, 136, 137, 138, 139, 140, 141, 142, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 208, 209, 210, 212, 222, 223, 230, 231, 232, 233, 234, 243, 244, 246, 248, 250, 251, 256, 391, 392, 434, 549, 551, 604, 605, 690, 691 |
 | `forceBeamColumnCBDI` |  | 254, 390 |
 | `FourNodeTetrahedron` |  | 393 |
-| `fTruss` |  | 238 (OpenSees runs the ordinary truss fallback) |
 | `HDR` |  | 394, 395 |
 | `LeadRubberX` |  | 405, 406 |
 | `LysmerTriangle` |  | 541 |
@@ -138,7 +133,6 @@ PlaneStrain is a continuum formulation. The converter has no standalone nDMateri
 | `PySimple3` |  | 666, 667 |
 | `QbSandCPT` |  | 668 |
 | `QzSimple1` |  | 201, 590 |
-| `RambergOsgoodSteel` |  | — (pinned factory returns an error) |
 | `Ratchet` |  | 276, 699 |
 | `ReinforcingSteel` |  | 669, 670 |
 | `SelfCentering` |  | 671 |
@@ -172,7 +166,6 @@ PlaneStrain is a continuum formulation. The converter has no standalone nDMateri
 | `CycLiqCP` |  | 509, 510 |
 | `CycLiqCPSP` |  | 511, 512 |
 | `DruckerPrager` |  | 61, 80, 81, 393, 463, 493, 494, 498, 499, 506, 507, 513, 514, 541, 583 |
-| `ElasticCrossAnisotropic` |  | 227 (pinned binary rejects the type) |
 | `ElasticIsotropic` | `ElasticIsotropic3D` | 60, 67, 72, 85, 86, 89, 90, 91, 92, 104, 105, 106, 107, 108, 109, 214, 221, 224, 235, 236, 241, 242, 261, 262, 263, 264, 265, 266, 267, 268, 269, 270, 279, 354, 387, 435, 441, 442, 443, 444, 450, 451, 452, 453, 454, 455, 456, 457, 458, 459, 465, 484, 485, 486, 487, 489, 500, 502, 503, 583, 586, 587, 597, 702, 703, 704, 705, 706 |
 | `ElasticOrthotropic` | `ElasticOrthotropic3D` | 515, 516 |
 | `FluidSolidPorous` |  | 518, 519, 520, 534 |
@@ -183,7 +176,6 @@ PlaneStrain is a continuum formulation. The converter has no standalone nDMateri
 | `ManzariDafalias` |  | 542, 543, 544, 545 |
 | `MultiYieldSurfaceClay` |  | 546 |
 | `PlaneStress` |  | 497, 516, 528, 569 |
-| `PlaneStressUserMaterial` |  | — (pinned binary lacks PSUMAT) |
 | `PlasticDamageConcrete3d` | `PlasticDamageConcrete` | 45, 225, 566, 569 |
 | `PlasticDamageConcretePlaneStress` |  | 567, 568, 569 |
 | `PlateFiber` |  | 45, 72, 108, 109, 225, 261, 262, 263, 264, 265, 266, 267, 268, 269, 450, 451, 452, 497, 516, 527, 528, 531, 569, 702, 703, 704, 705, 706 |
@@ -460,7 +452,6 @@ PlaneStrain is a continuum formulation. The converter has no standalone nDMateri
 | 224 | [opensees_source_bending_quad9n](../tests/validation/opensees_source_bending_quad9n/direct_tcl_case.json) | 2D, Static, Step | node_displacement | LoadControl, Plain, PlaneStress |
 | 225 | [opensees_source_concrete_panel](../tests/validation/opensees_source_concrete_panel/direct_tcl_case.json) | 3D, Outside default suite, Replay incomplete, Step | — | Nonlinear uniaxial law declared, Nonlinear or wrapped nD law declared |
 | 226 | [opensees_source_coupled_zero_length](../tests/validation/opensees_source_coupled_zero_length/direct_tcl_case.json) | 3D, Static, Step | node_displacement | LoadControl, Plain, Nonlinear uniaxial law declared, Signed Path loading |
-| 227 | [opensees_source_cross_anisotropic_elastic](../tests/validation/opensees_source_cross_anisotropic_elastic/direct_tcl_case.json) | 3D, Static, Outside default suite, Step | — | HSConstraint, Plain |
 | 228 | [opensees_source_example_1_1](../tests/validation/opensees_source_example_1_1/direct_tcl_case.json) | 2D, Static, Replay incomplete, Step | Node disp | LoadControl, Plain, truss section syntax |
 | 229 | [opensees_source_example_2_1](../tests/validation/opensees_source_example_2_1/direct_tcl_case.json) | 2D, Static, Step | node_displacement, node_reaction | DisplacementControl, LoadControl, Plain, Nonlinear uniaxial law declared |
 | 230 | [opensees_source_example_3_1](../tests/validation/opensees_source_example_3_1/direct_tcl_case.json) | 2D, Static, Step | node_displacement | Corotational, Linear, LoadControl, Plain, Nonlinear uniaxial law declared |
@@ -950,4 +941,4 @@ The 3D beamWithHinges case compares both end sections. Strut normalizes this uni
 
 ## Prescribed paths
 
-The [harness path documentation](harness.md#prescribed-material-paths) describes J2Plasticity, ElasticOrthotropic, plastic-damage concrete, ASDConcrete3D, NDFiber, WFSection2d, RCSection2d, Elliptical2 and Iso2spring paths. The ENT and weighted Parallel tests in [test_ent_parallel.py](../tests/unit/test_ent_parallel.py) drive the materials directly. Strut checks TensionOnly and RambergOsgoodSteel against hand-derived paths in [tension_only_path.mojo](../tests/mojo/tension_only_path.mojo) and [ramberg_osgood_steel_path.mojo](../tests/mojo/ramberg_osgood_steel_path.mojo). [test_continuum.mojo](../tests/mojo/test_continuum.mojo) covers the legacy brick interpolation and cross-anisotropic response.
+The [harness path documentation](harness.md#prescribed-material-paths) describes J2Plasticity, ElasticOrthotropic, plastic-damage concrete, ASDConcrete3D, NDFiber, WFSection2d, RCSection2d, Elliptical2 and Iso2spring paths. The ENT and weighted Parallel tests in [test_ent_parallel.py](../tests/unit/test_ent_parallel.py) drive the materials directly. Strut checks TensionOnly against a hand-derived path in [tension_only_path.mojo](../tests/mojo/tension_only_path.mojo).

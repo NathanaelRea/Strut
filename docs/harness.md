@@ -60,7 +60,6 @@ Minimum required fields (v1.0):
   - `Concrete06` takes `fc`, `eo`, `r`, `k`, `alphaC`, `fcr`, `ecr`, `b` and `alphaT`.
   - `Concrete07` takes `fpc`, `epsc0`, `Ec`, `fpt`, `epst0`, `xcrp`, `xcrn`, and `r`. The compression peak stress and strain are treated as negative magnitudes.
   - `Steel4` uses 25 normalized `params.values` entries. They contain yield stress and elastic modulus, four kinematic numbers for each direction, five positive and four negative isotropic numbers, two ultimate-strength numbers for each direction, memory size, and initial stress.
-  - `RambergOsgoodSteel` takes `Fy`, `E0`, `a`, and `n`. The pinned OpenSees 3.8.0 factory rejects the command. Strut tests the cyclic response against hand-derived values.
   - `SteelMP` takes `Fy`, `E0`, and `b`. The optional parameters `R0`, `cR1`, `cR2`, `a1`, and `a2` default to 20, 18.5, 0.15, 0, and 0. Tcl supplies these five as a group.
   - `SteelBRB` takes `E`, `sigmaY0`, `sigmaY_T`, `alpha_T`, `beta_T`, `delta_T`, `sigmaY_C`, `alpha_C`, `beta_C`, and `delta_C`. The local Newton tolerance `Tol` defaults to `1e-14`.
   - `Steel02Fatigue` takes 9, 12, 16, or 17 numbers in `params.values`. All forms start with `Fy E0 b`. The 12-, 16-, and 17-value forms then include `R0 cR1 cR2`. The 16- and 17-value forms next include `a1 a2 a3 a4`. The fatigue group `Cd Cf alpha beta minStrain maxStrain` follows. The 17-value form ends with initial stress. This is the order used by the OpenSees constructor.
@@ -771,9 +770,7 @@ They expose stress and strain for the implemented continuum elements and the
 five Drucker–Prager state values for stdBrick. The B-bar quad returns its
 four-component OpenSees material copy in `xx yy zz xy` order. `SSPbrick` uses
 direct `stress` and `strain` Tcl responses for its single material point. Tri31
-supports a global `force` recorder for its elastic response. The pinned OpenSees executable
-does not register the legacy Brick8N, Brick27N, or ElasticCrossAnisotropic
-commands.
+supports a global `force` recorder for its elastic response.
 
 For a published script with multiple analysis phases, the manifest can point to
 a generated capped Tcl entry. Both engines receive the same entry. The

@@ -1657,7 +1657,6 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "Steel4"
             or mat_type == "ModIMKPinching"
             or mat_type == "Bilin02"
-            or mat_type == "RambergOsgoodSteel"
             or mat_type == "BilinearOilDamper"
             or mat_type == "CoulombDamper"
             or mat_type == "Hertzdamp"
@@ -1689,7 +1688,6 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "ElasticIsotropic"
             or mat_type == "FSAM"
             or mat_type == "ElasticOrthotropic"
-            or mat_type == "ElasticCrossAnisotropic"
             or mat_type == "J2Plasticity"
             or mat_type == "PlasticDamageConcrete3d"
             or mat_type == "ASDConcrete3D"
@@ -1714,7 +1712,6 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             or mat_type == "InitialStateAnalysisWrapper"
             or mat_type == "FluidSolidPorous"
             or mat_type == "ContactMaterial2D"
-            or mat_type == "PlaneStressUserMaterial"
             or mat_type == "ConcreteS"
             or mat_type == "BeamFiber"
             or mat_type == "BeamFiber2d"
@@ -2870,13 +2867,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 ):
                     abort("zeroLengthND requires a soil material of the matching dimension")
             elif not (
-                material.type == "ElasticIsotropic"
-                or (
-                    ndm == 3
-                    and (
-                        material.type == "ElasticCrossAnisotropic" or Bool(material.drucker_prager)
-                    )
-                )
+                material.type == "ElasticIsotropic" or (ndm == 3 and Bool(material.drucker_prager))
             ):
                 abort("unsupported zeroLengthND material: " + material.type)
             if elem.material_1 >= 0 and (
@@ -2960,12 +2951,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                         " continuum"
                     )
             elif material.type != "ElasticIsotropic" and (
-                (
-                    material.type != "ElasticCrossAnisotropic"
-                    and material.type != "ElasticOrthotropic"
-                )
-                or ndm != 3
-                or elem.type == "quad3d"
+                material.type != "ElasticOrthotropic" or ndm != 3 or elem.type == "quad3d"
             ):
                 abort("unsupported continuum element material: " + material.type)
             if ndm == 2 or elem.type == "quad3d":

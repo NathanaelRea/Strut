@@ -41,7 +41,7 @@ _ASD_BOUNDARY_ELEMENTS = {"ASDAbsorbingBoundary2D", "ASDAbsorbingBoundary3D"}
 _ASD_BOUNDARY_PARAMETERS = {"stage", "G", "v", "rho"}
 _LYSMER_PARAMETERS = {"stage", "rho", "Vp", "Vs"}
 
-_BRICK_TYPES = {"stdBrick", "bbarBrick", "SSPbrick", "Brick8N", "Brick27N"}
+_BRICK_TYPES = {"stdBrick", "bbarBrick", "SSPbrick"}
 _BEARING_TYPES = {
     "elastomericBearingPlasticity",
     "elastomericBearingBoucWen",
@@ -62,8 +62,6 @@ _SOLID_NODE_COUNTS = {
     "stdBrick": 8,
     "bbarBrick": 8,
     "SSPbrick": 8,
-    "Brick8N": 8,
-    "Brick27N": 27,
     "SSPquad": 4,
     "enhancedQuad": 4,
     "bbarQuad": 4,
@@ -78,8 +76,6 @@ _SOLID_INTEGRATION_POINTS = {
     "stdBrick": 8,
     "bbarBrick": 8,
     "SSPbrick": 1,
-    "Brick8N": 27,
-    "Brick27N": 27,
     "SSPquad": 1,
     "enhancedQuad": 4,
     "bbarQuad": 4,
@@ -124,23 +120,6 @@ _BLOCK3D_COORDS = (
     (0, 1, 0),
     (-1, 0, 0),
     (0, 0, 0),
-)
-_BRICK27_COORDS = tuple(
-    _BLOCK3D_COORDS[index]
-    for index in (
-        *range(16),
-        17,
-        18,
-        19,
-        20,
-        22,
-        23,
-        24,
-        25,
-        16,
-        21,
-        26,
-    )
 )
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -1365,8 +1344,6 @@ class TclStrutBuilder:
             )
         if mat_type == "Steel4":
             return params["values"][1]
-        if mat_type == "RambergOsgoodSteel":
-            return params["E0"]
         if mat_type == "ViscoelasticGap":
             return 0.0
         if mat_type == "BarSlip":
@@ -3533,18 +3510,6 @@ class TclStrutBuilder:
                 {"id": tag, "type": "ElasticOrthotropic", "params": params}
             )
             return ""
-        if material_type == "ElasticCrossAnisotropic":
-            if len(args) not in {7, 8}:
-                raise self._error(
-                    "ElasticCrossAnisotropic expects `tag Eh Ev nuhv nuhh Ghv ?rho?`",
-                    "nDMaterial",
-                    args,
-                )
-            params = dict(
-                zip(("Eh", "Ev", "nuhv", "nuhh", "Ghv", "rho"), map(float, args[2:]))
-            )
-            self._upsert_material({"id": tag, "type": material_type, "params": params})
-            return ""
         if material_type in {"ElasticIsotropic", "ElasticIsotropic3D"}:
             if len(args) not in {4, 5}:
                 raise self._error(
@@ -3884,33 +3849,6 @@ class TclStrutBuilder:
                 )
             params = dict(zip(("E", "nu", "fc", "ft", "Es"), map(float, args[2:])))
             self._upsert_material({"id": tag, "type": "ConcreteS", "params": params})
-            return ""
-        if material_type == "PlaneStressUserMaterial":
-            if len(args) < 5:
-                raise self._error(
-                    "PlaneStressUserMaterial expects `tag nstatevs nprops prop1 ... propn`",
-                    "nDMaterial",
-                    args,
-                )
-            nstatevs = max(int(args[2]), 1)
-            nprops = max(int(args[3]), 1)
-            if len(args) != 4 + nprops:
-                raise self._error(
-                    "PlaneStressUserMaterial property count does not match nprops",
-                    "nDMaterial",
-                    args,
-                )
-            self._upsert_material(
-                {
-                    "id": tag,
-                    "type": "PlaneStressUserMaterial",
-                    "params": {
-                        "nstatevs": nstatevs,
-                        "nprops": nprops,
-                        "props": [float(value) for value in args[4:]],
-                    },
-                }
-            )
             return ""
         if material_type in {
             "BeamFiber",
@@ -5030,14 +4968,6 @@ class TclStrutBuilder:
                     initial_stress,
                 ]
             }
-        elif mat_type == "RambergOsgoodSteel":
-            if len(args) < 6:
-                raise self._error(
-                    "RambergOsgoodSteel expects tag Fy E0 a n",
-                    "uniaxialMaterial",
-                    args,
-                )
-            params = dict(zip(("Fy", "E0", "a", "n"), map(float, args[2:6])))
         elif mat_type == "ViscoelasticGap":
             if len(args) < 5:
                 raise self._error(
@@ -6137,11 +6067,6 @@ class TclStrutBuilder:
         def node_tag(i: int, j: int, k: int) -> int:
             return start_node + i + (nx + 1) * (j + (ny + 1) * k)
 
-        step = 2 if element_type == "Brick27N" else 1
-        if nx % step or ny % step or nz % step:
-            raise self._error(
-                "Brick27N block3D subdivisions must be even", "block3D", args
-            )
         for k in range(nz + 1):
             for j in range(ny + 1):
                 for i in range(nx + 1):
@@ -6158,19 +6083,15 @@ class TclStrutBuilder:
                     self._cmd_node(str(node_tag(i, j, k)), *map(str, coords))
 
         corners = _BLOCK3D_COORDS[:8]
-        if element_type.startswith("Brick"):
-            corners = tuple((r, -s, -t) for r, s, t in corners)
-            if step == 2:
-                corners += tuple((r, -s, -t) for r, s, t in _BRICK27_COORDS[8:])
         tag = start_ele
-        for k in range(0, nz, step):
-            for j in range(0, ny, step):
-                for i in range(0, nx, step):
+        for k in range(nz):
+            for j in range(ny):
+                for i in range(nx):
                     nodes = [
                         node_tag(
-                            i + (r + 1) * step // 2,
-                            j + (s + 1) * step // 2,
-                            k + (t + 1) * step // 2,
+                            i + (r + 1) // 2,
+                            j + (s + 1) // 2,
+                            k + (t + 1) // 2,
                         )
                         for r, s, t in corners
                     ]
@@ -6200,15 +6121,14 @@ class TclStrutBuilder:
         }
         options = args[2 + count :]
         if element_type in _BRICK_TYPES:
-            legacy = element_type.startswith("Brick")
-            if len(options) not in ({1, 5} if legacy else {1, 4}):
+            if len(options) not in {1, 4}:
                 raise self._error(
                     f"invalid body force or density arguments for {element_type}",
                     "element",
                     args,
                 )
             element["material"] = int(options[0])
-            for name, value in zip(("body_x", "body_y", "body_z", "rho"), options[1:]):
+            for name, value in zip(("body_x", "body_y", "body_z"), options[1:]):
                 element[name] = float(value)
         elif element_type in _TETRAHEDRON_TYPES:
             element["material"] = int(options[0])
@@ -7440,16 +7360,6 @@ class TclStrutBuilder:
             element.update(options)
             self.elements.append(element)
             return ""
-        if element_type == "fTruss":
-            model = self._require_model("element", args)
-            if model != {"ndm": 2, "ndf": 2} or len(args) != 6:
-                raise self._error(
-                    "fTruss expects tag iNode jNode A E in a 2D/2DOF model",
-                    "element",
-                    args,
-                )
-            material_id = self._register_material(float(args[5]))
-            return self._cmd_element("truss", *args[1:5], str(material_id))
         if element_type in {"truss", "corotTruss"}:
             if len(args) == 6:
                 area = float(args[4])

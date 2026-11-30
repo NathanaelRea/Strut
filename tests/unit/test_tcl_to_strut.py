@@ -2747,7 +2747,7 @@ def test_convert_imports_layered_shell_materials_and_shellmitc4(tmp_path: Path):
                 "fix 1 1 1 1 1 1 1",
                 "fix 2 1 1 1 1 1 1",
                 "uniaxialMaterial Steel02 77997 4.0e8 1.99999995904e11 0 18.5 0.925 0.15",
-                "nDMaterial PlaneStressUserMaterial 73 40 7 50200000.0 3110000.0 -15060000.0 -0.0026421053 -0.0053963 0.0009002632 0.12",
+                "nDMaterial ConcreteS 73 1000.0 0.2 -30.0 3.0 2000.0",
                 "nDMaterial PlateFromPlaneStress 7399 73 0.15833333E+11",
                 "nDMaterial PlateRebar 77998 77997 90",
                 "nDMaterial PlateRebar 7798 77997 0",
@@ -2776,20 +2776,8 @@ def test_convert_imports_layered_shell_materials_and_shellmitc4(tmp_path: Path):
     assert case["materials"] == [
         {
             "id": 73,
-            "type": "PlaneStressUserMaterial",
-            "params": {
-                "nstatevs": 40,
-                "nprops": 7,
-                "props": [
-                    50200000.0,
-                    3110000.0,
-                    -15060000.0,
-                    -0.0026421053,
-                    -0.0053963,
-                    0.0009002632,
-                    0.12,
-                ],
-            },
+            "type": "ConcreteS",
+            "params": {"E": 1000.0, "nu": 0.2, "fc": -30.0, "ft": 3.0, "Es": 2000.0},
         },
         {
             "id": 7399,

@@ -23,7 +23,6 @@ from materials.pressure_depend_multi_yield import (
     PressureDependMultiYieldState,
 )
 from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02Parameters
-from materials.elastic_cross_anisotropic import cross_anisotropic_tangent
 from std.testing import assert_almost_equal, assert_equal, assert_true
 
 
@@ -106,8 +105,6 @@ def main() raises:
     for kind in [
         "stdBrick",
         "bbarBrick",
-        "Brick8N",
-        "Brick27N",
         "SSPbrick",
         "SSPquad",
         "enhancedQuad",
@@ -117,10 +114,6 @@ def main() raises:
         "quad3d",
     ]:
         test_continuum(kind)
-    var isotropic = isotropic_continuum_tangent(100.0, 0.25, 6, True)
-    var anisotropic = cross_anisotropic_tangent(100.0, 100.0, 0.25, 0.25, 40.0)
-    for i in range(36):
-        assert_almost_equal(isotropic[i], anisotropic[i], atol=1.0e-12)
 
 
 def test_drucker_prager_history() raises:
