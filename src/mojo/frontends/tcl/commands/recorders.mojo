@@ -4,7 +4,12 @@ from engine_api.builder.recorders import sample_displacement_recorders
 from tag_types import RecorderTypeTag
 from solver.run_case.input_types import RecorderInput
 from engine_api.case_builder import CaseBuilder
-from engine_api.builder.recorders import add_node_recorder, add_element_recorder, add_drift_recorder
+from engine_api.builder.recorders import (
+    add_node_recorder,
+    add_element_recorder,
+    add_drift_recorder,
+    has_force_beam_fiber_section,
+)
 from ..arguments import Raw, Words, expect, require, word, number, integer
 
 
@@ -379,7 +384,6 @@ def handle(
     var all_surface_contact = True
     var all_pile_toe = True
     var all_absorbing = True
-    var all_force_fiber = True
     var all_contact = True
     var all_asd_contact = True
     var all_beam_column_joint = True
@@ -413,13 +417,6 @@ def handle(
                     "ASDAbsorbingBoundary2D",
                     "ASDAbsorbingBoundary3D",
                 ]
-                var fiber_beam = False
-                if element.type == "forceBeamColumn" + String(s.dimension) + "d":
-                    for section in s.input.sections:
-                        if section.id == element.section:
-                            fiber_beam = section.type == "FiberSection" + String(s.dimension) + "d"
-                            break
-                all_force_fiber = all_force_fiber and fiber_beam
                 any_multi_fp = any_multi_fp or element.type == "MultiFP2d"
                 all_truss = all_truss and element.type == "truss"
                 all_axial = all_axial and element.type in ["truss", "corotTruss"]
@@ -579,12 +576,17 @@ def handle(
             section = Int(word(w, i + 1))
             var kind = word(w, i + 2)
             if kind == "fiber":
-                if n - i != 7 or word(w, i + 6) != "stressStrain" or not all_force_fiber:
+                if (
+                    n - i != 7
+                    or word(w, i + 6) != "stressStrain"
+                    or not has_force_beam_fiber_section(s, selected)
+                ):
                     return
                 rec.type_tag = RecorderTypeTag.SectionFiberStressStrain
                 rec.fiber_y = number(interp, w, i + 3)
                 rec.fiber_z = number(interp, w, i + 4) if s.dimension == 3 else 0.0
                 rec.fiber_material = integer(interp, w, i + 5)
+                require(rec.fiber_material >= 0, "section fiber stressStrain material tag")
             elif kind in ["force", "forces"]:
                 rec.type_tag = RecorderTypeTag.SectionForce
             elif kind in ["deformation", "deformations"]:

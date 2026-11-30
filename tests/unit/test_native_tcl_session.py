@@ -57,6 +57,13 @@ for {set i 0} {$i < 3} {incr i} {
     eleResponse 1 localForce
 }
 """
+FIBER_BEAM = BEAM.replace(
+    "element elasticBeamColumn 1 1 2 1.0 100.0 1.0 1",
+    """uniaxialMaterial Elastic 1 100
+section Fiber 1 {fiber -1 0 .5 1; fiber 1 0 .5 1}
+element forceBeamColumn 1 1 2 1 Lobatto 1 3
+recorder Element -file stress.out -time -ele 1 section 1 fiber -1 0 1 stressStrain""",
+)
 HINGE_BEAM_3D = """\
 model basic -ndm 3 -ndf 6
 node 1 0 0 0
@@ -215,6 +222,7 @@ element truss 1 1 2 2""",
         )
         + LOOP,
         BEAM,
+        FIBER_BEAM,
         HINGE_BEAM_3D,
         NEWMARK + TRANSIENT_LOOP,
         DISPLACEMENT_CONTROL,
@@ -234,6 +242,7 @@ element truss 1 1 2 2""",
         "truss-loop",
         "fiber-section-truss",
         "beam-loop",
+        "force-beam-fiber-recorder",
         "3d-elastic-hinge-beam",
         "newmark-loop",
         "displacement-control",
@@ -293,6 +302,108 @@ def test_native_interactive_tcl_matches_python(driver, tmp_path, script):
     assert actual == expected
     for name in expected:
         assert (native / name).read_bytes() == (oracle / name).read_bytes(), name
+
+
+@pytest.mark.parametrize(
+    ("mass_flag", "solver_option", "expected"),
+    [
+        ("-lMass", "-fullGenLapack", [1.44, 8.0]),
+        ("-cMass", "", [2.995246116900908, 12.0]),
+        ("-cMass", "-UmfPack", [2.995246116900908, 12.0]),
+        ("-cMass", "-SuperLU", [2.995246116900908, 12.0]),
+        ("-cMass", "-ProfileSPD", [2.995246116900908, 12.0]),
+        ("-cMass", "-fullGenLapack", [2.995246116900906, 12.0, 290.7647538830987]),
+    ],
+)
+def test_initial_planar_element_mass_eigen(
+    driver, tmp_path, mass_flag, solver_option, expected
+):
+    source = tmp_path / "case.tcl"
+    source.write_text(
+        f"""model BasicBuilder -ndm 2 -ndf 3
+node 1 0 0
+node 2 3 4
+fix 1 1 1 1
+geomTransf Linear 1
+element elasticBeamColumn 1 1 2 2 200 3 1 -mass 4 {mass_flag}
+puts [eigen {solver_option} {len(expected)}]
+"""
+    )
+    result = subprocess.run(
+        [
+            driver,
+            "--interactive-tcl",
+            source,
+            "--output",
+            tmp_path / "native",
+            "--replay-mode",
+            "live",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert [float(value) for value in result.stdout.split()] == pytest.approx(
+        expected, rel=1e-10
+    )
+
+
+def test_interactive_beam_basic_deformation(driver, tmp_path):
+    source = tmp_path / "case.tcl"
+    script = BEAM.replace(
+        "    eleResponse 1 basicDeformation\n    eleResponse 1 localForce",
+        """    lassign [eleResponse 1 basicDeformation] axial first second
+    set expectedFirst [expr {($i + 1) / 60.0}]
+    set expectedSecond [expr {-($i + 1) / 120.0}]
+    if {abs($axial) > 1e-12 || abs($first - $expectedFirst) > 1e-12
+        || abs($second - $expectedSecond) > 1e-12} {
+        error "unexpected beam deformation: $axial $first $second"
+    }""",
+    )
+    source.write_text(script)
+    subprocess.run(
+        [driver, "--interactive-tcl", source, "--output", tmp_path / "native"],
+        check=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("script", "recorder", "batch_recorder"),
+    [
+        ("pressure_dependent_elastic_brick.tcl", "disp.out", "disp_node5.out"),
+        ("sspquadup_cyclic.tcl", "strain.out", "strain_ele1.out"),
+    ],
+)
+def test_interactive_staged_parameters(
+    driver, tmp_path, script, recorder, batch_recorder
+):
+    fixture = ROOT / "tests/fixtures/strut_parity_geo" / script
+    source = tmp_path / script
+    source.write_text(
+        fixture.read_text().replace("updateMaterialStage -material 1 -stage 1\n", "")
+    )
+    output = tmp_path / "native"
+    subprocess.run(
+        [driver, "--interactive-tcl", source, "--output", output],
+        check=True,
+    )
+    oracle = tmp_path / "python"
+    subprocess.run(
+        [
+            sys.executable,
+            ROOT / "scripts/run_strut_case.py",
+            "--input-tcl",
+            source,
+            "--output",
+            oracle,
+        ],
+        cwd=ROOT,
+        env={**os.environ, "STRUT_TCL_FRONTEND": "python"},
+        check=True,
+    )
+    actual = [float(value) for value in (output / recorder).read_text().split()]
+    expected = [float(value) for value in (oracle / batch_recorder).read_text().split()]
+    assert actual == pytest.approx(expected, rel=1e-9, abs=1e-12)
 
 
 def test_unported_replay_falls_back(driver, tmp_path):

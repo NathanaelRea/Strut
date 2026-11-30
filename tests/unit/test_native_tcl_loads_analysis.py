@@ -8,7 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
-from report_native_tcl import ROOT, assert_case_input_matches
+from report_native_tcl import ROOT, assert_case_input_matches, staged_case
 from solver_runner import find_solver
 
 MODEL = """
@@ -143,6 +143,8 @@ def test_analysis_settings(tmp_path, settings):
         "eleLoad -ele 1 -type -beamPoint -2 .4 3",
         "eleLoad -ele 1 -type -selfWeight 1 2",
         "eleLoad -ele 1 -type -SelfWeight 1 2 3",
+        "eleLoad -ele 1 -type -beamPoint -2 .5",
+        "eleLoad -ele 1 -type -beamPoint -2 .5 3",
         "eleLoad -ele 1 -type -beamThermal 10 -1 20 1",
         "eleLoad -ele 1 -type -beamThermal 10 -2 20 -1 30 0 40 1 50 2",
         "eleLoad -ele 1 -type -beamThermal 1 -4 2 -3 3 -2 4 -1 5 0 6 1 7 2 8 3 9 4",
@@ -432,7 +434,8 @@ analyze 4 .1
     assert_case_input_matches(solver, entry, dump)
 
 
-def test_frame_3d_uniform_load_and_excitation(tmp_path):
+@pytest.mark.parametrize("point_location", [".4", ".5"])
+def test_frame_3d_uniform_load_and_excitation(tmp_path, point_location):
     entry = tmp_path / "entry.tcl"
     entry.write_text(
         """
@@ -447,8 +450,8 @@ timeSeries Path 2 -dt .1 -values {0 1 0 -1 0}
 pattern Plain 1 1 {
     eleLoad -ele 1 -type -beamUniform 2 3
     eleLoad -ele 1 -type -beamUniform 2 3 4
-    eleLoad -ele 1 -type -beamPoint 2 3 .4
-    eleLoad -ele 1 -type -beamPoint 2 3 .4 4
+    eleLoad -ele 1 -type -beamPoint 2 3 POINT_LOCATION
+    eleLoad -ele 1 -type -beamPoint 2 3 POINT_LOCATION 4
 }
 integrator LoadControl .25
 analysis Static
@@ -459,7 +462,7 @@ pattern UniformExcitation 3 3 -accel {Path -dt .1 -values {0 2 0 -2 0}}
 integrator Newmark .5 .25
 analysis Transient
 analyze 4 .1
-"""
+""".replace("POINT_LOCATION", point_location)
     )
     solver = find_solver(ROOT)
     dump = tmp_path / "native.txt"
@@ -616,6 +619,40 @@ integrator LoadControl .25
 analysis Static
 """
         + script
+    )
+    solver = find_solver(ROOT)
+    dump = tmp_path / "native.txt"
+    subprocess.run(
+        [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
+    )
+    assert_case_input_matches(solver, entry, dump)
+
+
+@pytest.mark.parametrize(
+    "script",
+    ["pressure_dependent_elastic_brick.tcl", "sspquadup_cyclic.tcl"],
+)
+def test_staged_soil_parameter_updates(tmp_path, script):
+    entry = ROOT / "tests/fixtures/strut_parity_geo" / script
+    solver = find_solver(ROOT)
+    dump = tmp_path / "native.txt"
+    subprocess.run(
+        [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
+    )
+    assert_case_input_matches(solver, entry, dump)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "opensees_example_ex7_frame3d_analyze_static_push",
+        "opensees_example_ex7_frame3d_analyze_dynamic_sine_multiplesupport",
+    ],
+)
+def test_staged_diaphragm_analysis_input(tmp_path, case):
+    entry = staged_case(
+        ROOT / "tests/validation" / case / "direct_tcl_case.json",
+        tmp_path / "bundle",
     )
     solver = find_solver(ROOT)
     dump = tmp_path / "native.txt"

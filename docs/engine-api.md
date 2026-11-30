@@ -10,7 +10,7 @@ The CLI selects the native session driver for `--interactive-tcl`. The Python la
 
 The native driver keeps one Tcl interpreter across analyses and wipes. It keeps intermediate solver and Tcl-generated input files in a private temporary directory and publishes recorder and query outputs in the requested result directory. It opens the typed solver domain on demand, runs compatible static and transient steps in place, and restarts the analysis driver when Tcl changes controls. Its live mode publishes committed recorder rows to open Tcl channels and captures statuses, query values, and domain snapshots. Domains mode writes the same recorder layout and omits analyze-status rows, as the Python domains runner does. The coverage report checks batch typed dumps and interactive recorder and query files against their Python oracles.
 
-Initial planar generalized eigen with element mass still uses the Python runner's separate mass-condensation path. Live Tcl topology removal after an analysis also routes to Python. For example, adding `remove element 2` immediately after the first `analyze 1` in [the topology removal test](../tests/unit/test_native_tcl_session.py) makes Python raise `changing this model after analyze requires a new domain`. Native Tcl returns exit 78 for that form.
+Live Tcl topology removal after an analysis routes to Python. For example, adding `remove element 2` immediately after the first `analyze 1` in [the topology removal test](../tests/unit/test_native_tcl_session.py) makes Python raise `changing this model after analyze requires a new domain`. Native Tcl returns exit 78 for that form.
 
 Build with a uv-managed Python distribution that bundles Tcl 9. The build finds the shared library and its init scripts in the managed installation. At runtime, `TCL_LIBRARY` can point to a different Tcl 9 script library. Pass `--without-tcl` to `scripts/build_mojo_solver.py` to build the JSON-only binary `build/strut/strut_json`.
 
@@ -80,13 +80,14 @@ path also checks the source document before parsing to preserve the diagnostics
 for malformed input and options whose original spelling or presence is lost
 during parsing.
 
-The 606 enabled direct-Tcl manifests have 479 native cases and 127 fallbacks
-under `uv run scripts/report_native_tcl.py --check --all-blockers`. The report
-checks 377 native batch typed inputs byte for byte against the Python converter
-and 102 native interactive or replay cases against the Python runner's
-recorder and query files. The leading first blockers are `element` (40 cases),
-`nDMaterial` (32), `uniaxialMaterial` (14), `beamIntegration` (11), and
-`updateMaterialStage` (11).
+All 624 enabled direct-Tcl manifests run natively under
+`uv run scripts/report_native_tcl.py --check --all-blockers`. The report
+compares batch typed inputs with the Python converter and interactive or replay
+outputs with the Python runner. Four planar eigen frame cases differ in
+`__strut_query_eigen.out` because the native engine assembles the beam mass
+while the Python runner condenses the mass nullspace. The rigid diaphragm
+example differs in `rigid_diaphragm_summary.out` due to force replay roundoff.
+All five cases pass OpenSees parity.
 
 Batch Tcl keeps `eleResponse` out of `info commands`, matching the converter.
 The staged portal-frame script guards its live report with that lookup and
@@ -98,28 +99,36 @@ and obtains mode shapes lazily from the typed session. The driver reuses an
 open constraint mapping for Plain and Transformation when the domain has
 no multi-point constraints or support motion. The same engine modal
 solve can fill session mode shapes and return the eigenvalues to a batch caller.
-Initial planar eigenanalysis with element mass still falls back. The Python path
-projects onto the mass range and condenses the mass nullspace with NumPy. For
-example, this cantilever returns `2.9952461169009026 12.000000000000004
-290.76475388309905` through that path. Forcing the existing engine modal solve
-returns `1.4399999993779198 8.000000000000002 10000000004.319998`.
+Initial planar generalized eigenanalysis with beam mass uses the engine's
+assembled stiffness and mass. OpenSees ARPACK applies the shift-invert
+operator by multiplying by the assembled mass and solving with the shifted
+stiffness. Strut factors the unshifted stiffness and solves the symmetric
+reciprocal eigenproblem. Both approaches retain the finite spectrum when
+lumped mass leaves rotations massless. The Python converter obtains those
+same finite modes by projecting onto the mass range and statically
+condensing the massless DOFs.
 
-```tcl
-model BasicBuilder -ndm 2 -ndf 3
-node 1 0 0
-node 2 3 4
-fix 1 1 1 1
-geomTransf Linear 1
-element elasticBeamColumn 1 1 2 2 200 3 1 -mass 4 -cMass
-puts [eigen 3]
-```
+For a cantilever from (0, 0) to (3, 4) with area 2, Young's modulus 200,
+moment of inertia 3 and consistent mass density 4, pinned OpenSees returns
+approximately 2.995246116900906, 12.000000000000005 and 290.7647538830987
+with `eigen -fullGenLapack 3`. The default ARPACK solver returns the first
+two modes with `eigen 2`. It requires fewer requested modes than free DOFs.
 
-The legacy rigid-diaphragm example requires the deferred replay's exact
-force-beam query values. With only the first iteration enabled (`no` rigid
-constraint, `steel`, `forceBeamColumn`), allowing the direct session
-`basicDeformation` and `forces` queries produces axial force
-`-0.0887560950575361`. The Python runner's replay produces
-`-0.0887560950574152`. The script stays on the Python path.
+The rigid-diaphragm example queries planar beam basic deformation and
+global force from the committed interactive session. In the first
+unconstrained steel force-beam iteration, the session reports axial force
+`-0.0887560950574878` and the deferred Python runner reports
+`-0.0887560950574428`. The native query reads the force state from the
+current solver run. The Python query rebuilds a staged input, reruns the
+load history and reads the last recorder row. Both format the result to
+15 significant digits. The different analysis execution paths introduce
+roundoff in the committed force. The two paths report the same axial
+deformation for that iteration.
+
+Pinned OpenSees 3.8.0 reports `-0.08875609505749036676` for that force.
+All eight native force and deformation pairs pass the case's OpenSees
+parity tolerances. The Python report's byte comparison can still detect
+the roundoff difference in `rigid_diaphragm_summary.out`.
 Measurements are in the performance log, under
 [start-up](performance-log.md#model-build-and-start-up) and
 [interactive scripts](performance-log.md#interactive-tcl-scripts-analyze-in-a-loop-queries-between-analyses).

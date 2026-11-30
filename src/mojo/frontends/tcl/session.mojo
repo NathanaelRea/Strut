@@ -64,6 +64,7 @@ from .commands.materials import handle as materials
 from .commands.model import handle as model
 from .commands.nodes import handle as nodes
 from .commands.patterns import handle as patterns
+from .commands.parameters import handle as parameters
 from .commands.recorders import handle as recorders
 from .commands.session_elements import prepare_truss_section, add_uniform_elastic_hinge_beam
 from .commands.transforms import handle as transforms
@@ -411,6 +412,9 @@ struct TclSession:
                     "-symmbandlapack",
                     "-symmbandlapackeigen",
                     "-genbandarpack",
+                    "-umfpack",
+                    "-superlu",
+                    "-profilespd",
                 ],
                 "eigen option " + option,
             )
@@ -549,7 +553,16 @@ struct TclSession:
         elif command == "eigen":
             self.eigen(builder, interp, n, words)
         elif command == "setParameter":
-            self.set_truss_parameter(builder, interp, n, words)
+            var name = word(words, n - 1)
+            var truss = len(builder.input.elements) > 0
+            for element in builder.input.elements:
+                truss = truss and element.type in ["truss", "corotTruss"]
+            if name == "A" or (name == "rho" and truss):
+                self.set_truss_parameter(builder, interp, n, words)
+            else:
+                var in_pattern = False
+                parameters(builder, in_pattern, interp, command, n, words)
+                self.settings_changed = True
         elif command == "exit":
             expect(n == 1, "exit takes no arguments")
             result(interp, "")
@@ -928,11 +941,11 @@ struct _TclSessionScript:
                 require(rec.element_count == 1, "interactive recorder " + word(words, count - 1))
                 var tag = self.builder.input.recorder_elements_pool[rec.element_offset]
                 var filename = stem + "_ele" + String(tag)
-                if (
-                    rec.type_tag == RecorderTypeTag.SectionForce
-                    or rec.type_tag == RecorderTypeTag.SectionDeformation
-                    or rec.type_tag == RecorderTypeTag.SectionFiberStressStrain
-                ):
+                if rec.type_tag in [
+                    RecorderTypeTag.SectionForce,
+                    RecorderTypeTag.SectionDeformation,
+                    RecorderTypeTag.SectionFiberStressStrain,
+                ]:
                     require(rec.section_count == 1, "interactive multi-section recorder")
                     var section = self.builder.input.recorder_sections_pool[rec.section_offset]
                     filename += "_sec" + String(section)
@@ -1673,6 +1686,12 @@ def _run_tcl_session_script(
             ],
         )
         _register(interp, context, _builder_callback[loads], ["load", "eleLoad", "sp"])
+        _register(
+            interp,
+            context,
+            _builder_callback[parameters, True],
+            ["parameter", "updateParameter"],
+        )
         _register(interp, context, _builder_callback[recorders], ["recorder"])
         _register(
             interp,

@@ -4,7 +4,7 @@ from engine_api.builder.parameters import (
     define_permeability_parameter,
     set_element_parameter,
     update_material_stage,
-    update_permeability_parameter,
+    update_element_parameter,
 )
 from ..arguments import Raw, Words, integer, number, require, result, word
 
@@ -30,6 +30,12 @@ def handle(
         require(
             name
             in [
+                "pressureLowerSide",
+                "pressureRightSide",
+                "pressureUpperSide",
+                "pressureLeftSide",
+                "b1",
+                "b2",
                 "hPerm",
                 "vPerm",
                 "xPerm",
@@ -48,7 +54,7 @@ def handle(
         result(interp, String(tag))
     elif command == "updateParameter":
         require(n == 3, "updateParameter argument form")
-        update_permeability_parameter(s, integer(interp, w, 1), number(interp, w, 2))
+        update_element_parameter(s, integer(interp, w, 1), number(interp, w, 2))
         result(interp, "0")
     elif command == "setParameter":
         if handle_soil_parameter(s, interp, n, w):
@@ -56,7 +62,7 @@ def handle(
         require(n >= 6 and word(w, 1) == "-value", "setParameter argument form")
         var name = word(w, n - 1)
         require(
-            name in ["xPerm", "yPerm", "zPerm", "friction", "stage", "G", "v", "rho"],
+            name in ["xPerm", "yPerm", "zPerm", "friction", "stage"],
             "setParameter " + name,
         )
         var selection = word(w, 3)

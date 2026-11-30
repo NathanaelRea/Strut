@@ -98,13 +98,18 @@ def element_response(
     elif live and kind in ["basicForce", "basicForces"]:
         require(n == 3, "eleResponse trailing arguments")
         response_kind = "element_basic_force"
-    elif live and kind in [
+    elif kind in [
         "basicDeformation",
         "basicDeformations",
         "basicDisp",
         "basicDisplacement",
     ]:
         require(n == 3, "eleResponse trailing arguments")
+        require(
+            element_type in ["elasticBeamColumn2d", "forceBeamColumn2d", "dispBeamColumn2d"]
+            or (live and element_type in ["truss", "corotTruss", "zeroLength", "twoNodeLink"]),
+            "eleResponse " + kind + " for " + element_type,
+        )
         response_kind = "element_deformation"
     elif live and kind == "section":
         require(

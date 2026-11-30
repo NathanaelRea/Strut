@@ -63,6 +63,7 @@ def handle(
                 0, "beamUniform", element_load_type_tag("beamUniform"), wy, wz, wx, 0, 0, 0, 0
             )
         elif form == "-beamPoint":
+            require(s.dimension in [2, 3], "beamPoint outside 2D or 3D")
             var count = 3 if s.dimension == 3 else 2
             require(count <= n - start <= count + 1, "beamPoint argument form")
             var py = number(interp, w, start)

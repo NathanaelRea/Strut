@@ -185,6 +185,8 @@ def main() -> None:
     )
     args = parser.parse_args()
     solver = find_solver(ROOT)
+    staging_root = ROOT / "build"
+    staging_root.mkdir(exist_ok=True)
     counts: Counter[str] = Counter()
     reasons: Counter[str] = Counter()
     mismatches: list[str] = []
@@ -197,7 +199,8 @@ def main() -> None:
         reason = ""
         blockers: list[str] = []
         stopped = ""
-        with TemporaryDirectory(prefix="strut-tcl-coverage-") as temp:
+        # Keep sibling motion files within the Python converter's repository root.
+        with TemporaryDirectory(prefix="strut-tcl-coverage-", dir=staging_root) as temp:
             directory = Path(temp)
             dump = directory / "native.txt"
             if data.get("opensees_only"):

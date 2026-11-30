@@ -28,7 +28,7 @@ def define_permeability_parameter(
     mut self: CaseBuilder, tag: Int, element: Int, name: String
 ) raises:
     if tag in self.analysis_state.permeability_parameters:
-        raise Error("unsupported duplicate permeability parameter " + String(tag))
+        raise Error("unsupported duplicate element parameter " + String(tag))
     for entry in self.input.elements:
         if entry.id != element:
             continue
@@ -37,11 +37,21 @@ def define_permeability_parameter(
             entry.type == "LysmerTriangle" and name in ["stage", "rho", "Vp", "Vs"]
         ):
             pass
+        elif entry.type == "SSPquadUP" and name in [
+            "pressureLowerSide",
+            "pressureRightSide",
+            "pressureUpperSide",
+            "pressureLeftSide",
+            "b1",
+            "b2",
+        ]:
+            pass
         elif entry.type == "brickUP" and name in ["xPerm", "yPerm", "zPerm"]:
             # OpenSees registers zPerm with the same parameter ID as yPerm.
             axis = "x" if name == "xPerm" else "y"
         elif name in ["hPerm", "vPerm"] and entry.type in [
             "quadUP",
+            "SSPquadUP",
             "9_4_QuadUP",
             "bbarQuadUP",
             "brickUP",
@@ -70,7 +80,7 @@ def set_permeability(mut self: CaseBuilder, element: Int, axis: String, value: F
     self.analysis_state.permeability_updates.append(PermeabilityUpdate(element, axis, value))
 
 
-def update_permeability_parameter(mut self: CaseBuilder, tag: Int, value: Float64) raises:
+def update_element_parameter(mut self: CaseBuilder, tag: Int, value: Float64) raises:
     if tag not in self.analysis_state.permeability_parameters:
         raise Error("unsupported permeability parameter tag " + String(tag))
     var (element, axis) = self.analysis_state.permeability_parameters[tag]
@@ -88,7 +98,7 @@ def update_permeability_parameter(mut self: CaseBuilder, tag: Int, value: Float6
                     ElementParameterUpdate(element, axis, value)
                 )
                 return
-    if axis in ["pressure", "rho"]:
+    if axis not in ["x", "y", "z", "yz"]:
         if not isfinite(value):
             raise Error("unsupported nonfinite quadrilateral parameter")
         for i in range(len(self.analysis_state.quad_up_parameter_updates)):

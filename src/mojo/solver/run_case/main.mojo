@@ -1200,6 +1200,9 @@ def run_case_input(
                         session_stage.cyc_liq_cp_stage = None
                         session_stage.cyc_liq_cpsp_stage = None
                         session_stage.j2_cyclic_bounding_surface_stage = None
+                        session_stage.permeability_updates.clear()
+                        session_stage.quad_up_parameter_updates.clear()
+                        session_stage.soil_parameter_updates.clear()
                 step_result.begin(command.observation_tags, stage.analysis.steps)
             else:
                 stage = stages[stage_idx + 1]
@@ -2406,7 +2409,7 @@ def run_case_input(
                     recorder_modes_pool,
                     transient_output_files,
                     transient_output_buffers,
-                    finite_modes=replay != "" or session or stage_idx > 0,
+                    finite_modes=replay != "" or session or stage_idx > 0 or Bool(modal_query),
                     standard=stage_analysis.standard_eigen,
                     session_result=Optional(
                         Pointer(to=step_result.modes).unsafe_origin_cast[MutUntrackedOrigin]()

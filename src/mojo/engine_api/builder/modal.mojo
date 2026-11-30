@@ -39,6 +39,11 @@ def solve_eigen(
     for element in self.input.elements:
         use_engine = (
             use_engine
+            or (
+                not largest
+                and element.rho > 0.0
+                and element.type in ["elasticBeamColumn2d", "dispBeamColumn2d", "forceBeamColumn2d"]
+            )
             or element.type == "fourNodeQuad"
             or (
                 not largest

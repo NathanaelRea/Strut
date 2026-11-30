@@ -1313,3 +1313,13 @@ nodal loading.
 - **Effect** Supplying one or two of the five optional values leaves all defaults in effect. Supplying three or four values reaches the five-value read and fails.
 - **Strut** The native Tcl parser follows the same argument-count behavior.
 - **Tests** The native Tcl SteelMP typed-input test covers default, partial, and complete optional arguments. The enabled `strut_parity_material_steel_mp` case uses the complete form.
+## The Tcl eigen command ignores linear-system options
+
+- **Source** `SRC/tcl/commands.cpp:5711` warns on unrecognized eigen options
+  and continues parsing.
+- **Effect** `eigen -UmfPack`, `eigen -SuperLU`, and `eigen -ProfileSPD`
+  keep the selected eigensolver. With no preceding solver option they use
+  the default generalized ARPACK solve.
+- **Strut** accepts these three options without changing the modal solve.
+- **Cases** `opensees_source_verification_eigen_frame_extra` exercises the
+  options alongside `-genBandArpack` and `-fullGenLapack`.
