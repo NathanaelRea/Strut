@@ -40,6 +40,25 @@ def add_element_recorder(
     self.input.recorders.append(recorder^)
 
 
+def has_force_beam_fiber_section(self: CaseBuilder, ids: List[Int]) -> Bool:
+    var suffix = String(self.dimension) + "d"
+    var beam_type = "forceBeamColumn" + suffix
+    var section_type = "FiberSection" + suffix
+    for element in self.input.elements:
+        if element.id not in ids:
+            continue
+        if element.type != beam_type:
+            return False
+        var found = False
+        for section in self.input.sections:
+            if section.id == element.section and section.type == section_type:
+                found = True
+                break
+        if not found:
+            return False
+    return len(ids) > 0
+
+
 def add_drift_recorder(
     mut self: CaseBuilder, output: String, i_node: Int, j_node: Int, dof: Int, perp: Int
 ):

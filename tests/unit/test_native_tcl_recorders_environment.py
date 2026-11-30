@@ -214,3 +214,52 @@ analyze 4
     oracle = tmp_path / "equivalent.tcl"
     oracle.write_text(source.read_text().replace("../motions/", "motions/"))
     assert_case_input_matches(solver, oracle, dump)
+
+
+def test_force_beam_section_fiber_recorder_input(tmp_path):
+    entry = tmp_path / "input.tcl"
+    entry.write_text("""model BasicBuilder -ndm 3 -ndf 6
+node 1 0 0 0
+node 2 1 0 0
+fix 1 1 1 1 1 1 1
+uniaxialMaterial Elastic 1 1000
+uniaxialMaterial Elastic 2 2000
+section Fiber 1 -GJ 1000 {
+    fiber -1 -1 1 1
+    fiber  1  1 1 1
+    fiber -1  1 1 2
+    fiber  1 -1 1 2
+}
+geomTransf Linear 1 0 0 1
+element nonlinearBeamColumn 1 1 2 3 1 1
+recorder Element -file fiber.out -time -dT .1 -ele 1 section 1 fiber -1 -1 1 stressStrain
+timeSeries Linear 1
+pattern Plain 1 1 {load 2 3 0 0 0 0 0}
+constraints Plain
+numberer Plain
+system BandGeneral
+test NormDispIncr 1e-10 10
+algorithm Newton
+integrator LoadControl 1
+analysis Static
+analyze 1
+""")
+    solver = find_solver(ROOT)
+    dump = tmp_path / "native.txt"
+    subprocess.run(
+        [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
+    )
+    assert_case_input_matches(solver, entry, dump)
+
+
+def test_tri6n_integration_point_recorder_input(tmp_path):
+    manifest = (
+        ROOT / "tests/validation/strut_parity_elem_tri6n_cyclic/direct_tcl_case.json"
+    )
+    entry = staged_case(manifest, tmp_path / "bundle")
+    solver = find_solver(ROOT)
+    dump = tmp_path / "native.txt"
+    subprocess.run(
+        [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
+    )
+    assert_case_input_matches(solver, entry, dump)

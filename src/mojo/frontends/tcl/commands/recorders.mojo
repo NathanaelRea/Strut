@@ -2,7 +2,12 @@ from engine_api.builder.recorders import sample_displacement_recorders
 from tag_types import RecorderTypeTag
 from solver.run_case.input_types import RecorderInput
 from engine_api.case_builder import CaseBuilder
-from engine_api.builder.recorders import add_node_recorder, add_element_recorder, add_drift_recorder
+from engine_api.builder.recorders import (
+    add_node_recorder,
+    add_element_recorder,
+    add_drift_recorder,
+    has_force_beam_fiber_section,
+)
 from ..arguments import Raw, Words, expect, require, word, number, integer
 
 
@@ -40,6 +45,8 @@ def output_stem(path: String) -> String:
 def solid_points(kind: String) -> Int:
     if kind in ["SSPbrick", "SSPbrickUP", "SSPquad", "SSPquadUP"]:
         return 1
+    if kind == "tri6n":
+        return 3
     if kind in ["stdBrick", "bbarBrick"]:
         return 8
     if kind in ["quad8n", "quad9n", "9_4_QuadUP"]:
@@ -502,15 +509,25 @@ def handle(
             section = Int(word(w, i + 1))
             var kind = word(w, i + 2)
             if kind == "fiber":
-                return
-            if kind in ["force", "forces"]:
-                rec.type_tag = RecorderTypeTag.SectionForce
-            elif kind in ["deformation", "deformations"]:
-                rec.type_tag = RecorderTypeTag.SectionDeformation
-            require(
-                rec.type_tag != RecorderTypeTag.Unknown, "Element section recorder response " + kind
-            )
-            rec.delta_t = 0.0
+                if n - i != 7 or word(w, i + 6) != "stressStrain":
+                    return
+                if not has_force_beam_fiber_section(s, selected):
+                    return
+                rec.type_tag = RecorderTypeTag.SectionFiberStressStrain
+                rec.fiber_y = number(interp, w, i + 3)
+                rec.fiber_z = number(interp, w, i + 4) if s.dimension == 3 else 0.0
+                rec.fiber_material = integer(interp, w, i + 5)
+                require(rec.fiber_material >= 0, "section fiber stressStrain material tag")
+            else:
+                if kind in ["force", "forces"]:
+                    rec.type_tag = RecorderTypeTag.SectionForce
+                elif kind in ["deformation", "deformations"]:
+                    rec.type_tag = RecorderTypeTag.SectionDeformation
+                require(
+                    rec.type_tag != RecorderTypeTag.Unknown,
+                    "Element section recorder response " + kind,
+                )
+                rec.delta_t = 0.0
             dofs = []
     require(rec.type_tag != RecorderTypeTag.Unknown, family + " recorder response " + response)
     for id in selected:
