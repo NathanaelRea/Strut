@@ -8,6 +8,8 @@ The staged dispatcher consumes typed session commands. The stdio adapter transla
 
 The standalone Tcl session driver opens a domain on its first static LoadControl analysis. It keeps the Tcl interpreter alive across analyses and wipes, and it records query results and finished-domain recorder data in the live replay layout. Convertible batch scripts still use the batch builder and its typed input dump. The session driver currently supports completed-domain recorder output. Live recorder reads, domain replay mode, and model changes after the session opens still require Python routing.
 
+The production CLI currently calls the batch loader for `--input-tcl`. A truss script containing two successive `analyze 1` commands returns exit 78 there with `native Tcl fallback: analyze: unsupported builder state`. The standalone driver runs the same script and captures two zero statuses. Interactive manifests currently enter the Python runner directly. The coverage report counts them as fallback before it launches the solver, and the benchmark harness uses the same Python route. These entry points need to opt in to the Tcl session driver before production coverage or timing can change.
+
 Build with a uv-managed Python distribution that bundles Tcl 9. The build finds the shared library and its init scripts in the managed installation. At runtime, `TCL_LIBRARY` can point to a different Tcl 9 script library. Pass `--without-tcl` to `scripts/build_mojo_solver.py` to build the JSON-only binary `build/strut/strut_json`.
 
 ## Port a Tcl command family
