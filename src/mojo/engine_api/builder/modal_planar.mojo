@@ -35,7 +35,8 @@ def inverse(a: List[List[Float64]]) raises -> List[List[Float64]]:
         for i in range(col + 1, n):
             if abs(augmented[i][col]) > abs(augmented[pivot][col]):
                 pivot = i
-        require_builder(abs(augmented[pivot][col]) >= 1.0e-14)
+        if abs(augmented[pivot][col]) < 1.0e-14:
+            raise Error("unsupported planar eigen singular massless stiffness")
         if pivot != col:
             var pivot_row = augmented[pivot].copy()
             augmented[pivot] = augmented[col].copy()
@@ -65,15 +66,10 @@ def initial_modulus(self: CaseBuilder, tag: Int) raises -> Float64:
                 return material.E0
             if material.type in ["Concrete01", "Concrete02"] and material.epsc0 != 0.0:
                 return abs(2.0 * material.fpc / material.epsc0)
-            if material.type == "Bilin":
-                var model = material.direct_uniaxial_def.bilin
-                return model.Ke0 * (1.0 + model.nFactor)
-            if material.type == "ModIMKPeakOriented":
-                var model = material.direct_uniaxial_def.imk_peak
-                return model.stiffness * (1.0 + model.n_factor)
+            if material.type in ["Bilin", "ModIMKPeakOriented"]:
+                return material.uniaxial_values[0] * (1.0 + material.uniaxial_values[23])
             if material.type == "Hysteretic":
-                var backbone = material.direct_uniaxial_def.hysteretic.positive
-                return backbone.force1 / backbone.strain1
+                return material.uniaxial_values[0] / material.uniaxial_values[1]
             if material.type in ["IMKBilin", "IMKPinching", "ElasticBilin"]:
                 return material.direct_uniaxial_def.p0
             if material.type == "ViscousDamper":
@@ -90,7 +86,8 @@ def section_rigidity(self: CaseBuilder, section: SectionInput) raises -> Tuple[F
             initial_modulus(self, section.axial_material),
             initial_modulus(self, section.flexural_material),
         )
-    require_builder(section.type == "FiberSection2d")
+    if section.type != "FiberSection2d":
+        raise Error("unsupported planar eigen section " + section.type)
     var ea = 0.0
     var ei = 0.0
     for i in range(section.fiber_patch_count):
@@ -141,6 +138,57 @@ def section_rigidity(self: CaseBuilder, section: SectionInput) raises -> Tuple[F
     return (ea, ei)
 
 
+def find_section(self: CaseBuilder, tag: Int) raises -> SectionInput:
+    for section in self.input.sections:
+        if section.id == tag:
+            return section
+    raise Error("unsupported missing planar eigen section " + String(tag))
+
+
+def hinge_stiffness(
+    self: CaseBuilder, section: SectionInput, length: Float64, c: Float64, s: Float64
+) raises -> List[List[Float64]]:
+    var hinge = section.hinge_radau
+    var hi = hinge.length_i
+    var hj = hinge.length_j
+    var alpha = 0.5 - 2.0 * (hi + hj) / length
+    var beta = 0.5 + 2.0 * (hi - hj) / length
+    var positions = [
+        0.0,
+        8.0 * hi / (3.0 * length),
+        beta - alpha / sqrt(3.0),
+        beta + alpha / sqrt(3.0),
+        1.0 - 8.0 * hj / (3.0 * length),
+        1.0,
+    ]
+    var weights = [hi, 3.0 * hi, alpha * length, alpha * length, 3.0 * hj, hj]
+    var end_i = section_rigidity(self, find_section(self, hinge.section_i))
+    var end_j = section_rigidity(self, find_section(self, hinge.section_j))
+    var interior = (section.E * section.A, section.E * section.I)
+    var flexibility = zero_matrix(3, 3)
+    for i in range(6):
+        var (ea, ei) = end_i if i == 0 else (end_j if i == 5 else interior)
+        require_builder(ea != 0.0 and ei != 0.0)
+        var a = positions[i] - 1.0
+        var b = positions[i]
+        var weight = weights[i]
+        flexibility[0][0] += weight / ea
+        flexibility[1][1] += weight * a * a / ei
+        flexibility[1][2] += weight * a * b / ei
+        flexibility[2][1] = flexibility[1][2]
+        flexibility[2][2] += weight * b * b / ei
+    var basic: List[List[Float64]] = [
+        [-c, -s, 0.0, c, s, 0.0],
+        [-s / length, c / length, 1.0, s / length, -c / length, 0.0],
+        [-s / length, c / length, 0.0, s / length, -c / length, 1.0],
+    ]
+    var transpose = zero_matrix(6, 3)
+    for i in range(6):
+        for j in range(3):
+            transpose[i][j] = basic[j][i]
+    return multiply(multiply(transpose, inverse(flexibility)), basic)
+
+
 def planar_modes(self: CaseBuilder, modes: Int, largest: Bool) raises -> List[Float64]:
     var ndf = self.dofs
     require_builder(((self.dimension == 1 and ndf == 1) or (self.dimension == 2 and ndf in [2, 3])))
@@ -153,7 +201,6 @@ def planar_modes(self: CaseBuilder, modes: Int, largest: Bool) raises -> List[Fl
     fixed.resize(len(ids) * ndf, False)
     for i in range(len(ids)):
         var node = self.nodes[ids[i]]
-        require_builder(node.ndf == ndf)
         index[ids[i]] = i * ndf
         var constraints = [node.constraint_1, node.constraint_2, node.constraint_3]
         for j in range(node.constraint_count):
@@ -161,7 +208,8 @@ def planar_modes(self: CaseBuilder, modes: Int, largest: Bool) raises -> List[Fl
 
     var stiffness = zero_matrix(len(fixed), len(fixed))
     for element in self.input.elements:
-        require_builder(element.rho == 0.0)
+        if element.rho != 0.0:
+            raise Error("unsupported planar eigen element mass on " + String(element.id))
         var a = index[element.node_1]
         var b = index[element.node_2]
         var directions = [
@@ -220,7 +268,8 @@ def planar_modes(self: CaseBuilder, modes: Int, largest: Bool) raises -> List[Fl
         var dx = node_j.x - node_i.x
         var dy = node_j.y - node_i.y
         var length = hypot(dx, dy)
-        require_builder(length > 0.0)
+        if length <= 0.0:
+            raise Error("unsupported planar eigen zero length on " + String(element.id))
         var c = dx / length
         var s = dy / length
         if element.type in ["truss", "corotTruss"]:
@@ -243,15 +292,15 @@ def planar_modes(self: CaseBuilder, modes: Int, largest: Bool) raises -> List[Fl
                     "dispBeamColumn2d",
                 ]
             )
-            var ea = 0.0
-            var ei = 0.0
-            for section in self.input.sections:
-                if section.id == element.section:
-                    var rigidity = section_rigidity(self, section)
-                    ea = rigidity[0]
-                    ei = rigidity[1]
-                    break
-            require_builder(ea != 0.0)
+            var section = find_section(self, element.section)
+            var dofs = [a, a + 1, a + 2, b, b + 1, b + 2]
+            if section.type == "HingeRadauSection2d":
+                var global_matrix = hinge_stiffness(self, section, length, c, s)
+                for i in range(6):
+                    for j in range(6):
+                        stiffness[dofs[i]][dofs[j]] += global_matrix[i][j]
+                continue
+            var (ea, ei) = section_rigidity(self, section)
             var axial = ea / length
             var l2 = length * length
             var l3 = l2 * length
@@ -279,7 +328,6 @@ def planar_modes(self: CaseBuilder, modes: Int, largest: Bool) raises -> List[Fl
                 for j in range(6):
                     transpose[j][i] = transform[i][j]
             var global_matrix = multiply(multiply(transpose, local), transform)
-            var dofs = [a, a + 1, a + 2, b, b + 1, b + 2]
             for i in range(6):
                 for j in range(6):
                     stiffness[dofs[i]][dofs[j]] += global_matrix[i][j]
@@ -291,7 +339,8 @@ def planar_modes(self: CaseBuilder, modes: Int, largest: Bool) raises -> List[Fl
     if len(self.input.mp_constraints) > 0:
         var aliases: Dict[Int, Int] = {}
         for constraint in self.input.mp_constraints:
-            require_builder(constraint.type == "equalDOF")
+            if constraint.type != "equalDOF":
+                raise Error("unsupported planar eigen constraint " + constraint.type)
             var dofs = [
                 constraint.dof_1,
                 constraint.dof_2,
@@ -373,7 +422,8 @@ def planar_modes(self: CaseBuilder, modes: Int, largest: Bool) raises -> List[Fl
     for value in values:
         if value > 1.0e-12:
             finite.append(value)
-    require_builder(len(finite) >= modes)
+    if len(finite) < modes:
+        raise Error("unsupported planar eigen mode count " + String(len(finite)))
     var first = len(finite) - modes if largest else 0
     var selected: List[Float64] = []
     for i in range(first, first + modes):

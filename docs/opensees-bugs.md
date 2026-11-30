@@ -116,3 +116,10 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect** Updating the friction flag on a selected element changes a static material flag. Other instances observe the same switch.
 - **Strut** Both batch Tcl front ends stage one domain-wide flag when the element selection intersects BeamContact2D.
 - **Cases** `strut_parity_geo_beam_contact2d_slide` and `strut_parity_geo_beam_contact2d_slide_displacement` exercise the staged update.
+
+## LoadControl ignores an incomplete adaptive argument list
+
+- **Source** `analysis/integrator/LoadControl.cpp:58–87`.
+- **Effect** The factory reads the iteration count and increment bounds only when all three arguments follow the initial increment. One or two trailing arguments leave the defaults in effect.
+- **Strut** Both batch Tcl front ends preserve the fixed increment for an incomplete list of positional adaptive arguments.
+- **Cases** `opensees_source_example_8_1` and the focused native batch analysis test exercise the partial form.

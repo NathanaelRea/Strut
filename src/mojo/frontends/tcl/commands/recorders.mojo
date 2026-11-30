@@ -3,7 +3,7 @@ from tag_types import RecorderTypeTag
 from solver.run_case.input_types import RecorderInput
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.recorders import add_node_recorder, add_element_recorder, add_drift_recorder
-from ..arguments import Raw, Words, expect, require, word, number
+from ..arguments import Raw, Words, expect, require, word, number, integer
 
 
 def collect_ids(w: Words, var i: Int, n: Int) -> List[Int]:
@@ -139,6 +139,13 @@ def handle(
         elif flag == "-ele":
             elements = collect_ids(w, i, n)
             i += len(elements)
+        elif flag == "-region":
+            require(i < n, "recorder -region requires a tag")
+            var tag = integer(interp, w, i)
+            require(tag in s.analysis_state.regions, "unknown recorder region " + String(tag))
+            nodes = s.analysis_state.regions[tag][0].copy()
+            elements = s.analysis_state.regions[tag][1].copy()
+            i += 1
         elif flag == "-dof":
             dofs = collect_ids(w, i, n)
             i += len(dofs)

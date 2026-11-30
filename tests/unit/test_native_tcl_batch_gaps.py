@@ -19,6 +19,10 @@ from solver_runner import find_solver
         "integrator LoadControl 0.125\nanalyze 2",
         "integrator LoadControl 0.125 7\nanalyze 2",
         "mass 2 1 2 3\nanalyze 2",
+        "region 2 -ele 1\nrecorder Node -file region.out -region 2 -dof 2 disp\nanalyze 2",
+        "set out [open steps.txt w]\nputs $out 2\nclose $out\n"
+        "set input [open STEPS.TXT]\nset steps [read -nonewline $input]\nclose $input\n"
+        "analyze $steps",
         "remove loadPattern 1\npattern Plain 1 1 {load 2 0 -2 0}\nanalyze 2",
         "algorithm ModifiedNewton\nanalyze 2",
         "algorithm NewtonHallM .15 -exp .25\nanalyze 2",

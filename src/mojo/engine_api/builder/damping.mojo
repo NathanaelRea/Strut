@@ -39,16 +39,8 @@ def add_damping_region(
     element_only: Bool,
     coefficients: Tuple[Float64, Float64, Float64, Float64],
 ) raises:
-    if tag in self.analysis_state.region_tags:
+    if tag in self.analysis_state.regions:
         raise Error("duplicate region " + String(tag))
-    var (alpha, beta, initial, committed) = coefficients
-    if alpha == 0 and beta == 0 and initial == 0 and committed == 0:
-        self.analysis_state.region_tags.append(tag)
-        return
-    var damping = self.analysis_state.rayleigh
-    if beta != damping.beta_k or committed != damping.beta_k_comm:
-        raise Error("unsupported region betaK or betaKComm override")
-
     var nodes: List[Int] = []
     for node in node_tags:
         if node in self.nodes and node not in nodes:
@@ -72,6 +64,14 @@ def add_damping_region(
                 selected = selected and node in nodes
             if selected:
                 elements.append(element.id)
+    var (alpha, beta, initial, committed) = coefficients
+    if alpha == 0 and beta == 0 and initial == 0 and committed == 0:
+        self.analysis_state.regions[tag] = (nodes^, elements^)
+        return
+    var damping = self.analysis_state.rayleigh
+    if beta != damping.beta_k or committed != damping.beta_k_comm:
+        raise Error("unsupported region betaK or betaKComm override")
+
     for node in nodes:
         _update_coefficient(damping.node_alpha_m, node, alpha)
     for id in elements:
@@ -93,7 +93,7 @@ def add_damping_region(
     _omit_global(damping.element_beta_k_init, damping.beta_k_init)
     damping.has_rayleigh = True
     self.analysis_state.rayleigh = damping^
-    self.analysis_state.region_tags.append(tag)
+    self.analysis_state.regions[tag] = (nodes^, elements^)
 
 
 def _element_nodes(element: ElementInput) raises -> List[Int]:

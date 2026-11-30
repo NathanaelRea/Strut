@@ -28,7 +28,7 @@ struct AnalysisState:
     var removed_elements: List[Int]
     var pending_removed_nodes: List[Int]
     var pending_removed_elements: List[Int]
-    var region_tags: List[Int]
+    var regions: Dict[Int, Tuple[List[Int], List[Int]]]
     var rayleigh: RayleighInput
     var algorithm: SolverAttemptInput
     var load_control_has_run: Bool
@@ -78,7 +78,7 @@ struct AnalysisState:
         self.removed_elements = []
         self.pending_removed_nodes = []
         self.pending_removed_elements = []
-        self.region_tags = []
+        self.regions = {}
         self.rayleigh = RayleighInput()
         self.algorithm = SolverAttemptInput()
         self.algorithm.algorithm = "Newton"

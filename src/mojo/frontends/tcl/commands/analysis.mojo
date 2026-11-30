@@ -1,5 +1,5 @@
 from std.ffi import external_call
-from std.pathlib import Path
+from ..files import read_script_source
 from solver.run_case.analysis.arc_length import ArcLength
 from solver.run_case.analysis.eq_path import EQPath
 from solver.run_case.analysis.hs_constraint import HSConstraint
@@ -312,12 +312,9 @@ def _step_retry(
         "analyze script context",
     )
     var path = result_string(interp)
-    var source = String()
+    var source: String
     if path != "":
-        try:
-            source = Path(path).read_text()
-        except:
-            require(False, "analyze with unreadable source " + path)
+        source = read_script_source(interp, path)
     else:
         require(
             eval(
@@ -436,7 +433,7 @@ def _displacement_limit(interp: Raw, integrator: AnalysisInput) raises -> Option
         if eval(interp, "dict get $::strut_retry_frame file") != 0:
             return None
         var path = result_string(interp)
-        var source = Path(path).read_text()
+        var source = read_script_source(interp, path)
         if "while " not in source or "nodeDisp" not in source:
             return None
         require(eval(interp, STEP_RETRY_PARSER) == 0, "displacement loop parser")
