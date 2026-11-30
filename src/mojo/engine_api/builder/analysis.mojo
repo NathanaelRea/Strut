@@ -1,5 +1,6 @@
 from solver.run_case.input_types import nonlinear_test_type_tag
-from std.math import isfinite
+from std.math import abs, isfinite
+from engine_api.debug import same_stage_loads, same_stage_settings
 from solver.run_case.input_types import (
     MPConstraintInput,
     is_single_update_integrator,
@@ -37,7 +38,7 @@ def can_configure_analysis(self: CaseBuilder) -> Bool:
 def analyze(mut self: CaseBuilder, steps: Int, dt: Optional[Float64] = None) raises:
     if self.analysis_state.queried_analysis:
         raise Error("unsupported analyze after a displacement query")
-    require_builder(steps > 0 and (self.analysis_state.steps == 0 or can_configure_analysis(self)))
+    require_builder(steps > 0)
     var attempt = self.analysis_state.algorithm
     var stage = StageInput()
     require_builder(Bool(self.analysis_state.integrator))
@@ -99,7 +100,6 @@ def analyze(mut self: CaseBuilder, steps: Int, dt: Optional[Float64] = None) rai
             stage.resume_static_path = (
                 stage.has_resume_static_path and self.analysis_state.static_path_has_run
             )
-            stage.refresh_static_reference = stage.resume_static_path
     stage.analysis.constraints = self.input.analysis.constraints
     stage.analysis.constraints_tag = self.input.analysis.constraints_tag
     if stage.analysis.constraints_tag == ConstraintHandlerTag.Penalty:
@@ -168,7 +168,7 @@ def analyze(mut self: CaseBuilder, steps: Int, dt: Optional[Float64] = None) rai
         self.analysis_state.load_control_has_run = True
     if stage.has_resume_static_path:
         self.analysis_state.static_path_has_run = True
-    self.input.stages.append(stage^)
+    append_analysis_stage(self, stage^)
     self.analysis_state.pending_removed_nodes.clear()
     self.analysis_state.pending_removed_elements.clear()
     self.analysis_state.steps += steps
@@ -182,9 +182,64 @@ def analyze(mut self: CaseBuilder, steps: Int, dt: Optional[Float64] = None) rai
         )
 
 
+def append_analysis_stage(mut self: CaseBuilder, var stage: StageInput):
+    var count = len(self.input.stages)
+    if count > 0:
+        ref previous = self.input.stages[count - 1]
+        var same_loads = (
+            self.analysis_state.previous_pattern_tag == self.patterns_state.active_plain_tag
+            and same_stage_loads(previous, stage)
+        )
+        stage.refresh_static_reference = stage.resume_static_path and (
+            previous.has_load_const or not same_loads
+        )
+        if can_merge_analysis_stage(self, previous, stage, same_loads):
+            self.input.stages[count - 1].analysis.steps += stage.analysis.steps
+            return
+    self.analysis_state.previous_pattern_tag = self.patterns_state.active_plain_tag
+    self.input.stages.append(stage^)
+
+
+def can_merge_analysis_stage(
+    self: CaseBuilder, previous: StageInput, stage: StageInput, same_loads: Bool
+) -> Bool:
+    if (
+        not same_loads
+        or len(stage.removed_nodes) > 0
+        or len(stage.removed_elements) > 0
+        or len(stage.sample_before) > 0
+        or (stage.has_resume_static_path and not stage.resume_static_path)
+        or stage.refresh_static_reference
+        or (stage.has_resume_static_path and stage.analysis.has_start_time)
+    ):
+        return False
+    if stage.analysis.has_start_time:
+        var end_time = previous.analysis.start_time + (
+            Float64(previous.analysis.steps) * previous.analysis.dt
+        )
+        if abs(end_time - stage.analysis.start_time) > 1e-12:
+            return False
+    var count = len(self.input.stages)
+    if (
+        len(self.input.recorders) > 0
+        and self.input.recorders[len(self.input.recorders) - 1].start_stage == count
+    ):
+        return False
+    for recorder in self.input.recorders:
+        if recorder.end_stage == count or recorder.start_stage == count + 1:
+            return False
+    return same_stage_settings(previous, stage)
+
+
 def finish_static_analysis(mut self: CaseBuilder) raises:
     finish_series(self)
     require_builder(self.analysis_state.steps > 0 and len(self.input.elements) > 0)
+    if self.input.analysis.constraints_tag == ConstraintHandlerTag.Penalty:
+        for stage in self.input.stages:
+            if stage.analysis.constraints_tag != ConstraintHandlerTag.Penalty:
+                self.input.analysis.constraints = stage.analysis.constraints
+                self.input.analysis.constraints_tag = stage.analysis.constraints_tag
+                break
     if self.dimension == 3 and self.input.analysis.constraints_tag == ConstraintHandlerTag.Lagrange:
         for constraint in self.input.mp_constraints:
             require_builder(constraint.type != "rigidDiaphragm")
@@ -197,8 +252,9 @@ def finish_static_analysis(mut self: CaseBuilder) raises:
     self.input.analysis.solver_chain_count = 1
     self.input.analysis_solver_chain_pool.append(attempt)
     for i in range(len(self.input.stages)):
-        self.input.stages[i].analysis.constraints = self.input.analysis.constraints
-        self.input.stages[i].analysis.constraints_tag = self.input.analysis.constraints_tag
+        if self.input.stages[i].analysis.constraints_tag != ConstraintHandlerTag.Penalty:
+            self.input.stages[i].analysis.constraints = self.input.analysis.constraints
+            self.input.stages[i].analysis.constraints_tag = self.input.analysis.constraints_tag
     self.input.pattern = PatternInput()
     self.input.loads.clear()
     self.input.element_loads.clear()

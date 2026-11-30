@@ -33,7 +33,6 @@ from ..arguments import (
 )
 from engine_api.builder.analysis import (
     analyze,
-    can_configure_analysis,
     load_const,
     set_system,
     set_time,
@@ -67,19 +66,17 @@ def handle(
             ],
             "system solver " + name,
         )
-        require(can_configure_analysis(s), "system change without a loadConst stage boundary")
         var kind = canonical_analysis_system_name(name)
         var options: List[String] = []
         for i in range(2, n):
             options.append(word(w, i))
         set_system(s, kind, options^)
     elif command == "numberer":
-        require(n == 2 and word(w, 1) in ["RCM", "Plain"] and can_configure_analysis(s))
+        require(n == 2 and word(w, 1) in ["RCM", "Plain"])
         s.analysis_state.numberer = word(w, 1)
     elif command == "constraints":
         expect(n >= 2, "constraints expects a handler")
         var kind = word(w, 1)
-        require(s.analysis_state.steps == 0, "constraints after analyze")
         if kind == "Penalty":
             expect(n >= 4, "constraints Penalty expects SP and MP coefficients")
             require(n == 4, "constraints Penalty trailing options")
@@ -100,14 +97,13 @@ def handle(
         s.input.analysis.constraints = kind
         s.input.analysis.constraints_tag = constraint_handler_tag(kind)
     elif command == "algorithm":
-        require(can_configure_analysis(s), "algorithm change without a loadConst stage boundary")
         s.analysis_state.algorithm = _algorithm(interp, n, w)
         s.analysis_state.linear_algorithm = word(w, 1) == "Linear"
     elif command == "analysis":
         expect(n >= 2, "analysis expects a type")
         require(n == 2, "analysis options")
         var kind = word(w, 1)
-        require(kind in ["Static", "Transient"] and can_configure_analysis(s), "analysis " + kind)
+        require(kind in ["Static", "Transient"], "analysis " + kind)
         s.analysis_state.static_analysis = kind == "Static"
         s.analysis_state.transient_analysis = kind == "Transient"
     elif command == "test":
@@ -129,7 +125,6 @@ def handle(
             ],
             "test " + kind,
         )
-        require(can_configure_analysis(s), "test change without a loadConst stage boundary")
         var end = 5 if combined else (3 if fixed else 4)
         require(end <= n <= end + 3, "test " + kind + " argument form")
         var tolerance = 0.0 if fixed else number(interp, w, 2)
@@ -156,7 +151,6 @@ def handle(
     elif command == "integrator":
         expect(n >= 2, "integrator type is required")
         var kind = word(w, 1)
-        require(can_configure_analysis(s), "integrator change without a loadConst stage boundary")
         var static = kind in [
             "LoadControl",
             "DisplacementControl",
@@ -245,14 +239,13 @@ def _require_no_step_retry(interp: Raw) raises:
     """
     require(eval(interp, proc_body) == 0, "analyze procedure context")
     var source = result_string(interp)
-    if source == "":
-        require(eval(interp, "info script") == 0, "analyze script context")
-        var path = result_string(interp)
-        if path != "":
-            try:
-                source = Path(path).read_text()
-            except:
-                require(False, "analyze with unreadable source " + path)
+    require(eval(interp, "info script") == 0, "analyze script context")
+    var path = result_string(interp)
+    if path != "":
+        try:
+            source += "\n" + Path(path).read_text()
+        except:
+            require(False, "analyze with unreadable source " + path)
     var retry = String(
         "set\\s+(\\w+)\\s+\\[\\s*analyze\\s+[^\\]]+\\]"
         ".*if\\s+\\{\\s*\\$\\1\\s*!=\\s*0\\s*\\}.*\\[\\s*analyze\\s+"

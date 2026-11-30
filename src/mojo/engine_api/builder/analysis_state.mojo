@@ -20,6 +20,7 @@ struct AnalysisState:
     var static_path_has_run: Bool
     var current_time: Float64
     var start_time: Optional[Float64]
+    var previous_pattern_tag: Int
     var steps: Int
     var has_system: Bool
     var system: String
@@ -53,6 +54,7 @@ struct AnalysisState:
         self.static_path_has_run = False
         self.current_time = 0.0
         self.start_time = None
+        self.previous_pattern_tag = -1
         self.steps = 0
         self.has_system = False
         self.system = "BandGeneral"

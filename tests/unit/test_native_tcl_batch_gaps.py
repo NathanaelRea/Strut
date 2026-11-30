@@ -1,0 +1,72 @@
+"""Compare analysis reconfiguration in the two batch Tcl front ends."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+
+from report_native_tcl import ROOT, assert_case_input_matches
+from solver_runner import find_solver
+
+
+@pytest.mark.parametrize(
+    "continuation",
+    [
+        "analyze 2",
+        "integrator LoadControl 0.125\nanalyze 2",
+        "algorithm ModifiedNewton\nanalyze 2",
+        "test NormDispIncr 1e-8 15\nanalyze 2",
+        "system ProfileSPD\nnumberer RCM\nanalyze 2",
+        "constraints Penalty 1e12 1e12\nanalyze 2",
+    ],
+)
+def test_reconfigure_without_load_const(tmp_path, continuation):
+    entry = tmp_path / "entry.tcl"
+    entry.write_text(
+        """model basic -ndm 2 -ndf 3
+node 1 0 0
+node 2 1 0
+fix 1 1 1 1
+geomTransf Linear 1
+element elasticBeamColumn 1 1 2 2 10000 0.5 1
+timeSeries Linear 1
+pattern Plain 1 1 {load 2 0 -1 0}
+integrator LoadControl 0.25
+analysis Static
+analyze 1
+"""
+        + continuation
+        + "\n"
+    )
+    solver = find_solver(ROOT)
+    dump = tmp_path / "native.txt"
+    subprocess.run(
+        [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
+    )
+    assert_case_input_matches(solver, entry, dump)
+
+
+def test_sourced_step_retry_requests_fallback(tmp_path):
+    entry = tmp_path / "entry.tcl"
+    entry.write_text("source child.tcl\n")
+    (tmp_path / "child.tcl").write_text(
+        """model basic -ndm 2 -ndf 3
+analysis Static
+set ok [analyze 1]
+if {$ok != 0} {
+    algorithm ModifiedNewton
+    set ok [analyze 1]
+}
+"""
+    )
+    dump = tmp_path / "native.txt"
+    result = subprocess.run(
+        [find_solver(ROOT), "--input-tcl", entry, "--dump-case-input", dump],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 78
+    assert "analyze with a Tcl step retry" in result.stderr
