@@ -53,3 +53,10 @@ Strut does not implement these. The converter reports them as unsupported.
 ## Adding an entry
 
 When parity work turns up OpenSees behavior that looks wrong, match it in Strut anyway unless it crashes or cannot be matched. Then add an entry here with the source location, the effect, what Strut does, and the affected cases. Keep the full measurements in the case's `disabled_reason` and refer to the case from here.
+
+## Rigid diaphragm runtime checks the retained node twice
+
+- **Source** `runtime/commands/domain/rigid_links.cpp:301–307`.
+- **Effect** The loop checks the retained node's dimensions and DOF count where it says it checks the constrained node. A constrained node with shorter coordinates can reach the three-coordinate read.
+- **Strut** Both batch front ends use zero for an absent coordinate when constructing the typed diaphragm matrix, following the Python converter.
+- **Cases** The mixed-model topology unit test uses three-coordinate, six-DOF diaphragm nodes. No enabled off-dimension diaphragm parity case was identified.

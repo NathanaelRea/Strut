@@ -12,7 +12,7 @@ from frontends.tcl import check_tcl, load_tcl_case
 from std.ffi import external_call
 from strut_gpu import require_gpu_backend
 from engine_api import submit_case, run_session_stdio, CaseInput
-from solver.run_case.precheck import precheck_case_input_native
+from solver.run_case.precheck import precheck_case_input_native, precheck_typed_case
 from std.os.path import dirname, realpath
 from solver.run_case.session import SessionProtocol
 from solver.run_case.input_types import _json_get_string
@@ -76,6 +76,7 @@ def main() raises:
             var input = parse_case_input_native_from_source(
                 loaded.doc, loaded.source_info, not compute_only
             )
+            precheck_typed_case(input, not compute_only)
             submit_case(
                 input^,
                 loaded.source_info,
@@ -110,11 +111,16 @@ def main() raises:
             try:
                 input = load_tcl_case(source, compute_only)
             except error:
-                var message = String("native Tcl fallback: ") + String(error) + "\n"
+                var reason = String(error)
+                var unsupported = reason.startswith("unsupported: ")
+                var message = String("native Tcl error: ") + reason + "\n"
+                if unsupported:
+                    message = String("native Tcl fallback: ") + String(reason[byte=13:]) + "\n"
                 var bytes = message.as_c_string_span()
                 _ = external_call["write", Int](Int32(2), bytes.ptr(), message.byte_length())
-                external_call["exit", NoneType](Int32(78))
+                external_call["exit", NoneType](Int32(78 if unsupported else 1))
                 return
+            precheck_typed_case(input, not compute_only)
             if dump_path != "":
                 Path(dump_path).write_text(dump_case_input(input))
                 if output_path == "":
@@ -148,6 +154,7 @@ def main() raises:
     var input = parse_case_input_native_from_source(
         loaded.doc, loaded.source_info, not compute_only
     )
+    precheck_typed_case(input, not compute_only)
     if dump_path != "":
         Path(dump_path).write_text(dump_case_input(input))
         if output_path == "":

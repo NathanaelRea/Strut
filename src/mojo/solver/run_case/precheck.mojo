@@ -2,8 +2,13 @@ from std.collections import List
 from std.os import abort
 
 from json_native import JsonDocument, JsonValueTag
+from solver.time_series import TimeSeriesInput
 from solver.run_case.input_types import (
     analysis_type_tag,
+    AnalysisInput,
+    CaseInput,
+    ElementLoadInput,
+    PatternInput,
     beam_integration_tag,
     canonical_analysis_system_name,
     constraint_handler_tag,
@@ -24,6 +29,7 @@ from tag_types import (
     NumbererTag,
     PatternTypeTag,
     RecorderTypeTag,
+    TimeSeriesTypeTag,
 )
 
 
@@ -349,35 +355,35 @@ def _precheck_layered_shell_sections(
             var material_id = _json_int_key(doc, layer_index, "material", -1)
             if material_id < 0 or material_id >= len(material_types_by_id):
                 continue
-            var material_type = material_types_by_id[material_id]
-            if material_type == "PlateFromPlaneStress":
-                var base_id = material_base_by_id[material_id]
-                if base_id < 0 or base_id >= len(material_types_by_id):
-                    continue
-                var base_type = material_types_by_id[base_id]
-                if base_type == "PlaneStressUserMaterial":
-                    _precheck_abort("PlaneStressUserMaterial requires the unreleased PSUMAT")
-                if base_type != "ElasticIsotropic" and base_type != "ConcreteS":
-                    _precheck_abort(
-                        "LayeredShellSection currently supports PlateFromPlaneStress only over"
-                        " ElasticIsotropic or ConcreteS"
-                    )
-                continue
-            if material_type == "PlateRebar":
-                var base_id = material_base_by_id[material_id]
-                if base_id < 0 or base_id >= len(material_types_by_id):
-                    continue
-                if not _is_supported_uniaxial_material(material_types_by_id[base_id]):
-                    _precheck_abort(
-                        "PlateRebar base material must be a supported uniaxial material"
-                    )
-                continue
-            if material_type == "ElasticIsotropic" or material_type == "PlateFiber":
-                continue
-            if material_type == "PlaneStressUserMaterial":
-                _precheck_abort("PlaneStressUserMaterial requires the unreleased PSUMAT")
-            if material_type.byte_length() > 0:
-                _precheck_abort("unsupported LayeredShellSection material: " + material_type)
+            var base_id = material_base_by_id[material_id]
+            var base_type = ""
+            if 0 <= base_id < len(material_types_by_id):
+                base_type = material_types_by_id[base_id]
+            _precheck_layer_material(
+                material_types_by_id[material_id],
+                base_type,
+                0 <= base_id < len(material_types_by_id),
+            )
+
+
+def _precheck_layer_material(material_type: String, base_type: String, has_base: Bool):
+    if material_type == "PlateFromPlaneStress":
+        if not has_base:
+            return
+        if base_type == "PlaneStressUserMaterial":
+            _precheck_abort("PlaneStressUserMaterial requires the unreleased PSUMAT")
+        if base_type != "ElasticIsotropic" and base_type != "ConcreteS":
+            _precheck_abort(
+                "LayeredShellSection currently supports PlateFromPlaneStress only over"
+                " ElasticIsotropic or ConcreteS"
+            )
+    elif material_type == "PlateRebar":
+        if has_base and not _is_supported_uniaxial_material(base_type):
+            _precheck_abort("PlateRebar base material must be a supported uniaxial material")
+    elif material_type == "PlaneStressUserMaterial":
+        _precheck_abort("PlaneStressUserMaterial requires the unreleased PSUMAT")
+    elif material_type not in ["", "ElasticIsotropic", "PlateFiber"]:
+        _precheck_abort("unsupported LayeredShellSection material: " + material_type)
 
 
 def precheck_case_input_native(doc: JsonDocument, include_recorders: Bool) raises:
@@ -473,3 +479,104 @@ def precheck_case_input_native(doc: JsonDocument, include_recorders: Bool) raise
         var recorder_type = _json_string_key(doc, recorder_index, "type", "")
         if recorder_type_tag(recorder_type) == RecorderTypeTag.Unknown:
             _precheck_abort("unsupported recorder type")
+
+
+def _precheck_typed_analysis(analysis: AnalysisInput):
+    if analysis_type_tag(analysis.type) == AnalysisTypeTag.Unknown:
+        _precheck_abort("unsupported analysis type: " + analysis.type)
+    if constraint_handler_tag(analysis.constraints) == ConstraintHandlerTag.Unknown:
+        _precheck_abort("unsupported constraints handler: " + analysis.constraints)
+    if analysis.force_beam_mode != "" and force_beam_mode_tag(analysis.force_beam_mode) == 0:
+        _precheck_abort("unsupported force_beam_mode: " + analysis.force_beam_mode)
+    if (
+        analysis.integrator_type != ""
+        and integrator_type_tag(analysis.integrator_type) == IntegratorTypeTag.Unknown
+    ):
+        _precheck_abort("unsupported analysis integrator: " + analysis.integrator_type)
+
+
+def _precheck_typed_loading(
+    pattern: PatternInput, series: List[TimeSeriesInput], loads: List[ElementLoadInput]
+):
+    if pattern.has_pattern and pattern_type_tag(pattern.type) == PatternTypeTag.Unknown:
+        _precheck_abort("unsupported pattern type: " + pattern.type)
+    for entry in series:
+        if entry.type_tag == TimeSeriesTypeTag.Unknown:
+            _precheck_abort("unsupported time_series type: ")
+    for load in loads:
+        if element_load_type_tag(load.type) == 0:
+            _precheck_abort("unsupported element load type")
+
+
+def _precheck_typed_layers(input: CaseInput) raises:
+    if len(input.shell_layers) == 0:
+        return
+    var materials: Dict[Int, Tuple[String, Int]] = {}
+    for material in input.materials:
+        if material.id >= 0:
+            materials[material.id] = (material.type, material.base_material)
+    for section in input.sections:
+        if section.type != "LayeredShellSection":
+            continue
+        for i in range(section.shell_layer_count):
+            var layer = input.shell_layers[section.shell_layer_offset + i]
+            if layer.material not in materials:
+                continue
+            var (kind, base_id) = materials[layer.material]
+            var has_base = base_id in materials
+            var base_type = ""
+            if has_base:
+                var (base_kind, _) = materials[base_id]
+                base_type = base_kind
+            _precheck_layer_material(kind, base_type, has_base)
+
+
+def precheck_typed_case(input: CaseInput, include_recorders: Bool) raises:
+    for material in input.materials:
+        if material.type != "" and not _is_supported_material_type(material.type):
+            _precheck_abort("unsupported material type: " + material.type)
+    for section in input.sections:
+        if section.type != "" and not _is_supported_section_type(section.type):
+            _precheck_abort("unsupported section type: " + section.type)
+    _precheck_typed_layers(input)
+    for element in input.elements:
+        if element_type_tag(element.type) == ElementTypeTag.Unknown:
+            _precheck_abort("unsupported element type: " + element.type)
+        if element.geom_transf != "" and geom_transf_tag(element.geom_transf) == 0:
+            _precheck_abort("unsupported geomTransf: " + element.geom_transf)
+        if element.integration != "" and beam_integration_tag(element.integration) == 0:
+            _precheck_abort("unsupported beam integration: " + element.integration)
+
+    _precheck_typed_analysis(input.analysis)
+    _precheck_typed_loading(input.pattern, input.time_series, input.element_loads)
+    for stage in input.stages:
+        _precheck_typed_analysis(stage.analysis)
+        _precheck_typed_loading(stage.pattern, stage.time_series, stage.element_loads)
+
+    for damping in input.dampings:
+        if damping.type not in ["SecStif", "SecStiff"]:
+            _precheck_abort("unsupported damping type: " + damping.type)
+
+    for constraint in input.mp_constraints:
+        if input.analysis.constraints_tag not in [
+            ConstraintHandlerTag.Transformation,
+            ConstraintHandlerTag.Lagrange,
+            ConstraintHandlerTag.Penalty,
+        ]:
+            _precheck_abort(
+                "mp_constraints require analysis.constraints=Transformation, Lagrange, or Penalty"
+            )
+        if constraint.type == "rigidDiaphragm":
+            var ndm = input.model.ndm
+            var ndf = input.model.ndf
+            if not ((ndm == 3 and ndf == 6) or (ndm == 2 and ndf == 3)):
+                _precheck_abort("rigidDiaphragm requires a 3D/6DOF or 2D/3DOF model")
+            if not 1 <= constraint.rigid_perp_dirn <= 3:
+                _precheck_abort("rigidDiaphragm perp_dirn must be in 1..3")
+        elif constraint.type != "equalDOF":
+            _precheck_abort("unsupported mp constraint type: " + constraint.type)
+
+    if include_recorders:
+        for recorder in input.recorders:
+            if recorder.type_tag == RecorderTypeTag.Unknown:
+                _precheck_abort("unsupported recorder type")

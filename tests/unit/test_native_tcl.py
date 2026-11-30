@@ -34,7 +34,7 @@ def test_native_static_truss_case_input(tmp_path, name):
 def test_unsupported_command_requests_fallback_even_if_caught(tmp_path):
     solver = find_solver(ROOT)
     entry = tmp_path / "unsupported.tcl"
-    entry.write_text("catch {mass 1 2 3} message\n")
+    entry.write_text("catch {nDMaterial ElasticIsotropic 1 2 3} message\n")
     dump = tmp_path / "native-input.txt"
     proc = subprocess.run(
         [solver, "--input-tcl", entry, "--dump-case-input", dump],
@@ -42,5 +42,75 @@ def test_unsupported_command_requests_fallback_even_if_caught(tmp_path):
         text=True,
     )
     assert proc.returncode == 78
-    assert proc.stderr == "native Tcl fallback: mass: unsupported command\n"
+    assert proc.stderr == "native Tcl fallback: nDMaterial: unsupported command\n"
     assert not dump.exists()
+
+
+def test_dump_covers_case_input_type_graph():
+    import re
+
+    from generate_case_input_dump import OUTPUT, render
+
+    def field_statements(source):
+        return re.sub(r"\s+", "", source.split("def _dump_CaseInput", 1)[1])
+
+    assert field_statements(OUTPUT.read_text()) == field_statements(render()), (
+        "Regenerate the typed dump with uv run scripts/generate_case_input_dump.py"
+    )
+
+
+@pytest.mark.parametrize(
+    ("script", "error"),
+    [
+        ("missing_proc\n", 'invalid command name "missing_proc"'),
+        ("model basic -ndm 2\nnode 1 0\n", "node expects tag and ndm coordinates"),
+    ],
+)
+def test_script_errors_do_not_request_fallback(tmp_path, script, error):
+    solver = find_solver(ROOT)
+    entry = tmp_path / "error.tcl"
+    entry.write_text(script)
+    dump = tmp_path / "native-input.txt"
+    proc = subprocess.run(
+        [solver, "--input-tcl", entry, "--dump-case-input", dump],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 1
+    assert error in proc.stderr
+    assert not dump.exists()
+
+
+def test_mixed_model_topology_case_input(tmp_path):
+    entry = tmp_path / "topology.tcl"
+    entry.write_text(
+        """
+model BasicBuilder -ndm 3
+node 1 0 0 0 -mass 1 0 3 0 0 6
+node 2 1 0 0
+fixX 0 1 1 1 1 1 1 -tol 1e-10
+geomTransf Linear 1 0 0 1
+element elasticBeamColumn 1 1 2 2 10000 4000 0.5 0.3 0.5 1
+rigidDiaphragm 3 1 2
+timeSeries Linear 1
+pattern Plain 1 1 { load 2 0 1 0 0 0 0 }
+model basic -ndm 3 -ndf 3
+node 3 1 0 1 -ndf 4 -mass 0 0 1 0
+mass 3 0 4 0 0
+fix 3 0 0 1 0
+equalDOF 2 3 3
+constraints Transformation
+numberer RCM
+system BandGeneral
+test NormDispIncr 1e-10 20 0
+integrator LoadControl 0.25 1 0.25 0.25
+analysis Static
+analyze 4
+"""
+    )
+    solver = find_solver(ROOT)
+    dump = tmp_path / "native-input.txt"
+    subprocess.run(
+        [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
+    )
+    assert_case_input_matches(solver, entry, dump)

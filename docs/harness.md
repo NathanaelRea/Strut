@@ -543,13 +543,16 @@ front ends. Relative `source` paths resolve from the sourcing file.
 For a Tcl command or script outside the supported subset the native binary exits
 with code **78** and reports the reason on stderr. The batch Python entry points
 retry those scripts with the Python converter and report which front end ran.
+An unsupported command or form requests fallback even if the script catches its
+Tcl error. A failed Tcl evaluation with no recorded unsupported form exits with
+code **1**. Unrecognized procedure names are Tcl errors. Known converter
+commands without a native handler request fallback.
 Set `STRUT_TCL_FRONTEND=python` to select the Python path for comparison.
 Interactive and live-replay cases use the existing Python driver.
 
-`--dump-case-input FILE` writes a canonical projection of the typed fields
-populated by the batch builder. It also works with `--input FILE`, where the
-projection is taken after the existing native JSON parser. Floats in the
-projection use their IEEE 754 bits. The static truss unit test compares these
+`--dump-case-input FILE` writes the generated field-by-field dump of the typed input. It also works with `--input FILE`, where the
+dump is taken after the existing native JSON parser. Floats in the
+dump use their IEEE 754 bits. The static truss unit test compares these
 dumps, and `uv run scripts/report_native_tcl.py --check` stages every enabled
 direct-Tcl manifest, lists the selected paths and fallback reasons, and compares
 dumps for each native case. The e2e benchmark times the native binary directly for

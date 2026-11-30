@@ -1,0 +1,33 @@
+from engine_api.case_builder import CaseBuilder
+from engine_api.builder.constraints import add_equal_dof, add_rigid_diaphragm, fix_axis, fix_node
+from ..arguments import Raw, Words, expect, flag, integer, integers, number, number_option
+
+
+def handle(
+    mut s: CaseBuilder, mut in_pattern: Bool, interp: Raw, command: String, n: Int, w: Words
+) raises:
+    if command == "rigidDiaphragm":
+        expect(n >= 4, "rigidDiaphragm expects perpDirn retained constrained...")
+        add_rigid_diaphragm(
+            s, integer(interp, w, 1), integer(interp, w, 2), integers(interp, w, 3, n)
+        )
+        return
+    if command == "equalDOF":
+        expect(n >= 4, "equalDOF expects retained constrained dofs...")
+        add_equal_dof(s, integer(interp, w, 1), integer(interp, w, 2), integers(interp, w, 3, n))
+        return
+    expect(s.dimension > 0 and n >= 2, command + " expects a model and fixities")
+    if command == "fix":
+        var tag = integer(interp, w, 1)
+        expect(tag in s.nodes, "node " + String(tag) + " not found")
+        expect(n - 2 == s.nodes[tag].ndf, "fix argument count does not match node ndf")
+        fix_node(s, tag, integers(interp, w, 2, n))
+    else:
+        var end = 2 + s.dofs
+        var tolerance = 1e-10
+        if n == end + 2 and flag(w, n, end, "-tol"):
+            tolerance = number_option(interp, w, n, end, "-tol")
+        else:
+            expect(n == end, command + " expects coordinate, ndf fixities and optional -tol value")
+        var axis = 0 if command == "fixX" else (1 if command == "fixY" else 2)
+        fix_axis(s, axis, number(interp, w, 1), tolerance, integers(interp, w, 2, end))
