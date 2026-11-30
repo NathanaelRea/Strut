@@ -270,3 +270,147 @@ def test_zero_floor_groups_translations_but_excludes_rotations(outputs):
     common = {"model": {"ndm": 2, "ndf": 3}, "recorder": recorder}
     assert outputs("1 0 0\n", "1 8e-9 0\n", **common) == []
     assert outputs("1 0 0\n", "1 0 8e-9\n", **common)
+
+
+def test_response_requires_reason_and_reason_for_override(outputs):
+    options = dict(parity_mode="response", strict_until_step=1)
+    with pytest.raises(ValueError, match="parity_mode_reason"):
+        outputs("0\n1\n", "0\n1\n", **options)
+    with pytest.raises(ValueError, match="parity_tolerance_reason"):
+        outputs(
+            "0\n1\n",
+            "0\n1\n",
+            **options,
+            parity_mode_reason="Roundoff changes yielding.",
+            response_tolerance=2e-3,
+        )
+
+
+def test_response_keeps_strict_prefix_and_checks_count(outputs):
+    options = dict(
+        parity_mode="response",
+        strict_until_step=1,
+        parity_mode_reason="Roundoff changes yielding.",
+    )
+    assert not outputs("1\n2\n1\n", "1\n2.001\n1\n", **options)
+    assert "mismatch at step 1" in outputs("1\n2\n1\n", "1.0001\n2\n1\n", **options)[0]
+    assert "step count mismatch" in outputs("1\n2\n1\n", "1\n2\n", **options)[0]
+
+
+def test_response_reports_backbone_and_residual(outputs):
+    failures = outputs(
+        "0\n3\n1\n2\n0\n",
+        "0\n3\n1\n1.9\n0.01\n",
+        parity_mode="response",
+        strict_until_step=1,
+        parity_mode_reason="Roundoff changes unloading.",
+    )
+    assert any("backbone column 1" in item for item in failures)
+    assert any("residual column 1" in item for item in failures)
+
+
+def test_hysteretic_energy_uses_signed_trapezoidal_work():
+    import numpy as np
+    from response_parity import hysteretic_energy_error, reversal_rows
+
+    u = np.array([0, 1, 1, 0])
+    force = np.array([0, 2, 0, 0])
+    assert list(reversal_rows(u)) == [2]
+    assert hysteretic_energy_error(u, u, force, force / 2) == pytest.approx(0.5)
+
+
+def test_response_checks_running_envelope_and_near_zero_columns(outputs):
+    failures = outputs(
+        "1 0\n2 0\n3 0\n1 0\n",
+        "1 0\n2.01 1e-14\n3 0\n1 0\n",
+        parity_mode="response",
+        strict_until_step=1,
+        parity_mode_reason="Roundoff changes the threshold crossing.",
+    )
+    assert len(failures) == 1
+    assert "running maximum column 1" in failures[0]
+
+
+@pytest.mark.parametrize(("torque", "passes"), [(0.05, True), (0.2, False)])
+def test_response_scales_torque_by_moment_group(outputs, torque, passes):
+    failures = outputs(
+        "10000 100 0 1e-10\n10000 80 0 1e-10\n",
+        f"10000 100 0 1e-10\n10000 80 0 {torque}\n",
+        recorder={
+            "type": "section_force",
+            "elements": [1],
+            "section": 1,
+            "output": "section",
+            "file": "section_ele1_sec1.out",
+        },
+        model={"ndm": 3},
+        elements=[{"id": 1, "type": "forceBeamColumn"}],
+        parity_mode="response",
+        strict_until_step=1,
+        parity_mode_reason="The linear solver changes the nominally zero torque.",
+    )
+    if passes:
+        assert not failures
+    else:
+        assert any("residual column 4" in failure for failure in failures)
+
+
+@pytest.mark.parametrize("kind", ["section_force", "section_deformation"])
+def test_response_shares_section_scale_along_same_beam(tmp_path, kind):
+    reference = tmp_path / "reference"
+    actual = tmp_path / "strut"
+    reference.mkdir()
+    actual.mkdir()
+    recorders = [
+        {"type": kind, "elements": [1], "section": 1, "output": "end_i"},
+        {"type": kind, "elements": [1], "section": 5, "output": "end_j"},
+        {"type": kind, "elements": [2], "section": 1, "output": "other"},
+    ]
+    for file, peak in (
+        ("end_i_ele1_sec1.out", 1e-9),
+        ("end_j_ele1_sec5.out", 100),
+        ("other_ele2_sec1.out", 1e-9),
+    ):
+        text = f"0 0 0 0\n1000 {peak} 0 0\n"
+        (reference / file).write_text(text)
+        (actual / file).write_text(text)
+    case = {
+        "model": {"ndm": 3},
+        "elements": [{"id": i, "type": "forceBeamColumn"} for i in (1, 2)],
+        "recorders": recorders,
+        "parity_mode": "response",
+        "strict_until_step": 1,
+        "parity_mode_reason": "The linear solver perturbs the unloaded section.",
+    }
+    (actual / "end_i_ele1_sec1.out").write_text("0 0 0 0\n1000 0 0 0.05\n")
+    assert not compare_case._compare_output_dirs(case, reference, actual)
+    (actual / "other_ele2_sec1.out").write_text("0 0 0 0\n1000 0 0 0.05\n")
+    failures = compare_case._compare_output_dirs(case, reference, actual)
+    assert failures and all("element 2" in failure for failure in failures)
+    (actual / "end_i_ele1_sec1.out").write_text("0 0 0 0\n1000 0 0 0.2\n")
+    failures = compare_case._compare_output_dirs(case, reference, actual)
+    assert any("element 1 section 1 residual column 4" in f for f in failures)
+
+
+def test_response_keeps_envelope_tables_strict(tmp_path):
+    reference = tmp_path / "reference"
+    actual = tmp_path / "strut"
+    for directory in (reference, actual):
+        directory.mkdir()
+        (directory / "node_disp_node1.out").write_text("1\n2\n1\n2\n")
+    envelope = {
+        "type": "raw_table",
+        "file": "env.out",
+        "category": "envelope_node_displacement",
+    }
+    case = {
+        "parity_mode": "response",
+        "strict_until_step": 3,
+        "parity_mode_reason": "Roundoff changes yielding.",
+        "recorders": [{"type": "node_displacement", "nodes": [1]}, envelope],
+    }
+    (reference / "env.out").write_text("-1\n2\n2\n")
+    (actual / "env.out").write_text("-1\n2\n2\n")
+    assert not compare_case._compare_output_dirs(case, reference, actual)
+    (actual / "env.out").write_text("-1\n2.0001\n2\n")
+    assert compare_case._compare_output_dirs(case, reference, actual)

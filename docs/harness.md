@@ -255,7 +255,7 @@ Minimum required fields (v1.0):
     sections. Tcl uses `section N fiber M stress` or `section N fiber M strain`.
   - In staged cases, `start_stage` optionally sets the zero-based index at
     which a recorder starts collecting output.
-- `parity_mode`: `"step"` (default) or `"max_abs"` (optional; top-level)
+- `parity_mode`: `"step"` (default), `"max_abs"`, or `"response"` (optional; top-level)
   - `step`: compare each transient step and the final static step. Set `parity_history` to `true` to compare each static step.
   - `max_abs`: compare component-wise peak absolute response across the full history.
 - `benchmark_size`: `"small" | "medium" | "large"` (optional; top-level benchmark/plot override)
@@ -279,6 +279,7 @@ Current limitation: `forceBeamColumn3d`/`dispBeamColumn3d` support is currently 
 - `num_int_pts`: scheme-valid (`Lobatto >= 2`, `Legendre >= 1`, `Radau >= 1`)
 - `FiberSection3d` runtime use requires positive `G` and `J` in section params.
 - 3D section recorders are available for `section_force` (`N`, `Mz`, `My`, `T`) and `section_deformation` (`eps0`, `kappa_z`, `kappa_y`, `twist`), matching OpenSees recorder ordering. For a 3D section with an additional elastic torsion response from `section Aggregator`, the final recorder column contains that response. Force-based elements add the two torsional flexibilities and displacement-based elements add the two stiffnesses.
+- For a uniaxial fiber section in a 2D or 3D force-based beam, use the `section_fiber_stress_strain` recorder with `fiber_y`, `fiber_material`, and, for 3D, `fiber_z` (defaults to zero). It writes committed stress and strain for the nearest fiber with the specified material, in that order, and maps to Tcl `section N fiber y z matTag stressStrain`.
 
 ### ElasticTimoshenkoBeam
 
@@ -509,6 +510,70 @@ and parameter commands in `nd_material_parameters`.
 5. `scripts/compare_case.py` compares recorder outputs with recorder-specific tolerances and can load direct-Tcl parity metadata straight from the Tcl parser.
 6. `uv run run_tests.py` builds the solver, then runs unit, schema, and parity checks.
 7. `scripts/run_and_plot_case.py <case.json>` runs a JSON-authored case and generates overlay plots for all comparable `.out` files/components.
+
+### Path-sensitive response parity
+
+Use step parity by default. Use response parity when a reproducible change
+to the OpenSees numerical path, such as its numberer, solver, or BLAS kernel,
+changes the reference after a constitutive threshold. Generate the comparison
+reference with the pinned Haswell kernel. Set `parity_mode` to `"response"`
+and record the evidence, first differing recorder row, and size of the
+difference in `parity_mode_reason`. The harness requires a nonempty reason.
+
+Set `strict_until_step` to the number of leading recorder rows that agree at
+the default strict tolerances. The prefix is inclusive and one-based, with
+zero available when the first recorded step diverges. Each response recorder
+must have a nonempty suffix and the same row count and column layout in both
+runs. Use recorders that write every committed step so the row count also
+checks step completion. Modal, query, and precomputed envelope outputs keep
+their usual strict comparisons.
+
+For each response column, the harness checks running minima and maxima from
+the start of the run, the absolute peak, the final value, and the values at
+reference reversal rows after the prefix. Each difference is scaled by the
+full reference history's peak for its group of like components. Response parity
+uses the strict comparator's groups, such as beam forces and moments or nodal
+translations and rotations. Compatible section-force recorders on the same
+beam share peaks across integration points, with axial force grouped
+separately from moment and torque. Section-deformation recorders likewise
+share peaks for axial strain and for curvature and twist. Each component
+still has its own error check.
+A recorder without a grouping for its output layout uses each column's own
+peak. The default strict absolute tolerance is the minimum scale.
+Set `response_load` to a recorder channel to use a common load
+driver for the reversal rows. Otherwise each column uses its own reference
+turning points. A plateau uses its last row before the direction changes.
+
+Add `response_energy` entries with `displacement` and `force` channels for
+each work-conjugate pair. Channels use `{"file": "name.out", "column": 1}`
+with one-based response columns. For raw Tcl files, a channel can set
+`reference_time_layout` to `"first"` to strip the leading reference time.
+Record all paired channels at the same steps. Energy is the signed
+trapezoidal sum of force times displacement increment, starting from the
+last prefix row when a prefix exists. The difference is scaled by the
+sum of absolute reference work increments. The default normalized limit
+is 0.001. An explicit `response_tolerance` requires a
+`parity_tolerance_reason` and applies only to the response metrics.
+Set `STRUT_VERBOSE=1` to see the maximum normalized response error.
+
+For a canonical element with rate-independent response, add
+`element_replay` with `elements` and `nodes` listing the selected tags and
+`responses` listing element recorder output names. Include one displacement
+recorder covering all free DOFs at each selected node. The harness
+constructs a fresh model with the selected elements and replays every
+recorded displacement through a static single-step penalty stage. It
+verifies the applied displacement and checks each selected force or
+supported tangent recorder at each step, with a limit of 3e-10 times the
+peak magnitude of the whole reference recorder. The optional `steps` limits
+replay to an initial rate-independent segment. The cyclic SFI_MVLEM_3D fixture replays its 85 static steps. Its
+six transient steps still contribute to global response parity. Replay
+requires a self-contained element model that can start from its original
+material definitions. It can reuse the retained node's displacement channels
+for equalDOF ties and carry material stage changes into fixed-length stages.
+Fixed DOFs stay at zero. Velocity inputs, other multipoint constraints, and
+topology changes are outside this replay.
+Use force responses that omit inertia and externally applied
+element loads.
 
 ### Direct-Tcl case manifests
 

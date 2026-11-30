@@ -8,5 +8,5 @@
     "Ex5.Frame2D.build.InelasticFiberRCSection.tcl",
     "Ex5.Frame2D.analyze.Dynamic.EQ.Uniform.tcl"
   ],
-  "disabled_reason": "Full-precision node 41 mismatch at step 291, DOF 1. OpenSees -1.400698e-02, Strut -1.400700e-02, absolute error 1.623e-08, relative error 1.158e-06."
+  "disabled_reason": "Full-precision node 41 mismatch at step 291, DOF 1. OpenSees -1.400698e-02, Strut -1.400700e-02, absolute error 1.623e-08, relative error 1.158e-06. Haswell response parity fails at 1e-3. The first strict mismatch is at recorder row 12, and the largest peak-normalized error is 0.0071288 (RBase_node13.out, backbone)."
 }

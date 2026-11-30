@@ -1755,6 +1755,9 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
     var mode_count: Int
     var section_offset: Int
     var section_count: Int
+    var fiber_y: Float64
+    var fiber_z: Float64
+    var fiber_material: Int
     var i_node: Int
     var j_node: Int
     var drift_dof: Int
@@ -1789,6 +1792,9 @@ struct RecorderInput(ImplicitlyCopyable, Movable):
         self.mode_count = 0
         self.section_offset = 0
         self.section_count = 0
+        self.fiber_y = 0.0
+        self.fiber_z = 0.0
+        self.fiber_material = -1
         self.i_node = -1
         self.j_node = -1
         self.drift_dof = -1
@@ -2460,6 +2466,8 @@ def recorder_type_tag(type_name: String) -> Int:
         return RecorderTypeTag.ModalEigen
     if type_name == "section_force":
         return RecorderTypeTag.SectionForce
+    if type_name == "section_fiber_stress_strain":
+        return RecorderTypeTag.SectionFiberStressStrain
     if type_name == "section_deformation":
         return RecorderTypeTag.SectionDeformation
     return RecorderTypeTag.Unknown
@@ -6786,11 +6794,23 @@ def parse_case_input_native_from_source(
         elif (
             parsed.type_tag == RecorderTypeTag.SectionForce
             or parsed.type_tag == RecorderTypeTag.SectionDeformation
+            or parsed.type_tag == RecorderTypeTag.SectionFiberStressStrain
         ):
             if parsed.type_tag == RecorderTypeTag.SectionForce:
                 parsed.output = _json_get_string(doc, rec, "output", "section_force")
-            else:
+            elif parsed.type_tag == RecorderTypeTag.SectionDeformation:
                 parsed.output = _json_get_string(doc, rec, "output", "section_deformation")
+            else:
+                parsed.output = _json_get_string(doc, rec, "output", "section_fiber_stress_strain")
+                if not _json_has_key(doc, rec, "fiber_y") or not _json_has_key(
+                    doc, rec, "fiber_material"
+                ):
+                    abort("fiber stressStrain recorder requires fiber_y and fiber_material")
+                parsed.fiber_y = _json_get_float(doc, rec, "fiber_y", 0.0)
+                parsed.fiber_z = _json_get_float(doc, rec, "fiber_z", 0.0)
+                parsed.fiber_material = _json_get_int(doc, rec, "fiber_material", -1)
+                if parsed.fiber_material < 0:
+                    abort("fiber stressStrain recorder requires a nonnegative material tag")
             var recorder_elements = _json_key(doc, rec, "elements")
             if not _json_has_value(doc, recorder_elements):
                 abort("section recorder requires elements")

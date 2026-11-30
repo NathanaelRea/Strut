@@ -9,6 +9,24 @@ from pathlib import Path
 from typing import Sequence
 
 
+PARITY_METADATA_KEYS = (
+    "parity_tolerance",
+    "parity_tolerance_by_category",
+    "parity_tolerance_by_recorder",
+    "parity_tolerance_reason",
+    "parity_mode",
+    "strict_until_step",
+    "parity_mode_reason",
+    "response_tolerance",
+    "response_load",
+    "response_energy",
+    "element_replay",
+    "comparison",
+    "parity_history",
+)
+"""Manifest keys that configure parity comparison; copy all of them into generated cases."""
+
+
 _RC_FRAME_EARTHQUAKE_PATH = (
     "OpenSeesExamplesBasic",
     "reinforced_concrete_frame_earthquake_analysis",

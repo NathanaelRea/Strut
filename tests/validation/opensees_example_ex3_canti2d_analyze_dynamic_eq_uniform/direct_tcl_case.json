@@ -8,5 +8,5 @@
     "Ex3.Canti2D.build.InelasticFiberSection.tcl",
     "Ex3.Canti2D.analyze.Dynamic.EQ.Uniform.tcl"
   ],
-  "disabled_reason": "Full-precision node 1 mismatch at step 263, DOF 1. OpenSees 4.731016e-03, Strut 4.731023e-03, absolute error 7.286e-09, relative error 1.540e-06."
+  "disabled_reason": "Full-precision node 1 mismatch at step 263, DOF 1. OpenSees 4.731016e-03, Strut 4.731023e-03, absolute error 7.286e-09, relative error 1.540e-06. Haswell response parity fails at 1e-3. The first strict mismatch is at recorder row 98, and the largest peak-normalized error is 0.0335244 (ForceColSec5_ele1_sec5.out, running maximum)."
 }

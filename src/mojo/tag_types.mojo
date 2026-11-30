@@ -199,6 +199,7 @@ struct RecorderTypeTag:
     comptime SfiWallResponse = 24
     comptime ContinuumResponse = 25
     comptime ASDResponse = 26
+    comptime SectionFiberStressStrain = 27
 
 
 struct TimeSeriesTypeTag:

@@ -364,7 +364,11 @@ def _normalized_recorder_outputs(recorder: dict):
                 f"direct Tcl parity requires single-element recorder: {recorder}"
             )
         return [f"{output}_ele{int(elements[0])}.out"]
-    if rec_type in ("section_force", "section_deformation"):
+    if rec_type in (
+        "section_force",
+        "section_deformation",
+        "section_fiber_stress_strain",
+    ):
         elements = recorder.get("elements", [])
         if len(elements) != 1:
             raise SystemExit(
@@ -535,13 +539,7 @@ def _merge_direct_tcl_manifest_metadata(
         "reference",
         "status",
         "benchmark_size",
-        "parity_tolerance",
-        "parity_tolerance_by_category",
-        "parity_tolerance_by_recorder",
-        "parity_tolerance_reason",
-        "parity_mode",
-        "comparison",
-        "parity_history",
+        *direct_tcl_support.PARITY_METADATA_KEYS,
     ):
         if key in manifest:
             merged[key] = manifest[key]
@@ -628,7 +626,11 @@ def _canonical_reference_ready(case_data: dict, reference_dir: Path) -> bool:
             if len(elements) != 1:
                 return False
             targets = [f"{output}_ele{int(elements[0])}.out"]
-        elif rec_type in {"section_force", "section_deformation"}:
+        elif rec_type in {
+            "section_force",
+            "section_deformation",
+            "section_fiber_stress_strain",
+        }:
             elements = recorder.get("elements", [])
             if len(elements) != 1:
                 return False
@@ -717,6 +719,40 @@ def _validate_generated_tcl_matches_original(
             "generated Tcl does not match original Tcl:\n" + "\n".join(failures)
         )
     _write_parser_check(case_root)
+
+
+def _run_element_replay(case_data, config, case_root, uv, env, verbose):
+    from element_replay import build_replay, check_replay
+
+    model, targets = build_replay(case_data, config, case_root / "reference")
+    replay_root = case_root / "generated" / "element_replay"
+    ensure_clean_dir(replay_root)
+    replay_input = replay_root / "case.json"
+    replay_input.write_text(json.dumps(model), encoding="utf-8")
+    run(
+        [
+            uv,
+            "run",
+            "python",
+            str(SCRIPT_DIR / "run_strut_case.py"),
+            "--input",
+            str(replay_input),
+            "--output",
+            str(replay_root / "strut"),
+        ],
+        env=env,
+        verbose=verbose,
+    )
+    metrics = check_replay(targets, replay_root / "strut")
+    failures = []
+    for name, (error, tolerance) in metrics.items():
+        message = f"element replay {name}: normalized error {error:.6g} (limit {tolerance:.6g})"
+        if verbose:
+            print(message, flush=True)
+        if error > tolerance:
+            failures.append(message)
+    if failures:
+        raise SystemExit("\n".join(failures))
 
 
 def main():
@@ -955,6 +991,14 @@ def main():
     else:
         strut_cmd += ["--input", str(case_json)]
     run(strut_cmd, env=env, verbose=verbose)
+
+    replay_config = (case_data or {}).get("element_replay")
+    if is_interactive_tcl and manifest_path is not None:
+        replay_config = _load_direct_tcl_manifest(manifest_path).get("element_replay")
+    if replay_config is not None:
+        if case_data is None:
+            raise SystemExit("element_replay requires a canonical case model")
+        _run_element_replay(case_data, replay_config, case_root, uv, env, verbose)
 
     run(
         [

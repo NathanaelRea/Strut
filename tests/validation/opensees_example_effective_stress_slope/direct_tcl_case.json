@@ -4,7 +4,7 @@
   "tcl_source_version": "3.7.1",
   "enabled": false,
   "benchmark_size": "large",
-  "disabled_reason": "Both engines complete gravity and 200 shaking steps. The solvers diverge in plastic gravity and the resulting displacement and strain histories exceed the normal recorder tolerances.",
+  "disabled_reason": "Both engines complete gravity and 200 shaking steps. The solvers diverge in plastic gravity and the resulting displacement and strain histories exceed the normal recorder tolerances. The Haswell response check reaches a peak-normalized error of 9.77522 in the gravity acceleration recorder for node 3375. Node 1 first differs at recorder row 1 by 1.172e-9 in displacement and has a normalized running-minimum error of 0.0200757.",
   "source_url": "https://opensees.berkeley.edu/wiki/index.php/File:SlopeAnalysis2Deff.tcl",
   "reference": "Dynamic 2D Effective Stress Analysis of Slope, Christopher McGann and Pedro Arduino, University of Washington.",
   "transient_step_cap": {

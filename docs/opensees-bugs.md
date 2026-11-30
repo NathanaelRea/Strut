@@ -37,7 +37,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Source:** `material/nD/soil/PressureDependMultiYield02.cpp:830–836` and `:2085–2097`.
 - **Effect:** with a zero strain increment, such as a hold step, roundoff around 1e-16 can make `(trialStress - currentStress)` look like a load reversal. That resets the active yield surface to the elastic one. The result depends on roundoff. Perturbing the loads by one ULP, or switching between RCM and Plain numbering, changes the OpenSees path.
 - **Strut:** reprojects stress and tests for reversal before checking for a zero increment. When the reconstructed stress lies on the unloading side, the trial surface resets to zero even though the committed strain is unchanged.
-- **Tests:** the material-point regression replays a stationary Gauss point from `strut_parity_pdmy02_quad9up_compliant_column` and checks its stage-entry tangent. The column uses a tighter Newton convergence test through plastic gravity and shaking because roundoff can still change the Newton path among integration points. The strict `strut_parity_geo_pdmy02_column_plastic_gravity` case also exercises stage entry. BandGeneral uses eight logical lanes for the reduction so the stress carried into the reversal test is independent of the CPU SIMD width.
+- **Tests:** the material-point regression replays a stationary Gauss point from `strut_parity_pdmy02_quad9up_compliant_column` and checks its stage-entry tangent. The column uses a tighter Newton convergence test through plastic gravity and shaking because roundoff can still change the Newton path among integration points. The strict `strut_parity_geo_pdmy02_column_plastic_gravity` case also exercises stage entry. BandGeneral uses eight logical lanes for the reduction so the stress carried into the reversal test is independent of the CPU SIMD width. The `strut_parity_geo_pdmy02_plastic_hold_bifurcation` and `strut_parity_geo_pdmy02_single_brick` cases compare the global response after the hold and strictly replay the recorded OpenSees integration-point stress on its prescribed nodal displacement history.
 
 ## ArcLength1 adds a scalar to a vector before a dot product
 
@@ -456,6 +456,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Effect:** A single variable per family selects soil-element or TimeSeries lookup for all instances. Constructing a TimeSeries instance after creating an attached instance made the pinned binary segfault when the attached instance entered liquefaction. This occurred independently for both families.
 - **Strut:** Stores the source on each material so an unused TimeSeries definition cannot alter an attached spring.
 - **Tests:** Strict attached and TimeSeries cases run independently. A local Strut probe verified byte-for-byte identical attached histories after adding the otherwise unused TimeSeries definition for each family.
+
+## InitialStateAnalysis leaves a freed parameter in the domain
+
+- **Source** `tcl/commands.cpp:8632–8660`, `domain/component/InitialStateParameter.cpp:30–36`, and `domain/domain/Domain.cpp:865–893`.
+- **Effect** The Tcl command registers a temporary parameter with tag zero and deletes it while the domain still holds its pointer. The pinned binary segfaulted in the excavation probe when the script ran without the compatibility rewrite.
+- **Strut** The Tcl importer records the initial-state transition directly. The excavation harness inserts `remove parameter 0` after each transition in the script used by both engines.
+- **Tests** `opensees_example_excavation` reaches and completes the excavation stages with the rewrite.
 
 ## InitialStateAnalysis off leaves an active Newmark integrator's history intact
 
@@ -1184,3 +1191,27 @@ nodal loading.
 - **Effect:** the reported material force can fall below the floor-limited magnitude, including at zero velocity for a positive exponent.
 - **Strut:** the supported linear Viscous material reports the signed relative velocity times its coefficient, including zero at rest.
 - **Tests:** `strut_parity_pm4sand_quadup_column_shaking` records the dashpot force through consolidation and base shaking.
+
+## Transformation support motions added after an eigen analysis
+
+- **Source** `SRC/analysis/handler/TransformationConstraintHandler.cpp` enumerates domain and load-pattern SP constraints together. `SRC/analysis/dof_grp/TransformationDOF_Group.cpp`, in `addSP_Constraint`, stores one SP pointer per DOF. `SRC/domain/constraints/ImposedMotionSP.cpp`, in `applyConstraint`, writes nodal velocity and acceleration and leaves displacement application to the handler.
+- **Effect** Ex7's multiple-support script fixes its support DOFs, initializes the transient analysis with `eigen`, and adds imposed motions to those DOFs afterward. The pinned Tcl run keeps the support displacement zero at the first transient step. Adding the motion before initializing the handler yields a nonzero prescribed support displacement instead.
+- **Strut** retains the pre-motion eigen command in the staged data and emits it before the support pattern in generated Tcl. The solver retains the original fixed-displacement treatment for this case.
+- **Cases** `opensees_example_ex7_frame3d_analyze_dynamic_eq_multiplesupport`. The original and generated Tcl histories pass the harness's parser check with the initialization order preserved.
+
+## ForceBeamColumn2d section forces can jump under roundoff-sized perturbations
+
+- **Source:** `element/forceBeamColumn/ForceBeamColumn2d.cpp:1423–1439` and
+  `:1530–1574`. The element updates the section resultants before correcting
+  the basic force and can accept an update with a nonzero section force
+  residual when the compatibility work is below the element tolerance.
+- **Effect:** In the Ex3 cantilever, changing the gravity load by three
+  binary64 ULPs in pinned OpenSees changes the free-end section moment at
+  recorder row 264 from approximately 8.66e-6 to 2.20e-5. The behavior is
+  pronounced for moment channels whose reference peaks are close to zero.
+- **Strut:** Retains the computed section resultants at acceptance. In
+  reciprocal prescribed-displacement replay, both engines follow the moment
+  change when given the alternate displacement history.
+- **Tests:** `opensees_example_ex3_canti2d_analyze_dynamic_eq_uniform` remains
+  disabled with a worst normalized response error of 0.0335244 against the
+  pinned reference.
