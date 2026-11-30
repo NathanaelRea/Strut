@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from solver_runner import find_solver, solver_environment
+from solver_runner import find_solver
 
 
 def run_tcl_case(
@@ -42,7 +42,7 @@ def run_tcl_case(
     if backend == "gpu" or solver.name.startswith("strut_gpu"):
         guard = Path(__file__).with_name("gpu_guard.py")
         cmd = [sys.executable, str(guard), "--wait", "--", *cmd]
-    os.execve(cmd[0], cmd, solver_environment())
+    os.execv(cmd[0], cmd)
 
 
 def main() -> None:

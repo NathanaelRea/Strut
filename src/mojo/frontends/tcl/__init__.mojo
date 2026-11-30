@@ -134,7 +134,7 @@ def load_tcl_case(
         raise Error(message)
     set_file_context(interp, path)
     var context = Raw(unsafe_from_address=Int(Pointer(to=state)))
-    # Family registrations override the converter command inventory below.
+    # Register placeholder commands before the native handlers override them.
     register_family(
         interp,
         context,

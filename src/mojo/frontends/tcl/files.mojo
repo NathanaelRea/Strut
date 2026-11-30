@@ -86,7 +86,7 @@ proc ::strut_io::resolve_path {raw mode} {
     if {[string match __strut_*_entry.tcl [::strut_file tail $::strut_io_entry]]} {
         lappend roots [::strut_file dirname $entry]
     }
-    if {[::strut_file exists [::strut_file join $::strut_io_cwd scripts tcl_to_strut.py]]} {
+    if {[::strut_file exists [::strut_file join $::strut_io_cwd src mojo strut.mojo]]} {
         lappend roots $::strut_io_cwd
     }
     foreach root $roots {

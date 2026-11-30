@@ -27,9 +27,7 @@ def test_native_batch_case_input(tmp_path, name):
     entry = staged_case(manifest, tmp_path / "bundle")
     solver = find_solver(ROOT)
     dump = tmp_path / "native-input.txt"
-    subprocess.run(
-        [solver, "--input-tcl", entry, "--dump-case-input", dump], check=True
-    )
+    subprocess.run([solver, entry, "--dump-case-input", dump], check=True)
     assert_case_input_matches(dump)
 
 

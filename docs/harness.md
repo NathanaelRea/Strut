@@ -947,14 +947,7 @@ scripts run in the same process through the typed session with
 entry so compatibility rewrites and the explicit source order apply to both
 front ends. Relative `source` paths resolve from the sourcing file.
 
-For a Tcl command or form outside the native subset the binary exits with code
-**78** and reports the reason on stderr. The Python entry points retry those
-scripts with the Python converter or interactive runner and report which front
-end ran. An unsupported command or form requests fallback even if the script
-catches its Tcl error. A failed Tcl evaluation with no recorded unsupported
-form exits with code **1**. Unrecognized procedure names are Tcl errors. Known
-converter commands without a native handler request fallback. Set
-`STRUT_TCL_FRONTEND=python` to select the Python path for comparison.
+Unsupported Tcl commands and forms exit with status 1 and name the command on stderr. The front end reports unsupported model commands even when a script catches the Tcl error.
 
 `--dump-case-input FILE` writes the generated field-by-field dump of the typed
 input. It also works with `--input FILE`, where the dump is taken after the

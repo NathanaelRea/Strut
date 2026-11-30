@@ -9,6 +9,7 @@ from std.time import perf_counter_ns
 
 from json_native import JsonValueTag
 from frontends.tcl import check_tcl, load_tcl_case
+from frontends.tcl.commands.recorders import output_stem
 from frontends.tcl.session import run_tcl_session_script
 from std.ffi import external_call
 from strut_gpu import require_gpu_backend
@@ -48,6 +49,33 @@ def main() raises:
         backend,
         explain_backend,
     ) = parse_args()
+    var dump_path = arg_value(args, "--dump-case-input")
+    var recorder_path = arg_value(args, "--dump-recorders")
+    var case_json_path = arg_value(args, "--emit-case-json")
+    var tcl_path = arg_value(args, "--input-tcl")
+    var interactive_path = arg_value(args, "--interactive-tcl")
+    if len(args) > 1:
+        var first = String(args[1])
+        if not first.startswith("-") and first.lower().endswith(".tcl"):
+            if (
+                tcl_path != ""
+                or interactive_path != ""
+                or input_path != ""
+                or input_bin_path != ""
+                or write_input_bin_path != ""
+                or batch_path != ""
+                or session
+            ):
+                abort("a positional Tcl script cannot be combined with other input modes")
+            tcl_path = first^
+            if (
+                output_path == ""
+                and dump_path == ""
+                and recorder_path == ""
+                and case_json_path == ""
+            ):
+                output_path = output_stem(tcl_path)
+
     if session and (batch_path != "" or compute_only or profile_path != ""):
         abort("--session does not support batch, profiling or compute-only")
     if session and input_path == "" and input_bin_path == "":
@@ -91,7 +119,6 @@ def main() raises:
             (Path(entry_output) / "case_time_us.txt").write_text(String(elapsed_us) + "\n")
         return
 
-    var interactive_path = arg_value(args, "--interactive-tcl")
     if interactive_path != "":
         comptime if get_defined_string["STRUT_WITH_TCL", "1"]() == "1":
             try:
@@ -111,10 +138,6 @@ def main() raises:
             report_tcl_error("unsupported: this Strut binary was built without Tcl support")
             return
 
-    var dump_path = arg_value(args, "--dump-case-input")
-    var recorder_path = arg_value(args, "--dump-recorders")
-    var case_json_path = arg_value(args, "--emit-case-json")
-    var tcl_path = arg_value(args, "--input-tcl")
     if (recorder_path != "" or case_json_path != "") and tcl_path == "":
         abort("--dump-recorders and --emit-case-json require --input-tcl")
     if output_path == "" and dump_path == "" and recorder_path == "" and case_json_path == "":
@@ -122,11 +145,11 @@ def main() raises:
             _ = load_case_document(input_path, input_bin_path, write_input_bin_path)
             return
         abort(
-            "usage: strut.mojo -- (--input <case.json> | --input-bin <case.bin> | --input-tcl"
-            " <script.tcl> | --interactive-tcl <script.tcl>) --output <dir> [--batch"
+            "usage: strut (<script.tcl> | --input <case.json> | --input-bin <case.bin> |"
+            " --input-tcl <script.tcl> | --interactive-tcl <script.tcl>) --output <dir> [--batch"
             " <manifest.json>] [--profile <speedscope.json>] [--compute-only] [--write-input-bin"
             " <case.bin>] [--session] [--backend cpu|gpu|auto] [--explain-backend]"
-            " [--dump-case-input <file>]"
+            " [--dump-case-input <file>] [--dump-recorders <file>] [--emit-case-json <file>]"
         )
     var t_load_start = Int(perf_counter_ns())
     var loaded: NativeCaseDocument

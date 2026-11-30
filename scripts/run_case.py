@@ -57,10 +57,6 @@ def _slugify_tcl_path(path: Path, repo_root: Path) -> str:
     return f"tcl_{stem or 'case'}_{digest}"
 
 
-def _direct_tcl_manifest_paths(repo_root: Path) -> list[Path]:
-    return direct_tcl_support.direct_tcl_manifest_paths(repo_root)
-
-
 def _load_direct_tcl_manifest(manifest_path: Path) -> dict:
     return direct_tcl_support.load_direct_tcl_manifest(manifest_path)
 
@@ -572,15 +568,6 @@ def _merge_direct_tcl_manifest_metadata(
     return merged
 
 
-def _write_generated_direct_tcl_case(case_data: dict, case_root: Path) -> Path:
-    generated_case_json = case_root / "generated" / "case.json"
-    generated_case_json.parent.mkdir(parents=True, exist_ok=True)
-    generated_case_json.write_text(
-        json.dumps(case_data, indent=2) + "\n", encoding="utf-8"
-    )
-    return generated_case_json
-
-
 def _emit_case_tcl(
     repo_root: Path, uv: str, case_json: Path, tcl_out: Path, env: dict, verbose: bool
 ) -> Path:
@@ -598,153 +585,6 @@ def _emit_case_tcl(
         verbose=verbose,
     )
     return tcl_out
-
-
-def _write_parser_check(case_root: Path) -> None:
-    (case_root / ".parser-check").write_text("ok\n", encoding="utf-8")
-
-
-def _clear_parser_check(case_root: Path) -> None:
-    (case_root / ".parser-check").unlink(missing_ok=True)
-
-
-def _canonical_reference_ready(case_data: dict, reference_dir: Path) -> bool:
-    if not reference_dir.exists():
-        return False
-    for recorder in case_data.get("recorders", []):
-        if recorder.get("parity", True) is False:
-            continue
-        rec_type = recorder.get("type")
-        output = recorder.get("output", rec_type)
-        if rec_type in {
-            "node_displacement",
-            "node_reaction",
-            "node_velocity",
-            "node_acceleration",
-            "envelope_node_displacement",
-            "envelope_node_acceleration",
-        }:
-            nodes = recorder.get("nodes", [])
-            if len(nodes) != 1:
-                return False
-            targets = [f"{output}_node{int(nodes[0])}.out"]
-        elif rec_type in {
-            "element_force",
-            "element_local_force",
-            "element_basic_force",
-            "element_deformation",
-            "quad_stress",
-            "quad_strain",
-            "quad_state",
-            "quad_pressure",
-            "sfi_wall_response",
-            "continuum_response",
-            "mvlem_wall_response",
-            "asd_response",
-            "contact_secondary_force",
-            "contact_friction_force",
-            "contact_scalar_force",
-            "contact_primary_force",
-            "envelope_element_force",
-            "envelope_element_local_force",
-        }:
-            elements = recorder.get("elements", [])
-            if len(elements) != 1:
-                return False
-            targets = [f"{output}_ele{int(elements[0])}.out"]
-        elif rec_type in {
-            "section_force",
-            "section_deformation",
-            "section_fiber_stress_strain",
-        }:
-            elements = recorder.get("elements", [])
-            if len(elements) != 1:
-                return False
-            section = recorder.get("section")
-            if section is None:
-                sections = recorder.get("sections") or []
-                if len(sections) != 1:
-                    return False
-                section = sections[0]
-            targets = [f"{output}_ele{int(elements[0])}_sec{int(section)}.out"]
-        elif rec_type == "drift":
-            targets = [
-                f"{output}_i{int(recorder['i_node'])}_j{int(recorder['j_node'])}.out"
-            ]
-        else:
-            return False
-        for rel_name in targets:
-            if not (reference_dir / rel_name).exists():
-                return False
-    return True
-
-
-def _validate_generated_tcl_matches_original(
-    *,
-    repo_root: Path,
-    case_root: Path,
-    case_data: dict,
-    entry_tcl: Path,
-    generated_tcl: Path,
-    env: dict,
-    verbose: bool,
-    refresh_reference: bool,
-) -> None:
-    import compare_case
-
-    original_reference_dir = case_root / "reference"
-    generated_reference_dir = case_root / "generated" / "reference"
-    generated_reference_tcl = _prepare_opensees_compat_entry(generated_tcl)
-    parser_check_path = case_root / ".parser-check"
-    needs_original = refresh_reference or not _canonical_reference_ready(
-        case_data, original_reference_dir
-    )
-    needs_generated = refresh_reference or not _canonical_reference_ready(
-        case_data, generated_reference_dir
-    )
-    needs_compare = refresh_reference or not parser_check_path.exists()
-    if not needs_original and not needs_generated and not needs_compare:
-        return
-
-    if needs_original:
-        ensure_clean_dir(original_reference_dir)
-        run(
-            [
-                str(repo_root / "scripts" / "run_opensees.sh"),
-                "--script",
-                str(entry_tcl),
-                "--output",
-                str(original_reference_dir),
-            ],
-            env=env,
-            verbose=verbose,
-        )
-        _normalize_reference_outputs(case_data, original_reference_dir)
-
-    if needs_generated:
-        ensure_clean_dir(generated_reference_dir)
-        run(
-            [
-                str(repo_root / "scripts" / "run_opensees.sh"),
-                "--script",
-                str(generated_reference_tcl),
-                "--output",
-                str(generated_reference_dir),
-            ],
-            env=env,
-            verbose=verbose,
-        )
-        _normalize_reference_outputs(case_data, generated_reference_dir)
-
-    failures = compare_case._compare_output_dirs(
-        case_data, original_reference_dir, generated_reference_dir
-    )
-    if failures:
-        _clear_parser_check(case_root)
-        raise SystemExit(
-            "generated Tcl does not match original Tcl:\n" + "\n".join(failures)
-        )
-    _write_parser_check(case_root)
 
 
 def _run_element_replay(case_data, config, case_root, uv, env, verbose):
