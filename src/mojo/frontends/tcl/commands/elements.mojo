@@ -1,7 +1,7 @@
 from .absorbing_elements import absorbing_boundary, lysmer_triangle, pml_element
 from std.utils import StaticTuple
 from .contact_elements import contact_element, pile_toe
-from .beam_integration import define_hinge_integration, define_user_hinge
+from .beam_integration import define_hinge_integration, define_user_hinge, define_moment_integration
 from engine_api.builder.beam_integration import hinge_quadrature
 from .joint2d import damage_model, joint2d
 from elements.mvlem import MVLEMFiber
@@ -293,8 +293,18 @@ def define_beam_integration(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) r
     expect(n >= 3, "beamIntegration expects a tag")
     var tag = integer(interp, w, 2)
     expect(tag not in s.elements_state.beam_integrations, "duplicate beamIntegration tag")
-    if rule in ["HingeRadau", "HingeRadauTwo", "HingeMidpoint", "HingeEndpoint"]:
+    if rule in [
+        "HingeRadau",
+        "HingeRadauTwo",
+        "HingeMidpoint",
+        "HingeEndpoint",
+        "ConcentratedCurvature",
+        "ConcentratedPlasticity",
+    ]:
         define_hinge_integration(s, interp, n, w, rule^, tag)
+        return
+    if rule in ["FixedLocation", "LowOrder"]:
+        define_moment_integration(s, interp, n, w, tag, rule == "FixedLocation")
         return
     if rule == "UserHinge":
         define_user_hinge(s, interp, n, w, tag)
@@ -1236,7 +1246,9 @@ def wall(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, kind: String) raises
 
 
 def hinge_beam(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:
-    require(s.dimension != 3, "3D beamWithHinges recorder compatibility")
+    if s.dimension == 3:
+        spatial_hinge_beam(s, interp, n, w)
+        return
     require(s.dimension == 2 and s.dofs == 3, "beamWithHinges model dimension or DOFs")
     var transform_index = 12
     expect(
@@ -1291,6 +1303,66 @@ def hinge_beam(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:
     element.num_int_pts = 6
     element.section = add_hinge_section(s, section^)
     append_element(s, element^)
+
+
+def spatial_hinge_beam(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:
+    require(s.dofs == 6 and n >= 16, "3D beamWithHinges argument form")
+    var first = integer(interp, w, 5)
+    var last = integer(interp, w, 7)
+    require(
+        number(interp, w, 6) >= 0.0 and number(interp, w, 8) >= 0.0,
+        "3D beamWithHinges hinge lengths",
+    )
+    var e = number(interp, w, 9)
+    var a = number(interp, w, 10)
+    var iz = number(interp, w, 11)
+    var iy = number(interp, w, 12)
+    var g = number(interp, w, 13)
+    var j = number(interp, w, 14)
+    var found = 0
+    for section in s.input.sections:
+        if section.id == first or section.id == last:
+            require(
+                section.type == "ElasticSection3d"
+                and section.E == e
+                and section.G == g
+                and section.A == a
+                and section.Iy == iy
+                and section.Iz == iz
+                and section.J == j
+                and section.shear_rigidity_y == 0.0
+                and section.shear_rigidity_z == 0.0,
+                "3D beamWithHinges requires identical elastic interior and end sections",
+            )
+            found += 1
+    expect(found == (1 if first == last else 2), "3D beamWithHinges section not found")
+    var element = ElementInput()
+    var tag = integer(interp, w, 2)
+    element.id = tag
+    element.type = "forceBeamColumn3d"
+    element.do_rayleigh = True
+    element.section = first
+    element.integration = "Lobatto"
+    element.num_int_pts = 3
+    set_element_nodes(s, element, integers(interp, w, 3, 5))
+    apply_beam_transform(s, element, integer(interp, w, 15))
+    require(element.geom_transf == "Linear", "3D beamWithHinges transformation")
+    var i = 16
+    while i < n:
+        var option = word(w, i)
+        if option == "-mass":
+            require(i + 1 < n, "3D beamWithHinges mass option")
+            element.rho = number(interp, w, i + 1)
+            i += 2
+        elif option == "-iter":
+            require(i + 2 < n, "3D beamWithHinges iteration option")
+            _ = integer(interp, w, i + 1)
+            _ = number(interp, w, i + 2)
+            i += 3
+        else:
+            require(False, "3D beamWithHinges option " + option)
+    append_element(s, element^)
+    s.elements_state.uniform_elastic_hinges_3d.add(tag)
 
 
 def block(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, spatial: Bool) raises:

@@ -595,4 +595,9 @@ def handle(
             dofs = []
     require(rec.type_tag != RecorderTypeTag.Unknown, family + " recorder response " + response)
     for id in selected:
-        add_element_recorder(s, rec, id, dofs, section)
+        var solver_section = section
+        if section and id in s.elements_state.uniform_elastic_hinges_3d:
+            var point = section.value()
+            require(point in [1, 6], "3D beamWithHinges interior section recorder")
+            solver_section = 1 if point == 1 else 3
+        add_element_recorder(s, rec, id, dofs, solver_section)

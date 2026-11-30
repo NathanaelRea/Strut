@@ -7,6 +7,7 @@ from std.collections import Set
 
 struct ElementsState:
     var element_tags: Set[Int]
+    var uniform_elastic_hinges_3d: Set[Int]
     var joint_damage_models: Dict[Int, Joint2DDamageDef]
     var friction_models: Dict[Int, FrictionModel]
     var axial_section_materials: Dict[Int, Tuple[Float64, Int]]
@@ -15,6 +16,7 @@ struct ElementsState:
 
     def __init__(out self):
         self.element_tags = Set[Int]()
+        self.uniform_elastic_hinges_3d = Set[Int]()
         self.joint_damage_models = {}
         self.friction_models = {}
         self.axial_section_materials = {}

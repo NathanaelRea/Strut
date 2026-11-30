@@ -532,6 +532,10 @@ def test_native_joint2d_input(tmp_path, form):
         "hinge_midpoint",
         "hinge_endpoint",
         "user_hinge",
+        "fixed_location",
+        "low_order",
+        "concentrated_curvature",
+        "concentrated_plasticity",
     ],
 )
 def test_native_hinge_integration(tmp_path, form):
@@ -547,6 +551,8 @@ def test_native_hinge_integration(tmp_path, form):
 @pytest.mark.parametrize(
     "case",
     [
+        "elem_beam_with_hinges_3d",
+        "section_generic1d_cyclic",
         "elem_elastic_timoshenko_2d",
         "elem_elastic_timoshenko_3d",
         "elem_elastic_timoshenko_mass_2d",
