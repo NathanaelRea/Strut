@@ -739,6 +739,7 @@ def main():
         Path(direct_tcl_support.__file__),
         SCRIPT_DIR / "compare_case.py",
         SCRIPT_DIR / "json_to_tcl.py",
+        SCRIPT_DIR / "run_opensees.sh",
     ]
     override = os.getenv("OPENSEES_BIN")
     local_opensees = repo_root / ".build" / "opensees-linux" / "OpenSees"

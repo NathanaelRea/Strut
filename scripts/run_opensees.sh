@@ -10,6 +10,11 @@ validation_root="${repo_root}/tests/validation"
 # shellcheck source=scripts/opensees_env.sh
 source "${repo_root}/scripts/opensees_env.sh"
 opensees_bin="$(strut_resolve_opensees_binary OpenSees "${OPENSEES_BIN:-}")"
+# OpenBLAS picks a CPU-specific kernel, and its summation order can change
+# OpenSees results by an ULP. Post-cracking and other path-sensitive models then
+# give different references on different machines. Pin the kernel that every
+# x86-64-v3 CPU supports so local and CI references agree.
+export OPENBLAS_CORETYPE="${OPENBLAS_CORETYPE:-Haswell}"
 
 usage() {
   cat <<'EOF'
