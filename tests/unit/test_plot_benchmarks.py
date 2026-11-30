@@ -43,8 +43,10 @@ plot_pdf_benchmarks = _load_plot_pdf_benchmarks_module()
 
 
 def test_write_opensees_examples_markdown_groups_examples_by_opensees_time(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch
 ):
+    # These fixtures time in milliseconds; keep them above the cutoff.
+    monkeypatch.setattr(plot_benchmarks, "MIN_PUBLISHED_SECONDS", 0.010)
     summary_path = tmp_path / "summary.json"
     output_path = tmp_path / "benchmark-large-cases.md"
     summary_path.write_text(
@@ -356,7 +358,11 @@ def test_write_opensees_examples_markdown_charts_each_large_model(tmp_path: Path
     )
 
 
-def test_markdown_lists_all_families_and_absolute_losses_with_e2e(tmp_path):
+def test_markdown_lists_all_families_and_absolute_losses_with_e2e(
+    tmp_path, monkeypatch
+):
+    # These fixtures time in milliseconds; keep them above the cutoff.
+    monkeypatch.setattr(plot_benchmarks, "MIN_PUBLISHED_SECONDS", 0.010)
     cases = [
         {
             "name": "gallery_slow",
@@ -453,7 +459,7 @@ def test_markdown_keeps_sections_when_every_case_is_omitted(tmp_path):
     analysis, e2e_section = text.split("## Analysis time")[1].split(
         "## End-to-end time"
     )
-    assert "1 more case ran under 10 ms on every engine" in analysis
-    assert "1 more case ran under 10 ms on every engine" in e2e_section
+    assert "1 more case ran under 1 s on every engine" in analysis
+    assert "1 more case ran under 1 s on every engine" in e2e_section
     assert "tiny_a" not in text
     assert "tiny_live" not in text

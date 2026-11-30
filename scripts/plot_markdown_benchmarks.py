@@ -34,8 +34,8 @@ MASK_COLOR = "#808080"
 # run of zero-width spaces: unique, and invisible in the chart.
 HIDDEN_LABEL_CHAR = chr(0x200B)
 # Cases where every engine finishes faster than this are left off the page:
-# at that size timer and scheduler noise swamps the difference.
-MIN_PUBLISHED_SECONDS = 0.010
+# below it start-up and timer noise swamp the difference.
+MIN_PUBLISHED_SECONDS = 1.0
 # (heading, lower bound on the OpenSees time in seconds, has a chart). Every
 # published case has some engine at or above MIN_PUBLISHED_SECONDS, so the
 # last band takes the rest.
@@ -76,10 +76,10 @@ def _omitted_sentence(omitted: int) -> str:
     if not omitted:
         return ""
     cases = "case" if omitted == 1 else "cases"
+    unit, scale = _time_unit(MIN_PUBLISHED_SECONDS)
     return (
         f"{omitted} more {cases} ran under "
-        f"{MIN_PUBLISHED_SECONDS * 1e3:g} ms on every engine and are left out, "
-        "since timing noise dominates at that size."
+        f"{MIN_PUBLISHED_SECONDS / scale:g} {unit} on every engine and are left out."
     )
 
 
