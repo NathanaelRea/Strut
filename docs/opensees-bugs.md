@@ -36,8 +36,8 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 
 - **Source:** `material/nD/soil/PressureDependMultiYield02.cpp:830–836` and `:2085–2097`.
 - **Effect:** with a zero strain increment, such as a hold step, roundoff around 1e-16 can make `(trialStress - currentStress)` look like a load reversal. That resets the active yield surface to the elastic one. The result depends on roundoff. Perturbing the loads by one ULP, or switching between RCM and Plain numbering, changes the OpenSees path.
-- **Strut:** guards an exact zero increment and stays on the current surface.
-- **Tests:** disabled, `strut_parity_geo_pdmy02_plastic_hold_bifurcation`, `strut_parity_geo_pdmy02_single_brick`, and `strut_parity_geo_pdmy02_single_sspquad`. Removing the zero-increment hold steps passes strict parity.
+- **Strut:** reprojects stress and tests for reversal before checking for a zero increment. When the reconstructed stress lies on the unloading side, the trial surface resets to zero even though the committed strain is unchanged.
+- **Tests:** the material-point regression replays a stationary Gauss point from `strut_parity_pdmy02_quad9up_compliant_column` and checks its stage-entry tangent. The column uses a tighter Newton convergence test through plastic gravity and shaking because roundoff can still change the Newton path among integration points.
 
 ## ArcLength1 adds a scalar to a vector before a dot product
 
