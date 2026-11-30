@@ -390,3 +390,27 @@ def test_response_shares_section_scale_along_same_beam(tmp_path, kind):
     (actual / "end_i_ele1_sec1.out").write_text("0 0 0 0\n1000 0 0 0.2\n")
     failures = compare_case._compare_output_dirs(case, reference, actual)
     assert any("element 1 section 1 residual column 4" in f for f in failures)
+
+
+def test_response_keeps_envelope_tables_strict(tmp_path):
+    reference = tmp_path / "reference"
+    actual = tmp_path / "strut"
+    for directory in (reference, actual):
+        directory.mkdir()
+        (directory / "node_disp_node1.out").write_text("1\n2\n1\n2\n")
+    envelope = {
+        "type": "raw_table",
+        "file": "env.out",
+        "category": "envelope_node_displacement",
+    }
+    case = {
+        "parity_mode": "response",
+        "strict_until_step": 3,
+        "parity_mode_reason": "Roundoff changes yielding.",
+        "recorders": [{"type": "node_displacement", "nodes": [1]}, envelope],
+    }
+    (reference / "env.out").write_text("-1\n2\n2\n")
+    (actual / "env.out").write_text("-1\n2\n2\n")
+    assert not compare_case._compare_output_dirs(case, reference, actual)
+    (actual / "env.out").write_text("-1\n2.0001\n2\n")
+    assert compare_case._compare_output_dirs(case, reference, actual)

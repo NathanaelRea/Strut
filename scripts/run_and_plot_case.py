@@ -117,16 +117,14 @@ def _is_direct_tcl_manifest(case_json: Path, case_data: dict) -> bool:
 
 
 def _merge_direct_tcl_manifest_metadata(case_data: dict, manifest_data: dict) -> dict:
+    import direct_tcl_support
+
     merged = dict(case_data)
     for key in (
         "enabled",
         "status",
         "benchmark_size",
-        "parity_tolerance",
-        "parity_tolerance_by_category",
-        "parity_tolerance_by_recorder",
-        "parity_mode",
-        "comparison",
+        *direct_tcl_support.PARITY_METADATA_KEYS,
     ):
         if key in manifest_data:
             merged[key] = manifest_data[key]

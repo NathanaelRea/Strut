@@ -1,0 +1,7 @@
+{
+  "name": "strut_parity_elem_quad_explicit_density_shaking",
+  "entry_tcl": "tests/fixtures/strut_parity/elem_quad_explicit_density_shaking.tcl",
+  "enabled": true,
+  "parity_history": true,
+  "notes": "FourNodeQuad uses its element density for inertia. The first edge has free DOFs so extra mass along that edge changes the recorded displacement under uniform excitation."
+}

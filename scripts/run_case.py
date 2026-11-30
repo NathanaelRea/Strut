@@ -364,7 +364,11 @@ def _normalized_recorder_outputs(recorder: dict):
                 f"direct Tcl parity requires single-element recorder: {recorder}"
             )
         return [f"{output}_ele{int(elements[0])}.out"]
-    if rec_type in ("section_force", "section_deformation"):
+    if rec_type in (
+        "section_force",
+        "section_deformation",
+        "section_fiber_stress_strain",
+    ):
         elements = recorder.get("elements", [])
         if len(elements) != 1:
             raise SystemExit(
@@ -535,19 +539,7 @@ def _merge_direct_tcl_manifest_metadata(
         "reference",
         "status",
         "benchmark_size",
-        "parity_tolerance",
-        "parity_tolerance_by_category",
-        "parity_tolerance_by_recorder",
-        "parity_tolerance_reason",
-        "parity_mode",
-        "strict_until_step",
-        "parity_mode_reason",
-        "response_tolerance",
-        "response_load",
-        "response_energy",
-        "element_replay",
-        "comparison",
-        "parity_history",
+        *direct_tcl_support.PARITY_METADATA_KEYS,
     ):
         if key in manifest:
             merged[key] = manifest[key]
@@ -634,7 +626,11 @@ def _canonical_reference_ready(case_data: dict, reference_dir: Path) -> bool:
             if len(elements) != 1:
                 return False
             targets = [f"{output}_ele{int(elements[0])}.out"]
-        elif rec_type in {"section_force", "section_deformation"}:
+        elif rec_type in {
+            "section_force",
+            "section_deformation",
+            "section_fiber_stress_strain",
+        }:
             elements = recorder.get("elements", [])
             if len(elements) != 1:
                 return False

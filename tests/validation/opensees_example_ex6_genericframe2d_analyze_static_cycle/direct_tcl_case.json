@@ -8,5 +8,5 @@
     "Ex6.genericFrame2D.analyze.Static.Cycle.tcl"
   ],
   "replay_tcl": "live",
-  "disabled_reason": "Both engines record 780 rows. The first differing analyze status is call 456. OpenSees issues 780 analyze calls and Strut issues 781. Changing OpenSees from RCM to Plain changes its iteration count at call 33 and its status at call 455, with a peak transverse displacement difference of 8.000e-3. Changing its linear system from BandGeneral to FullGeneral moves the peak transverse difference to 6.779e-2. The published SSEle1sec1.out fiber stress-strain recorder is unsupported."
+  "disabled_reason": "Both engines record 780 rows, including the fiber stress-strain recorder. The first strict mismatch is RBase.out at row 17. The first differing analyze status is call 80 (0 in OpenSees and -3 in Strut). The largest peak-normalized response error is 2.80177 (element 111 section 1 force at a turning point). Changing OpenSees from BandGeneral to FullGeneral changes analyze statuses and produces a 0.0504 peak displacement difference."
 }

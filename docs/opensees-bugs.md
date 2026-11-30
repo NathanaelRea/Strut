@@ -457,6 +457,13 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** Stores the source on each material so an unused TimeSeries definition cannot alter an attached spring.
 - **Tests:** Strict attached and TimeSeries cases run independently. A local Strut probe verified byte-for-byte identical attached histories after adding the otherwise unused TimeSeries definition for each family.
 
+## InitialStateAnalysis leaves a freed parameter in the domain
+
+- **Source** `tcl/commands.cpp:8632–8660`, `domain/component/InitialStateParameter.cpp:30–36`, and `domain/domain/Domain.cpp:865–893`.
+- **Effect** The Tcl command registers a temporary parameter with tag zero and deletes it while the domain still holds its pointer. The pinned binary segfaulted in the excavation probe when the script ran without the compatibility rewrite.
+- **Strut** The Tcl importer records the initial-state transition directly. The excavation harness inserts `remove parameter 0` after each transition in the script used by both engines.
+- **Tests** `opensees_example_excavation` reaches and completes the excavation stages with the rewrite.
+
 ## InitialStateAnalysis off leaves an active Newmark integrator's history intact
 
 - **Source:** `domain/domain/Domain.cpp:2214–2244` and `analysis/integrator/Newmark.cpp:211–251`.
@@ -1191,3 +1198,20 @@ nodal loading.
 - **Effect** Ex7's multiple-support script fixes its support DOFs, initializes the transient analysis with `eigen`, and adds imposed motions to those DOFs afterward. The pinned Tcl run keeps the support displacement zero at the first transient step. Adding the motion before initializing the handler yields a nonzero prescribed support displacement instead.
 - **Strut** retains the pre-motion eigen command in the staged data and emits it before the support pattern in generated Tcl. The solver retains the original fixed-displacement treatment for this case.
 - **Cases** `opensees_example_ex7_frame3d_analyze_dynamic_eq_multiplesupport`. The original and generated Tcl histories pass the harness's parser check with the initialization order preserved.
+
+## ForceBeamColumn2d section forces can jump under roundoff-sized perturbations
+
+- **Source:** `element/forceBeamColumn/ForceBeamColumn2d.cpp:1423–1439` and
+  `:1530–1574`. The element updates the section resultants before correcting
+  the basic force and can accept an update with a nonzero section force
+  residual when the compatibility work is below the element tolerance.
+- **Effect:** In the Ex3 cantilever, changing the gravity load by three
+  binary64 ULPs in pinned OpenSees changes the free-end section moment at
+  recorder row 264 from approximately 8.66e-6 to 2.20e-5. The behavior is
+  pronounced for moment channels whose reference peaks are close to zero.
+- **Strut:** Retains the computed section resultants at acceptance. In
+  reciprocal prescribed-displacement replay, both engines follow the moment
+  change when given the alternate displacement history.
+- **Tests:** `opensees_example_ex3_canti2d_analyze_dynamic_eq_uniform` remains
+  disabled with a worst normalized response error of 0.0335244 against the
+  pinned reference.

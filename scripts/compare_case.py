@@ -47,6 +47,7 @@ RECORDER_TOLERANCE_CATEGORIES = {
     "envelope_element_force": "force",
     "envelope_element_local_force": "force",
     "section_force": "force",
+    "section_fiber_stress_strain": "force",
     "element_deformation": "deformation",
     "section_deformation": "deformation",
     "modal_eigen": "modal",
@@ -448,20 +449,7 @@ def _load_direct_tcl_case_data(
                 for path in manifest["compare_files"]
             ],
         }
-        for key in (
-            "parity_tolerance",
-            "parity_tolerance_by_category",
-            "parity_tolerance_by_recorder",
-            "parity_tolerance_reason",
-            "comparison",
-            "parity_mode",
-            "strict_until_step",
-            "parity_mode_reason",
-            "response_tolerance",
-            "response_load",
-            "response_energy",
-            "element_replay",
-        ):
+        for key in direct_tcl_support.PARITY_METADATA_KEYS:
             if key in manifest:
                 data[key] = manifest[key]
         return data
@@ -493,21 +481,7 @@ def _load_direct_tcl_case_data(
         return data
 
     manifest = direct_tcl_support.load_direct_tcl_manifest(manifest_path)
-    for key in (
-        "parity_tolerance",
-        "parity_tolerance_by_category",
-        "parity_tolerance_by_recorder",
-        "parity_tolerance_reason",
-        "parity_mode",
-        "strict_until_step",
-        "parity_mode_reason",
-        "response_tolerance",
-        "response_load",
-        "response_energy",
-        "element_replay",
-        "comparison",
-        "parity_history",
-    ):
+    for key in direct_tcl_support.PARITY_METADATA_KEYS:
         if key in manifest:
             data[key] = manifest[key]
     return data
@@ -736,7 +710,7 @@ def _recorder_scale_groups(recorder, ndm, beam_tags):
         return ()
     if kind in {"element_force", "element_local_force"}:
         return {2: (0, 0, 1) * 2, 3: (0, 0, 0, 1, 1, 1) * 2}.get(ndm, ())
-    if kind == "section_force" and "fiber" not in recorder:
+    if kind == "section_force":
         return {2: (0, 1), 3: (0, 1, 1, 1)}.get(ndm, ())
     return ()
 
@@ -837,7 +811,15 @@ def _recorder_outputs(rec, mode):
             "step"
             if mode == "final"
             or mode_shapes
-            or (mode == "response" and filename.startswith("__strut_query_"))
+            # Queries and envelope tables keep their strict comparison in response
+            # mode: an envelope's few rows are extrema, not a step history.
+            or (
+                mode == "response"
+                and (
+                    filename.startswith("__strut_query_")
+                    or rec.get("category", "").startswith("envelope_")
+                )
+            )
             else mode
         )
         time_layout = None
@@ -881,7 +863,11 @@ def _recorder_outputs(rec, mode):
             mode,
             {"expected_width": 1},
         )
-    elif rec_type in {"section_force", "section_deformation"}:
+    elif rec_type in {
+        "section_force",
+        "section_deformation",
+        "section_fiber_stress_strain",
+    }:
         sections = rec.get("sections", [rec["section"]] if "section" in rec else [])
         for elem_id in rec["elements"]:
             for sec_no in sections:

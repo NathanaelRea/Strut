@@ -8957,30 +8957,42 @@ class TclStrutBuilder:
                 else:
                     section_idx = int(remainder[1])
                     response = remainder[2]
-                fiber = None
                 if response == "fiber":
-                    if self.model["ndm"] != 3 or any(
-                        element_by_id[e]["type"] != "forceBeamColumn3d"
-                        or self.sections_by_id[element_by_id[e]["section"]]["type"]
-                        != "FiberSection3d"
-                        for e in elements
+                    if (
+                        len(remainder) == 7
+                        and remainder[6] == "stressStrain"
+                        and all(
+                            element_by_id[e]["type"]
+                            == f"forceBeamColumn{self.model['ndm']}d"
+                            and self.sections_by_id[element_by_id[e]["section"]]["type"]
+                            == f"FiberSection{self.model['ndm']}d"
+                            for e in elements
+                        )
                     ):
-                        return ""
-                    selector = remainder[3:-1]
-                    if remainder[-1] != "stressStrain" or len(selector) not in (
-                        1,
-                        2,
-                        3,
-                    ):
-                        return ""
-                    if len(selector) == 1:
-                        fiber = [int(selector[0])]
-                    else:
-                        fiber = [float(selector[0]), float(selector[1])]
-                        if len(selector) == 3:
-                            fiber.append(int(selector[2]))
-                    rec_type = "section_force"
-                elif response in {"force", "forces"}:
+                        fiber_y = float(remainder[3])
+                        fiber_z = float(remainder[4]) if self.model["ndm"] == 3 else 0.0
+                        fiber_material = int(remainder[5])
+                        for elem_id in elements:
+                            self._append_recorder(
+                                {
+                                    "type": "section_fiber_stress_strain",
+                                    "elements": [elem_id],
+                                    "section": section_idx,
+                                    "fiber_y": fiber_y,
+                                    **(
+                                        {"fiber_z": fiber_z}
+                                        if self.model["ndm"] == 3
+                                        else {}
+                                    ),
+                                    "fiber_material": fiber_material,
+                                    "output": output,
+                                    "raw_path": raw_file,
+                                    "include_time": include_time,
+                                    **sampling,
+                                }
+                            )
+                    return
+                if response in {"force", "forces"}:
                     rec_type = "section_force"
                 elif response in {"deformation", "deformations"}:
                     rec_type = "section_deformation"
@@ -9009,7 +9021,6 @@ class TclStrutBuilder:
                             "output": output,
                             "raw_path": raw_file,
                             "include_time": include_time,
-                            **({"fiber": fiber} if fiber is not None else {}),
                         }
                     )
                 return

@@ -279,7 +279,7 @@ Current limitation: `forceBeamColumn3d`/`dispBeamColumn3d` support is currently 
 - `num_int_pts`: scheme-valid (`Lobatto >= 2`, `Legendre >= 1`, `Radau >= 1`)
 - `FiberSection3d` runtime use requires positive `G` and `J` in section params.
 - 3D section recorders are available for `section_force` (`N`, `Mz`, `My`, `T`) and `section_deformation` (`eps0`, `kappa_z`, `kappa_y`, `twist`), matching OpenSees recorder ordering. For a 3D section with an additional elastic torsion response from `section Aggregator`, the final recorder column contains that response. Force-based elements add the two torsional flexibilities and displacement-based elements add the two stiffnesses.
-- For a uniaxial fiber section in a 3D force-based beam, a `section_force` recorder can select a fiber with `fiber: [y, z]` or `fiber: [y, z, material_tag]`. Use `fiber: [index]` for a zero-based fiber index. This writes the selected fiber's committed stress and strain, in that order, and maps to Tcl `section N fiber ... stressStrain`.
+- For a uniaxial fiber section in a 2D or 3D force-based beam, use the `section_fiber_stress_strain` recorder with `fiber_y`, `fiber_material`, and, for 3D, `fiber_z` (defaults to zero). It writes committed stress and strain for the nearest fiber with the specified material, in that order, and maps to Tcl `section N fiber y z matTag stressStrain`.
 
 ### ElasticTimoshenkoBeam
 

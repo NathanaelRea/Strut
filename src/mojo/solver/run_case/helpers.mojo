@@ -12,6 +12,7 @@ from elements.sfi_mvlem_3d import sfi_mvlem_3d_in_plane, sfi_mvlem_3d_recorded_f
 from elements.mvlem_3d import mvlem_3d_recorded_response, mvlem_3d_response
 from elements.force_beam_column2d import force_beam_column2d_basic_displacement
 from elements.beam_loads import beam2d_thermal_load
+from sections.fiber2d import fiber_section2d_fiber_stress_strain
 from sections.thermal_profile2d import ThermalProfile2d
 from sections.fiber3d import fiber_section3d_stress_strain
 from elements.force_beam_column2d import elastic_beam_column2d_global_tangent_and_internal
@@ -3586,12 +3587,13 @@ def _section_response_for_recorder(
     mut force_basic_q: List[Float64],
     want_deformation: Bool,
     coupled_sections: CoupledSectionCache,
-    section_fiber: SIMD[DType.float64, 4] = SIMD[DType.float64, 4](0.0),
+    fiber_material: Int = -1,
+    fiber_y: Float64 = 0.0,
+    fiber_z: Float64 = 0.0,
 ) raises -> List[Float64]:
-    if section_fiber[0] != 0.0:
+    if fiber_material >= 0 and elem.type_tag == ElementTypeTag.ForceBeamColumn3d:
         if (
-            elem.type_tag != ElementTypeTag.ForceBeamColumn3d
-            or elem.section < 0
+            elem.section < 0
             or elem.section >= len(fiber_section3d_index_by_id)
             or fiber_section3d_index_by_id[elem.section] < 0
             or section_no < 1
@@ -3610,10 +3612,38 @@ def _section_response_for_recorder(
             fiber_section3d_cells,
             uniaxial_defs,
             instance,
-            section_fiber,
+            fiber_material,
+            fiber_y,
+            fiber_z,
             force_basic_q[eps0],
             force_basic_q[eps0 + elem.num_int_pts],
             force_basic_q[eps0 + 2 * elem.num_int_pts],
+        )
+    if fiber_material >= 0:
+        if elem.type_tag != ElementTypeTag.ForceBeamColumn2d or elem.section < 0:
+            abort("fiber stressStrain recorder requires a 2D forceBeamColumn with Fiber section")
+        ref section = sections_by_id[elem.section]
+        if (
+            section.type != "FiberSection2d"
+            or section.nd_fiber
+            or section.hinge_radau.is_defined()
+            or section.mixed_point_count != 0
+        ):
+            abort("fiber stressStrain recorder requires a uniaxial Fiber section")
+        var ip = section_no - 1
+        if ip < 0 or ip >= elem.num_int_pts:
+            abort("fiber stressStrain recorder section index out of range")
+        var basic_offset = force_basic_offsets[elem_index]
+        ref definition = fiber_section_defs[fiber_section_index_by_id[elem.section]]
+        var state_offset = elem_uniaxial_offsets[elem_index] + ip * definition.fiber_count
+        return fiber_section2d_fiber_stress_strain(
+            definition,
+            fiber_section_cells,
+            state_offset,
+            force_basic_q[basic_offset + 3 + ip],
+            force_basic_q[basic_offset + 3 + elem.num_int_pts + ip],
+            fiber_y,
+            fiber_material,
         )
     if coupled_sections.contains(elem_index):
         if section_no != 1:

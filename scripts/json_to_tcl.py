@@ -1260,9 +1260,16 @@ def _emit_recorders(
                 f.write(
                     f"recorder EnvelopeNode {time_flag}-file {filename} {time_series_flag}-node {node_id} -dof {' '.join(str(d) for d in dofs)} accel\n"
                 )
-        elif rec_type == "section_force" or rec_type == "section_deformation":
+        elif rec_type in {
+            "section_force",
+            "section_deformation",
+            "section_fiber_stress_strain",
+        }:
             output = rec.get("output", rec_type)
-            response = "force" if rec_type == "section_force" else "deformation"
+            if rec_type == "section_fiber_stress_strain":
+                response = f"fiber {rec['fiber_y']} {rec.get('fiber_z', 0)} {rec['fiber_material']} stressStrain"
+            else:
+                response = "force" if rec_type == "section_force" else "deformation"
             sections = rec.get("sections")
             if sections is None:
                 if "section" not in rec:
@@ -1276,13 +1283,8 @@ def _emit_recorders(
                 for sec_no in sections:
                     sec_idx = int(sec_no)
                     filename = f"{output}_ele{elem_id}_sec{sec_idx}.out"
-                    section_response = response
-                    if "fiber" in rec:
-                        section_response = (
-                            f"fiber {_format_list(rec['fiber'])} stressStrain"
-                        )
                     f.write(
-                        f"recorder Element -file {filename} -ele {elem_id} section {sec_idx} {section_response}\n"
+                        f"recorder Element -file {filename} -ele {elem_id} section {sec_idx} {response}\n"
                     )
         elif rec_type == "modal_eigen":
             # Modal outputs are emitted explicitly after `eigen`, not through recorder commands.

@@ -78,7 +78,6 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
     var has_nonelastic: Bool
     var steel02_only_single_def: Bool
     var all_def_indices: List[Int]
-    var fiber_material_tags: List[Int]
     var fiber_state_slots: List[Int]
     var fiber_state_families: List[Int]
 
@@ -257,7 +256,6 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.has_nonelastic = False
         self.steel02_only_single_def = False
         self.all_def_indices = []
-        self.fiber_material_tags = []
         self.fiber_state_slots = []
         self.fiber_state_families = []
         self.elastic_k11 = 0.0
@@ -417,7 +415,6 @@ struct FiberSection3dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.nonlinear_count = copy.nonlinear_count
         self.has_nonelastic = copy.has_nonelastic
         self.all_def_indices = copy.all_def_indices.copy()
-        self.fiber_material_tags = copy.fiber_material_tags.copy()
         self.fiber_state_slots = copy.fiber_state_slots.copy()
         self.fiber_state_families = copy.fiber_state_families.copy()
         self.elastic_k11 = copy.elastic_k11
@@ -2922,26 +2919,25 @@ def fiber_section3d_stress_strain(
     cells: List[FiberCell],
     materials: List[UniMaterialDef],
     instance: Int,
-    selector: SIMD[DType.float64, 4],
+    fiber_material: Int,
+    fiber_y: Float64,
+    fiber_z: Float64,
     eps0: Float64,
     kappa_y: Float64,
     kappa_z: Float64,
 ) -> List[Float64]:
     var fiber = -1
-    if selector[0] == 1.0:
-        fiber = Int(selector[1])
-    else:
-        var minimum = 1.7976931348623157e308
-        for i in range(section.fiber_count):
-            if selector[0] == 3.0 and section.fiber_material_tags[i] != Int(selector[3]):
-                continue
-            ref cell = cells[section.fiber_offset + i]
-            var dy = cell.y - selector[1]
-            var dz = cell.z - selector[2]
-            var distance = dy * dy + dz * dz
-            if distance < minimum:
-                minimum = distance
-                fiber = i
+    var minimum = 0.0
+    for i in range(section.fiber_count):
+        ref cell = cells[section.fiber_offset + i]
+        if cell.def_index != fiber_material:
+            continue
+        var dy = cell.y - fiber_y
+        var dz = cell.z - fiber_z
+        var distance = dy * dy + dz * dz
+        if fiber < 0 or distance < minimum:
+            minimum = distance
+            fiber = i
     if fiber < 0 or fiber >= section.fiber_count:
         abort("3D section fiber recorder found no matching fiber")
 

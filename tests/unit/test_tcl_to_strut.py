@@ -4374,7 +4374,7 @@ section Fiber 1 -GJ 1000 {
 }
 geomTransf Linear 1 0 0 1
 element nonlinearBeamColumn 1 1 2 3 1 1
-recorder Element -file by_index.out -ele 1 section 1 fiber 0 stressStrain
+recorder Element -file by_coordinates.out -ele 1 section 1 fiber -1 -1 1 stressStrain
 recorder Element -file by_tag.out -ele 1 section 3 fiber -1 -1 2 stressStrain
 timeSeries Linear 1
 pattern Plain 1 1 { load 2 3 0 0 0 0 0 }
@@ -4390,7 +4390,13 @@ analyze 1
         encoding="utf-8",
     )
     case = tcl_to_strut.convert_tcl_to_case(entry, REPO_ROOT)
-    assert [rec["fiber"] for rec in case["recorders"]] == [[0], [-1.0, -1.0, 2]]
+    assert [rec["type"] for rec in case["recorders"]] == [
+        "section_fiber_stress_strain"
+    ] * 2
+    assert [
+        (rec["fiber_y"], rec["fiber_z"], rec["fiber_material"])
+        for rec in case["recorders"]
+    ] == [(-1.0, -1.0, 1), (-1.0, -1.0, 2)]
     output = tmp_path / "output"
     subprocess.run(
         [
@@ -4404,7 +4410,7 @@ analyze 1
         check=True,
     )
     for name, expected in (
-        ("by_index_ele1_sec1.out", [0.5, 0.0005]),
+        ("by_coordinates_ele1_sec1.out", [0.5, 0.0005]),
         ("by_tag_ele1_sec3.out", [1.0, 0.0005]),
     ):
         assert list(map(float, (output / name).read_text().split())) == pytest.approx(

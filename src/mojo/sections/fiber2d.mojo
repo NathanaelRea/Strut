@@ -9,6 +9,7 @@ from sections.patch_cells import (
 from std.algorithm import vectorize
 from std.collections import List
 from std.math import acos, cos, sin
+from std.memory import ArcPointer
 from std.os import abort
 from std.python import PythonObject
 
@@ -77,6 +78,28 @@ struct FiberCell(Defaultable, ImplicitlyCopyable, Movable):
         self.def_index = def_index
 
 
+struct FiberRecorderSite(ImplicitlyCopyable, Movable):
+    var y: Float64
+    var cell_index: Int
+
+    def __init__(out self, y: Float64, cell_index: Int):
+        self.y = y
+        self.cell_index = cell_index
+
+
+struct IndexedFiberCell(Defaultable, ImplicitlyCopyable, Movable):
+    var cell: FiberCell
+    var index: Int
+
+    def __init__(out self):
+        self.cell = FiberCell()
+        self.index = -1
+
+    def __init__(out self, cell: FiberCell, index: Int):
+        self.cell = cell
+        self.index = index
+
+
 struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
     var elastic_force_points: Bool
     var mixed: Bool
@@ -86,6 +109,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
     var fiber_offset: Int
     var fiber_count: Int
     var nd_section: Optional[NDFiberSection]
+    var recorder_sites: Optional[ArcPointer[List[FiberRecorderSite]]]
     var y_bar: Float64
     var elastic_count: Int
     var nonlinear_count: Int
@@ -224,6 +248,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.fiber_offset = 0
         self.fiber_count = 0
         self.nd_section = None
+        self.recorder_sites = None
         self.y_bar = 0.0
         self.elastic_count = 0
         self.nonlinear_count = 0
@@ -362,6 +387,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.fiber_offset = fiber_offset
         self.fiber_count = fiber_count
         self.nd_section = None
+        self.recorder_sites = None
         self.y_bar = y_bar
         self.elastic_count = 0
         self.nonlinear_count = 0
@@ -500,6 +526,7 @@ struct FiberSection2dDef(Defaultable, ImplicitlyCopyable, Movable):
         self.fiber_offset = copy.fiber_offset
         self.fiber_count = copy.fiber_count
         self.nd_section = copy.nd_section
+        self.recorder_sites = copy.recorder_sites
         self.y_bar = copy.y_bar
         self.elastic_count = copy.elastic_count
         self.nonlinear_count = copy.nonlinear_count
@@ -3144,7 +3171,9 @@ def _fiber_cell_orders_before(a: FiberCell, b: FiberCell) -> Bool:
     return a.y < b.y
 
 
-def _condense_fiber_cells_by_y(mut fibers: List[FiberCell], fiber_offset: Int):
+def _condense_fiber_cells_by_y(
+    mut fibers: List[FiberCell], fiber_offset: Int, retain_recorder_sites: Bool = False
+) -> List[FiberRecorderSite]:
     """Merge the fibers of one 2D section that share a material and a y coordinate.
 
     In a 2D section the fiber strain is `eps0 - y * kappa`, so same-material fibers
@@ -3157,8 +3186,13 @@ def _condense_fiber_cells_by_y(mut fibers: List[FiberCell], fiber_offset: Int):
     first moment are unchanged and the second moment moves by O(tolerance^2).
     """
     var count = len(fibers) - fiber_offset
+    var recorder_sites: List[FiberRecorderSite] = []
+    if retain_recorder_sites:
+        recorder_sites.reserve(count)
+        for i in range(count):
+            recorder_sites.append(FiberRecorderSite(fibers[fiber_offset + i].y, i))
     if count <= 1:
-        return
+        return recorder_sites^
 
     var y_min = fibers[fiber_offset].y
     var y_max = y_min
@@ -3173,12 +3207,12 @@ def _condense_fiber_cells_by_y(mut fibers: List[FiberCell], fiber_offset: Int):
     var merge_tolerance = 1.0e-10 * (y_max - y_min)
 
     # Bottom-up merge sort by (material, y), stable so equal keys keep input order.
-    var sorted_cells: List[FiberCell] = []
+    var sorted_cells: List[IndexedFiberCell] = []
     sorted_cells.reserve(count)
     for i in range(count):
-        sorted_cells.append(fibers[fiber_offset + i])
-    var merge_work: List[FiberCell] = []
-    merge_work.resize(count, FiberCell())
+        sorted_cells.append(IndexedFiberCell(fibers[fiber_offset + i], i))
+    var merge_work: List[IndexedFiberCell] = []
+    merge_work.resize(count, IndexedFiberCell())
     var width = 1
     while width < count:
         var start = 0
@@ -3193,7 +3227,7 @@ def _condense_fiber_cells_by_y(mut fibers: List[FiberCell], fiber_offset: Int):
             var right = mid
             var out = start
             while left < mid and right < stop:
-                if _fiber_cell_orders_before(sorted_cells[right], sorted_cells[left]):
+                if _fiber_cell_orders_before(sorted_cells[right].cell, sorted_cells[left].cell):
                     merge_work[out] = sorted_cells[right]
                     right += 1
                 else:
@@ -3216,18 +3250,21 @@ def _condense_fiber_cells_by_y(mut fibers: List[FiberCell], fiber_offset: Int):
     var merged_count = 0
     var group_start = 0
     while group_start < count:
-        var group_def = sorted_cells[group_start].def_index
-        var group_y = sorted_cells[group_start].y
+        var group_def = sorted_cells[group_start].cell.def_index
+        var group_y = sorted_cells[group_start].cell.y
         var area = 0.0
         var area_y = 0.0
         var area_z = 0.0
         var group_end = group_start
         while (
             group_end < count
-            and sorted_cells[group_end].def_index == group_def
-            and sorted_cells[group_end].y - group_y <= merge_tolerance
+            and sorted_cells[group_end].cell.def_index == group_def
+            and sorted_cells[group_end].cell.y - group_y <= merge_tolerance
         ):
-            var cell = sorted_cells[group_end]
+            ref indexed_cell = sorted_cells[group_end]
+            ref cell = indexed_cell.cell
+            if retain_recorder_sites:
+                recorder_sites[indexed_cell.index].cell_index = merged_count
             area += cell.area
             area_y += cell.area * cell.y
             area_z += cell.area * cell.z
@@ -3239,6 +3276,7 @@ def _condense_fiber_cells_by_y(mut fibers: List[FiberCell], fiber_offset: Int):
         group_start = group_end
 
     fibers.resize(fiber_offset + merged_count, FiberCell())
+    return recorder_sites^
 
 
 def _append_circ_patch_cells(
@@ -3364,7 +3402,7 @@ def append_fiber_section2d_from_json(
         else:
             abort("unsupported FiberSection2d layer type: " + layer_type)
 
-    _condense_fiber_cells_by_y(fibers, fiber_offset)
+    _ = _condense_fiber_cells_by_y(fibers, fiber_offset)
     var fiber_count = len(fibers) - fiber_offset
     if fiber_count <= 0:
         abort("FiberSection2d produced no fibers")
@@ -3696,7 +3734,7 @@ def append_fiber_section2d_from_input(
         qz_sum,
     )
 
-    _condense_fiber_cells_by_y(fibers, fiber_offset)
+    var recorder_sites = _condense_fiber_cells_by_y(fibers, fiber_offset, True)
     var fiber_count = len(fibers) - fiber_offset
     if fiber_count <= 0:
         abort("FiberSection2d produced no fibers")
@@ -3704,7 +3742,11 @@ def append_fiber_section2d_from_input(
         abort("FiberSection2d total area must be > 0")
     var y_bar = qz_sum / area_sum
 
-    defs.append(_build_fiber_section2d_def(fiber_offset, fiber_count, y_bar, fibers, uniaxial_defs))
+    var definition = _build_fiber_section2d_def(
+        fiber_offset, fiber_count, y_bar, fibers, uniaxial_defs
+    )
+    definition.recorder_sites = ArcPointer(recorder_sites^)
+    defs.append(definition^)
 
 
 def fiber_section2d_init_states(
@@ -3739,6 +3781,69 @@ def fiber_section2d_init_states(
                 used_nonelastic = True
 
     return used_nonelastic
+
+
+def fiber_section2d_fiber_stress_strain(
+    sec_def: FiberSection2dDef,
+    cells: List[FiberCell],
+    section_state_offset: Int,
+    eps0: Float64,
+    kappa: Float64,
+    requested_y: Float64,
+    material: Int,
+) -> List[Float64]:
+    # FiberSection2d::setResponse uses the original y-coordinate, ignores z,
+    # and retains the first matching fiber at an equal distance.
+    var selected = -1
+    var distance = 0.0
+    if not sec_def.recorder_sites:
+        abort("fiber stressStrain recorder sites are missing")
+    for site in sec_def.recorder_sites.value()[]:
+        if cells[sec_def.fiber_offset + site.cell_index].def_index == material:
+            var dy = site.y - requested_y
+            var candidate = dy * dy
+            if selected < 0 or candidate < distance:
+                selected = site.cell_index
+                distance = candidate
+    if selected < 0:
+        abort("fiber stressStrain recorder material is absent from its section")
+
+    var ordinal = 0
+    for i in range(selected):
+        if cells[sec_def.fiber_offset + i].def_index == material:
+            ordinal += 1
+    for i in range(sec_def.elastic_count):
+        if sec_def.elastic_def_index[i] == material:
+            if ordinal == 0:
+                var strain = eps0 - sec_def.elastic_y_rel[i] * kappa
+                return [sec_def.elastic_modulus[i] * strain, strain]
+            ordinal -= 1
+
+    var local_offset = _fiber_section2d_runtime_local_offset(
+        sec_def, section_state_offset, sec_def.fiber_count
+    )
+    for i in range(sec_def.nonlinear_count):
+        if sec_def.nonlinear_def_index[i] != material:
+            continue
+        if ordinal != 0:
+            ordinal -= 1
+            continue
+        if sec_def.steel02_family_position_by_nonlinear_index[i] >= 0:
+            var slot = _fiber_section2d_runtime_steel02_slot(sec_def, local_offset, i)
+            return [sec_def.runtime_s2_sig_t[slot], sec_def.runtime_s2_eps_t[slot]]
+        if sec_def.concrete02_family_position_by_nonlinear_index[i] >= 0:
+            var slot = _fiber_section2d_runtime_concrete02_slot(sec_def, local_offset, i)
+            return [sec_def.runtime_c2_sig_t[slot], sec_def.runtime_c2_eps_t[slot]]
+        for j in range(len(sec_def.other_nonlinear_indices)):
+            if sec_def.other_nonlinear_indices[j] == i:
+                var section = local_offset // sec_def.fiber_count
+                ref state = sec_def.runtime_other_states[
+                    section * len(sec_def.other_nonlinear_indices) + j
+                ]
+                return [state.sig_t, state.eps_t]
+        var slot = local_offset + sec_def.elastic_count + i
+        return [sec_def.runtime_sig_t[slot], sec_def.runtime_eps_t[slot]]
+    abort("fiber stressStrain recorder fiber state is missing")
 
 
 def fiber_section2d_trial_resultants(

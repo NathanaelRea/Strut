@@ -2636,8 +2636,14 @@ def run_transient_nonlinear(
                     require_dof_in_range(dof, ndf, "recorder")
                     recorder_node_dof_indices.append(node_dof_index(node_index, dof, ndf))
 
+        var section_recorder = (
+            rec.type_tag == RecorderTypeTag.SectionForce
+            or rec.type_tag == RecorderTypeTag.SectionDeformation
+            or rec.type_tag == RecorderTypeTag.SectionFiberStressStrain
+        )
         if (
-            rec.type_tag == RecorderTypeTag.ElementForce
+            section_recorder
+            or rec.type_tag == RecorderTypeTag.ElementForce
             or rec.type_tag == RecorderTypeTag.QuadStress
             or rec.type_tag == RecorderTypeTag.QuadStrain
             or rec.type_tag == RecorderTypeTag.QuadState
@@ -2649,14 +2655,9 @@ def run_transient_nonlinear(
             or rec.type_tag == RecorderTypeTag.ElementDeformation
             or rec.type_tag == RecorderTypeTag.EnvelopeElementForce
             or rec.type_tag == RecorderTypeTag.EnvelopeElementLocalForce
-            or rec.type_tag == RecorderTypeTag.SectionForce
-            or rec.type_tag == RecorderTypeTag.SectionDeformation
         ):
             recorder_element_index_offsets[r] = len(recorder_element_indices)
-            if (
-                rec.type_tag != RecorderTypeTag.SectionForce
-                and rec.type_tag != RecorderTypeTag.SectionDeformation
-            ):
+            if not section_recorder:
                 recorder_element_file_index_offsets[r] = len(recorder_element_file_indices)
             for eidx in range(rec.element_count):
                 var elem_id = recorder_elements_pool[rec.element_offset + eidx]
@@ -2684,10 +2685,7 @@ def run_transient_nonlinear(
                         force_beam_column2d_scratch.recorder_forces.append(
                             Array[Float64, 6](fill=0.0)
                         )
-                if (
-                    rec.type_tag != RecorderTypeTag.SectionForce
-                    and rec.type_tag != RecorderTypeTag.SectionDeformation
-                ):
+                if not section_recorder:
                     var filename = rec.output + "_ele" + String(elem_id) + ".out"
                     var file_index = _output_buffer_index(
                         transient_output_files,
@@ -2697,10 +2695,7 @@ def run_transient_nonlinear(
                     )
                     recorder_element_file_indices.append(file_index)
 
-        if (
-            rec.type_tag == RecorderTypeTag.SectionForce
-            or rec.type_tag == RecorderTypeTag.SectionDeformation
-        ):
+        if section_recorder:
             recorder_section_file_index_offsets[r] = len(recorder_section_file_indices)
             for eidx in range(rec.element_count):
                 var elem_id = recorder_elements_pool[rec.element_offset + eidx]
@@ -5105,6 +5100,7 @@ def run_transient_nonlinear(
             elif (
                 rec.type_tag == RecorderTypeTag.SectionForce
                 or rec.type_tag == RecorderTypeTag.SectionDeformation
+                or rec.type_tag == RecorderTypeTag.SectionFiberStressStrain
             ):
                 var want_defo = rec.type_tag == RecorderTypeTag.SectionDeformation
                 var elem_index_offset = recorder_element_index_offsets[r]
@@ -5115,9 +5111,13 @@ def run_transient_nonlinear(
                     for sidx in range(rec.section_count):
                         var sec_no = recorder_sections_pool[rec.section_offset + sidx]
                         var values: List[Float64]
-                        if elem.type_tag == ElementTypeTag.ForceBeamColumn2d and (
-                            typed_sections_by_id[elem.section].type == "FiberSection2d"
-                            or typed_sections_by_id[elem.section].hinge_radau.is_defined()
+                        if (
+                            rec.fiber_material < 0
+                            and elem.type_tag == ElementTypeTag.ForceBeamColumn2d
+                            and (
+                                typed_sections_by_id[elem.section].type == "FiberSection2d"
+                                or typed_sections_by_id[elem.section].hinge_radau.is_defined()
+                            )
                         ):
                             values = _force_beam_column2d_section_response_from_basic_state(
                                 elem_index,
@@ -5166,7 +5166,9 @@ def run_transient_nonlinear(
                                 force_basic_q,
                                 want_defo,
                                 shell_cache.coupled_sections,
-                                rec.section_fiber,
+                                rec.fiber_material,
+                                rec.fiber_y,
+                                rec.fiber_z,
                             )
                         var file_index = recorder_section_file_indices[
                             section_file_index_offset + eidx * rec.section_count + sidx

@@ -107,6 +107,7 @@ from tag_types import (
     LinkDirectionTag,
     NumbererTag,
     PatternTypeTag,
+    RecorderTypeTag,
     UniMaterialTypeTag,
 )
 
@@ -232,6 +233,7 @@ struct RunCaseState(Movable):
     var recorder_dofs_pool: List[Int]
     var recorder_modes_pool: List[Int]
     var recorder_sections_pool: List[Int]
+    var recorder_material_by_id: List[Int]
     var recorders: List[RecorderInput]
 
     def __init__(out self):
@@ -346,6 +348,7 @@ struct RunCaseState(Movable):
         self.recorder_dofs_pool = []
         self.recorder_modes_pool = []
         self.recorder_sections_pool = []
+        self.recorder_material_by_id = []
         self.recorders = []
 
 
@@ -438,6 +441,15 @@ def _remap_compact_index_or_abort(raw_id: Int, raw_to_compact: List[Int], label:
     if raw_id >= len(raw_to_compact) or raw_to_compact[raw_id] < 0:
         abort(label + " not found")
     return raw_to_compact[raw_id]
+
+
+def remap_fiber_recorder_materials(mut recorders: List[RecorderInput], material_by_id: List[Int]):
+    for i in range(len(recorders)):
+        ref recorder = recorders[i]
+        if recorder.type_tag == RecorderTypeTag.SectionFiberStressStrain:
+            recorder.fiber_material = _remap_compact_index_or_abort(
+                recorder.fiber_material, material_by_id, "fiber recorder uniaxial material"
+            )
 
 
 def _set_elem_dir(mut elem: ElementInput, idx: Int, value: Int):
@@ -941,6 +953,8 @@ def _accumulate_beam_element_lumped_mass(
         rho == 0.0
         # Catenary mass uses the unstretched length in its own assembly pass.
         or elem.type_tag == ElementTypeTag.CatenaryCable
+        # Quad density is integrated over the element by the quad assembly.
+        or elem.type_tag == ElementTypeTag.FourNodeQuad
         or elem.type_tag == ElementTypeTag.MVLEM3D
         or elem.type_tag == ElementTypeTag.SFIMVLEM3D
     ):
@@ -1165,11 +1179,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         id_to_index[nid] = i
 
     var material_index_by_raw_id: List[Int] = []
-    var raw_material_tags: List[Int] = []
     material_index_by_raw_id.resize(10000, -1)
     for i in range(len(materials)):
         var raw_id = materials[i].id
-        raw_material_tags.append(raw_id)
         _ensure_id_slot(material_index_by_raw_id, raw_id)
         material_index_by_raw_id[raw_id] = i
     for i in range(len(input.stages)):
@@ -1758,13 +1770,6 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
     var fiber_section_cells: List[FiberCell] = []
     var fiber_section_index_by_id: List[Int] = []
     fiber_section_index_by_id.resize(len(typed_sections_by_id), -1)
-    var material_tag_by_def: List[Int] = []
-    material_tag_by_def.resize(len(uniaxial_defs), -1)
-    for tag in range(len(uniaxial_def_by_id)):
-        var index = uniaxial_def_by_id[tag]
-        if index >= 0:
-            material_tag_by_def[index] = raw_material_tags[tag]
-
     var fiber_section3d_defs: List[FiberSection3dDef] = []
     var fiber_section3d_cells: List[FiberCell] = []
     var fiber_section3d_index_by_id: List[Int] = []
@@ -1829,8 +1834,6 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             )
             fiber_section3d_index_by_id[sid] = len(fiber_section3d_defs) - 1
             ref fiber = fiber_section3d_defs[fiber_section3d_index_by_id[sid]]
-            for index in fiber.all_def_indices:
-                fiber.fiber_material_tags.append(material_tag_by_def[index])
             ref mapped = typed_sections_by_id[sid]
             fiber.mixed = sec.mixed_fiber
             fiber.mixed_geom_nonlinear = sec.mixed_geom_nonlinear
@@ -4869,6 +4872,12 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
     swap(state.recorder_dofs_pool, input.recorder_dofs_pool)
     swap(state.recorder_modes_pool, input.recorder_modes_pool)
     swap(state.recorder_sections_pool, input.recorder_sections_pool)
+    state.recorder_material_by_id.resize(len(material_index_by_raw_id), -1)
+    for raw_id in range(len(material_index_by_raw_id)):
+        var compact = material_index_by_raw_id[raw_id]
+        if compact >= 0:
+            state.recorder_material_by_id[raw_id] = uniaxial_def_by_id[compact]
+    remap_fiber_recorder_materials(input.recorders, state.recorder_material_by_id)
     swap(state.recorders, input.recorders)
     _write_run_progress(progress_path, "loading", analysis_type, 0, 0, 6, load_step_count)
 
