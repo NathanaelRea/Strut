@@ -1,5 +1,5 @@
 from std.ffi import external_call
-from ..files import read_script_source
+from frontends.tcl.files import read_script_source
 from solver.run_case.analysis.arc_length import ArcLength
 from solver.run_case.analysis.eq_path import EQPath
 from solver.run_case.analysis.hs_constraint import HSConstraint
@@ -16,11 +16,11 @@ from solver.run_case.nonlinear_acceleration import HallMethod, NewtonTangent
 from tag_types import AnalysisAlgorithmTag, IntegratorTypeTag
 from std.math import isfinite
 from engine_api.case_builder import CaseBuilder
-from ..retry_parser import STEP_RETRY_PARSER
+from frontends.tcl.retry_parser import STEP_RETRY_PARSER
 from engine_api.builder.modal import set_modal_damping, solve_eigen
 from solver.run_case.input_types import canonical_analysis_system_name, constraint_handler_tag
 from solver.run_case.nonlinear_convergence import ConvergenceTestOptions
-from ..arguments import (
+from frontends.tcl.arguments import (
     Raw,
     Words,
     eval,

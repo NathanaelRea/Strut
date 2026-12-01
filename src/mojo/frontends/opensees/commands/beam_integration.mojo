@@ -6,7 +6,7 @@ from engine_api.builder.beam_integration import (
     complete_moment_weights,
 )
 from elements.beam_integration import BeamPointQuadrature
-from ..arguments import Raw, Words, doubles, integer, integers, number, require
+from frontends.tcl.arguments import Raw, Words, doubles, integer, integers, number, require
 
 
 def define_hinge_integration(

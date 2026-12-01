@@ -3,7 +3,7 @@ from engine_api.builder.joint2d import add_joint2d, define_joint_damage
 from elements.joint2d_damage import Joint2DDamageDef
 from solver.run_case.input_types import RecorderInput
 from tag_types import RecorderTypeTag
-from ..arguments import Raw, Words, doubles, integer, integers, require, word
+from frontends.tcl.arguments import Raw, Words, doubles, integer, integers, require, word
 
 
 def damage_model(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:

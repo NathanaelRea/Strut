@@ -7,7 +7,17 @@ from engine_api.builder.constraints import (
     fix_axis,
     fix_node,
 )
-from ..arguments import Raw, Words, expect, flag, integer, integers, number, number_option, word
+from frontends.tcl.arguments import (
+    Raw,
+    Words,
+    expect,
+    flag,
+    integer,
+    integers,
+    number,
+    number_option,
+    word,
+)
 
 
 def handle(

@@ -1,5 +1,5 @@
 from engine_api.case_builder import CaseBuilder
-from ..arguments import Raw, Words, expect, require, result
+from frontends.tcl.arguments import Raw, Words, expect, require, result
 
 
 def handle(

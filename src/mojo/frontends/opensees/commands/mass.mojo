@@ -1,6 +1,6 @@
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.mass import add_mass
-from ..arguments import Raw, Words, doubles, expect, integer
+from frontends.tcl.arguments import Raw, Words, doubles, expect, integer
 
 
 def handle(

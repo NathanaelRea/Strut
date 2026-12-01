@@ -1,5 +1,5 @@
 from engine_api.case_builder import CaseBuilder
-from ..arguments import Raw, Words, require, expect, word, integer, number, result
+from frontends.tcl.arguments import Raw, Words, require, expect, word, integer, number, result
 from engine_api.builder.model import declare_model
 
 

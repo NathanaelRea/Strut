@@ -1,5 +1,5 @@
 from engine_api.session import CaseSession
-from ..arguments import (
+from frontends.tcl.arguments import (
     Raw,
     Words,
     eval,

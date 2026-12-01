@@ -1,6 +1,6 @@
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.transforms import TransformInput
-from ..arguments import Raw, Words, expect, integer, number, require, word
+from frontends.tcl.arguments import Raw, Words, expect, integer, number, require, word
 
 
 def handle(

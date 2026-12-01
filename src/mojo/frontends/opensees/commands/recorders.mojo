@@ -10,7 +10,7 @@ from engine_api.builder.recorders import (
     add_drift_recorder,
     has_force_beam_fiber_section,
 )
-from ..arguments import Raw, Words, expect, require, word, number, integer
+from frontends.tcl.arguments import Raw, Words, expect, require, word, number, integer
 
 
 def collect_ids(w: Words, var i: Int, n: Int) -> List[Int]:

@@ -7,7 +7,7 @@ from elements.pml import PMLProperties
 from elements.pml_3d import PML3DProperties, PMLHistoryProperties
 from elements.continuum import ContinuumVector
 from solver.run_case.input_types import ElementInput
-from ..arguments import (
+from frontends.tcl.arguments import (
     Raw,
     Words,
     integer,

@@ -6,7 +6,7 @@ from materials.uniaxial.confined_concrete01 import (
 from engine_api.case_builder import CaseBuilder
 from materials.uniaxial.core import UniMaterialDef
 from tag_types import UniMaterialTypeTag
-from ..arguments import (
+from frontends.tcl.arguments import (
     Raw,
     Words,
     expect,

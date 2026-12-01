@@ -49,26 +49,29 @@ from .arguments import (
     tcl_string,
     word,
 )
-from .commands.damping import handle as damping
-from .commands.sections import handle as sections
-from .commands.nd_materials import handle as nd_materials
-from .commands.parameters import handle as parameters
-from .commands.friction import handle as friction
-from .commands.environment import handle as environment
-from .commands.analysis import handle as analysis
-from .commands.constraints import handle as constraints
-from .commands.elements import handle as elements
-from .commands.loads import handle as loads
-from .commands.mass import handle as mass
-from .commands.materials import handle as materials
-from .commands.model import handle as model
-from .commands.nodes import handle as nodes
-from .commands.patterns import handle as patterns
-from .commands.parameters import handle as parameters
-from .commands.recorders import handle as recorders
-from .commands.session_elements import prepare_truss_section, add_uniform_elastic_hinge_beam
-from .commands.transforms import handle as transforms
-from .commands.queries import node_response, element_response, value_list
+from frontends.opensees.commands.damping import handle as damping
+from frontends.opensees.commands.sections import handle as sections
+from frontends.opensees.commands.nd_materials import handle as nd_materials
+from frontends.opensees.commands.parameters import handle as parameters
+from frontends.opensees.commands.friction import handle as friction
+from frontends.opensees.commands.environment import handle as environment
+from frontends.opensees.commands.analysis import handle as analysis
+from frontends.opensees.commands.constraints import handle as constraints
+from frontends.opensees.commands.elements import handle as elements
+from frontends.opensees.commands.loads import handle as loads
+from frontends.opensees.commands.mass import handle as mass
+from frontends.opensees.commands.materials import handle as materials
+from frontends.opensees.commands.model import handle as model
+from frontends.opensees.commands.nodes import handle as nodes
+from frontends.opensees.commands.patterns import handle as patterns
+from frontends.opensees.commands.parameters import handle as parameters
+from frontends.opensees.commands.recorders import handle as recorders
+from frontends.opensees.commands.session_elements import (
+    prepare_truss_section,
+    add_uniform_elastic_hinge_beam,
+)
+from frontends.opensees.commands.transforms import handle as transforms
+from frontends.opensees.commands.queries import node_response, element_response, value_list
 
 
 def recorder_snapshot(input: CaseInput) -> CaseInput:

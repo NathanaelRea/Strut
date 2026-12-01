@@ -1,7 +1,7 @@
 from elements.friction_model import FrictionModel, FrictionModelTag
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.friction import add_friction_model
-from ..arguments import Raw, Words, expect, require, word, integer, number, doubles
+from frontends.tcl.arguments import Raw, Words, expect, require, word, integer, number, doubles
 
 
 def handle(

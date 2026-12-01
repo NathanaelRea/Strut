@@ -10,7 +10,7 @@ from std.math import isfinite
 from engine_api.builder.analysis import remove_element, remove_node
 from engine_api.builder.loads import remove_sp
 from engine_api.case_builder import CaseBuilder
-from ..arguments import Raw, Words, expect, require, word, integer, number, result
+from frontends.tcl.arguments import Raw, Words, expect, require, word, integer, number, result
 from engine_api.builder.patterns import (
     add_plain_pattern,
     add_uniform_excitation,

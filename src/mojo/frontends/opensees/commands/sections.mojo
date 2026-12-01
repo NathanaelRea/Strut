@@ -17,7 +17,7 @@ from solver.run_case.input_types import (
     FiberLayerInput,
     FiberInput,
 )
-from ..arguments import (
+from frontends.tcl.arguments import (
     Raw,
     Words,
     eval,

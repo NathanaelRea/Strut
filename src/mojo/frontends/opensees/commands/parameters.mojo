@@ -6,7 +6,7 @@ from engine_api.builder.parameters import (
     update_material_stage,
     update_element_parameter,
 )
-from ..arguments import Raw, Words, integer, number, require, result, word
+from frontends.tcl.arguments import Raw, Words, integer, number, require, result, word
 
 
 def handle(

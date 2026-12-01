@@ -1,8 +1,8 @@
 from engine_api.case_builder import CaseBuilder
-from ..arguments import Raw, Words, expect, require, word, integer, number, result
+from frontends.tcl.arguments import Raw, Words, expect, require, word, integer, number, result
 from engine_api.builder.loads import add_element_load, add_load, add_sp
 from solver.run_case.input_types import ElementLoadInput, element_load_type_tag
-from ..arguments import doubles, integers, optional_number
+from frontends.tcl.arguments import doubles, integers, optional_number
 
 
 def handle(

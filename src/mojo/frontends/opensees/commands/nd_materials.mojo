@@ -28,7 +28,7 @@ from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02P
 from materials.pressure_depend_multi_yield_03 import PressureDependMultiYield03Parameters
 from materials.pressure_independ_multi_yield import PressureIndependMultiYieldDef
 from solver.run_case.input_types import MaterialInput
-from ..arguments import (
+from frontends.tcl.arguments import (
     Raw,
     Words,
     doubles,

@@ -1,7 +1,7 @@
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.damping import add_damping, add_damping_region, set_rayleigh
 from solver.run_case.input_types import DampingInput
-from ..arguments import Raw, Words, expect, integer, number, require, word
+from frontends.tcl.arguments import Raw, Words, expect, integer, number, require, word
 
 
 def handle(

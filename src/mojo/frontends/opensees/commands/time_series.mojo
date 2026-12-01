@@ -5,7 +5,17 @@ from solver.time_series import TimeSeriesInput
 from tag_types import TimeSeriesTypeTag
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.patterns import add_series
-from ..arguments import Raw, Words, eval, expect, integer, number, require, result_string, word
+from frontends.tcl.arguments import (
+    Raw,
+    Words,
+    eval,
+    expect,
+    integer,
+    number,
+    require,
+    result_string,
+    word,
+)
 
 
 def _list_items(interp: Raw, w: Words, index: Int) raises -> Tuple[Int, Words]:

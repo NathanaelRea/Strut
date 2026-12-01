@@ -3,7 +3,7 @@ from engine_api.case_builder import CaseBuilder
 from engine_api.builder.elements import append_element, apply_beam_transform, set_element_nodes
 from engine_api.builder.materials import add_composite_material
 from solver.run_case.input_types import ElementInput
-from ..arguments import Raw, Words, expect, integer, number, require, word
+from frontends.tcl.arguments import Raw, Words, expect, integer, number, require, word
 
 
 def prepare_truss_section(mut builder: CaseBuilder, tag: Int) raises:

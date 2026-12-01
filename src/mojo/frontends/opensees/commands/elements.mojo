@@ -7,7 +7,7 @@ from .joint2d import damage_model, joint2d
 from elements.mvlem import MVLEMFiber
 from elements.multi_fp_2d import MultiFP2dParameters, MultiFPGeometry
 from elements.rubber_bearing import RubberBearingParameters
-from ..arguments import optional_number, optional_integer
+from frontends.tcl.arguments import optional_number, optional_integer
 from engine_api.builder.friction import use_friction_model
 from engine_api.builder.damping import has_damping
 from engine_api.builder.sections import add_integrated_beam_section
@@ -17,7 +17,7 @@ from elements.catenary_cable import CatenaryCable
 from elements.continuum import continuum_nodes, continuum_dimension
 from engine_api.case_builder import CaseBuilder
 from solver.run_case.input_types import SectionInput, ElementInput
-from ..arguments import (
+from frontends.tcl.arguments import (
     Raw,
     Words,
     integers,

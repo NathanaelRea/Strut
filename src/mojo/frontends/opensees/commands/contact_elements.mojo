@@ -1,7 +1,7 @@
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.elements import append_element, apply_beam_transform, set_element_nodes
 from solver.run_case.input_types import ElementInput
-from ..arguments import Raw, Words, integer, integers, number, require, word
+from frontends.tcl.arguments import Raw, Words, integer, integers, number, require, word
 
 
 def contact_element(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, kind: String) raises:
