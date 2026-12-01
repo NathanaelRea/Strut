@@ -1,0 +1,23 @@
+import os
+import subprocess
+from pathlib import Path
+
+
+def test_analysis_domain_trial_state():
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(
+        [
+            "uv",
+            "run",
+            "mojo",
+            "--fp-mode",
+            "contract=off",
+            "-D",
+            f"ASSERT={os.environ.get('STRUT_MOJO_ASSERT', 'none')}",
+            "-I",
+            str(root / "src/mojo"),
+            str(root / "tests/mojo/test_analysis_domain.mojo"),
+        ],
+        cwd=root,
+        check=True,
+    )

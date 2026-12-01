@@ -13,13 +13,8 @@ from elements import (
     reset_force_beam_column2d_scratch,
     invalidate_force_beam_column2d_load_cache,
 )
-from materials import uniaxial_commit_all
 from std.os import abort
 from std.time import perf_counter_ns
-from sections import (
-    fiber_section2d_commit_runtime_all,
-    fiber_section3d_commit_runtime_all,
-)
 from std.sys import simd_width_of
 
 from solver.assembly.frame3d_scratch import (
@@ -406,7 +401,6 @@ def run_transient_linear[
     ref u = domain.u
     ref uniaxial_defs = model.assembly.uniaxial_defs
     ref uniaxial_state_defs = model.assembly.uniaxial_state_defs
-    ref uniaxial_states = domain.assembly.uniaxial_states
     ref elem_uniaxial_offsets = model.assembly.elem_uniaxial_offsets
     ref elem_uniaxial_counts = model.assembly.elem_uniaxial_counts
     ref elem_uniaxial_state_ids = model.assembly.elem_uniaxial_state_ids
@@ -422,10 +416,8 @@ def run_transient_linear[
     ref recorder_dofs_pool = model.recorder_dofs_pool
     ref recorder_sections_pool = model.recorder_sections_pool
     ref elem_id_to_index = model.assembly.elem_id_to_index
-    ref fiber_section_defs = domain.assembly.fiber_section_defs
     ref fiber_section_cells = model.assembly.fiber_section_cells
     ref fiber_section_index_by_id = model.assembly.fiber_section_index_by_id
-    ref fiber_section3d_defs = domain.assembly.fiber_section3d_defs
     ref fiber_section3d_cells = model.assembly.fiber_section3d_cells
     ref fiber_section3d_index_by_id = model.assembly.fiber_section3d_index_by_id
     ref layered_shell_section_defs = model.assembly.layered_shell_section_defs
@@ -1149,10 +1141,7 @@ def run_transient_linear[
                     frame_uniaxial_commit_all,
                     commit_start_us,
                 )
-            uniaxial_commit_all(uniaxial_states)
-            shell_cache.commit()
-            fiber_section2d_commit_runtime_all(fiber_section_defs)
-            fiber_section3d_commit_runtime_all(fiber_section3d_defs)
+            domain.commit_linear_transient()
             if do_profile:
                 var t_commit_end = Int(perf_counter_ns())
                 var commit_end_us = (t_commit_end - t0) // 1000

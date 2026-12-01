@@ -6,7 +6,7 @@ from solver.assembly.context import (
     AssemblyScratch,
     AssemblyState,
 )
-from solver.run_case.analysis_context import AnalysisDomain, AnalysisModel
+from solver.run_case.analysis_context import AnalysisDomain, AnalysisModel, AnalysisStepBase
 from materials.uniaxial.core import uni_mat_needs_trial_rate, uni_mat_has_trial_damping
 from solver.assembly.frame_mass import add_frame_mass_sparse, clear_frame_excitation
 from solver.run_case.analysis.wall3d_inertia import (
@@ -56,17 +56,11 @@ from elements import (
 from materials import (
     UniMaterialDef,
     UniMaterialState,
-    uniaxial_commit,
-    uniaxial_revert_trial,
 )
 from std.os import abort
 from std.time import perf_counter_ns
 from sections import (
     LayeredShellSectionDef,
-    fiber_section2d_commit_runtime_all,
-    fiber_section2d_revert_trial_runtime_all,
-    fiber_section3d_commit_runtime_all,
-    fiber_section3d_revert_trial_runtime_all,
 )
 from std.sys import simd_width_of
 
@@ -165,11 +159,10 @@ from solver.run_case.nonlinear_krylov import (
     default_krylov_max_dim,
     krylov_apply_acceleration,
 )
-from solver.time_series import TimeSeriesInput, eval_time_series_input, find_time_series_input
+from solver.time_series import eval_time_series_input, find_time_series_input
 
 from solver.run_case.helpers import (
     _update_active_nodal_load,
-    _copy_uniaxial_states,
     _copy_nonlinear_vector,
     _KrylovHistory,
     _collapse_vector_by_mpc,
@@ -177,7 +170,6 @@ from solver.run_case.helpers import (
     _collapse_vector_by_mpc_into,
     _enforce_mpc_values,
     _has_recorder_type,
-    _sync_force_beam_column2d_committed_basic_states,
     _write_run_progress_throttled,
 )
 from tag_types import (
@@ -749,32 +741,6 @@ def _assemble_transient_residual(
             )
 
 
-def _uniaxial_revert_trial_active_states(
-    mut uniaxial_states: List[UniMaterialState], elem_uniaxial_state_ids: List[Int]
-):
-    for i in range(len(elem_uniaxial_state_ids)):
-        var state_id = elem_uniaxial_state_ids[i]
-        if state_id < 0:
-            continue
-        if state_id >= len(uniaxial_states):
-            abort("active uniaxial state id out of range")
-        ref state = uniaxial_states[state_id]
-        uniaxial_revert_trial(state)
-
-
-def _uniaxial_commit_active_states(
-    mut uniaxial_states: List[UniMaterialState], elem_uniaxial_state_ids: List[Int]
-):
-    for i in range(len(elem_uniaxial_state_ids)):
-        var state_id = elem_uniaxial_state_ids[i]
-        if state_id < 0:
-            continue
-        if state_id >= len(uniaxial_states):
-            abort("active uniaxial state id out of range")
-        ref state = uniaxial_states[state_id]
-        uniaxial_commit(state)
-
-
 @always_inline
 def _scatter_free_vector_to_full_simd_impl[
     width: Int
@@ -1201,30 +1167,6 @@ def _assemble_link_filter_pair(
     mats.assembler.support_values = support_tangent^
 
 
-def _set_asd_t3_damping_step(
-    mut surface: SurfaceAssemblyCache,
-    time: Float64,
-    dt: Float64,
-    time_series: List[TimeSeriesInput],
-    time_series_values: List[Float64],
-    time_series_times: List[Float64],
-    retain_force: Bool = False,
-) raises:
-    if not surface.shell.has_damped_asd_t3:
-        return
-    for i in range(len(surface.shell.asd_triangles)):
-        ref state = surface.shell.asd_triangles[i]
-        if len(state.damping) == 0:
-            continue
-        ref damping = state.damping[0]
-        var factor = 1.0
-        if dt > 0.0 and damping.factor_series >= 0:
-            factor = eval_time_series_input(
-                time_series[damping.factor_series], time, time_series_values, time_series_times
-            )
-        damping.set_step(dt, time, factor, retain_force)
-
-
 def run_transient_nonlinear(
     model: AnalysisModel,
     mut domain: AnalysisDomain,
@@ -1289,9 +1231,6 @@ def run_transient_nonlinear(
     ref elem_uniaxial_offsets = model.assembly.elem_uniaxial_offsets
     ref elem_uniaxial_counts = model.assembly.elem_uniaxial_counts
     ref elem_uniaxial_state_ids = model.assembly.elem_uniaxial_state_ids
-    ref force_basic_offsets = model.assembly.force_basic_offsets
-    ref force_basic_counts = model.assembly.force_basic_counts
-    ref force_basic_q = domain.assembly.force_basic_q
     ref M_total = model.M_total
     ref M_rayleigh_total = model.M_rayleigh_total
     ref base_free = model.free
@@ -2188,9 +2127,7 @@ def run_transient_nonlinear(
             frame_uniaxial_revert_all,
             revert_start_us,
         )
-    _uniaxial_revert_trial_active_states(uniaxial_states, elem_uniaxial_state_ids)
-    fiber_section2d_revert_trial_runtime_all(fiber_section_defs)
-    fiber_section3d_revert_trial_runtime_all(fiber_section3d_defs)
+    domain.revert_initial_tangent(elem_uniaxial_state_ids)
     if do_profile:
         var t_revert_end = Int(perf_counter_ns())
         var revert_end_us = (t_revert_end - t0) // 1000
@@ -2224,8 +2161,8 @@ def run_transient_nonlinear(
     v_n.resize(free_count, 0.0)
     var a_n: List[Float64] = []
     a_n.resize(free_count, 0.0)
-    var u_step_base_f: List[Float64] = []
-    u_step_base_f.resize(free_count, 0.0)
+    var step_base = AnalysisStepBase()
+    step_base.u.resize(free_count, 0.0)
     var v_trial: List[Float64] = []
     v_trial.resize(free_count, 0.0)
     var a_trial: List[Float64] = []
@@ -2288,8 +2225,6 @@ def run_transient_nonlinear(
         transient_output_buffers,
     )
 
-    var force_basic_q_base = List[Float64]()
-    var uniaxial_states_base = List[UniMaterialState]()
     var F_zero_length_damp = List[Float64]()
     var mpc_force_work = List[Float64]()
     var predictor_v = List[Float64]()
@@ -2417,16 +2352,13 @@ def run_transient_nonlinear(
                     frame_constraints,
                     constraints_end_us,
                 )
-        copy_float64_contiguous(u_step_base_f, u_f, free_count)
+        domain.save_reduced_step_displacement(step_base, u_f, free_count)
         if retry_attempt_count > 1 or session.enabled:
-            _copy_nonlinear_vector(force_basic_q_base, force_basic_q)
-            _copy_uniaxial_states(uniaxial_states_base, uniaxial_states)
+            domain.save_element_step_base(step_base)
 
         var committed_time = t
         t += dt if standard_newmark else integration.time_fraction * dt
-        _set_asd_t3_damping_step(
-            shell_cache, t, dt, time_series, time_series_values, time_series_times
-        )
+        domain.set_asd_t3_damping_step(t, dt, time_series, time_series_values, time_series_times)
         shell_cache.update_asd_base_motion(t, time_series, time_series_values, time_series_times)
 
         if len(mats.supports.dofs) > 0:
@@ -2564,9 +2496,8 @@ def run_transient_nonlinear(
         var attempt_krylov_max_dim = primary_krylov_max_dim
         for attempt in range(retry_attempt_count):
             if attempt > 0:
-                shell_cache.revert_trial()
-                force_beam_column3d_scratch.revert_corotational()
-                copy_float64_contiguous(u_f, u_step_base_f, free_count)
+                domain.revert_surface_and_transformation()
+                domain.restore_reduced_step_displacement(step_base, u_f, free_count)
                 _scatter_free_vector_to_full(free, u_f, u)
                 if has_transformation_mpc:
                     _enforce_mpc_values(
@@ -2577,10 +2508,8 @@ def run_transient_nonlinear(
                         mpc_dof_pool,
                         mpc_coeff_pool,
                     )
-                _copy_nonlinear_vector(force_basic_q, force_basic_q_base)
-                _copy_uniaxial_states(uniaxial_states, uniaxial_states_base)
-                fiber_section2d_revert_trial_runtime_all(fiber_section_defs)
-                fiber_section3d_revert_trial_runtime_all(fiber_section3d_defs)
+                domain.restore_element_step_base(step_base)
+                domain.revert_fibers()
                 attempt_algorithm_tag = retry_algorithm_tags[attempt]
                 attempt_algorithm_mode = retry_algorithm_modes[attempt]
                 attempt_line_search = retry_line_search_options[attempt]
@@ -3678,12 +3607,8 @@ def run_transient_nonlinear(
                         mpc_coeff_pool,
                         len(mats.supports.dofs) > 0,
                     )
-                _copy_nonlinear_vector(force_basic_q, force_basic_q_base)
-                _copy_uniaxial_states(uniaxial_states, uniaxial_states_base)
-                shell_cache.revert_trial()
-                force_beam_column3d_scratch.revert_corotational()
-                fiber_section2d_revert_trial_runtime_all(fiber_section_defs)
-                fiber_section3d_revert_trial_runtime_all(fiber_section3d_defs)
+                domain.restore_element_step_base(step_base)
+                domain.revert_element_trials()
                 session.fail(step, committed_time)
                 break
             abort(
@@ -3756,25 +3681,7 @@ def run_transient_nonlinear(
             shell_cache.update_asd_base_motion(
                 t, time_series, time_series_values, time_series_times
             )
-        _uniaxial_commit_active_states(uniaxial_states, elem_uniaxial_state_ids)
-        shell_cache.commit_zero_length_contacts(u)
-        for i in range(len(shell_cache.pml_elements)):
-            ref entry = shell_cache.pml_elements[i]
-            entry.commit_step(u, elem_dof_pool, elem_dof_offsets[entry.element])
-        shell_cache.commit(t)
-        # Domain::commit zeros getDT before reactions read the retained damping force.
-        _set_asd_t3_damping_step(
-            shell_cache,
-            t,
-            0.0,
-            time_series,
-            time_series_values,
-            time_series_times,
-            retain_force=True,
-        )
-        force_beam_column3d_scratch.commit_corotational()
-        fiber_section2d_commit_runtime_all(fiber_section_defs)
-        fiber_section3d_commit_runtime_all(fiber_section3d_defs)
+        domain.commit_transient(model, t)
         if do_profile:
             var t_commit_end = Int(perf_counter_ns())
             var commit_end_us = (t_commit_end - t0) // 1000
@@ -3785,15 +3692,8 @@ def run_transient_nonlinear(
                 frame_uniaxial_commit_all,
                 commit_end_us,
             )
-        _sync_force_beam_column2d_committed_basic_states(
-            typed_nodes,
-            typed_elements,
-            ndf,
-            u,
-            force_basic_offsets,
-            force_basic_counts,
-            force_basic_q,
-            force_beam_column2d_scratch.u_local,
+        domain.sync_committed_2d_beam_displacements(
+            model.assembly, force_beam_column2d_scratch.u_local
         )
 
         if do_profile:
@@ -3904,9 +3804,7 @@ def run_transient_nonlinear(
                 sampler.output.envelope_abs,
             )
             step_limit += more_steps
-    _set_asd_t3_damping_step(
-        shell_cache, t, 0.0, time_series, time_series_values, time_series_times
-    )
+    domain.set_asd_t3_damping_step(t, 0.0, time_series, time_series_values, time_series_times)
     clear(backend)
     sampler.output.finish(transient_output_files, transient_output_buffers)
     _write_run_progress_throttled(
