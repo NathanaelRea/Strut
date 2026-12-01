@@ -67,6 +67,61 @@ xychart-beta
     bar [0, 0, 0]
 ```
 
+#### Solver JSON as Python
+
+162,624 free DOFs, 27,220 nodes, and 50,350 elements. Each measured
+configuration runs 10 gravity steps and 30 transient steps with 371
+recorders. The case builder combines the equivalent unit Linear gravity
+patterns so every entry point receives all five sets of gravity loads.
+The earlier analysis-only table used a different revision and recorder
+configuration. These measurements use Mojo 1.2.0 and Strut solver sources
+at `9eb6a861` with assertions disabled, CPython 3.12, and the pinned
+OpenSees Tcl 3.8.0 and OpenSeesPy 3.8.0.0, on the Ryzen 7 9800X3D above.
+The samples span November 30 and December 1, 2026.
+
+| Engine | Threads | Wall (s) | Model build (s) | Analysis (s) | Startup / import (s) | Peak RSS (GiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| OpenSees Tcl | 1 | 1820.26 | 1.049 | 1818.34 | 0.018 / — | 3.31 |
+| Strut JSON | 1 | 56.19 | 0.995 | 54.88 | 0.314 / — | 4.55 |
+| Strut JSON | 8 | 26.68 | 0.998 | 25.36 | 0.315 / — | 4.59 |
+| OpenSeesPy | 1 | 2609.05 | 0.855 | 2604.33 | 0.015 / 0.076 | 3.52 |
+| `strut.opensees` | 1 | 91.22 | 0.588 | 88.16 | 0.014 / 0.006 | 6.10 |
+| `strut.opensees` | 8 | 60.88 | 0.584 | 57.82 | 0.015 / 0.006 | 6.13 |
+
+One measured sample per configuration, with one BLAS and OpenMP thread.
+The desktop was active during the measurements. Observed one-minute load
+ranged from about 2 to 5.
+Python model build measures command execution up to the first analysis
+call. Generating the 15.2 MiB script took about 1.0 s. Compilation took
+about 2.2–2.4 s and is included in process wall time. The native Strut build
+column includes JSON parsing and the DOF map. Its startup column includes
+process teardown. Analysis includes recorder work performed in the solver calls.
+
+The tight case sets `NormDispIncr 1e-7` and UmfPack for both stages.
+Every fallback in the transient solver chain uses the tight tolerance.
+OpenSees Tcl took 1,492.53 s and OpenSeesPy took 4,414.01 s wall time
+on the tight case. They wrote identical numeric values in all 371 recorder
+histories for both variants. In OpenSeesPy, the original settings moved
+story displacements by up to 2.65% of their tight group peak and drifts by
+3.24%.
+Strut's Python backend completed the tight case in 90.35 s on eight threads.
+Using `parity_report.py`'s maximum difference divided by each group's peak,
+the tight comparison covered all 40 rows per recorder.
+
+| Recorder group | Files | Tcl vs OpenSeesPy | Strut Python vs either reference |
+| --- | ---: | ---: | ---: |
+| Base reactions | 116 | 0 | 0 |
+| Story displacements | 128 | 0 | 2.04e-6 |
+| Story drifts | 127 | 0 | 2.53e-6 |
+
+The first tight comparison exposed a 0.455% base-reaction error at the group
+peak scale. Strut removed loads on fixed DOFs while reducing the gravity
+load vector through multipoint constraints. The staged solver now preserves
+those loads for reactions. Node 13481, for example, had a direct gravity load
+of −1,567,017.64, and the previous reaction error rose in proportion to the
+load factor and stayed at that offset during transient analysis.
+[Reproduction commands](../benchmark/README.md#solver-json-as-openseespy)
+
 ### `rc_frame3d_force_5x5x8`
 
 1,728 free DOFs. Median of 3 runs per engine.

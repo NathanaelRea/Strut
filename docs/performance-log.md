@@ -504,6 +504,29 @@ own parity checks before replacing the dense solver.
   publication. That is an upper bound of about 7% of default-thread
   wall time from removing that part of the work.
 
+### Generated Python megatall
+
+| Date | Change | Result | Status |
+| --- | --- | --- | --- |
+| 2026-11-30 | Emit flat OpenSeesPy calls from the same JSON model and analysis writer used by Tcl. Measure the generated Model1 script without the Python recording proxy. | Generation took about 1.0 s for 27,220 nodes and 50,350 elements. The 15.2 MiB source took 2.2–2.4 s to compile. Strut spent about 0.59 s executing commands up to the first analysis call. The original 40-step wall time was 91.22 s on one thread and 60.88 s on eight threads, with peak RSS of 6.10 and 6.13 GiB. | kept |
+
+With recorders enabled, the native JSON solve spent 54.88 s on one thread
+and 25.36 s on eight. The Python session spent 88.16 s and 57.82 s in its
+analysis calls. The shared retry loop restores the primary test and algorithm
+after each transient step. Those settings calls mark the Strut session dirty,
+so it enters a new analysis stage on its next call. The continuous JSON
+transient block can reuse its setup across steps. The timings use release
+builds on the Ryzen 7 9800X3D with desktop load.
+
+The tight comparison exposed a 0.455% peak-normalized reaction discrepancy.
+Preserving the nodal loads applied directly at fixed supports restored exact
+agreement in the printed reactions. The worst remaining group error was
+2.53e-6 in story drifts. After the reaction fix, all 515 batch typed-input
+SHA-256s and the output bytes for all 109 interactive or replay cases
+matched `00a2db8f`. The full bounds-checked suite passed 692 unit and JSON
+tests and 736 parity tests, with 21 skips and 18 expected failures.
+[Four-entry-point benchmark and tight parity](./benchmark-opensees-examples.md#solver-json-as-python)
+
 ## Earlier work
 
 These landed before this log existed and were not re-measured for it. Their pull requests and commits hold the numbers.

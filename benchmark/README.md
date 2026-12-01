@@ -44,6 +44,75 @@ The loop and batch measurements include proxy overhead on each call. The
 models can run standalone under the pinned wheel with
 `uv run python scripts/python_benchmark_models.py CASE [DIMENSIONS ...]`.
 
+### Solver JSON as OpenSeesPy
+
+Generate a standalone script from a solver JSON case. Path time-series values
+are embedded during generation. Relative recorder paths resolve from the
+working directory when the script runs.
+
+```sh
+case_json=tests/validation/elastic_beam_cantilever/elastic_beam_cantilever.json
+uv run python scripts/json_to_py.py "$case_json" -o benchmark/.tmp/cantilever.py
+mkdir -p benchmark/.tmp/cantilever-openseespy benchmark/.tmp/cantilever-strut
+(cd benchmark/.tmp/cantilever-openseespy && uv run python ../cantilever.py)
+(cd benchmark/.tmp/cantilever-strut && uv run python -c 'import runpy; from strut import opensees as ops; runpy.run_path("../cantilever.py", init_globals={"ops": ops})')
+
+uv run python scripts/run_python_benchmarks.py --case "$case_json" --warmup 0 --repeat 1
+uv run python scripts/validate_json_to_py.py --report benchmark/.tmp/json-python-validation.json
+```
+
+Run the two backends in separate working directories to keep both sets of
+recorders. The validation command selects the enabled solver JSON cases from
+the Tcl benchmark inventory. Pass explicit JSON paths to check generated
+benchmark inputs or use `--include-disabled` to include disabled cases.
+
+For one sample per CPU configuration, the resource runner measures generated
+Tcl, Strut's JSON entry point, and both Python backends without the oracle's
+per-call recording proxy. It keeps the engine logs, recorder files, and
+phase timings in the output directory. The full megatall input is opt-in.
+
+```sh
+STRUT_MOJO_ASSERT=none uv run python scripts/build_mojo_solver.py
+STRUT_MOJO_ASSERT=none uv run python scripts/build_mojo_solver.py --python
+uv run scripts/build_megatall_benchmark_case.py
+uv run scripts/build_megatall_benchmark_case.py --tight
+uv run python -u scripts/measure_json_python.py \
+    benchmark/.tmp/megatall_model1_40steps/megatall_model1_40steps.json \
+    --output benchmark/.tmp/megatall-python
+uv run python -u scripts/measure_json_python.py \
+    benchmark/.tmp/megatall_model1_40steps_tight/megatall_model1_40steps_tight.json \
+    --output benchmark/.tmp/megatall-python \
+    --engine tcl --engine openseespy --engine strut-python-8
+```
+
+The megatall runs hold the machine-wide heavy benchmark lock. The OpenSeesPy
+runs can take over half an hour each. The generated drift recorder writes
+the two intermediate displacement columns to a companion `.disp` file.
+[OpenSeesPy Drift recorder behavior](../docs/opensees-bugs.md#openseespy-drift-recorder-misparses-the-node-and-direction-flags)
+
+The conversion sweep checked 51 enabled solver JSON validation cases and four
+generated frame benchmarks. OpenSeesPy matched OpenSees Tcl with the case
+tolerances on all 55. Strut's Python backend passed 41. The remaining 14
+differed in these ways.
+
+- Eleven linear static analyses returned `-3` from Strut's live session and
+  `0` from OpenSeesPy. Strut routes static `algorithm Linear` through Newton
+  convergence checks. These include the 3D fiber cantilevers, 3D portal
+  configurations, two-bay and two-story frames, and both 18-bay, 17-story
+  frame benchmarks.
+- The two `elastic_two_node_link_*_pdelta` cases completed. The same live
+  Newton path changed the PDelta responses compared with OpenSees's
+  single linear solve. The first node-2 displacement mismatch was about
+  1.4% in each case.
+- In `strut_shell_mitc4_modal`, the oracle's signed eigenvector query
+  differed at a component of magnitude 2.4401487. The mode-shape recorder
+  comparison accepts the opposite eigenvector sign.
+
+The Tcl output also passed a byte comparison against `00a2db8f` across
+62 successfully generated scripts, including validation, benchmark, and
+the staged and standalone static-retry fixtures. The input scan covered
+all 845 tracked JSON files and ten additional generated or test inputs.
+
 ### CPU results, 2026-11-30
 
 AMD Ryzen 7 9800X3D on Fedora Linux x86-64, CPython 3.12.15, OpenSeesPy

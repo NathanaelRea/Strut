@@ -1416,3 +1416,46 @@ still compare against OpenSees.
 - Strut's Python frontend ignores the standalone `-initial` token and
   preserves the other arguments.
 - The `doc_example3b` case exercises the standalone flag on its pushover retry.
+
+## OpenSeesPy Drift recorder misparses the node and direction flags
+
+- `recorder/DriftRecorder.cpp:103–140` tests the node flags with
+  `strcmp(...) < 0` and the DOF and perpendicular direction flags with
+  nonzero comparisons. The `-jNode` branch also indexes its list using the
+  size of the i-node list. The Tcl parser in
+  `recorder/TclRecorderCommands.cpp:1580–1632` recognizes the flags by equality.
+- A model with vertical separation along z can fail to initialize the
+  Python recorder, which leaves no drift file. This reproduces with the
+  pinned wheel even when both nodes and the requested DOF are valid.
+- The Python generator records both nodal displacements at 17 significant
+  digits and applies the drift formula from `DriftRecorder::record` after
+  flushing recorders. Strut's native Tcl and Python Drift commands retain
+  their own recorder implementation.
+- The generated megatall smoke case and both 40-step variants exercise
+  drift in the third coordinate direction.
+
+## OpenSeesPy NewtonLineSearch dereferences a null option for a bare number
+
+- The pinned Tcl parser in `tcl/commands.cpp:4154–4224` skips an unrecognized
+  word, including a positional tolerance. Its default line-search tolerance
+  is 0.8. The wheel's `OPS_NewtonLineSearch` in
+  `interpreter/OpenSeesCommands.cpp:2864–2935` calls `strcmp` on the result
+  of `OPS_GetString` without checking for null. The Python argument reader in
+  `interpreter/PythonModule.cpp:233–252` returns null for a numeric object.
+- The Python generator omits the legacy bare number to preserve the pinned
+  Tcl parser's effective tolerance. The legacy Tcl generator retains the
+  original argument. The 40-step megatall transient chain contains positional
+  tolerances of 0.75 and 0.8.
+
+## OpenSeesPy drops a transient integrator set during static analysis
+
+- `interpreter/OpenSeesCommands.cpp:511–519` deletes a transient integrator
+  requested while a static analysis is active. A subsequent
+  `analysis('Transient')` can then supply Newmark's default 0.5 and 0.25,
+  losing the configured coefficients. `setHandler` at lines 430–439 also
+  refuses to replace the handler while an analysis exists.
+- Generated Python scripts call `wipeAnalysis` between stages that set up
+  independent analyses. Domain state and frozen loads persist. Stages marked
+  to resume the integrator retain it.
+- The megatall smoke case exposes the warning. Both 40-step variants request
+  Newmark 0.55 and 0.2765625 after gravity.
