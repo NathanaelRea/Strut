@@ -238,6 +238,7 @@ def main() -> int:
                     if args.case
                     else [
                         "tests/validation/test_openseespy_parity.py",
+                        "tests/validation/test_json_to_py_parity.py",
                         "tests/validation/test_megatall_slices.py",
                     ]
                 ),
