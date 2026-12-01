@@ -1,4 +1,10 @@
-from materials.uniaxial.catalogue import is_direct_uniaxial_kind, is_small_direct_uniaxial_kind
+from materials.uniaxial.catalogue import (
+    is_direct_uniaxial_kind,
+    is_small_direct_uniaxial_kind,
+    lower_concrete,
+    lower_elastic,
+)
+from solver.run_case.uniaxial_input import lower_concrete02_input, lower_steel01_input
 from solver.run_case.steel02_input import lower_steel02_input
 from std.os import abort
 from std.pathlib import Path
@@ -17,7 +23,6 @@ from solver.run_case.input_types import (
     read_wall_material_def,
 )
 from strut_io import load_json_native
-from tag_types import UniMaterialTypeTag
 
 
 def arg_value(args: Span[StaticString, ImmStaticOrigin], name: String) -> String:
@@ -136,69 +141,19 @@ def _parse_material_input(doc: JsonDocument, material_index: Int) raises -> Mate
 def make_uniaxial_def(material: MaterialInput) raises -> UniMaterialDef:
     var mat_type = material.type
     if mat_type == "Elastic":
-        return UniMaterialDef(UniMaterialTypeTag.Elastic, material.E, 0.0, 0.0, 0.0)
+        return lower_elastic(material.E, 0.0, 0.0, False)
     if mat_type == "Steel01":
-        var mat_def = UniMaterialDef(
-            UniMaterialTypeTag.Steel01, material.Fy, material.E0, material.b, material.a1
-        )
-        mat_def.p4 = material.a2 if material.has_a2 else 1.0
-        mat_def.p5 = material.a3
-        mat_def.p6 = material.a4 if material.has_a4 else 1.0
-        return mat_def
+        return lower_steel01_input[False](material)
     if mat_type == "Concrete01":
-        var fpc = material.fpc
-        var epsc0 = material.epsc0
-        var fpcu = material.fpcu
-        var epscu = material.epscu
-        if fpc > 0.0:
-            fpc = -fpc
-        if epsc0 > 0.0:
-            epsc0 = -epsc0
-        if fpcu > 0.0:
-            fpcu = -fpcu
-        if epscu > 0.0:
-            epscu = -epscu
-        return UniMaterialDef(UniMaterialTypeTag.Concrete01, fpc, epsc0, fpcu, epscu)
+        return lower_concrete[False, False](
+            material.fpc, material.epsc0, material.fpcu, material.epscu
+        )
     if is_direct_uniaxial_kind(mat_type) or mat_type == "ViscousDamper":
         return material.direct_uniaxial_def
     if mat_type == "Steel02":
         return lower_steel02_input[False, False](material)
     if mat_type == "Concrete02":
-        var fpc = material.fpc
-        var epsc0 = material.epsc0
-        var fpcu = material.fpcu
-        var epscu = material.epscu
-        if fpc > 0.0:
-            fpc = -fpc
-        if epsc0 > 0.0:
-            epsc0 = -epsc0
-        if fpcu > 0.0:
-            fpcu = -fpcu
-        if epscu > 0.0:
-            epscu = -epscu
-        var rat = 0.1
-        var ft = 0.1 * fpc
-        if ft < 0.0:
-            ft = -ft
-        var Ets = 0.1 * fpc / epsc0
-        if material.has_rat:
-            rat = material.rat
-            ft = material.ft
-            Ets = material.Ets
-        return UniMaterialDef(
-            UniMaterialTypeTag.Concrete02,
-            fpc,
-            epsc0,
-            fpcu,
-            epscu,
-            rat,
-            ft,
-            Ets,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-        )
+        return lower_concrete02_input[False, False](material)
     abort("unsupported material type for material path: " + mat_type)
 
 

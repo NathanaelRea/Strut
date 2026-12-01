@@ -1,3 +1,4 @@
+from materials.uniaxial.catalogue import planar_initial_modulus
 from std.math import atan2, cos, hypot, sin, sqrt
 from engine_api.case_builder import CaseBuilder, require_builder
 from solver.run_case.input_types import SectionInput
@@ -60,21 +61,15 @@ def inverse(a: List[List[Float64]]) raises -> List[List[Float64]]:
 def initial_modulus(self: CaseBuilder, tag: Int) raises -> Float64:
     for material in self.input.materials:
         if material.id == tag:
-            if material.type in ["Elastic", "ElasticPP"]:
-                return material.E
-            if material.type in ["Steel01", "Steel02", "SteelMPF"]:
-                return material.E0
-            if material.type in ["Concrete01", "Concrete02"] and material.epsc0 != 0.0:
-                return abs(2.0 * material.fpc / material.epsc0)
-            if material.type in ["Bilin", "ModIMKPeakOriented"]:
-                return material.uniaxial_values[0] * (1.0 + material.uniaxial_values[23])
-            if material.type == "Hysteretic":
-                return material.uniaxial_values[0] / material.uniaxial_values[1]
-            if material.type in ["IMKBilin", "IMKPinching", "ElasticBilin"]:
-                return material.direct_uniaxial_def.p0
-            if material.type == "ViscousDamper":
-                return 0.0
-            break
+            return planar_initial_modulus(
+                material.type,
+                material.E,
+                material.E0,
+                material.fpc,
+                material.epsc0,
+                material.uniaxial_values,
+                material.direct_uniaxial_def.p0,
+            )
     raise Error("unsupported material for planar eigen stiffness")
 
 

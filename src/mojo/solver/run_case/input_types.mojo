@@ -1,4 +1,100 @@
-from materials.uniaxial.catalogue import is_small_direct_uniaxial_kind
+from materials.uniaxial.catalogue import (
+    BAR_SLIP_ARITY,
+    BAR_SLIP_DEFAULT_DAMAGE,
+    BAR_SLIP_DEFAULT_UNIT,
+    BILIN02_ARITY,
+    BILIN02_WITH_STIFFNESS_ARITY,
+    BOUCWEN_DEFAULT_ITERATIONS,
+    BOUCWEN_DEFAULT_TOLERANCE,
+    CONCRETE04_DEFAULT_BETA,
+    CONCRETE04_DEFAULT_ETU,
+    CONCRETE_CM_DEFAULT_GAP_CLOSE,
+    CONCRETE_CM_DEFAULT_MONOTONIC,
+    COULOMB_DEFAULT_METHOD,
+    COULOMB_DEFAULT_NUM_FLIPPED,
+    COULOMB_DEFAULT_OUT_TANGENT,
+    COULOMB_DEFAULT_TOL,
+    DAMPER_DEFAULT_ABS_TOL,
+    DAMPER_DEFAULT_GAP,
+    DAMPER_DEFAULT_MAX_HALF,
+    DAMPER_DEFAULT_METHOD,
+    DAMPER_DEFAULT_REL_TOL,
+    ELASTIC_DEFAULT_VISCOSITY,
+    ELASTIC_MULTILINEAR_DEFAULT_ETA,
+    ELASTIC_PP_DEFAULT_OFFSET,
+    ENT_DEFAULT_A,
+    ENT_DEFAULT_B,
+    GAP_DEFAULT_ETA,
+    HARDENING_DEFAULT_ETA,
+    HERTZDAMP_DEFAULT_EXPONENT,
+    HYSTERETIC_SM_ARITY,
+    IMK_BILIN_ARITY,
+    IMK_PINCHING_ARITY,
+    LIQUEFACTION_MISSING_TAG,
+    MOD_IMK_PINCHING_ARITY,
+    MOD_IMK_PINCHING_WITH_STIFFNESS_ARITY,
+    OIL_DAMPER_DEFAULT_FR,
+    OIL_DAMPER_DEFAULT_P,
+    PINCHING4_ASYMMETRIC_ARITY,
+    PINCHING4_SYMMETRIC_ARITY,
+    PY_SIMPLE_3_DEFAULT_DASHPOT,
+    REINFORCING_STEEL_PACKED_ARITY,
+    REINFORCING_STEEL_REQUIRED_ARITY,
+    SELFCENTERING_DEFAULT_BEAR,
+    SELFCENTERING_DEFAULT_RBEAR,
+    SELFCENTERING_DEFAULT_SLIP,
+    SMOOTH_HYSTERETIC_DEFAULT_BETA,
+    SMOOTH_HYSTERETIC_DEFAULT_GAMMA,
+    SOIL_DEFAULT_DASHPOT,
+    SOIL_DEFAULT_DRAG,
+    STEEL4_PACKED_ARITY,
+    STEELBRB_DEFAULT_TOLERANCE,
+    STEELMPF_DEFAULT_A1,
+    STEELMPF_DEFAULT_A2,
+    STEELMPF_DEFAULT_A3,
+    STEELMPF_DEFAULT_A4,
+    STEEL_MP_DEFAULT_A1,
+    STEEL_MP_DEFAULT_A2,
+    STEEL_MP_DEFAULT_CR1,
+    STEEL_MP_DEFAULT_CR2,
+    STEEL_MP_DEFAULT_R0,
+    VISCOUS_DEFAULT_EXPONENT,
+    append_reinforcing_steel_defaults,
+    bar_slip_unit_code,
+    is_small_direct_uniaxial_kind,
+    lower_bar_slip,
+    lower_bilin02,
+    lower_boucwen,
+    lower_concrete04,
+    lower_concrete06,
+    lower_concrete07,
+    lower_concrete_cm,
+    lower_coulomb_damper,
+    lower_elastic_bilin,
+    lower_elastic_pp,
+    lower_elastic_pp_gap,
+    lower_hardening,
+    lower_hertz,
+    lower_liquefaction,
+    lower_maxwell,
+    lower_multilinear,
+    lower_oil_damper,
+    lower_parameterized_material,
+    lower_py_simple_3,
+    lower_ratchet,
+    lower_reinforcing_steel,
+    lower_sand_cpt,
+    lower_selfcentering,
+    lower_steel02_fatigue,
+    lower_steel_mp,
+    lower_steelbrb,
+    lower_steelmpf,
+    lower_viscoelastic_gap,
+    lower_viscous_damper,
+    normalize_viscous_exponent,
+    pack_hysteretic_values,
+    steel02_fatigue_arity,
+)
 from elements.joint2d_damage import Joint2DDamageDef
 from elements.beam_integration import BeamPointQuadrature
 from std.utils import StaticTuple
@@ -48,7 +144,6 @@ from elements.lysmer_triangle import LysmerTriangleParameters
 from materials.drucker_prager import DruckerPragerDefinition
 from std.collections import Array, List
 from std.pathlib import Path
-from std.memory import ArcPointer
 from std.os import abort
 from std.utils import StaticTuple
 from elements.hinge_radau2d import HingeRadau2d
@@ -73,17 +168,9 @@ from elements.mvlem import MVLEMFiber, MVLEMGeometry
 from json_native import JsonDocument, JsonValueTag
 from solver.run_case.confined_concrete_input import read_confined_concrete
 from materials.uniaxial.core import UniMaterialDef
-from materials.uniaxial.reinforcing_steel import ReinforcingSteelHistory
-from materials.uniaxial.bar_slip import bar_slip_backbone
-from materials.uniaxial.pinching4 import Pinching4History
-from materials.uniaxial.multilinear import StressStrainPoint, elastic_multilinear_response
+from materials.uniaxial.multilinear import StressStrainPoint
 from strut_io import CaseSourceInfo, read_text_native
 from solver.time_series import TimeSeriesInput, find_time_series_input
-from materials.uniaxial.catalogue import (
-    lower_sand_cpt,
-    lower_steel02_fatigue,
-    steel02_fatigue_arity,
-)
 from tag_types import (
     AnalysisAlgorithmTag,
     AnalysisTypeTag,
@@ -566,7 +653,7 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.manzari = None
         self.viscous_coefficient = 0.0
         self.elastic_negative_modulus = None
-        self.viscous_exponent = 1.0
+        self.viscous_exponent = VISCOUS_DEFAULT_EXPONENT
         self.pimy_index = -1
         self.pdmy_index = -1
         self.soil_dimensions = 0
@@ -580,16 +667,16 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.soil_type = 0
         self.soil_ultimate = 0.0
         self.soil_disp50 = 0.0
-        self.soil_drag_or_suction = 0.0
-        self.soil_dashpot = 0.0
+        self.soil_drag_or_suction = SOIL_DEFAULT_DRAG
+        self.soil_dashpot = SOIL_DEFAULT_DASHPOT
         self.K = 0.0
         self.C = 0.0
         self.alpha = 1.0
-        self.LGap = 0.0
-        self.NM = 1.0
-        self.RelTol = 1.0e-6
-        self.AbsTol = 1.0e-10
-        self.MaxHalf = 15.0
+        self.LGap = DAMPER_DEFAULT_GAP
+        self.NM = DAMPER_DEFAULT_METHOD
+        self.RelTol = DAMPER_DEFAULT_REL_TOL
+        self.AbsTol = DAMPER_DEFAULT_ABS_TOL
+        self.MaxHalf = DAMPER_DEFAULT_MAX_HALF
         self.fatigue_dmax = 1.0
         self.fatigue_slope = -0.458
         self.strain_min = -1.0e16
@@ -600,8 +687,8 @@ struct MaterialInput(ImplicitlyCopyable, Movable):
         self.beta1 = 0.0
         self.beta2 = 0.0
         self.gamma = 0.0
-        self.ent_a = 0.0
-        self.ent_b = 1.0
+        self.ent_a = ENT_DEFAULT_A
+        self.ent_b = ENT_DEFAULT_B
         self.parallel_components = None
         self.series_iterations = 1
         self.series_tolerance = 1.0e-10
@@ -2567,112 +2654,55 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
             if i > 0 and strain <= points[i - 1].strain:
                 raise Error(kind + " requires strictly increasing strain points")
             points.append(StressStrainPoint(strain, stress))
-        var definition: UniMaterialDef
         if kind == "ElasticMultiLinear":
-            var segment = 0
-            var response = elastic_multilinear_response(points, segment, 0.0, 0.0)
-            definition = UniMaterialDef(
-                UniMaterialTypeTag.ElasticMultiLinear,
-                response[1],
-                _json_get_float(doc, params, "eta", 0.0),
-                Float64(segment),
-                0.0,
-            )
-        else:
-            if points[0].strain <= 0.0:
-                raise Error("MultiLinear requires a positive first strain point")
-            definition = UniMaterialDef(
-                UniMaterialTypeTag.MultiLinear,
-                points[0].stress / points[0].strain,
-                0.0,
-                0.0,
-                0.0,
-            )
-        definition.points = ArcPointer(points^)
-        return definition^
+            var eta = _json_get_float(doc, params, "eta", ELASTIC_MULTILINEAR_DEFAULT_ETA)
+            return lower_multilinear(kind, points^, eta)
+        if points[0].strain <= 0.0:
+            raise Error("MultiLinear requires a positive first strain point")
+        return lower_multilinear(kind, points^, 0.0)
     if kind == "ElasticPPGap":
         var modulus = _required_material_param(doc, params, "E")
         var yield_stress = _required_material_param(doc, params, "Fy")
         var gap = _required_material_param(doc, params, "gap")
-        var hardening = _json_get_float(doc, params, "eta", 0.0)
-        if modulus == 0.0:
-            if yield_stress == 0.0:
-                raise Error("ElasticPPGap requires nonzero E or Fy")
-            modulus = abs(yield_stress) / 0.002
-        if hardening >= 1.0:
-            hardening = 0.0
-        var definition = UniMaterialDef(
-            UniMaterialTypeTag.ElasticPPGap, modulus, yield_stress, gap, hardening
+        var hardening = _json_get_float(doc, params, "eta", GAP_DEFAULT_ETA)
+        if modulus == 0.0 and yield_stress == 0.0:
+            raise Error("ElasticPPGap requires nonzero E or Fy")
+        return lower_elastic_pp_gap[True](
+            modulus, yield_stress, gap, hardening, _json_get_bool(doc, params, "damage", False)
         )
-        if _json_get_bool(doc, params, "damage", False):
-            definition.p4 = 1.0
-        return definition^
     if kind == "Pinching4":
-        var values = _read_material_values(doc, params, kind, 27, 38)
+        var values = _read_material_values(
+            doc, params, kind, PINCHING4_SYMMETRIC_ARITY, PINCHING4_ASYMMETRIC_ARITY
+        )
         var mode = _json_get_string(doc, params, "damage", "")
         if mode != "cycle" and mode != "energy":
             raise Error("Pinching4 damage must be cycle or energy")
-        var history = Pinching4History(values, mode == "cycle")
-        var definition = UniMaterialDef(
-            UniMaterialTypeTag.Pinching4,
-            history.initial_tangent,
-            1.0 if mode == "cycle" else 0.0,
-            0.0,
-            0.0,
-        )
-        definition.parameters = ArcPointer(values^)
-        return definition^
+        return lower_parameterized_material[UniMaterialTypeTag.Pinching4](values^, mode == "cycle")
     if kind == "ReinforcingSteel":
-        var values = _read_material_values(doc, params, kind, 6, 19)
-        if len(values) == 6:
-            var defaults: List[Float64] = [
-                0.0,
-                0.0,
-                1.0,
-                1.0,
-                0.5,
-                0.0,
-                -4.46,
-                0.0,
-                1.0 / 3.0,
-                18.0,
-                4.0,
-                0.0,
-                0.01,
-            ]
-            for i in range(len(defaults)):
-                values.append(defaults[i])
+        var values = _read_material_values(
+            doc, params, kind, REINFORCING_STEEL_REQUIRED_ARITY, REINFORCING_STEEL_PACKED_ARITY
+        )
+        if len(values) == REINFORCING_STEEL_REQUIRED_ARITY:
+            append_reinforcing_steel_defaults(values)
         if values[6] != 0.0 and values[6] != 1.0 and values[6] != 2.0:
             raise Error("ReinforcingSteel buckling model must be 0, 1 or 2")
         if values[6] == 2.0 and (values[8] < 0.75 or values[8] > 1.0):
             raise Error("ReinforcingSteel -DMBuck alpha must be between 0.75 and 1.0")
-        var history = ReinforcingSteelHistory(values)
-        var definition = UniMaterialDef(
-            UniMaterialTypeTag.ReinforcingSteel,
-            history.natural_modulus,
-            0.0,
-            0.0,
-            0.0,
-        )
-        definition.parameters = ArcPointer(values^)
-        return definition^
+        return lower_reinforcing_steel(values^)
     if kind == "Concrete04":
-        var definition = UniMaterialDef(
-            UniMaterialTypeTag.Concrete04,
-            -abs(_required_material_param(doc, params, "fpc")),
-            -abs(_required_material_param(doc, params, "epsc0")),
-            -abs(_required_material_param(doc, params, "epscu")),
+        return lower_concrete04(
+            _required_material_param(doc, params, "fpc"),
+            _required_material_param(doc, params, "epsc0"),
+            _required_material_param(doc, params, "epscu"),
             _required_material_param(doc, params, "Ec"),
+            _json_get_float(doc, params, "ft", 0.0),
+            _json_get_float(doc, params, "etu", CONCRETE04_DEFAULT_ETU),
+            _json_get_float(doc, params, "beta", CONCRETE04_DEFAULT_BETA),
         )
-        definition.p4 = max(_json_get_float(doc, params, "ft", 0.0), 0.0)
-        definition.p5 = _json_get_float(doc, params, "etu", 0.0)
-        definition.p6 = _json_get_float(doc, params, "beta", 0.1)
-        return definition^
     if kind == "Concrete06":
-        return UniMaterialDef(
-            UniMaterialTypeTag.Concrete06,
-            -abs(_required_material_param(doc, params, "fc")),
-            -abs(_required_material_param(doc, params, "eo")),
+        return lower_concrete06(
+            _required_material_param(doc, params, "fc"),
+            _required_material_param(doc, params, "eo"),
             _required_material_param(doc, params, "r"),
             _required_material_param(doc, params, "k"),
             _required_material_param(doc, params, "alphaC"),
@@ -2680,76 +2710,52 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
             _required_material_param(doc, params, "ecr"),
             _required_material_param(doc, params, "b"),
             _required_material_param(doc, params, "alphaT"),
-            0.0,
-            0.0,
         )
     if kind == "Steel4":
-        var values = _read_material_values(doc, params, kind, 25)
-        var definition = UniMaterialDef(UniMaterialTypeTag.Steel4, values[1], 0.0, 0.0, 0.0)
-        definition.parameters = ArcPointer(values^)
-        return definition^
+        var values = _read_material_values(doc, params, kind, STEEL4_PACKED_ARITY)
+        return lower_parameterized_material[UniMaterialTypeTag.Steel4](values^)
     if kind == "ModIMKPinching":
-        var values = _read_material_values(doc, params, kind, 26, 27)
-        if len(values) == 26:
-            values.append(0.0)
-        var stiffness = values[0] * (1.0 + values[26])
-        var definition = UniMaterialDef(UniMaterialTypeTag.ModIMKPinching, stiffness, 0.0, 0.0, 0.0)
-        definition.parameters = ArcPointer(values^)
-        return definition^
+        var values = _read_material_values(
+            doc, params, kind, MOD_IMK_PINCHING_ARITY, MOD_IMK_PINCHING_WITH_STIFFNESS_ARITY
+        )
+        return lower_parameterized_material[UniMaterialTypeTag.ModIMKPinching](values^)
     if kind == "Bilin02":
-        var values = _read_material_values(doc, params, kind, 23, 24)
-        var parameters = Array[Float64, 24](fill=0.0)
-        for i in range(len(values)):
-            parameters[i] = values[i]
-        var definition = UniMaterialDef(UniMaterialTypeTag.Bilin, parameters)
-        definition.bilin.update_capping_slope = False
-        return definition^
+        var values = _read_material_values(
+            doc, params, kind, BILIN02_ARITY, BILIN02_WITH_STIFFNESS_ARITY
+        )
+        return lower_bilin02(values)
     if kind == "ViscousDamper":
         var exponent = _required_material_param(doc, params, "alpha")
-        return UniMaterialDef(
-            UniMaterialTypeTag.ViscousDamper,
+        return lower_viscous_damper(
             _required_material_param(doc, params, "K"),
             _required_material_param(doc, params, "C"),
-            1.0 if exponent < 0.0 else exponent,
-            _json_get_float(doc, params, "LGap", 0.0),
-            _json_get_float(doc, params, "NM", 1.0),
-            _json_get_float(doc, params, "RelTol", 1.0e-6),
-            _json_get_float(doc, params, "AbsTol", 1.0e-10),
-            _json_get_float(doc, params, "MaxHalf", 15.0),
-            0.0,
-            0.0,
-            0.0,
+            exponent,
+            _json_get_float(doc, params, "LGap", DAMPER_DEFAULT_GAP),
+            _json_get_float(doc, params, "NM", DAMPER_DEFAULT_METHOD),
+            _json_get_float(doc, params, "RelTol", DAMPER_DEFAULT_REL_TOL),
+            _json_get_float(doc, params, "AbsTol", DAMPER_DEFAULT_ABS_TOL),
+            _json_get_float(doc, params, "MaxHalf", DAMPER_DEFAULT_MAX_HALF),
         )
     if kind == "BilinearOilDamper":
-        return UniMaterialDef(
-            UniMaterialTypeTag.BilinearOilDamper,
+        return lower_oil_damper[True](
             _required_material_param(doc, params, "K"),
             _required_material_param(doc, params, "C"),
-            _json_get_float(doc, params, "Fr", 1.0),
-            max(_json_get_float(doc, params, "p", 1.0), 0.0),
-            _json_get_float(doc, params, "LGap", 0.0),
-            _json_get_float(doc, params, "NM", 1.0),
-            _json_get_float(doc, params, "RelTol", 1.0e-6),
-            _json_get_float(doc, params, "AbsTol", 1.0e-10),
-            _json_get_float(doc, params, "MaxHalf", 15.0),
-            0.0,
-            0.0,
+            _json_get_float(doc, params, "Fr", OIL_DAMPER_DEFAULT_FR),
+            _json_get_float(doc, params, "p", OIL_DAMPER_DEFAULT_P),
+            _json_get_float(doc, params, "LGap", DAMPER_DEFAULT_GAP),
+            _json_get_float(doc, params, "NM", DAMPER_DEFAULT_METHOD),
+            _json_get_float(doc, params, "RelTol", DAMPER_DEFAULT_REL_TOL),
+            _json_get_float(doc, params, "AbsTol", DAMPER_DEFAULT_ABS_TOL),
+            _json_get_float(doc, params, "MaxHalf", DAMPER_DEFAULT_MAX_HALF),
         )
     if kind == "Maxwell" or kind == "MaxwellMaterial":
         var exponent = _required_material_param(doc, params, "alpha")
-        return UniMaterialDef(
-            UniMaterialTypeTag.Maxwell,
+        return lower_maxwell(
             _required_material_param(doc, params, "K"),
             _required_material_param(doc, params, "C"),
-            1.0 if exponent < 0.0 else exponent,
+            exponent,
             _required_material_param(doc, params, "L"),
-            1.0 if _json_get_bool(doc, params, "returnD", False) else 0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
+            _json_get_bool(doc, params, "returnD", False),
         )
     if kind == "TzSandCPT":
         var values: List[Float64] = [
@@ -2776,71 +2782,53 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
         return lower_sand_cpt(kind, values)
     if kind == "PyLiq1" or kind == "TzLiq1":
         var is_py = kind == "PyLiq1"
-        return UniMaterialDef(
-            UniMaterialTypeTag.PyLiq1 if is_py else UniMaterialTypeTag.TzLiq1,
+        return lower_liquefaction(
+            is_py,
             _required_material_param(doc, params, "soilType" if is_py else "tzType"),
             _required_material_param(doc, params, "pult" if is_py else "tult"),
             _required_material_param(doc, params, "y50" if is_py else "z50"),
             _required_material_param(doc, params, "Cd") if is_py else 0.0,
             _required_material_param(doc, params, "c"),
             _required_material_param(doc, params, "pRes") if is_py else 0.0,
-            Float64(_json_get_int(doc, params, "solidElem1", -1)),
-            Float64(_json_get_int(doc, params, "solidElem2", -1)),
-            Float64(_json_get_int(doc, params, "timeSeries", -1)),
-            0.0,
-            0.0,
+            Float64(_json_get_int(doc, params, "solidElem1", LIQUEFACTION_MISSING_TAG)),
+            Float64(_json_get_int(doc, params, "solidElem2", LIQUEFACTION_MISSING_TAG)),
+            Float64(_json_get_int(doc, params, "timeSeries", LIQUEFACTION_MISSING_TAG)),
         )
     if kind == "PySimple3":
-        return UniMaterialDef(
-            UniMaterialTypeTag.PySimple3,
+        return lower_py_simple_3(
             _required_material_param(doc, params, "pult"),
             _required_material_param(doc, params, "pyield"),
             _required_material_param(doc, params, "ke"),
             _required_material_param(doc, params, "C"),
-            _json_get_float(doc, params, "dashpot", 0.0),
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
+            _json_get_float(doc, params, "dashpot", PY_SIMPLE_3_DEFAULT_DASHPOT),
         )
     if kind == "Hertzdamp" or kind == "HertzDamp":
-        return UniMaterialDef(
-            UniMaterialTypeTag.Hertzdamp,
+        return lower_hertz(
             _required_material_param(doc, params, "Kh"),
             _required_material_param(doc, params, "xiNorm"),
-            -abs(_required_material_param(doc, params, "gap")),
-            _json_get_float(doc, params, "n", 1.5),
+            _required_material_param(doc, params, "gap"),
+            _json_get_float(doc, params, "n", HERTZDAMP_DEFAULT_EXPONENT),
         )
     if kind == "CoulombDamper":
-        var method = _json_get_int(doc, params, "method", 1)
+        var method = _json_get_int(doc, params, "method", COULOMB_DEFAULT_METHOD)
         if method < 1 or method > 3:
             raise Error("CoulombDamper method must be 1, 2, or 3")
-        return UniMaterialDef(
-            UniMaterialTypeTag.CoulombDamper,
+        return lower_coulomb_damper(
             _required_material_param(doc, params, "Tangent"),
             _required_material_param(doc, params, "FrictionForce"),
-            _json_get_float(doc, params, "tol", 1.0e-6),
-            _json_get_float(doc, params, "dampOutTangent", 1.0),
+            _json_get_float(doc, params, "tol", COULOMB_DEFAULT_TOL),
+            _json_get_float(doc, params, "dampOutTangent", COULOMB_DEFAULT_OUT_TANGENT),
             Float64(method),
-            Float64(_json_get_int(doc, params, "numFlipped", 2)),
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
+            Float64(_json_get_int(doc, params, "numFlipped", COULOMB_DEFAULT_NUM_FLIPPED)),
         )
     if kind == "ViscoelasticGap":
-        return UniMaterialDef(
-            UniMaterialTypeTag.ViscoelasticGap,
+        return lower_viscoelastic_gap(
             _required_material_param(doc, params, "K"),
             _required_material_param(doc, params, "C"),
-            -abs(_required_material_param(doc, params, "gap")),
-            0.0,
+            _required_material_param(doc, params, "gap"),
         )
     if kind == "BarSlip":
-        var inputs = _read_material_values(doc, params, kind, 10)
+        var inputs = _read_material_values(doc, params, kind, BAR_SLIP_ARITY)
         var bond = _json_get_string(doc, params, "bond", "")
         if bond != "strong" and bond != "weak":
             raise Error("BarSlip bond must be strong or weak")
@@ -2848,7 +2836,7 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
         if location != "beamtop" and location != "beambottom" and location != "column":
             raise Error("BarSlip location must be beamtop, beambottom, or column")
         var damage = _json_get_string(doc, params, "damage", "damage1")
-        var damage_mode = 1
+        var damage_mode = BAR_SLIP_DEFAULT_DAMAGE
         if damage == "nodamage":
             damage_mode = 0
         elif damage == "damage2":
@@ -2856,28 +2844,14 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
         elif damage != "damage1":
             raise Error("Unknown BarSlip damage mode")
         var unit = _json_get_string(doc, params, "unit", "")
-        var units: List[String] = ["", "mpa", "psi", "pa", "psf", "ksi", "ksf"]
-        var unit_code = -1
-        for i in range(len(units)):
-            if units[i] == unit:
-                unit_code = i
-                break
+        var unit_code = bar_slip_unit_code(unit)
         if unit_code < 0:
             raise Error("Unknown BarSlip unit")
-        if unit_code == 0 and _json_has_key(doc, params, "damage"):
+        if unit_code == BAR_SLIP_DEFAULT_UNIT and _json_has_key(doc, params, "damage"):
             raise Error("BarSlip requires explicit units with a damage option")
-        var values = bar_slip_backbone(
-            inputs, bond == "weak", location == "column", damage_mode, unit_code
-        )
-        var history = Pinching4History(values, False, damage_mode)
-        var definition = UniMaterialDef(
-            UniMaterialTypeTag.BarSlip, history.initial_tangent, 0.0, Float64(damage_mode), 0.0
-        )
-        definition.parameters = ArcPointer(values^)
-        return definition^
+        return lower_bar_slip(inputs, bond == "weak", location == "column", damage_mode, unit_code)
     if kind == "Concrete07":
-        return UniMaterialDef(
-            UniMaterialTypeTag.Concrete07,
+        return lower_concrete07(
             _required_material_param(doc, params, "fpc"),
             _required_material_param(doc, params, "epsc0"),
             _required_material_param(doc, params, "Ec"),
@@ -2886,9 +2860,6 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
             _required_material_param(doc, params, "xcrp"),
             _required_material_param(doc, params, "xcrn"),
             _required_material_param(doc, params, "r"),
-            0.0,
-            0.0,
-            0.0,
         )
     if kind == "ConfinedConcrete01":
         return read_confined_concrete(doc, params)
@@ -2900,8 +2871,7 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
         var values = _read_material_values(doc, params, kind, count)
         return lower_steel02_fatigue(values)
     if kind == "SteelBRB":
-        return UniMaterialDef(
-            UniMaterialTypeTag.SteelBRB,
+        return lower_steelbrb(
             _required_material_param(doc, params, "E"),
             _required_material_param(doc, params, "sigmaY0"),
             _required_material_param(doc, params, "sigmaY_T"),
@@ -2912,26 +2882,21 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
             _required_material_param(doc, params, "alpha_C"),
             _required_material_param(doc, params, "beta_C"),
             _required_material_param(doc, params, "delta_C"),
-            _json_get_float(doc, params, "Tol", 1.0e-14),
+            _json_get_float(doc, params, "Tol", STEELBRB_DEFAULT_TOLERANCE),
         )
     if kind == "SteelMP":
-        return UniMaterialDef(
-            UniMaterialTypeTag.SteelMP,
+        return lower_steel_mp(
             _required_material_param(doc, params, "Fy"),
             _required_material_param(doc, params, "E0"),
             _required_material_param(doc, params, "b"),
-            _json_get_float(doc, params, "R0", 20.0),
-            _json_get_float(doc, params, "cR1", 18.5),
-            _json_get_float(doc, params, "cR2", 0.15),
-            _json_get_float(doc, params, "a1", 0.0),
-            _json_get_float(doc, params, "a2", 0.0),
-            0.0,
-            0.0,
-            0.0,
+            _json_get_float(doc, params, "R0", STEEL_MP_DEFAULT_R0),
+            _json_get_float(doc, params, "cR1", STEEL_MP_DEFAULT_CR1),
+            _json_get_float(doc, params, "cR2", STEEL_MP_DEFAULT_CR2),
+            _json_get_float(doc, params, "a1", STEEL_MP_DEFAULT_A1),
+            _json_get_float(doc, params, "a2", STEEL_MP_DEFAULT_A2),
         )
     if kind == "BoucWen":
-        return UniMaterialDef(
-            UniMaterialTypeTag.BoucWen,
+        return lower_boucwen(
             _required_material_param(doc, params, "alpha"),
             _required_material_param(doc, params, "k0"),
             _required_material_param(doc, params, "n"),
@@ -2941,41 +2906,28 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
             _required_material_param(doc, params, "deltaA"),
             _required_material_param(doc, params, "deltaNu"),
             _required_material_param(doc, params, "deltaEta"),
-            _json_get_float(doc, params, "tolerance", 1.0e-8),
-            Float64(_json_get_int(doc, params, "maxIterations", 20)),
+            _json_get_float(doc, params, "tolerance", BOUCWEN_DEFAULT_TOLERANCE),
+            Float64(_json_get_int(doc, params, "maxIterations", BOUCWEN_DEFAULT_ITERATIONS)),
         )
     if kind == "SelfCentering":
-        return UniMaterialDef(
-            UniMaterialTypeTag.SelfCentering,
+        return lower_selfcentering(
             _required_material_param(doc, params, "k1"),
             _required_material_param(doc, params, "k2"),
             _required_material_param(doc, params, "ActF"),
             _required_material_param(doc, params, "beta"),
-            _json_get_float(doc, params, "SlipDef", 0.0),
-            _json_get_float(doc, params, "BearDef", 0.0),
-            _json_get_float(doc, params, "rBear", 0.0),
-            0.0,
-            0.0,
-            0.0,
-            0.0,
+            _json_get_float(doc, params, "SlipDef", SELFCENTERING_DEFAULT_SLIP),
+            _json_get_float(doc, params, "BearDef", SELFCENTERING_DEFAULT_BEAR),
+            _json_get_float(doc, params, "rBear", SELFCENTERING_DEFAULT_RBEAR),
         )
     if kind == "HystereticSM":
-        var values = _read_material_values(doc, params, kind, 37)
-        var definition = UniMaterialDef(
-            UniMaterialTypeTag.HystereticSM, values[0] / values[1], 0.0, 0.0, 0.0
-        )
-        definition.parameters = ArcPointer(values^)
-        return definition^
+        var values = _read_material_values(doc, params, kind, HYSTERETIC_SM_ARITY)
+        return lower_parameterized_material[UniMaterialTypeTag.HystereticSM](values^)
     if kind == "IMKBilin":
-        var values = _read_material_values(doc, params, kind, 21)
-        var definition = UniMaterialDef(UniMaterialTypeTag.IMKBilin, values[0], 0.0, 0.0, 0.0)
-        definition.parameters = ArcPointer(values^)
-        return definition^
+        var values = _read_material_values(doc, params, kind, IMK_BILIN_ARITY)
+        return lower_parameterized_material[UniMaterialTypeTag.IMKBilin](values^)
     if kind == "IMKPinching":
-        var values = _read_material_values(doc, params, kind, 25)
-        var definition = UniMaterialDef(UniMaterialTypeTag.IMKPinching, values[0], 0.0, 0.0, 0.0)
-        definition.parameters = ArcPointer(values^)
-        return definition^
+        var values = _read_material_values(doc, params, kind, IMK_PINCHING_ARITY)
+        return lower_parameterized_material[UniMaterialTypeTag.IMKPinching](values^)
     if kind == "Hardening":
         var modulus = _required_material_param(doc, params, "E")
         var yield_stress = _required_material_param(doc, params, "sigmaY")
@@ -2983,26 +2935,28 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
         var kinematic = _required_material_param(doc, params, "Hkin")
         if modulus <= 0.0 or modulus + isotropic + kinematic == 0.0:
             raise Error("Hardening requires E > 0 and a nonzero return mapping denominator")
-        var definition = UniMaterialDef(
-            UniMaterialTypeTag.Hardening, modulus, yield_stress, isotropic, kinematic
+        return lower_hardening(
+            modulus,
+            yield_stress,
+            isotropic,
+            kinematic,
+            _json_get_float(doc, params, "eta", HARDENING_DEFAULT_ETA),
         )
-        definition.p4 = _json_get_float(doc, params, "eta", 0.0)
-        return definition^
     if kind == "ElasticPP":
         var E = _required_material_param(doc, params, "E")
-        var positive = abs(_required_material_param(doc, params, "epsyP"))
-        var negative = -abs(_json_get_float(doc, params, "epsyN", -positive))
-        var offset = _json_get_float(doc, params, "eps0", 0.0)
+        var positive = _required_material_param(doc, params, "epsyP")
+        var negative = _json_get_float(doc, params, "epsyN", positive)
+        var offset = _json_get_float(doc, params, "eps0", ELASTIC_PP_DEFAULT_OFFSET)
         if E <= 0.0:
             raise Error("ElasticPP E must be positive")
-        return UniMaterialDef(UniMaterialTypeTag.ElasticPP, E, positive, negative, offset)
+        return lower_elastic_pp(E, positive, negative, offset)
     if kind == "ElasticBilin":
         var first = _required_material_param(doc, params, "E1P")
         var second = _required_material_param(doc, params, "E2P")
-        var breakpoint = abs(_required_material_param(doc, params, "eps2P"))
+        var breakpoint = _required_material_param(doc, params, "eps2P")
         var negative_first = first
         var negative_second = second
-        var negative_breakpoint = -breakpoint
+        var negative_breakpoint = breakpoint
         if (
             _json_has_key(doc, params, "E1N")
             or _json_has_key(doc, params, "E2N")
@@ -3010,20 +2964,14 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
         ):
             negative_first = _required_material_param(doc, params, "E1N")
             negative_second = _required_material_param(doc, params, "E2N")
-            negative_breakpoint = -abs(_required_material_param(doc, params, "eps2N"))
-        return UniMaterialDef(
-            UniMaterialTypeTag.ElasticBilin,
+            negative_breakpoint = _required_material_param(doc, params, "eps2N")
+        return lower_elastic_bilin(
             first,
             second,
             breakpoint,
             negative_first,
             negative_second,
             negative_breakpoint,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
         )
     var E = _required_material_param(doc, params, "E")
     var travel = _required_material_param(doc, params, "freeTravel")
@@ -3031,17 +2979,20 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
     var mode = _required_material_param(doc, params, "RatType")
     if E <= 0.0 or (mode == 1.0 and travel <= 0.0):
         raise Error("Ratchet requires positive stiffness and positive travel in discrete mode")
-    return UniMaterialDef(UniMaterialTypeTag.Ratchet, E, travel, initial, mode)
+    return lower_ratchet(E, travel, initial, mode)
 
 
 def read_wall_material_def(doc: JsonDocument, params: Int, kind: String) raises -> UniMaterialDef:
     if kind == "ConcreteCM":
-        var gap_close = _json_get_float(doc, params, "gap_close", 0.0)
-        var monotonic = _json_get_float(doc, params, "monotonic", 0.0)
+        var gap_close = _json_get_float(
+            doc, params, "gap_close", Float64(CONCRETE_CM_DEFAULT_GAP_CLOSE)
+        )
+        var monotonic = _json_get_float(
+            doc, params, "monotonic", Float64(CONCRETE_CM_DEFAULT_MONOTONIC)
+        )
         if (gap_close != 0.0 and gap_close != 1.0) or (monotonic != 0.0 and monotonic != 1.0):
             abort("ConcreteCM gap_close and monotonic must be 0 or 1")
-        return UniMaterialDef(
-            UniMaterialTypeTag.ConcreteCM,
+        return lower_concrete_cm(
             _required_material_param(doc, params, "fpcc"),
             _required_material_param(doc, params, "epcc"),
             _required_material_param(doc, params, "Ec"),
@@ -3054,8 +3005,7 @@ def read_wall_material_def(doc: JsonDocument, params: Int, kind: String) raises 
             gap_close,
             monotonic,
         )
-    return UniMaterialDef(
-        UniMaterialTypeTag.SteelMPF,
+    return lower_steelmpf(
         _required_material_param(doc, params, "fyp"),
         _required_material_param(doc, params, "fyn"),
         _required_material_param(doc, params, "E0"),
@@ -3064,10 +3014,10 @@ def read_wall_material_def(doc: JsonDocument, params: Int, kind: String) raises 
         _required_material_param(doc, params, "R0"),
         _required_material_param(doc, params, "cR1"),
         _required_material_param(doc, params, "cR2"),
-        _json_get_float(doc, params, "a1", 0.0),
-        _json_get_float(doc, params, "a2", 1.0),
-        _json_get_float(doc, params, "a3", 0.0),
-        _json_get_float(doc, params, "a4", 1.0),
+        _json_get_float(doc, params, "a1", STEELMPF_DEFAULT_A1),
+        _json_get_float(doc, params, "a2", STEELMPF_DEFAULT_A2),
+        _json_get_float(doc, params, "a3", STEELMPF_DEFAULT_A3),
+        _json_get_float(doc, params, "a4", STEELMPF_DEFAULT_A4),
     )
 
 
@@ -5050,8 +5000,8 @@ def parse_case_input_native_from_source(
                 parsed.viscous_coefficient = _json_number_value(
                     doc, _json_require_key(doc, params, "C"), "Viscous C"
                 )
-                var exponent = _json_get_float(doc, params, "alpha", 1.0)
-                parsed.viscous_exponent = exponent if exponent >= 0.0 else 1.0
+                var exponent = _json_get_float(doc, params, "alpha", VISCOUS_DEFAULT_EXPONENT)
+                parsed.viscous_exponent = normalize_viscous_exponent(exponent)
                 case_input.materials.append(parsed^)
                 continue
             if parsed.type == "ContactMaterial2D":
@@ -5194,22 +5144,10 @@ def parse_case_input_native_from_source(
                         raise Error(parsed.type + " expects 23 or 24 parameters")
                 elif count != 12 and count != 13 and count != 16 and count != 17:
                     raise Error("Hysteretic expects 12, 13, 16 or 17 parameters")
+                var ordered = List[Float64](capacity=count)
                 for p in range(count):
-                    var value = _json_number_value(doc, doc.array_item(values, p), parsed.type)
-                    if parsed.type == "Hysteretic" and count <= 13:
-                        # Insert the collinear midpoint used by the two-point constructor.
-                        var index = p if p < 2 else p + 2 if p < 6 else p + 4
-                        parsed.uniaxial_values[index] = value
-                    else:
-                        parsed.uniaxial_values[p] = value
-                if parsed.type == "Hysteretic" and count <= 13:
-                    for p in range(2):
-                        parsed.uniaxial_values[2 + p] = 0.5 * (
-                            parsed.uniaxial_values[p] + parsed.uniaxial_values[4 + p]
-                        )
-                        parsed.uniaxial_values[8 + p] = 0.5 * (
-                            parsed.uniaxial_values[6 + p] + parsed.uniaxial_values[10 + p]
-                        )
+                    ordered.append(_json_number_value(doc, doc.array_item(values, p), parsed.type))
+                parsed.uniaxial_values = pack_hysteretic_values(parsed.type, ordered)
                 case_input.materials.append(parsed^)
                 continue
             if is_small_direct_uniaxial_kind(parsed.type):
@@ -5256,17 +5194,27 @@ def parse_case_input_native_from_source(
                 parsed.kb = _json_get_float(doc, params, "kb", 0.0)
                 parsed.fbar = _json_get_float(doc, params, "fbar", 0.0)
                 if parsed.type == "HystereticSmooth":
-                    parsed.beta1 = _json_get_float(doc, params, "beta", 0.0)
+                    parsed.beta1 = _json_get_float(
+                        doc, params, "beta", SMOOTH_HYSTERETIC_DEFAULT_BETA
+                    )
                 else:
-                    parsed.beta1 = _json_get_float(doc, params, "beta1", 0.0)
-                    parsed.beta2 = _json_get_float(doc, params, "beta2", 0.0)
-                    parsed.gamma = _json_get_float(doc, params, "gamma", 0.0)
+                    parsed.beta1 = _json_get_float(
+                        doc, params, "beta1", SMOOTH_HYSTERETIC_DEFAULT_BETA
+                    )
+                    parsed.beta2 = _json_get_float(
+                        doc, params, "beta2", SMOOTH_HYSTERETIC_DEFAULT_BETA
+                    )
+                    parsed.gamma = _json_get_float(
+                        doc, params, "gamma", SMOOTH_HYSTERETIC_DEFAULT_GAMMA
+                    )
                 case_input.materials.append(parsed^)
                 continue
             if _json_has_key(doc, params, "E"):
                 parsed.E = _json_get_float(doc, params, "E", 0.0)
             if parsed.type == "Elastic":
-                parsed.viscous_coefficient = _json_get_float(doc, params, "eta", 0.0)
+                parsed.viscous_coefficient = _json_get_float(
+                    doc, params, "eta", ELASTIC_DEFAULT_VISCOSITY
+                )
                 if _json_has_key(doc, params, "Eneg"):
                     parsed.elastic_negative_modulus = _json_get_float(doc, params, "Eneg", parsed.E)
             if parsed.type == "ASDConcrete3D":
@@ -5399,19 +5347,21 @@ def parse_case_input_native_from_source(
                 parsed.soil_type = _json_get_int(doc, params, "soilType", 0)
                 parsed.soil_ultimate = _json_get_float(doc, params, "pult", 0.0)
                 parsed.soil_disp50 = _json_get_float(doc, params, "y50", 0.0)
-                parsed.soil_drag_or_suction = _json_get_float(doc, params, "Cd", 0.0)
-                parsed.soil_dashpot = _json_get_float(doc, params, "c", 0.0)
+                parsed.soil_drag_or_suction = _json_get_float(doc, params, "Cd", SOIL_DEFAULT_DRAG)
+                parsed.soil_dashpot = _json_get_float(doc, params, "c", SOIL_DEFAULT_DASHPOT)
             elif parsed.type == "TzSimple1":
                 parsed.soil_type = _json_get_int(doc, params, "tzType", 0)
                 parsed.soil_ultimate = _json_get_float(doc, params, "tult", 0.0)
                 parsed.soil_disp50 = _json_get_float(doc, params, "z50", 0.0)
-                parsed.soil_dashpot = _json_get_float(doc, params, "c", 0.0)
+                parsed.soil_dashpot = _json_get_float(doc, params, "c", SOIL_DEFAULT_DASHPOT)
             elif parsed.type == "QzSimple1":
                 parsed.soil_type = _json_get_int(doc, params, "qzType", 0)
                 parsed.soil_ultimate = _json_get_float(doc, params, "qult", 0.0)
                 parsed.soil_disp50 = _json_get_float(doc, params, "z50", 0.0)
-                parsed.soil_drag_or_suction = _json_get_float(doc, params, "suction", 0.0)
-                parsed.soil_dashpot = _json_get_float(doc, params, "c", 0.0)
+                parsed.soil_drag_or_suction = _json_get_float(
+                    doc, params, "suction", SOIL_DEFAULT_DRAG
+                )
+                parsed.soil_dashpot = _json_get_float(doc, params, "c", SOIL_DEFAULT_DASHPOT)
             if _json_has_key(doc, params, "Fy"):
                 parsed.Fy = _json_get_float(doc, params, "Fy", 0.0)
             if _json_has_key(doc, params, "E0"):
@@ -5478,15 +5428,15 @@ def parse_case_input_native_from_source(
             elif _json_has_key(doc, params, "Alpha"):
                 parsed.alpha = _json_get_float(doc, params, "Alpha", 1.0)
             if _json_has_key(doc, params, "LGap"):
-                parsed.LGap = _json_get_float(doc, params, "LGap", 0.0)
+                parsed.LGap = _json_get_float(doc, params, "LGap", DAMPER_DEFAULT_GAP)
             if _json_has_key(doc, params, "NM"):
-                parsed.NM = _json_get_float(doc, params, "NM", 1.0)
+                parsed.NM = _json_get_float(doc, params, "NM", DAMPER_DEFAULT_METHOD)
             if _json_has_key(doc, params, "RelTol"):
-                parsed.RelTol = _json_get_float(doc, params, "RelTol", 1.0e-6)
+                parsed.RelTol = _json_get_float(doc, params, "RelTol", DAMPER_DEFAULT_REL_TOL)
             if _json_has_key(doc, params, "AbsTol"):
-                parsed.AbsTol = _json_get_float(doc, params, "AbsTol", 1.0e-10)
+                parsed.AbsTol = _json_get_float(doc, params, "AbsTol", DAMPER_DEFAULT_ABS_TOL)
             if _json_has_key(doc, params, "MaxHalf"):
-                parsed.MaxHalf = _json_get_float(doc, params, "MaxHalf", 15.0)
+                parsed.MaxHalf = _json_get_float(doc, params, "MaxHalf", DAMPER_DEFAULT_MAX_HALF)
             if parsed.type == "Fatigue":
                 parsed.E0 = _json_get_float(doc, params, "E0", 0.191)
                 parsed.fatigue_dmax = _json_get_float(doc, params, "Dmax", 1.0)
@@ -5497,8 +5447,8 @@ def parse_case_input_native_from_source(
                 parsed.strain_min = _json_get_float(doc, params, "min", -1.0e16)
                 parsed.strain_max = _json_get_float(doc, params, "max", 1.0e16)
             if parsed.type == "ENT":
-                parsed.ent_a = _json_get_float(doc, params, "a", 0.0)
-                parsed.ent_b = _json_get_float(doc, params, "b", 1.0)
+                parsed.ent_a = _json_get_float(doc, params, "a", ENT_DEFAULT_A)
+                parsed.ent_b = _json_get_float(doc, params, "b", ENT_DEFAULT_B)
             elif parsed.type == "Parallel" or parsed.type == "Series":
                 var children = _json_key(doc, params, "materials")
                 var child_count = _json_expect_array_len(doc, children, parsed.type + " materials")

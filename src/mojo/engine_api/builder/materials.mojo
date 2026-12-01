@@ -1,19 +1,62 @@
-from materials.uniaxial.confined_concrete01 import (
-    ConfinedConcreteParameters,
-    ConfinedTransverseSteel,
-    confined_concrete_envelope,
-)
 from materials.uniaxial.catalogue import (
+    BAR_SLIP_ARITY,
+    BILIN02_ARITY,
+    BILIN02_WITH_STIFFNESS_ARITY,
+    CONCRETE04_DEFAULT_BETA,
+    CONCRETE04_DEFAULT_ETU,
+    ELASTIC_DEFAULT_VISCOSITY,
+    ENT_DEFAULT_A,
+    ENT_DEFAULT_B,
+    HYSTERETIC_SM_ARITY,
+    IMK_BILIN_ARITY,
+    IMK_PINCHING_ARITY,
+    MOD_IMK_PINCHING_ARITY,
+    MOD_IMK_PINCHING_WITH_STIFFNESS_ARITY,
+    PINCHING4_ASYMMETRIC_ARITY,
+    PINCHING4_SYMMETRIC_ARITY,
+    REINFORCING_STEEL_PACKED_ARITY,
+    SELFCENTERING_DEFAULT_BEAR,
+    SELFCENTERING_DEFAULT_RBEAR,
+    SELFCENTERING_DEFAULT_SLIP,
+    SOIL_DEFAULT_DASHPOT,
+    SOIL_DEFAULT_DRAG,
+    STEEL4_PACKED_ARITY,
+    STEELMPF_DEFAULT_A1,
+    STEELMPF_DEFAULT_A2,
+    STEELMPF_DEFAULT_A3,
+    STEELMPF_DEFAULT_A4,
+    lower_bar_slip,
+    lower_bilin02,
+    lower_boucwen,
+    lower_concrete04,
+    lower_concrete06,
+    lower_concrete_cm,
+    lower_confined_concrete,
+    lower_elastic_bilin,
+    lower_elastic_pp,
+    lower_elastic_pp_gap,
+    lower_hardening,
+    lower_hysteretic_sm_envelopes,
+    lower_maxwell,
+    lower_multilinear,
+    lower_parameterized_material,
+    lower_ratchet,
+    lower_reinforcing_steel,
     lower_sand_cpt,
+    lower_selfcentering,
     lower_steel02_fatigue,
+    lower_steel_mp,
+    lower_steelmpf,
+    normalize_viscous_exponent,
+    pack_hysteretic_values,
     sand_cpt_arity,
     steel02_fatigue_arity,
 )
-from std.memory import ArcPointer
-from materials.uniaxial.pinching4 import Pinching4History
-from materials.uniaxial.bar_slip import bar_slip_backbone
-from materials.uniaxial.reinforcing_steel import ReinforcingSteelHistory
-from materials.uniaxial.multilinear import StressStrainPoint, elastic_multilinear_response
+from materials.uniaxial.confined_concrete01 import (
+    ConfinedConcreteParameters,
+    ConfinedTransverseSteel,
+)
+from materials.uniaxial.multilinear import StressStrainPoint
 from std.math import isfinite
 from solver.run_case.input_types import MaterialInput, ParallelComponentInput
 from materials.uniaxial.core import UniMaterialDef
@@ -25,7 +68,7 @@ def add_elastic_material(
     mut self: CaseBuilder,
     tag: Int,
     modulus: Float64,
-    viscosity: Float64 = 0.0,
+    viscosity: Float64 = ELASTIC_DEFAULT_VISCOSITY,
     negative_modulus: Optional[Float64] = None,
 ) raises:
     var material = MaterialInput()
@@ -50,9 +93,7 @@ def add_elastic_pp_material(
     material.id = tag
     material.type = "ElasticPP"
     material.E = modulus
-    material.direct_uniaxial_def = UniMaterialDef(
-        UniMaterialTypeTag.ElasticPP, modulus, abs(positive), -abs(negative), offset
-    )
+    material.direct_uniaxial_def = lower_elastic_pp(modulus, positive, negative, offset)
     add_material(self, material)
 
 
@@ -76,8 +117,8 @@ def add_ent(
     mut self: CaseBuilder,
     tag: Int,
     E: Float64,
-    ent_a: Float64 = 0.0,
-    ent_b: Float64 = 1.0,
+    ent_a: Float64 = ENT_DEFAULT_A,
+    ent_b: Float64 = ENT_DEFAULT_B,
     has_b: Bool = False,
 ) raises:
     var material = MaterialInput()
@@ -189,8 +230,8 @@ def add_soil_spring(
     soil_type: Int,
     soil_ultimate: Float64,
     soil_disp50: Float64,
-    soil_drag_or_suction: Float64 = 0.0,
-    soil_dashpot: Float64 = 0.0,
+    soil_drag_or_suction: Float64 = SOIL_DEFAULT_DRAG,
+    soil_dashpot: Float64 = SOIL_DEFAULT_DASHPOT,
 ) raises:
     var material = MaterialInput()
     material.id = tag
@@ -208,7 +249,7 @@ def add_viscous(mut self: CaseBuilder, tag: Int, coefficient: Float64, alpha: Fl
     material.id = tag
     material.type = "Viscous"
     material.viscous_coefficient = coefficient
-    material.viscous_exponent = alpha if alpha >= 0 else 1.0
+    material.viscous_exponent = normalize_viscous_exponent(alpha)
     add_material(self, material)
 
 
@@ -275,14 +316,8 @@ def add_bar_slip(
     damage: Int,
     unit: Int,
 ) raises:
-    require_builder(len(inputs) == 10)
-    var values = bar_slip_backbone(inputs, weak, column, damage, unit)
-    var history = Pinching4History(values, False, damage)
-    var definition = UniMaterialDef(
-        UniMaterialTypeTag.BarSlip, history.initial_tangent, 0.0, Float64(damage), 0.0
-    )
-    definition.parameters = ArcPointer(values^)
-    add_direct_uniaxial(self, tag, "BarSlip", definition^)
+    require_builder(len(inputs) == BAR_SLIP_ARITY)
+    add_direct_uniaxial(self, tag, "BarSlip", lower_bar_slip(inputs, weak, column, damage, unit))
 
 
 def add_hardening(
@@ -299,10 +334,7 @@ def add_hardening(
     material.type = "Hardening"
     require_builder(E > 0 and E + isotropic + kinematic != 0)
     material.E = E
-    material.direct_uniaxial_def = UniMaterialDef(
-        UniMaterialTypeTag.Hardening, E, yield_stress, isotropic, kinematic
-    )
-    material.direct_uniaxial_def.p4 = eta
+    material.direct_uniaxial_def = lower_hardening(E, yield_stress, isotropic, kinematic, eta)
     add_material(self, material)
 
 
@@ -321,11 +353,7 @@ def add_gap(
     require_builder(E != 0 or Fy != 0)
     material.E = E
     material.Fy = Fy
-    var modulus = E if E != 0 else abs(Fy) / 0.002
-    material.direct_uniaxial_def = UniMaterialDef(
-        UniMaterialTypeTag.ElasticPPGap, modulus, Fy, gap, eta if eta < 1 else 0.0
-    )
-    material.direct_uniaxial_def.p4 = 1.0 if damage else 0.0
+    material.direct_uniaxial_def = lower_elastic_pp_gap[False](E, Fy, gap, eta, damage)
     add_material(self, material)
 
 
@@ -342,19 +370,13 @@ def add_elastic_bilin(
     var material = MaterialInput()
     material.id = tag
     material.type = "ElasticBilin"
-    material.direct_uniaxial_def = UniMaterialDef(
-        UniMaterialTypeTag.ElasticBilin,
+    material.direct_uniaxial_def = lower_elastic_bilin(
         first,
         second,
-        abs(breakpoint),
+        breakpoint,
         negative_first,
         negative_second,
-        -abs(negative_breakpoint),
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
+        negative_breakpoint,
     )
     add_material(self, material)
 
@@ -367,9 +389,7 @@ def add_ratchet(
     material.type = "Ratchet"
     require_builder(E > 0 and (mode != 1 or travel > 0))
     material.E = E
-    material.direct_uniaxial_def = UniMaterialDef(
-        UniMaterialTypeTag.Ratchet, E, travel, initial, Float64(mode)
-    )
+    material.direct_uniaxial_def = lower_ratchet(E, travel, initial, Float64(mode))
     add_material(self, material)
 
 
@@ -381,8 +401,8 @@ def add_concrete04(
     epscu: Float64,
     Ec: Float64,
     ft: Optional[Float64] = None,
-    etu: Float64 = 0.0,
-    beta: Float64 = 0.1,
+    etu: Float64 = CONCRETE04_DEFAULT_ETU,
+    beta: Float64 = CONCRETE04_DEFAULT_BETA,
 ) raises:
     var material = MaterialInput()
     material.id = tag
@@ -392,12 +412,7 @@ def add_concrete04(
     material.epscu = epscu
     material.has_ft = Bool(ft)
     material.ft = ft.value() if ft else 0.0
-    material.direct_uniaxial_def = UniMaterialDef(
-        UniMaterialTypeTag.Concrete04, -abs(fpc), -abs(epsc0), -abs(epscu), Ec
-    )
-    material.direct_uniaxial_def.p4 = max(material.ft, 0.0)
-    material.direct_uniaxial_def.p5 = etu
-    material.direct_uniaxial_def.p6 = beta
+    material.direct_uniaxial_def = lower_concrete04(fpc, epsc0, epscu, Ec, material.ft, etu, beta)
     add_material(self, material)
 
 
@@ -418,20 +433,7 @@ def add_concrete06(
     material.id = tag
     material.type = "Concrete06"
     material.b = b
-    material.direct_uniaxial_def = UniMaterialDef(
-        UniMaterialTypeTag.Concrete06,
-        -abs(fc),
-        -abs(eo),
-        r,
-        k,
-        alphaC,
-        fcr,
-        ecr,
-        b,
-        alphaT,
-        0.0,
-        0.0,
-    )
+    material.direct_uniaxial_def = lower_concrete06(fc, eo, r, k, alphaC, fcr, ecr, b, alphaT)
     add_material(self, material)
 
 
@@ -446,16 +448,16 @@ def add_steelmpf(
     R0: Float64,
     cR1: Float64,
     cR2: Float64,
-    a1: Float64 = 0.0,
-    a2: Float64 = 1.0,
-    a3: Float64 = 0.0,
-    a4: Float64 = 1.0,
+    a1: Float64 = STEELMPF_DEFAULT_A1,
+    a2: Float64 = STEELMPF_DEFAULT_A2,
+    a3: Float64 = STEELMPF_DEFAULT_A3,
+    a4: Float64 = STEELMPF_DEFAULT_A4,
 ) raises:
     var material = MaterialInput()
     material.id = tag
     material.type = "SteelMPF"
-    material.direct_uniaxial_def = UniMaterialDef(
-        UniMaterialTypeTag.SteelMPF, fyp, fyn, E0, bp, bn, R0, cR1, cR2, a1, a2, a3, a4
+    material.direct_uniaxial_def = lower_steelmpf(
+        fyp, fyn, E0, bp, bn, R0, cR1, cR2, a1, a2, a3, a4
     )
     add_material(self, material)
 
@@ -467,27 +469,14 @@ def add_selfcentering(
     k2: Float64,
     ActF: Float64,
     beta: Float64,
-    SlipDef: Float64 = 0.0,
-    BearDef: Float64 = 0.0,
-    rBear: Float64 = 0.0,
+    SlipDef: Float64 = SELFCENTERING_DEFAULT_SLIP,
+    BearDef: Float64 = SELFCENTERING_DEFAULT_BEAR,
+    rBear: Float64 = SELFCENTERING_DEFAULT_RBEAR,
 ) raises:
     var material = MaterialInput()
     material.id = tag
     material.type = "SelfCentering"
-    material.direct_uniaxial_def = UniMaterialDef(
-        UniMaterialTypeTag.SelfCentering,
-        k1,
-        k2,
-        ActF,
-        beta,
-        SlipDef,
-        BearDef,
-        rBear,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-    )
+    material.direct_uniaxial_def = lower_selfcentering(k1, k2, ActF, beta, SlipDef, BearDef, rBear)
     add_material(self, material)
 
 
@@ -510,8 +499,7 @@ def add_boucwen(
     material.id = tag
     material.type = "BoucWen"
     material.alpha = alpha
-    material.direct_uniaxial_def = UniMaterialDef(
-        UniMaterialTypeTag.BoucWen,
+    material.direct_uniaxial_def = lower_boucwen(
         alpha,
         k0,
         exponent,
@@ -546,19 +534,8 @@ def add_concrete_cm(
     material.id = tag
     material.type = "ConcreteCM"
     require_builder(gap_close in [0, 1] and monotonic in [0, 1])
-    material.direct_uniaxial_def = UniMaterialDef(
-        UniMaterialTypeTag.ConcreteCM,
-        fpcc,
-        epcc,
-        Ec,
-        rc,
-        xcrn,
-        ft,
-        et,
-        rt,
-        xcrp,
-        Float64(gap_close),
-        Float64(monotonic),
+    material.direct_uniaxial_def = lower_concrete_cm(
+        fpcc, epcc, Ec, rc, xcrn, ft, et, rt, xcrp, Float64(gap_close), Float64(monotonic)
     )
     add_material(self, material)
 
@@ -623,20 +600,7 @@ def add_hysteretic_values(
     var material = MaterialInput()
     material.id = tag
     material.type = kind
-    if kind == "Hysteretic" and len(values) <= 13:
-        for i in range(len(values)):
-            var position = i if i < 2 else i + 2 if i < 6 else i + 4
-            material.uniaxial_values[position] = values[i]
-        for i in range(2):
-            material.uniaxial_values[2 + i] = 0.5 * (
-                material.uniaxial_values[i] + material.uniaxial_values[4 + i]
-            )
-            material.uniaxial_values[8 + i] = 0.5 * (
-                material.uniaxial_values[6 + i] + material.uniaxial_values[10 + i]
-            )
-    else:
-        for i in range(len(values)):
-            material.uniaxial_values[i] = values[i]
+    material.uniaxial_values = pack_hysteretic_values(kind, values)
     add_material(self, material)
 
 
@@ -681,18 +645,10 @@ def add_multilinear(
     material.id = tag
     material.type = kind
     if kind == "ElasticMultiLinear":
-        var segment = 0
-        var response = elastic_multilinear_response(points, segment, 0.0, 0.0)
-        material.direct_uniaxial_def = UniMaterialDef(
-            UniMaterialTypeTag.ElasticMultiLinear, response[1], eta, Float64(segment), 0.0
-        )
         material.viscous_coefficient = eta
     else:
         require_builder(deformations[0] > 0)
-        material.direct_uniaxial_def = UniMaterialDef(
-            UniMaterialTypeTag.MultiLinear, forces[0] / deformations[0], 0.0, 0.0, 0.0
-        )
-    material.direct_uniaxial_def.points = ArcPointer(points^)
+    material.direct_uniaxial_def = lower_multilinear(kind, points^, eta)
     add_material(self, material)
 
 
@@ -704,97 +660,37 @@ def add_parameterized_material(
     cycle_damage: Bool = False,
 ) raises:
     var definition: UniMaterialDef
-    if kind == "IMKBilin":
-        require_builder(len(values) == 21)
-        definition = UniMaterialDef(UniMaterialTypeTag.IMKBilin, values[0], 0.0, 0.0, 0.0)
-    elif kind == "ModIMKPinching":
-        require_builder(len(values) in [26, 27])
-        if len(values) == 26:
-            values.append(0.0)
-        definition = UniMaterialDef(
-            UniMaterialTypeTag.ModIMKPinching, values[0] * (1.0 + values[26]), 0.0, 0.0, 0.0
-        )
-    elif kind == "IMKPinching":
-        require_builder(len(values) == 25)
-        definition = UniMaterialDef(UniMaterialTypeTag.IMKPinching, values[0], 0.0, 0.0, 0.0)
-    elif kind == "HystereticSM":
-        require_builder(len(values) == 37)
-        definition = UniMaterialDef(
-            UniMaterialTypeTag.HystereticSM, values[0] / values[1], 0.0, 0.0, 0.0
-        )
-    elif kind == "Pinching4":
-        require_builder(len(values) in [27, 38])
-        for i in range(1, 8, 2):
-            require_builder(values[i] > 0 and (len(values) == 27 or values[i + 8] < 0))
-        var history = Pinching4History(values, cycle_damage)
-        definition = UniMaterialDef(
-            UniMaterialTypeTag.Pinching4,
-            history.initial_tangent,
-            1.0 if cycle_damage else 0.0,
-            0.0,
-            0.0,
-        )
-    elif kind == "ReinforcingSteel":
-        require_builder(len(values) == 19)
+    if kind == "ReinforcingSteel":
+        require_builder(len(values) == REINFORCING_STEEL_PACKED_ARITY)
         require_builder(values[6] != 2.0 or 0.75 <= values[8] <= 1.0)
-        var history = ReinforcingSteelHistory(values)
-        definition = UniMaterialDef(
-            UniMaterialTypeTag.ReinforcingSteel, history.natural_modulus, 0.0, 0.0, 0.0
+        definition = lower_reinforcing_steel(values^)
+    elif kind == "IMKBilin":
+        require_builder(len(values) == IMK_BILIN_ARITY)
+        definition = lower_parameterized_material[UniMaterialTypeTag.IMKBilin](values^)
+    elif kind == "ModIMKPinching":
+        require_builder(
+            len(values) in [MOD_IMK_PINCHING_ARITY, MOD_IMK_PINCHING_WITH_STIFFNESS_ARITY]
+        )
+        definition = lower_parameterized_material[UniMaterialTypeTag.ModIMKPinching](values^)
+    elif kind == "IMKPinching":
+        require_builder(len(values) == IMK_PINCHING_ARITY)
+        definition = lower_parameterized_material[UniMaterialTypeTag.IMKPinching](values^)
+    elif kind == "HystereticSM":
+        require_builder(len(values) == HYSTERETIC_SM_ARITY)
+        definition = lower_parameterized_material[UniMaterialTypeTag.HystereticSM](values^)
+    elif kind == "Pinching4":
+        require_builder(len(values) in [PINCHING4_SYMMETRIC_ARITY, PINCHING4_ASYMMETRIC_ARITY])
+        for i in range(1, 8, 2):
+            require_builder(
+                values[i] > 0 and (len(values) == PINCHING4_SYMMETRIC_ARITY or values[i + 8] < 0)
+            )
+        definition = lower_parameterized_material[UniMaterialTypeTag.Pinching4](
+            values^, cycle_damage
         )
     else:
-        require_builder(kind == "Steel4" and len(values) == 25)
-        definition = UniMaterialDef(UniMaterialTypeTag.Steel4, values[1], 0.0, 0.0, 0.0)
-    definition.parameters = ArcPointer(values^)
-    var material = MaterialInput()
-    material.id = tag
-    material.type = kind
-    material.direct_uniaxial_def = definition^
-    add_material(self, material)
-
-
-def expand_hysteretic_envelope(
-    raw: List[Float64],
-    direction: Float64,
-    xy_order: Bool,
-    mut output: List[Float64],
-) raises:
-    require_builder(len(raw) in [4, 6, 8, 10, 12, 14])
-    var strain_index = 0 if xy_order else 1
-    var stress_index = 1 - strain_index
-    var last = len(raw) - 2
-    var left_x = direction * raw[last - 2 + strain_index]
-    var right_x = direction * raw[last + strain_index]
-    var left_y = direction * raw[last - 2 + stress_index]
-    var right_y = direction * raw[last + stress_index]
-    require_builder(direction * raw[strain_index] > 0 and direction * raw[stress_index] > 0)
-    var previous = direction * raw[strain_index]
-    for i in range(0, len(raw), 2):
-        var strain = direction * raw[i + strain_index]
-        require_builder(i == 0 or strain > previous)
-        previous = strain
-        if i < last:
-            output.append(direction * raw[i + stress_index])
-            output.append(strain)
-    var slope = (right_y - left_y) / (right_x - left_x)
-    for i in range(last // 2, 6):
-        var strain = left_x + 0.1 * Float64(i + 1) * (right_x - left_x)
-        output.append(left_y + (strain - left_x) * slope)
-        output.append(strain)
-    output.append(right_y)
-    output.append(right_x)
-
-
-def append_hysteretic_pair(
-    mut values: List[Float64],
-    pair: List[Float64],
-    default: Float64,
-    absolute: Bool = False,
-) raises:
-    require_builder(len(pair) <= 2)
-    var first = pair[0] if len(pair) > 0 else default
-    var second = pair[1] if len(pair) == 2 else first
-    values.append(abs(first) if absolute else first)
-    values.append(abs(second) if absolute else second)
+        require_builder(kind == "Steel4" and len(values) == STEEL4_PACKED_ARITY)
+        definition = lower_parameterized_material[UniMaterialTypeTag.Steel4](values^)
+    add_direct_uniaxial(self, tag, kind, definition^)
 
 
 def add_hysteretic_sm(
@@ -809,30 +705,15 @@ def add_hysteretic_sm(
     rotation: List[Float64],
     xy_order: Bool,
 ) raises:
-    var values: List[Float64] = []
-    expand_hysteretic_envelope(positive, 1.0, xy_order, values)
-    if len(negative) == 0:
-        for i in range(14):
-            var value = values[i]
-            values.append(value)
-    else:
-        expand_hysteretic_envelope(negative, -1.0, xy_order, values)
-    append_hysteretic_pair(values, pinch, 1.0)
-    append_hysteretic_pair(values, damage, 0.0)
-    values.append(beta)
-    append_hysteretic_pair(values, degradation, 0.0)
-    append_hysteretic_pair(values, rotation, 0.0, True)
-    add_parameterized_material(self, tag, "HystereticSM", values^)
+    var definition = lower_hysteretic_sm_envelopes(
+        positive, negative, pinch, damage, beta, degradation, rotation, xy_order
+    )
+    add_direct_uniaxial(self, tag, "HystereticSM", definition^)
 
 
 def add_bilin02(mut self: CaseBuilder, tag: Int, values: List[Float64]) raises:
-    require_builder(len(values) in [23, 24])
-    var parameters = Array[Float64, 24](fill=0.0)
-    for i in range(len(values)):
-        parameters[i] = values[i]
-    var definition = UniMaterialDef(UniMaterialTypeTag.Bilin, parameters)
-    definition.bilin.update_capping_slope = False
-    add_direct_uniaxial(self, tag, "Bilin02", definition^)
+    require_builder(len(values) in [BILIN02_ARITY, BILIN02_WITH_STIFFNESS_ARITY])
+    add_direct_uniaxial(self, tag, "Bilin02", lower_bilin02(values))
 
 
 def add_maxwell(
@@ -850,19 +731,12 @@ def add_maxwell(
     material.K = K
     material.C = C
     material.alpha = alpha
-    material.direct_uniaxial_def = UniMaterialDef(
-        UniMaterialTypeTag.Maxwell,
+    material.direct_uniaxial_def = lower_maxwell(
         K,
         C,
-        1.0 if alpha < 0.0 else alpha,
+        alpha,
         length,
-        1.0 if return_displacement else 0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
+        return_displacement,
     )
     add_material(self, material)
 
@@ -897,20 +771,12 @@ def add_steel_mp(mut self: CaseBuilder, tag: Int, values: List[Float64]) raises:
         material.cR2 = values[5]
         material.a1 = values[6]
         material.a2 = values[7]
-    material.direct_uniaxial_def = UniMaterialDef(
-        UniMaterialTypeTag.SteelMP,
-        material.Fy,
-        material.E0,
-        material.b,
-        material.R0 if has_options else 20.0,
-        material.cR1 if has_options else 18.5,
-        material.cR2 if has_options else 0.15,
-        material.a1,
-        material.a2,
-        0.0,
-        0.0,
-        0.0,
-    )
+    if has_options:
+        material.direct_uniaxial_def = lower_steel_mp(
+            values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7]
+        )
+    else:
+        material.direct_uniaxial_def = lower_steel_mp(values[0], values[1], values[2])
     add_material(self, material)
 
 
@@ -920,9 +786,4 @@ def add_confined_concrete(
     params: ConfinedConcreteParameters,
     steel: List[ConfinedTransverseSteel],
 ) raises:
-    var envelope, tangent, peak_strain, ultimate_strain = confined_concrete_envelope(params, steel)
-    var definition = UniMaterialDef(
-        UniMaterialTypeTag.ConfinedConcrete01, tangent, peak_strain, ultimate_strain, 0.0
-    )
-    definition.parameters = envelope
-    add_direct_uniaxial(self, tag, "ConfinedConcrete01", definition^)
+    add_direct_uniaxial(self, tag, "ConfinedConcrete01", lower_confined_concrete(params, steel))
