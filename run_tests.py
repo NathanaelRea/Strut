@@ -234,11 +234,12 @@ def main() -> int:
                 "pytest",
                 "-q",
                 "tests/validation/test_parity_cases.py",
-                # Slices of the mega-tall model; skipped when a case is named.
+                # Extra validation suites run with the default parity selection.
                 *(
                     []
                     if args.case
                     else [
+                        "tests/validation/test_openseespy_parity.py",
                         "tests/validation/test_megatall_slices.py",
                     ]
                 ),
