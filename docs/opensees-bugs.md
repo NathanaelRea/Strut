@@ -1335,3 +1335,16 @@ Strut accepts the aliases and records the deformation. The
 `opensees_example_ex1a_canti2d_eq` and `opensees_example_ex1a_canti2d_push`
 manifests exclude `Data/DCol.out` from parity. Their other recorder outputs
 still compare against OpenSees.
+
+## The Python integer reader admits floats at its type check
+
+- **Source** `interpreter/PythonModule.cpp:137–155` calls `PyLong_AsLong` on
+  objects that pass a type check for integers, floats, or booleans, then
+  stores the result in a C `int`.
+- **Effect** A Python float fails the conversion even when it represents an
+  integer. A Python integer that fits in C `long` is narrowed to C `int`
+  without a separate range check.
+- **Strut** `ValueArgs.integer` rejects floats and narrows boxed integers
+  through `Int32` on the supported target.
+- **Tests** The Tcl parity cases use the Tcl numeric reader. The Tcl-free
+  argument smoke check exercises both float rejection and integer narrowing.

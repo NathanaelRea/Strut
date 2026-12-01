@@ -5,12 +5,17 @@ paths, and run options through `submit_case`. The engine receives the input in
 memory. The JSON CLI parses a file, standard input, or a binary cache into
 the same type.
 
-The front end in `src/mojo/frontends/tcl/` embeds Tcl 9 and translates
-Tcl objects into model operations on `CaseBuilder`. The builder is shared
-engine API code. It resolves ordering and defaults and builds loads,
-analysis stages, and recorders directly into `CaseInput`.
+The OpenSees command layer in `src/mojo/frontends/opensees/` reads arguments
+through `CommandArgs`, calls typed operations on `CaseBuilder`, and returns
+typed `Reply` values. The builder resolves ordering and defaults and builds
+loads, analysis stages, and recorders directly into `CaseInput`.
+`src/mojo/frontends/tcl/` embeds Tcl 9, adapts Tcl objects on demand, and
+renders replies for Tcl scripts. `ValueArgs` provides an owned argument list
+for callers that already have typed values.
 
-For interactive runs, `CaseSession` sends typed commands to a solver worker.
+For interactive runs, `OpenSeesSession` owns the builder, the active pattern
+and Fiber section, and the `CaseSession` that sends typed commands to a solver
+worker.
 The worker keeps its analysis continuation on its own stack. A compatible
 repeat continues in the same static or transient driver with its workspaces,
 matrix structure, and factors available. The caller waits for a committed
@@ -34,14 +39,14 @@ installation. At runtime `TCL_LIBRARY` can select another Tcl 9 script library.
 Pass `--without-tcl` to `scripts/build_mojo_solver.py` to build the JSON-only
 binary at `build/strut/strut_json`.
 
-## Port a Tcl command family
+## Port an OpenSees command family
 
 1. Read the pinned OpenSees implementation and check that OpenSees 3.8.0 accepts the command.
-2. Put typed operations under `src/mojo/engine_api/builder/`. Take a `mut CaseBuilder` and typed values. Keep Tcl objects and argument parsing in `src/mojo/frontends/tcl/commands/`.
-3. Reuse `frontends/tcl/arguments.mojo` to parse arguments before changing the builder. Use `expect` for malformed calls and `require` for unsupported forms.
-4. Register the commands with their family in `frontends/tcl/__init__.mojo`.
+2. Put typed operations under `src/mojo/engine_api/builder/`. Take a `mut CaseBuilder` and typed values.
+3. Parse command arguments in `src/mojo/frontends/opensees/commands/` using `CommandArgs` and the helpers in `args.mojo`. Use `expect` for malformed calls and `require` for unsupported forms. Return typed `Reply` values for queries and statuses.
+4. Route the command in `frontends/opensees/dispatch.mojo` or `frontends/opensees/session.mojo`. Register its Tcl name in `frontends/tcl/__init__.mojo` or `frontends/tcl/session.mojo` as appropriate. Keep Tcl evaluation, result formatting, and recorder publication in the Tcl adapter.
 5. For a typed schema change, run `uv run scripts/generate_case_input_dump.py` and format the generated Mojo.
-6. Build with bounds checks and run `uv run run_tests.py`. OpenSees parity on the validation cases is the correctness check; add a parity case for a new command family.
+6. Build with bounds checks and run `uv run run_tests.py`. OpenSees parity on the validation cases is the correctness check. Add a parity case for a new command family.
 
 The batch builder tracks the active model declaration and the fixities,
 coordinates, and DOF counts of retained nodes. The final model DOF count is
@@ -49,21 +54,19 @@ the maximum of the last declaration and the retained node DOF counts.
 
 ### File ownership for parallel work
 
-The builder paths below are under `src/mojo/engine_api/builder/`. Tcl command
-paths are under `src/mojo/frontends/tcl/commands/`.
+Builder paths are relative to `src/mojo/engine_api/builder/`. Command
+parsers are under `src/mojo/frontends/opensees/commands/`. Tcl-specific
+glue lives under `src/mojo/frontends/tcl/`.
 
-| Track | Builder files | Tcl files |
-| --- | --- | --- |
-| Materials and sections | `materials.mojo`, `materials_state.mojo`, `sections.mojo` | `materials.mojo`, new `sections.mojo` |
-| Elements | `elements.mojo`, `elements_state.mojo` | `elements.mojo` |
-| Loads and analyses | `loads.mojo`, `patterns.mojo`, `patterns_state.mojo`, `analysis.mojo`, `analysis_state.mojo` | `loads.mojo`, `patterns.mojo`, `analysis.mojo` |
-| Topology and recorders | `model.mojo`, `nodes.mojo`, `constraints.mojo`, `mass.mojo`, `transforms.mojo`, `recorders.mojo` | Matching family files |
-| Interactive | New typed session entry point under `src/mojo/engine_api/` | New session driver under `src/mojo/frontends/tcl/` |
+| Track | Typed builder files | OpenSees command parsers | Tcl glue |
+| --- | --- | --- | --- |
+| Materials and sections | `materials.mojo`, `materials_state.mojo`, `sections.mojo` | `materials.mojo`, `nd_materials.mojo`, `sections.mojo` | `fiber_body.mojo` evaluates Fiber bodies |
+| Elements | `elements.mojo`, `elements_state.mojo` | `elements.mojo` and element family files | Batch and interactive registration |
+| Loads and analyses | `loads.mojo`, `patterns.mojo`, `patterns_state.mojo`, `analysis.mojo`, `analysis_state.mojo` | `loads.mojo`, `patterns.mojo`, `time_series.mojo`, `analysis.mojo` | Pattern proc, `host.mojo` resolves paths, and `batch_analysis.mojo` captures scripted loops |
+| Topology and recorders | `model.mojo`, `nodes.mojo`, `constraints.mojo`, `mass.mojo`, `transforms.mojo`, `recorders.mojo` | Matching family files | Recorder metadata and publication |
+| Interactive | `engine_api/session.mojo` runs typed solver commands | `frontends/opensees/session.mojo` owns command state, analysis continuation, and queries | `frontends/tcl/session.mojo` runs scripts, sandboxes I/O, and captures replay rows |
 
-Coordinate additions to `src/mojo/frontends/tcl/__init__.mojo` when registering
-new command names. Each existing family has its own registration. The family
-state modules can grow independently. A change to the engine input schema also
-regenerates `engine_api/debug.mojo`.
+A change to the engine input schema also regenerates `engine_api/debug.mojo`.
 
 ### Current batch scope
 
@@ -93,10 +96,10 @@ its live element queries independently.
 ### Regression guards
 
 OpenSees recorder and query comparisons in `tests/validation/test_parity_cases.py`
-are the primary oracle. The native Tcl corpus check covers 624 enabled cases.
-It checks the SHA-256 of each of the 515 batch typed inputs and runs the 109
-interactive and replay cases. Interactive output is covered by OpenSees
-parity. Focused unit tests check small typed input and recorder snapshots.
+are the primary oracle. For frontend refactors, compare the SHA-256 of the
+typed inputs dumped by the base and changed binaries for enabled batch Tcl
+cases. Run the enabled interactive and replay cases through OpenSees parity.
+Focused unit tests cover Tcl diagnostics and typed input generation.
 
 Four planar frame eigen cases use the engine's assembled beam mass to obtain
 the finite spectrum, including cases with massless rotations. Their
