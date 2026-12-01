@@ -5,6 +5,7 @@ build/
 dist/
 wheels/
 *.egg-info
+/src/python/strut/_native.so
 
 .mypy_cache/
 .local_data/

@@ -91,7 +91,9 @@ def tcl_link_args() -> list[str]:
     ]
 
 
-def _build_mojo(repo_root: Path, *, gpu: bool, with_tcl: bool = True) -> int:
+def _build_mojo(
+    repo_root: Path, *, gpu: bool, with_tcl: bool = True, python: bool = False
+) -> int:
     if gpu and not _max_installed():
         print(
             "GPU builds need the MAX GPU APIs. Install them with: uv sync --group gpu",
@@ -103,8 +105,24 @@ def _build_mojo(repo_root: Path, *, gpu: bool, with_tcl: bool = True) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     out_name = "strut_gpu" if gpu else "strut"
+    source_name = "strut.mojo"
     target_args = [*mojo_target_args(), *mojo_build_args()]
-    if with_tcl:
+    if python:
+        out_name = "_native.so"
+        source_name = "python_module.mojo"
+        target_args.extend(
+            [
+                "-D",
+                "STRUT_WITH_TCL=0",
+                "--emit",
+                "shared-lib",
+                "-Xlinker",
+                "-rpath",
+                "-Xlinker",
+                "$ORIGIN/../modular/lib",
+            ]
+        )
+    elif with_tcl:
         try:
             target_args.extend(tcl_link_args())
         except FileNotFoundError as error:
@@ -122,14 +140,18 @@ def _build_mojo(repo_root: Path, *, gpu: bool, with_tcl: bool = True) -> int:
         "--diagnostic-format",
         "json",
         *mojo_include_args(gpu=gpu),
-        str(src_root / "strut.mojo"),
+        str(src_root / source_name),
     ]
-    if os.getenv("STRUT_PROFILE", "0") == "1":
+    if not python and os.getenv("STRUT_PROFILE", "0") == "1":
         out_name += "_profile"
         build_cmd.extend(["-D", "STRUT_PROFILE=1"])
 
-    out_bin = out_dir / out_name
-    stamp_file = Path(f"{out_bin}.src-sha256")
+    out_bin = (
+        repo_root / "src" / "python" / "strut" / out_name
+        if python
+        else out_dir / out_name
+    )
+    stamp_file = out_dir / f"{out_name}.src-sha256"
     fingerprint_args = target_args
     if gpu:
         fingerprint_args = [
@@ -154,15 +176,16 @@ def _build_mojo(repo_root: Path, *, gpu: bool, with_tcl: bool = True) -> int:
             return _check_gpu(out_bin)
 
     stamp_file.unlink(missing_ok=True)
-    build_cmd.extend(["-o", str(out_bin)])
-
     tmp_handle = tempfile.NamedTemporaryFile(
         mode="w", suffix=".diag", delete=False, encoding="utf-8"
     )
+    tmp_dir = tempfile.TemporaryDirectory(dir=out_bin.parent)
     try:
         tmp_handle.close()
         diag_path = Path(tmp_handle.name)
 
+        tmp_bin = Path(tmp_dir.name) / out_name
+        build_cmd.extend(["-o", str(tmp_bin)])
         build_status, diagnostics = _run_capture_output(build_cmd)
         diag_path.write_text(
             _normalized_diagnostics_json(diagnostics), encoding="utf-8"
@@ -187,6 +210,7 @@ def _build_mojo(repo_root: Path, *, gpu: bool, with_tcl: bool = True) -> int:
 
         if diagnostics:
             sys.stdout.write(diagnostics)
+        tmp_bin.replace(out_bin)
         if gpu:
             status = _check_gpu(out_bin)
             if status != 0:
@@ -197,6 +221,7 @@ def _build_mojo(repo_root: Path, *, gpu: bool, with_tcl: bool = True) -> int:
         return 0
     finally:
         Path(tmp_handle.name).unlink(missing_ok=True)
+        tmp_dir.cleanup()
 
 
 def _check_gpu(out_bin: Path) -> int:
@@ -209,13 +234,19 @@ def _check_gpu(out_bin: Path) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build the Strut solver.")
-    parser.add_argument(
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument(
         "--gpu", action="store_true", help="build for Mojo's detected GPU target"
+    )
+    target.add_argument(
+        "--python", action="store_true", help="build the Tcl-free CPython extension"
     )
     parser.add_argument("--without-tcl", action="store_true")
     args = parser.parse_args()
     repo_root = Path(__file__).resolve().parents[1]
-    return _build_mojo(repo_root, gpu=args.gpu, with_tcl=not args.without_tcl)
+    return _build_mojo(
+        repo_root, gpu=args.gpu, with_tcl=not args.without_tcl, python=args.python
+    )
 
 
 if __name__ == "__main__":
