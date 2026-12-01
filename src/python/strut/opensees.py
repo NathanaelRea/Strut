@@ -20,7 +20,11 @@ def _error(message):
 
 
 def _command(name):
-    if name in _SUPPORTED:
+    if name == "version":
+
+        def command(*args):
+            return "3.8.0"
+    elif name in _SUPPORTED:
         call = _call
 
         def command(*args):

@@ -207,6 +207,23 @@ struct PythonSession(Movable):
             return reply^
         if command == "timeSeries" and args.token(1) in ["Path", "Series"]:
             return self.session.dispatch(command, path_args(args))
+        if command == "analysis":
+            return self.configure_analysis(args)
+        if command == "algorithm" and args.token(1) == "KrylovNewton":
+            # OpenSees consumes unknown flags one token at a time. In particular,
+            # the published Example3b's "-initial" does not set either tangent.
+            var values: List[CommandValue] = []
+            var i = 0
+            while i < n:
+                if i < 2 or args.token(i) != "-initial":
+                    values.append(args.values[i].copy())
+                if i >= 2 and args.token(i) in ["-iterate", "-increment", "-maxDim"] and i + 1 < n:
+                    i += 1
+                    values.append(args.values[i].copy())
+                i += 1
+            return self.session.dispatch(command, ValueArgs(values^))
+        if command == "eleLoad" and self.session.builder.dimension == 2:
+            return self.element_load_2d(args)
         if command == "element" and n > 7 and args.token(1).lower() in ["truss", "corottruss"]:
             return self.add_truss(args)
         if command == "eleResponse":
@@ -244,6 +261,44 @@ struct PythonSession(Movable):
             if tag in self.patterns:
                 _ = self.patterns.pop(tag)
         return reply^
+
+    def configure_analysis(mut self, args: ValueArgs) raises -> Reply:
+        var reply = self.session.dispatch("analysis", args)
+        var static = args.word(1) == "Static"
+        if not self.session.builder.analysis_state.integrator:
+            var values: List[CommandValue] = [CommandValue("integrator")]
+            if static:
+                values.extend([CommandValue("LoadControl"), CommandValue(1.0)])
+            else:
+                values.extend([CommandValue("Newmark"), CommandValue(0.5), CommandValue(0.25)])
+            _ = self.session.dispatch("integrator", ValueArgs(values^))
+        if not self.session.builder.analysis_state.has_system:
+            _ = self.session.dispatch(
+                "system", ValueArgs([CommandValue("system"), CommandValue("ProfileSPD")])
+            )
+        if self.session.builder.analysis_state.numberer == "":
+            _ = self.session.dispatch(
+                "numberer", ValueArgs([CommandValue("numberer"), CommandValue("RCM")])
+            )
+        return reply^
+
+    def element_load_2d(mut self, args: ValueArgs) raises -> Reply:
+        for i in range(2, args.count() - 1):
+            if args.token(i) == "-type" and args.token(i + 1) == "-beamUniform":
+                var count = args.count() - i - 2
+                # OpenSees constructs the ordinary uniform load for aL <= 0 and
+                # bL >= 1 when there are no separate loads at the second end.
+                if (
+                    count in [3, 4]
+                    and args.number(i + 4) <= 0.0
+                    and (count == 3 or args.number(i + 5) >= 1.0)
+                ):
+                    var values: List[CommandValue] = []
+                    for j in range(i + 4):
+                        values.append(args.values[j].copy())
+                    return self.session.dispatch("eleLoad", ValueArgs(values^))
+                break
+        return self.session.dispatch("eleLoad", args)
 
     def add_truss(mut self, args: ValueArgs) raises -> Reply:
         var n = args.count()

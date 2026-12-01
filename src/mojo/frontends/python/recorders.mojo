@@ -38,6 +38,7 @@ struct FileRecorder(Copyable, Movable):
 
     def track(mut self, mut input: CaseInput, args: ValueArgs, first: Int, tag: Int) raises:
         var include_time = False
+        var no_elastic_beam_deformations = args.token(args.count() - 1) == "deformations"
         for i in range(2, args.count() - 1):
             include_time = include_time or args.token(i) in ["-time", "-load"]
         for i in range(first, len(input.recorders)):
@@ -60,11 +61,23 @@ struct FileRecorder(Copyable, Movable):
                 )
             else:
                 var element = input.recorder_elements_pool[recorder.element_offset]
+                if (
+                    no_elastic_beam_deformations
+                    and recorder.type_tag == RecorderTypeTag.ElementDeformation
+                ):
+                    var skip = False
+                    for item in input.elements:
+                        if item.id == element:
+                            # ElasticBeam2d::setResponse spells this alias "deformatons".
+                            skip = item.type == "elasticBeamColumn2d"
+                            break
+                    if skip:
+                        continue
                 var name = stem + "_ele" + String(element)
                 if recorder.section_count > 0:
                     name += "_sec" + String(input.recorder_sections_pool[recorder.section_offset])
                 self.files.append(name + ".out")
-        if include_time and len(self.files) > 0:
+        if include_time and len(input.recorders) > first:
             self.time_file = "recorder_" + String(tag) + "_time.out"
             var time_recorder = RecorderInput()
             time_recorder.type_tag = RecorderTypeTag.SessionTime
@@ -73,7 +86,7 @@ struct FileRecorder(Copyable, Movable):
             input.recorders.append(time_recorder^)
 
     def publish(self, scratch: String) raises:
-        if scratch == "" or not len(self.files):
+        if scratch == "" or (not len(self.files) and self.time_file == ""):
             return
         var data: List[List[String]] = []
         if self.time_file != "":

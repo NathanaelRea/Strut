@@ -1385,3 +1385,24 @@ still compare against OpenSees.
   through `Int32` on the supported target.
 - **Tests** The Tcl parity cases use the Tcl numeric reader. The Tcl-free
   argument smoke check exercises both float rejection and integer narrowing.
+
+## OpenSeesPy elastic 2D beam `deformations` recorder
+
+- `element/elasticBeamColumn/ElasticBeam2d.cpp:1504–1531`, in
+  `ElasticBeam2d::setResponse`, checks `deformatons` (missing the
+  second “i”) beside the valid `basicDeformations` and `basicDeformation` aliases.
+- The published elastic portal and cantilever earthquake examples request
+  `deformations`. With `-time`, the recorder writes time alone.
+- Strut's Python frontend suppresses those elastic 2D beam response
+  columns and retains the time column.
+- The `doc_example1b` and `doc_example2a` cases capture the time-only files.
+
+## OpenSeesPy silently ignores KrylovNewton's standalone `-initial`
+
+- `interpreter/OpenSeesCommands.cpp:2563–2605`, in `OPS_KrylovNewton`,
+  consumes unknown option tokens without a diagnostic.
+- `algorithm('KrylovNewton', '-initial')` keeps the default current tangents.
+  The recognized options are `-iterate initial` and `-increment initial`.
+- Strut's Python frontend ignores the standalone `-initial` token and
+  preserves the other arguments.
+- The `doc_example3b` case exercises the standalone flag on its pushover retry.
