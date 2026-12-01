@@ -1,93 +1,20 @@
 from std.testing import TestSuite, assert_equal, assert_true
 
-from engine_api.case_builder import CaseBuilder
-from frontends.opensees.dispatch import dispatch_builder
-from frontends.opensees.host import DefaultHost
-from frontends.opensees.state import CommandState
-from frontends.opensees.value_args import CommandValue, ValueArgs
-
-
-struct ModelCommands:
-    var builder: CaseBuilder
-    var state: CommandState
-
-    def __init__(out self):
-        self.builder = CaseBuilder()
-        self.state = CommandState()
-
-    def run(mut self, var values: List[CommandValue]) raises:
-        var args = ValueArgs(values^)
-        var command = args.word(0)
-        try:
-            _ = dispatch_builder(self.builder, self.state, command, args, DefaultHost())
-        except e:
-            var invocation = command
-            for i in range(1, args.count()):
-                invocation += " " + args.token(i)
-            raise Error(invocation + ": " + String(e))
+from opensees_builder_helpers import ModelCommands
+from opensees_topology_cases import main as run_topology_tests
+from opensees_configuration_cases import main as run_configuration_tests
+from opensees_material_cases import main as run_materials_tests
+from opensees_element_cases import main as run_elements_tests
 
 
 def test_steel_mp_optional_arguments() raises:
     # OPS_SteelMP reads the optional group only when more than two values follow b.
     var model = ModelCommands()
-    model.run(
-        [
-            CommandValue("model"),
-            CommandValue("basic"),
-            CommandValue("-ndm"),
-            CommandValue(2),
-            CommandValue("-ndf"),
-            CommandValue(2),
-        ]
-    )
-    model.run(
-        [
-            CommandValue("uniaxialMaterial"),
-            CommandValue("SteelMP"),
-            CommandValue(1),
-            CommandValue(50),
-            CommandValue(20000),
-            CommandValue(0.02),
-        ]
-    )
-    model.run(
-        [
-            CommandValue("uniaxialMaterial"),
-            CommandValue("SteelMP"),
-            CommandValue(2),
-            CommandValue(50),
-            CommandValue(20000),
-            CommandValue(0.02),
-            CommandValue(10),
-        ]
-    )
-    model.run(
-        [
-            CommandValue("uniaxialMaterial"),
-            CommandValue("SteelMP"),
-            CommandValue(3),
-            CommandValue(50),
-            CommandValue(20000),
-            CommandValue(0.02),
-            CommandValue(10),
-            CommandValue(0.5),
-        ]
-    )
-    model.run(
-        [
-            CommandValue("uniaxialMaterial"),
-            CommandValue("SteelMP"),
-            CommandValue(4),
-            CommandValue(50),
-            CommandValue(20000),
-            CommandValue(0.02),
-            CommandValue(10),
-            CommandValue(0.5),
-            CommandValue(0.1),
-            CommandValue(0.25),
-            CommandValue(4),
-        ]
-    )
+    _ = model.run_words("model basic -ndm 2 -ndf 2")
+    _ = model.run_words("uniaxialMaterial SteelMP 1 50 20000 0.02")
+    _ = model.run_words("uniaxialMaterial SteelMP 2 50 20000 0.02 10")
+    _ = model.run_words("uniaxialMaterial SteelMP 3 50 20000 0.02 10 0.5")
+    _ = model.run_words("uniaxialMaterial SteelMP 4 50 20000 0.02 10 0.5 0.1 0.25 4")
 
     ref materials = model.builder.input.materials
     assert_equal(len(materials), 4)
@@ -115,50 +42,9 @@ def test_steel_mp_optional_arguments() raises:
 def test_hysteretic_sm_negative_xy_alias() raises:
     # OPS_HystereticSMMaterial sets XY ordering globally via -posEnvXY.
     var model = ModelCommands()
-    model.run(
-        [
-            CommandValue("model"),
-            CommandValue("basic"),
-            CommandValue("-ndm"),
-            CommandValue(2),
-            CommandValue("-ndf"),
-            CommandValue(2),
-        ]
-    )
-    model.run(
-        [
-            CommandValue("uniaxialMaterial"),
-            CommandValue("HystereticSM"),
-            CommandValue(1),
-            CommandValue("-posEnv"),
-            CommandValue(10),
-            CommandValue(1),
-            CommandValue(20),
-            CommandValue(2),
-            CommandValue("-negEnvXY"),
-            CommandValue(-3),
-            CommandValue(-1),
-            CommandValue(-6),
-            CommandValue(-2),
-        ]
-    )
-    model.run(
-        [
-            CommandValue("uniaxialMaterial"),
-            CommandValue("HystereticSM"),
-            CommandValue(2),
-            CommandValue("-posEnvXY"),
-            CommandValue(1),
-            CommandValue(10),
-            CommandValue(2),
-            CommandValue(20),
-            CommandValue("-negEnvXY"),
-            CommandValue(-3),
-            CommandValue(-1),
-            CommandValue(-6),
-            CommandValue(-2),
-        ]
-    )
+    _ = model.run_words("model basic -ndm 2 -ndf 2")
+    _ = model.run_words("uniaxialMaterial HystereticSM 1 -posEnv 10 1 20 2 -negEnvXY -3 -1 -6 -2")
+    _ = model.run_words("uniaxialMaterial HystereticSM 2 -posEnvXY 1 10 2 20 -negEnvXY -3 -1 -6 -2")
 
     ref materials = model.builder.input.materials
     assert_equal(len(materials), 2)
@@ -178,38 +64,9 @@ def test_hysteretic_sm_negative_xy_alias() raises:
 def test_elastic_section_forms() raises:
     # OPS_ElasticSection selects the shear section when G and alpha are given.
     var model = ModelCommands()
-    model.run(
-        [
-            CommandValue("model"),
-            CommandValue("basic"),
-            CommandValue("-ndm"),
-            CommandValue(2),
-            CommandValue("-ndf"),
-            CommandValue(2),
-        ]
-    )
-    model.run(
-        [
-            CommandValue("section"),
-            CommandValue("Elastic"),
-            CommandValue(10),
-            CommandValue(200),
-            CommandValue(3),
-            CommandValue(5),
-        ]
-    )
-    model.run(
-        [
-            CommandValue("section"),
-            CommandValue("Elastic"),
-            CommandValue(11),
-            CommandValue(200),
-            CommandValue(3),
-            CommandValue(5),
-            CommandValue(80),
-            CommandValue(0.5),
-        ]
-    )
+    _ = model.run_words("model basic -ndm 2 -ndf 2")
+    _ = model.run_words("section Elastic 10 200 3 5")
+    _ = model.run_words("section Elastic 11 200 3 5 80 0.5")
 
     ref sections = model.builder.input.sections
     assert_equal(len(sections), 2)
@@ -226,57 +83,13 @@ def test_elastic_section_forms() raises:
 def test_truss_material_and_section_forms() raises:
     # Truss uses A and a uniaxial material. TrussSection uses the section axial response.
     var model = ModelCommands()
-    model.run(
-        [
-            CommandValue("model"),
-            CommandValue("basic"),
-            CommandValue("-ndm"),
-            CommandValue(2),
-            CommandValue("-ndf"),
-            CommandValue(2),
-        ]
-    )
-    model.run([CommandValue("node"), CommandValue(7), CommandValue(0), CommandValue(0)])
-    model.run([CommandValue("node"), CommandValue(9), CommandValue(4), CommandValue(0)])
-    model.run(
-        [
-            CommandValue("uniaxialMaterial"),
-            CommandValue("Elastic"),
-            CommandValue(12),
-            CommandValue(100),
-        ]
-    )
-    model.run(
-        [
-            CommandValue("section"),
-            CommandValue("Elastic"),
-            CommandValue(21),
-            CommandValue(200),
-            CommandValue(3),
-            CommandValue(5),
-        ]
-    )
-    model.run(
-        [
-            CommandValue("element"),
-            CommandValue("truss"),
-            CommandValue(30),
-            CommandValue(7),
-            CommandValue(9),
-            CommandValue(2),
-            CommandValue(12),
-        ]
-    )
-    model.run(
-        [
-            CommandValue("element"),
-            CommandValue("truss"),
-            CommandValue(31),
-            CommandValue(9),
-            CommandValue(7),
-            CommandValue(21),
-        ]
-    )
+    _ = model.run_words("model basic -ndm 2 -ndf 2")
+    _ = model.run_words("node 7 0 0")
+    _ = model.run_words("node 9 4 0")
+    _ = model.run_words("uniaxialMaterial Elastic 12 100")
+    _ = model.run_words("section Elastic 21 200 3 5")
+    _ = model.run_words("element truss 30 7 9 2 12")
+    _ = model.run_words("element truss 31 9 7 21")
 
     ref elements = model.builder.input.elements
     assert_equal(len(elements), 2)
@@ -299,3 +112,7 @@ def test_truss_material_and_section_forms() raises:
 
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
+    run_topology_tests()
+    run_configuration_tests()
+    run_materials_tests()
+    run_elements_tests()
