@@ -103,5 +103,20 @@ def test_jacobi_keeps_first_pivot_on_ties() raises:
     _assert_same_bits(eigenvectors[2][0], -sin(phi))
 
 
+def test_jacobi_keeps_first_pivot_after_updating_rows() raises:
+    var A: List[List[Float64]] = [
+        [0.0, 1.0, 1.0, 1.0],
+        [1.0, 0.0, -1.0, 1.0],
+        [1.0, -1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0, 0.0],
+    ]
+    var values: List[Float64] = []
+    var vectors: List[List[Float64]] = []
+    jacobi_symmetric_eigen(A, values, vectors, max_sweeps=2)
+    # Rotating (0, 1) creates equal maxima at (0, 2) and (1, 3).
+    _assert_same_bits(A[0][2], 0.0)
+    assert_true(A[1][3] > 1.0)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
