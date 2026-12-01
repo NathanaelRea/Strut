@@ -80,10 +80,8 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
             )
 
 
-@pytest.hookimpl(wrapper=True, tryfirst=True)
-def pytest_runtest_makereport():
-    """Make missing runtime dependencies visible as failures in CI."""
-    report = yield
+def _fail_on_skip(report: pytest.CollectReport | pytest.TestReport) -> None:
+    """Make missing dependencies visible as failures in CI."""
     if (
         os.getenv("STRUT_FAIL_ON_SKIP") == "1"
         and report.skipped
@@ -92,4 +90,16 @@ def pytest_runtest_makereport():
         path, line, reason = report.longrepr
         report.outcome = "failed"
         report.longrepr = f"{path}:{line}: unexpected skip: {reason}"
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_collectreport(report: pytest.CollectReport):
+    _fail_on_skip(report)
+    yield
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_makereport():
+    report = yield
+    _fail_on_skip(report)
     return report
