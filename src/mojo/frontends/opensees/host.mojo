@@ -11,6 +11,9 @@ struct BatchStepOptions(Movable):
 
 
 trait CommandHost:
+    def python_semantics(self) -> Bool:
+        return False
+
     def input_path(self, name: String) raises -> String:
         return name.copy()
 

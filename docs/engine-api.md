@@ -10,8 +10,11 @@ through `CommandArgs`, calls typed operations on `CaseBuilder`, and returns
 typed `Reply` values. The builder resolves ordering and defaults and builds
 loads, analysis stages, and recorders directly into `CaseInput`.
 `src/mojo/frontends/tcl/` embeds Tcl 9, adapts Tcl objects on demand, and
-renders replies for Tcl scripts. `ValueArgs` provides an owned argument list
-for callers that already have typed values.
+renders replies for Tcl scripts. The Python front end in
+`src/mojo/frontends/python/` uses `ValueArgs` for owned CPython values and
+publishes OpenSeesPy recorder files. `src/mojo/python_module.mojo` binds
+`strut.opensees` to one process-wide session. Build it with
+`uv run python scripts/build_mojo_solver.py --python`.
 
 For interactive runs, `OpenSeesSession` owns the builder, the active pattern
 and Fiber section, and the `CaseSession` that sends typed commands to a solver
@@ -19,7 +22,7 @@ worker.
 The worker keeps its analysis continuation on its own stack. A compatible
 repeat continues in the same static or transient driver with its workspaces,
 matrix structure, and factors available. The caller waits for a committed
-result and keeps the Tcl interpreter on its original thread. Closing the
+result. The Tcl caller keeps its interpreter on the original thread. Closing the
 domain joins the worker. The engine also exposes a stdio adapter for typed
 session commands, including compact repeats.
 

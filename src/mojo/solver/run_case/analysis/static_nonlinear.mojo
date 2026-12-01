@@ -128,6 +128,7 @@ from solver.run_case.helpers import (
     _enforce_mpc_values,
     _flush_envelope_outputs,
     _append_recorder_row,
+    _append_material_recorder_rows,
     _has_recorder_type,
     _solid_response_for_recorder,
     _refresh_sfi_reactions,
@@ -2498,6 +2499,24 @@ def run_static_nonlinear_load_control(
                 if load_control_time - next_recorder_time[r] < -rec.delta_t * 1.0e-5:
                     continue
                 next_recorder_time[r] = load_control_time + rec.delta_t
+            if rec.type_tag == RecorderTypeTag.ElementMaterialStressStrain:
+                _append_material_recorder_rows(
+                    static_output_files,
+                    static_output_buffers,
+                    rec,
+                    recorder_elements_pool,
+                    elem_id_to_index,
+                    elem_uniaxial_offsets,
+                    elem_uniaxial_counts,
+                    elem_uniaxial_state_ids,
+                    uniaxial_states,
+                )
+                continue
+            if rec.type_tag == RecorderTypeTag.SessionTime:
+                _append_recorder_row(
+                    static_output_files, static_output_buffers, rec.output, [load_control_time]
+                )
+                continue
             if (
                 rec.type_tag == RecorderTypeTag.NodeDisplacement
                 or rec.type_tag == RecorderTypeTag.NodeVelocity
@@ -5445,6 +5464,24 @@ def run_static_nonlinear_displacement_control(
         var sfi_reactions_updated = False
         for r in range(len(recorders)):
             var rec = recorders[r]
+            if rec.type_tag == RecorderTypeTag.ElementMaterialStressStrain:
+                _append_material_recorder_rows(
+                    static_output_files,
+                    static_output_buffers,
+                    rec,
+                    recorder_elements_pool,
+                    elem_id_to_index,
+                    elem_uniaxial_offsets,
+                    elem_uniaxial_counts,
+                    elem_uniaxial_state_ids,
+                    uniaxial_states,
+                )
+                continue
+            if rec.type_tag == RecorderTypeTag.SessionTime:
+                _append_recorder_row(
+                    static_output_files, static_output_buffers, rec.output, [load_factor]
+                )
+                continue
             if (
                 rec.type_tag == RecorderTypeTag.NodeDisplacement
                 or rec.type_tag == RecorderTypeTag.EnvelopeNodeDisplacement

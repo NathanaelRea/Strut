@@ -14,10 +14,32 @@ Each entry gives the source location, the effect, what Strut does, and where it 
   `node()` before `model()`. After `wipe()`, the dimensions from the last
   model are still visible, and `node()` can use them to create a node in the
   newly empty domain. Domain time resets to zero.
-- **Strut:** The Python backend is pending. Its parity reference requires
-  preserving the dimensions across `wipe()`.
+- **Strut:** The Python front end restores the previous dimensions after
+  clearing the domain.
 - **Tests:** OpenSeesPy `query_helpers` captures creation after a wipe.
   `malformed_calls` captures the fresh-process error.
+
+## Python whitespace trimming can return a dangling pointer
+
+- **Source:** `interpreter/PythonModule.cpp:108–128` takes the UTF-8 pointer
+  from a temporary Unicode substring and decrements its reference count before
+  returning the pointer.
+- **Effect:** A command with surrounding whitespace can read freed storage
+  while matching the trimmed name or option.
+- **Strut:** The Python front end copies strings into owned values and trims
+  the copies when the command reads them.
+- **Tests:** The Python argument-conversion test accepts a whitespace-padded
+  `Path` time-series type. The parity corpus uses unpadded type names.
+
+## eleForce accepts a component one past the end of the force vector
+
+- **Source:** `interpreter/OpenSeesOutputCommands.cpp:1170–1183` compares the
+  zero-based component to the vector size using a strict inequality.
+- **Effect:** Asking for the one-based component `size + 1` can read past the
+  vector.
+- **Strut:** The session rejects components greater than the vector size.
+- **Tests:** The Python query unit test checks the rejection. The
+  `elastic_truss` parity case queries the full vector.
 
 ## Bearings keep the plastic displacement of a rejected trial
 

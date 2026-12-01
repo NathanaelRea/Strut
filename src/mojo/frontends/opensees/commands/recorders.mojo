@@ -242,7 +242,9 @@ def joint_response[A: CommandArgs](mut rec: RecorderInput, args: A, i: Int, n: I
     return True
 
 
-def handle[A: CommandArgs](mut s: CaseBuilder, command: String, args: A) raises -> Reply:
+def handle[
+    A: CommandArgs
+](mut s: CaseBuilder, command: String, args: A, python: Bool = False) raises -> Reply:
     var n = args.count()
     if command == "record":
         require(n == 1, "record options")
@@ -390,6 +392,7 @@ def handle[A: CommandArgs](mut s: CaseBuilder, command: String, args: A) raises 
     var all_asd_contact = True
     var all_beam_column_joint = True
     var all_joint2d = True
+    var all_zero_length = True
     var all_zero_length_nd = True
     var all_mvlem = True
     var all_mvlem_3d = True
@@ -411,6 +414,7 @@ def handle[A: CommandArgs](mut s: CaseBuilder, command: String, args: A) raises 
                 all_asd_contact = all_asd_contact and element.type == "zeroLengthContactASDimplex"
                 all_beam_column_joint = all_beam_column_joint and element.type == "beamColumnJoint"
                 all_joint2d = all_joint2d and element.type == "Joint2D"
+                all_zero_length = all_zero_length and element.type == "zeroLength"
                 all_zero_length_nd = all_zero_length_nd and element.type == "zeroLengthND"
                 all_mvlem = all_mvlem and element.type == "MVLEM"
                 all_mvlem_3d = all_mvlem_3d and element.type == "MVLEM_3D"
@@ -443,6 +447,18 @@ def handle[A: CommandArgs](mut s: CaseBuilder, command: String, args: A) raises 
         if len(selected) > 0 and all_absorbing and asd_response in ["stage", "G", "v", "rho", "E"]:
             rec.type_tag = RecorderTypeTag.ASDResponse
             rec.asd_response = asd_response^
+            dofs = []
+        elif (
+            python
+            and len(selected) > 0
+            and all_zero_length
+            and response == "material"
+            and n - i == 3
+            and args.word(i + 2) == "stressStrain"
+        ):
+            rec.integration_point = args.integer(i + 1)
+            expect(rec.integration_point > 0, "material recorder index must be positive")
+            rec.type_tag = RecorderTypeTag.ElementMaterialStressStrain
             dofs = []
         elif len(selected) > 0 and all_zero_length_nd and response == "material":
             require(n - i in [2, 3], "zeroLengthND material recorder response form")
@@ -540,6 +556,8 @@ def handle[A: CommandArgs](mut s: CaseBuilder, command: String, args: A) raises 
             rec.local_element_response = response
         elif response in ["localForce", "localForces"]:
             rec.type_tag = RecorderTypeTag.ElementLocalForce
+            if python:
+                rec.local_element_response = "loadedLocalForce"
         elif response in ["basicForce", "basicForces"]:
             if all_truss:
                 return Reply()

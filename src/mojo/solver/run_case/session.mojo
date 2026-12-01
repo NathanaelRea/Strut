@@ -661,6 +661,23 @@ struct SessionProgress(Movable):
             var kind = request.element_response
             var material_stress = request.material_stress
             var sec_no = request.section
+            if kind in [
+                "material_stress",
+                "material_strain",
+                "material_stress_strain",
+                "material_tangent",
+            ]:
+                if sec_no <= 0 or sec_no > model.elem_uniaxial_counts[elem_index]:
+                    return SessionResponse()
+                var offset = model.elem_uniaxial_offsets[elem_index] + sec_no - 1
+                ref state = uniaxial_states[model.elem_uniaxial_state_ids[offset]]
+                if kind == "material_stress_strain":
+                    return SessionResponse(values=[state.sig_c, state.eps_c])
+                if kind == "material_stress":
+                    return SessionResponse(values=[state.sig_c])
+                if kind == "material_strain":
+                    return SessionResponse(values=[state.eps_c])
+                return SessionResponse(values=[state.tangent_c])
             var want_defo = kind == "section_deformation"
             var active_loads = build_active_element_load_state(
                 self.const_element_loads[],
@@ -703,7 +720,7 @@ struct SessionProgress(Movable):
                     model.layered_shell_section_defs,
                     frame3d,
                 )
-            elif kind == "element_local_force":
+            elif kind in ["element_local_force", "element_loaded_local_force"]:
                 values = _element_local_force_for_recorder(
                     elem_index,
                     elem,
@@ -731,6 +748,7 @@ struct SessionProgress(Movable):
                     force_basic_q,
                     frame3d,
                     shell_cache,
+                    response="loadedLocalForce" if kind == "element_loaded_local_force" else "",
                 )
             elif kind == "element_basic_force":
                 values = _element_basic_force_for_recorder(

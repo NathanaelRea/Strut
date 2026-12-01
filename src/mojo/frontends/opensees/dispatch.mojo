@@ -121,7 +121,7 @@ def dispatch_builder[
     if route in ["damping", "rayleigh", "region"]:
         return damping(builder, command, args)
     if route in ["recorder", "record"]:
-        return recorders(builder, command, args)
+        return recorders(builder, command, args, host.python_semantics())
     if route in [
         "getTime",
         "getNodeTags",

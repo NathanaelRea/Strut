@@ -3817,6 +3817,33 @@ def _append_recorder_row(
     append_recorder_row(buffers[file_index], values, dofs, recorder.dof_offset, recorder.dof_count)
 
 
+def _append_material_recorder_rows(
+    mut filenames: List[String],
+    mut buffers: List[String],
+    recorder: RecorderInput,
+    recorder_elements: List[Int],
+    elem_id_to_index: List[Int],
+    elem_uniaxial_offsets: List[Int],
+    elem_uniaxial_counts: List[Int],
+    elem_uniaxial_state_ids: List[Int],
+    uniaxial_states: List[UniMaterialState],
+):
+    var point = recorder.integration_point
+    for i in range(recorder.element_count):
+        var tag = recorder_elements[recorder.element_offset + i]
+        var elem = elem_id_to_index[tag]
+        if point > elem_uniaxial_counts[elem]:
+            continue
+        var offset = elem_uniaxial_offsets[elem] + point - 1
+        ref state = uniaxial_states[elem_uniaxial_state_ids[offset]]
+        _append_recorder_row(
+            filenames,
+            buffers,
+            recorder.output + "_ele" + String(tag) + ".out",
+            [state.sig_c, state.eps_c],
+        )
+
+
 def _has_recorder_type(recorders: List[RecorderInput], wanted_tag: Int) -> Bool:
     for r in range(len(recorders)):
         if recorders[r].type_tag == wanted_tag:
@@ -4567,6 +4594,22 @@ def _element_local_force_for_recorder(
                     elem_load_pool,
                     1.0,
                     True,
+                )
+            if response == "loadedLocalForce":
+                f_global = _beam2d_element_force_global(
+                    elem_index,
+                    elem,
+                    nodes,
+                    sections_by_id,
+                    ndf,
+                    u,
+                    element_loads,
+                    elem_load_offsets,
+                    elem_load_pool,
+                    1.0,
+                )
+                return _beam2d_force_global_to_local(
+                    nodes[elem.node_index_1], nodes[elem.node_index_2], f_global
                 )
             var empty_element_loads: List[ElementLoadInput] = []
             var empty_elem_load_offsets: List[Int] = []

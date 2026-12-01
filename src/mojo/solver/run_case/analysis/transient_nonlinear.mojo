@@ -177,6 +177,7 @@ from solver.run_case.helpers import (
     _enforce_mpc_values,
     _flush_envelope_outputs,
     _append_recorder_row,
+    _append_material_recorder_rows,
     _has_recorder_type,
     _solid_response_for_recorder,
     _refresh_sfi_reactions,
@@ -4620,6 +4621,24 @@ def run_transient_nonlinear(
             var r = recorder_plan.indices[slot]
             ref rec = recorders[r]
             if not recorder_plan.should_sample(transient_state, rec.delta_t, r, t):
+                continue
+            if rec.type_tag == RecorderTypeTag.ElementMaterialStressStrain:
+                _append_material_recorder_rows(
+                    transient_output_files,
+                    transient_output_buffers,
+                    rec,
+                    recorder_elements_pool,
+                    elem_id_to_index,
+                    elem_uniaxial_offsets,
+                    elem_uniaxial_counts,
+                    elem_uniaxial_state_ids,
+                    uniaxial_states,
+                )
+                continue
+            if rec.type_tag == RecorderTypeTag.SessionTime:
+                _append_recorder_row(
+                    transient_output_files, transient_output_buffers, rec.output, [t]
+                )
                 continue
             if (
                 rec.type_tag == RecorderTypeTag.NodeDisplacement
