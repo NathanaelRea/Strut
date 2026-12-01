@@ -24,10 +24,13 @@ includes process launch through completion of the backend import. Import
 measures the backend import itself. The output directory
 `benchmark/results-python/` contains `summary.csv`, per-run samples and parity
 status in `summary.json`, and machine and thread settings in `metadata.json`.
-Use `--case` to repeat selected cases.
+Use `--case` to repeat selected cases. Use `--threads default` for Strut's
+default worker count and `--engine openseespy` for reference-only timings
+through the oracle.
 
-The passing handwritten and documentation cases run alongside four generated
-workloads. The documentation inventory records the cases excluded from timings.
+The passing handwritten, Tcl-port and documentation cases run alongside four
+generated workloads. The documentation inventory records the upstream examples
+excluded from timings.
 [Documentation example inventory](../docs/openseespy-examples-inventory.md)
 
 | Generated workload | Model and analysis |
@@ -98,6 +101,35 @@ medians.
 | `bench_truss_grid` | 195.92 [194.57, 197.87] | 146.39 [145.39, 159.00] | 105.48 / 75.91 | 49.04 / 20.45 | 1.34× |
 | `bench_analyze_loop` | 112.63 [90.74, 137.95] | 106.01 [103.22, 127.59] | 92.18 / 34.61 | 63.76 / 23.61 | 1.06× |
 | `bench_analyze_batch` | 117.14 [116.14, 117.54] | 60.75 [60.48, 61.93] | 105.91 / 76.68 | 49.20 / 20.30 | 1.93× |
+
+### Tcl workload ports, CPU
+
+These runs use the same machine and versions as the table above. Each
+configuration uses one warmup and three measured subprocesses. Each pair
+gives the one-worker and default-worker medians in seconds. `--threads default`
+unsets `STRUT_THREADS`. The benchmark CSV and JSON include backend import,
+startup through import, and the time spent inside `analyze()` and `eigen()`.
+
+| Case | OpenSeesPy wall (s) | Strut wall (s) | OpenSeesPy / Strut |
+| --- | ---: | ---: | ---: |
+| `rc_frame3d_force_5x5x8` | 15.651 / 15.462 | 1.101 / 0.568 | 14.22× / 27.24× |
+| `rc_frame3d_disp_pdelta_5x5x8` | 15.821 / 15.765 | 1.063 / 0.680 | 14.89× / 23.17× |
+| `ex5_frame2d_analyze_static_push` | 7.591 / 7.566 | 0.249 / 0.172 | 30.53× / 44.03× |
+| `ex6_genericframe2d_analyze_static_push` | 5.879 / 5.906 | 0.159 / 0.103 | 36.91× / 57.20× |
+| `ex7_frame3d_analyze_dynamic_eq_uniform` | 10.278 | — | — |
+| `ex7_frame3d_analyze_dynamic_eq_bidirect` | 10.707 | — | — |
+| `ex8_genericframe3d_analyze_dynamic_eq_uniform` | 8.076 | — | — |
+| `ex8_genericframe3d_analyze_static_push` | 21.179 | 3.220 / 1.993 | 6.58× / 10.63× |
+| `total_stress_single` | 23.124 | — | — |
+| `doc_3dframe_rendering` with the pivot cache | 0.151 / 0.151 | 0.449 / 0.448 | 0.34× / 0.34× |
+
+Single OpenSeesPy values apply to both thread settings. The three
+earthquake ports require a change of constraint handler after gravity.
+The soil column adds sampled recorders to an active set. These four
+cases have OpenSeesPy-only timings.
+
+The [performance log](../docs/performance-log.md#same-model-tcl-and-python-cpu-benchmarks)
+includes the four-engine comparison and the status of the remaining ports.
 
 ## When the GPU helps
 

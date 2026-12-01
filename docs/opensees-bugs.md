@@ -4,6 +4,16 @@ Strut matches the pinned OpenSees 3.8.0 behavior, including behavior that looks 
 
 Each entry gives the source location, the effect, what Strut does, and where it shows up in tests. "Reproduced" means Strut copies the behavior. "Disabled" means the parity case is switched off and its `disabled_reason` has the measured difference.
 
+## The Python Drift recorder misreads the Tcl argument form
+
+- **Source:** `recorder/DriftRecorder.cpp:102–152`. The factory tests some
+  option names with `strcmp(...) < 0` or a nonzero `strcmp(...)` result.
+- **Effect:** OpenSeesPy 3.8.0.0 rejects the examples' valid Tcl recorder
+  arguments with `WARNING: failed to get dof`.
+- **Strut:** The Tcl front end supports the Tcl argument form. The Python
+  benchmark ports exercise the other node and element recorders.
+- **Cases:** The OpenSeesPy ports of Examples 5–8 omit the Drift file.
+
 ## Python wipe retains the last model dimensions
 
 - **Source:** `interpreter/OpenSeesCommands.cpp:970–1010` clears the domain and
