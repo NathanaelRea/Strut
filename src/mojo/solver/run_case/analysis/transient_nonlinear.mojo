@@ -1916,9 +1916,7 @@ def run_transient_nonlinear(
         var asm_start_us = (t_asm_start - t0) // 1000
         _append_event(events, events_need_comma, "O", frame_assemble_stiffness, asm_start_us)
     var has_element_loads = loads.has_pattern_elements()
-    var active_element_load_state = loads.elements_at(
-        0.0, loads.plain_factor(0.0), typed_elements, elem_id_to_index, ndm, ndf
-    )
+    var active_element_load_state = loads.elements_at(0.0, loads.plain_factor(0.0))
     var refresh_step_element_load_cache = (
         not loads.has_uniform_excitation() and loads.has_reference_series() and has_element_loads
     )
@@ -2458,9 +2456,7 @@ def run_transient_nonlinear(
                     )
                 loads.plain_nodal_at(t, factor, F_ext_step)
                 if has_element_loads:
-                    active_element_load_state = loads.elements_at(
-                        t, factor, typed_elements, elem_id_to_index, ndm, ndf
-                    )
+                    active_element_load_state = loads.elements_at(t, factor)
             else:
                 loads.reference_nodal(1.0, F_ext_step)
         if refresh_step_element_load_cache:

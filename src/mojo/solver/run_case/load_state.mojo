@@ -1,6 +1,6 @@
 from solver.assembly.context import ActiveElementLoadState
 from solver.assembly.frame_mass import FrameMass, add_frame_excitation, clear_frame_excitation
-from tag_types import ElementLoadTypeTag, PatternTypeTag
+from tag_types import ElementLoadTypeTag, PatternTypeTag, TimeSeriesTypeTag
 from std.memory import Pointer
 from solver.run_case.analysis_context import AnalysisModel
 from solver.simd_contiguous import copy_float64_contiguous
@@ -8,9 +8,16 @@ from std.collections import List
 from std.os import abort
 
 from solver.run_case.helpers import _collapse_load_keeping_restrained, _update_active_nodal_load
-from solver.run_case.input_types import ElementInput, ElementLoadInput, UniformExcitationInput
-from solver.run_case.loader import _build_element_load_index
-from solver.time_series import TimeSeriesInput, eval_time_series_input
+from solver.run_case.input_types import (
+    ElementInput,
+    ElementLoadInput,
+    NodalLoadInput,
+    StageInput,
+    UniformExcitationInput,
+)
+from solver.run_case.loader import _build_element_load_index, resolve_uniform_excitations
+from solver.time_series import TimeSeriesInput, eval_time_series_input, find_time_series_input
+from solver.dof import node_dof_index, require_dof_in_range
 
 
 @fieldwise_init
@@ -231,24 +238,27 @@ struct StageLoads[origin: Origin[mut=False]](Movable):
     def has_pattern_elements(self) -> Bool:
         return len(self.pattern_elements) > 0 or has_plain_pattern_element_loads(self.extra_plain)
 
-    def elements_at(
-        self,
-        time: Float64,
-        factor: Float64,
-        typed_elements: List[ElementInput],
-        elem_id_to_index: List[Int],
-        ndm: Int,
-        ndf: Int,
-    ) raises -> ActiveElementLoadState:
+    def load_control_factor(self, time: Float64) raises -> Float64:
+        return self.reference_factor(time) if self.has_reference_series() else time
+
+    def linear_reference_derivative(self, integrator_name: String) -> Float64:
+        if not self.has_reference_series():
+            return 1.0
+        var series = self.model[].time_series[self.series_index]
+        if series.type_tag != TimeSeriesTypeTag.Linear:
+            abort(integrator_name + " requires a Linear reference time series")
+        return series.factor
+
+    def elements_at(self, time: Float64, factor: Float64) raises -> ActiveElementLoadState:
         ref model = self.model[]
         return build_active_element_load_state(
             self.constant_elements,
             self.pattern_elements,
             factor,
-            typed_elements,
-            elem_id_to_index,
-            ndm,
-            ndf,
+            model.assembly.typed_elements,
+            model.assembly.elem_id_to_index,
+            model.assembly.ndm,
+            model.assembly.ndf,
             self.extra_plain,
             time,
             model.time_series,
@@ -256,13 +266,81 @@ struct StageLoads[origin: Origin[mut=False]](Movable):
             model.time_series_times,
         )
 
-    @always_inline
-    def reference_nodal(self, factor: Float64, mut active: List[Float64]):
-        _update_active_nodal_load[True](self.constant_nodal, self.pattern_nodal, factor, active)
+    def reference_elements(self, factor: Float64) raises -> ActiveElementLoadState:
+        ref assembly = self.model[].assembly
+        return build_active_element_load_state(
+            self.constant_elements,
+            self.pattern_elements,
+            factor,
+            assembly.typed_elements,
+            assembly.elem_id_to_index,
+            assembly.ndm,
+            assembly.ndf,
+        )
+
+    def reference_nodal_values(self, factor: Float64) -> List[Float64]:
+        return build_active_nodal_load(self.constant_nodal, self.pattern_nodal, factor)
+
+    def add_extra_plain(
+        self,
+        time: Float64,
+        mut nodal: List[Float64],
+        mut elements: List[ElementLoadInput],
+    ) raises:
+        ref model = self.model[]
+        add_plain_pattern_nodal_loads(
+            self.extra_plain,
+            time,
+            model.time_series,
+            model.time_series_values,
+            model.time_series_times,
+            nodal,
+        )
+        append_plain_pattern_element_loads(
+            self.extra_plain,
+            time,
+            model.time_series,
+            model.time_series_values,
+            model.time_series_times,
+            elements,
+        )
+
+    def static_linear_loads(self) raises -> Tuple[List[Float64], ActiveElementLoadState]:
+        if len(self.extra_plain) == 0:
+            var factor = self.reference_factor(1.0)
+            return Tuple(self.reference_nodal_values(factor), self.reference_elements(factor))
+        # Static linear adds supplemental patterns to the constant loads before the reference.
+        var nodal = self.constant_nodal.copy()
+        var elements = self.constant_elements.copy()
+        self.add_extra_plain(1.0, nodal, elements)
+        var factor = self.reference_factor(1.0)
+        ref assembly = self.model[].assembly
+        return Tuple(
+            build_active_nodal_load(nodal, self.pattern_nodal, factor),
+            build_active_element_load_state(
+                elements,
+                self.pattern_elements,
+                factor,
+                assembly.typed_elements,
+                assembly.elem_id_to_index,
+                assembly.ndm,
+                assembly.ndf,
+            ),
+        )
 
     @always_inline
-    def plain_nodal_at(self, time: Float64, factor: Float64, mut active: List[Float64]) raises:
-        self.reference_nodal(factor, active)
+    def reference_nodal[
+        normalize_zero: Bool = True
+    ](self, factor: Float64, mut active: List[Float64]):
+        _update_active_nodal_load[normalize_zero](
+            self.constant_nodal, self.pattern_nodal, factor, active
+        )
+
+    @always_inline
+    def plain_nodal_at[
+        normalize_zero: Bool = True
+    ](self, time: Float64, factor: Float64, mut active: List[Float64],) raises:
+        self.reference_nodal[normalize_zero](factor, active)
         if len(self.extra_plain) > 0:
             ref model = self.model[]
             add_plain_pattern_nodal_loads(
@@ -292,6 +370,7 @@ struct StageLoads[origin: Origin[mut=False]](Movable):
         mpc_coeff_pool: List[Float64],
         mut active: List[Float64],
         mut frame_masses: List[FrameMass],
+        frame_excitation_scale: Float64 = 2.0,
     ) raises:
         ref model = self.model[]
         add_uniform_excitation_load(
@@ -308,49 +387,156 @@ struct StageLoads[origin: Origin[mut=False]](Movable):
             mpc_coeff_pool,
             active,
             frame_masses,
+            frame_excitation_scale,
         )
 
     def set_initial_velocity(self, free: List[Int], ndf: Int, mut velocity: List[Float64]):
         set_uniform_excitation_initial_velocity(self.excitations, free, ndf, velocity)
 
+    def clear_pattern(mut self):
+        self.pattern_name = "Plain"
+        self.pattern_type = PatternTypeTag.Plain
+        self.series_index = -1
+        self.excitations.clear()
+        self.pattern_elements.clear()
+        self.extra_plain.clear()
+        self.pattern_nodal.resize(self.model[].total_dofs, 0.0)
+        for i in range(len(self.pattern_nodal)):
+            self.pattern_nodal[i] = 0.0
 
-def copy_plain_pattern_loads(patterns: List[PlainPatternLoads]) -> List[PlainPatternLoads]:
-    var result: List[PlainPatternLoads] = []
-    for index in range(len(patterns)):
-        ref pattern = patterns[index]
-        result.append(
-            PlainPatternLoads(pattern.series, pattern.nodal.copy(), pattern.elemental.copy())
-        )
-    return result^
+    def fold(mut self, committed_factor: Float64, time: Float64) raises:
+        if self.pattern_type == PatternTypeTag.Plain:
+            self.constant_nodal = self.reference_nodal_values(committed_factor)
+            append_scaled_element_loads(
+                self.constant_elements, self.pattern_elements, committed_factor
+            )
+            # Keep the original nodal-then-element supplemental order.
+            self.fold_extra_plain(time)
+        self.clear_pattern()
 
-
-def fold_pattern_into_constant(
-    pattern_type: Int,
-    pattern_nodal: List[Float64],
-    pattern_elements: List[ElementLoadInput],
-    extra_plain: List[PlainPatternLoads],
-    committed_factor: Float64,
-    time: Float64,
-    model: AnalysisModel,
-    mut constant_nodal: List[Float64],
-    mut constant_elements: List[ElementLoadInput],
-) raises:
-    if pattern_type == PatternTypeTag.Plain:
-        constant_nodal = build_active_nodal_load(constant_nodal, pattern_nodal, committed_factor)
-        append_scaled_element_loads(constant_elements, pattern_elements, committed_factor)
+    def fold_extra_plain(mut self, time: Float64) raises:
+        ref model = self.model[]
         add_plain_pattern_nodal_loads(
-            extra_plain,
+            self.extra_plain,
             time,
             model.time_series,
             model.time_series_values,
             model.time_series_times,
-            constant_nodal,
+            self.constant_nodal,
         )
         append_plain_pattern_element_loads(
-            extra_plain,
+            self.extra_plain,
             time,
             model.time_series,
             model.time_series_values,
             model.time_series_times,
-            constant_elements,
+            self.constant_elements,
         )
+
+    def stage_nodal(
+        self,
+        loads: List[NodalLoadInput],
+        collapse: Bool,
+    ) raises -> List[Float64]:
+        ref model = self.model[]
+        return _build_stage_nodal_force_vector(
+            loads,
+            model.assembly.id_to_index,
+            model.assembly.ndf,
+            model.total_dofs,
+            collapse,
+            model.mpc_row_offsets,
+            model.mpc_dof_pool,
+            model.mpc_coeff_pool,
+        )
+
+    def replace_pattern(
+        mut self,
+        stage: StageInput,
+        inherit_missing_loads: Bool,
+        collapse: Bool,
+        has_coupled_elements: Bool,
+    ) raises:
+        var has_nodal = len(stage.loads) > 0
+        var has_elements = len(stage.element_loads) > 0
+        if not stage.pattern.has_pattern:
+            if not inherit_missing_loads and (has_nodal or has_elements):
+                abort("staged analysis stage loads require an explicit stage pattern")
+            return
+        ref model = self.model[]
+        self.extra_plain.clear()
+        if stage.pattern.type_tag == PatternTypeTag.Plain:
+            if not stage.pattern.has_time_series:
+                abort("pattern missing time_series")
+            self.series_index = find_time_series_input(model.time_series, stage.pattern.time_series)
+            if self.series_index < 0:
+                abort("time_series tag not found")
+            for plain in stage.additional_plain_patterns:
+                var index = find_time_series_input(model.time_series, plain.time_series)
+                if index < 0:
+                    abort("Plain pattern time_series tag not found")
+                var nodal: List[Float64] = []
+                if len(plain.loads) > 0:
+                    nodal = self.stage_nodal(plain.loads, collapse)
+                self.extra_plain.append(
+                    PlainPatternLoads(index, nodal^, plain.element_loads.copy())
+                )
+            if has_nodal:
+                self.pattern_nodal = self.stage_nodal(stage.loads, collapse)
+            elif not inherit_missing_loads:
+                for i in range(len(self.pattern_nodal)):
+                    self.pattern_nodal[i] = 0.0
+            if has_elements:
+                self.pattern_elements = stage.element_loads.copy()
+            elif not inherit_missing_loads:
+                self.pattern_elements.clear()
+            self.pattern_name = "Plain"
+            self.pattern_type = PatternTypeTag.Plain
+            self.excitations.clear()
+        elif stage.pattern.type_tag == PatternTypeTag.UniformExcitation:
+            if has_elements or (has_nodal and not has_coupled_elements):
+                abort("UniformExcitation does not support these concurrent loads")
+            self.excitations = resolve_uniform_excitations(
+                stage.pattern.excitations,
+                model.time_series,
+                model.assembly.ndm,
+            )
+            self.pattern_nodal = self.stage_nodal(stage.loads, collapse)
+            self.pattern_elements.clear()
+            self.pattern_name = "UniformExcitation"
+            self.pattern_type = PatternTypeTag.UniformExcitation
+            self.series_index = -1
+        elif stage.pattern.type_tag == PatternTypeTag.`None`:
+            if has_nodal or has_elements:
+                abort("None pattern does not support nodal/element loads")
+            self.clear_pattern()
+        else:
+            abort("unsupported staged pattern type: " + stage.pattern.type)
+
+
+def _build_stage_nodal_force_vector(
+    loads: List[NodalLoadInput],
+    id_to_index: List[Int],
+    ndf: Int,
+    total_dofs: Int,
+    has_transformation_mpc: Bool,
+    mpc_row_offsets: List[Int],
+    mpc_dof_pool: List[Int],
+    mpc_coeff_pool: List[Float64],
+) raises -> List[Float64]:
+    var F_stage: List[Float64] = []
+    F_stage.resize(total_dofs, 0.0)
+    for i in range(len(loads)):
+        var load = loads[i]
+        var node_id = load.node
+        if node_id >= len(id_to_index) or id_to_index[node_id] < 0:
+            abort("load node not found")
+        var dof = load.dof
+        require_dof_in_range(dof, ndf, "load")
+        var idx = node_dof_index(id_to_index[node_id], dof, ndf)
+        F_stage[idx] += load.value
+    if has_transformation_mpc:
+        return _collapse_load_keeping_restrained(
+            F_stage, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
+        )
+    return F_stage^

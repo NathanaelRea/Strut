@@ -399,7 +399,6 @@ def run_transient_linear[
     ref recorder_elements_pool = model.recorder_elements_pool
     ref recorder_dofs_pool = model.recorder_dofs_pool
     ref recorder_sections_pool = model.recorder_sections_pool
-    ref elem_id_to_index = model.assembly.elem_id_to_index
     ref fiber_section_defs = domain.assembly.fiber_section_defs
     ref fiber_section_cells = model.assembly.fiber_section_cells
     ref fiber_section_index_by_id = model.assembly.fiber_section_index_by_id
@@ -515,9 +514,7 @@ def run_transient_linear[
         var asm_start_us = (t_asm_start - t0) // 1000
         _append_event(events, events_need_comma, "O", frame_assemble_stiffness, asm_start_us)
     var has_element_loads = loads.has_pattern_elements()
-    var active_element_load_state = loads.elements_at(
-        0.0, loads.plain_factor(0.0), typed_elements, elem_id_to_index, ndm, ndf
-    )
+    var active_element_load_state = loads.elements_at(0.0, loads.plain_factor(0.0))
     if do_profile:
         var t_reset_start = Int(perf_counter_ns())
         _append_event(
@@ -831,9 +828,7 @@ def run_transient_linear[
                     )
                 loads.plain_nodal_at(t, factor, F_ext_step)
                 if has_element_loads:
-                    active_element_load_state = loads.elements_at(
-                        t, factor, typed_elements, elem_id_to_index, ndm, ndf
-                    )
+                    active_element_load_state = loads.elements_at(t, factor)
                 if do_profile:
                     var t_reset_start = Int(perf_counter_ns())
                     _append_event(
