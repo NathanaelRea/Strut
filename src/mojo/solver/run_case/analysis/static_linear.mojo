@@ -11,7 +11,6 @@ from solver.assembly.frame3d_scratch import (
     reset_frame3d_assembly_scratch,
 )
 from solver.run_case.input_types import ElementLoadInput
-from std.time import perf_counter_ns
 
 from solver.assembly import (
     assemble_global_stiffness_banded_frame2d_soa,
@@ -25,7 +24,6 @@ from solver.profile import (
     PROFILE_FRAME_KFF_EXTRACT,
     PROFILE_FRAME_SOLVE_LINEAR,
     PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-    _append_event,
 )
 from solver.run_case.input_types import AnalysisInput
 from solver.run_case.linear_solver_backend import (
@@ -78,13 +76,6 @@ def run_static_linear(
     ref time_series = model.time_series
     ref time_series_values = model.time_series_values
     ref time_series_times = model.time_series_times
-    var do_profile = profile.enabled
-    var t0 = profile.t0
-    ref events = profile.events
-    ref events_need_comma = profile.events_need_comma
-    var frame_assemble_stiffness = PROFILE_FRAME_ASSEMBLE_STIFFNESS
-    var frame_kff_extract = PROFILE_FRAME_KFF_EXTRACT
-    var frame_solve_linear = PROFILE_FRAME_SOLVE_LINEAR
     var total_dofs = model.total_dofs
     var has_transformation_mpc = model.has_transformation_mpc
     ref mpc_slave_dof = model.mpc_slave_dof
@@ -115,30 +106,11 @@ def run_static_linear(
         ndm,
         ndf,
     )
-    if do_profile:
-        var t_reset_start = Int(perf_counter_ns())
-        _append_event(
-            events,
-            events_need_comma,
-            "O",
-            PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-            (t_reset_start - t0) // 1000,
-        )
+    profile.open(PROFILE_FRAME_UNIAXIAL_COPY_RESET)
     reset_force_beam_column2d_scratch(force_beam_column2d_scratch)
     reset_frame3d_assembly_scratch(force_beam_column3d_scratch)
-    if do_profile:
-        var t_reset_end = Int(perf_counter_ns())
-        _append_event(
-            events,
-            events_need_comma,
-            "C",
-            PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-            (t_reset_end - t0) // 1000,
-        )
-    if do_profile:
-        var t_asm_start = Int(perf_counter_ns())
-        var asm_start_us = (t_asm_start - t0) // 1000
-        _append_event(events, events_need_comma, "O", frame_assemble_stiffness, asm_start_us)
+    profile.close(PROFILE_FRAME_UNIAXIAL_COPY_RESET)
+    profile.open(PROFILE_FRAME_ASSEMBLE_STIFFNESS)
     var bw = 0
     var use_typed_banded = False
     var K_ff_banded: List[List[Float64]] = []
@@ -243,16 +215,10 @@ def run_static_linear(
             F_int_dummy = _collapse_vector_by_mpc(
                 F_int_dummy, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
             )
-    if do_profile:
-        var t_asm_end = Int(perf_counter_ns())
-        var asm_end_us = (t_asm_end - t0) // 1000
-        _append_event(events, events_need_comma, "C", frame_assemble_stiffness, asm_end_us)
+    profile.close(PROFILE_FRAME_ASSEMBLE_STIFFNESS)
     var F_f: List[Float64] = []
     F_f.resize(free_count, 0.0)
-    if do_profile:
-        var t_kff_start = Int(perf_counter_ns())
-        var kff_start_us = (t_kff_start - t0) // 1000
-        _append_event(events, events_need_comma, "O", frame_kff_extract, kff_start_us)
+    profile.open(PROFILE_FRAME_KFF_EXTRACT)
     if use_native_backend_solver or not (use_bandgeneral_banded and use_typed_banded):
         for i in range(free_count):
             var row_i = free[i]
@@ -260,14 +226,8 @@ def run_static_linear(
     else:
         for i in range(free_count):
             F_f[i] = F_active[free[i]]
-    if do_profile:
-        var t_kff_end = Int(perf_counter_ns())
-        var kff_end_us = (t_kff_end - t0) // 1000
-        _append_event(events, events_need_comma, "C", frame_kff_extract, kff_end_us)
-    if do_profile:
-        var t_solve_lin_start = Int(perf_counter_ns())
-        var solve_lin_start_us = (t_solve_lin_start - t0) // 1000
-        _append_event(events, events_need_comma, "O", frame_solve_linear, solve_lin_start_us)
+    profile.close(PROFILE_FRAME_KFF_EXTRACT)
+    profile.open(PROFILE_FRAME_SOLVE_LINEAR)
     var u_f: List[Float64] = []
     if use_bandgeneral_banded and use_typed_banded:
         if runtime_metrics.enabled:
@@ -283,10 +243,7 @@ def run_static_linear(
         factorize_from_full_matrix(backend, K, free, runtime_metrics)
         solve(backend, F_f, u_f)
         clear(backend)
-    if do_profile:
-        var t_solve_lin_end = Int(perf_counter_ns())
-        var solve_lin_end_us = (t_solve_lin_end - t0) // 1000
-        _append_event(events, events_need_comma, "C", frame_solve_linear, solve_lin_end_us)
+    profile.close(PROFILE_FRAME_SOLVE_LINEAR)
     for i in range(free_count):
         u[free[i]] = u_f[i]
     if has_transformation_mpc:

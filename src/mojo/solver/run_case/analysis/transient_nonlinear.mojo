@@ -60,7 +60,6 @@ from materials import (
     uniaxial_revert_trial,
 )
 from std.os import abort
-from std.time import perf_counter_ns
 from sections import (
     LayeredShellSectionDef,
     fiber_section2d_commit_runtime_all,
@@ -129,7 +128,6 @@ from solver.profile import (
     PROFILE_FRAME_UNIAXIAL_COMMIT_ALL,
     PROFILE_FRAME_UNIAXIAL_COPY_RESET,
     PROFILE_FRAME_UNIAXIAL_REVERT_ALL,
-    _append_event,
 )
 from solver.simd_contiguous import (
     copy_float64_contiguous,
@@ -1315,21 +1313,6 @@ def run_transient_nonlinear(
     ref mpc_dof_pool = model.mpc_dof_pool
     ref mpc_coeff_pool = model.mpc_coeff_pool
     ref constrained = model.constrained
-    var do_profile = profile.enabled
-    var t0 = profile.t0
-    ref events = profile.events
-    ref events_need_comma = profile.events_need_comma
-    var frame_assemble_stiffness = PROFILE_FRAME_ASSEMBLE_STIFFNESS
-    var frame_solve_nonlinear = PROFILE_FRAME_SOLVE_NONLINEAR
-    var frame_nonlinear_step = PROFILE_FRAME_NONLINEAR_STEP
-    var frame_nonlinear_iter = PROFILE_FRAME_NONLINEAR_ITER
-    var frame_time_series_eval = PROFILE_FRAME_TIME_SERIES_EVAL
-    var frame_constraints = PROFILE_FRAME_CONSTRAINTS
-    var frame_recorders = PROFILE_FRAME_RECORDERS
-    var frame_factorize = PROFILE_FRAME_FACTORIZE
-    var frame_transient_step = PROFILE_FRAME_TRANSIENT_STEP
-    var frame_uniaxial_revert_all = PROFILE_FRAME_UNIAXIAL_REVERT_ALL
-    var frame_uniaxial_commit_all = PROFILE_FRAME_UNIAXIAL_COMMIT_ALL
     ref force_beam_column3d_scratch = domain.frame3d_scratch
     ref runtime_metrics = profile.metrics
     shell_cache.start_material_time(analysis.start_time)
@@ -1934,10 +1917,7 @@ def run_transient_nonlinear(
     var F_zero_length_damp_f: List[Float64] = []
     F_zero_length_damp_f.resize(free_count, 0.0)
 
-    if do_profile:
-        var t_asm_start = Int(perf_counter_ns())
-        var asm_start_us = (t_asm_start - t0) // 1000
-        _append_event(events, events_need_comma, "O", frame_assemble_stiffness, asm_start_us)
+    profile.open(PROFILE_FRAME_ASSEMBLE_STIFFNESS)
     var initial_pattern_scale = 0.0
     if pattern_type_tag == PatternTypeTag.Plain:
         if ts_index >= 0:
@@ -1966,26 +1946,10 @@ def run_transient_nonlinear(
     var refresh_step_element_load_cache = (
         pattern_type_tag == PatternTypeTag.Plain and ts_index >= 0 and has_element_loads
     )
-    if do_profile:
-        var t_reset_start = Int(perf_counter_ns())
-        _append_event(
-            events,
-            events_need_comma,
-            "O",
-            PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-            (t_reset_start - t0) // 1000,
-        )
+    profile.open(PROFILE_FRAME_UNIAXIAL_COPY_RESET)
     reset_force_beam_column2d_scratch(force_beam_column2d_scratch)
     reset_frame3d_assembly_scratch(force_beam_column3d_scratch)
-    if do_profile:
-        var t_reset_end = Int(perf_counter_ns())
-        _append_event(
-            events,
-            events_need_comma,
-            "C",
-            PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-            (t_reset_end - t0) // 1000,
-        )
+    profile.close(PROFILE_FRAME_UNIAXIAL_COPY_RESET)
     if need_acceleration_initial:
         zero_values(acceleration_initial, mats.nnz())
     # Form the true initial tangent for Newton algorithms on staged models.
@@ -2018,10 +1982,7 @@ def run_transient_nonlinear(
                     mats.assembler, elem_dof_offsets, elem_free_pool
                 )
             swap(mats.assembler.values, acceleration_initial)
-    if do_profile:
-        var t_asm_end = Int(perf_counter_ns())
-        var asm_end_us = (t_asm_end - t0) // 1000
-        _append_event(events, events_need_comma, "C", frame_assemble_stiffness, asm_end_us)
+    profile.close(PROFILE_FRAME_ASSEMBLE_STIFFNESS)
     if has_modal_damping:
         var modal_stiffness = mats.assembler.values.copy()
         for s in range(len(mats.penalty.stiffness)):
@@ -2178,29 +2139,11 @@ def run_transient_nonlinear(
         kr_alpha.initialize(analysis, mats, integration, runtime_metrics)
         if not uses_diagonal_system:
             kr_alpha.load_effective_mass(backend, mats)
-    if do_profile:
-        var t_revert_start = Int(perf_counter_ns())
-        var revert_start_us = (t_revert_start - t0) // 1000
-        _append_event(
-            events,
-            events_need_comma,
-            "O",
-            frame_uniaxial_revert_all,
-            revert_start_us,
-        )
+    profile.open(PROFILE_FRAME_UNIAXIAL_REVERT_ALL)
     _uniaxial_revert_trial_active_states(uniaxial_states, elem_uniaxial_state_ids)
     fiber_section2d_revert_trial_runtime_all(fiber_section_defs)
     fiber_section3d_revert_trial_runtime_all(fiber_section3d_defs)
-    if do_profile:
-        var t_revert_end = Int(perf_counter_ns())
-        var revert_end_us = (t_revert_end - t0) // 1000
-        _append_event(
-            events,
-            events_need_comma,
-            "C",
-            frame_uniaxial_revert_all,
-            revert_end_us,
-        )
+    profile.close(PROFILE_FRAME_UNIAXIAL_REVERT_ALL)
 
     ref v = transient_state.velocity
     ref a = transient_state.acceleration
@@ -2318,22 +2261,9 @@ def run_transient_nonlinear(
             steps,
             progress_last_ns,
         )
-        if do_profile:
-            var t_step_start = Int(perf_counter_ns())
-            var step_start_us = (t_step_start - t0) // 1000
-            _append_event(events, events_need_comma, "O", frame_transient_step, step_start_us)
-            _append_event(events, events_need_comma, "O", frame_nonlinear_step, step_start_us)
+        profile.open_together(PROFILE_FRAME_TRANSIENT_STEP, PROFILE_FRAME_NONLINEAR_STEP)
         if has_transformation_mpc:
-            if do_profile:
-                var t_constraints_start = Int(perf_counter_ns())
-                var constraints_start_us = (t_constraints_start - t0) // 1000
-                _append_event(
-                    events,
-                    events_need_comma,
-                    "O",
-                    frame_constraints,
-                    constraints_start_us,
-                )
+            profile.open(PROFILE_FRAME_CONSTRAINTS)
             _enforce_mpc_values(
                 u,
                 constrained,
@@ -2360,16 +2290,7 @@ def run_transient_nonlinear(
                 mpc_coeff_pool,
                 len(mats.supports.dofs) > 0,
             )
-            if do_profile:
-                var t_constraints_end = Int(perf_counter_ns())
-                var constraints_end_us = (t_constraints_end - t0) // 1000
-                _append_event(
-                    events,
-                    events_need_comma,
-                    "C",
-                    frame_constraints,
-                    constraints_end_us,
-                )
+            profile.close(PROFILE_FRAME_CONSTRAINTS)
 
         for i in range(len(shell_cache.pml_elements)):
             ref entry = shell_cache.pml_elements[i]
@@ -2389,16 +2310,7 @@ def run_transient_nonlinear(
             tangent_a = coefficients[2]
         _scatter_free_vector_to_full(free, u_f, u)
         if has_transformation_mpc:
-            if do_profile:
-                var t_constraints_start = Int(perf_counter_ns())
-                var constraints_start_us = (t_constraints_start - t0) // 1000
-                _append_event(
-                    events,
-                    events_need_comma,
-                    "O",
-                    frame_constraints,
-                    constraints_start_us,
-                )
+            profile.open(PROFILE_FRAME_CONSTRAINTS)
             _enforce_mpc_values(
                 u,
                 constrained,
@@ -2407,16 +2319,7 @@ def run_transient_nonlinear(
                 mpc_dof_pool,
                 mpc_coeff_pool,
             )
-            if do_profile:
-                var t_constraints_end = Int(perf_counter_ns())
-                var constraints_end_us = (t_constraints_end - t0) // 1000
-                _append_event(
-                    events,
-                    events_need_comma,
-                    "C",
-                    frame_constraints,
-                    constraints_end_us,
-                )
+            profile.close(PROFILE_FRAME_CONSTRAINTS)
         copy_float64_contiguous(u_step_base_f, u_f, free_count)
         if retry_attempt_count > 1 or session.enabled:
             _copy_nonlinear_vector(force_basic_q_base, force_basic_q)
@@ -2450,16 +2353,7 @@ def run_transient_nonlinear(
                 _update_active_nodal_load[True](F_const, F_pattern, 1.0, F_ext_step)
             else:
                 copy_float64_contiguous(F_ext_step, F_const, len(F_ext_step))
-            if do_profile:
-                var t_ts_start = Int(perf_counter_ns())
-                var ts_start_us = (t_ts_start - t0) // 1000
-                _append_event(
-                    events,
-                    events_need_comma,
-                    "O",
-                    frame_time_series_eval,
-                    ts_start_us,
-                )
+            profile.open(PROFILE_FRAME_TIME_SERIES_EVAL)
             add_uniform_excitation_load(
                 uniform_excitations,
                 t,
@@ -2478,44 +2372,17 @@ def run_transient_nonlinear(
                 F_ext_step,
                 shell_cache.frame_masses,
             )
-            if do_profile:
-                var t_ts_end = Int(perf_counter_ns())
-                var ts_end_us = (t_ts_end - t0) // 1000
-                _append_event(
-                    events,
-                    events_need_comma,
-                    "C",
-                    frame_time_series_eval,
-                    ts_end_us,
-                )
+            profile.close(PROFILE_FRAME_TIME_SERIES_EVAL)
         else:
             if ts_index >= 0:
-                if do_profile:
-                    var t_ts_start = Int(perf_counter_ns())
-                    var ts_start_us = (t_ts_start - t0) // 1000
-                    _append_event(
-                        events,
-                        events_need_comma,
-                        "O",
-                        frame_time_series_eval,
-                        ts_start_us,
-                    )
+                profile.open(PROFILE_FRAME_TIME_SERIES_EVAL)
                 var factor = eval_time_series_input(
                     time_series[ts_index],
                     t,
                     time_series_values,
                     time_series_times,
                 )
-                if do_profile:
-                    var t_ts_end = Int(perf_counter_ns())
-                    var ts_end_us = (t_ts_end - t0) // 1000
-                    _append_event(
-                        events,
-                        events_need_comma,
-                        "C",
-                        frame_time_series_eval,
-                        ts_end_us,
-                    )
+                profile.close(PROFILE_FRAME_TIME_SERIES_EVAL)
                 _update_active_nodal_load[True](F_const, F_pattern, factor, F_ext_step)
                 if len(additional_plain_loads) > 0:
                     add_plain_pattern_nodal_loads(
@@ -2650,16 +2517,7 @@ def run_transient_nonlinear(
                 )
                 if runtime_metrics.enabled:
                     runtime_metrics.global_nonlinear_iterations += 1
-                if do_profile:
-                    var t_iter_start = Int(perf_counter_ns())
-                    var iter_start_us = (t_iter_start - t0) // 1000
-                    _append_event(
-                        events,
-                        events_need_comma,
-                        "O",
-                        frame_nonlinear_iter,
-                        iter_start_us,
-                    )
+                profile.open(PROFILE_FRAME_NONLINEAR_ITER)
                 if not incremental_newmark:
                     _build_trial_state_newmark_simd(
                         u_f, u_n, v_n, a_n, a0, a2, a3, gamma, dt, a_trial, v_trial
@@ -2687,16 +2545,7 @@ def run_transient_nonlinear(
                             mpc_coeff_pool,
                             len(mats.supports.dofs) > 0,
                         )
-                if do_profile:
-                    var t_asm_iter_start = Int(perf_counter_ns())
-                    var asm_start_us = (t_asm_iter_start - t0) // 1000
-                    _append_event(
-                        events,
-                        events_need_comma,
-                        "O",
-                        frame_assemble_stiffness,
-                        asm_start_us,
-                    )
+                profile.open(PROFILE_FRAME_ASSEMBLE_STIFFNESS)
                 if assembled_at_trial:
                     assembled_at_trial = False
                 else:
@@ -2720,16 +2569,7 @@ def run_transient_nonlinear(
                         dt,
                         domain_time=t,
                     )
-                if do_profile:
-                    var t_asm_iter_end = Int(perf_counter_ns())
-                    var asm_end_us = (t_asm_iter_end - t0) // 1000
-                    _append_event(
-                        events,
-                        events_need_comma,
-                        "C",
-                        frame_assemble_stiffness,
-                        asm_end_us,
-                    )
+                profile.close(PROFILE_FRAME_ASSEMBLE_STIFFNESS)
                 if (
                     bearing_update_failed(bearing_state_ids, uniaxial_states)
                     or shell_cache.asd_update_failed()
@@ -2769,16 +2609,7 @@ def run_transient_nonlinear(
                 ):
                     krylov_history.reset()
                 if has_transformation_mpc:
-                    if do_profile:
-                        var t_constraints_start = Int(perf_counter_ns())
-                        var constraints_start_us = (t_constraints_start - t0) // 1000
-                        _append_event(
-                            events,
-                            events_need_comma,
-                            "O",
-                            frame_constraints,
-                            constraints_start_us,
-                        )
+                    profile.open(PROFILE_FRAME_CONSTRAINTS)
                     _collapse_vector_by_mpc_reusing(
                         F_int,
                         mpc_row_offsets,
@@ -2786,16 +2617,7 @@ def run_transient_nonlinear(
                         mpc_coeff_pool,
                         mpc_force_work,
                     )
-                    if do_profile:
-                        var t_constraints_end = Int(perf_counter_ns())
-                        var constraints_end_us = (t_constraints_end - t0) // 1000
-                        _append_event(
-                            events,
-                            events_need_comma,
-                            "C",
-                            frame_constraints,
-                            constraints_end_us,
-                        )
+                    profile.close(PROFILE_FRAME_CONSTRAINTS)
                 reaction_internal_current = True
                 if need_link_rayleigh_filter:
                     _assemble_link_filter_pair(
@@ -2967,16 +2789,8 @@ def run_transient_nonlinear(
                         attempt_tol,
                     )
                     if test_result != -1:
-                        if do_profile and not iter_closed:
-                            var t_iter_end = Int(perf_counter_ns())
-                            var iter_end_us = (t_iter_end - t0) // 1000
-                            _append_event(
-                                events,
-                                events_need_comma,
-                                "C",
-                                frame_nonlinear_iter,
-                                iter_end_us,
-                            )
+                        if not iter_closed:
+                            profile.close(PROFILE_FRAME_NONLINEAR_ITER)
                         converged = test_result > 0
                         break
 
@@ -3018,23 +2832,7 @@ def run_transient_nonlinear(
                     if singular:
                         break
                 elif direct_newton_solve:
-                    if do_profile:
-                        var t_solve_start = Int(perf_counter_ns())
-                        var solve_start_us = (t_solve_start - t0) // 1000
-                        _append_event(
-                            events,
-                            events_need_comma,
-                            "O",
-                            frame_solve_nonlinear,
-                            solve_start_us,
-                        )
-                        _append_event(
-                            events,
-                            events_need_comma,
-                            "O",
-                            frame_factorize,
-                            solve_start_us,
-                        )
+                    profile.open_together(PROFILE_FRAME_SOLVE_NONLINEAR, PROFILE_FRAME_FACTORIZE)
                     if not is_kr_alpha:
                         mats.load_effective(
                             backend, tangent_a, tangent_v, has_zero_length_dampers, tangent_u
@@ -3048,28 +2846,9 @@ def run_transient_nonlinear(
                     for i in range(free_count):
                         R_step[i] = R_f[i]
                     solve(backend, R_step, du_f)
-                    if do_profile:
-                        var t_solve_end = Int(perf_counter_ns())
-                        var solve_end_us = (t_solve_end - t0) // 1000
-                        _append_event(
-                            events,
-                            events_need_comma,
-                            "C",
-                            frame_factorize,
-                            solve_end_us,
-                        )
-                        _append_event(
-                            events,
-                            events_need_comma,
-                            "C",
-                            frame_solve_nonlinear,
-                            solve_end_us,
-                        )
+                    profile.close_together(PROFILE_FRAME_FACTORIZE, PROFILE_FRAME_SOLVE_NONLINEAR)
                 else:
-                    var fac_start_us = 0
-                    if do_profile:
-                        var t_fac_start = Int(perf_counter_ns())
-                        fac_start_us = (t_fac_start - t0) // 1000
+                    var fac_start_us = profile.elapsed_us()
                     var did_factor = effective_matrix_changed or not k_eff_factored
                     if did_factor:
                         if use_mass_tangent:
@@ -3089,47 +2868,13 @@ def run_transient_nonlinear(
                             break
                         k_eff_initialized = True
                     if did_factor:
-                        if do_profile:
-                            var t_fac_end = Int(perf_counter_ns())
-                            var fac_end_us = (t_fac_end - t0) // 1000
-                            _append_event(
-                                events,
-                                events_need_comma,
-                                "O",
-                                frame_factorize,
-                                fac_start_us,
-                            )
-                            _append_event(
-                                events,
-                                events_need_comma,
-                                "C",
-                                frame_factorize,
-                                fac_end_us,
-                            )
+                        profile.record_interval(PROFILE_FRAME_FACTORIZE, fac_start_us)
                         k_eff_factored = True
                     for i in range(free_count):
                         lu_rhs[i] = R_f[i]
-                    if do_profile:
-                        var t_solve_start = Int(perf_counter_ns())
-                        var solve_start_us = (t_solve_start - t0) // 1000
-                        _append_event(
-                            events,
-                            events_need_comma,
-                            "O",
-                            frame_solve_nonlinear,
-                            solve_start_us,
-                        )
+                    profile.open(PROFILE_FRAME_SOLVE_NONLINEAR)
                     solve(backend, lu_rhs, du_f)
-                    if do_profile:
-                        var t_solve_end = Int(perf_counter_ns())
-                        var solve_end_us = (t_solve_end - t0) // 1000
-                        _append_event(
-                            events,
-                            events_need_comma,
-                            "C",
-                            frame_solve_nonlinear,
-                            solve_end_us,
-                        )
+                    profile.close(PROFILE_FRAME_SOLVE_NONLINEAR)
 
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.SecantNewton:
                     _copy_nonlinear_vector(linear_correction, du_f, free_count)
@@ -3219,27 +2964,12 @@ def run_transient_nonlinear(
                 if one_correction:
                     reaction_internal_current = False
                     converged = True
-                    if do_profile and not iter_closed:
-                        _append_event(
-                            events,
-                            events_need_comma,
-                            "C",
-                            frame_nonlinear_iter,
-                            (Int(perf_counter_ns()) - t0) // 1000,
-                        )
+                    if not iter_closed:
+                        profile.close(PROFILE_FRAME_NONLINEAR_ITER)
                     break
                 _scatter_free_vector_to_full(free, u_f, u)
                 if has_transformation_mpc:
-                    if do_profile:
-                        var t_constraints_start = Int(perf_counter_ns())
-                        var constraints_start_us = (t_constraints_start - t0) // 1000
-                        _append_event(
-                            events,
-                            events_need_comma,
-                            "O",
-                            frame_constraints,
-                            constraints_start_us,
-                        )
+                    profile.open(PROFILE_FRAME_CONSTRAINTS)
                     _enforce_mpc_values(
                         u,
                         constrained,
@@ -3248,16 +2978,7 @@ def run_transient_nonlinear(
                         mpc_dof_pool,
                         mpc_coeff_pool,
                     )
-                    if do_profile:
-                        var t_constraints_end = Int(perf_counter_ns())
-                        var constraints_end_us = (t_constraints_end - t0) // 1000
-                        _append_event(
-                            events,
-                            events_need_comma,
-                            "C",
-                            frame_constraints,
-                            constraints_end_us,
-                        )
+                    profile.close(PROFILE_FRAME_CONSTRAINTS)
                 var line_search = attempt_algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
                 # OpenSees tests half the work against the residual after the update.
                 var check_updated_residual = test_needs_updated_residual(attempt_test_mode)
@@ -3446,14 +3167,8 @@ def run_transient_nonlinear(
                         )
                         if result != -1:
                             converged = result > 0
-                            if do_profile and not iter_closed:
-                                _append_event(
-                                    events,
-                                    events_need_comma,
-                                    "C",
-                                    frame_nonlinear_iter,
-                                    (Int(perf_counter_ns()) - t0) // 1000,
-                                )
+                            if not iter_closed:
+                                profile.close(PROFILE_FRAME_NONLINEAR_ITER)
                             break
                 elif test_after_update and attempt_test_mode != NonlinearTestTypeTag.NormUnbalance:
                     var result = test_state.evaluate(
@@ -3467,20 +3182,12 @@ def run_transient_nonlinear(
                         attempt_tol,
                     )
                     if result != -1:
-                        if do_profile and not iter_closed:
-                            _append_event(
-                                events,
-                                events_need_comma,
-                                "C",
-                                frame_nonlinear_iter,
-                                (Int(perf_counter_ns()) - t0) // 1000,
-                            )
+                        if not iter_closed:
+                            profile.close(PROFILE_FRAME_NONLINEAR_ITER)
                         converged = result > 0
                         break
-                if do_profile and not iter_closed:
-                    var t_iter_end = Int(perf_counter_ns())
-                    var iter_end_us = (t_iter_end - t0) // 1000
-                    _append_event(events, events_need_comma, "C", frame_nonlinear_iter, iter_end_us)
+                if not iter_closed:
+                    profile.close(PROFILE_FRAME_NONLINEAR_ITER)
             if converged:
                 break
 
@@ -3514,16 +3221,7 @@ def run_transient_nonlinear(
             _scatter_free_vector_to_full(free, v_f, v)
             _scatter_free_vector_to_full(free, a_f, a)
             if has_transformation_mpc:
-                if do_profile:
-                    var t_constraints_start = Int(perf_counter_ns())
-                    var constraints_start_us = (t_constraints_start - t0) // 1000
-                    _append_event(
-                        events,
-                        events_need_comma,
-                        "O",
-                        frame_constraints,
-                        constraints_start_us,
-                    )
+                profile.open(PROFILE_FRAME_CONSTRAINTS)
                 _enforce_mpc_values(
                     u,
                     constrained,
@@ -3550,16 +3248,7 @@ def run_transient_nonlinear(
                     mpc_coeff_pool,
                     len(mats.supports.dofs) > 0,
                 )
-                if do_profile:
-                    var t_constraints_end = Int(perf_counter_ns())
-                    var constraints_end_us = (t_constraints_end - t0) // 1000
-                    _append_event(
-                        events,
-                        events_need_comma,
-                        "C",
-                        frame_constraints,
-                        constraints_end_us,
-                    )
+                profile.close(PROFILE_FRAME_CONSTRAINTS)
 
             if need_comm_tangent and len(shell_cache.shell.nonlinear) > 0:
                 # OpenSees commits node positions before Element::commitState
@@ -3570,16 +3259,7 @@ def run_transient_nonlinear(
                         state.evaluating_committed_tangent = True
                         reaction_internal_current = False
             if refresh_accepted_state and not reaction_internal_current:
-                if do_profile:
-                    var t_asm_post_start = Int(perf_counter_ns())
-                    var asm_start_us = (t_asm_post_start - t0) // 1000
-                    _append_event(
-                        events,
-                        events_need_comma,
-                        "O",
-                        frame_assemble_stiffness,
-                        asm_start_us,
-                    )
+                profile.open(PROFILE_FRAME_ASSEMBLE_STIFFNESS)
 
                 ref assembly_state = domain.assembly
 
@@ -3628,16 +3308,7 @@ def run_transient_nonlinear(
                     assemble_accepted_state(force_only_sink)
                 else:
                     assemble_accepted_state(mats.assembler)
-                if do_profile:
-                    var t_asm_post_end = Int(perf_counter_ns())
-                    var asm_end_us = (t_asm_post_end - t0) // 1000
-                    _append_event(
-                        events,
-                        events_need_comma,
-                        "C",
-                        frame_assemble_stiffness,
-                        asm_end_us,
-                    )
+                profile.close(PROFILE_FRAME_ASSEMBLE_STIFFNESS)
                 if need_comm_tangent:
                     for i in range(len(shell_cache.shell.nonlinear)):
                         shell_cache.shell.nonlinear[i].evaluating_committed_tangent = False
@@ -3739,16 +3410,7 @@ def run_transient_nonlinear(
                 else:
                     if need_comm_damp_tangent:
                         copy_values(mats.k_comm_damp, mats.k_comm)
-        if do_profile:
-            var t_commit_start = Int(perf_counter_ns())
-            var commit_start_us = (t_commit_start - t0) // 1000
-            _append_event(
-                events,
-                events_need_comma,
-                "O",
-                frame_uniaxial_commit_all,
-                commit_start_us,
-            )
+        profile.open(PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
         if len(mats.updating_shell_masses) > 0:
             _update_nonlinear_shell_mass(mats, shell_cache, u)
         if not standard_newmark:
@@ -3775,16 +3437,7 @@ def run_transient_nonlinear(
         force_beam_column3d_scratch.commit_corotational()
         fiber_section2d_commit_runtime_all(fiber_section_defs)
         fiber_section3d_commit_runtime_all(fiber_section3d_defs)
-        if do_profile:
-            var t_commit_end = Int(perf_counter_ns())
-            var commit_end_us = (t_commit_end - t0) // 1000
-            _append_event(
-                events,
-                events_need_comma,
-                "C",
-                frame_uniaxial_commit_all,
-                commit_end_us,
-            )
+        profile.close(PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
         _sync_force_beam_column2d_committed_basic_states(
             typed_nodes,
             typed_elements,
@@ -3796,10 +3449,7 @@ def run_transient_nonlinear(
             force_beam_column2d_scratch.u_local,
         )
 
-        if do_profile:
-            var t_rec_start = Int(perf_counter_ns())
-            var rec_start_us = (t_rec_start - t0) // 1000
-            _append_event(events, events_need_comma, "O", frame_recorders, rec_start_us)
+        profile.open(PROFILE_FRAME_RECORDERS)
         if keep_element_displacement:
             copy_float64_contiguous(node_displacement, u, total_dofs)
             _scatter_free_vector_to_full(free, integration.full_u, node_displacement)
@@ -3869,12 +3519,9 @@ def run_transient_nonlinear(
                 mats.alpha_m, mats.beta_k, mats.beta_k_init, mats.beta_k_comm
             ),
         )
-        if do_profile:
-            var t_rec_end = Int(perf_counter_ns())
-            var rec_end_us = (t_rec_end - t0) // 1000
-            _append_event(events, events_need_comma, "C", frame_recorders, rec_end_us)
-            _append_event(events, events_need_comma, "C", frame_nonlinear_step, rec_end_us)
-            _append_event(events, events_need_comma, "C", frame_transient_step, rec_end_us)
+        profile.close_together(
+            PROFILE_FRAME_RECORDERS, PROFILE_FRAME_NONLINEAR_STEP, PROFILE_FRAME_TRANSIENT_STEP
+        )
         if keep_element_displacement:
             copy_float64_contiguous(u_f, integration.full_u, free_count)
             copy_float64_contiguous(u, node_displacement, total_dofs)

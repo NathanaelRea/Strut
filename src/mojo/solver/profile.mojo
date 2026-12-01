@@ -2,6 +2,7 @@ from std.os.path import dirname
 from std.pathlib import Path
 from strut_io import make_output_dir
 from std.sys import is_defined
+from std.time import perf_counter_ns
 from tag_types import ElementTypeTag
 
 comptime PROFILE_BUILD = is_defined["STRUT_PROFILE"]()
@@ -94,6 +95,114 @@ struct AnalysisProfile(Movable):
         self.events_need_comma = False
         self.metrics = RuntimeProfileMetrics()
         self.metrics.enabled = enabled
+
+    @always_inline
+    def elapsed_us(self) -> Int:
+        if self.enabled:
+            return (Int(perf_counter_ns()) - self.t0) // 1000
+        return 0
+
+    @always_inline
+    def _event(mut self, kind: String, frame: Int, at_us: Int):
+        _append_event(self.events, self.events_need_comma, kind, frame, at_us)
+
+    @always_inline
+    def record_interval(mut self, frame: Int, start_us: Int):
+        if self.enabled:
+            var end_us = self.elapsed_us()
+            self._event("O", frame, start_us)
+            self._event("C", frame, end_us)
+
+    @always_inline
+    def open[record_events: Bool = True](mut self, frame: Int):
+        comptime if record_events:
+            if self.enabled:
+                self._event("O", frame, self.elapsed_us())
+
+    @always_inline
+    def open_together[record_events: Bool = True](mut self, *frames: Int):
+        comptime if record_events:
+            if self.enabled:
+                var at_us = self.elapsed_us()
+                for frame in frames:
+                    self._event("O", frame, at_us)
+
+    @always_inline
+    def close[record_events: Bool = True](mut self, frame: Int):
+        comptime if record_events:
+            if self.enabled:
+                self._event("C", frame, self.elapsed_us())
+
+    @always_inline
+    def close_together[record_events: Bool = True](mut self, *frames: Int):
+        comptime if record_events:
+            if self.enabled:
+                var at_us = self.elapsed_us()
+                for frame in frames:
+                    self._event("C", frame, at_us)
+
+    @always_inline
+    def start(mut self, case_load_us: Int):
+        if self.enabled:
+            self._event("O", PROFILE_FRAME_TOTAL, 0)
+            self._event("O", PROFILE_FRAME_CASE_LOAD_PARSE, 0)
+            self._event("C", PROFILE_FRAME_CASE_LOAD_PARSE, case_load_us)
+            self._event("O", PROFILE_FRAME_ASSEMBLE, case_load_us)
+            self._event("O", PROFILE_FRAME_MODEL_BUILD_DOF_MAP, case_load_us)
+
+    @always_inline
+    def start_solve(mut self, now_ns: Int):
+        if self.enabled:
+            var at_us = (now_ns - self.t0) // 1000
+            self._event("C", PROFILE_FRAME_MODEL_BUILD_DOF_MAP, at_us)
+            self._event("C", PROFILE_FRAME_ASSEMBLE, at_us)
+            self._event("O", PROFILE_FRAME_SOLVE, at_us)
+
+    @always_inline
+    def start_output(mut self, now_ns: Int):
+        if self.enabled:
+            var at_us = (now_ns - self.t0) // 1000
+            self._event("C", PROFILE_FRAME_SOLVE, at_us)
+            self._event("O", PROFILE_FRAME_OUTPUT, at_us)
+
+    @always_inline
+    def finish(mut self, profile_path: String, total_us: Int) raises:
+        if self.enabled:
+            self._event("C", PROFILE_FRAME_OUTPUT, total_us)
+            self._event("C", PROFILE_FRAME_TOTAL, total_us)
+            self.write(profile_path, total_us)
+
+    def write(self, profile_path: String, total_us: Int) raises:
+        var frames = String()
+        var frames_need_comma = False
+        _append_frame(frames, frames_need_comma, "total")
+        _append_frame(frames, frames_need_comma, "assemble")
+        _append_frame(frames, frames_need_comma, "solve")
+        _append_frame(frames, frames_need_comma, "output")
+        _append_frame(frames, frames_need_comma, "assemble_stiffness")
+        _append_frame(frames, frames_need_comma, "kff_extract")
+        _append_frame(frames, frames_need_comma, "solve_linear")
+        _append_frame(frames, frames_need_comma, "solve_nonlinear")
+        _append_frame(frames, frames_need_comma, "nonlinear_step")
+        _append_frame(frames, frames_need_comma, "nonlinear_iter")
+        _append_frame(frames, frames_need_comma, "time_series_eval")
+        _append_frame(frames, frames_need_comma, "constraints")
+        _append_frame(frames, frames_need_comma, "recorders")
+        _append_frame(frames, frames_need_comma, "factorize")
+        _append_frame(frames, frames_need_comma, "transient_step")
+        _append_frame(frames, frames_need_comma, "case_load_parse")
+        _append_frame(frames, frames_need_comma, "model_build_dof_map")
+        _append_frame(frames, frames_need_comma, "assemble_uniaxial")
+        _append_frame(frames, frames_need_comma, "assemble_fiber")
+        _append_frame(frames, frames_need_comma, "uniaxial_revert_all")
+        _append_frame(frames, frames_need_comma, "uniaxial_commit_all")
+        _append_frame(frames, frames_need_comma, "assemble_fiber_geometry")
+        _append_frame(frames, frames_need_comma, "assemble_fiber_section_response")
+        _append_frame(frames, frames_need_comma, "assemble_fiber_matrix_scatter")
+        _append_frame(frames, frames_need_comma, "assemble_fiber_internal_force")
+        _append_frame(frames, frames_need_comma, "uniaxial_trial_update")
+        _append_frame(frames, frames_need_comma, "uniaxial_copy_reset")
+        _write_speedscope(profile_path, frames, self.events, total_us)
 
 
 @always_inline

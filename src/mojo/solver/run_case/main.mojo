@@ -16,17 +16,8 @@ from strut_gpu import require_gpu_backend
 from solver.profile import (
     AnalysisProfile,
     PROFILE_BUILD,
-    PROFILE_FRAME_ASSEMBLE,
-    PROFILE_FRAME_CASE_LOAD_PARSE,
-    PROFILE_FRAME_MODEL_BUILD_DOF_MAP,
-    PROFILE_FRAME_OUTPUT,
-    PROFILE_FRAME_SOLVE,
-    PROFILE_FRAME_TOTAL,
-    _append_event,
-    _append_frame,
     _profile_enabled,
     _profile_metrics_element_type_name,
-    _write_speedscope,
 )
 
 from solver.run_case.analysis.static_linear import run_static_linear
@@ -227,7 +218,6 @@ def run_case_input(
         safe_case_load_us = 0
     var t0 = t_start - safe_case_load_us * 1000
     var profile = AnalysisProfile(_profile_enabled(profile_path), t0)
-    var do_profile = profile.enabled
     ref runtime_metrics = profile.metrics
     _write_run_progress(progress_path, "loading", "case", 0, 0, 0, 0)
     var progress_last_ns = Int(perf_counter_ns())
@@ -235,56 +225,7 @@ def run_case_input(
         # The `progress` and `hs-window` replays read the failed step back.
         progress_last_ns = -1
 
-    var frame_total = PROFILE_FRAME_TOTAL
-    var frame_assemble = PROFILE_FRAME_ASSEMBLE
-    var frame_solve = PROFILE_FRAME_SOLVE
-    var frame_output = PROFILE_FRAME_OUTPUT
-    var frame_case_load_parse = PROFILE_FRAME_CASE_LOAD_PARSE
-    var frame_model_build_dof_map = PROFILE_FRAME_MODEL_BUILD_DOF_MAP
-
-    var frames = String()
-    ref events = profile.events
-    var frames_need_comma = False
-    ref events_need_comma = profile.events_need_comma
-    if do_profile:
-        _append_frame(frames, frames_need_comma, "total")
-        _append_frame(frames, frames_need_comma, "assemble")
-        _append_frame(frames, frames_need_comma, "solve")
-        _append_frame(frames, frames_need_comma, "output")
-        _append_frame(frames, frames_need_comma, "assemble_stiffness")
-        _append_frame(frames, frames_need_comma, "kff_extract")
-        _append_frame(frames, frames_need_comma, "solve_linear")
-        _append_frame(frames, frames_need_comma, "solve_nonlinear")
-        _append_frame(frames, frames_need_comma, "nonlinear_step")
-        _append_frame(frames, frames_need_comma, "nonlinear_iter")
-        _append_frame(frames, frames_need_comma, "time_series_eval")
-        _append_frame(frames, frames_need_comma, "constraints")
-        _append_frame(frames, frames_need_comma, "recorders")
-        _append_frame(frames, frames_need_comma, "factorize")
-        _append_frame(frames, frames_need_comma, "transient_step")
-        _append_frame(frames, frames_need_comma, "case_load_parse")
-        _append_frame(frames, frames_need_comma, "model_build_dof_map")
-        _append_frame(frames, frames_need_comma, "assemble_uniaxial")
-        _append_frame(frames, frames_need_comma, "assemble_fiber")
-        _append_frame(frames, frames_need_comma, "uniaxial_revert_all")
-        _append_frame(frames, frames_need_comma, "uniaxial_commit_all")
-        _append_frame(frames, frames_need_comma, "assemble_fiber_geometry")
-        _append_frame(frames, frames_need_comma, "assemble_fiber_section_response")
-        _append_frame(frames, frames_need_comma, "assemble_fiber_matrix_scatter")
-        _append_frame(frames, frames_need_comma, "assemble_fiber_internal_force")
-        _append_frame(frames, frames_need_comma, "uniaxial_trial_update")
-        _append_frame(frames, frames_need_comma, "uniaxial_copy_reset")
-        _append_event(events, events_need_comma, "O", frame_total, 0)
-        _append_event(events, events_need_comma, "O", frame_case_load_parse, 0)
-        _append_event(events, events_need_comma, "C", frame_case_load_parse, safe_case_load_us)
-        _append_event(events, events_need_comma, "O", frame_assemble, safe_case_load_us)
-        _append_event(
-            events,
-            events_need_comma,
-            "O",
-            frame_model_build_dof_map,
-            safe_case_load_us,
-        )
+    profile.start(safe_case_load_us)
 
     var root_sp_constraints = input.pattern.sp_constraints.copy()
     var state = load_case_state_from_input(input^, progress_path)
@@ -382,17 +323,7 @@ def run_case_input(
 
     var t_solve_start = Int(perf_counter_ns())
     var model_build_dof_map_us = (t_solve_start - t_start) // 1000
-    if do_profile:
-        var assemble_end = (t_solve_start - t0) // 1000
-        _append_event(
-            events,
-            events_need_comma,
-            "C",
-            frame_model_build_dof_map,
-            assemble_end,
-        )
-        _append_event(events, events_need_comma, "C", frame_assemble, assemble_end)
-        _append_event(events, events_need_comma, "O", frame_solve, assemble_end)
+    profile.start_solve(t_solve_start)
 
     if session and analysis_type_tag != AnalysisTypeTag.Staged:
         abort("--session requires staged analysis input")
@@ -1626,10 +1557,7 @@ def run_case_input(
     else:
         abort("unsupported analysis type: " + analysis_type)
     var t_solve_end = Int(perf_counter_ns())
-    if do_profile:
-        var solve_end_us = (t_solve_end - t0) // 1000
-        _append_event(events, events_need_comma, "C", frame_solve, solve_end_us)
-        _append_event(events, events_need_comma, "O", frame_output, solve_end_us)
+    profile.start_output(t_solve_end)
 
     var analysis_us = (t_solve_end - t_solve_start) // 1000
 
@@ -1821,10 +1749,7 @@ def run_case_input(
     phase_path.write_text(phase_json)
     _write_run_progress(progress_path, "completed", analysis_type, 0, 0, 0, 0)
 
-    if do_profile:
-        _append_event(events, events_need_comma, "C", frame_output, total_us)
-        _append_event(events, events_need_comma, "C", frame_total, total_us)
-        _write_speedscope(profile_path, frames, events, total_us)
+    profile.finish(profile_path, total_us)
 
 
 def _supports_gpu_factorization(analysis: AnalysisInput) -> Bool:
