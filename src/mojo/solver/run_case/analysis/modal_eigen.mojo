@@ -1,3 +1,4 @@
+from solver.run_case.recorder import RecorderTarget, recorder_filename
 from solver.run_case.analysis_context import AnalysisDomain, AnalysisModel
 from solver.assembly.frame_mass import add_frame_mass_reduced
 from solver.assembly.shell_mass import add_shell_mass_reduced
@@ -446,7 +447,7 @@ def run_modal_eigen(
             _append_output(
                 static_output_files,
                 static_output_buffers,
-                output + "_eigenvalues.out",
+                recorder_filename[RecorderTarget.Eigenvalues](output),
                 eig_lines,
             )
             wrote_eigenvalues = True
@@ -470,9 +471,7 @@ def run_modal_eigen(
                     var dof = recorder_dofs_pool[rec.dof_offset + j]
                     require_dof_in_range(dof, ndf, "modal_eigen recorder")
                     values[j] = full_mode[node_dof_index(node_idx, dof, ndf)]
-                var filename = (
-                    output + "_mode" + String(mode_no) + "_node" + String(node_id) + ".out"
-                )
+                var filename = recorder_filename[RecorderTarget.ModeShape](output, mode_no, node_id)
                 _append_output(
                     static_output_files,
                     static_output_buffers,

@@ -10,6 +10,7 @@ from engine_api.builder.analysis import analyze as build_analysis, finish_static
 from engine_api.builder.model import finish
 from engine_api.case_builder import CaseBuilder
 from engine_api.session import CaseSession
+from solver.run_case.recorder.output import RecorderTarget, recorder_filename
 from strut_io import CaseSourceInfo, make_output_dir
 from solver.run_case.input_types import (
     AnalysisInput,
@@ -919,7 +920,7 @@ struct _TclSessionScript:
                 RecorderTypeTag.EnvelopeNodeAcceleration,
             ]:
                 var tag = self.builder.input.recorder_nodes_pool[rec.node_offset]
-                group.files.append(stem + "_node" + String(tag) + ".out")
+                group.files.append(recorder_filename[RecorderTarget.Node](stem, tag))
                 if rec.type_tag == RecorderTypeTag.NodeDisplacement:
                     group.category = "node_displacement"
                 elif rec.type_tag == RecorderTypeTag.NodeVelocity:
@@ -934,21 +935,21 @@ struct _TclSessionScript:
                     group.category = "node_reaction"
             elif rec.type_tag == RecorderTypeTag.Drift:
                 group.files.append(
-                    stem + "_i" + String(rec.i_node) + "_j" + String(rec.j_node) + ".out"
+                    recorder_filename[RecorderTarget.Drift](stem, rec.i_node, rec.j_node)
                 )
                 group.category = "drift"
             else:
                 require(rec.element_count == 1, "interactive recorder " + word(words, count - 1))
                 var tag = self.builder.input.recorder_elements_pool[rec.element_offset]
-                var filename = stem + "_ele" + String(tag)
-                if rec.type_tag in [
+                var section_response = rec.type_tag in [
                     RecorderTypeTag.SectionForce,
                     RecorderTypeTag.SectionDeformation,
                     RecorderTypeTag.SectionFiberStressStrain,
-                ]:
+                ]
+                var section = 0
+                if section_response:
                     require(rec.section_count == 1, "interactive multi-section recorder")
-                    var section = self.builder.input.recorder_sections_pool[rec.section_offset]
-                    filename += "_sec" + String(section)
+                    section = self.builder.input.recorder_sections_pool[rec.section_offset]
                     if rec.type_tag == RecorderTypeTag.SectionForce:
                         group.category = "section_force"
                     elif rec.type_tag == RecorderTypeTag.SectionDeformation:
@@ -976,7 +977,11 @@ struct _TclSessionScript:
                     group.lower_force = self.builder.dimension == 1
                 else:
                     require(False, "interactive recorder " + word(words, count - 1))
-                group.files.append(filename + ".out")
+                group.files.append(
+                    recorder_filename[RecorderTarget.Section](
+                        stem, tag, section
+                    ) if section_response else recorder_filename[RecorderTarget.Element](stem, tag)
+                )
         self.recorder_groups.append(group^)
 
     def record_static(mut self, interp: Raw) raises:
@@ -988,10 +993,10 @@ struct _TclSessionScript:
                 var file = String()
                 if rec.type_tag == RecorderTypeTag.NodeDisplacement:
                     var tag = self.builder.input.recorder_nodes_pool[rec.node_offset]
-                    file = rec.output + "_node" + String(tag) + ".out"
+                    file = recorder_filename[RecorderTarget.Node](rec.output, tag)
                 elif rec.type_tag == RecorderTypeTag.ElementForce:
                     var tag = self.builder.input.recorder_elements_pool[rec.element_offset]
-                    file = rec.output + "_ele" + String(tag) + ".out"
+                    file = recorder_filename[RecorderTarget.Element](rec.output, tag)
                 else:
                     require(False, "explicit static record response")
                 if file not in group.files:
