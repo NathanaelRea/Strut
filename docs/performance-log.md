@@ -270,6 +270,30 @@ The tower row uses the two accepted one-thread pairs. Foreground activity preven
 
 The six shorter workloads and the 40-step tower matched the baseline recorder bytes on both one and eight threads. The 40-step inputs wrote 371 matched files. The all-node variants matched 1,448 slice files and 27,591 tower files at one thread.
 
+## OpenSeesPy end-to-end baseline
+
+Measured 2026-11-30 on a Ryzen 7 9800X3D with one worker per engine,
+CPython 3.12.15, the OpenSeesPy 3.8.0.0 wheel, and the Mojo 1.2.0
+CPU extension with assertions disabled. Each backend had one warmup
+and three measured subprocess runs per case. All 276 measured runs
+matched the Python oracle.
+
+| Workload | OpenSeesPy median wall (ms) | Strut median wall (ms) | OpenSeesPy / Strut |
+| --- | ---: | ---: | ---: |
+| 14-story fiber frame, 150 Newmark steps | 391.13 | 128.70 | 3.04× |
+| 945-node truss grid, 20 static steps | 195.92 | 146.39 | 1.34× |
+| Elastic bar, 4,000 single-step calls | 112.63 | 106.01 | 1.06× |
+| Elastic bar, one 4,000-step call | 117.14 | 60.75 | 1.93× |
+
+The median of the case startup medians was 106.6 ms for OpenSeesPy and
+50.5 ms for Strut. The backend imports accounted for 77.5 ms and 21.0 ms,
+respectively. After subtracting startup per sample, the elastic bar's
+single-step loop took a median 20.4 ms with OpenSeesPy and 45.6 ms with
+Strut. Its batch took 10.6 ms and 11.7 ms, respectively. These intervals
+include the recording proxy and process teardown. The full table includes
+spread and import time for every case.
+[Python benchmark results](../benchmark/README.md#cpu-results-2026-11-30)
+
 ## Earlier work
 
 These landed before this log existed and were not re-measured for it. Their pull requests and commits hold the numbers.

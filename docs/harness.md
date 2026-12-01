@@ -37,6 +37,7 @@ BLAS, LAPACK, and Fortran runtime libraries.
 
 ```sh
 uv run python scripts/build_mojo_solver.py --python
+uv run scripts/setup_reference_data.py install --fixtures-only
 uv run python scripts/generate_openseespy_references.py
 uv run python scripts/generate_openseespy_references.py elastic_truss
 uv run python tests/validation/openseespy_oracle.py elastic_truss --backend strut.opensees --compare
@@ -63,6 +64,20 @@ runs skip Strut comparisons if the extension is unavailable.
 `modal_frame_3d` is a strict expected failure. ARPACK, fullGenLapack, and the
 Strut eigensolver choose different signs for several mode shapes. The
 comparison still checks the signed components in the committed reference.
+
+Reference setup also fetches the pinned OpenSeesPyDoc examples. The worker
+runs the published Python files in a temporary workspace with their sibling
+inputs. An import proxy keeps the source intact and records calls from both
+the driver and its helpers. The inventory lists every script, expected
+failure, and harness adaptation. [Documentation example inventory](openseespy-examples-inventory.md)
+
+The default regeneration command includes the documentation cases that run
+on the pinned wheel within the default suite budget. Run an opt-in case with
+`STRUT_RUN_ALL_CASES=1` and `pytest -k <case>`. It captures a native
+reference in the test workspace. `run_tests.py --all` passes the same
+switch. `scripts/run_python_benchmarks.py` runs the passing cases and scaled
+CPU models in fresh processes and checks each sample against the oracle.
+[Python benchmark method and results](../benchmark/README.md#python-openseespy-drop-in)
 
 ## Canonical Model Format
 

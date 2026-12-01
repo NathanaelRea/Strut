@@ -2,6 +2,103 @@
 
 Tools for comparing native Linux OpenSees, OpenSeesMP, and Strut runtime performance.
 
+## Python OpenSeesPy drop-in
+
+```sh
+uv run scripts/setup_reference_data.py install --fixtures-only
+STRUT_MOJO_ASSERT=none uv run python scripts/build_mojo_solver.py --python
+uv run python scripts/run_python_benchmarks.py --warmup 1 --repeat 3
+```
+
+The runner uses the same script and inputs for both backends. Each warmup
+and measured sample starts a fresh process. The runner alternates backend
+order and compares every sample's calls, typed returns, and recorder files
+against the pinned OpenSeesPy oracle. The scaled models use a fresh OpenSeesPy
+reference from the same generated inputs. A failed comparison excludes the
+case from the timing results and makes the command exit nonzero.
+
+Wall time includes process startup, imports, model construction, solver calls,
+the Python recording proxy, and process teardown. The measurement excludes
+workspace staging, trace serialization, and parent-side comparison. Startup
+includes process launch through completion of the backend import. Import
+measures the backend import itself. The output directory
+`benchmark/results-python/` contains `summary.csv`, per-run samples and parity
+status in `summary.json`, and machine and thread settings in `metadata.json`.
+Use `--case` to repeat selected cases.
+
+The passing handwritten and documentation cases run alongside four generated
+workloads. The documentation inventory records the cases excluded from timings.
+[Documentation example inventory](../docs/openseespy-examples-inventory.md)
+
+| Generated workload | Model and analysis |
+| --- | --- |
+| `bench_fiber_frame` | 14 stories, five bays, 154 displacement-based fiber elements, 150 Newmark steps |
+| `bench_truss_grid` | 45 columns by 21 rows of nodes, 2,660 bars, 20 static load steps |
+| `bench_analyze_loop` | One elastic bar, 4,000 `analyze(1)` calls |
+| `bench_analyze_batch` | The same bar and step count in one `analyze(4000)` call |
+
+The loop and batch measurements include proxy overhead on each call. The
+models can run standalone under the pinned wheel with
+`uv run python scripts/python_benchmark_models.py CASE [DIMENSIONS ...]`.
+
+### CPU results, 2026-11-30
+
+AMD Ryzen 7 9800X3D on Fedora Linux x86-64, CPython 3.12.15, OpenSeesPy
+3.8.0.0, and Mojo 1.2.0 with assertions disabled. The run used one Strut
+worker and one BLAS/OpenMP thread. All 276 measured runs and 92 warmups
+matched their reference across 46 cases. Each wall-time cell gives the
+median [min, max] of three samples. Startup and import columns give the two
+medians.
+
+| Case | OpenSeesPy wall (ms) | Strut wall (ms) | OpenSeesPy startup / import (ms) | Strut startup / import (ms) | OpenSeesPy / Strut |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `concrete01_cycle` | 152.81 [113.86, 153.89] | 82.44 [76.96, 83.07] | 140.44 / 86.87 | 62.29 / 25.08 | 1.85× |
+| `corot_truss_cycle` | 127.79 [104.49, 130.21] | 92.78 [82.06, 128.81] | 115.90 / 79.74 | 69.60 / 24.39 | 1.38× |
+| `cyclic_retry` | 123.97 [123.88, 171.62] | 58.43 [57.47, 74.15] | 115.03 / 78.96 | 49.86 / 20.91 | 2.12× |
+| `disp_beam_circular_fibers` | 86.92 [86.50, 136.31] | 89.09 [71.03, 153.73] | 68.38 / 32.07 | 63.08 / 22.51 | 0.98× |
+| `disp_beam_lagrange_equaldof` | 151.81 [104.00, 152.22] | 100.12 [79.86, 106.92] | 118.59 / 80.91 | 77.56 / 34.19 | 1.52× |
+| `disp_beam_steel01_3d` | 126.34 [121.46, 131.16] | 66.16 [64.62, 91.76] | 109.12 / 79.26 | 50.62 / 21.28 | 1.91× |
+| `elastic_beam_corot` | 117.44 [81.05, 117.77] | 74.65 [74.62, 104.34] | 106.24 / 75.80 | 62.41 / 24.02 | 1.57× |
+| `elastic_beam_corot_3d` | 195.85 [167.76, 200.67] | 121.57 [93.39, 153.55] | 115.41 / 80.68 | 59.85 / 24.21 | 1.61× |
+| `elastic_beam_linear` | 115.36 [113.93, 115.57] | 58.38 [57.41, 61.17] | 106.25 / 76.24 | 50.36 / 19.70 | 1.98× |
+| `elastic_force_beam_3d` | 130.86 [82.09, 131.11] | 68.85 [63.06, 70.85] | 115.95 / 80.14 | 57.57 / 22.99 | 1.90× |
+| `elastic_planar_truss` | 139.61 [116.53, 141.35] | 58.33 [57.12, 70.15] | 130.20 / 77.52 | 49.33 / 20.47 | 2.39× |
+| `elastic_truss` | 126.60 [125.05, 127.44] | 64.92 [64.42, 65.83] | 114.98 / 82.07 | 54.49 / 22.17 | 1.95× |
+| `force_beam_steel01` | 121.84 [69.42, 127.67] | 77.93 [64.98, 83.76] | 109.26 / 79.06 | 59.25 / 24.03 | 1.56× |
+| `hysteretic_cycle` | 120.49 [105.97, 140.97] | 84.70 [76.17, 104.58] | 106.91 / 76.53 | 61.65 / 23.60 | 1.42× |
+| `malformed_calls` | 113.21 [112.73, 115.63] | 55.50 [54.65, 56.40] | 104.84 / 76.25 | 48.88 / 20.39 | 2.04× |
+| `modal_full_lapack` | 123.74 [116.24, 131.88] | 72.45 [61.22, 115.13] | 109.42 / 79.34 | 58.04 / 23.77 | 1.71× |
+| `multiple_plain_static` | 113.56 [113.19, 117.22] | 58.16 [56.31, 58.45] | 104.69 / 76.41 | 48.85 / 19.94 | 1.95× |
+| `multiple_plain_transient` | 117.95 [114.02, 124.35] | 59.18 [57.63, 59.86] | 106.13 / 77.50 | 49.58 / 20.27 | 1.99× |
+| `newmark_rayleigh_trig` | 129.98 [128.54, 133.99] | 82.95 [74.03, 83.40] | 116.96 / 80.17 | 66.92 / 28.98 | 1.57× |
+| `query_helpers` | 137.40 [136.62, 137.46] | 79.24 [77.35, 80.99] | 105.66 / 76.59 | 48.60 / 20.30 | 1.73× |
+| `recorder_lifecycle` | 124.48 [117.82, 128.31] | 69.30 [58.53, 105.74] | 111.72 / 79.90 | 56.34 / 23.15 | 1.80× |
+| `rigid_diaphragm` | 122.94 [122.93, 123.74] | 58.28 [57.63, 58.53] | 106.50 / 77.49 | 48.02 / 19.76 | 2.11× |
+| `steel01_truss_cycle` | 115.53 [111.75, 124.29] | 57.91 [57.21, 58.58] | 105.50 / 77.68 | 49.35 / 19.41 | 2.00× |
+| `steel02_iso_cycle` | 127.50 [117.76, 131.38] | 61.40 [60.33, 72.34] | 115.25 / 79.86 | 49.93 / 20.31 | 2.08× |
+| `transient_path_file` | 115.39 [113.88, 116.35] | 56.92 [55.28, 57.68] | 105.27 / 76.38 | 48.98 / 20.51 | 2.03× |
+| `transient_path_list` | 122.92 [76.17, 147.42] | 73.26 [61.40, 75.40] | 112.22 / 82.69 | 64.66 / 23.48 | 1.68× |
+| `doc_3dframe_rendering` | 162.78 [151.70, 175.74] | 1388.02 [986.69, 1392.93] | 114.74 / 79.69 | 48.64 / 19.55 | 0.12× |
+| `doc_canti2deq` | 124.42 [122.33, 124.79] | 59.84 [58.12, 61.17] | 106.53 / 77.35 | 49.24 / 20.04 | 2.08× |
+| `doc_demo_cantilever_3el_3d` | 302.39 [299.47, 364.32] | 244.61 [241.99, 264.52] | 108.06 / 77.46 | 49.65 / 20.17 | 1.24× |
+| `doc_demo_plot_fiber_section` | 298.62 [298.14, 376.70] | 243.79 [242.91, 271.83] | 106.65 / 77.74 | 49.39 / 20.93 | 1.22× |
+| `doc_demo_portal_frame_time_history_anim` | 361.49 [335.01, 365.65] | 348.90 [343.97, 400.50] | 80.61 / 51.11 | 49.22 / 20.56 | 1.04× |
+| `doc_eigenvalue_mass_units_bridge_example` | 102.80 [102.44, 131.52] | 72.15 [70.75, 87.01] | 89.26 / 55.37 | 57.79 / 23.34 | 1.42× |
+| `doc_elastictruss` | 294.92 [293.09, 307.27] | 295.24 [237.52, 304.57] | 106.38 / 78.07 | 56.83 / 23.91 | 1.00× |
+| `doc_example2a` | 121.59 [116.68, 132.21] | 66.76 [65.40, 90.15] | 105.89 / 76.93 | 50.45 / 20.28 | 1.82× |
+| `doc_hello` | 114.95 [113.62, 114.98] | 57.60 [55.24, 57.94] | 105.60 / 76.88 | 49.02 / 20.05 | 2.00× |
+| `doc_inelasticfibersection` | 125.84 [125.58, 137.30] | 70.58 [69.65, 156.24] | 112.71 / 79.72 | 60.80 / 23.70 | 1.78× |
+| `doc_inelasticfibersectionportal2dframe` | 119.92 [119.22, 240.59] | 62.47 [61.33, 71.77] | 106.27 / 77.29 | 51.69 / 22.50 | 1.92× |
+| `doc_momentcurvature` | 117.45 [116.32, 119.17] | 58.90 [57.95, 60.29] | 106.64 / 76.67 | 49.08 / 20.78 | 1.99× |
+| `doc_nonlineartruss` | 309.65 [304.74, 310.08] | 268.54 [253.07, 347.16] | 105.03 / 77.13 | 50.41 / 20.58 | 1.15× |
+| `doc_portalframe2d` | 128.80 [128.78, 136.21] | 72.76 [67.50, 76.40] | 115.82 / 80.67 | 58.71 / 22.88 | 1.77× |
+| `doc_rcframegravity` | 117.95 [117.90, 119.09] | 60.13 [58.21, 62.38] | 105.68 / 77.29 | 49.70 / 19.89 | 1.96× |
+| `doc_rcframepushover` | 818.70 [774.55, 886.47] | 191.83 [173.80, 199.87] | 106.25 / 78.03 | 61.31 / 24.96 | 4.27× |
+| `bench_fiber_frame` | 391.13 [385.55, 425.31] | 128.70 [127.87, 181.81] | 106.98 / 78.80 | 51.29 / 21.01 | 3.04× |
+| `bench_truss_grid` | 195.92 [194.57, 197.87] | 146.39 [145.39, 159.00] | 105.48 / 75.91 | 49.04 / 20.45 | 1.34× |
+| `bench_analyze_loop` | 112.63 [90.74, 137.95] | 106.01 [103.22, 127.59] | 92.18 / 34.61 | 63.76 / 23.61 | 1.06× |
+| `bench_analyze_batch` | 117.14 [116.14, 117.54] | 60.75 [60.48, 61.93] | 105.91 / 76.68 | 49.20 / 20.30 | 1.93× |
+
 ## When the GPU helps
 
 The best GPU results here came from workloads with many parallel operations
