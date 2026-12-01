@@ -16,6 +16,7 @@ from openseespy_examples import default_examples
 from openseespy_oracle import (
     GENERATED_RECORDERS,
     LARGE_RECORDER_CASES,
+    OUTPUT_DIGESTS,
     REFERENCE_BACKEND,
     REFERENCES,
     RESPONSE_CASES,
@@ -65,6 +66,15 @@ def main():
                 destination = recorders / name
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(path, destination)
+            outputs = {
+                name: recorder_digest(path)
+                for name, path in sorted(result.files.items())
+                if name.endswith(".out")
+            }
+            if outputs and case not in LARGE_RECORDER_CASES:
+                (recorders / OUTPUT_DIGESTS).write_text(
+                    json.dumps(outputs, indent=2) + "\n"
+                )
             if case in RESPONSE_CASES:
                 manifest = (
                     ROOT

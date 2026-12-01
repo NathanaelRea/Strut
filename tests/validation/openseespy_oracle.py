@@ -26,6 +26,8 @@ GENERATED_RECORDERS = ROOT / ".tmp" / "openseespy-reference-recorders"
 LARGE_RECORDER_CASES = {"total_stress_single"}
 RESPONSE_CASES = {"ex8_genericframe3d_analyze_static_push"}
 RESPONSE_METADATA = "tcl-response.json"
+# Recorder `.out` files stay out of git; this manifest pins their SHA-256s.
+OUTPUT_DIGESTS = "out-sha256.json"
 REFERENCE_BACKEND = "openseespy.opensees"
 STRUT_BACKEND = "strut.opensees"
 CORPUS_XFAIL = {
@@ -307,16 +309,65 @@ def capture(
     return Capture(calls, files, result.stdout, result.stderr, timing)
 
 
+def ensure_untracked_outputs(case):
+    """Regenerate the case's untracked `.out` recorders from OpenSeesPy.
+
+    Git tracks only their SHA-256s in `OUTPUT_DIGESTS`. Missing or stale files
+    are rebuilt from the pinned wheel and must match those digests exactly.
+    """
+    directory = REFERENCES / case
+    manifest = directory / OUTPUT_DIGESTS
+    if not manifest.is_file():
+        return
+    digests = json.loads(manifest.read_text())
+
+    def current():
+        return all(
+            (directory / name).is_file() and recorder_digest(directory / name) == digest
+            for name, digest in digests.items()
+        )
+
+    if current():
+        return
+    import fcntl
+    import os
+
+    with (directory / ".regenerate.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if current():
+            return
+        require_reference_backend()
+        env = {**os.environ, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"}
+        with TemporaryDirectory(prefix=f"strut-openseespy-{case}-") as workspace:
+            result = capture(
+                case, REFERENCE_BACKEND, Path(workspace), env=env, timeout=600
+            )
+            for name, digest in digests.items():
+                source = result.files.get(name)
+                if source is None or recorder_digest(source) != digest:
+                    raise RuntimeError(
+                        f"{case}: OpenSeesPy did not reproduce {name}; "
+                        "regenerate with scripts/generate_openseespy_references.py"
+                    )
+                destination = directory / name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                staged = destination.with_name(destination.name + ".tmp")
+                shutil.copyfile(source, staged)
+                staged.replace(destination)
+
+
 def reference(case):
     calls = json.loads((REFERENCES / f"{case}.json").read_text())
     directory = REFERENCES / case
     if case in LARGE_RECORDER_CASES:
         digests = json.loads((directory / "sha256.json").read_text())
         return Capture(calls, {}, "", "", file_digests=digests)
+    ensure_untracked_outputs(case)
     files = {
         path.relative_to(directory).as_posix(): path
         for path in sorted(directory.rglob("*"))
-        if path.is_file() and path != directory / RESPONSE_METADATA
+        if path.is_file()
+        and path.name not in (RESPONSE_METADATA, OUTPUT_DIGESTS, ".regenerate.lock")
     }
     metadata = (
         json.loads((directory / RESPONSE_METADATA).read_text())

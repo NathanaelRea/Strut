@@ -51,7 +51,11 @@ Each object has `name`, `args`, and either `return` or `exception`.
 `kwargs` appears when supplied. Exceptions store their qualified `type`
 and `message`. JSON preserves Python scalar and list types, and explicit
 type tags preserve tuples, dictionaries, and NumPy scalars. Recorder files
-under `references/<case>/` retain the original relative paths.
+under `references/<case>/` retain the original relative paths. Git does not
+track the `.out` recorder files. Each case's `out-sha256.json` records their
+SHA-256 digests. When a file is missing or its digest differs, the oracle
+reruns the case under the pinned wheel and writes the file. The rerun fails
+unless its output matches the recorded digest.
 
 The comparison checks call order, argument and result types, integer and string
 values, exception identity and text, and floating-point values. It uses the Tcl
