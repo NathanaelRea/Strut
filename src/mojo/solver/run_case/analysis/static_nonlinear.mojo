@@ -1,3 +1,4 @@
+from solver.run_case.recorder import RecorderMode, RecorderSampler
 from solver.assembly.context import (
     ActiveElementLoadState,
     AssemblyModel,
@@ -71,7 +72,6 @@ from solver.assembly.stiffness_internal_bearings import (
 )
 from solver.assembly import (
     assemble_global_stiffness_and_internal_native_soa,
-    assemble_global_stiffness_and_internal_soa,
     assemble_internal_forces_typed_soa,
 )
 from solver.banded import banded_gaussian_elimination, banded_matrix, estimate_bandwidth_typed
@@ -122,23 +122,10 @@ from solver.run_case.helpers import (
     _append_output,
     _collapse_vector_by_mpc,
     _collapse_vector_by_mpc_reusing,
-    _drift_value,
-    _element_basic_force_for_recorder,
-    _element_deformation_for_recorder,
-    _element_force_global_for_recorder,
-    _force_beam_column2d_end_forces_from_basic_state,
-    _force_beam_column2d_section_response_from_basic_state,
-    _element_local_force_for_recorder,
     _enforce_mpc_values,
-    _flush_envelope_outputs,
-    _append_recorder_row,
     _has_recorder_type,
-    _solid_response_for_recorder,
-    _refresh_sfi_reactions,
-    _section_response_for_recorder,
     _sync_force_beam_column2d_committed_basic_states,
     _write_run_progress_throttled,
-    _update_envelope,
 )
 from solver.run_case.load_state import (
     build_active_element_load_state,
@@ -1019,10 +1006,7 @@ def run_static_nonlinear_load_control(
             )
     var F_f: List[Float64] = []
     F_f.resize(free_count, 0.0)
-    var envelope_files: List[String] = []
-    var envelope_min: List[List[Float64]] = []
-    var envelope_max: List[List[Float64]] = []
-    var envelope_abs: List[List[Float64]] = []
+    var sampler = RecorderSampler[RecorderMode.LoadControl](model, recorders, committed_motion)
     var base_step_size = 1.0 / Float64(steps)
     if analysis.has_integrator_step:
         base_step_size = analysis.integrator_step
@@ -1044,8 +1028,6 @@ def run_static_nonlinear_load_control(
         max_step_size = analysis.integrator_max_step
     var current_step_size = previous_step_size if previous_iterations >= 0 else base_step_size
     var load_control_time = analysis.start_time
-    var next_recorder_time: List[Float64] = []
-    next_recorder_time.resize(len(recorders), 0.0)
     var active_element_load_state = build_active_element_load_state(
         const_element_loads, pattern_element_loads, 0.0, typed_elements, elem_id_to_index, ndm, ndf
     )
@@ -1959,513 +1941,21 @@ def run_static_nonlinear_load_control(
         )
         if use_joint_constraint:
             project_joint2d_arms(joint_arms, u)
-        var sfi_reactions_updated = False
-        for r in range(len(recorders)):
-            var rec = recorders[r]
-            if rec.delta_t > 0.0:
-                if load_control_time - next_recorder_time[r] < -rec.delta_t * 1.0e-5:
-                    continue
-                next_recorder_time[r] = load_control_time + rec.delta_t
-            if (
-                rec.type_tag == RecorderTypeTag.NodeDisplacement
-                or rec.type_tag == RecorderTypeTag.NodeVelocity
-                or rec.type_tag == RecorderTypeTag.NodeAcceleration
-                or rec.type_tag == RecorderTypeTag.EnvelopeNodeDisplacement
-                or rec.type_tag == RecorderTypeTag.EnvelopeNodeAcceleration
-            ):
-                var series_term = 0.0
-                if rec.time_series_tag >= 0:
-                    var recorder_ts = find_time_series_input(time_series, rec.time_series_tag)
-                    if recorder_ts < 0:
-                        abort("recorder time series not found")
-                    series_term = eval_time_series_input(
-                        time_series[recorder_ts],
-                        load_control_time,
-                        time_series_values,
-                        time_series_times,
-                    )
-                for nidx in range(rec.node_count):
-                    var node_id = recorder_nodes_pool[rec.node_offset + nidx]
-                    var i = id_to_index[node_id]
-                    var values: List[Float64] = []
-                    values.resize(rec.dof_count, 0.0)
-                    for j in range(rec.dof_count):
-                        var dof = recorder_dofs_pool[rec.dof_offset + j]
-                        require_dof_in_range(dof, ndf, "recorder")
-                        var value = series_term
-                        if (
-                            rec.type_tag == RecorderTypeTag.NodeDisplacement
-                            or rec.type_tag == RecorderTypeTag.EnvelopeNodeDisplacement
-                        ):
-                            value += u[node_dof_index(i, dof, ndf)]
-                        values[j] = value
-                    var filename = rec.output + "_node" + String(node_id) + ".out"
-                    if (
-                        rec.type_tag != RecorderTypeTag.EnvelopeNodeDisplacement
-                        and rec.type_tag != RecorderTypeTag.EnvelopeNodeAcceleration
-                    ):
-                        _append_recorder_row(
-                            static_output_files,
-                            static_output_buffers,
-                            filename,
-                            values,
-                        )
-                    else:
-                        _update_envelope(
-                            filename,
-                            values,
-                            envelope_files,
-                            envelope_min,
-                            envelope_max,
-                            envelope_abs,
-                        )
-            elif (
-                rec.type_tag == RecorderTypeTag.QuadStress
-                or rec.type_tag == RecorderTypeTag.QuadStrain
-                or rec.type_tag == RecorderTypeTag.QuadState
-                or rec.type_tag == RecorderTypeTag.SfiWallResponse
-                or rec.type_tag == RecorderTypeTag.ContinuumResponse
-                or rec.type_tag == RecorderTypeTag.ASDResponse
-            ):
-                for eidx in range(rec.element_count):
-                    var elem_id = recorder_elements_pool[rec.element_offset + eidx]
-                    if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
-                        abort("recorder element not found")
-                    var e = elem_id_to_index[elem_id]
-                    var values = _solid_response_for_recorder(
-                        e,
-                        typed_elements[e],
-                        rec,
-                        elem_dof_offsets[e],
-                        elem_dof_pool,
-                        u,
-                        shell_cache,
-                        typed_nodes,
-                        typed_sections_by_id,
-                        layered_shell_section_defs,
-                        uniaxial_defs,
-                        uniaxial_states,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_state_ids,
-                    )
-                    _append_recorder_row(
-                        static_output_files,
-                        static_output_buffers,
-                        rec.output + "_ele" + String(elem_id) + ".out",
-                        values,
-                    )
-            elif (
-                rec.type_tag == RecorderTypeTag.ContactSecondaryForce
-                or rec.type_tag == RecorderTypeTag.ContactFrictionForce
-                or rec.type_tag == RecorderTypeTag.ContactScalarForce
-                or rec.type_tag == RecorderTypeTag.ContactPrimaryForce
-            ):
-                for eidx in range(rec.element_count):
-                    var elem_id = recorder_elements_pool[rec.element_offset + eidx]
-                    if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
-                        abort("recorder element not found")
-                    var e = elem_id_to_index[elem_id]
-                    if typed_elements[e].type_tag != ElementTypeTag.BeamContact2D:
-                        abort("contact force recorder requires BeamContact2D")
-                    ref contact = shell_cache.contacts[shell_cache.contact_index[e]]
-                    var values: List[Float64]
-                    if rec.type_tag == RecorderTypeTag.ContactSecondaryForce:
-                        values = contact.secondary_force()
-                    elif rec.type_tag == RecorderTypeTag.ContactFrictionForce:
-                        values = contact.friction_force()
-                    elif rec.type_tag == RecorderTypeTag.ContactScalarForce:
-                        values = contact.contact_force()
-                    else:
-                        values = contact.primary_force()
-                    _append_recorder_row(
-                        static_output_files,
-                        static_output_buffers,
-                        rec.output + "_ele" + String(elem_id) + ".out",
-                        values,
-                    )
-            elif rec.type_tag == RecorderTypeTag.ElementForce:
-                for eidx in range(rec.element_count):
-                    var elem_id = recorder_elements_pool[rec.element_offset + eidx]
-                    if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
-                        abort("recorder element not found")
-                    var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index].copy()
-                    var f_elem: List[Float64]
-                    if elem.type_tag == ElementTypeTag.ForceBeamColumn2d and (
-                        typed_sections_by_id[elem.section].type == "FiberSection2d"
-                        or typed_sections_by_id[elem.section].hinge_radau.is_defined()
-                    ):
-                        f_elem = _force_beam_column2d_end_forces_from_basic_state(
-                            elem_index,
-                            elem,
-                            typed_nodes,
-                            ndf,
-                            u,
-                            active_element_load_state.element_loads,
-                            active_element_load_state.elem_load_offsets,
-                            active_element_load_state.elem_load_pool,
-                            1.0,
-                            force_basic_offsets,
-                            force_basic_counts,
-                            force_basic_q,
-                        )
-                    else:
-                        f_elem = _element_force_global_for_recorder(
-                            elem_index,
-                            elem,
-                            ndf,
-                            u,
-                            active_element_load_state.element_loads,
-                            active_element_load_state.elem_load_offsets,
-                            active_element_load_state.elem_load_pool,
-                            1.0,
-                            typed_nodes,
-                            typed_sections_by_id,
-                            fiber_section_defs,
-                            fiber_section_cells,
-                            fiber_section_index_by_id,
-                            fiber_section3d_defs,
-                            fiber_section3d_cells,
-                            fiber_section3d_index_by_id,
-                            uniaxial_defs,
-                            uniaxial_state_defs,
-                            uniaxial_states,
-                            elem_uniaxial_offsets,
-                            elem_uniaxial_counts,
-                            elem_uniaxial_state_ids,
-                            force_basic_offsets,
-                            force_basic_counts,
-                            force_basic_q,
-                            shell_cache,
-                            layered_shell_section_defs,
-                            force_beam_column3d_scratch,
-                        )
-                    var filename = rec.output + "_ele" + String(elem_id) + ".out"
-                    _append_recorder_row(
-                        static_output_files, static_output_buffers, filename, f_elem
-                    )
-            elif (
-                rec.type_tag == RecorderTypeTag.ElementLocalForce
-                or rec.type_tag == RecorderTypeTag.EnvelopeElementLocalForce
-            ):
-                for eidx in range(rec.element_count):
-                    var elem_id = recorder_elements_pool[rec.element_offset + eidx]
-                    if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
-                        abort("recorder element not found")
-                    var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index].copy()
-                    var values: List[Float64]
-                    if (
-                        elem.type_tag == ElementTypeTag.ForceBeamColumn2d
-                        and typed_sections_by_id[elem.section].type == "FiberSection2d"
-                    ):
-                        values = _force_beam_column2d_end_forces_from_basic_state(
-                            elem_index,
-                            elem,
-                            typed_nodes,
-                            ndf,
-                            u,
-                            active_element_load_state.element_loads,
-                            active_element_load_state.elem_load_offsets,
-                            active_element_load_state.elem_load_pool,
-                            1.0,
-                            force_basic_offsets,
-                            force_basic_counts,
-                            force_basic_q,
-                            local_coordinates=True,
-                        )
-                    else:
-                        values = _element_local_force_for_recorder(
-                            elem_index,
-                            elem,
-                            ndf,
-                            u,
-                            active_element_load_state.element_loads,
-                            active_element_load_state.elem_load_offsets,
-                            active_element_load_state.elem_load_pool,
-                            typed_nodes,
-                            typed_sections_by_id,
-                            fiber_section_defs,
-                            fiber_section_cells,
-                            fiber_section_index_by_id,
-                            fiber_section3d_defs,
-                            fiber_section3d_cells,
-                            fiber_section3d_index_by_id,
-                            uniaxial_defs,
-                            uniaxial_state_defs,
-                            uniaxial_states,
-                            elem_uniaxial_offsets,
-                            elem_uniaxial_counts,
-                            elem_uniaxial_state_ids,
-                            force_basic_offsets,
-                            force_basic_counts,
-                            force_basic_q,
-                            force_beam_column3d_scratch,
-                            shell_cache,
-                            rec.local_element_response,
-                        )
-                    var filename = rec.output + "_ele" + String(elem_id) + ".out"
-                    if rec.type_tag == RecorderTypeTag.ElementLocalForce:
-                        _append_recorder_row(
-                            static_output_files,
-                            static_output_buffers,
-                            filename,
-                            values,
-                        )
-                    else:
-                        _update_envelope(
-                            filename,
-                            values,
-                            envelope_files,
-                            envelope_min,
-                            envelope_max,
-                            envelope_abs,
-                        )
-            elif rec.type_tag == RecorderTypeTag.ElementBasicForce:
-                for eidx in range(rec.element_count):
-                    var elem_id = recorder_elements_pool[rec.element_offset + eidx]
-                    if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
-                        abort("recorder element not found")
-                    var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index].copy()
-                    var values = _element_basic_force_for_recorder(
-                        elem_index,
-                        elem,
-                        ndf,
-                        u,
-                        typed_nodes,
-                        uniaxial_defs,
-                        uniaxial_state_defs,
-                        uniaxial_states,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_counts,
-                        elem_uniaxial_state_ids,
-                        rec.material_stress,
-                    )
-                    var filename = rec.output + "_ele" + String(elem_id) + ".out"
-                    _append_recorder_row(
-                        static_output_files,
-                        static_output_buffers,
-                        filename,
-                        values,
-                    )
-            elif rec.type_tag == RecorderTypeTag.ElementDeformation:
-                for eidx in range(rec.element_count):
-                    var elem_id = recorder_elements_pool[rec.element_offset + eidx]
-                    if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
-                        abort("recorder element not found")
-                    var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index].copy()
-                    var values = _element_deformation_for_recorder(
-                        elem_index,
-                        elem,
-                        ndf,
-                        u,
-                        typed_nodes,
-                        uniaxial_defs,
-                        uniaxial_state_defs,
-                        uniaxial_states,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_state_ids,
-                    )
-                    var filename = rec.output + "_ele" + String(elem_id) + ".out"
-                    _append_recorder_row(
-                        static_output_files,
-                        static_output_buffers,
-                        filename,
-                        values,
-                    )
-            elif rec.type_tag == RecorderTypeTag.NodeReaction:
-                if not sfi_reactions_updated and len(shell_cache.sfi_wall_indices) > 0:
-                    _refresh_sfi_reactions(
-                        shell_cache.sfi_wall_indices,
-                        typed_elements,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_state_ids,
-                        uniaxial_states,
-                        F_int_reaction,
-                        record_updated_shell_reactions,
-                    )
-                    sfi_reactions_updated = True
-                for nidx in range(rec.node_count):
-                    var node_id = recorder_nodes_pool[rec.node_offset + nidx]
-                    var i = id_to_index[node_id]
-                    var values: List[Float64] = []
-                    values.resize(rec.dof_count, 0.0)
-                    for j in range(rec.dof_count):
-                        var dof = recorder_dofs_pool[rec.dof_offset + j]
-                        require_dof_in_range(dof, ndf, "recorder")
-                        var idx = node_dof_index(i, dof, ndf)
-                        values[j] = F_int_reaction[idx] - F_step[idx]
-                    var filename = rec.output + "_node" + String(node_id) + ".out"
-                    _append_recorder_row(
-                        static_output_files,
-                        static_output_buffers,
-                        filename,
-                        values,
-                    )
-            elif rec.type_tag == RecorderTypeTag.Drift:
-                var i_node = rec.i_node
-                var j_node = rec.j_node
-                var value = _drift_value(rec, typed_nodes, id_to_index, ndf, u)
-                var filename = rec.output + "_i" + String(i_node) + "_j" + String(j_node) + ".out"
-                _append_recorder_row(
-                    static_output_files,
-                    static_output_buffers,
-                    filename,
-                    [value],
-                )
-            elif rec.type_tag == RecorderTypeTag.EnvelopeElementForce:
-                for eidx in range(rec.element_count):
-                    var elem_id = recorder_elements_pool[rec.element_offset + eidx]
-                    if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
-                        abort("recorder element not found")
-                    var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index].copy()
-                    var f_elem: List[Float64]
-                    if elem.type_tag == ElementTypeTag.ForceBeamColumn2d and (
-                        typed_sections_by_id[elem.section].type == "FiberSection2d"
-                        or typed_sections_by_id[elem.section].hinge_radau.is_defined()
-                    ):
-                        f_elem = _force_beam_column2d_end_forces_from_basic_state(
-                            elem_index,
-                            elem,
-                            typed_nodes,
-                            ndf,
-                            u,
-                            active_element_load_state.element_loads,
-                            active_element_load_state.elem_load_offsets,
-                            active_element_load_state.elem_load_pool,
-                            1.0,
-                            force_basic_offsets,
-                            force_basic_counts,
-                            force_basic_q,
-                        )
-                    else:
-                        f_elem = _element_force_global_for_recorder(
-                            elem_index,
-                            elem,
-                            ndf,
-                            u,
-                            active_element_load_state.element_loads,
-                            active_element_load_state.elem_load_offsets,
-                            active_element_load_state.elem_load_pool,
-                            1.0,
-                            typed_nodes,
-                            typed_sections_by_id,
-                            fiber_section_defs,
-                            fiber_section_cells,
-                            fiber_section_index_by_id,
-                            fiber_section3d_defs,
-                            fiber_section3d_cells,
-                            fiber_section3d_index_by_id,
-                            uniaxial_defs,
-                            uniaxial_state_defs,
-                            uniaxial_states,
-                            elem_uniaxial_offsets,
-                            elem_uniaxial_counts,
-                            elem_uniaxial_state_ids,
-                            force_basic_offsets,
-                            force_basic_counts,
-                            force_basic_q,
-                            shell_cache,
-                            layered_shell_section_defs,
-                            force_beam_column3d_scratch,
-                        )
-                    var filename = rec.output + "_ele" + String(elem_id) + ".out"
-                    _update_envelope(
-                        filename,
-                        f_elem,
-                        envelope_files,
-                        envelope_min,
-                        envelope_max,
-                        envelope_abs,
-                    )
-            elif (
-                rec.type_tag == RecorderTypeTag.SectionForce
-                or rec.type_tag == RecorderTypeTag.SectionDeformation
-                or rec.type_tag == RecorderTypeTag.SectionFiberStressStrain
-            ):
-                var want_defo = rec.type_tag == RecorderTypeTag.SectionDeformation
-                for eidx in range(rec.element_count):
-                    var elem_id = recorder_elements_pool[rec.element_offset + eidx]
-                    if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
-                        abort("recorder element not found")
-                    var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index].copy()
-                    for sidx in range(rec.section_count):
-                        var sec_no = recorder_sections_pool[rec.section_offset + sidx]
-                        var values: List[Float64]
-                        if (
-                            rec.fiber_material < 0
-                            and elem.type_tag == ElementTypeTag.ForceBeamColumn2d
-                            and (
-                                typed_sections_by_id[elem.section].type == "FiberSection2d"
-                                or typed_sections_by_id[elem.section].hinge_radau.is_defined()
-                            )
-                        ):
-                            values = _force_beam_column2d_section_response_from_basic_state(
-                                elem_index,
-                                elem,
-                                sec_no,
-                                active_element_load_state.element_loads,
-                                active_element_load_state.elem_load_offsets,
-                                active_element_load_state.elem_load_pool,
-                                1.0,
-                                typed_nodes,
-                                typed_sections_by_id,
-                                fiber_section_defs,
-                                fiber_section_index_by_id,
-                                elem_uniaxial_offsets,
-                                force_basic_offsets,
-                                force_basic_counts,
-                                force_basic_q,
-                                want_defo,
-                            )
-                        else:
-                            values = _section_response_for_recorder(
-                                elem_index,
-                                elem,
-                                sec_no,
-                                ndf,
-                                u,
-                                active_element_load_state.element_loads,
-                                active_element_load_state.elem_load_offsets,
-                                active_element_load_state.elem_load_pool,
-                                1.0,
-                                typed_nodes,
-                                typed_sections_by_id,
-                                fiber_section_defs,
-                                fiber_section_cells,
-                                fiber_section_index_by_id,
-                                fiber_section3d_defs,
-                                fiber_section3d_cells,
-                                fiber_section3d_index_by_id,
-                                uniaxial_defs,
-                                uniaxial_states,
-                                elem_uniaxial_offsets,
-                                elem_uniaxial_counts,
-                                elem_uniaxial_state_ids,
-                                force_basic_offsets,
-                                force_basic_counts,
-                                force_basic_q,
-                                want_defo,
-                                shell_cache.coupled_sections,
-                                rec.fiber_material,
-                                rec.fiber_y,
-                                rec.fiber_z,
-                            )
-                        var filename = (
-                            rec.output + "_ele" + String(elem_id) + "_sec" + String(sec_no) + ".out"
-                        )
-                        _append_recorder_row(
-                            static_output_files,
-                            static_output_buffers,
-                            filename,
-                            values,
-                        )
-            elif rec.type_tag != RecorderTypeTag.ModalEigen:
-                abort("unsupported recorder type")
+        sampler.sample(
+            model,
+            domain.assembly,
+            u,
+            committed_motion,
+            force_beam_column3d_scratch,
+            active_element_load_state,
+            recorders,
+            load_control_time,
+            static_output_files,
+            static_output_buffers,
+            F_int_reaction,
+            F_step,
+            refresh_updated_reactions=record_updated_shell_reactions,
+        )
         step += 1
         if session.enabled and step == step_limit:
             var more_steps = session.continue_steps(
@@ -2479,21 +1969,14 @@ def run_static_nonlinear_load_control(
                 force_beam_column3d_scratch,
                 static_output_files,
                 static_output_buffers,
-                envelope_files,
-                envelope_min,
-                envelope_max,
-                envelope_abs,
+                sampler.output.envelope_files,
+                sampler.output.envelope_min,
+                sampler.output.envelope_max,
+                sampler.output.envelope_abs,
             )
             step_limit += more_steps
     clear(backend)
-    _flush_envelope_outputs(
-        envelope_files,
-        envelope_min,
-        envelope_max,
-        envelope_abs,
-        static_output_files,
-        static_output_buffers,
-    )
+    sampler.output.finish(static_output_files, static_output_buffers)
     _write_run_progress_throttled(
         progress_path,
         "stage_complete",
@@ -3008,10 +2491,9 @@ def run_static_nonlinear_displacement_control(
     var aug_load_solve: List[Float64] = []
     aug_load_solve.resize(free_count, 0.0)
     var has_reaction_recorder = _has_recorder_type(recorders, RecorderTypeTag.NodeReaction)
-    var envelope_files: List[String] = []
-    var envelope_min: List[List[Float64]] = []
-    var envelope_max: List[List[Float64]] = []
-    var envelope_abs: List[List[Float64]] = []
+    var sampler = RecorderSampler[RecorderMode.DisplacementControl](
+        model, recorders, committed_motion
+    )
     if needs_initial_tangent:
         var initial_element_load_state = build_active_element_load_state(
             const_element_loads,
@@ -4503,490 +3985,21 @@ def run_static_nonlinear_displacement_control(
 
         if use_joint_constraint:
             project_joint2d_arms(joint_arms, u)
-        var sfi_reactions_updated = False
-        for r in range(len(recorders)):
-            var rec = recorders[r]
-            if (
-                rec.type_tag == RecorderTypeTag.NodeDisplacement
-                or rec.type_tag == RecorderTypeTag.EnvelopeNodeDisplacement
-                or rec.type_tag == RecorderTypeTag.EnvelopeNodeAcceleration
-            ):
-                for nidx in range(rec.node_count):
-                    var node_id = recorder_nodes_pool[rec.node_offset + nidx]
-                    var i = id_to_index[node_id]
-                    var values: List[Float64] = []
-                    values.resize(rec.dof_count, 0.0)
-                    for j in range(rec.dof_count):
-                        var dof = recorder_dofs_pool[rec.dof_offset + j]
-                        require_dof_in_range(dof, ndf, "recorder")
-                        var value = u[node_dof_index(i, dof, ndf)]
-                        if rec.type_tag == RecorderTypeTag.EnvelopeNodeAcceleration:
-                            value = 0.0
-                        values[j] = value
-                    var filename = rec.output + "_node" + String(node_id) + ".out"
-                    if rec.type_tag == RecorderTypeTag.NodeDisplacement:
-                        _append_recorder_row(
-                            static_output_files,
-                            static_output_buffers,
-                            filename,
-                            values,
-                        )
-                    else:
-                        _update_envelope(
-                            filename,
-                            values,
-                            envelope_files,
-                            envelope_min,
-                            envelope_max,
-                            envelope_abs,
-                        )
-            elif (
-                rec.type_tag == RecorderTypeTag.QuadStress
-                or rec.type_tag == RecorderTypeTag.QuadStrain
-                or rec.type_tag == RecorderTypeTag.QuadState
-                or rec.type_tag == RecorderTypeTag.SfiWallResponse
-                or rec.type_tag == RecorderTypeTag.ContinuumResponse
-                or rec.type_tag == RecorderTypeTag.ASDResponse
-            ):
-                for eidx in range(rec.element_count):
-                    var elem_id = recorder_elements_pool[rec.element_offset + eidx]
-                    if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
-                        abort("recorder element not found")
-                    var e = elem_id_to_index[elem_id]
-                    var values = _solid_response_for_recorder(
-                        e,
-                        typed_elements[e],
-                        rec,
-                        elem_dof_offsets[e],
-                        elem_dof_pool,
-                        u,
-                        shell_cache,
-                        typed_nodes,
-                        typed_sections_by_id,
-                        layered_shell_section_defs,
-                        uniaxial_defs,
-                        uniaxial_states,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_state_ids,
-                    )
-                    _append_recorder_row(
-                        static_output_files,
-                        static_output_buffers,
-                        rec.output + "_ele" + String(elem_id) + ".out",
-                        values,
-                    )
-            elif (
-                rec.type_tag == RecorderTypeTag.ContactSecondaryForce
-                or rec.type_tag == RecorderTypeTag.ContactFrictionForce
-                or rec.type_tag == RecorderTypeTag.ContactScalarForce
-                or rec.type_tag == RecorderTypeTag.ContactPrimaryForce
-            ):
-                for eidx in range(rec.element_count):
-                    var elem_id = recorder_elements_pool[rec.element_offset + eidx]
-                    if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
-                        abort("recorder element not found")
-                    var e = elem_id_to_index[elem_id]
-                    if typed_elements[e].type_tag != ElementTypeTag.BeamContact2D:
-                        abort("contact force recorder requires BeamContact2D")
-                    ref contact = shell_cache.contacts[shell_cache.contact_index[e]]
-                    var values: List[Float64]
-                    if rec.type_tag == RecorderTypeTag.ContactSecondaryForce:
-                        values = contact.secondary_force()
-                    elif rec.type_tag == RecorderTypeTag.ContactFrictionForce:
-                        values = contact.friction_force()
-                    elif rec.type_tag == RecorderTypeTag.ContactScalarForce:
-                        values = contact.contact_force()
-                    else:
-                        values = contact.primary_force()
-                    _append_recorder_row(
-                        static_output_files,
-                        static_output_buffers,
-                        rec.output + "_ele" + String(elem_id) + ".out",
-                        values,
-                    )
-            elif rec.type_tag == RecorderTypeTag.ElementForce:
-                for eidx in range(rec.element_count):
-                    var elem_id = recorder_elements_pool[rec.element_offset + eidx]
-                    if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
-                        abort("recorder element not found")
-                    var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index].copy()
-                    var f_elem: List[Float64]
-                    if elem.type_tag == ElementTypeTag.ForceBeamColumn2d and (
-                        typed_sections_by_id[elem.section].type == "FiberSection2d"
-                        or typed_sections_by_id[elem.section].hinge_radau.is_defined()
-                    ):
-                        f_elem = _force_beam_column2d_end_forces_from_basic_state(
-                            elem_index,
-                            elem,
-                            typed_nodes,
-                            ndf,
-                            u,
-                            active_element_load_state.element_loads,
-                            active_element_load_state.elem_load_offsets,
-                            active_element_load_state.elem_load_pool,
-                            1.0,
-                            force_basic_offsets,
-                            force_basic_counts,
-                            force_basic_q,
-                        )
-                    else:
-                        f_elem = _element_force_global_for_recorder(
-                            elem_index,
-                            elem,
-                            ndf,
-                            u,
-                            active_element_load_state.element_loads,
-                            active_element_load_state.elem_load_offsets,
-                            active_element_load_state.elem_load_pool,
-                            1.0,
-                            typed_nodes,
-                            typed_sections_by_id,
-                            fiber_section_defs,
-                            fiber_section_cells,
-                            fiber_section_index_by_id,
-                            fiber_section3d_defs,
-                            fiber_section3d_cells,
-                            fiber_section3d_index_by_id,
-                            uniaxial_defs,
-                            uniaxial_state_defs,
-                            uniaxial_states,
-                            elem_uniaxial_offsets,
-                            elem_uniaxial_counts,
-                            elem_uniaxial_state_ids,
-                            force_basic_offsets,
-                            force_basic_counts,
-                            force_basic_q,
-                            shell_cache,
-                            layered_shell_section_defs,
-                            force_beam_column3d_scratch,
-                        )
-                    var filename = rec.output + "_ele" + String(elem_id) + ".out"
-                    _append_recorder_row(
-                        static_output_files, static_output_buffers, filename, f_elem
-                    )
-            elif (
-                rec.type_tag == RecorderTypeTag.ElementLocalForce
-                or rec.type_tag == RecorderTypeTag.EnvelopeElementLocalForce
-            ):
-                for eidx in range(rec.element_count):
-                    var elem_id = recorder_elements_pool[rec.element_offset + eidx]
-                    if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
-                        abort("recorder element not found")
-                    var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index].copy()
-                    var values: List[Float64]
-                    if (
-                        elem.type_tag == ElementTypeTag.ForceBeamColumn2d
-                        and typed_sections_by_id[elem.section].type == "FiberSection2d"
-                    ):
-                        values = _force_beam_column2d_end_forces_from_basic_state(
-                            elem_index,
-                            elem,
-                            typed_nodes,
-                            ndf,
-                            u,
-                            active_element_load_state.element_loads,
-                            active_element_load_state.elem_load_offsets,
-                            active_element_load_state.elem_load_pool,
-                            1.0,
-                            force_basic_offsets,
-                            force_basic_counts,
-                            force_basic_q,
-                            local_coordinates=True,
-                        )
-                    else:
-                        values = _element_local_force_for_recorder(
-                            elem_index,
-                            elem,
-                            ndf,
-                            u,
-                            active_element_load_state.element_loads,
-                            active_element_load_state.elem_load_offsets,
-                            active_element_load_state.elem_load_pool,
-                            typed_nodes,
-                            typed_sections_by_id,
-                            fiber_section_defs,
-                            fiber_section_cells,
-                            fiber_section_index_by_id,
-                            fiber_section3d_defs,
-                            fiber_section3d_cells,
-                            fiber_section3d_index_by_id,
-                            uniaxial_defs,
-                            uniaxial_state_defs,
-                            uniaxial_states,
-                            elem_uniaxial_offsets,
-                            elem_uniaxial_counts,
-                            elem_uniaxial_state_ids,
-                            force_basic_offsets,
-                            force_basic_counts,
-                            force_basic_q,
-                            force_beam_column3d_scratch,
-                            shell_cache,
-                            rec.local_element_response,
-                        )
-                    var filename = rec.output + "_ele" + String(elem_id) + ".out"
-                    if rec.type_tag == RecorderTypeTag.ElementLocalForce:
-                        _append_recorder_row(
-                            static_output_files,
-                            static_output_buffers,
-                            filename,
-                            values,
-                        )
-                    else:
-                        _update_envelope(
-                            filename,
-                            values,
-                            envelope_files,
-                            envelope_min,
-                            envelope_max,
-                            envelope_abs,
-                        )
-            elif rec.type_tag == RecorderTypeTag.ElementBasicForce:
-                for eidx in range(rec.element_count):
-                    var elem_id = recorder_elements_pool[rec.element_offset + eidx]
-                    if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
-                        abort("recorder element not found")
-                    var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index].copy()
-                    var values = _element_basic_force_for_recorder(
-                        elem_index,
-                        elem,
-                        ndf,
-                        u,
-                        typed_nodes,
-                        uniaxial_defs,
-                        uniaxial_state_defs,
-                        uniaxial_states,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_counts,
-                        elem_uniaxial_state_ids,
-                        rec.material_stress,
-                    )
-                    var filename = rec.output + "_ele" + String(elem_id) + ".out"
-                    _append_recorder_row(
-                        static_output_files,
-                        static_output_buffers,
-                        filename,
-                        values,
-                    )
-            elif rec.type_tag == RecorderTypeTag.ElementDeformation:
-                for eidx in range(rec.element_count):
-                    var elem_id = recorder_elements_pool[rec.element_offset + eidx]
-                    if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
-                        abort("recorder element not found")
-                    var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index].copy()
-                    var values = _element_deformation_for_recorder(
-                        elem_index,
-                        elem,
-                        ndf,
-                        u,
-                        typed_nodes,
-                        uniaxial_defs,
-                        uniaxial_state_defs,
-                        uniaxial_states,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_state_ids,
-                    )
-                    var filename = rec.output + "_ele" + String(elem_id) + ".out"
-                    _append_recorder_row(
-                        static_output_files,
-                        static_output_buffers,
-                        filename,
-                        values,
-                    )
-            elif rec.type_tag == RecorderTypeTag.NodeReaction:
-                if not sfi_reactions_updated and len(shell_cache.sfi_wall_indices) > 0:
-                    _refresh_sfi_reactions(
-                        shell_cache.sfi_wall_indices,
-                        typed_elements,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_state_ids,
-                        uniaxial_states,
-                        F_int_reaction,
-                        reassemble_reactions,
-                    )
-                    sfi_reactions_updated = True
-                for nidx in range(rec.node_count):
-                    var node_id = recorder_nodes_pool[rec.node_offset + nidx]
-                    var i = id_to_index[node_id]
-                    var values: List[Float64] = []
-                    values.resize(rec.dof_count, 0.0)
-                    for j in range(rec.dof_count):
-                        var dof = recorder_dofs_pool[rec.dof_offset + j]
-                        require_dof_in_range(dof, ndf, "recorder")
-                        var idx = node_dof_index(i, dof, ndf)
-                        values[j] = F_int_reaction[idx] - F_step[idx]
-                    var filename = rec.output + "_node" + String(node_id) + ".out"
-                    _append_recorder_row(
-                        static_output_files,
-                        static_output_buffers,
-                        filename,
-                        values,
-                    )
-            elif rec.type_tag == RecorderTypeTag.Drift:
-                var i_node = rec.i_node
-                var j_node = rec.j_node
-                var value = _drift_value(rec, typed_nodes, id_to_index, ndf, u)
-                var filename = rec.output + "_i" + String(i_node) + "_j" + String(j_node) + ".out"
-                _append_recorder_row(
-                    static_output_files,
-                    static_output_buffers,
-                    filename,
-                    [value],
-                )
-            elif rec.type_tag == RecorderTypeTag.EnvelopeElementForce:
-                for eidx in range(rec.element_count):
-                    var elem_id = recorder_elements_pool[rec.element_offset + eidx]
-                    if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
-                        abort("recorder element not found")
-                    var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index].copy()
-                    var f_elem: List[Float64]
-                    if elem.type_tag == ElementTypeTag.ForceBeamColumn2d and (
-                        typed_sections_by_id[elem.section].type == "FiberSection2d"
-                        or typed_sections_by_id[elem.section].hinge_radau.is_defined()
-                    ):
-                        f_elem = _force_beam_column2d_end_forces_from_basic_state(
-                            elem_index,
-                            elem,
-                            typed_nodes,
-                            ndf,
-                            u,
-                            active_element_load_state.element_loads,
-                            active_element_load_state.elem_load_offsets,
-                            active_element_load_state.elem_load_pool,
-                            1.0,
-                            force_basic_offsets,
-                            force_basic_counts,
-                            force_basic_q,
-                        )
-                    else:
-                        f_elem = _element_force_global_for_recorder(
-                            elem_index,
-                            elem,
-                            ndf,
-                            u,
-                            active_element_load_state.element_loads,
-                            active_element_load_state.elem_load_offsets,
-                            active_element_load_state.elem_load_pool,
-                            1.0,
-                            typed_nodes,
-                            typed_sections_by_id,
-                            fiber_section_defs,
-                            fiber_section_cells,
-                            fiber_section_index_by_id,
-                            fiber_section3d_defs,
-                            fiber_section3d_cells,
-                            fiber_section3d_index_by_id,
-                            uniaxial_defs,
-                            uniaxial_state_defs,
-                            uniaxial_states,
-                            elem_uniaxial_offsets,
-                            elem_uniaxial_counts,
-                            elem_uniaxial_state_ids,
-                            force_basic_offsets,
-                            force_basic_counts,
-                            force_basic_q,
-                            shell_cache,
-                            layered_shell_section_defs,
-                            force_beam_column3d_scratch,
-                        )
-                    var filename = rec.output + "_ele" + String(elem_id) + ".out"
-                    _update_envelope(
-                        filename,
-                        f_elem,
-                        envelope_files,
-                        envelope_min,
-                        envelope_max,
-                        envelope_abs,
-                    )
-            elif (
-                rec.type_tag == RecorderTypeTag.SectionForce
-                or rec.type_tag == RecorderTypeTag.SectionDeformation
-                or rec.type_tag == RecorderTypeTag.SectionFiberStressStrain
-            ):
-                var want_defo = rec.type_tag == RecorderTypeTag.SectionDeformation
-                for eidx in range(rec.element_count):
-                    var elem_id = recorder_elements_pool[rec.element_offset + eidx]
-                    if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
-                        abort("recorder element not found")
-                    var elem_index = elem_id_to_index[elem_id]
-                    var elem = typed_elements[elem_index].copy()
-                    for sidx in range(rec.section_count):
-                        var sec_no = recorder_sections_pool[rec.section_offset + sidx]
-                        var values: List[Float64]
-                        if (
-                            rec.fiber_material < 0
-                            and elem.type_tag == ElementTypeTag.ForceBeamColumn2d
-                            and (
-                                typed_sections_by_id[elem.section].type == "FiberSection2d"
-                                or typed_sections_by_id[elem.section].hinge_radau.is_defined()
-                            )
-                        ):
-                            values = _force_beam_column2d_section_response_from_basic_state(
-                                elem_index,
-                                elem,
-                                sec_no,
-                                active_element_load_state.element_loads,
-                                active_element_load_state.elem_load_offsets,
-                                active_element_load_state.elem_load_pool,
-                                1.0,
-                                typed_nodes,
-                                typed_sections_by_id,
-                                fiber_section_defs,
-                                fiber_section_index_by_id,
-                                elem_uniaxial_offsets,
-                                force_basic_offsets,
-                                force_basic_counts,
-                                force_basic_q,
-                                want_defo,
-                            )
-                        else:
-                            values = _section_response_for_recorder(
-                                elem_index,
-                                elem,
-                                sec_no,
-                                ndf,
-                                u,
-                                active_element_load_state.element_loads,
-                                active_element_load_state.elem_load_offsets,
-                                active_element_load_state.elem_load_pool,
-                                1.0,
-                                typed_nodes,
-                                typed_sections_by_id,
-                                fiber_section_defs,
-                                fiber_section_cells,
-                                fiber_section_index_by_id,
-                                fiber_section3d_defs,
-                                fiber_section3d_cells,
-                                fiber_section3d_index_by_id,
-                                uniaxial_defs,
-                                uniaxial_states,
-                                elem_uniaxial_offsets,
-                                elem_uniaxial_counts,
-                                elem_uniaxial_state_ids,
-                                force_basic_offsets,
-                                force_basic_counts,
-                                force_basic_q,
-                                want_defo,
-                                shell_cache.coupled_sections,
-                                rec.fiber_material,
-                                rec.fiber_y,
-                                rec.fiber_z,
-                            )
-                        var filename = (
-                            rec.output + "_ele" + String(elem_id) + "_sec" + String(sec_no) + ".out"
-                        )
-                        _append_recorder_row(
-                            static_output_files,
-                            static_output_buffers,
-                            filename,
-                            values,
-                        )
-            elif rec.type_tag != RecorderTypeTag.ModalEigen:
-                abort("unsupported recorder type")
+        sampler.sample(
+            model,
+            domain.assembly,
+            u,
+            committed_motion,
+            force_beam_column3d_scratch,
+            active_element_load_state,
+            recorders,
+            load_factor,
+            static_output_files,
+            static_output_buffers,
+            F_int_reaction,
+            F_step,
+            refresh_updated_reactions=reassemble_reactions,
+        )
         step += 1
         if session.enabled and step == step_limit:
             var more_steps = session.continue_steps(
@@ -5000,22 +4013,15 @@ def run_static_nonlinear_displacement_control(
                 force_beam_column3d_scratch,
                 static_output_files,
                 static_output_buffers,
-                envelope_files,
-                envelope_min,
-                envelope_max,
-                envelope_abs,
+                sampler.output.envelope_files,
+                sampler.output.envelope_min,
+                sampler.output.envelope_max,
+                sampler.output.envelope_abs,
                 not has_explicit_targets and not analysis.step_retry_continue_after_failure,
             )
             step_limit += more_steps
             bulk_steps += more_steps
-    _flush_envelope_outputs(
-        envelope_files,
-        envelope_min,
-        envelope_max,
-        envelope_abs,
-        static_output_files,
-        static_output_buffers,
-    )
+    sampler.output.finish(static_output_files, static_output_buffers)
     _write_run_progress_throttled(
         progress_path,
         "stage_complete",

@@ -1,16 +1,16 @@
+from solver.run_case.recorder.output import _merge_envelope_rows
 from solver.assembly.context import AssemblyState
 from elements import ForceBeamColumn2dScratch
 from solver.run_case.analysis.min_unbal_disp_norm import MinUnbalDispNormState
 from solver.assembly.frame3d_scratch import Frame3dAssemblyScratch
 from json_native import JsonDocument, parse_json_native
 from solver.assembly import assemble_internal_forces_typed_soa
-from solver.run_case.helpers import (
+from solver.run_case.recorder.responses import (
     _element_basic_force_for_recorder,
     _element_deformation_for_recorder,
     _element_force_global_for_recorder,
     _element_local_force_for_recorder,
     _section_response_for_recorder,
-    _merge_envelope_rows,
 )
 from solver.run_case.input_types import (
     CaseInput,
