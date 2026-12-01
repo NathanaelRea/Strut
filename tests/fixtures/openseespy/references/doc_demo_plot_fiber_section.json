@@ -1,0 +1,4 @@
+[
+  {"name": "wipe", "args": [], "return": null},
+  {"name": "model", "args": ["basic", "-ndm", 2, "-ndf", 3], "return": null}
+]

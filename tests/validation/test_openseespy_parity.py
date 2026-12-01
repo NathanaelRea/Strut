@@ -1,7 +1,20 @@
 import importlib
+import os
+from subprocess import TimeoutExpired
 
 import pytest
+from openseespy_examples import (
+    DOCS_ROOT,
+    EXAMPLE_HEAVY,
+    EXAMPLE_SKIP,
+    EXAMPLE_XFAIL,
+    HELPERS,
+    default_examples,
+    examples,
+)
 from openseespy_oracle import (
+    CORPUS_XFAIL,
+    REFERENCE_BACKEND,
     REFERENCES,
     STRUT_BACKEND,
     Capture,
@@ -9,7 +22,19 @@ from openseespy_oracle import (
     cases,
     compare,
     reference,
+    require_reference_backend,
 )
+
+CPU_ENV = {
+    **os.environ,
+    "OPENBLAS_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "STRUT_THREADS": "1",
+}
+
+
+class ExpectedExampleFailure(AssertionError):
+    pass
 
 
 @pytest.fixture(scope="session")
@@ -22,8 +47,19 @@ def strut_backend():
 
 
 def test_openseespy_reference_inventory():
-    assert cases()
-    assert sorted(path.stem for path in REFERENCES.glob("*.json")) == cases()
+    assert DOCS_ROOT.is_dir(), (
+        "Run uv run scripts/setup_reference_data.py install --fixtures-only"
+    )
+    sources = sorted(DOCS_ROOT.rglob("*.py"))
+    expected_files = {path for path in sources if path.name not in HELPERS}
+    assert set(examples().values()) == expected_files
+    assert not (EXAMPLE_HEAVY.keys() & EXAMPLE_SKIP.keys())
+    assert (
+        EXAMPLE_SKIP.keys() | EXAMPLE_HEAVY.keys() | EXAMPLE_XFAIL.keys()
+    ) <= examples().keys()
+    assert sorted(path.stem for path in REFERENCES.glob("*.json")) == sorted(
+        [*cases(), *default_examples()]
+    )
 
 
 @pytest.mark.parametrize(
@@ -48,15 +84,10 @@ def test_openseespy_comparison_requires_exact_return_types(expected, actual, mes
         pytest.param(
             case,
             marks=pytest.mark.xfail(
-                strict=True,
-                raises=AssertionError,
-                reason=(
-                    "Strut's eigensolver chooses a different sign for several 3D frame modes "
-                    "than OpenSees ARPACK and fullGenLapack. The oracle compares signed components."
-                ),
+                strict=True, raises=AssertionError, reason=CORPUS_XFAIL[case]
             ),
         )
-        if case == "modal_frame_3d"
+        if case in CORPUS_XFAIL
         else case
         for case in cases()
     ],
@@ -65,3 +96,58 @@ def test_openseespy_parity(case, strut_backend, tmp_path):
     actual = capture(case, strut_backend, tmp_path)
     failures = compare(reference(case), actual)
     assert not failures, "\n".join([*failures, actual.stdout, actual.stderr])
+
+
+def example_params():
+    for case in sorted(examples()):
+        marks = []
+        if case in EXAMPLE_SKIP:
+            marks.append(pytest.mark.skip(reason=EXAMPLE_SKIP[case]))
+        if case in EXAMPLE_HEAVY and os.getenv("STRUT_RUN_ALL_CASES") != "1":
+            marks.append(
+                pytest.mark.skip(
+                    reason=EXAMPLE_HEAVY[case] + " Use run_tests.py --all."
+                )
+            )
+        if case in EXAMPLE_XFAIL:
+            marks.append(
+                pytest.mark.xfail(
+                    strict=True,
+                    raises=ExpectedExampleFailure,
+                    reason=EXAMPLE_XFAIL[case][1],
+                )
+            )
+        yield pytest.param(case, marks=marks)
+
+
+@pytest.mark.parametrize("case", list(example_params()))
+def test_openseespy_docs_examples(case, strut_backend, tmp_path):
+    if case in EXAMPLE_HEAVY:
+        from heavy_lock import heavy_job
+
+        require_reference_backend()
+        baseline = tmp_path / "baseline"
+        baseline.mkdir()
+        try:
+            with heavy_job(f"OpenSeesPy documentation reference {case}"):
+                expected = capture(
+                    case, REFERENCE_BACKEND, baseline, timeout=180, env=CPU_ENV
+                )
+        except TimeoutExpired:
+            pytest.skip("OpenSeesPy did not finish in the 180-second opt-in window")
+    else:
+        expected = reference(case)
+    actual_path = tmp_path / "actual"
+    actual_path.mkdir()
+    try:
+        actual = capture(case, strut_backend, actual_path, env=CPU_ENV)
+    except RuntimeError as exc:
+        message = str(exc)
+    else:
+        failures = compare(expected, actual)
+        if not failures:
+            return
+        message = "\n".join([*failures, actual.stdout, actual.stderr])
+    if case in EXAMPLE_XFAIL and EXAMPLE_XFAIL[case][0] in message:
+        raise ExpectedExampleFailure(message)
+    pytest.fail(message, pytrace=False)

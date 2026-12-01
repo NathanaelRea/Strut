@@ -2,21 +2,22 @@
 """Regenerate committed traces and recorders with OpenSeesPy 3.8.0.0."""
 
 import argparse
-import importlib
+import os
 import shutil
 import sys
-from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests" / "validation"))
 
+from openseespy_examples import default_examples
 from openseespy_oracle import (
     REFERENCE_BACKEND,
     REFERENCES,
     capture,
     cases,
+    require_reference_backend,
     write_trace,
 )
 
@@ -27,17 +28,17 @@ def main():
         "cases", nargs="*", metavar="CASE", help="Defaults to every case."
     )
     args = parser.parse_args()
-    selected = args.cases or cases()
-    if unknown := set(selected) - set(cases()):
+    available = [*cases(), *default_examples()]
+    selected = args.cases or available
+    if unknown := set(selected) - set(available):
         parser.error(f"unknown cases: {', '.join(sorted(unknown))}")
-    ops = importlib.import_module(REFERENCE_BACKEND)
-    if version("openseespy") != "3.8.0.0" or ops.version() != "3.8.0":
-        parser.error("reference generation requires OpenSeesPy 3.8.0.0 (engine 3.8.0)")
+    require_reference_backend()
+    env = {**os.environ, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"}
 
     REFERENCES.mkdir(exist_ok=True)
     for case in selected:
         with TemporaryDirectory(prefix=f"strut-openseespy-{case}-") as directory:
-            result = capture(case, REFERENCE_BACKEND, Path(directory))
+            result = capture(case, REFERENCE_BACKEND, Path(directory), env=env)
             write_trace(REFERENCES / f"{case}.json", result.calls)
             recorders = REFERENCES / case
             if recorders.is_dir():

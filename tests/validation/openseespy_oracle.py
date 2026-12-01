@@ -9,8 +9,11 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from functools import wraps
+from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import perf_counter_ns
+from types import MethodDescriptorType, ModuleType
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -20,6 +23,18 @@ FIXTURES = ROOT / "tests" / "fixtures" / "openseespy"
 REFERENCES = FIXTURES / "references"
 REFERENCE_BACKEND = "openseespy.opensees"
 STRUT_BACKEND = "strut.opensees"
+CORPUS_XFAIL = {
+    "modal_frame_3d": (
+        "Strut's eigensolver chooses a different sign for several 3D frame modes "
+        "than OpenSees ARPACK and fullGenLapack. The oracle compares signed components."
+    )
+}
+
+
+def require_reference_backend():
+    ops = importlib.import_module(REFERENCE_BACKEND)
+    if version("openseespy") != "3.8.0.0" or ops.version() != "3.8.0":
+        raise RuntimeError("expected OpenSeesPy 3.8.0.0 (engine 3.8.0)")
 
 
 def cases():
@@ -31,6 +46,8 @@ def encode(value):
     kind = type(value)
     if kind in (type(None), bool, int, float, str):
         return value
+    if kind is MethodDescriptorType:
+        return {"type": "method_descriptor", "name": value.__qualname__}
     if kind is list:
         return [encode(item) for item in value]
     if kind is tuple:
@@ -45,12 +62,25 @@ def encode(value):
 
         if isinstance(value, np.generic):
             return {"type": f"numpy.{kind.__name__}", "value": encode(value.item())}
+        if isinstance(value, np.ndarray):
+            return {
+                "type": "numpy.ndarray",
+                "dtype": str(value.dtype),
+                "shape": list(value.shape),
+                "items": encode(value.tolist()),
+            }
     raise TypeError(f"Unsupported Python value in ops call: {kind!r}")
 
 
-class RecordingOps:
+class RecordingOps(ModuleType):
     def __init__(self, module):
+        super().__init__(module.__name__)
         self.module = module
+        self.__all__ = getattr(
+            module,
+            "__all__",
+            [name for name in dir(module) if not name.startswith("_")],
+        )
         self.calls: list[dict[str, Any]] = []
 
     def __getattr__(self, name):
@@ -77,6 +107,7 @@ class RecordingOps:
             event["return"] = encode(result)
             return result
 
+        setattr(self, name, record)
         return record
 
 
@@ -86,10 +117,37 @@ def write_trace(path, calls):
     path.write_text("[\n" + ",\n".join("  " + event for event in events) + "\n]\n")
 
 
-def worker(script, backend, trace):
-    ops = RecordingOps(importlib.import_module(backend))
-    runpy.run_path(str(script), init_globals={"ops": ops}, run_name="__main__")
+def worker(script, backend, trace, example, timed):
+    import_start = perf_counter_ns()
+    module = importlib.import_module(backend)
+    import_end = perf_counter_ns()
+    ops = RecordingOps(module)
+    if example:
+        import openseespy
+
+        from openseespy_examples import configure_example
+
+        sys.modules["opensees"] = sys.modules["openseespy.opensees"] = ops
+        openseespy.opensees = ops
+        configure_example(script)
+    try:
+        runpy.run_path(str(script), init_globals={"ops": ops}, run_name="__main__")
+    except SystemExit as exc:
+        if exc.code not in (None, 0):
+            raise
+    trace_start = perf_counter_ns()
     write_trace(trace, ops.calls)
+    if timed:
+        trace.with_name("timing.json").write_text(
+            json.dumps([import_start, import_end, perf_counter_ns() - trace_start])
+        )
+
+
+@dataclass
+class Timing:
+    wall_s: float
+    startup_s: float
+    import_s: float
 
 
 @dataclass
@@ -98,6 +156,7 @@ class Capture:
     files: dict[str, Path]
     stdout: str
     stderr: str
+    timing: Timing | None = None
 
 
 def recorder_types(calls):
@@ -128,34 +187,59 @@ def recorder_types(calls):
             kind = f"section_{response}"
         else:
             kind = element_types.get(response)
-        result[args[args.index("-file") + 1]] = kind
+        result[Path(args[args.index("-file") + 1]).as_posix()] = kind
     return result
 
 
-def capture(case, backend, workspace):
+def capture(
+    case,
+    backend,
+    workspace,
+    *,
+    script=None,
+    script_args=(),
+    env=None,
+    timeout=60,
+    timed=False,
+):
+    from openseespy_examples import examples, stage_example
+
     workdir = workspace / "work"
+    example = examples().get(case)
+    if script is None:
+        script = FIXTURES / f"{case}.py"
     inputs = FIXTURES / "data" / case
-    if inputs.is_dir():
+    if example:
+        script = stage_example(example, workdir)
+    elif inputs.is_dir():
         shutil.copytree(inputs, workdir)
     else:
         workdir.mkdir()
-    existing = {path for path in workdir.rglob("*") if path.is_file()}
+    existing = {
+        path: path.stat().st_mtime_ns for path in workdir.rglob("*") if path.is_file()
+    }
     trace = workspace / "calls.json"
+    start = perf_counter_ns()
     result = subprocess.run(
         [
             sys.executable,
             str(Path(__file__).resolve()),
             "--worker",
-            str(FIXTURES / f"{case}.py"),
+            str(script),
             backend,
             str(trace),
+            "example" if example else "",
+            "timed" if timed else "",
+            *script_args,
         ],
         cwd=workdir,
         check=False,
         capture_output=True,
         text=True,
-        timeout=60,
+        env=env,
+        timeout=timeout,
     )
+    end = perf_counter_ns()
     if result.returncode or not trace.is_file():
         raise RuntimeError(
             f"{case} under {backend} exited with status {result.returncode}\n"
@@ -165,14 +249,25 @@ def capture(case, backend, workspace):
     files = {
         path.relative_to(workdir).as_posix(): path
         for path in sorted(workdir.rglob("*"))
-        if path.is_file() and path not in existing
+        if path.is_file() and path.stat().st_mtime_ns != existing.get(path)
     }
     missing = recorder_types(calls).keys() - files.keys()
     if missing:
         raise RuntimeError(
-            f"{case} did not write requested recorder files: {sorted(missing)}"
+            f"{case} did not write requested recorder files: {sorted(missing)}\n"
+            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
-    return Capture(calls, files, result.stdout, result.stderr)
+    timing = None
+    if timed:
+        import_start, import_end, trace_ns = json.loads(
+            trace.with_name("timing.json").read_text()
+        )
+        timing = Timing(
+            (end - start - trace_ns) / 1e9,
+            (import_end - start) / 1e9,
+            (import_end - import_start) / 1e9,
+        )
+    return Capture(calls, files, result.stdout, result.stderr, timing)
 
 
 def reference(case):
@@ -271,6 +366,8 @@ def compare(expected, actual):
     for name in sorted(expected.files.keys() & actual.files.keys()):
         defaults = DEFAULT_RECORDER_TOLERANCES.get(kinds.get(name), {})
         ref_file, got_file = expected.files[name], actual.files[name]
+        if name not in kinds and ref_file.read_bytes() == got_file.read_bytes():
+            continue
         _compare_output_file(
             ref_file,
             got_file,
@@ -285,21 +382,36 @@ def compare(expected, actual):
 
 def main():
     if sys.argv[1:2] == ["--worker"]:
-        _, _, script, backend, trace = sys.argv
-        sys.argv[:] = [script]
-        worker(Path(script), backend, Path(trace))
+        _, _, script, backend, trace, example, timed, *script_args = sys.argv
+        sys.argv[:] = [script, *script_args]
+        worker(Path(script), backend, Path(trace), bool(example), bool(timed))
         return 0
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("case", choices=cases())
+    from openseespy_examples import EXAMPLE_HEAVY, EXAMPLE_SKIP, examples
+
+    parser.add_argument("case", choices=[*cases(), *examples()])
     parser.add_argument("--backend", default=STRUT_BACKEND)
     parser.add_argument("--compare", action="store_true")
     parser.add_argument(
         "--output", type=Path, help="Save the trace and recorder files here."
     )
     args = parser.parse_args()
+    if args.compare and args.case in EXAMPLE_SKIP:
+        parser.error(EXAMPLE_SKIP[args.case])
     with TemporaryDirectory(prefix=f"strut-openseespy-{args.case}-") as directory:
-        result = capture(args.case, args.backend, Path(directory))
+        root = Path(directory)
+        actual = root / "actual"
+        actual.mkdir()
+        heavy = args.case in EXAMPLE_HEAVY
+        result = capture(args.case, args.backend, actual, timeout=180 if heavy else 60)
+        if args.compare and heavy:
+            require_reference_backend()
+            baseline = root / "reference"
+            baseline.mkdir()
+            expected = capture(args.case, REFERENCE_BACKEND, baseline, timeout=180)
+        elif args.compare:
+            expected = reference(args.case)
         if args.output:
             args.output.mkdir(parents=True, exist_ok=True)
             write_trace(args.output / "calls.json", result.calls)
@@ -312,7 +424,7 @@ def main():
         if result.stderr:
             print(result.stderr, end="", file=sys.stderr)
         if args.compare:
-            failures = compare(reference(args.case), result)
+            failures = compare(expected, result)
             if failures:
                 print("\n".join(failures), file=sys.stderr)
                 return 1

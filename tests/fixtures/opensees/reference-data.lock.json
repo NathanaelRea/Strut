@@ -116,6 +116,12 @@
         "https://opensees.berkeley.edu/wiki/images/6/63/BM68elc.zip"
       ]
     },
+    "d5f05d59f675dc7fe5d6969975e77059c4c64ba5de90760c4f27d267bb8b9f04": {
+      "kind": "zip",
+      "urls": [
+        "https://codeload.github.com/zhuminjie/OpenSeesPyDoc/zip/ce0d8f1ded3c722119c44d5b3a2073c9dce47828"
+      ]
+    },
     "d79f0659297adfd32a5e31afb06f9f0a3e9ea103280befaf83a21b04f328476c": {
       "kind": "zip",
       "urls": [
@@ -669,7 +675,12 @@
       "member": null
     }
   ],
-  "trees": [],
+  "trees": [
+    {
+      "path": "OpenSeesPyDoc",
+      "source": "d5f05d59f675dc7fe5d6969975e77059c4c64ba5de90760c4f27d267bb8b9f04"
+    }
+  ],
   "git": [
     {
       "name": "OpenSees",
