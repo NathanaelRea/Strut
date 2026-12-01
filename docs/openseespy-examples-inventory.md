@@ -4,6 +4,8 @@ This inventory covers all 55 Python files under `pyExamples/` at OpenSeesPyDoc
 commit `ce0d8f1ded3c722119c44d5b3a2073c9dce47828`. Reference setup pins the
 archive SHA-256 to `d5f05d59f675dc7fe5d6969975e77059c4c64ba5de90760c4f27d267bb8b9f04`.
 The oracle uses OpenSeesPy 3.8.0.0, engine 3.8.0.
+Wheel behavior that the cases reproduce is recorded in
+[openseespy-bugs.md](openseespy-bugs.md).
 [Upstream example directory](https://github.com/zhuminjie/OpenSeesPyDoc/tree/ce0d8f1ded3c722119c44d5b3a2073c9dce47828/pyExamples)
 
 The default suite has 16 passing examples and 13 strict expected failures.

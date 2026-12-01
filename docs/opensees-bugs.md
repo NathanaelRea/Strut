@@ -1,55 +1,8 @@
 # Possible OpenSees bugs
 
-Strut matches the pinned OpenSees 3.8.0 behavior, including behavior that looks wrong, so step parity stays a usable check. This file is the one place to record that behavior. Line numbers refer to the source in `docs/agent-reference/OpenSees/SRC/`.
+Strut matches the pinned OpenSees 3.8.0 behavior, including behavior that looks wrong, so step parity stays a usable check. This file is the one place to record that behavior for OpenSees Tcl. Behavior that only the OpenSeesPy wheel or its Python interpreter shows goes in [openseespy-bugs.md](openseespy-bugs.md). Line numbers refer to the source in `docs/agent-reference/OpenSees/SRC/`.
 
 Each entry gives the source location, the effect, what Strut does, and where it shows up in tests. "Reproduced" means Strut copies the behavior. "Disabled" means the parity case is switched off and its `disabled_reason` has the measured difference.
-
-## The Python Drift recorder misreads the Tcl argument form
-
-- **Source:** `recorder/DriftRecorder.cpp:102–152`. The factory tests some
-  option names with `strcmp(...) < 0` or a nonzero `strcmp(...)` result.
-- **Effect:** OpenSeesPy 3.8.0.0 rejects the examples' valid Tcl recorder
-  arguments with `WARNING: failed to get dof`.
-- **Strut:** The Tcl front end supports the Tcl argument form. The Python
-  benchmark ports exercise the other node and element recorders.
-- **Cases:** The OpenSeesPy ports of Examples 5–8 omit the Drift file.
-
-## Python wipe retains the last model dimensions
-
-- **Source:** `interpreter/OpenSeesCommands.cpp:970–1010` clears the domain and
-  analysis but leaves `ndm` and `ndf` on `OpenSeesCommands`. The dimension
-  queries use those fields at `interpreter/OpenSeesOutputCommands.cpp:2008–2082`.
-  `domain/node/Node.cpp:66–80` uses the same fields when creating a node.
-- **Effect:** A fresh process reports `[0]` for both dimensions and rejects
-  `node()` before `model()`. After `wipe()`, the dimensions from the last
-  model are still visible, and `node()` can use them to create a node in the
-  newly empty domain. Domain time resets to zero.
-- **Strut:** The Python front end restores the previous dimensions after
-  clearing the domain.
-- **Tests:** OpenSeesPy `query_helpers` captures creation after a wipe.
-  `malformed_calls` captures the fresh-process error.
-
-## Python whitespace trimming can return a dangling pointer
-
-- **Source:** `interpreter/PythonModule.cpp:108–128` takes the UTF-8 pointer
-  from a temporary Unicode substring and decrements its reference count before
-  returning the pointer.
-- **Effect:** A command with surrounding whitespace can read freed storage
-  while matching the trimmed name or option.
-- **Strut:** The Python front end copies strings into owned values and trims
-  the copies when the command reads them.
-- **Tests:** The Python argument-conversion test accepts a whitespace-padded
-  `Path` time-series type. The parity corpus uses unpadded type names.
-
-## eleForce accepts a component one past the end of the force vector
-
-- **Source:** `interpreter/OpenSeesOutputCommands.cpp:1170–1183` compares the
-  zero-based component to the vector size using a strict inequality.
-- **Effect:** Asking for the one-based component `size + 1` can read past the
-  vector.
-- **Strut:** The session rejects components greater than the vector size.
-- **Tests:** The Python query unit test checks the rejection. The
-  `elastic_truss` parity case queries the full vector.
 
 ## Bearings keep the plastic displacement of a rejected trial
 
@@ -970,7 +923,6 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Strut:** reproduces the quotient.
 - **Tests:** `strut_parity_material_maxwell` covers the regular stress relaxation and reversal path.
 
-
 - **J2Plasticity plastic multiplier perturbation.** In
   `SRC/material/nD/J2Plasticity.cpp`, `J2Plasticity::plastic_integrator`
   reduces the converged plastic multiplier by a factor of `1 - 1e-8`.
@@ -1158,7 +1110,6 @@ case compares the default stage.
 - **Effect:** An update to either `updateMaterialStage` or `materialState` writes the class-wide `me2p` variable after a matching tag accepts the parameter. Other PM4Sand tags then use the same stage. `wipe` destroys material objects but leaves the static flag in that OpenSees process.
 - **Strut:** reproduces stage sharing across PM4Sand tags in an analysis domain.
 - **Tests:** `strut_parity_geo_pm4sand_single_quad` switches a single tag. It does not cover cross-tag or post-`wipe` effects.
-
 
 ## PM4Sand keeps reversal pressure changes from rejected trials
 
@@ -1382,80 +1333,3 @@ Strut accepts the aliases and records the deformation. The
 `opensees_example_ex1a_canti2d_eq` and `opensees_example_ex1a_canti2d_push`
 manifests exclude `Data/DCol.out` from parity. Their other recorder outputs
 still compare against OpenSees.
-
-## The Python integer reader admits floats at its type check
-
-- **Source** `interpreter/PythonModule.cpp:137–155` calls `PyLong_AsLong` on
-  objects that pass a type check for integers, floats, or booleans, then
-  stores the result in a C `int`.
-- **Effect** A Python float fails the conversion even when it represents an
-  integer. A Python integer that fits in C `long` is narrowed to C `int`
-  without a separate range check.
-- **Strut** `ValueArgs.integer` rejects floats and narrows boxed integers
-  through `Int32` on the supported target.
-- **Tests** The Tcl parity cases use the Tcl numeric reader. The Tcl-free
-  argument smoke check exercises both float rejection and integer narrowing.
-
-## OpenSeesPy elastic 2D beam `deformations` recorder
-
-- `element/elasticBeamColumn/ElasticBeam2d.cpp:1504–1531`, in
-  `ElasticBeam2d::setResponse`, checks `deformatons` (missing the
-  second “i”) beside the valid `basicDeformations` and `basicDeformation` aliases.
-- The published elastic portal and cantilever earthquake examples request
-  `deformations`. With `-time`, the recorder writes time alone.
-- Strut's Python frontend suppresses those elastic 2D beam response
-  columns and retains the time column.
-- The `doc_example1b` and `doc_example2a` cases capture the time-only files.
-
-## OpenSeesPy silently ignores KrylovNewton's standalone `-initial`
-
-- `interpreter/OpenSeesCommands.cpp:2563–2605`, in `OPS_KrylovNewton`,
-  consumes unknown option tokens without a diagnostic.
-- `algorithm('KrylovNewton', '-initial')` keeps the default current tangents.
-  The recognized options are `-iterate initial` and `-increment initial`.
-- Strut's Python frontend ignores the standalone `-initial` token and
-  preserves the other arguments.
-- The `doc_example3b` case exercises the standalone flag on its pushover retry.
-
-## OpenSeesPy Drift recorder misparses the node and direction flags
-
-- `recorder/DriftRecorder.cpp:103–140` tests the node flags with
-  `strcmp(...) < 0` and the DOF and perpendicular direction flags with
-  nonzero comparisons. The `-jNode` branch also indexes its list using the
-  size of the i-node list. The Tcl parser in
-  `recorder/TclRecorderCommands.cpp:1580–1632` recognizes the flags by equality.
-- A model with vertical separation along z can fail to initialize the
-  Python recorder, which leaves no drift file. This reproduces with the
-  pinned wheel even when both nodes and the requested DOF are valid.
-- The Python generator records both nodal displacements at 17 significant
-  digits and applies the drift formula from `DriftRecorder::record` after
-  flushing recorders. Strut's native Tcl and Python Drift commands retain
-  their own recorder implementation.
-- The generated megatall smoke case and both 40-step variants exercise
-  drift in the third coordinate direction.
-
-## OpenSeesPy NewtonLineSearch dereferences a null option for a bare number
-
-- The pinned Tcl parser in `tcl/commands.cpp:4154–4224` skips an unrecognized
-  word, including a positional tolerance. Its default line-search tolerance
-  is 0.8. The wheel's `OPS_NewtonLineSearch` in
-  `interpreter/OpenSeesCommands.cpp:2864–2935` calls `strcmp` on the result
-  of `OPS_GetString` without checking for null. The Python argument reader in
-  `interpreter/PythonModule.cpp:233–252` returns null for a numeric object.
-- The Python generator omits the legacy bare number to preserve the pinned
-  Tcl parser's effective tolerance. The legacy Tcl generator retains the
-  original argument. The 40-step megatall transient chain contains positional
-  tolerances of 0.75 and 0.8.
-
-## OpenSeesPy drops a transient integrator set during static analysis
-
-- `interpreter/OpenSeesCommands.cpp:511–519` deletes a transient integrator
-  requested while a static analysis is active. A subsequent
-  `analysis('Transient')` can then supply Newmark's default 0.5 and 0.25,
-  losing the configured coefficients. `setHandler` at lines 430–439 also
-  refuses to replace the handler while an analysis exists.
-- Generated Python scripts call `wipeAnalysis` between stages that set up
-  independent analyses. Domain state and frozen loads persist. Stages marked
-  to resume the integrator retain it.
-- The megatall smoke case exposes the warning. Both 40-step variants request
-  Newmark 0.55 and 0.2765625 after gravity.

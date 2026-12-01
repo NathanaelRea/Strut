@@ -45,6 +45,8 @@ uv run pytest -q -rs tests/validation/test_openseespy_parity.py
 ```
 
 Use `--backend openseespy.opensees --compare` to check a regenerated case.
+Record behavior that only the wheel shows in
+[openseespy-bugs.md](openseespy-bugs.md).
 Add `--output <directory>` to retain the call trace and recorder files. The
 committed `references/<case>.json` holds an array with one object per call.
 Each object has `name`, `args`, and either `return` or `exception`.

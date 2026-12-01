@@ -88,7 +88,7 @@ uv run python -u scripts/measure_json_python.py \
 The megatall runs hold the machine-wide heavy benchmark lock. The OpenSeesPy
 runs can take over half an hour each. The generated drift recorder writes
 the two intermediate displacement columns to a companion `.disp` file.
-[OpenSeesPy Drift recorder behavior](../docs/opensees-bugs.md#openseespy-drift-recorder-misparses-the-node-and-direction-flags)
+[OpenSeesPy Drift recorder behavior](../docs/openseespy-bugs.md#the-drift-recorder-misparses-its-node-and-direction-flags)
 
 The conversion sweep checked 51 enabled solver JSON validation cases and four
 generated frame benchmarks. OpenSeesPy matched OpenSees Tcl with the case
