@@ -1,3 +1,4 @@
+from ..reply import Reply
 from .nd_materials import handle_soil_parameter
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.parameters import (
@@ -6,27 +7,26 @@ from engine_api.builder.parameters import (
     update_material_stage,
     update_element_parameter,
 )
-from frontends.tcl.arguments import Raw, Words, integer, number, require, result, word
+from ..args import CommandArgs, require
 
 
-def handle(
-    mut s: CaseBuilder, mut in_pattern: Bool, interp: Raw, command: String, n: Int, w: Words
-) raises:
+def handle[A: CommandArgs](mut s: CaseBuilder, command: String, args: A) raises -> Reply:
+    var n = args.count()
     if command == "updateMaterialStage":
         require(n == 5, "updateMaterialStage argument form")
-        var material_first = word(w, 1) == "-material" and word(w, 3) == "-stage"
+        var material_first = args.word(1) == "-material" and args.word(3) == "-stage"
         require(
-            material_first or (word(w, 1) == "-stage" and word(w, 3) == "-material"),
+            material_first or (args.word(1) == "-stage" and args.word(3) == "-material"),
             "updateMaterialStage flags",
         )
-        var first = integer(interp, w, 2)
-        var second = integer(interp, w, 4)
+        var first = args.integer(2)
+        var second = args.integer(4)
         update_material_stage(
             s, first if material_first else second, second if material_first else first
         )
     elif command == "parameter":
-        require(n == 5 and word(w, 2) == "element", "parameter argument form")
-        var name = word(w, 4)
+        require(n == 5 and args.word(2) == "element", "parameter argument form")
+        var name = args.word(4)
         require(
             name
             in [
@@ -49,37 +49,39 @@ def handle(
             ],
             "parameter " + name,
         )
-        var tag = integer(interp, w, 1)
-        define_permeability_parameter(s, tag, integer(interp, w, 3), name)
-        result(interp, String(tag))
+        var tag = args.integer(1)
+        define_permeability_parameter(s, tag, args.integer(3), name)
+        return Reply(tag)
     elif command == "updateParameter":
         require(n == 3, "updateParameter argument form")
-        update_element_parameter(s, integer(interp, w, 1), number(interp, w, 2))
-        result(interp, "0")
+        update_element_parameter(s, args.integer(1), args.number(2))
+        return Reply(0)
     elif command == "setParameter":
-        if handle_soil_parameter(s, interp, n, w):
-            return
-        require(n >= 6 and word(w, 1) == "-value", "setParameter argument form")
-        var name = word(w, n - 1)
+        var status = handle_soil_parameter(s, n, args)
+        if status:
+            return status.take()
+        require(n >= 6 and args.word(1) == "-value", "setParameter argument form")
+        var name = args.word(n - 1)
         require(
             name in ["xPerm", "yPerm", "zPerm", "friction", "stage"],
             "setParameter " + name,
         )
-        var selection = word(w, 3)
+        var selection = args.word(3)
         var ids: List[Int] = []
         if selection == "-eleRange":
             require(n == 7, "setParameter range form")
-            var first = integer(interp, w, 4)
-            var last = integer(interp, w, 5)
+            var first = args.integer(4)
+            var last = args.integer(5)
             for element in s.input.elements:
                 if first <= element.id <= last:
                     ids.append(element.id)
         else:
             require(selection in ["-ele", "-element"], "setParameter element selection")
             for i in range(4, n - 1):
-                var tag = integer(interp, w, i)
+                var tag = args.integer(i)
                 if tag not in ids:
                     ids.append(tag)
         sort(ids)
-        set_element_parameter(s, ids, name, number(interp, w, 2))
-        result(interp, "0")
+        set_element_parameter(s, ids, name, args.number(2))
+        return Reply(0)
+    return Reply()

@@ -1,27 +1,23 @@
+from ..reply import Reply
 from engine_api.case_builder import CaseBuilder
-from frontends.tcl.arguments import Raw, Words, expect, require, result
+from ..args import CommandArgs, expect, require
 
 
-def handle(
-    mut s: CaseBuilder, mut in_pattern: Bool, interp: Raw, command: String, n: Int, w: Words
-) raises:
+def handle[A: CommandArgs](mut s: CaseBuilder, command: String, args: A) raises -> Reply:
+    var n = args.count()
     if command in ["getTime", "getNodeTags", "nodeBounds", "exit"]:
         expect(n == 1, command + " takes no arguments")
     if command == "getTime":
-        result(interp, String(s.analysis_state.current_time))
+        return Reply(s.analysis_state.current_time)
     elif command == "getNodeTags":
         var ids: List[Int] = []
         for id in s.nodes.keys():
             ids.append(id)
         sort(ids)
-        var tags: List[String] = []
-        for id in ids:
-            tags.append(String(id))
-        result(interp, String(" ").join(tags))
+        return Reply(ids^)
     elif command == "nodeBounds":
         if not len(s.nodes):
-            result(interp, "0 0 0 0 0 0")
-            return
+            return Reply(List[Float64](length=6, fill=0.0))
         var bounds: List[Float64] = []
         for id in s.nodes.keys():
             var node = s.nodes[id]
@@ -34,9 +30,7 @@ def handle(
                 bounds[3] = max(bounds[3], node.x)
                 bounds[4] = max(bounds[4], node.y)
                 bounds[5] = max(bounds[5], node.z)
-        var values: List[String] = []
-        for value in bounds:
-            values.append(String(value))
-        result(interp, String(" ").join(values))
+        return Reply(bounds^)
     elif command in ["nodeCoord", "getEleTags", "printModel", "logFile", "database"]:
         require(False, command + " in the batch converter")
+    return Reply()

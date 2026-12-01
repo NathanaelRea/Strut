@@ -1,48 +1,52 @@
+from ..reply import Reply
 from engine_api.case_builder import CaseBuilder
-from frontends.tcl.arguments import Raw, Words, expect, require, word, integer, number, result
+from ..args import CommandArgs, expect, require
 from engine_api.builder.loads import add_element_load, add_load, add_sp
 from solver.run_case.input_types import ElementLoadInput, element_load_type_tag
-from frontends.tcl.arguments import doubles, integers, optional_number
+from ..args import doubles, integers, optional_number
 
 
-def handle(
-    mut s: CaseBuilder, mut in_pattern: Bool, interp: Raw, command: String, n: Int, w: Words
-) raises:
+def handle[
+    A: CommandArgs
+](mut s: CaseBuilder, in_pattern: Bool, command: String, args: A) raises -> Reply:
+    var n = args.count()
     if not in_pattern:
         for i in range(1, n):
-            require(word(w, i) != "-pattern", command + " outside pattern Plain")
+            require(args.token(i) != "-pattern", command + " outside pattern Plain")
         if command == "load":
             expect(False, "load expects a node inside pattern Plain")
         expect(False, command + " requires a load pattern")
     require(not s.patterns_state.active_support, command + " outside pattern Plain")
     if command == "load":
         expect(n >= 3, "load expects a node and values")
-        require(word(w, 2) not in ["-NodalThermal", "-nodalThermal"], "load nodal thermal action")
-        var tag = integer(interp, w, 1)
+        require(
+            args.token(2) not in ["-NodalThermal", "-nodalThermal"], "load nodal thermal action"
+        )
+        var tag = args.integer(1)
         expect(tag in s.nodes, "load node not found")
         var dofs = s.nodes[tag].ndf
         require(n - 2 >= dofs, "load vector shorter than node ndf")
-        if n - 2 > dofs and word(w, 2 + dofs) not in ["-const", "-pattern"]:
-            return
+        if n - 2 > dofs and args.token(2 + dofs) not in ["-const", "-pattern"]:
+            return Reply()
         for i in range(dofs):
-            add_load(s, tag, i + 1, number(interp, w, 2 + i))
+            add_load(s, tag, i + 1, args.number(2 + i))
     elif command == "sp":
         expect(n >= 4, "sp expects node dof value")
         require(n == 4, "sp options")
-        add_sp(s, integer(interp, w, 1), integer(interp, w, 2), number(interp, w, 3))
+        add_sp(s, args.integer(1), args.integer(2), args.number(3))
     elif command == "eleLoad":
-        require(n >= 5 and word(w, 1) == "-ele", "eleLoad form (expected -ele ... -type ...)")
+        require(n >= 5 and args.word(1) == "-ele", "eleLoad form (expected -ele ... -type ...)")
         var i = 2
-        while i < n and word(w, i) != "-type":
+        while i < n and args.token(i) != "-type":
             i += 1
         require(i + 1 < n and i > 2, "eleLoad element selection or -type form")
-        var tags = integers(interp, w, 2, i)
+        var tags = integers(args, 2, i)
         for tag in tags:
             require(
                 tag not in s.elements_state.uniform_elastic_hinges_3d,
                 "3D beamWithHinges element load",
             )
-        var form = word(w, i + 1)
+        var form = args.word(i + 1)
         var start = i + 2
         var payload: ElementLoadInput
         if form == "-LysmerVelocityLoader":
@@ -52,13 +56,13 @@ def handle(
                 for element in s.input.elements:
                     lysmer = lysmer or (element.id == tag and element.type == "LysmerTriangle")
                 require(lysmer, "LysmerVelocityLoader element type")
-            return
+            return Reply()
         if form == "-beamUniform":
             var count = 2 if s.dimension == 3 else 1
             require(count <= n - start <= count + 1, "beamUniform argument form")
-            var wy = number(interp, w, start)
-            var wz = number(interp, w, start + 1) if s.dimension == 3 else 0.0
-            var wx = optional_number(interp, w, n, start + count, 0.0)
+            var wy = args.number(start)
+            var wz = args.number(start + 1) if s.dimension == 3 else 0.0
+            var wx = optional_number(args, n, start + count, 0.0)
             payload = ElementLoadInput(
                 0, "beamUniform", element_load_type_tag("beamUniform"), wy, wz, wx, 0, 0, 0, 0
             )
@@ -66,19 +70,19 @@ def handle(
             require(s.dimension in [2, 3], "beamPoint outside 2D or 3D")
             var count = 3 if s.dimension == 3 else 2
             require(count <= n - start <= count + 1, "beamPoint argument form")
-            var py = number(interp, w, start)
-            var pz = number(interp, w, start + 1) if s.dimension == 3 else 0.0
-            var x = number(interp, w, start + count - 1)
+            var py = args.number(start)
+            var pz = args.number(start + 1) if s.dimension == 3 else 0.0
+            var x = args.number(start + count - 1)
             expect(0.0 <= x <= 1.0, "beamPoint x must be in [0, 1]")
-            var px = optional_number(interp, w, n, start + count, 0.0)
+            var px = optional_number(args, n, start + count, 0.0)
             payload = ElementLoadInput(
                 0, "beamPoint", element_load_type_tag("beamPoint"), 0, 0, 0, py, pz, px, x
             )
         elif form in ["-selfWeight", "-SelfWeight"]:
             require(n - start in [2, 3], "selfWeight argument form")
-            var x = number(interp, w, start)
-            var y = number(interp, w, start + 1)
-            var z = optional_number(interp, w, n, start + 2, 0.0)
+            var x = args.number(start)
+            var y = args.number(start + 1)
+            var z = optional_number(args, n, start + 2, 0.0)
             payload = ElementLoadInput(
                 0, "selfWeight", element_load_type_tag("selfWeight"), y, z, x, 0, 0, 0, 0
             )
@@ -91,7 +95,7 @@ def handle(
             payload = ElementLoadInput(
                 0, "beamThermal", element_load_type_tag("beamThermal"), 0, 0, 0, 0, 0, 0, 0
             )
-            var values = doubles(interp, w, start, n)
+            var values = doubles(args, start, n)
             payload.thermal.count = len(values) // 2
             for j in range(payload.thermal.count):
                 payload.thermal.temperatures[j] = values[2 * j]
@@ -102,7 +106,8 @@ def handle(
                     )
         else:
             require(False, "eleLoad type " + form)
-            return
+            return Reply()
         for tag in tags:
             payload.element = tag
             add_element_load(s, payload)
+    return Reply()

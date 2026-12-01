@@ -1,42 +1,42 @@
 from engine_api.case_builder import CaseBuilder
 from engine_api.builder.elements import append_element, apply_beam_transform, set_element_nodes
 from solver.run_case.input_types import ElementInput
-from frontends.tcl.arguments import Raw, Words, integer, integers, number, require, word
+from ..args import CommandArgs, integers, require
 
 
-def contact_element(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, kind: String) raises:
+def contact_element[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A, kind: String) raises:
     var element = ElementInput()
-    element.id = integer(interp, w, 2)
+    element.id = args.integer(2)
     element.type = kind
     if kind in ["zeroLengthContact2D", "zeroLengthContact3D"]:
         var planar = kind == "zeroLengthContact2D"
         require((planar and n == 11) or (not planar and n in [10, 12]), kind + " argument form")
-        set_element_nodes(s, element, integers(interp, w, 3, 5))
-        element.contact_normal_stiffness = number(interp, w, 5)
-        element.contact_tangential_stiffness = number(interp, w, 6)
-        element.contact_friction_ratio = number(interp, w, 7)
+        set_element_nodes(s, element, integers(args, 3, 5))
+        element.contact_normal_stiffness = args.number(5)
+        element.contact_tangential_stiffness = args.number(6)
+        element.contact_friction_ratio = args.number(7)
         if planar:
-            require(word(w, 8) == "-normal", kind + " orientation form")
-            element.contact_normal_x = number(interp, w, 9)
-            element.contact_normal_y = number(interp, w, 10)
+            require(args.word(8) == "-normal", kind + " orientation form")
+            element.contact_normal_x = args.number(9)
+            element.contact_normal_y = args.number(10)
         else:
-            element.contact_cohesion = number(interp, w, 8)
-            element.contact_direction = integer(interp, w, 9)
+            element.contact_cohesion = args.number(8)
+            element.contact_direction = args.integer(9)
             if n == 12 and element.contact_direction == 0:
-                element.contact_origin_x = number(interp, w, 10)
-                element.contact_origin_y = number(interp, w, 11)
+                element.contact_origin_x = args.number(10)
+                element.contact_origin_y = args.number(11)
     else:
         var interface = kind == "zeroLengthInterface2D"
         var start = 11 if interface else 8
         require(
             n >= start + 5
-            and word(w, 3) == "-sNdNum"
-            and word(w, 5) in ["-pNdNum", "-mNdNum"]
-            and word(w, start - 1) == "-Nodes",
+            and args.word(3) == "-sNdNum"
+            and args.word(5) in ["-pNdNum", "-mNdNum"]
+            and args.word(start - 1) == "-Nodes",
             kind + " argument form",
         )
-        var secondary = integer(interp, w, 4)
-        var primary = integer(interp, w, 6)
+        var secondary = args.integer(4)
+        var primary = args.integer(6)
         require(
             secondary >= 0
             and primary >= 0
@@ -45,25 +45,25 @@ def contact_element(mut s: CaseBuilder, interp: Raw, n: Int, w: Words, kind: Str
             kind + " node counts",
         )
         if interface:
-            require(word(w, 7) == "-dof", kind + " DOF form")
-            element.contact_secondary_dof = integer(interp, w, 8)
-            element.contact_primary_dof = integer(interp, w, 9)
+            require(args.word(7) == "-dof", kind + " DOF form")
+            element.contact_secondary_dof = args.integer(8)
+            element.contact_primary_dof = args.integer(9)
         element.contact_secondary_count = secondary
-        set_element_nodes(s, element, integers(interp, w, start, n - 3))
-        element.contact_normal_stiffness = number(interp, w, n - 3)
-        element.contact_tangential_stiffness = number(interp, w, n - 2)
-        element.contact_friction_ratio = number(interp, w, n - 1)
+        set_element_nodes(s, element, integers(args, start, n - 3))
+        element.contact_normal_stiffness = args.number(n - 3)
+        element.contact_tangential_stiffness = args.number(n - 2)
+        element.contact_friction_ratio = args.number(n - 1)
     append_element(s, element^)
 
 
-def pile_toe(mut s: CaseBuilder, interp: Raw, n: Int, w: Words) raises:
+def pile_toe[A: CommandArgs](mut s: CaseBuilder, n: Int, args: A) raises:
     require(n == 9 and s.dimension == 3, "PileToe3D argument form")
     var element = ElementInput()
-    element.id = integer(interp, w, 2)
+    element.id = args.integer(2)
     element.type = "PileToe3D"
-    set_element_nodes(s, element, integers(interp, w, 3, 6))
-    element.pile_toe_radius = number(interp, w, 6)
-    element.pile_toe_subgrade = number(interp, w, 7)
-    apply_beam_transform(s, element, integer(interp, w, 8))
+    set_element_nodes(s, element, integers(args, 3, 6))
+    element.pile_toe_radius = args.number(6)
+    element.pile_toe_subgrade = args.number(7)
+    apply_beam_transform(s, element, args.integer(8))
     require(element.has_geom_vecxz, "PileToe3D transform orientation")
     append_element(s, element^)

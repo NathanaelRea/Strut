@@ -1,43 +1,21 @@
+from ..reply import Reply, numeric_reply
 from engine_api.session import CaseSession
-from frontends.tcl.arguments import (
-    Raw,
-    Words,
-    eval,
-    expect,
-    integer,
-    optional_integer,
-    require,
-    result_string,
-    word,
-)
+from ..args import CommandArgs, expect, optional_integer, require
 
 
-def value_list(
-    interp: Raw, values: List[Float64], start: Int, count: Int, format_spec: String
-) raises -> String:
-    var text = String()
-    for i in range(count):
-        if eval(interp, "format " + format_spec + " " + String(values[start + i])) != 0:
-            raise Error(result_string(interp))
-        if i > 0:
-            text += " "
-        text += result_string(interp)
-    return text^
-
-
-def node_response(
+def node_response[
+    A: CommandArgs
+](
     mut session: CaseSession,
-    interp: Raw,
     command: String,
     n: Int,
-    words: Words,
+    args: A,
     dofs: Int,
     opened: Bool,
-    live: Bool,
-) raises -> String:
+) raises -> Reply:
     expect(2 <= n <= 3, "node query requires an existing node and optional DOF")
-    var tag = integer(interp, words, 1)
-    var dof = optional_integer(interp, words, n, 2, 0)
+    var tag = args.integer(1)
+    var dof = optional_integer(args, n, 2, 0)
     expect(dof <= dofs, "node " + String(tag) + " has " + String(dofs) + " DOFs")
     var start = 0
     var values: List[Float64] = []
@@ -53,32 +31,33 @@ def node_response(
     else:
         values.resize(dofs, 0.0)
     if dof > 0:
-        return value_list(interp, values, start + dof - 1, 1, "%.17g" if live else "%.15g")
-    return value_list(interp, values, start, dofs, "%.17g" if live else "%.15g")
+        return numeric_reply(values, start + dof - 1, 1, True)
+    return numeric_reply(values, start, dofs, False)
 
 
-def element_response(
+def element_response[
+    A: CommandArgs
+](
     mut session: CaseSession,
-    interp: Raw,
     command: String,
     n: Int,
-    words: Words,
+    args: A,
     model_dimension: Int,
     element_type: String,
     live: Bool,
-) raises -> String:
+) raises -> Reply:
     expect(n >= 2, command + " expects an element")
-    var tag = integer(interp, words, 1)
+    var tag = args.integer(1)
     var kind = String("forces")
     var section = 1
     var dof = 0
     var material_stress = False
     if command == "eleForce":
         expect(n <= 3, "eleForce expects an element and optional DOF")
-        dof = optional_integer(interp, words, n, 2, 0)
+        dof = optional_integer(args, n, 2, 0)
     else:
         expect(n >= 3, "eleResponse expects an element and response")
-        kind = word(words, 2)
+        kind = args.word(2)
     var response_kind: String
     if kind in ["forces", "force", "globalForce", "globalForces"]:
         require(command == "eleForce" or n == 3, "eleResponse trailing arguments")
@@ -90,7 +69,7 @@ def element_response(
         require(element_type in ["truss", "corotTruss"], "eleResponse " + kind)
         material_stress = kind == "material"
         require(
-            (material_stress and n == 4 and word(words, 3) == "stress")
+            (material_stress and n == 4 and args.word(3) == "stress")
             or (not material_stress and n == 3),
             "eleResponse " + kind,
         )
@@ -118,8 +97,8 @@ def element_response(
             "eleResponse section for " + element_type,
         )
         require(n == 5, "eleResponse section expects a section number and response")
-        section = integer(interp, words, 3)
-        var section_kind = word(words, 4)
+        section = args.integer(3)
+        var section_kind = args.word(4)
         if section_kind in ["force", "forces"]:
             response_kind = "section_force"
         elif section_kind in ["deformation", "deformations"]:
@@ -135,10 +114,9 @@ def element_response(
             values[i] = values[2 * i]
         values.resize(len(values) // 2, 0.0)
     expect(dof <= len(values), "eleForce DOF out of range")
-    return value_list(
-        interp,
+    return numeric_reply(
         values,
         dof - 1 if dof > 0 else 0,
         1 if dof > 0 else len(values),
-        "%.17g" if live else "%.15g",
+        dof > 0,
     )

@@ -1,3 +1,4 @@
+from ..reply import Reply
 from materials.j2_cyclic_bounding_surface import J2CyclicBoundingSurfaceDef
 from materials.cyc_liq_cpsp import CycLiqCPSPDef
 from materials.cyc_liq_cp import CycLiqCPDef
@@ -28,34 +29,21 @@ from materials.pressure_depend_multi_yield_02 import PressureDependMultiYield02P
 from materials.pressure_depend_multi_yield_03 import PressureDependMultiYield03Parameters
 from materials.pressure_independ_multi_yield import PressureIndependMultiYieldDef
 from solver.run_case.input_types import MaterialInput
-from frontends.tcl.arguments import (
-    Raw,
-    Words,
-    doubles,
-    expect,
-    integer,
-    list_items,
-    number,
-    optional_integer,
-    optional_number,
-    require,
-    result,
-    word,
-)
+from ..args import CommandArgs, doubles, expect, optional_integer, optional_number, require
 
 
-def asd_curve(interp: Raw, w: Words, mut i: Int, n: Int) raises -> List[Float64]:
+def asd_curve[A: CommandArgs](args: A, mut i: Int, n: Int) raises -> List[Float64]:
     expect(i < n, "ASDConcrete3D missing hardening list")
     var values: List[Float64] = []
     while i < n:
         try:
-            values.append(Float64(word(w, i)))
+            values.append(args.number_token(i))
         except:
             break
         i += 1
     if len(values) == 0:
-        var items = list_items(interp, w, i)
-        values = doubles(interp, items[1], 0, items[0])
+        var items = args.list(i)
+        values = doubles(items, 0, items.count())
         i += 1
     return values^
 
@@ -83,10 +71,10 @@ def asd_hardening(
     return ASDHardeningLaw(modulus, strain, stress, damage)
 
 
-def asd_concrete(mut material: MaterialInput, interp: Raw, n: Int, w: Words) raises:
+def asd_concrete[A: CommandArgs](mut material: MaterialInput, n: Int, args: A) raises:
     expect(n >= 5, "ASDConcrete3D expects tag E nu")
-    material.E = number(interp, w, 3)
-    material.nu = number(interp, w, 4)
+    material.E = args.number(3)
+    material.nu = args.number(4)
     var kc = 2.0 / 3.0
     var eta = 0.0
     var cdf = 0.0
@@ -106,7 +94,7 @@ def asd_concrete(mut material: MaterialInput, interp: Raw, n: Int, w: Words) rai
     var curves: Dict[String, List[Float64]] = {}
     var i = 5
     while i < n:
-        var option = word(w, i)
+        var option = args.word(i)
         i += 1
         if option == "-implex":
             implex = True
@@ -115,17 +103,17 @@ def asd_concrete(mut material: MaterialInput, interp: Raw, n: Int, w: Words) rai
         elif option == "-implexControl":
             expect(i + 2 <= n, "ASDConcrete3D -implexControl expects two values")
             control = True
-            tolerance = number(interp, w, i)
-            minimum_step = number(interp, w, i + 1)
+            tolerance = args.number(i)
+            minimum_step = args.number(i + 1)
             i += 2
         elif option == "-crackPlanes":
             expect(i + 3 <= n, "ASDConcrete3D -crackPlanes expects three values")
-            divisions_t = integer(interp, w, i)
-            divisions_c = integer(interp, w, i + 1)
-            smoothing = number(interp, w, i + 2)
+            divisions_t = args.integer(i)
+            divisions_c = args.integer(i + 1)
+            smoothing = args.number(i + 2)
             i += 3
         elif option in ["-Te", "-Ts", "-Td", "-Ce", "-Cs", "-Cd"]:
-            curves[option] = asd_curve(interp, w, i, n)
+            curves[option] = asd_curve(args, i, n)
         elif option in [
             "-rho",
             "-fc",
@@ -137,7 +125,7 @@ def asd_concrete(mut material: MaterialInput, interp: Raw, n: Int, w: Words) rai
             "-autoRegularization",
         ]:
             expect(i < n, "ASDConcrete3D missing " + option + " value")
-            var value = number(interp, w, i)
+            var value = args.number(i)
             i += 1
             if option == "-rho":
                 material.rho = value
@@ -210,33 +198,33 @@ def asd_concrete(mut material: MaterialInput, interp: Raw, n: Int, w: Words) rai
     )
 
 
-def add_soil(
-    mut builder: CaseBuilder, var material: MaterialInput, interp: Raw, n: Int, w: Words
-) raises:
+def add_soil[
+    A: CommandArgs
+](mut builder: CaseBuilder, var material: MaterialInput, n: Int, args: A) raises:
     var clay = material.type == "MultiYieldSurfaceClay"
     var independent = material.type == "PressureIndependMultiYield" or clay
     var variant_02 = material.type == "PressureDependMultiYield02"
     var required_end = 9 if independent else 16 if variant_02 else 18
     expect(n >= required_end, "incomplete " + material.type + " parameters")
-    material.soil_dimensions = integer(interp, w, 3)
-    material.rho = number(interp, w, 4)
+    material.soil_dimensions = args.integer(3)
+    material.rho = args.number(4)
     if clay:
         expect(material.soil_dimensions in [2, 3], "MultiYieldSurfaceClay requires nd=2 or nd=3")
         material.rho = max(0.0, material.rho)
         # The pinned factory reads only the six required values.
         require(
             n <= 13
-            and optional_number(interp, w, n, 9, 0.0) == 0.0
-            and optional_number(interp, w, n, 10, 100.0) == 100.0
-            and optional_number(interp, w, n, 11, 0.0) == 0.0
-            and optional_integer(interp, w, n, 12, 20) == 20,
+            and optional_number(args, n, 9, 0.0) == 0.0
+            and optional_number(args, n, 10, 100.0) == 100.0
+            and optional_number(args, n, 11, 0.0) == 0.0
+            and optional_integer(args, n, 12, 20) == 20,
             "MultiYieldSurfaceClay ignored optional parameters",
         )
     expect(material.rho >= 0.0, "soil material requires nonnegative density")
-    var shear = number(interp, w, 5)
-    var bulk = number(interp, w, 6)
+    var shear = args.number(5)
+    var bulk = args.number(6)
     var count_index = 12 if independent else required_end
-    var count = optional_integer(interp, w, n, count_index, 20)
+    var count = optional_integer(args, n, count_index, 20)
     var maximum = 100 if variant_02 else 40
     var curve_count = -count if -maximum < count < 0 else 0
     var tail = count_index + 1 + 2 * curve_count
@@ -246,7 +234,7 @@ def add_soil(
             tail <= n <= tail + optional_count,
             "invalid " + material.type + " reduction curve or optional parameters",
         )
-    var curve = doubles(interp, w, count_index + 1, tail)
+    var curve = doubles(args, count_index + 1, tail)
     var surfaces = curve_count if curve_count else count
     if independent:
         add_pressure_independent_material(
@@ -256,11 +244,11 @@ def add_soil(
                 material.rho,
                 shear,
                 bulk,
-                number(interp, w, 7),
-                number(interp, w, 8),
-                optional_number(interp, w, n, 9, 0.0),
-                optional_number(interp, w, n, 10, 100.0),
-                optional_number(interp, w, n, 11, 0.0),
+                args.number(7),
+                args.number(8),
+                optional_number(args, n, 9, 0.0),
+                optional_number(args, n, 10, 100.0),
+                optional_number(args, n, 11, 0.0),
                 surfaces,
                 curve,
                 clay,
@@ -268,8 +256,8 @@ def add_soil(
         )
         return
 
-    var dilate1 = number(interp, w, 13)
-    var dilate2 = number(interp, w, 14)
+    var dilate1 = args.number(13)
+    var dilate2 = args.number(14)
     var liquefy_pressure = 0.0
     var liquefy_size = 0.0
     var liquefy_translation = 0.0
@@ -277,20 +265,20 @@ def add_soil(
     if variant_02:
         var contraction3 = dilate1
         dilate1 = dilate2
-        dilate2 = optional_number(interp, w, n, tail + 1, 3.0)
+        dilate2 = optional_number(args, n, tail + 1, 3.0)
         variant = PressureDependMultiYield02Parameters(
             True,
-            optional_number(interp, w, n, tail, 5.0),
+            optional_number(args, n, tail, 5.0),
             contraction3,
-            number(interp, w, 15),
-            optional_number(interp, w, n, tail + 2, 1.0),
-            optional_number(interp, w, n, tail + 3, 0.0),
+            args.number(15),
+            optional_number(args, n, tail + 2, 1.0),
+            optional_number(args, n, tail + 3, 0.0),
         )
         tail += 4
     else:
-        liquefy_pressure = number(interp, w, 15)
-        liquefy_size = number(interp, w, 16)
-        liquefy_translation = number(interp, w, 17)
+        liquefy_pressure = args.number(15)
+        liquefy_size = args.number(16)
+        liquefy_translation = args.number(17)
 
     add_pressure_dependent_material(
         builder,
@@ -298,12 +286,12 @@ def add_soil(
         PressureDependMultiYieldDef(
             shear,
             bulk,
-            number(interp, w, 7),
-            number(interp, w, 8),
-            number(interp, w, 9),
-            number(interp, w, 10),
-            number(interp, w, 11),
-            number(interp, w, 12),
+            args.number(7),
+            args.number(8),
+            args.number(9),
+            args.number(10),
+            args.number(11),
+            args.number(12),
             dilate1,
             dilate2,
             liquefy_pressure,
@@ -311,28 +299,28 @@ def add_soil(
             liquefy_translation,
             surfaces,
             curve,
-            optional_number(interp, w, n, tail, 0.6),
-            optional_number(interp, w, n, tail + 1, 0.9),
-            optional_number(interp, w, n, tail + 2, 0.02),
-            optional_number(interp, w, n, tail + 3, 0.7),
-            optional_number(interp, w, n, tail + 4, 101.0),
-            optional_number(interp, w, n, tail + 5, 0.1 if variant_02 else 0.3),
-            optional_number(interp, w, n, tail + 6, 0.0),
-            optional_number(interp, w, n, tail + 7, 1.0),
+            optional_number(args, n, tail, 0.6),
+            optional_number(args, n, tail + 1, 0.9),
+            optional_number(args, n, tail + 2, 0.02),
+            optional_number(args, n, tail + 3, 0.7),
+            optional_number(args, n, tail + 4, 101.0),
+            optional_number(args, n, tail + 5, 0.1 if variant_02 else 0.3),
+            optional_number(args, n, tail + 6, 0.0),
+            optional_number(args, n, tail + 7, 1.0),
             variant,
         ),
     )
 
 
-def add_soil_03(
-    mut builder: CaseBuilder, var material: MaterialInput, interp: Raw, n: Int, w: Words
-) raises:
+def add_soil_03[
+    A: CommandArgs
+](mut builder: CaseBuilder, var material: MaterialInput, n: Int, args: A) raises:
     expect(n >= 21, "incomplete PressureDependMultiYield03 parameters")
-    material.soil_dimensions = Int(number(interp, w, 3))
-    material.rho = number(interp, w, 4)
+    material.soil_dimensions = Int(args.number(3))
+    material.rho = args.number(4)
     expect(material.rho >= 0.0, "soil material requires nonnegative density")
-    var p = doubles(interp, w, 5, 21)
-    var count = optional_integer(interp, w, n, 21, 20)
+    var p = doubles(args, 5, 21)
+    var count = optional_integer(args, n, 21, 20)
     var curve_count = -count if -100 < count < 0 else 0
     var tail = 22 + 2 * curve_count
     if n > 21:
@@ -356,13 +344,13 @@ def add_soil_03(
             0.0,
             0.0,
             curve_count if curve_count else count,
-            doubles(interp, w, 22, tail),
+            doubles(args, 22, tail),
             0.6,
             0.9,
             0.02,
             0.7,
-            optional_number(interp, w, n, tail + 2, 101.0),
-            optional_number(interp, w, n, tail + 3, 1.73),
+            optional_number(args, n, tail + 2, 101.0),
+            optional_number(args, n, tail + 3, 1.73),
             0.0,
             1.0,
             PressureDependMultiYield02Parameters(
@@ -370,65 +358,64 @@ def add_soil_03(
                 p[9],
                 p[10],
                 p[15],
-                optional_number(interp, w, n, tail, 1.0),
-                optional_number(interp, w, n, tail + 1, 0.0),
+                optional_number(args, n, tail, 1.0),
+                optional_number(args, n, tail + 1, 0.0),
             ),
             PressureDependMultiYield03Parameters(Int(p[7]), p[11], p[12]),
         ),
     )
 
 
-def handle(
-    mut builder: CaseBuilder, mut in_pattern: Bool, interp: Raw, command: String, n: Int, w: Words
-) raises:
+def handle[A: CommandArgs](mut builder: CaseBuilder, command: String, args: A) raises -> Reply:
+    var n = args.count()
     require(builder.dimension > 0, "command")
     expect(n >= 4, "nDMaterial expects type, tag and parameters")
-    var kind = word(w, 1)
+    var kind = args.word(1)
     var material = MaterialInput()
-    material.id = integer(interp, w, 2)
+    material.id = args.integer(2)
     material.type = kind
     if kind in ["ElasticIsotropic", "ElasticIsotropic3D"]:
         expect(n == 5 or n == 6, "ElasticIsotropic expects tag E nu ?rho?")
         material.type = "ElasticIsotropic"
-        material.E = number(interp, w, 3)
-        material.nu = number(interp, w, 4)
-        material.rho = optional_number(interp, w, n, 5, 0.0)
+        material.E = args.number(3)
+        material.nu = args.number(4)
+        material.rho = optional_number(args, n, 5, 0.0)
     elif kind == "SAniSandMS":
         expect(n >= 22, kind + " missing required parameters")
         require(n <= 27, kind + " trailing arguments")
-        add_sanisand_ms(builder, material, doubles(interp, w, 3, n))
-        return
+        add_sanisand_ms(builder, material, doubles(args, 3, n))
+        return Reply()
     elif kind == "ManzariDafalias":
         expect(n >= 21, kind + " missing required parameters")
         require(n <= 26, kind + " trailing arguments")
-        add_manzari_dafalias(builder, material, doubles(interp, w, 3, n))
-        return
+        add_manzari_dafalias(builder, material, doubles(args, 3, n))
+        return Reply()
     elif kind == "PM4Sand":
         expect(n >= 7, kind + " missing required parameters")
         require(n <= 31, kind + " trailing arguments")
-        add_pm4sand(builder, material, doubles(interp, w, 3, n))
-        return
+        add_pm4sand(builder, material, doubles(args, 3, n))
+        return Reply()
     elif kind == "PM4Silt":
         expect(n >= 8, kind + " missing required parameters")
         require(n <= 32, kind + " trailing arguments")
-        add_pm4silt(builder, material, doubles(interp, w, 3, n))
-        return
+        add_pm4silt(builder, material, doubles(args, 3, n))
+        return Reply()
     elif kind in ["stressDensity", "StressDensity"]:
         expect(n >= 20, kind + " missing required parameters")
         require(n == 20, kind + " extended parameters")
-        add_stress_density(builder, material, doubles(interp, w, 3, n))
-        return
+        add_stress_density(builder, material, doubles(args, 3, n))
+        return Reply()
     elif kind == "CycLiqCP":
         expect(n >= 14, kind + " expects 11 material parameters")
-        var p = doubles(interp, w, 3, 14)
-        material.rho = optional_number(interp, w, n, 14, 0.0)
+        var p = doubles(args, 3, 14)
+        material.rho = optional_number(args, n, 14, 0.0)
         material.cyc_liq_cp = CycLiqCPDef(
             p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10], material.rho
         )
     elif kind == "CycLiqCPSP":
         expect(n >= 18, kind + " expects 15 material parameters")
-        var p = doubles(interp, w, 3, 18)
-        material.rho = optional_number(interp, w, n, 18, 0.0)
+        var p = doubles(args, 3, 18)
+        material.rho = optional_number(args, n, 18, 0.0)
         material.cyc_liq_cpsp = CycLiqCPSPDef(
             p[0],
             p[1],
@@ -449,7 +436,7 @@ def handle(
         )
     elif kind == "BoundingCamClay":
         expect(n >= 12, kind + " expects 9 material parameters")
-        var p = doubles(interp, w, 3, 12)
+        var p = doubles(args, 3, 12)
         material.rho = p[0]
         material.C = p[1]
         material.alpha = p[5]
@@ -458,7 +445,7 @@ def handle(
         )
     elif kind == "J2CyclicBoundingSurface":
         expect(n == 12, kind + " expects 9 material parameters")
-        var p = doubles(interp, w, 3, 12)
+        var p = doubles(args, 3, 12)
         material.rho = p[3]
         material.K = p[1]
         material.j2_cyclic_bounding_surface = J2CyclicBoundingSurfaceDef(
@@ -467,21 +454,21 @@ def handle(
     elif kind == "ContactMaterial2D":
         expect(n == 7, "ContactMaterial2D expects tag mu G c t")
         for i in range(4):
-            material.contact_parameters[i] = number(interp, w, i + 3)
+            material.contact_parameters[i] = args.number(i + 3)
         expect(
             material.contact_parameters[1] > 0.0,
             "ContactMaterial2D requires positive tangential stiffness",
         )
     elif kind == "ASDConcrete3D":
-        asd_concrete(material, interp, n, w)
+        asd_concrete(material, n, args)
     elif kind in ["J2Plasticity", "J2"]:
         expect(n >= 9, "J2Plasticity expects tag K G sig0 sigInf delta H ?eta?")
         require(n <= 10, "J2Plasticity trailing arguments")
-        var p = doubles(interp, w, 3, 9)
+        var p = doubles(args, 3, 9)
         material.type = "J2Plasticity"
         material.K = p[0]
         material.j2 = J2Definition(
-            p[0], p[1], p[2], p[3], p[4], p[5], optional_number(interp, w, n, 9, 0.0)
+            p[0], p[1], p[2], p[3], p[4], p[5], optional_number(args, n, 9, 0.0)
         )
     elif kind in [
         "PlasticDamageConcrete",
@@ -491,51 +478,51 @@ def handle(
         expect(7 <= n <= 11, kind + " expects tag E nu ft fc ?beta Ap An Bn?")
         if kind == "PlasticDamageConcrete":
             material.type = "PlasticDamageConcrete3d"
-        material.E = number(interp, w, 3)
-        material.nu = number(interp, w, 4)
-        material.ft = number(interp, w, 5)
+        material.E = args.number(3)
+        material.nu = args.number(4)
+        material.ft = args.number(5)
         material.has_ft = True
         material.concrete_damage = PlasticDamageConcrete(
             material.E,
             material.nu,
             material.ft,
-            number(interp, w, 6),
-            optional_number(interp, w, n, 7, 0.6),
-            optional_number(interp, w, n, 8, 0.5),
-            optional_number(interp, w, n, 9, 2.0),
-            optional_number(interp, w, n, 10, 0.75),
+            args.number(6),
+            optional_number(args, n, 7, 0.6),
+            optional_number(args, n, 8, 0.5),
+            optional_number(args, n, 9, 2.0),
+            optional_number(args, n, 10, 0.75),
         )
     elif kind in ["ElasticOrthotropic", "ElasticOrthotropic3D"]:
         expect(n in [12, 13], kind + " expects nine elastic constants and optional density")
         material.type = "ElasticOrthotropic"
         for i in range(9):
-            material.orthotropic[i] = number(interp, w, 3 + i)
-        material.rho = optional_number(interp, w, n, 12, 0.0)
+            material.orthotropic[i] = args.number(3 + i)
+        material.rho = optional_number(args, n, 12, 0.0)
     elif kind == "PressureDependentElastic3D":
         expect(n >= 6, kind + " expects tag E nu rho ?exponent pressure cutoff?")
         require(n <= 9, kind + " trailing arguments")
-        material.E = number(interp, w, 3)
-        material.nu = number(interp, w, 4)
-        material.rho = number(interp, w, 5)
+        material.E = args.number(3)
+        material.nu = args.number(4)
+        material.rho = args.number(5)
         material.pressure_dependent_elastic = PressureDependentElasticDef(
             material.E,
             material.nu,
             material.rho,
-            optional_number(interp, w, n, 6, 0.6),
-            optional_number(interp, w, n, 7, 100.0),
-            optional_number(interp, w, n, 8, 0.5),
+            optional_number(args, n, 6, 0.6),
+            optional_number(args, n, 7, 100.0),
+            optional_number(args, n, 8, 0.5),
         )
     elif kind == "FluidSolidPorous":
         expect(n in [6, 7], kind + " expects tag nd soilMaterial bulkModulus ?atmPressure?")
-        material.soil_dimensions = integer(interp, w, 3)
-        material.base_material = integer(interp, w, 4)
-        material.porous_bulk = max(0.0, number(interp, w, 5))
-        material.porous_atmospheric = optional_number(interp, w, n, 6, 101.0)
+        material.soil_dimensions = args.integer(3)
+        material.base_material = args.integer(4)
+        material.porous_bulk = max(0.0, args.number(5))
+        material.porous_atmospheric = optional_number(args, n, 6, 101.0)
         add_fluid_solid_porous(builder, material)
-        return
+        return Reply()
     elif kind == "DruckerPrager":
         expect(14 <= n <= 16, "DruckerPrager expects 11 to 13 material parameters")
-        var p = doubles(interp, w, 3, n)
+        var p = doubles(args, 3, n)
         material.drucker_prager = DruckerPragerDefinition(
             p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10]
         )
@@ -544,61 +531,62 @@ def handle(
     elif kind == "FSAM":
         expect(n == 11, "FSAM expects tag rho steelX steelY concrete rhoX rhoY nu dowel")
         material.fsam = FSAMInput(
-            number(interp, w, 3),
-            integer(interp, w, 4),
-            integer(interp, w, 5),
-            integer(interp, w, 6),
-            number(interp, w, 7),
-            number(interp, w, 8),
-            number(interp, w, 9),
-            number(interp, w, 10),
+            args.number(3),
+            args.integer(4),
+            args.integer(5),
+            args.integer(6),
+            args.number(7),
+            args.number(8),
+            args.number(9),
+            args.number(10),
         )
     elif kind == "ConcreteS":
         expect(n == 8, "ConcreteS expects tag E nu fc ft Es")
-        material.E = number(interp, w, 3)
-        material.nu = number(interp, w, 4)
-        material.fc = number(interp, w, 5)
-        material.ft = number(interp, w, 6)
-        material.Es = number(interp, w, 7)
+        material.E = args.number(3)
+        material.nu = args.number(4)
+        material.fc = args.number(5)
+        material.ft = args.number(6)
+        material.Es = args.number(7)
     elif kind in ["PlateFiber", "PlaneStress", "BeamFiber", "BeamFiber2d"]:
         expect(n == 4, kind + " material expects tag matTag")
-        material.base_material = integer(interp, w, 3)
+        material.base_material = args.integer(3)
     elif kind in ["PlateFromPlaneStress", "PlateFromPlaneStressMaterial"]:
         expect(n == 5, "PlateFromPlaneStress expects tag matTag gmod")
         material.type = "PlateFromPlaneStress"
-        material.base_material = integer(interp, w, 3)
-        material.gmod = number(interp, w, 4)
+        material.base_material = args.integer(3)
+        material.gmod = args.number(4)
     elif kind in ["PlateRebar", "PlateRebarMaterial"]:
         expect(n == 5, "PlateRebar expects tag matTag angle")
         material.type = "PlateRebar"
-        material.base_material = integer(interp, w, 3)
-        material.angle = number(interp, w, 4)
+        material.base_material = args.integer(3)
+        material.angle = args.number(4)
     elif kind == "InitialStateAnalysisWrapper":
         expect(n == 5, "InitialStateAnalysisWrapper expects tag materialTag nd")
-        add_initial_state_wrapper(
-            builder, material.id, integer(interp, w, 3), integer(interp, w, 4)
-        )
-        return
+        add_initial_state_wrapper(builder, material.id, args.integer(3), args.integer(4))
+        return Reply()
     elif kind == "PressureDependMultiYield03":
-        add_soil_03(builder, material, interp, n, w)
-        return
+        add_soil_03(builder, material, n, args)
+        return Reply()
     elif kind in [
         "PressureIndependMultiYield",
         "MultiYieldSurfaceClay",
         "PressureDependMultiYield",
         "PressureDependMultiYield02",
     ]:
-        add_soil(builder, material, interp, n, w)
-        return
+        add_soil(builder, material, n, args)
+        return Reply()
     else:
         require(False, "nDMaterial " + kind)
     add_nd_material(builder, material)
+    return Reply()
 
 
-def handle_soil_parameter(mut builder: CaseBuilder, interp: Raw, n: Int, w: Words) raises -> Bool:
-    if n < 4 or word(w, 1) not in ["-val", "-value"]:
-        return False
-    var tagged = word(w, n - 2) in [
+def handle_soil_parameter[
+    A: CommandArgs
+](mut builder: CaseBuilder, n: Int, args: A) raises -> Optional[Reply]:
+    if n < 4 or args.word(1) not in ["-val", "-value"]:
+        return None
+    var tagged = args.token(n - 2) in [
         "combinedBulkModulus",
         "updateMaterialStage",
         "FirstCall",
@@ -617,7 +605,7 @@ def handle_soil_parameter(mut builder: CaseBuilder, interp: Raw, n: Int, w: Word
         "frictionAngle",
         "cohesion",
     ]
-    var name = word(w, n - 2 if tagged else n - 1)
+    var name = args.word(n - 2 if tagged else n - 1)
     if not tagged and name not in [
         "G",
         "K",
@@ -629,29 +617,29 @@ def handle_soil_parameter(mut builder: CaseBuilder, interp: Raw, n: Int, w: Word
         "materialState",
         "poissonRatio",
     ]:
-        return False
+        return None
     var tag: Optional[Int] = None
     if tagged:
-        tag = integer(interp, w, n - 1)
+        tag = args.integer(n - 1)
     var point = 0
     var end = n - 2 if tagged else n - 1
-    if end >= 7 and word(w, end - 2) == "material":
-        point = integer(interp, w, end - 1)
+    if end >= 7 and args.token(end - 2) == "material":
+        point = args.integer(end - 1)
         end -= 2
     var ids: List[Int] = []
     if end == 3:
         for element in builder.input.elements:
             ids.append(element.id)
-    elif word(w, 3) == "-eleRange":
+    elif args.word(3) == "-eleRange":
         require(end == 6, "soil parameter element range")
-        var first = integer(interp, w, 4)
-        var last = integer(interp, w, 5)
+        var first = args.integer(4)
+        var last = args.integer(5)
         for element in builder.input.elements:
             if min(first, last) <= element.id <= max(first, last):
                 ids.append(element.id)
     else:
-        require(word(w, 3) in ["-ele", "-eles", "-element"], "soil parameter element selection")
+        require(args.word(3) in ["-ele", "-eles", "-element"], "soil parameter element selection")
         for i in range(4, end):
-            ids.append(integer(interp, w, i))
-    result(interp, set_soil_parameter(builder, ids, point, tag, name, number(interp, w, 2)))
-    return True
+            ids.append(args.integer(i))
+    var status = set_soil_parameter(builder, ids, point, tag, name, args.number(2))
+    return Optional(Reply(status.value()) if status else Reply(clear=True))

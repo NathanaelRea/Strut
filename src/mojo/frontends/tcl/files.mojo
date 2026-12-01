@@ -1,5 +1,6 @@
 from std.ffi import external_call
-from .arguments import Raw, eval, require, result_string
+from frontends.opensees.args import require
+from .arguments import Raw, eval, result_string
 
 comptime FILE_ALIASES = """
     set ::strut_io_cwd [pwd]

@@ -1,3 +1,4 @@
+from ..reply import Reply
 from .joint2d import joint2d_response
 from engine_api.builder.joint2d import has_joint_center
 from engine_api.builder.recorders import sample_displacement_recorders
@@ -10,14 +11,14 @@ from engine_api.builder.recorders import (
     add_drift_recorder,
     has_force_beam_fiber_section,
 )
-from frontends.tcl.arguments import Raw, Words, expect, require, word, number, integer
+from ..args import CommandArgs, expect, require
 
 
-def collect_ids(w: Words, var i: Int, n: Int) -> List[Int]:
+def collect_ids[A: CommandArgs](args: A, var i: Int, n: Int) -> List[Int]:
     var ids: List[Int] = []
     while i < n:
         try:
-            ids.append(Int(word(w, i)))
+            ids.append(args.integer_token(i))
         except:
             break
         i += 1
@@ -69,8 +70,10 @@ def solid_points(kind: String) -> Int:
     return 0
 
 
-def asd_material_response(mut rec: RecorderInput, w: Words, first: Int, n: Int) raises -> Bool:
-    var requested = word(w, first)
+def asd_material_response[
+    A: CommandArgs
+](mut rec: RecorderInput, args: A, first: Int, n: Int) raises -> Bool:
+    var requested = args.word(first)
     var canonical = String("")
     for name in [
         "damage",
@@ -99,17 +102,17 @@ def asd_material_response(mut rec: RecorderInput, w: Words, first: Int, n: Int) 
     if canonical in ["crackInfo", "crushInfo"]:
         require(count == 3, "ASDConcrete3D recorder direction")
         for i in range(3):
-            rec.material_response_args[i] = Float64(word(w, first + 1 + i))
+            rec.material_response_args[i] = args.number_token(first + 1 + i)
     elif canonical in ["crackStrain", "crushStrain"]:
         require(
-            count == 2 and word(w, first + 1) == "-lchRef",
+            count == 2 and args.word(first + 1) == "-lchRef",
             "ASDConcrete3D recorder reference length",
         )
-        rec.material_response_args[0] = Float64(word(w, first + 2))
+        rec.material_response_args[0] = args.number_token(first + 2)
     elif (
         canonical in ["damage", "equivalentPlasticStrain", "equivalentTotalStrain", "crackWidth"]
         and count == 1
-        and word(w, first + 1) == "-avg"
+        and args.word(first + 1) == "-avg"
     ):
         rec.material_response_average = True
     else:
@@ -119,10 +122,10 @@ def asd_material_response(mut rec: RecorderInput, w: Words, first: Int, n: Int) 
     return True
 
 
-def continuum_response(
-    mut rec: RecorderInput, kinds: List[String], w: Words, i: Int, n: Int
-) raises -> Bool:
-    var kind = word(w, i)
+def continuum_response[
+    A: CommandArgs
+](mut rec: RecorderInput, kinds: List[String], args: A, i: Int, n: Int) raises -> Bool:
+    var kind = args.word(i)
     var response = kind
     var point = 1
     var shell = len(kinds) > 0
@@ -148,36 +151,36 @@ def continuum_response(
         shell
         and kind in ["material", "Material", "section"]
         and n - i == 3
-        and word(w, i + 2) in ["force", "forces", "deformation", "deformations"]
+        and args.word(i + 2) in ["force", "forces", "deformation", "deformations"]
     ):
-        point = Int(word(w, i + 1))
+        point = args.integer_token(i + 1)
         for element_kind in kinds:
             var limit = (
                 9 if element_kind == "ShellMITC9" else 3 if element_kind == "ASDShellT3" else 4
             )
             require(1 <= point <= limit, element_kind + " recorder Gauss point")
-        response = "stresses" if word(w, i + 2) in ["force", "forces"] else "strains"
+        response = "stresses" if args.word(i + 2) in ["force", "forces"] else "strains"
     elif (
         shell
         and kind in ["material", "Material", "section"]
         and n - i == 5
-        and word(w, i + 2) in ["fiber", "Fiber"]
-        and word(w, i + 4) in ["stress", "strain"]
+        and args.word(i + 2) in ["fiber", "Fiber"]
+        and args.word(i + 4) in ["stress", "strain"]
     ):
-        point = Int(word(w, i + 1))
-        rec.shell_fiber = Int(word(w, i + 3))
+        point = args.integer_token(i + 1)
+        rec.shell_fiber = args.integer_token(i + 3)
         require(1 <= point <= 27 and rec.shell_fiber >= 1, "shell recorder point and fiber")
-        response = word(w, i + 4)
+        response = args.word(i + 4)
     elif kind in ["material", "integrPoint"] and n - i >= 3:
-        point = Int(word(w, i + 1))
-        response = word(w, i + 2)
+        point = args.integer_token(i + 1)
+        response = args.word(i + 2)
         require(point >= 1, "solid recorder integration point")
         for element_kind in kinds:
             require(
                 point <= solid_points(element_kind),
                 "solid recorder integration point for " + element_kind,
             )
-        if asd_material_response(rec, w, i + 2, n):
+        if asd_material_response(rec, args, i + 2, n):
             rec.integration_point = point - 1
             return True
         require(n - i in [3, 4], "solid recorder response arguments")
@@ -190,7 +193,7 @@ def continuum_response(
     if response in ["stress", "stresses"]:
         rec.type_tag = RecorderTypeTag.QuadStress
         if n - i == 4 and kind in ["material", "integrPoint"]:
-            rec.stress_components = Int(word(w, i + 3))
+            rec.stress_components = args.integer_token(i + 3)
     elif response in ["strain", "strains"]:
         rec.type_tag = RecorderTypeTag.QuadStrain
     elif response in ["state", "pressure"]:
@@ -201,8 +204,8 @@ def continuum_response(
     return True
 
 
-def joint_response(mut rec: RecorderInput, w: Words, i: Int, n: Int) raises -> Bool:
-    var name = word(w, i)
+def joint_response[A: CommandArgs](mut rec: RecorderInput, args: A, i: Int, n: Int) raises -> Bool:
+    var name = args.word(i)
     var kind = name.lower()
     if kind == "externaldisplacement":
         rec.continuum_response = "externalDisplacement"
@@ -229,7 +232,7 @@ def joint_response(mut rec: RecorderInput, w: Words, i: Int, n: Int) raises -> B
         for index in range(len(springs)):
             if kind == springs[index]:
                 require(n - i == 2, "beamColumnJoint spring recorder response form")
-                rec.continuum_material_response = word(w, i + 1)
+                rec.continuum_material_response = args.word(i + 1)
                 rec.continuum_response = name
                 rec.integration_point = index
                 break
@@ -239,17 +242,16 @@ def joint_response(mut rec: RecorderInput, w: Words, i: Int, n: Int) raises -> B
     return True
 
 
-def handle(
-    mut s: CaseBuilder, mut in_pattern: Bool, interp: Raw, command: String, n: Int, w: Words
-) raises:
+def handle[A: CommandArgs](mut s: CaseBuilder, command: String, args: A) raises -> Reply:
+    var n = args.count()
     if command == "record":
         require(n == 1, "record options")
         sample_displacement_recorders(s)
-        return
+        return Reply()
     expect(n >= 2, "recorder type is required")
-    var family = word(w, 1)
+    var family = args.word(1)
     if family in ["display", "plot", "plotDifferent"]:
-        return
+        return Reply()
     var path = String("")
     var delta = 0.0
     var series = -1
@@ -261,45 +263,45 @@ def handle(
     var j_nodes: List[Int] = []
     var i = 2
     while i < n:
-        var flag = word(w, i)
+        var flag = args.word(i)
         if not flag.startswith("-"):
             break
         i += 1
         if flag in ["-time", "-load", "-closeOnWrite", "-wipe"]:
             continue
         if flag in ["-node", "-nodes"]:
-            if i < n and word(w, i) == "all":
+            if i < n and args.token(i) == "all":
                 nodes = []
                 for id in s.nodes.keys():
                     nodes.append(id)
                 sort(nodes)
                 i += 1
             else:
-                nodes = collect_ids(w, i, n)
+                nodes = collect_ids(args, i, n)
                 i += len(nodes)
         elif flag == "-ele":
-            elements = collect_ids(w, i, n)
+            elements = collect_ids(args, i, n)
             i += len(elements)
         elif flag == "-region":
             require(i < n, "recorder -region requires a tag")
-            var tag = integer(interp, w, i)
+            var tag = args.integer(i)
             require(tag in s.analysis_state.regions, "unknown recorder region " + String(tag))
             nodes = s.analysis_state.regions[tag][0].copy()
             elements = s.analysis_state.regions[tag][1].copy()
             i += 1
         elif flag == "-dof":
-            dofs = collect_ids(w, i, n)
+            dofs = collect_ids(args, i, n)
             i += len(dofs)
         elif flag == "-iNode":
-            i_nodes = collect_ids(w, i, n)
+            i_nodes = collect_ids(args, i, n)
             i += len(i_nodes)
         elif flag == "-jNode":
-            j_nodes = collect_ids(w, i, n)
+            j_nodes = collect_ids(args, i, n)
             i += len(j_nodes)
         elif flag in ["-nodeRange", "-eleRange"]:
             expect(i + 1 < n, flag + " expects two tags")
-            var first = Int(word(w, i))
-            var last = Int(word(w, i + 1))
+            var first = args.integer_token(i)
+            var last = args.integer_token(i + 1)
             if flag == "-nodeRange":
                 nodes = []
                 for id in s.nodes.keys():
@@ -320,15 +322,15 @@ def handle(
             )
             expect(i < n, flag + " expects a value")
             if flag in ["-file", "-xml"]:
-                path = word(w, i)
+                path = args.word(i)
             elif flag == "-precision":
-                _ = Int(word(w, i))
+                _ = args.integer_token(i)
             elif flag == "-dT":
-                delta = number(interp, w, i)
+                delta = args.number(i)
             elif flag == "-timeSeries":
-                series = Int(word(w, i))
+                series = args.integer_token(i)
             else:
-                perp = Int(word(w, i))
+                perp = args.integer_token(i)
             i += 1
 
     expect(path != "", "recorder requires -file")
@@ -342,13 +344,13 @@ def handle(
         var dof = dofs[0] if len(dofs) else 0
         for index in range(len(i_nodes)):
             add_drift_recorder(s, rec.output, i_nodes[index], j_nodes[index], dof, perp.value())
-        return
+        return Reply()
     expect(i < n, family + " recorder response is required")
-    var response = word(w, i)
+    var response = args.word(i)
     if family == "Node" or family == "EnvelopeNode":
         if family == "Node":
             if response == "eigen" or response.startswith("eigen "):
-                return
+                return Reply()
             rec.delta_t = delta
             if response == "disp":
                 rec.type_tag = RecorderTypeTag.NodeDisplacement
@@ -376,7 +378,7 @@ def handle(
                     require(dof <= 3, "Joint2D center recorder DOF above three")
             if family == "EnvelopeNode" or node in s.nodes or joint_center:
                 add_node_recorder(s, rec, node, dofs)
-        return
+        return Reply()
 
     require(family in ["Element", "EnvelopeElement"], "recorder type " + family)
     var selected: List[Int] = []
@@ -436,8 +438,8 @@ def handle(
                 StringSlice(unsafe_from_utf8=response.as_bytes()[: response.byte_length() - 1])
             )
         var asd_response = response
-        if n - i == 3 and response in ["material", "integrPoint"] and word(w, i + 1) == "1":
-            asd_response = word(w, i + 2)
+        if n - i == 3 and response in ["material", "integrPoint"] and args.token(i + 1) == "1":
+            asd_response = args.word(i + 2)
         if len(selected) > 0 and all_absorbing and asd_response in ["stage", "G", "v", "rho", "E"]:
             rec.type_tag = RecorderTypeTag.ASDResponse
             rec.asd_response = asd_response^
@@ -446,17 +448,17 @@ def handle(
             require(n - i in [2, 3], "zeroLengthND material recorder response form")
             rec.type_tag = RecorderTypeTag.ContinuumResponse
             rec.continuum_response = "material"
-            rec.continuum_material_response = word(w, i + 1)
+            rec.continuum_material_response = args.word(i + 1)
             if rec.continuum_material_response == "Tangent":
                 rec.continuum_material_response = "tangent"
             if n - i == 3:
-                rec.stress_components = integer(interp, w, i + 2)
+                rec.stress_components = args.integer(i + 2)
             dofs = []
-        elif continuum_response(rec, kinds, w, i, n):
+        elif continuum_response(rec, kinds, args, i, n):
             dofs = []
-        elif len(selected) > 0 and all_joint2d and joint2d_response(rec, interp, w, i, n):
+        elif len(selected) > 0 and all_joint2d and joint2d_response(rec, args, i, n):
             dofs = []
-        elif len(selected) > 0 and all_beam_column_joint and joint_response(rec, w, i, n):
+        elif len(selected) > 0 and all_beam_column_joint and joint_response(rec, args, i, n):
             dofs = []
         elif (
             len(selected) > 0
@@ -479,10 +481,10 @@ def handle(
             rec.wall_response = response.lower()
             if rec.wall_response in ["rcpanel", "rc_panel"]:
                 expect(n - i == 3, "RCPanel recorder expects panel and response")
-                var panel = Int(word(w, i + 1))
+                var panel = args.integer_token(i + 1)
                 expect(panel >= 1, "RCPanel recorder expects positive panel")
                 rec.integration_point = panel - 1
-                rec.wall_response = word(w, i + 2).lower()
+                rec.wall_response = args.word(i + 2).lower()
             dofs = []
         elif all_contact and contact in [
             "force",
@@ -540,11 +542,11 @@ def handle(
             rec.type_tag = RecorderTypeTag.ElementLocalForce
         elif response in ["basicForce", "basicForces"]:
             if all_truss:
-                return
+                return Reply()
             rec.type_tag = RecorderTypeTag.ElementBasicForce
         elif all_axial and (
             response == "axialForce"
-            or (response == "material" and i + 2 == n and word(w, i + 1) == "stress")
+            or (response == "material" and i + 2 == n and args.word(i + 1) == "stress")
         ):
             rec.type_tag = RecorderTypeTag.ElementBasicForce
             rec.material_stress = response == "material"
@@ -570,22 +572,22 @@ def handle(
                 "shear_force_deformation",
             ]
         ):
-            return
+            return Reply()
         elif response == "section":
             expect(i + 2 < n, "section recorder expects index and response")
-            section = Int(word(w, i + 1))
-            var kind = word(w, i + 2)
+            section = args.integer_token(i + 1)
+            var kind = args.word(i + 2)
             if kind == "fiber":
                 if (
                     n - i != 7
-                    or word(w, i + 6) != "stressStrain"
+                    or args.word(i + 6) != "stressStrain"
                     or not has_force_beam_fiber_section(s, selected)
                 ):
-                    return
+                    return Reply()
                 rec.type_tag = RecorderTypeTag.SectionFiberStressStrain
-                rec.fiber_y = number(interp, w, i + 3)
-                rec.fiber_z = number(interp, w, i + 4) if s.dimension == 3 else 0.0
-                rec.fiber_material = integer(interp, w, i + 5)
+                rec.fiber_y = args.number(i + 3)
+                rec.fiber_z = args.number(i + 4) if s.dimension == 3 else 0.0
+                rec.fiber_material = args.integer(i + 5)
                 require(rec.fiber_material >= 0, "section fiber stressStrain material tag")
             elif kind in ["force", "forces"]:
                 rec.type_tag = RecorderTypeTag.SectionForce
@@ -605,3 +607,4 @@ def handle(
             require(point in [1, 6], "3D beamWithHinges interior section recorder")
             solver_section = 1 if point == 1 else 3
         add_element_recorder(s, rec, id, dofs, solver_section)
+    return Reply()

@@ -3,7 +3,7 @@ from engine_api.case_builder import CaseBuilder
 from engine_api.builder.elements import append_element, apply_beam_transform, set_element_nodes
 from engine_api.builder.materials import add_composite_material
 from solver.run_case.input_types import ElementInput
-from frontends.tcl.arguments import Raw, Words, expect, integer, number, require, word
+from ..args import CommandArgs, expect, require
 
 
 def prepare_truss_section(mut builder: CaseBuilder, tag: Int) raises:
@@ -69,21 +69,19 @@ def add_area(
         areas[material] = area
 
 
-def add_uniform_elastic_hinge_beam(
-    mut builder: CaseBuilder, interp: Raw, count: Int, words: Words
-) raises -> Int:
+def add_uniform_elastic_hinge_beam[
+    A: CommandArgs
+](mut builder: CaseBuilder, count: Int, words: A) raises -> Int:
     expect(
         count >= 16,
         "3D beamWithHinges requires end sections, hinge lengths and interior properties",
     )
-    var first = integer(interp, words, 5)
-    var last = integer(interp, words, 7)
-    require(
-        number(interp, words, 6) >= 0.0 and number(interp, words, 8) >= 0.0, "negative hinge length"
-    )
+    var first = words.integer(5)
+    var last = words.integer(7)
+    require(words.number(6) >= 0.0 and words.number(8) >= 0.0, "negative hinge length")
     var properties = Array[Float64, 6](fill=0.0)
     for i in range(9, 15):
-        properties[i - 9] = number(interp, words, i)
+        properties[i - 9] = words.number(i)
     for tag in [first, last]:
         var matched = False
         for section in builder.input.sections:
@@ -94,31 +92,31 @@ def add_uniform_elastic_hinge_beam(
                     == properties
                 )
         require(matched, "3D beamWithHinges requires identical elastic end and interior sections")
-    var transform = integer(interp, words, 15)
+    var transform = words.integer(15)
     require(
         transform in builder.transforms and builder.transforms[transform].kind == "Linear",
         "3D beamWithHinges requires Linear geomTransf",
     )
     var element = ElementInput()
-    var tag = integer(interp, words, 2)
+    var tag = words.integer(2)
     element.id = tag
     element.type = "forceBeamColumn3d"
     element.section = first
     element.integration = "Lobatto"
     element.num_int_pts = 3
-    set_element_nodes(builder, element, [integer(interp, words, 3), integer(interp, words, 4)])
+    set_element_nodes(builder, element, [words.integer(3), words.integer(4)])
     apply_beam_transform(builder, element, transform)
     var i = 16
     while i < count:
-        var option = word(words, i)
+        var option = words.word(i)
         if option == "-mass":
             expect(i + 1 < count, "beamWithHinges -mass requires density")
-            element.rho = number(interp, words, i + 1)
+            element.rho = words.number(i + 1)
             i += 2
         elif option == "-iter":
             expect(i + 2 < count, "beamWithHinges -iter expects iteration count and tolerance")
-            _ = integer(interp, words, i + 1)
-            _ = number(interp, words, i + 2)
+            _ = words.integer(i + 1)
+            _ = words.number(i + 2)
             i += 3
         else:
             require(False, "3D beamWithHinges option " + option)
