@@ -4013,14 +4013,6 @@ def emit_case(json_path, output_path, writer=TclWriter):
                                 dt=None,
                                 solver_chain=solver_chain,
                             )
-                            stage_static_nl_post.extend(
-                                [
-                                    "}",
-                                    "if {$strut_nl_ok != 0} {",
-                                    '  error "analysis failed"',
-                                    "}",
-                                ]
-                            )
                     elif integrator_type == "EQPath":
                         f.write(
                             f"integrator EQPath {integrator['arc_length']} {integrator['method']}\n"
@@ -4298,14 +4290,6 @@ def emit_case(json_path, output_path, writer=TclWriter):
                         steps=int(steps),
                         dt=None,
                         solver_chain=solver_chain,
-                    )
-                    static_nl_post.extend(
-                        [
-                            "}",
-                            "if {$strut_nl_ok != 0} {",
-                            '  error "analysis failed"',
-                            "}",
-                        ]
                     )
             elif integrator_type == "EQPath":
                 f.write(
