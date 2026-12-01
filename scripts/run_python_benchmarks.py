@@ -16,7 +16,10 @@ from statistics import mean, median
 from tempfile import TemporaryDirectory
 
 from heavy_lock import heavy_job
+from json_to_tcl import emit_case
+from opensees_script_writer import PythonWriter
 from python_benchmark_models import MODELS
+from validate_json_to_py import compare_generated
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests" / "validation"))
@@ -53,17 +56,23 @@ SUMMARY_COLUMNS = (
 )
 
 
-def run_case(case, warmup, repeat, env, engines):
-    options = {"env": env}
-    if case in MODELS:
+def run_case(case, warmup, repeat, env, engines, *, source=None, timeout=60):
+    options = {"env": env, "timeout": timeout}
+    capture_name = f"json:{case}" if source else case
+    if not source and case in MODELS:
         options["script"] = Path(__file__).with_name("python_benchmark_models.py")
         options["script_args"] = [case]
     with TemporaryDirectory(prefix=f"strut-python-benchmark-{case}-") as directory:
         root = Path(directory)
-        if case in MODELS:
+        data = None
+        if source:
+            data = json.loads(source.read_text())
+            options["script"] = root / "model.py"
+            emit_case(source, options["script"], PythonWriter)
+        if source or case in MODELS:
             baseline = root / "reference"
             baseline.mkdir()
-            expected = capture(case, REFERENCE_BACKEND, baseline, **options)
+            expected = capture(capture_name, REFERENCE_BACKEND, baseline, **options)
         else:
             expected = reference(case)
         samples = {engine: [] for engine in engines}
@@ -74,13 +83,24 @@ def run_case(case, warmup, repeat, env, engines):
             for engine in order:
                 with TemporaryDirectory(dir=root) as work:
                     actual = capture(
-                        case,
+                        capture_name,
                         ENGINES[engine],
                         Path(work),
                         timed=iteration >= warmup,
                         **options,
                     )
-                    if failures := compare(expected, actual):
+                    failures = (
+                        compare_generated(
+                            data,
+                            expected,
+                            actual,
+                            baseline / "work",
+                            Path(work) / "work",
+                        )
+                        if source
+                        else compare(expected, actual)
+                    )
+                    if failures:
                         raise RuntimeError(
                             f"{case}, {engine}, run {iteration + 1}: {failures[0]}"
                         )
@@ -158,10 +178,17 @@ def print_case(rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", action="append", help="Select a case. Repeatable.")
+    parser.add_argument(
+        "--case",
+        action="append",
+        help="Select a corpus case or solver JSON path. Repeatable.",
+    )
+    parser.add_argument(
+        "--timeout", type=float, default=60, help="Seconds per engine and trial."
+    )
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--warmup", type=int, default=1)
-    parser.add_argument("--threads", choices=("1", "default"), default="1")
+    parser.add_argument("--threads", choices=("1", "8", "default"), default="1")
     parser.add_argument("--engine", choices=("both", *ENGINES), default="both")
     parser.add_argument(
         "--output-root", type=Path, default=ROOT / "benchmark/results-python"
@@ -186,7 +213,12 @@ def main():
         *MODELS,
     ]
     selected = args.case or available
-    if unknown := set(selected) - set(available):
+    sources = {
+        case: Path(case).resolve()
+        for case in selected
+        if Path(case).suffix == ".json" and Path(case).is_file()
+    }
+    if unknown := set(selected) - set(available) - sources.keys():
         parser.error(
             f"unknown or excluded parity case(s): {', '.join(sorted(unknown))}"
         )
@@ -194,6 +226,8 @@ def main():
     thread_env = THREAD_ENV.copy()
     if args.threads == "default":
         del thread_env["STRUT_THREADS"]
+    else:
+        thread_env["STRUT_THREADS"] = args.threads
     env = {**os.environ, **thread_env}
     if args.threads == "default":
         env.pop("STRUT_THREADS", None)
@@ -217,12 +251,28 @@ def main():
         "| Case | OpenSeesPy wall (ms) | Strut wall (ms) | OpenSeesPy startup / import (ms) | Strut startup / import (ms) | OpenSeesPy / Strut |"
     )
     print("| --- | ---: | ---: | ---: | ---: | ---: |")
-    for case in selected:
+    for selected_case in selected:
+        source = sources.get(selected_case)
+        case = source.stem if source else selected_case
         try:
-            case_rows, samples = run_case(case, args.warmup, args.repeat, env, engines)
-        except (RuntimeError, subprocess.TimeoutExpired) as exc:
-            failures[case] = str(exc)
-            print(f"{case}: {exc}", file=sys.stderr)
+            case_rows, samples = run_case(
+                case,
+                args.warmup,
+                args.repeat,
+                env,
+                engines,
+                source=source,
+                timeout=args.timeout,
+            )
+        except (
+            RuntimeError,
+            subprocess.TimeoutExpired,
+            OSError,
+            ValueError,
+            KeyError,
+        ) as exc:
+            failures[selected_case] = str(exc)
+            print(f"{selected_case}: {exc}", file=sys.stderr)
             continue
         rows.extend(case_rows)
         result = {"name": case, "parity": "pass"}

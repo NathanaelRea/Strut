@@ -106,7 +106,29 @@ def build_case(gravity_steps: int, transient_steps: int, tight: bool = False) ->
     transient = [s for s in stages if s["analysis"]["type"] == "transient_nonlinear"]
     if len(stages) != 2 or len(transient) != 1:
         raise SystemExit("expected one gravity stage and one transient stage")
-    full_gravity_steps = int(stages[0]["analysis"]["steps"])
+    gravity = stages[0]
+    # The JSON emitter accepts one Plain pattern per stage. These gravity
+    # patterns all use the same unit Linear series and are frozen together.
+    linear_tags = {
+        series["tag"]
+        for series in data["time_series"]
+        if series["type"] == "Linear" and series.get("factor", 1.0) == 1.0
+    }
+    extra_patterns = gravity.pop("additional_plain_patterns", [])
+    if extra_patterns:
+        if gravity["pattern"]["time_series"] not in linear_tags or any(
+            pattern["time_series"] not in linear_tags or pattern.get("sp_constraints")
+            for pattern in extra_patterns
+        ):
+            raise SystemExit("expected equivalent Linear gravity patterns")
+        for pattern in extra_patterns:
+            gravity["loads"].extend(pattern.get("loads", []))
+            if pattern.get("element_loads"):
+                gravity.setdefault("element_loads", []).extend(pattern["element_loads"])
+        data["loads"] = gravity["loads"]
+        if gravity.get("element_loads"):
+            data["element_loads"] = gravity["element_loads"]
+    full_gravity_steps = int(gravity["analysis"]["steps"])
     if not 0 < gravity_steps <= full_gravity_steps:
         raise SystemExit(f"--gravity-steps must be 1..{full_gravity_steps}")
     # Each gravity step keeps its load increment, so fewer steps stop at a lower load.
@@ -126,6 +148,12 @@ def build_case(gravity_steps: int, transient_steps: int, tight: bool = False) ->
             stage["analysis"]["tol"] = TIGHT_TOLERANCE
             stage["analysis"]["max_iters"] = TIGHT_MAX_ITERS
             stage["analysis"]["system"] = TIGHT_SYSTEM
+            for attempt in stage["analysis"].get("solver_chain", []):
+                attempt.update(
+                    test_type="NormDispIncr",
+                    tol=TIGHT_TOLERANCE,
+                    max_iters=TIGHT_MAX_ITERS,
+                )
     data["recorders"] = [
         recorder
         for recorder in data["recorders"]

@@ -10,14 +10,24 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_python_benchmark_checks_both_engines(tmp_path):
+@pytest.mark.parametrize(
+    "case",
+    [
+        "elastic_truss",
+        str(
+            ROOT
+            / "tests/validation/elastic_beam_cantilever/elastic_beam_cantilever.json"
+        ),
+    ],
+)
+def test_python_benchmark_checks_both_engines(tmp_path, case):
     pytest.importorskip("strut.opensees")
     result = subprocess.run(
         [
             sys.executable,
             str(ROOT / "scripts" / "run_python_benchmarks.py"),
             "--case",
-            "elastic_truss",
+            case,
             "--warmup",
             "0",
             "--repeat",
@@ -32,8 +42,9 @@ def test_python_benchmark_checks_both_engines(tmp_path):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     summary = json.loads((tmp_path / "summary.json").read_text())
+    expected_name = Path(case).stem
     (case,) = summary["cases"]
-    assert case["name"] == "elastic_truss"
+    assert case["name"] == expected_name
     assert case["parity"] == "pass"
     assert all(len(case[engine]["samples"]) == 1 for engine in ("openseespy", "strut"))
     assert not summary["failures"]
