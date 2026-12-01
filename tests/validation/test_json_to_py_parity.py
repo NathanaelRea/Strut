@@ -34,11 +34,17 @@ def test_generated_json_parity(name, tmp_path):
     assert not any(failures.values()), failures
 
 
-def test_generated_staged_drift_parity(tmp_path):
+def test_generated_staged_drift_and_reaction_parity(tmp_path):
     source = (
         VALIDATION / "opensees_megatall_building_model1_dynamiccpu/megatall_smoke.json"
     )
     data = json.loads(source.read_text())
+    # A gravity load on a fixed DOF is absent from the reduced system.
+    # Its contribution still belongs in the recorded reaction after loadConst.
+    reaction = next(rec for rec in data["recorders"] if rec["type"] == "node_reaction")
+    data["analysis"]["stages"][0]["loads"].append(
+        {"node": reaction["nodes"][0], "dof": reaction["dofs"][0], "value": -1234.0}
+    )
     for stage in data["analysis"]["stages"]:
         for series in stage.get("time_series", []):
             if series["type"] == "Path":
