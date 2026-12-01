@@ -30,7 +30,6 @@ from solver.run_case.load_state import (
     build_active_element_load_state,
     build_active_nodal_load,
 )
-from solver.time_series import TimeSeriesInput, eval_time_series_input
 from tag_types import PatternTypeTag
 from std.pathlib import Path
 from strut_io import CaseSourceInfo, make_output_dir, output_file_path
@@ -915,20 +914,3 @@ def append_session_node(
     json += ","
     append_session_values(json, a, node * ndf, ndf)
     json += "]"
-
-
-def transient_pattern_scale(
-    pattern_type_tag: Int,
-    ts_index: Int,
-    time: Float64,
-    time_series: List[TimeSeriesInput],
-    time_series_values: List[Float64],
-    time_series_times: List[Float64],
-) raises -> Float64:
-    if pattern_type_tag != PatternTypeTag.Plain:
-        return 0.0
-    if ts_index < 0:
-        return 1.0
-    return eval_time_series_input(
-        time_series[ts_index], time, time_series_values, time_series_times
-    )

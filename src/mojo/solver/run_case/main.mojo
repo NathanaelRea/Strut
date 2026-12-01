@@ -63,6 +63,9 @@ from solver.run_case.helpers import (
 from strut_io import CaseSourceInfo, make_output_dir, output_file_path
 from json_native import JsonDocument
 from solver.run_case.load_state import (
+    StageLoads,
+    copy_plain_pattern_loads,
+    fold_pattern_into_constant,
     PlainPatternLoads,
     add_plain_pattern_nodal_loads,
     append_plain_pattern_element_loads,
@@ -506,18 +509,22 @@ def run_case_input(
             profile,
             analysis,
             steps,
-            ts_index,
-            pattern_type,
-            pattern_type_tag,
-            uniform_excitations,
+            StageLoads(
+                Pointer(to=state.model).as_imm(),
+                pattern_type,
+                pattern_type_tag,
+                ts_index,
+                uniform_excitations.copy(),
+                const_element_loads.copy(),
+                pattern_element_loads.copy(),
+                F_const.copy(),
+                F_pattern.copy(),
+                [],
+            ),
             rayleigh_alpha_m,
             rayleigh_beta_k,
             rayleigh_beta_k_init,
             rayleigh_beta_k_comm,
-            const_element_loads,
-            pattern_element_loads,
-            F_const,
-            F_pattern,
             transient_output_files,
             transient_output_buffers,
             step_result,
@@ -543,20 +550,24 @@ def run_case_input(
             penalty_sp[0],
             penalty_sp[1],
             steps,
-            ts_index,
+            StageLoads(
+                Pointer(to=state.model).as_imm(),
+                pattern_type,
+                pattern_type_tag,
+                ts_index,
+                uniform_excitations.copy(),
+                const_element_loads.copy(),
+                pattern_element_loads.copy(),
+                F_const.copy(),
+                F_pattern.copy(),
+                [],
+            ),
             analysis_solver_chain_pool,
             rayleigh,
-            pattern_type,
-            pattern_type_tag,
-            uniform_excitations,
             rayleigh_alpha_m,
             rayleigh_beta_k,
             rayleigh_beta_k_init,
             rayleigh_beta_k_comm,
-            const_element_loads,
-            pattern_element_loads,
-            F_const,
-            F_pattern,
             transient_output_files,
             transient_output_buffers,
             progress_path,
@@ -671,27 +682,17 @@ def run_case_input(
                     step_result.path_reference.clear()
                     F_const = committed_const_F.copy()
                     const_element_loads = committed_const_element_loads.copy()
-                    if stage_pattern_type_tag == PatternTypeTag.Plain:
-                        F_const = build_active_nodal_load(F_const, stage_F, committed_pattern_scale)
-                        append_scaled_element_loads(
-                            const_element_loads, stage_element_loads, committed_pattern_scale
-                        )
-                        add_plain_pattern_nodal_loads(
-                            stage_plain_loads,
-                            replay_time,
-                            time_series,
-                            time_series_values,
-                            time_series_times,
-                            F_const,
-                        )
-                        append_plain_pattern_element_loads(
-                            stage_plain_loads,
-                            replay_time,
-                            time_series,
-                            time_series_values,
-                            time_series_times,
-                            const_element_loads,
-                        )
+                    fold_pattern_into_constant(
+                        stage_pattern_type_tag,
+                        stage_F,
+                        stage_element_loads,
+                        stage_plain_loads,
+                        committed_pattern_scale,
+                        replay_time,
+                        state.model,
+                        F_const,
+                        const_element_loads,
+                    )
                     stage_F = _zero_nodal_force_vector(total_dofs)
                     stage_element_loads = []
                     stage_plain_loads = []
@@ -1048,6 +1049,15 @@ def run_case_input(
             var has_stage_loads = len(stage.loads) > 0
             var has_stage_element_loads = len(stage.element_loads) > 0
 
+            var collapse_stage_loads = (
+                has_transformation_mpc
+                and not stage_is_penalty
+                and not (
+                    len(shell_cache.continuum.joint2d_arms) > 0
+                    and stage_analysis.type_tag == AnalysisTypeTag.StaticNonlinear
+                    and stage_analysis.constraints_tag == ConstraintHandlerTag.Transformation
+                )
+            )
             if stage.pattern.has_pattern:
                 stage_plain_loads = []
                 stage_sp_constraints = stage.pattern.sp_constraints.copy()
@@ -1071,14 +1081,7 @@ def run_case_input(
                                 id_to_index,
                                 ndf,
                                 total_dofs,
-                                has_transformation_mpc
-                                and not stage_is_penalty
-                                and not (
-                                    len(shell_cache.continuum.joint2d_arms) > 0
-                                    and stage_analysis.type_tag == AnalysisTypeTag.StaticNonlinear
-                                    and stage_analysis.constraints_tag
-                                    == ConstraintHandlerTag.Transformation
-                                ),
+                                collapse_stage_loads,
                                 mpc_row_offsets,
                                 mpc_dof_pool,
                                 mpc_coeff_pool,
@@ -1092,14 +1095,7 @@ def run_case_input(
                             id_to_index,
                             ndf,
                             total_dofs,
-                            has_transformation_mpc
-                            and not stage_is_penalty
-                            and not (
-                                len(shell_cache.continuum.joint2d_arms) > 0
-                                and stage_analysis.type_tag == AnalysisTypeTag.StaticNonlinear
-                                and stage_analysis.constraints_tag
-                                == ConstraintHandlerTag.Transformation
-                            ),
+                            collapse_stage_loads,
                             mpc_row_offsets,
                             mpc_dof_pool,
                             mpc_coeff_pool,
@@ -1126,14 +1122,7 @@ def run_case_input(
                         id_to_index,
                         ndf,
                         total_dofs,
-                        has_transformation_mpc
-                        and not stage_is_penalty
-                        and not (
-                            len(shell_cache.continuum.joint2d_arms) > 0
-                            and stage_analysis.type_tag == AnalysisTypeTag.StaticNonlinear
-                            and stage_analysis.constraints_tag
-                            == ConstraintHandlerTag.Transformation
-                        ),
+                        collapse_stage_loads,
                         mpc_row_offsets,
                         mpc_dof_pool,
                         mpc_coeff_pool,
@@ -1411,22 +1400,25 @@ def run_case_input(
                     profile,
                     stage_analysis,
                     stage_analysis.steps,
-                    stage_ts_index,
-                    stage_pattern_type,
-                    stage_pattern_type_tag,
-                    stage_uniform_excitations,
+                    StageLoads(
+                        Pointer(to=state.model).as_imm(),
+                        stage_pattern_type,
+                        stage_pattern_type_tag,
+                        stage_ts_index,
+                        stage_uniform_excitations.copy(),
+                        stage_const_element_loads.copy(),
+                        stage_element_loads.copy(),
+                        stage_const_F.copy(),
+                        stage_F.copy(),
+                        copy_plain_pattern_loads(stage_plain_loads),
+                    ),
                     stage_rayleigh_alpha_m,
                     stage_rayleigh_beta_k,
                     stage_rayleigh_beta_k_init,
                     stage_rayleigh_beta_k_comm,
-                    stage_const_element_loads,
-                    stage_element_loads,
-                    stage_const_F,
-                    stage_F,
                     transient_output_files,
                     transient_output_buffers,
                     step_result,
-                    stage_plain_loads,
                 )
                 if stage_pattern_type_tag == PatternTypeTag.Plain:
                     stage_final_pattern_scale = 1.0
@@ -1461,20 +1453,24 @@ def run_case_input(
                     penalty_sp[0],
                     penalty_sp[1],
                     stage_analysis.steps,
-                    stage_ts_index,
+                    StageLoads(
+                        Pointer(to=state.model).as_imm(),
+                        stage_pattern_type,
+                        stage_pattern_type_tag,
+                        stage_ts_index,
+                        stage_uniform_excitations.copy(),
+                        stage_const_element_loads.copy(),
+                        stage_element_loads.copy(),
+                        stage_const_F.copy(),
+                        stage_F.copy(),
+                        copy_plain_pattern_loads(stage_plain_loads),
+                    ),
                     stage_analysis_solver_chain_pool,
                     stage_rayleigh,
-                    stage_pattern_type,
-                    stage_pattern_type_tag,
-                    stage_uniform_excitations,
                     stage_rayleigh_alpha_m,
                     stage_rayleigh_beta_k,
                     stage_rayleigh_beta_k_init,
                     stage_rayleigh_beta_k_comm,
-                    stage_const_element_loads,
-                    stage_element_loads,
-                    stage_const_F,
-                    stage_F,
                     transient_output_files,
                     transient_output_buffers,
                     progress_path,
@@ -1482,7 +1478,6 @@ def run_case_input(
                     len(stages),
                     progress_last_ns,
                     step_result,
-                    stage_plain_loads,
                 )
                 if stage_pattern_type_tag == PatternTypeTag.Plain:
                     stage_final_pattern_scale = 1.0
@@ -1580,29 +1575,17 @@ def run_case_input(
             if stage.has_load_const:
                 F_const = stage_const_F^
                 const_element_loads = stage_const_element_loads^
-                if stage_pattern_type_tag == PatternTypeTag.Plain:
-                    F_const = build_active_nodal_load(F_const, stage_F, stage_final_pattern_scale)
-                    append_scaled_element_loads(
-                        const_element_loads,
-                        stage_element_loads,
-                        stage_final_pattern_scale,
-                    )
-                    add_plain_pattern_nodal_loads(
-                        stage_plain_loads,
-                        replay_time,
-                        time_series,
-                        time_series_values,
-                        time_series_times,
-                        F_const,
-                    )
-                    append_plain_pattern_element_loads(
-                        stage_plain_loads,
-                        replay_time,
-                        time_series,
-                        time_series_values,
-                        time_series_times,
-                        const_element_loads,
-                    )
+                fold_pattern_into_constant(
+                    stage_pattern_type_tag,
+                    stage_F,
+                    stage_element_loads,
+                    stage_plain_loads,
+                    stage_final_pattern_scale,
+                    replay_time,
+                    state.model,
+                    F_const,
+                    const_element_loads,
+                )
                 stage_F = _zero_nodal_force_vector(total_dofs)
                 stage_element_loads = []
                 stage_plain_loads = []

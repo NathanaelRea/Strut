@@ -3,7 +3,7 @@ from solver.assembly.context import AssemblyScratch
 from solver.run_case.analysis_context import AnalysisDomain, AnalysisModel
 from elements.elastic_timoshenko import add_timoshenko_uniform_load
 from solver.assembly.frame_mass import add_frame_mass_sparse, clear_frame_excitation
-from solver.run_case.session import SessionProgress, transient_pattern_scale
+from solver.run_case.session import SessionProgress
 from solver.assembly.shell_mass import add_shell_mass_sparse, shell_excitation_mass
 from std.algorithm import vectorize
 from std.collections import List
@@ -78,20 +78,10 @@ from solver.run_case.input_types import (
     ElementInput,
     NodeInput,
     SectionInput,
-    UniformExcitationInput,
 )
-from solver.run_case.load_state import (
-    add_uniform_excitation_load,
-    set_uniform_excitation_initial_velocity,
-    build_active_element_load_state,
-    PlainPatternLoads,
-    add_plain_pattern_nodal_loads,
-    has_plain_pattern_element_loads,
-)
-from solver.time_series import eval_time_series_input, find_time_series_input
+from solver.run_case.load_state import StageLoads
 
 from solver.run_case.helpers import (
-    _update_active_nodal_load,
     _collapse_vector_by_mpc_reusing,
     _enforce_mpc_values,
     _has_recorder_type,
@@ -99,7 +89,6 @@ from solver.run_case.helpers import (
 from tag_types import (
     ElementTypeTag,
     IntegratorTypeTag,
-    PatternTypeTag,
     RecorderTypeTag,
 )
 
@@ -371,27 +360,16 @@ def run_transient_linear[
     mut profile: AnalysisProfile,
     analysis: AnalysisInput,
     steps: Int,
-    ts_index: Int,
-    pattern_type: String,
-    pattern_type_tag: Int,
-    uniform_excitations: List[UniformExcitationInput],
+    loads: StageLoads[_],
     rayleigh_alpha_m: Float64,
     rayleigh_beta_k: Float64,
     rayleigh_beta_k_init: Float64,
     rayleigh_beta_k_comm: Float64,
-    const_element_loads: List[ElementLoadInput],
-    pattern_element_loads: List[ElementLoadInput],
-    F_const: List[Float64],
-    F_pattern: List[Float64],
     mut transient_output_files: List[String],
     mut transient_output_buffers: List[String],
     mut session: SessionProgress,
-    additional_plain_loads: List[PlainPatternLoads] = [],
 ) raises:
     ref transient_state = domain.transient_state
-    ref time_series = model.time_series
-    ref time_series_values = model.time_series_values
-    ref time_series_times = model.time_series_times
     ref typed_nodes = model.assembly.typed_nodes
     ref typed_elements = model.assembly.typed_elements
     ref elem_dof_offsets = model.assembly.elem_dof_offsets
@@ -453,11 +431,7 @@ def run_transient_linear[
     var dt = analysis.dt
     if dt <= 0.0:
         abort("transient_linear requires dt > 0")
-    if (
-        pattern_type_tag != PatternTypeTag.Plain
-        and pattern_type_tag != PatternTypeTag.UniformExcitation
-    ):
-        abort("unsupported pattern type: " + pattern_type)
+    loads.validate_transient()
     var integrator_tag = analysis.integrator_tag
     if integrator_tag == IntegratorTypeTag.Unknown:
         integrator_tag = IntegratorTypeTag.Newmark
@@ -529,7 +503,7 @@ def run_transient_linear[
             shell_cache.frame_masses, mats.assembler, mats.mass_rayleigh, rayleigh_only=True
         )
     var excitation_mass: List[Float64] = []
-    if len(uniform_excitations) > 0:
+    if len(loads.excitations) > 0:
         excitation_mass = shell_excitation_mass(shell_cache.shell.masses, M_total)
     if not sparse_values_any_nonzero(mats.mass):
         abort("transient_linear requires masses on free dofs")
@@ -540,30 +514,9 @@ def run_transient_linear[
         var t_asm_start = Int(perf_counter_ns())
         var asm_start_us = (t_asm_start - t0) // 1000
         _append_event(events, events_need_comma, "O", frame_assemble_stiffness, asm_start_us)
-    var initial_pattern_scale = 0.0
-    if pattern_type_tag == PatternTypeTag.Plain:
-        if ts_index >= 0:
-            initial_pattern_scale = eval_time_series_input(
-                time_series[ts_index], 0.0, time_series_values, time_series_times
-            )
-        else:
-            initial_pattern_scale = 1.0
-    var has_element_loads = len(pattern_element_loads) > 0 or has_plain_pattern_element_loads(
-        additional_plain_loads
-    )
-    var active_element_load_state = build_active_element_load_state(
-        const_element_loads,
-        pattern_element_loads,
-        initial_pattern_scale,
-        typed_elements,
-        elem_id_to_index,
-        ndm,
-        ndf,
-        additional_plain_loads,
-        0.0,
-        time_series,
-        time_series_values,
-        time_series_times,
+    var has_element_loads = loads.has_pattern_elements()
+    var active_element_load_state = loads.elements_at(
+        0.0, loads.plain_factor(0.0), typed_elements, elem_id_to_index, ndm, ndf
     )
     if do_profile:
         var t_reset_start = Int(perf_counter_ns())
@@ -727,7 +680,7 @@ def run_transient_linear[
         u_f[i] = u[free[i]]
         v_f[i] = v[free[i]]
         a_f[i] = a[free[i]]
-    set_uniform_excitation_initial_velocity(uniform_excitations, free, ndf, v_f)
+    loads.set_initial_velocity(free, ndf, v_f)
 
     var F_ext_step: List[Float64] = []
     F_ext_step.resize(total_dofs, 0.0)
@@ -802,8 +755,8 @@ def run_transient_linear[
                     constraints_end_us,
                 )
         t += dt
-        if pattern_type_tag == PatternTypeTag.UniformExcitation:
-            copy_float64_contiguous(F_ext_step, F_const, len(F_ext_step))
+        if loads.has_uniform_excitation():
+            loads.prepare_excitation(False, F_ext_step)
             if do_profile:
                 var t_reset_start = Int(perf_counter_ns())
                 _append_event(
@@ -832,12 +785,8 @@ def run_transient_linear[
                     frame_time_series_eval,
                     ts_start_us,
                 )
-            add_uniform_excitation_load(
-                uniform_excitations,
+            loads.add_excitation_at(
                 t,
-                time_series,
-                time_series_values,
-                time_series_times,
                 excitation_mass,
                 ndf,
                 has_transformation_mpc,
@@ -858,7 +807,7 @@ def run_transient_linear[
                     ts_end_us,
                 )
         else:
-            if ts_index >= 0:
+            if loads.has_reference_series():
                 if do_profile:
                     var t_ts_start = Int(perf_counter_ns())
                     var ts_start_us = (t_ts_start - t0) // 1000
@@ -869,12 +818,7 @@ def run_transient_linear[
                         frame_time_series_eval,
                         ts_start_us,
                     )
-                var factor = eval_time_series_input(
-                    time_series[ts_index],
-                    t,
-                    time_series_values,
-                    time_series_times,
-                )
+                var factor = loads.reference_factor(t)
                 if do_profile:
                     var t_ts_end = Int(perf_counter_ns())
                     var ts_end_us = (t_ts_end - t0) // 1000
@@ -885,30 +829,10 @@ def run_transient_linear[
                         frame_time_series_eval,
                         ts_end_us,
                     )
-                _update_active_nodal_load[True](F_const, F_pattern, factor, F_ext_step)
-                if len(additional_plain_loads) > 0:
-                    add_plain_pattern_nodal_loads(
-                        additional_plain_loads,
-                        t,
-                        time_series,
-                        time_series_values,
-                        time_series_times,
-                        F_ext_step,
-                    )
+                loads.plain_nodal_at(t, factor, F_ext_step)
                 if has_element_loads:
-                    active_element_load_state = build_active_element_load_state(
-                        const_element_loads,
-                        pattern_element_loads,
-                        factor,
-                        typed_elements,
-                        elem_id_to_index,
-                        ndm,
-                        ndf,
-                        additional_plain_loads,
-                        t,
-                        time_series,
-                        time_series_values,
-                        time_series_times,
+                    active_element_load_state = loads.elements_at(
+                        t, factor, typed_elements, elem_id_to_index, ndm, ndf
                     )
                 if do_profile:
                     var t_reset_start = Int(perf_counter_ns())
@@ -932,7 +856,7 @@ def run_transient_linear[
                         (t_reset_end - t0) // 1000,
                     )
             else:
-                _update_active_nodal_load[True](F_const, F_pattern, 1.0, F_ext_step)
+                loads.reference_nodal(1.0, F_ext_step)
                 if do_profile:
                     var t_reset_start = Int(perf_counter_ns())
                     _append_event(
@@ -1168,14 +1092,7 @@ def run_transient_linear[
             var more_steps = session.continue_steps(
                 step,
                 t,
-                transient_pattern_scale(
-                    pattern_type_tag,
-                    ts_index,
-                    t,
-                    time_series,
-                    time_series_values,
-                    time_series_times,
-                ),
+                loads.plain_factor(t),
                 u,
                 v,
                 a,
