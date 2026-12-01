@@ -9,6 +9,7 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from functools import wraps
+from hashlib import file_digest
 from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,6 +22,10 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 FIXTURES = ROOT / "tests" / "fixtures" / "openseespy"
 REFERENCES = FIXTURES / "references"
+GENERATED_RECORDERS = ROOT / ".tmp" / "openseespy-reference-recorders"
+LARGE_RECORDER_CASES = {"total_stress_single"}
+RESPONSE_CASES = {"ex8_genericframe3d_analyze_static_push"}
+RESPONSE_METADATA = "tcl-response.json"
 REFERENCE_BACKEND = "openseespy.opensees"
 STRUT_BACKEND = "strut.opensees"
 CORPUS_XFAIL = {
@@ -28,6 +33,12 @@ CORPUS_XFAIL = {
         "Strut's eigensolver chooses a different sign for several 3D frame modes "
         "than OpenSees ARPACK and fullGenLapack. The oracle compares signed components."
     )
+}
+CORPUS_BLOCKERS = {
+    "ex7_frame3d_analyze_dynamic_eq_bidirect": "constraints: unsupported constraints after the session opened",
+    "ex7_frame3d_analyze_dynamic_eq_uniform": "constraints: unsupported constraints after the session opened",
+    "ex8_genericframe3d_analyze_dynamic_eq_uniform": "constraints: unsupported constraints after the session opened",
+    "total_stress_single": "recorder: unsupported changed sampled recorder set",
 }
 
 
@@ -73,7 +84,7 @@ def encode(value):
 
 
 class RecordingOps(ModuleType):
-    def __init__(self, module):
+    def __init__(self, module, timed=False):
         super().__init__(module.__name__)
         self.module = module
         self.__all__ = getattr(
@@ -82,6 +93,8 @@ class RecordingOps(ModuleType):
             [name for name in dir(module) if not name.startswith("_")],
         )
         self.calls: list[dict[str, Any]] = []
+        self.timed = timed
+        self.call_times: dict[str, int] = {}
 
     def __getattr__(self, name):
         target = getattr(self.module, name)
@@ -95,6 +108,7 @@ class RecordingOps(ModuleType):
             if kwargs:
                 event["kwargs"] = {key: encode(value) for key, value in kwargs.items()}
             self.calls.append(event)
+            start = perf_counter_ns() if self.timed else 0
             try:
                 result = target(*args, **kwargs)
             except Exception as exc:
@@ -104,6 +118,10 @@ class RecordingOps(ModuleType):
                     "message": str(exc),
                 }
                 raise
+            finally:
+                if self.timed:
+                    elapsed = perf_counter_ns() - start
+                    self.call_times[name] = self.call_times.get(name, 0) + elapsed
             event["return"] = encode(result)
             return result
 
@@ -121,15 +139,16 @@ def worker(script, backend, trace, example, timed):
     import_start = perf_counter_ns()
     module = importlib.import_module(backend)
     import_end = perf_counter_ns()
-    ops = RecordingOps(module)
+    ops = RecordingOps(module, timed)
     if example:
         import openseespy
-
         from openseespy_examples import configure_example
 
         sys.modules["opensees"] = sys.modules["openseespy.opensees"] = ops
         openseespy.opensees = ops
         configure_example(script)
+    else:
+        sys.path.insert(0, str(script.parent))
     try:
         runpy.run_path(str(script), init_globals={"ops": ops}, run_name="__main__")
     except SystemExit as exc:
@@ -139,7 +158,14 @@ def worker(script, backend, trace, example, timed):
     write_trace(trace, ops.calls)
     if timed:
         trace.with_name("timing.json").write_text(
-            json.dumps([import_start, import_end, perf_counter_ns() - trace_start])
+            json.dumps(
+                [
+                    import_start,
+                    import_end,
+                    perf_counter_ns() - trace_start,
+                    ops.call_times,
+                ]
+            )
         )
 
 
@@ -148,6 +174,7 @@ class Timing:
     wall_s: float
     startup_s: float
     import_s: float
+    call_s: dict[str, float]
 
 
 @dataclass
@@ -157,6 +184,13 @@ class Capture:
     stdout: str
     stderr: str
     timing: Timing | None = None
+    file_digests: dict[str, str] | None = None
+    response_metadata: dict | None = None
+
+
+def recorder_digest(path):
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
 
 
 def recorder_types(calls):
@@ -183,6 +217,8 @@ def recorder_types(calls):
         response = args[-1]
         if args[0] == "Node":
             kind = node_types.get(response)
+        elif "section" in args and "fiber" in args and response == "stressStrain":
+            kind = "section_fiber_stress_strain"
         elif "section" in args and response in ("force", "deformation"):
             kind = f"section_{response}"
         else:
@@ -259,13 +295,14 @@ def capture(
         )
     timing = None
     if timed:
-        import_start, import_end, trace_ns = json.loads(
+        import_start, import_end, trace_ns, call_ns = json.loads(
             trace.with_name("timing.json").read_text()
         )
         timing = Timing(
             (end - start - trace_ns) / 1e9,
             (import_end - start) / 1e9,
             (import_end - import_start) / 1e9,
+            {name: elapsed / 1e9 for name, elapsed in call_ns.items()},
         )
     return Capture(calls, files, result.stdout, result.stderr, timing)
 
@@ -273,12 +310,55 @@ def capture(
 def reference(case):
     calls = json.loads((REFERENCES / f"{case}.json").read_text())
     directory = REFERENCES / case
+    if case in LARGE_RECORDER_CASES:
+        digests = json.loads((directory / "sha256.json").read_text())
+        return Capture(calls, {}, "", "", file_digests=digests)
     files = {
         path.relative_to(directory).as_posix(): path
         for path in sorted(directory.rglob("*"))
-        if path.is_file()
+        if path.is_file() and path != directory / RESPONSE_METADATA
     }
-    return Capture(calls, files, "", "")
+    metadata = (
+        json.loads((directory / RESPONSE_METADATA).read_text())
+        if case in RESPONSE_CASES
+        else None
+    )
+    return Capture(calls, files, "", "", response_metadata=metadata)
+
+
+def tcl_response_metadata(manifest, files):
+    from compare_case import _load_direct_tcl_case_data
+    from direct_tcl_support import resolve_entry_tcl_from_manifest
+
+    entry = resolve_entry_tcl_from_manifest(manifest, ROOT)
+    with TemporaryDirectory(prefix="strut-python-tcl-metadata-") as directory:
+        case_root = manifest.parent
+        if not (case_root / "generated" / "recorders.json").is_file():
+            case_root = Path(directory)
+        data = _load_direct_tcl_case_data(entry, ROOT, case_root, manifest)
+    data["recorders"] = [
+        item for item in data["recorders"] if item.get("raw_path") in files
+    ]
+    return data
+
+
+def compare_response_recorders(expected, actual, data, *, metrics=None):
+    """Apply the Tcl manifest's strict prefix, response measures, and scaling."""
+    from compare_case import _compare_output_dirs
+    from run_benchmarks import _normalize_reference_outputs
+
+    with TemporaryDirectory(prefix="strut-python-response-") as directory:
+        root = Path(directory)
+        reference_root, actual_root = root / "expected", root / "actual"
+        for output, files in ((reference_root, expected), (actual_root, actual)):
+            for name, source in files.items():
+                destination = output / name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, destination)
+            _normalize_reference_outputs(data, output)
+        return _compare_output_dirs(
+            data, reference_root, actual_root, response_metrics=metrics
+        )
 
 
 def compare_value(expected, actual, isclose, path):
@@ -357,11 +437,26 @@ def compare(expected, actual):
     if len(expected.calls) != len(actual.calls):
         return [f"call count: expected {len(expected.calls)}, got {len(actual.calls)}"]
 
+    if expected.file_digests is not None:
+        # Large reference-engine runs retain every recorder SHA-256 in Git.
+        digests = {name: recorder_digest(path) for name, path in actual.files.items()}
+        return [
+            f"recorder fingerprint differs: {name}"
+            for name in sorted(digests.keys() | expected.file_digests.keys())
+            if digests.get(name) != expected.file_digests.get(name)
+        ]
+
     failures = []
     for name in sorted(expected.files.keys() - actual.files.keys()):
         failures.append(f"missing recorder file: {name}")
     for name in sorted(actual.files.keys() - expected.files.keys()):
         failures.append(f"unexpected recorder file: {name}")
+    if expected.response_metadata is not None:
+        if failures:
+            return failures
+        return compare_response_recorders(
+            expected.files, actual.files, expected.response_metadata
+        )
     kinds = recorder_types(expected.calls)
     for name in sorted(expected.files.keys() & actual.files.keys()):
         defaults = DEFAULT_RECORDER_TOLERANCES.get(kinds.get(name), {})

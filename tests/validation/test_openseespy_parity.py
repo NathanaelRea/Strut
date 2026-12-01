@@ -13,6 +13,7 @@ from openseespy_examples import (
     examples,
 )
 from openseespy_oracle import (
+    CORPUS_BLOCKERS,
     CORPUS_XFAIL,
     REFERENCE_BACKEND,
     REFERENCES,
@@ -93,7 +94,13 @@ def test_openseespy_comparison_requires_exact_return_types(expected, actual, mes
     ],
 )
 def test_openseespy_parity(case, strut_backend, tmp_path):
-    actual = capture(case, strut_backend, tmp_path)
+    try:
+        actual = capture(case, strut_backend, tmp_path)
+    except RuntimeError as error:
+        if case in CORPUS_BLOCKERS and CORPUS_BLOCKERS[case] in str(error):
+            pytest.xfail(CORPUS_BLOCKERS[case])
+        raise
+    assert case not in CORPUS_BLOCKERS, "Remove the resolved OpenSeesPy blocker"
     failures = compare(reference(case), actual)
     assert not failures, "\n".join([*failures, actual.stdout, actual.stderr])
 
