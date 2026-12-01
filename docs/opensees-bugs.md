@@ -4,6 +4,21 @@ Strut matches the pinned OpenSees 3.8.0 behavior, including behavior that looks 
 
 Each entry gives the source location, the effect, what Strut does, and where it shows up in tests. "Reproduced" means Strut copies the behavior. "Disabled" means the parity case is switched off and its `disabled_reason` has the measured difference.
 
+## Python wipe retains the last model dimensions
+
+- **Source:** `interpreter/OpenSeesCommands.cpp:970–1010` clears the domain and
+  analysis but leaves `ndm` and `ndf` on `OpenSeesCommands`. The dimension
+  queries use those fields at `interpreter/OpenSeesOutputCommands.cpp:2008–2082`.
+  `domain/node/Node.cpp:66–80` uses the same fields when creating a node.
+- **Effect:** A fresh process reports `[0]` for both dimensions and rejects
+  `node()` before `model()`. After `wipe()`, the dimensions from the last
+  model are still visible, and `node()` can use them to create a node in the
+  newly empty domain. Domain time resets to zero.
+- **Strut:** The Python backend is pending. Its parity reference requires
+  preserving the dimensions across `wipe()`.
+- **Tests:** OpenSeesPy `query_helpers` captures creation after a wipe.
+  `malformed_calls` captures the fresh-process error.
+
 ## Bearings keep the plastic displacement of a rejected trial
 
 - **Source:** `element/elastomericBearing/ElastomericBearingPlasticity2d.cpp:459–470` and `:375`. The same pattern is in `ElastomericBearingPlasticity3d.cpp:502–503`/`:402`, `frictionBearing/FlatSliderSimple2d.cpp:516`/`:384`, `FlatSliderSimple3d.cpp:568–569`/`:426`, `SingleFPSimple2d.cpp:549`/`:402`, `SingleFPSimple3d.cpp:608–609`/`:443`, `RJWatsonEQS2d.cpp:561`/`:418`, `RJWatsonEQS3d.cpp:630–631`/`:477`, and `FPBearingPTV.cpp:881–882`/`:550`.

@@ -1,0 +1,8 @@
+[
+  {"name": "node", "args": [7, 0, 0], "exception": {"type": "opensees.OpenSeesError", "message": "See stderr output"}},
+  {"name": "model", "args": ["basic", "-ndm", 2, "-ndf", 2], "return": null},
+  {"name": "uniaxialMaterial", "args": ["NoSuchMaterial", 1], "exception": {"type": "opensees.OpenSeesError", "message": "See stderr output"}},
+  {"name": "node", "args": [7, 0, 0], "return": null},
+  {"name": "uniaxialMaterial", "args": ["Elastic", 1, 1000], "return": null},
+  {"name": "getNodeTags", "args": [], "return": [7]}
+]

@@ -14,6 +14,51 @@ Phase-0 parity contract artifacts:
 - Beam-column parity contract: `docs/beam_column_parity_contract.md`
 - Validation case matrix: `tests/validation/PHASE0_CASE_MATRIX.md`
 
+## OpenSeesPy drop-in parity
+
+The Python scripts in `tests/fixtures/openseespy/` cover static and cyclic
+analysis, fibers and beam integration, transient and modal analysis, constraints,
+queries, errors, and recorder lifecycle. Each file can run standalone with
+OpenSeesPy. It imports `openseespy.opensees as ops` only when `ops` is absent
+from its globals. The harness uses that hook to inject a recording proxy around
+the selected backend via `runpy.run_path`.
+
+Each case runs in a fresh Python subprocess in a temporary working directory.
+The harness copies the contents of `tests/fixtures/openseespy/data/<case>/`
+there before running the script. To run a standalone script with relative
+inputs, start it from a directory containing that input tree's contents. The
+oracle collects recorder files after the subprocess exits, including files left
+open at script completion.
+
+References come from the pinned dev dependency `openseespy==3.8.0.0` (engine
+3.8.0). The Linux wheel imported with CPython 3.12.15 on this machine without
+additional system packages or library path configuration. The wheel ships its
+BLAS, LAPACK, and Fortran runtime libraries.
+
+```sh
+uv run python scripts/generate_openseespy_references.py
+uv run python scripts/generate_openseespy_references.py elastic_truss
+uv run python tests/validation/openseespy_oracle.py elastic_truss --backend strut.opensees --compare
+uv run pytest -q -rs tests/validation/test_openseespy_parity.py
+```
+
+Use `--backend openseespy.opensees --compare` to check a regenerated case.
+Add `--output <directory>` to retain the call trace and recorder files. The
+committed `references/<case>.json` holds an array with one object per call.
+Each object has `name`, `args`, and either `return` or `exception`.
+`kwargs` appears when supplied. Exceptions store their qualified `type`
+and `message`. JSON preserves Python scalar and list types, and explicit
+type tags preserve tuples, dictionaries, and NumPy scalars. Recorder files
+under `references/<case>/` retain the original relative paths.
+
+The comparison checks call order, argument and result types, integer and string
+values, exception identity and text, and floating-point values. It uses the Tcl
+parity tolerances and numeric recorder table comparison. Direct eigenvector
+queries compare the returned components as captured. Stdout and stderr are
+available as failure diagnostics. The default `run_tests.py` runs this suite
+from the committed references. It skips Strut comparisons when
+`strut.opensees` cannot be imported.
+
 ## Canonical Model Format
 
 The canonical model is JSON, versioned via `schema_version`.
