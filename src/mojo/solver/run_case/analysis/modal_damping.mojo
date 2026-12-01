@@ -1,5 +1,6 @@
 from std.collections import List
 from std.math import sqrt
+from std.os import abort
 
 from solver.eigen import jacobi_symmetric_eigen
 from solver.run_case.analysis.modal_eigen import (
@@ -36,7 +37,11 @@ def build_modal_damping(
         m.append(m_row^)
 
     # Factor K so zero-mass DOFs do not need an artificial mass.
-    var factor = _cholesky_factor_dense_spd(k)
+    var factor: List[List[Float64]]
+    try:
+        factor = _cholesky_factor_dense_spd(k)
+    except error:
+        abort(String(error))
     var inverse: List[List[Float64]] = []
     for _ in range(n):
         var row: List[Float64] = []

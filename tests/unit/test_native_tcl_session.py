@@ -1,0 +1,244 @@
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from scripts.solver_runner import find_solver
+
+ROOT = Path(__file__).resolve().parents[2]
+TRUSS = """model basic -ndm 2 -ndf 2
+node 1 0.0 0.0
+node 2 1.0 0.0
+fix 1 1 1
+fix 2 0 1
+uniaxialMaterial Elastic 1 100.0
+element truss 1 1 2 1.0 1
+timeSeries Linear 1
+pattern Plain 1 1 { load 2 20.0 0.0 }
+recorder Node -file disp.out -time -node 2 -dof 1 disp
+constraints Plain
+numberer Plain
+system BandGeneral
+test NormUnbalance 1e-10 4
+algorithm Newton
+integrator LoadControl 0.25
+analysis Static
+"""
+BEAM = """\
+model basic -ndm 2 -ndf 3
+node 1 0.0 0.0
+node 2 1.0 0.0
+fix 1 1 1 1
+geomTransf Linear 1
+element elasticBeamColumn 1 1 2 1.0 100.0 1.0 1
+timeSeries Linear 1
+pattern Plain 1 1 { load 2 0.0 -20.0 0.0 }
+recorder Node -file disp.out -time -node 2 -dof 2 disp
+constraints Plain
+numberer Plain
+system BandGeneral
+test NormUnbalance 1e-10 4
+algorithm Newton
+integrator LoadControl 0.25
+analysis Static
+for {set i 0} {$i < 3} {incr i} {
+    if {[analyze 1] != 0} { error "beam analysis failed" }
+    if {[nodeDisp 2 2] >= 0.0} { error "missing beam displacement" }
+    eleResponse 1 basicDeformation
+    eleResponse 1 localForce
+}
+"""
+NEWMARK = TRUSS.replace(
+    "recorder Node -file disp.out -time -node 2 -dof 1 disp",
+    """mass 2 1.0 0.0
+recorder Node -file disp.out -time -node 2 -dof 1 disp
+recorder Node -file vel.out -time -node 2 -dof 1 vel
+recorder Node -file accel.out -time -node 2 -dof 1 accel""",
+).replace(
+    "integrator LoadControl 0.25\nanalysis Static",
+    "rayleigh 0.1 0.0 0.0 0.0\nintegrator Newmark 0.5 0.25\nanalysis Transient",
+)
+TRANSIENT_LOOP = """\
+for {set i 0} {$i < 4} {incr i} {
+    if {[analyze 1 0.01] != 0} { error "Newmark step failed" }
+    nodeDisp 2 1
+    nodeVel 2 1
+    nodeAccel 2 1
+    getTime
+}
+"""
+GENERATED_MOTION = NEWMARK.replace(
+    "timeSeries Linear 1\npattern Plain 1 1 { load 2 20.0 0.0 }",
+    """set signal [open motion.txt w]
+foreach point {0.0 0.5 1.0 -0.5 0.0} { puts $signal $point }
+close $signal
+timeSeries Path 1 -dt 0.01 -filePath motion.txt
+pattern UniformExcitation 1 1 -accel 1""",
+)
+REMOVE_TOPOLOGY = (
+    BEAM.split("for {set i", 1)[0].replace(
+        "element elasticBeamColumn 1 1 2 1.0 100.0 1.0 1",
+        """element elasticBeamColumn 1 1 2 1.0 100.0 1.0 1
+element elasticBeamColumn 2 1 2 1.0 100.0 1.0 1""",
+    )
+    + """\
+analyze 1
+remove element 2
+analyze 1
+nodeDisp 2 2
+"""
+)
+
+
+@pytest.fixture(scope="module")
+def driver():
+    return find_solver(ROOT)
+
+
+@pytest.mark.parametrize(
+    ("mass_flag", "solver_option", "expected"),
+    [
+        ("-lMass", "-fullGenLapack", [1.44, 8.0]),
+        ("-cMass", "", [2.995246116900908, 12.0]),
+        ("-cMass", "-UmfPack", [2.995246116900908, 12.0]),
+        ("-cMass", "-SuperLU", [2.995246116900908, 12.0]),
+        ("-cMass", "-ProfileSPD", [2.995246116900908, 12.0]),
+        ("-cMass", "-fullGenLapack", [2.995246116900906, 12.0, 290.7647538830987]),
+    ],
+)
+def test_initial_planar_element_mass_eigen(
+    driver, tmp_path, mass_flag, solver_option, expected
+):
+    source = tmp_path / "case.tcl"
+    source.write_text(
+        f"""model BasicBuilder -ndm 2 -ndf 3
+node 1 0 0
+node 2 3 4
+fix 1 1 1 1
+geomTransf Linear 1
+element elasticBeamColumn 1 1 2 2 200 3 1 -mass 4 {mass_flag}
+puts [eigen {solver_option} {len(expected)}]
+"""
+    )
+    result = subprocess.run(
+        [
+            driver,
+            "--interactive-tcl",
+            source,
+            "--output",
+            tmp_path / "native",
+            "--replay-mode",
+            "live",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert [float(value) for value in result.stdout.split()] == pytest.approx(
+        expected, rel=1e-10
+    )
+
+
+def test_interactive_beam_basic_deformation(driver, tmp_path):
+    source = tmp_path / "case.tcl"
+    script = BEAM.replace(
+        "    eleResponse 1 basicDeformation\n    eleResponse 1 localForce",
+        """    lassign [eleResponse 1 basicDeformation] axial first second
+    set expectedFirst [expr {($i + 1) / 60.0}]
+    set expectedSecond [expr {-($i + 1) / 120.0}]
+    if {abs($axial) > 1e-12 || abs($first - $expectedFirst) > 1e-12
+        || abs($second - $expectedSecond) > 1e-12} {
+        error "unexpected beam deformation: $axial $first $second"
+    }""",
+    )
+    source.write_text(script)
+    subprocess.run(
+        [driver, "--interactive-tcl", source, "--output", tmp_path / "native"],
+        check=True,
+    )
+
+
+def test_unported_replay_fails(driver, tmp_path):
+    proc = subprocess.run(
+        [
+            driver,
+            "--interactive-tcl",
+            tmp_path / "unused.tcl",
+            "--output",
+            tmp_path / "output",
+            "--replay-mode",
+            "invalid",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 1
+    assert proc.stderr == "native Tcl error: replay mode invalid\n"
+
+
+def test_unported_elastic_beam_section_response_fails(driver, tmp_path):
+    source = tmp_path / "beam.tcl"
+    source.write_text(BEAM + "\neleResponse 1 section 1 force\n")
+    run = subprocess.run(
+        [
+            driver,
+            "--interactive-tcl",
+            source,
+            "--output",
+            tmp_path / "output",
+            "--replay-mode",
+            "live",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert run.returncode == 1
+    assert run.stderr == (
+        "native Tcl error: eleResponse: unsupported eleResponse section for elasticBeamColumn2d\n"
+    )
+
+
+def test_topology_removal_after_analysis_fails(driver, tmp_path):
+    source = tmp_path / "remove.tcl"
+    source.write_text(REMOVE_TOPOLOGY)
+    run = subprocess.run(
+        [
+            driver,
+            "--interactive-tcl",
+            source,
+            "--output",
+            tmp_path / "out",
+            "--replay-mode",
+            "live",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert run.returncode == 1
+    assert run.stderr == (
+        "native Tcl error: remove: unsupported remove element requires a new domain after analyze\n"
+    )
+
+
+def test_native_interactive_cleans_its_working_directory(driver, tmp_path):
+    source = tmp_path / "generated-motion.tcl"
+    source.write_text(GENERATED_MOTION + TRANSIENT_LOOP)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    output = tmp_path / "out"
+    subprocess.run(
+        [
+            driver,
+            "--interactive-tcl",
+            source,
+            "--output",
+            output,
+            "--replay-mode",
+            "live",
+        ],
+        env={**os.environ, "TMPDIR": str(scratch)},
+        check=True,
+    )
+    assert not list(scratch.iterdir())
+    assert not (output / ".strut-session").exists()

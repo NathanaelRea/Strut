@@ -66,7 +66,6 @@ def run_solver(
     *,
     compute_only: bool = False,
     verbose: bool = False,
-    input_data: bytes | None = None,
     backend: str | None = None,
     explain_backend: bool = False,
 ) -> None:
@@ -84,7 +83,7 @@ def run_solver(
         cmd.append("--explain-backend")
     if verbose:
         print("+", " ".join(cmd))
-    subprocess.run(cmd, input=input_data, env=solver_environment(), check=True)
+    subprocess.run(cmd, env=solver_environment(), check=True)
 
 
 def lower_one_dimensional_case(case_data: dict) -> bool:

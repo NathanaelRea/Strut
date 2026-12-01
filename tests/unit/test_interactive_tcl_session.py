@@ -1,9 +1,9 @@
-import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+
+from scripts.solver_runner import find_solver
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -12,8 +12,7 @@ def _run_live(tmp_path, script):
     out = tmp_path / "output"
     subprocess.run(
         [
-            sys.executable,
-            ROOT / "scripts/run_strut_case.py",
+            find_solver(ROOT),
             "--interactive-tcl",
             script,
             "--replay-mode",
@@ -21,7 +20,6 @@ def _run_live(tmp_path, script):
             "--output",
             out,
         ],
-        env={**os.environ, "STRUT_TCL_SESSION": "required"},
         check=True,
     )
     return out
@@ -269,10 +267,7 @@ if {[llength $row] != 1 || abs([lindex $row 0] - [nodeDisp 2 1]) > 1e-12} {
     ]
 
 
-def test_session_reuses_process_and_isolates_domains(tmp_path, monkeypatch):
-    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
-    monkeypatch.setenv("STRUT_TCL_SESSION", "required")
-    from interactive_tcl_runner import run_interactive_tcl_case
+def test_session_isolates_domains(tmp_path):
 
     script = tmp_path / "model.tcl"
     script.write_text(
@@ -283,7 +278,7 @@ def test_session_reuses_process_and_isolates_domains(tmp_path, monkeypatch):
     fix 1 1
     uniaxialMaterial Elastic 1 $stiffness
     element zeroLength 1 1 2 -mat 1 -dir 1
-    if {abs([eigen standard 1] - $stiffness) > 1e-12} {error "wrong domain eigenvalue"}
+    if {abs([eigen -standard 1] - $stiffness) > 1e-12} {error "wrong domain eigenvalue"}
     pattern Plain 1 Linear {load 2 1}
     recorder Node -file disp.out -node 2 -dof 1 disp
     constraints Plain
@@ -299,19 +294,7 @@ def test_session_reuses_process_and_isolates_domains(tmp_path, monkeypatch):
 """,
         encoding="utf-8",
     )
-    commands = []
-    popen = subprocess.Popen
-
-    def record_spawn(command, **kwargs):
-        commands.append(command)
-        return popen(command, **kwargs)
-
-    monkeypatch.setattr(subprocess, "Popen", record_spawn)
-    solver = Path(os.environ.get("STRUT_MOJO_BIN") or ROOT / "build/strut/strut")
-    out = tmp_path / "output"
-    run_interactive_tcl_case(script, out, ROOT, solver, "live")
-
-    assert commands == [[str(solver.resolve()), "--session"]]
+    out = _run_live(tmp_path, script)
     for domain, expected in enumerate((0.1, 0.025), start=1):
         values = (out / f"__strut_domains/{domain}/disp.out").read_text().split()
         assert list(map(float, values)) == pytest.approx([expected])

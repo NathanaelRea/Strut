@@ -6,7 +6,7 @@
   "metadata": {
     "name": "strut_dynamiccpu_entry_smoke",
     "units": "unknown",
-    "source_case": "tests/validation/opensees_megatall_building_model1_dynamiccpu/generated/case.json",
+    "source_case": "tests/fixtures/opensees/OpenSeesExamples/MegaTallBuildingBenchmark/Model1/dynamiccpu.tcl",
     "free_dynamic_node": 5404,
     "smoke_element_ids": [
       743,
@@ -119,8 +119,8 @@
       "id": 179,
       "type": "Steel02",
       "params": {
-        "Fy": 400000000.0,
         "E0": 200000000000.0,
+        "Fy": 400000000.0,
         "b": 0.0,
         "R0": 18.5,
         "cR1": 0.925,
@@ -147,8 +147,8 @@
       "id": 77997,
       "type": "Steel02",
       "params": {
-        "Fy": 400000000.0,
         "E0": 199999995900.0,
+        "Fy": 400000000.0,
         "b": 0.0,
         "R0": 18.5,
         "cR1": 0.925,
@@ -303,10 +303,11 @@
     },
     {
       "type": "Path",
-      "tag": 69,
+      "tag": 1000000001,
       "factor": 2.2,
       "dt": 0.01,
-      "values_path": "_direct_tcl_context/MegaTallBuildingBenchmark/Model1/GMX.txt"
+      "start_time": 0.0,
+      "values_path": "tests/fixtures/opensees/OpenSeesExamples/MegaTallBuildingBenchmark/Model1/GMX.txt"
     }
   ],
   "analysis": {
@@ -318,17 +319,17 @@
           "type": "static_nonlinear",
           "constraints": "Transformation",
           "steps": 2,
-          "integrator": {
-            "type": "LoadControl",
-            "step": 0.5
-          },
+          "numberer": "RCM",
+          "system": "SuperLU",
           "algorithm": "Newton",
           "test_type": "NormDispIncr",
           "tol": 0.05,
           "max_iters": 10,
           "test_print_flag": 1,
-          "system": "SuperLU",
-          "numberer": "RCM"
+          "integrator": {
+            "type": "LoadControl",
+            "step": 0.5
+          }
         },
         "pattern": {
           "type": "Plain",
@@ -366,31 +367,30 @@
           "type": "transient_nonlinear",
           "constraints": "Transformation",
           "steps": 5,
+          "numberer": "RCM",
+          "system": "SuperLU",
+          "algorithm": "NewtonLineSearch",
+          "test_type": "NormDispIncr",
+          "tol": 0.05,
+          "max_iters": 10,
+          "test_print_flag": 2,
+          "start_time": 0.0,
           "dt": 0.02,
           "integrator": {
             "type": "Newmark",
             "gamma": 0.55,
             "beta": 0.2765625
           },
-          "system": "SuperLU",
-          "numberer": "RCM",
-          "algorithm": "NewtonLineSearch",
           "algorithm_options": {
-            "raw_args": [
-              "0.75"
-            ],
             "alpha": 0.75
-          },
-          "test_type": "NormDispIncr",
-          "tol": 0.05,
-          "max_iters": 10,
-          "test_print_flag": 2
+          }
         },
         "pattern": {
           "type": "UniformExcitation",
           "tag": 1001,
           "direction": 3,
-          "accel": 69
+          "accel": 1000000001,
+          "vel0": 0.0
         },
         "rayleigh": {
           "alphaM": 0.06098304826236436,
@@ -437,7 +437,7 @@
       "include_time": false
     }
   ],
-  "source_example": "tests/validation/opensees_megatall_building_model1_dynamiccpu/generated/_direct_tcl_context/MegaTallBuildingBenchmark/Model1/__strut_dynamiccpu_entry.tcl",
+  "source_example": "tests/fixtures/opensees/OpenSeesExamples/MegaTallBuildingBenchmark/Model1/dynamiccpu.tcl",
   "pattern": {
     "type": "Plain",
     "tag": 6,

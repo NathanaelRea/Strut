@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -39,6 +40,8 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import direct_tcl_support  # noqa: E402
+from heavy_lock import heavy_job  # noqa: E402
+from solver_runner import find_solver  # noqa: E402
 
 FIXTURE_DIR = (
     REPO_ROOT
@@ -48,6 +51,10 @@ FIXTURE_DIR = (
     / "OpenSeesExamples"
     / "MegaTallBuildingBenchmark"
     / "Model1"
+)
+MANIFEST = (
+    REPO_ROOT
+    / "tests/validation/opensees_megatall_building_model1_dynamiccpu/direct_tcl_case.json"
 )
 ENTRY_TCL = FIXTURE_DIR / "dynamiccpu.tcl"
 GROUND_MOTION = FIXTURE_DIR / "GMX.txt"
@@ -59,23 +66,42 @@ TIGHT_MAX_ITERS = 30
 TIGHT_SYSTEM = "UmfPack"
 
 
-def build_case(gravity_steps: int, transient_steps: int, tight: bool = False) -> dict:
+def load_megatall_case() -> dict:
     if not ENTRY_TCL.is_file():
         raise SystemExit(
             f"mega-tall model not installed at {ENTRY_TCL}; run:\n"
             "  uv run scripts/setup_reference_data.py install --fixtures-only"
         )
-    import tcl_to_strut
-
     scratch_root = REPO_ROOT / "benchmark" / ".tmp"
     scratch_root.mkdir(parents=True, exist_ok=True)
-    # The converter only reads inside the repo, so mirror the bundle there.
     with tempfile.TemporaryDirectory(prefix="megatall_", dir=scratch_root) as tmp:
+        directory = Path(tmp)
         entry, _ = direct_tcl_support.prepare_direct_tcl_entry(
-            ENTRY_TCL, [ENTRY_TCL], Path(tmp) / "context"
+            ENTRY_TCL, [ENTRY_TCL], directory / "context", manifest_path=MANIFEST
         )
-        data = tcl_to_strut.convert_tcl_to_solver_input(entry, REPO_ROOT)
+        exported = directory / "case.json"
+        subprocess.run(
+            [
+                find_solver(REPO_ROOT),
+                "--input-tcl",
+                entry,
+                "--emit-case-json",
+                exported,
+            ],
+            check=True,
+        )
+        data = json.loads(exported.read_text())
 
+    data["source_example"] = str(ENTRY_TCL.relative_to(REPO_ROOT))
+    for series in data["time_series"]:
+        if series["type"] == "Path":
+            series.pop("values")
+            series["values_path"] = str(GROUND_MOTION)
+    return data
+
+
+def build_case(gravity_steps: int, transient_steps: int, tight: bool = False) -> dict:
+    data = load_megatall_case()
     stages = data["analysis"]["stages"]
     transient = [s for s in stages if s["analysis"]["type"] == "transient_nonlinear"]
     if len(stages) != 2 or len(transient) != 1:
@@ -105,9 +131,6 @@ def build_case(gravity_steps: int, transient_steps: int, tight: bool = False) ->
         for recorder in data["recorders"]
         if recorder.get("raw_path") not in WHOLE_MODEL_RECORDER_FILES
     ]
-    for series in data.get("time_series", []):
-        if series.get("type") in ("Path", "PathFile") and "values_path" in series:
-            series["values_path"] = str(GROUND_MOTION)
     for key in ("__strut_case_dir", "__strut_case_json_path", "source_example"):
         data.pop(key, None)
     data["enabled"] = True
@@ -164,4 +187,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    with heavy_job("build mega-tall benchmark case"):
+        raise SystemExit(main())

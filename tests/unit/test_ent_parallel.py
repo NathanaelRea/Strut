@@ -1,5 +1,4 @@
 from scripts.mojo_target import mojo_include_args
-import json
 import subprocess
 from pathlib import Path
 
@@ -7,7 +6,7 @@ import numpy as np
 import pytest
 
 from scripts.centrifuge_recon.verify import opensees_executable
-from scripts.tcl_to_strut import convert_tcl_to_solver_input
+from scripts.solver_runner import find_solver
 
 ROOT = Path(__file__).resolve().parents[2]
 STRAINS = (0, -0.003, 0, 0.0025, 0.015, -0.004, -0.004, 0.0002)
@@ -68,19 +67,17 @@ def test_parallel_zero_length_from_tcl(
     tmp_path: Path, load: float, displacement: float
 ):
     # The aggregate tag precedes its children when the parser sorts by tag.
-    # The Tcl converter can import the spring material through truss. The
-    # zeroLength assembly path takes the same materials in its JSON form.
     entry = tmp_path / "model.tcl"
     entry.write_text(
         f"""model BasicBuilder -ndm 2 -ndf 2
 node 1 0 0
-node 2 1 0
+node 2 0 0
 fix 1 1 1
 fix 2 0 1
 uniaxialMaterial ENT 8 1500
 uniaxialMaterial Elastic 9 10
 uniaxialMaterial Parallel 7 8 9
-element truss 1 1 2 1 7
+element zeroLength 1 1 2 -mat 7 -dir 1
 timeSeries Linear 1
 pattern Plain 1 1 {{load 2 {load} 0}}
 recorder Node -file displacement.out -node 2 -dof 1 disp
@@ -94,43 +91,9 @@ analysis Static
 analyze 1
 """
     )
-    solver_input = tmp_path / "input.json"
-    data = convert_tcl_to_solver_input(entry, ROOT)
-    assert data["materials"][0]["params"] == {"materials": [8, 9]}
-    data["nodes"][1]["x"] = 0
-    data["elements"] = [
-        {"id": 1, "type": "zeroLength", "nodes": [1, 2], "materials": [7], "dirs": [1]}
-    ]
-    solver_input.write_text(json.dumps(data))
-    roundtrip = tmp_path / "roundtrip.tcl"
-    subprocess.run(
-        [
-            "uv",
-            "run",
-            "python",
-            "scripts/json_to_tcl.py",
-            str(solver_input),
-            str(roundtrip),
-        ],
-        cwd=ROOT,
-        check=True,
-    )
-    output = roundtrip.read_text()
-    assert output.index("uniaxialMaterial ENT 8") < output.index(
-        "uniaxialMaterial Parallel 7"
-    )
     out_dir = tmp_path / "results"
     subprocess.run(
-        [
-            "uv",
-            "run",
-            "python",
-            "scripts/run_strut_case.py",
-            "--input",
-            str(solver_input),
-            "--output",
-            str(out_dir),
-        ],
+        [find_solver(ROOT), "--input-tcl", entry, "--output", out_dir],
         cwd=ROOT,
         check=True,
     )

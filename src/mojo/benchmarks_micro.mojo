@@ -1,9 +1,8 @@
 from std.collections import List
 from materials import UniMaterialState
 from std.os import abort
-from std.python import Python
+from std.time import perf_counter_ns
 from solver.run_case.loader import RunCaseState, load_case_state_from_input
-from solver.run_case.input_types import parse_case_input_native_from_source
 from solver.simd_contiguous import FLOAT64_SIMD_WIDTH
 from sections import (
     FiberSection2dDef,
@@ -17,7 +16,7 @@ from sections.fiber2d import (
     _fiber_section2d_apply_concrete02_range,
     _fiber_section2d_apply_steel02_range,
 )
-from strut_io import case_source_from_path, load_json_native
+from micro_case_input import load_micro_case
 from std.sys.arg import argv
 
 
@@ -173,8 +172,7 @@ def _apply_preload_history(
 
 
 def _time_ns() raises -> Int:
-    var time = Python.import_module("time")
-    return Int(py=time.perf_counter_ns())
+    return Int(perf_counter_ns())
 
 
 def _print_sample(
@@ -509,9 +507,7 @@ def _run_section_benchmarks(
 
 def main() raises:
     var args = _parse_args()
-    var source_info = case_source_from_path(args.input_path)
-    var doc = load_json_native(args.input_path)
-    var input = parse_case_input_native_from_source(doc, source_info)
+    var input = load_micro_case(args.input_path)
     var state = load_case_state_from_input(input^, "")
     print(
         "section_id,section_index,section_name,fiber_count,elastic_count,"

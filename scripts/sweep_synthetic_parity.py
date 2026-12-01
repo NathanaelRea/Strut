@@ -474,9 +474,9 @@ def run_one(
     )
     ref_dir = case_root / "reference"
     strut_dir = case_root / "strut"
-    case_json = case_root / "generated" / "case.json"
+    case_json = case_root / "generated" / "recorders.json"
     case_data = (
-        json.loads(case_json.read_text(encoding="utf-8"))
+        {**json.loads(case_json.read_text(encoding="utf-8")), **run_manifest}
         if case_json.is_file()
         else None
     )

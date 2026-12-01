@@ -24,7 +24,227 @@
     ],
     "responses": [
       "stress_gp1"
-    ]
+    ],
+    "model": {
+      "schema_version": "1.0",
+      "model": {
+        "ndm": 3,
+        "ndf": 3
+      },
+      "nodes": [
+        {
+          "id": 1,
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0,
+          "constraints": [
+            1,
+            2,
+            3
+          ]
+        },
+        {
+          "id": 2,
+          "x": 1.0,
+          "y": 0.0,
+          "z": 0.0,
+          "constraints": [
+            1,
+            2,
+            3
+          ]
+        },
+        {
+          "id": 3,
+          "x": 1.0,
+          "y": 1.0,
+          "z": 0.0,
+          "constraints": [
+            1,
+            2,
+            3
+          ]
+        },
+        {
+          "id": 4,
+          "x": 0.0,
+          "y": 1.0,
+          "z": 0.0,
+          "constraints": [
+            1,
+            2,
+            3
+          ]
+        },
+        {
+          "id": 5,
+          "x": 0.0,
+          "y": 0.0,
+          "z": 1.0
+        },
+        {
+          "id": 6,
+          "x": 1.0,
+          "y": 0.0,
+          "z": 1.0
+        },
+        {
+          "id": 7,
+          "x": 1.0,
+          "y": 1.0,
+          "z": 1.0
+        },
+        {
+          "id": 8,
+          "x": 0.0,
+          "y": 1.0,
+          "z": 1.0
+        }
+      ],
+      "elements": [
+        {
+          "id": 1,
+          "type": "stdBrick",
+          "nodes": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8
+          ],
+          "material": 1,
+          "body_x": 0.0,
+          "body_y": 0.0,
+          "body_z": -18.0
+        }
+      ],
+      "materials": [
+        {
+          "id": 1,
+          "type": "PressureDependMultiYield02",
+          "params": {
+            "rho": 1.8,
+            "G": 90000.0,
+            "K": 220000.0,
+            "friction_angle": 32.0,
+            "peak_shear_strain": 0.1,
+            "reference_pressure": 101.0,
+            "pressure_exponent": 0.5,
+            "phase_angle": 26.0,
+            "contraction": 0.067,
+            "contraction3": 0.23,
+            "dilate1": 0.06,
+            "dilate3": 0.27,
+            "nd": 3,
+            "yield_surfaces": 20,
+            "contraction2": 5.0,
+            "dilate2": 3.0,
+            "liquefy1": 1.0,
+            "liquefy2": 0.0,
+            "void_ratio": 0.77,
+            "vol_limit1": 0.9,
+            "vol_limit2": 0.02,
+            "vol_limit3": 0.7,
+            "atmospheric_pressure": 101.0
+          }
+        }
+      ],
+      "sections": [],
+      "mp_constraints": [
+        {
+          "type": "equalDOF",
+          "retained_node": 5,
+          "constrained_node": 6,
+          "dofs": [
+            1,
+            2,
+            3
+          ]
+        },
+        {
+          "type": "equalDOF",
+          "retained_node": 5,
+          "constrained_node": 7,
+          "dofs": [
+            1,
+            2,
+            3
+          ]
+        },
+        {
+          "type": "equalDOF",
+          "retained_node": 5,
+          "constrained_node": 8,
+          "dofs": [
+            1,
+            2,
+            3
+          ]
+        }
+      ],
+      "analysis": {
+        "stages": [
+          {
+            "analysis": {
+              "steps": 4
+            },
+            "material_stages": [
+              {
+                "material": 1,
+                "stage": 0
+              }
+            ]
+          },
+          {
+            "analysis": {
+              "steps": 4
+            },
+            "material_stages": [
+              {
+                "material": 1,
+                "stage": 1
+              }
+            ]
+          },
+          {
+            "analysis": {
+              "steps": 20
+            },
+            "material_stages": [
+              {
+                "material": 1,
+                "stage": 1
+              }
+            ]
+          },
+          {
+            "analysis": {
+              "steps": 40
+            },
+            "material_stages": [
+              {
+                "material": 1,
+                "stage": 1
+              }
+            ]
+          },
+          {
+            "analysis": {
+              "steps": 40
+            },
+            "material_stages": [
+              {
+                "material": 1,
+                "stage": 1
+              }
+            ]
+          }
+        ]
+      }
+    }
   },
   "strict_until_step": 8,
   "parity_mode_reason": "Changing the OpenSees confinement load by one ULP changes vertical displacement after the PDMY02 zero-increment plastic hold. The first strict mismatch is node 5 vertical displacement at row 9, with absolute error 1.705e-7 and relative error 4.549e-4."

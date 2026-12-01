@@ -53,7 +53,9 @@ STRUT_THREADS=8 uv run python scripts/run_strut_case.py --input model.json \
 
 ## Micro
 
-Focused section/material microbenchmarks live in `benchmark/micro/`.
+Focused section and material microbenchmarks live in `benchmark/micro/`.
+Both accept solver JSON or a direct-Tcl manifest with `--case`. Each
+microbenchmark builds its Tcl input with the native front end.
 
 Examples:
 
@@ -183,10 +185,10 @@ uv run scripts/compare_benchmarks.py benchmark/results-profile/summary.json /tmp
 question is how much of a speedup is threading and how much is the code.
 
 Use `--e2e` to measure process startup, Tcl input processing, analysis and
-recorder output. Direct Tcl cases run the prepared Tcl bundle in OpenSees and
-run through `run_strut_case.py` with a prebuilt solver in Strut. Live and
-domain replay follow each case's manifest. JSON-authored cases run from emitted
-Tcl in OpenSees and JSON in Strut. For example:
+recorder output. The runner invokes OpenSees and the prebuilt Strut binary
+directly on the staged Tcl bundle. Live and domain replay follow each
+case's manifest. JSON-authored cases run from emitted Tcl in OpenSees
+and JSON in Strut. For example:
 
 ```bash
 uv run scripts/run_benchmarks.py --e2e --engine both --no-archive \
@@ -196,12 +198,14 @@ uv run scripts/run_benchmarks.py --e2e --engine both --no-archive \
 The end-to-end summaries store `e2e_median_s` alongside `analysis_us` where
 the engine exposes it. OpenSees times `analyze` and `eigen`, which include any
 recorder work they perform. Strut live replay currently provides only
-end-to-end timings. Native Tcl output stays in its staged bundle under
+end-to-end timings. OpenSees recorder outputs stay in the staged bundle under
 `benchmark/results-e2e/tcl/opensees/`.
 
 The published validation suite starts from the enabled cases and excludes
 `opensees_megatall_building_model1_dynamiccpu`, which runs 2,000 earthquake
 steps. The separate MegaTall measurements use the shortened cases below.
+The mega-tall builders export solver JSON from the native Tcl binary, then
+select the stages and recorder set for the shortened model.
 Run the suite with `--engine both --no-batch --strut-single-thread --repeat 3`
 and `STRUT_THREADS=8`, once for analysis timing and once with `--e2e`.
 To regenerate the report from the default output directories:
@@ -490,7 +494,7 @@ uv run scripts/run_benchmarks.py \
 - The runner prints progress per case and pass while running.
 - `analysis_time_us.txt` is solve-only for all engines (OpenSees/OpenSeesMP `analyze/eigen`, Strut solve phase).
 - Batch mode is enabled for compatible OpenSees inputs by default. Direct Tcl and modal cases run in their own processes. Use `--no-batch` to run every case independently. OpenSeesMP and Strut run per case.
-- Direct Tcl workloads use the original Tcl with parity’s compatibility setup for OpenSees and the parsed solver input for Strut.
+- Batch Tcl workloads use the staged bundle for both engines. Strut times the native solver with `--input-tcl --compute-only`. Interactive Tcl workloads use `--e2e`.
 - `--engine both` runs the legacy OpenSees + Strut pair. `--engine all` runs OpenSees + OpenSeesMP + Strut.
 - `uv run scripts/run_benchmarks.py` now defaults to `--engine all`.
 - Default runs benchmark all enabled cases in `tests/validation/` on the selected engines.
@@ -513,7 +517,7 @@ uv run scripts/plot_markdown_benchmarks.py --large-results benchmark/results-meg
 ```
 
 Benchmark PDFs use a log-scale y-axis for both recent-case and archive charts.
-The Markdown mode groups the measured validation cases by source family and OpenSees run time (over one second, under one second). Cases where every engine took under 10 ms still run, but the page leaves them out and only counts them, because timing noise dominates at that size. Cases with no timing at all stay listed. The same cutoff applies to the end-to-end table and the validation suite total. It lists every case where Strut takes longer, in descending order of extra time. Pass `--e2e-results benchmark/results-e2e/summary.json` to append a separate wall-clock table, and `--preserve-large-models` to retain the large-model measurements already in the output. Pass `--mp` to include OpenSeesMP.
+The Markdown mode groups the measured validation cases by source family and OpenSees run time (over one second, under one second). Cases where every engine took under 1 s still run, but the page leaves them out and only counts them, because start-up and timer noise swamp the difference below that. Cases with no timing at all stay listed. The same cutoff applies to the end-to-end table and the validation suite total. It lists every case where Strut takes longer, in descending order of extra time. Pass `--e2e-results benchmark/results-e2e/summary.json` to append a separate wall-clock table, and `--preserve-large-models` to retain the large-model measurements already in the output. Pass `--mp` to include OpenSeesMP.
 When the summary came from a `--strut-single-thread` run, the charts show `opensees`, `strut` (one thread) and `strut-<threads>`.
 `--large-results` takes the summary of a separate run and gives each of its cases its own chart under "Large models".
 `--note "..."` prints a sentence under the header; use it to say what else the machine was doing during the run.
@@ -530,7 +534,6 @@ uv run scripts/plot_benchmarks.py --group-by config --group-config benchmark/gro
 | Variable | Effect |
 | --- | --- |
 | `STRUT_THREADS=N` | Worker threads for element state determination (fiber beam-columns in 2D and 3D, layered shells, quads, u-p elements, bricks) and sparse factorization. A sweep threads when its estimated work (integration points times fibers or layers) is large enough, so a few expensive elements thread and many cheap ones do not. Default: performance cores. `1` runs the whole solve on one thread. |
-| `STRUT_TCL_SESSION=0` | Run interactive Tcl scripts by replaying history in a new solver process per `analyze`, instead of the persistent solver session. `required` turns an operation the session does not support into an error instead of a fallback to replay. |
 | `STRUT_VERBOSE=1` | Print sparse LDLT statistics (ordering, factor size, flops) or why the solver fell back. |
 | `STRUT_DUMP_SPARSE_PATTERN=path` | Write the lower-triangular CSC pattern of the first sparse system, for `build/strut/sparse_ldlt_bench --pattern path`. |
 

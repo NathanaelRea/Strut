@@ -1,3 +1,4 @@
+from std.collections import Set
 from std.collections import List
 from materials import UniMaterialDef, UniMaterialState, uniaxial_commit
 from materials.uniaxial import (
@@ -8,7 +9,7 @@ from materials.uniaxial import (
 from materials.uniaxial.concrete02 import _concrete02_set_trial
 from materials.uniaxial.steel02 import _steel02_set_trial
 from std.os import abort
-from std.python import Python
+from std.time import perf_counter_ns
 from sections import FiberSection2dDef
 from sections.fiber2d import (
     _fiber_section2d_runtime_apply_concrete01,
@@ -16,8 +17,8 @@ from sections.fiber2d import (
     _fiber_section2d_runtime_apply_steel01,
     _fiber_section2d_runtime_apply_steel02,
 )
-from solver.run_case.input_types import MaterialInput, parse_case_input_native_from_source
-from strut_io import case_source_from_path, load_json_native
+from solver.run_case.input_types import MaterialInput
+from micro_case_input import load_micro_case
 from std.sys.arg import argv
 from tag_types import UniMaterialTypeTag
 
@@ -39,7 +40,7 @@ comptime SCENARIO_COUNT: Int = 5
 
 
 struct CompareArgs(Movable):
-    var input_path: String
+    var input_paths: List[String]
     var left_impl: String
     var right_impl: String
     var states: Int
@@ -48,14 +49,14 @@ struct CompareArgs(Movable):
 
     def __init__(
         out self,
-        input_path: String,
+        var input_paths: List[String],
         left_impl: String,
         right_impl: String,
         states: Int,
         steps: Int,
         samples: Int,
     ):
-        self.input_path = input_path
+        self.input_paths = input_paths^
         self.left_impl = left_impl
         self.right_impl = right_impl
         self.states = states
@@ -74,7 +75,10 @@ def _arg_value(
 
 def _parse_args() raises -> CompareArgs:
     var args = argv()
-    var input_path = _arg_value(args, "--input", "")
+    var input_paths: List[String] = []
+    for i in range(len(args) - 1):
+        if args[i] == "--input":
+            input_paths.append(String(args[i + 1]))
     var left_impl = _arg_value(args, "--left-impl", "")
     var right_impl = _arg_value(args, "--right-impl", "")
     var states = 1024
@@ -89,7 +93,7 @@ def _parse_args() raises -> CompareArgs:
     var samples_raw = _arg_value(args, "--samples", "")
     if samples_raw != "":
         samples = Int(samples_raw)
-    if input_path == "":
+    if len(input_paths) == 0:
         abort("missing --input")
     if states <= 0:
         abort("--states must be > 0")
@@ -97,7 +101,7 @@ def _parse_args() raises -> CompareArgs:
         abort("--steps must be > 0")
     if samples <= 0:
         abort("--samples must be > 0")
-    return CompareArgs(input_path, left_impl, right_impl, states, steps, samples)
+    return CompareArgs(input_paths^, left_impl, right_impl, states, steps, samples)
 
 
 def _scenario_name(index: Int) -> String:
@@ -759,8 +763,7 @@ def _in_tolerance(diff: Float64, lhs: Float64, rhs: Float64) -> Bool:
 
 
 def _time_ns() raises -> Int:
-    var time = Python.import_module("time")
-    return Int(py=time.perf_counter_ns())
+    return Int(perf_counter_ns())
 
 
 def _print_validation_row(
@@ -1123,9 +1126,6 @@ def _run_default_pair_for_material(
 
 def main() raises:
     var args = _parse_args()
-    var source_info = case_source_from_path(args.input_path)
-    var doc = load_json_native(args.input_path)
-    var input = parse_case_input_native_from_source(doc, source_info)
     var left_impl_id = _impl_id(args.left_impl)
     var right_impl_id = _impl_id(args.right_impl)
     if (args.left_impl == "") != (args.right_impl == ""):
@@ -1141,34 +1141,72 @@ def main() raises:
         "max_abs_tangent_diff,max_abs_state_diff,mismatch_count"
     )
     var matched_any = False
-    for i in range(len(input.materials)):
-        var mat = input.materials[i]
-        if (
-            mat.type != "Elastic"
-            and mat.type != "Steel01"
-            and mat.type != "Concrete01"
-            and mat.type != "Concrete02"
-            and mat.type != "Steel02"
-        ):
-            continue
-        var mat_def = _material_input_to_def(mat)
-        if args.left_impl != "":
-            if mat_def.mat_type != _impl_material_type(left_impl_id):
+    var seen = Set[String]()
+    for path in args.input_paths:
+        var input = load_micro_case(path)
+        for i in range(len(input.materials)):
+            var mat = input.materials[i]
+            if (
+                mat.type != "Elastic"
+                and mat.type != "Steel01"
+                and mat.type != "Concrete01"
+                and mat.type != "Concrete02"
+                and mat.type != "Steel02"
+            ):
                 continue
-            matched_any = True
-            for scenario_index in range(SCENARIO_COUNT):
-                _run_compare_for_material(
-                    mat.id,
-                    mat_def,
-                    left_impl_id,
-                    right_impl_id,
-                    scenario_index,
-                    args.states,
-                    args.steps,
-                    args.samples,
+            var mat_def = _material_input_to_def(mat)
+            var material_id = mat.id
+            if len(args.input_paths) > 1:
+                var key = String(
+                    mat_def.mat_type,
+                    ",",
+                    mat_def.p0,
+                    ",",
+                    mat_def.p1,
+                    ",",
+                    mat_def.p2,
+                    ",",
+                    mat_def.p3,
+                    ",",
+                    mat_def.p4,
+                    ",",
+                    mat_def.p5,
+                    ",",
+                    mat_def.p6,
+                    ",",
+                    mat_def.p7,
+                    ",",
+                    mat_def.p8,
+                    ",",
+                    mat_def.p9,
+                    ",",
+                    mat_def.p10,
+                    ",",
+                    mat_def.p11,
                 )
-        else:
-            matched_any = True
-            _run_default_pair_for_material(mat.id, mat_def, args.states, args.steps, args.samples)
+                if key in seen:
+                    continue
+                seen.add(key)
+                material_id = len(seen)
+            if args.left_impl != "":
+                if mat_def.mat_type != _impl_material_type(left_impl_id):
+                    continue
+                matched_any = True
+                for scenario_index in range(SCENARIO_COUNT):
+                    _run_compare_for_material(
+                        material_id,
+                        mat_def,
+                        left_impl_id,
+                        right_impl_id,
+                        scenario_index,
+                        args.states,
+                        args.steps,
+                        args.samples,
+                    )
+            else:
+                matched_any = True
+                _run_default_pair_for_material(
+                    material_id, mat_def, args.states, args.steps, args.samples
+                )
     if not matched_any:
         abort("no matching materials found for compare harness")

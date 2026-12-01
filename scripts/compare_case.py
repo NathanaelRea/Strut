@@ -396,7 +396,6 @@ def _load_direct_tcl_case_data(
     case_root: Path,
     manifest_path: Path | None = None,
 ) -> dict:
-    import tcl_to_strut
 
     manifest = (
         direct_tcl_support.load_direct_tcl_manifest(manifest_path)
@@ -454,6 +453,14 @@ def _load_direct_tcl_case_data(
                 data[key] = manifest[key]
         return data
 
+    metadata = case_root / "generated" / "recorders.json"
+    if metadata.is_file():
+        data = json.loads(metadata.read_text())
+        for key in direct_tcl_support.PARITY_METADATA_KEYS:
+            if key in manifest:
+                data[key] = manifest[key]
+        return data
+
     mirror_root = case_root / "generated" / "_direct_tcl_context"
     parser_source = entry_tcl.resolve()
     if manifest_path is not None and manifest_path.exists():
@@ -476,7 +483,24 @@ def _load_direct_tcl_case_data(
     else:
         parser_entry = parser_source
 
-    data = tcl_to_strut.convert_tcl_to_solver_input(parser_entry, repo_root)
+    from subprocess import run
+    from tempfile import TemporaryDirectory
+
+    from solver_runner import find_solver
+
+    with TemporaryDirectory(prefix="strut-recorders-") as temporary:
+        dump = Path(temporary) / "recorders.json"
+        run(
+            [
+                find_solver(repo_root),
+                "--input-tcl",
+                parser_entry,
+                "--dump-recorders",
+                dump,
+            ],
+            check=True,
+        )
+        data = json.loads(dump.read_text())
     if manifest_path is None or not manifest_path.exists():
         return data
 
@@ -495,7 +519,12 @@ def _compare_output_dirs(
     coverage: list[OutputCoverage] | None = None,
     response_metrics=None,
 ) -> list[str]:
-    recorders = data.get("recorders", [])
+    skipped_paths = set(data.get("parity_skip_raw_paths", ()))
+    recorders = [
+        rec
+        for rec in data.get("recorders", [])
+        if rec.get("raw_path") not in skipped_paths
+    ]
     comparison = data.get("comparison")
     parity_mode = str(data.get("parity_mode", "step")).strip().lower()
     if parity_mode not in ("step", "max_abs", "response"):

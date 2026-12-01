@@ -234,6 +234,7 @@ struct RunCaseState(Movable):
     var recorder_modes_pool: List[Int]
     var recorder_sections_pool: List[Int]
     var recorder_material_by_id: List[Int]
+    var material_index_by_raw_id: List[Int]
     var recorders: List[RecorderInput]
 
     def __init__(out self):
@@ -349,6 +350,7 @@ struct RunCaseState(Movable):
         self.recorder_modes_pool = []
         self.recorder_sections_pool = []
         self.recorder_material_by_id = []
+        self.material_index_by_raw_id = []
         self.recorders = []
 
 
@@ -940,6 +942,40 @@ def _build_element_load_index(
         var slot = next_slot[elem_index]
         elem_load_pool[slot] = i
         next_slot[elem_index] += 1
+
+
+def _planar_beam_consistent_mass(elem: ElementInput, typed_nodes: List[NodeInput]) -> List[Float64]:
+    ref a = typed_nodes[elem.node_index_1]
+    ref b = typed_nodes[elem.node_index_2]
+    var dx = b.x - a.x
+    var dy = b.y - a.y
+    var length = sqrt(dx * dx + dy * dy)
+    var c = dx / length
+    var s = dy / length
+    var l2 = length * length
+    var local: List[List[Float64]] = [
+        [140.0, 0.0, 0.0, 70.0, 0.0, 0.0],
+        [0.0, 156.0, 22.0 * length, 0.0, 54.0, -13.0 * length],
+        [0.0, 22.0 * length, 4.0 * l2, 0.0, 13.0 * length, -3.0 * l2],
+        [70.0, 0.0, 0.0, 140.0, 0.0, 0.0],
+        [0.0, 54.0, 13.0 * length, 0.0, 156.0, -22.0 * length],
+        [0.0, -13.0 * length, -3.0 * l2, 0.0, -22.0 * length, 4.0 * l2],
+    ]
+    var rotation: List[List[Float64]] = [[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]]
+    var scale = elem.rho * length / 420.0
+    var result: List[Float64] = []
+    for i in range(6):
+        for j in range(6):
+            var contribution = 0.0
+            for k in range(3):
+                for l in range(3):
+                    contribution += (
+                        rotation[k][i % 3]
+                        * local[3 * (i // 3) + k][3 * (j // 3) + l]
+                        * rotation[l][j % 3]
+                    )
+            result.append(scale * contribution)
+    return result^
 
 
 def _accumulate_beam_element_lumped_mass(
@@ -4009,12 +4045,21 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 or typed_sections_by_id[mass_elem.section].mixed_fiber
             )
         )
-        if timoshenko_with_mass or beam_mass_without_excitation:
+        var planar_consistent_mass = (
+            mass_elem.rho > 0.0
+            and mass_elem.use_cmass
+            and not timoshenko_with_mass
+            and mass_elem.type_tag
+            in [ElementTypeTag.ElasticBeamColumn2d, ElementTypeTag.DispBeamColumn2d]
+        )
+        if timoshenko_with_mass or beam_mass_without_excitation or planar_consistent_mass:
             var dofs: List[Int] = []
             for i in range(elem_dof_offsets[e], elem_dof_offsets[e + 1]):
                 dofs.append(elem_dof_pool[i])
             var values: List[Float64] = []
-            if timoshenko_with_mass and mass_elem.use_cmass:
+            if planar_consistent_mass:
+                values = _planar_beam_consistent_mass(mass_elem, typed_nodes)
+            elif timoshenko_with_mass and mass_elem.use_cmass:
                 values = timoshenko_consistent_mass(
                     mass_elem,
                     typed_sections_by_id[mass_elem.section],
@@ -4037,7 +4082,11 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     values[other * width + other] = lump
             shell_cache.frame_masses.append(
                 FrameMass(
-                    e, dofs^, values^, timoshenko_with_mass, not mass_elem.exclude_frame_rayleigh
+                    e,
+                    dofs^,
+                    values^,
+                    timoshenko_with_mass or planar_consistent_mass,
+                    not mass_elem.exclude_frame_rayleigh,
                 )
             )
         else:
@@ -4877,6 +4926,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         var compact = material_index_by_raw_id[raw_id]
         if compact >= 0:
             state.recorder_material_by_id[raw_id] = uniaxial_def_by_id[compact]
+    state.material_index_by_raw_id = material_index_by_raw_id^
     remap_fiber_recorder_materials(input.recorders, state.recorder_material_by_id)
     swap(state.recorders, input.recorders)
     _write_run_progress(progress_path, "loading", analysis_type, 0, 0, 6, load_step_count)

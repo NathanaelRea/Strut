@@ -14,6 +14,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import direct_tcl_support
+from solver_runner import find_solver
 
 
 def run(cmd, env=None, verbose=False):
@@ -54,10 +55,6 @@ def _slugify_tcl_path(path: Path, repo_root: Path) -> str:
         stem = stem.replace("__", "_")
     digest = hashlib.sha256(str(rel).encode("utf-8")).hexdigest()[:10]
     return f"tcl_{stem or 'case'}_{digest}"
-
-
-def _direct_tcl_manifest_paths(repo_root: Path) -> list[Path]:
-    return direct_tcl_support.direct_tcl_manifest_paths(repo_root)
 
 
 def _load_direct_tcl_manifest(manifest_path: Path) -> dict:
@@ -140,11 +137,19 @@ def _prepare_opensees_compat_entry(
     replay_setup = []
     replay_finish = []
     if replay_mode:
-        from interactive_tcl_runner import QUERY_COMMANDS
-
         setup = Path(__file__).with_name("direct_tcl_replay.tcl").read_text()
         replay_setup.append(setup)
-        for name in QUERY_COMMANDS:
+        for name in (
+            "analyze",
+            "nodeDisp",
+            "nodeVel",
+            "nodeAccel",
+            "nodeReaction",
+            "eleResponse",
+            "eleForce",
+            "getTime",
+            "eigen",
+        ):
             if name != "analyze" or replay_mode == "live":
                 replay_setup.append(
                     f"trace add execution {name} leave [list ::strut_replay::query {name}]"
@@ -388,7 +393,9 @@ def _normalized_recorder_outputs(recorder: dict):
     raise SystemExit(f"unsupported direct Tcl recorder normalization: {rec_type}")
 
 
-def _normalize_reference_outputs(case_data: dict | Path, reference_dir: Path):
+def _normalize_reference_outputs(
+    case_data: dict | Path, reference_dir: Path, *, strut_dir: Path | None = None
+):
     if isinstance(case_data, Path):
         data = json.loads(case_data.read_text(encoding="utf-8"))
     else:
@@ -396,7 +403,11 @@ def _normalize_reference_outputs(case_data: dict | Path, reference_dir: Path):
     grouped_recorders: dict[str, list[dict]] = {}
     for recorder in data.get("recorders", []):
         raw_path = recorder.get("raw_path")
-        if not raw_path or recorder.get("parity", True) is False:
+        if (
+            not raw_path
+            or recorder.get("parity", True) is False
+            or raw_path in data.get("parity_skip_raw_paths", ())
+        ):
             continue
         grouped_recorders.setdefault(raw_path, []).append(recorder)
 
@@ -409,6 +420,18 @@ def _normalize_reference_outputs(case_data: dict | Path, reference_dir: Path):
 
         payloads = [[] for _ in targets]
         group_layout = recorders[0].get("group_layout")
+        envelope = recorders[0]["type"].startswith("envelope_")
+        native_widths = None
+        if strut_dir is not None and envelope:
+            native_widths = []
+            for target in targets:
+                output = strut_dir / target
+                if not output.is_file():
+                    break
+                with output.open() as stream:
+                    native_widths.append(len(stream.readline().split()))
+            if len(native_widths) != len(targets) or not all(native_widths):
+                native_widths = None
         strip_time = bool(recorders[0].get("include_time"))
         preserve_existing_targets = all(
             (reference_dir / rel_name).exists() for rel_name in targets
@@ -433,11 +456,7 @@ def _normalize_reference_outputs(case_data: dict | Path, reference_dir: Path):
                 raise SystemExit(
                     f"empty recorder column in {source}, line {line_number}"
                 )
-            if (
-                group_layout
-                and group_layout.get("type", "").startswith("envelope_")
-                and strip_time
-            ):
+            if envelope and (group_layout or native_widths) and strip_time:
                 normalized_rows.append(parts)
                 continue
             if strip_time:
@@ -452,22 +471,25 @@ def _normalize_reference_outputs(case_data: dict | Path, reference_dir: Path):
                 parts = parts[1:]
             normalized_rows.append(parts)
 
-        if group_layout and group_layout.get("type", "").startswith("envelope_"):
-            layout_items = group_layout.get("elements")
-            layout_widths = group_layout.get("values_per_element")
-            item_key = "elements"
-            if layout_items is None:
-                layout_items = group_layout.get("nodes") or []
-                layout_widths = group_layout.get("values_per_node") or []
-                item_key = "nodes"
-            width_by_item = dict(zip(layout_items, layout_widths))
-            widths = []
-            for recorder in recorders:
-                items = recorder.get(item_key) or []
-                if len(items) != 1 or items[0] not in width_by_item:
-                    widths = []
-                    break
-                widths.append(int(width_by_item[items[0]]))
+        if envelope and (group_layout or native_widths):
+            if native_widths:
+                widths = native_widths
+            else:
+                layout_items = group_layout.get("elements")
+                layout_widths = group_layout.get("values_per_element")
+                item_key = "elements"
+                if layout_items is None:
+                    layout_items = group_layout.get("nodes") or []
+                    layout_widths = group_layout.get("values_per_node") or []
+                    item_key = "nodes"
+                width_by_item = dict(zip(layout_items, layout_widths))
+                widths = []
+                for recorder in recorders:
+                    items = recorder.get(item_key) or []
+                    if len(items) != 1 or items[0] not in width_by_item:
+                        widths = []
+                        break
+                    widths.append(int(width_by_item[items[0]]))
             if widths:
                 expected = sum(widths)
                 columns_per_value = None
@@ -500,7 +522,7 @@ def _normalize_reference_outputs(case_data: dict | Path, reference_dir: Path):
                         offset = end
             else:
                 group_layout = None
-        if not group_layout:
+        if not (group_layout or native_widths):
             if len(targets) == 1:
                 for parts in normalized_rows:
                     payloads[0].append(" ".join(parts))
@@ -546,15 +568,6 @@ def _merge_direct_tcl_manifest_metadata(
     return merged
 
 
-def _write_generated_direct_tcl_case(case_data: dict, case_root: Path) -> Path:
-    generated_case_json = case_root / "generated" / "case.json"
-    generated_case_json.parent.mkdir(parents=True, exist_ok=True)
-    generated_case_json.write_text(
-        json.dumps(case_data, indent=2) + "\n", encoding="utf-8"
-    )
-    return generated_case_json
-
-
 def _emit_case_tcl(
     repo_root: Path, uv: str, case_json: Path, tcl_out: Path, env: dict, verbose: bool
 ) -> Path:
@@ -572,153 +585,6 @@ def _emit_case_tcl(
         verbose=verbose,
     )
     return tcl_out
-
-
-def _write_parser_check(case_root: Path) -> None:
-    (case_root / ".parser-check").write_text("ok\n", encoding="utf-8")
-
-
-def _clear_parser_check(case_root: Path) -> None:
-    (case_root / ".parser-check").unlink(missing_ok=True)
-
-
-def _canonical_reference_ready(case_data: dict, reference_dir: Path) -> bool:
-    if not reference_dir.exists():
-        return False
-    for recorder in case_data.get("recorders", []):
-        if recorder.get("parity", True) is False:
-            continue
-        rec_type = recorder.get("type")
-        output = recorder.get("output", rec_type)
-        if rec_type in {
-            "node_displacement",
-            "node_reaction",
-            "node_velocity",
-            "node_acceleration",
-            "envelope_node_displacement",
-            "envelope_node_acceleration",
-        }:
-            nodes = recorder.get("nodes", [])
-            if len(nodes) != 1:
-                return False
-            targets = [f"{output}_node{int(nodes[0])}.out"]
-        elif rec_type in {
-            "element_force",
-            "element_local_force",
-            "element_basic_force",
-            "element_deformation",
-            "quad_stress",
-            "quad_strain",
-            "quad_state",
-            "quad_pressure",
-            "sfi_wall_response",
-            "continuum_response",
-            "mvlem_wall_response",
-            "asd_response",
-            "contact_secondary_force",
-            "contact_friction_force",
-            "contact_scalar_force",
-            "contact_primary_force",
-            "envelope_element_force",
-            "envelope_element_local_force",
-        }:
-            elements = recorder.get("elements", [])
-            if len(elements) != 1:
-                return False
-            targets = [f"{output}_ele{int(elements[0])}.out"]
-        elif rec_type in {
-            "section_force",
-            "section_deformation",
-            "section_fiber_stress_strain",
-        }:
-            elements = recorder.get("elements", [])
-            if len(elements) != 1:
-                return False
-            section = recorder.get("section")
-            if section is None:
-                sections = recorder.get("sections") or []
-                if len(sections) != 1:
-                    return False
-                section = sections[0]
-            targets = [f"{output}_ele{int(elements[0])}_sec{int(section)}.out"]
-        elif rec_type == "drift":
-            targets = [
-                f"{output}_i{int(recorder['i_node'])}_j{int(recorder['j_node'])}.out"
-            ]
-        else:
-            return False
-        for rel_name in targets:
-            if not (reference_dir / rel_name).exists():
-                return False
-    return True
-
-
-def _validate_generated_tcl_matches_original(
-    *,
-    repo_root: Path,
-    case_root: Path,
-    case_data: dict,
-    entry_tcl: Path,
-    generated_tcl: Path,
-    env: dict,
-    verbose: bool,
-    refresh_reference: bool,
-) -> None:
-    import compare_case
-
-    original_reference_dir = case_root / "reference"
-    generated_reference_dir = case_root / "generated" / "reference"
-    generated_reference_tcl = _prepare_opensees_compat_entry(generated_tcl)
-    parser_check_path = case_root / ".parser-check"
-    needs_original = refresh_reference or not _canonical_reference_ready(
-        case_data, original_reference_dir
-    )
-    needs_generated = refresh_reference or not _canonical_reference_ready(
-        case_data, generated_reference_dir
-    )
-    needs_compare = refresh_reference or not parser_check_path.exists()
-    if not needs_original and not needs_generated and not needs_compare:
-        return
-
-    if needs_original:
-        ensure_clean_dir(original_reference_dir)
-        run(
-            [
-                str(repo_root / "scripts" / "run_opensees.sh"),
-                "--script",
-                str(entry_tcl),
-                "--output",
-                str(original_reference_dir),
-            ],
-            env=env,
-            verbose=verbose,
-        )
-        _normalize_reference_outputs(case_data, original_reference_dir)
-
-    if needs_generated:
-        ensure_clean_dir(generated_reference_dir)
-        run(
-            [
-                str(repo_root / "scripts" / "run_opensees.sh"),
-                "--script",
-                str(generated_reference_tcl),
-                "--output",
-                str(generated_reference_dir),
-            ],
-            env=env,
-            verbose=verbose,
-        )
-        _normalize_reference_outputs(case_data, generated_reference_dir)
-
-    failures = compare_case._compare_output_dirs(
-        case_data, original_reference_dir, generated_reference_dir
-    )
-    if failures:
-        _clear_parser_check(case_root)
-        raise SystemExit(
-            "generated Tcl does not match original Tcl:\n" + "\n".join(failures)
-        )
-    _write_parser_check(case_root)
 
 
 def _run_element_replay(case_data, config, case_root, uv, env, verbose):
@@ -815,6 +681,7 @@ def main():
     case_root.mkdir(parents=True, exist_ok=True)
     (case_root / "reference").mkdir(parents=True, exist_ok=True)
     (case_root / "strut").mkdir(parents=True, exist_ok=True)
+    manifest_data = _load_direct_tcl_manifest(manifest_path) if manifest_path else {}
     runtime_entry_tcl = entry_tcl
     opensees_entry_tcl = entry_tcl
     replay_mode = None
@@ -824,8 +691,7 @@ def main():
         runtime_entry_tcl, runtime_hash_inputs = _prepare_direct_tcl_entry(
             entry_tcl, case_root, source_files, manifest_path=manifest_path
         )
-        if manifest_path is not None:
-            replay_mode = _load_direct_tcl_manifest(manifest_path).get("replay_tcl")
+        replay_mode = manifest_data.get("replay_tcl")
         if replay_mode not in {None, "domains", "live"}:
             raise SystemExit("replay_tcl must be domains or live")
         opensees_entry_tcl = _prepare_opensees_compat_entry(
@@ -836,40 +702,9 @@ def main():
     verbose = os.getenv("STRUT_VERBOSE") == "1"
     env = os.environ.copy()
     case_data = None
-    use_generated_direct_tcl = False
-    is_interactive_tcl = bool(replay_mode) or bool(
-        is_tcl
-        and manifest_path is not None
-        and _load_direct_tcl_manifest(manifest_path).get("interactive_tcl", False)
-    )
-
-    if is_interactive_tcl:
-        assert runtime_entry_tcl is not None
-        tcl_out = runtime_entry_tcl
-    elif is_tcl:
-        assert runtime_entry_tcl is not None
-        import tcl_to_strut
-
-        case_data = _merge_direct_tcl_manifest_metadata(
-            tcl_to_strut.convert_tcl_to_solver_input(runtime_entry_tcl, repo_root),
-            manifest_path,
-        )
-        try:
-            case_json = _write_generated_direct_tcl_case(case_data, case_root)
-            hash_inputs.append(case_json)
-            tcl_out = _emit_case_tcl(
-                repo_root,
-                uv,
-                case_json,
-                case_root / "generated" / "model.tcl",
-                env,
-                verbose,
-            )
-            use_generated_direct_tcl = True
-        except (OSError, ValueError, subprocess.CalledProcessError, SystemExit) as exc:
-            if verbose:
-                print(f"direct Tcl fallback to original script: {exc}", file=sys.stderr)
-            tcl_out = runtime_entry_tcl
+    is_interactive_tcl = bool(replay_mode or manifest_data.get("interactive_tcl"))
+    if is_tcl:
+        tcl_out = opensees_entry_tcl
     else:
         tgt_json = case_root / f"{case_name}.json"
         if case_input != tgt_json:
@@ -900,57 +735,7 @@ def main():
         if stored_hash != current_hash:
             refresh_reference = True
 
-    if is_tcl and use_generated_direct_tcl:
-        assert runtime_entry_tcl is not None
-        assert opensees_entry_tcl is not None
-        try:
-            _validate_generated_tcl_matches_original(
-                repo_root=repo_root,
-                case_root=case_root,
-                case_data=case_data,
-                entry_tcl=opensees_entry_tcl,
-                generated_tcl=tcl_out,
-                env=env,
-                verbose=verbose,
-                refresh_reference=refresh_reference,
-            )
-        except (OSError, ValueError, subprocess.CalledProcessError, SystemExit) as exc:
-            use_generated_direct_tcl = False
-            refresh_reference = True
-            _clear_parser_check(case_root)
-            if verbose:
-                print(
-                    f"direct Tcl fallback to original script after parser-check failure: {exc}",
-                    file=sys.stderr,
-                )
-            tcl_out = runtime_entry_tcl
-        else:
-            ref_hash_file.parent.mkdir(parents=True, exist_ok=True)
-            ref_hash_file.write_text(
-                _compute_combined_hash(hash_inputs) + "\n", encoding="utf-8"
-            )
-
-    if is_tcl and not use_generated_direct_tcl:
-        if refresh_reference:
-            ensure_clean_dir(case_root / "reference")
-            run(
-                [
-                    str(repo_root / "scripts" / "run_opensees.sh"),
-                    "--script",
-                    str(opensees_entry_tcl),
-                    "--output",
-                    str(case_root / "reference"),
-                ],
-                env=env,
-                verbose=verbose,
-            )
-            if not is_interactive_tcl and case_data is not None:
-                _normalize_reference_outputs(case_data, case_root / "reference")
-        ref_hash_file.parent.mkdir(parents=True, exist_ok=True)
-        ref_hash_file.write_text(
-            _compute_combined_hash(hash_inputs) + "\n", encoding="utf-8"
-        )
-    elif refresh_reference and not is_tcl:
+    if refresh_reference:
         ensure_clean_dir(case_root / "reference")
         run(
             [
@@ -963,42 +748,53 @@ def main():
             env=env,
             verbose=verbose,
         )
-        ref_hash_file.parent.mkdir(parents=True, exist_ok=True)
-        ref_hash_file.write_text(
-            _compute_combined_hash(hash_inputs) + "\n", encoding="utf-8"
-        )
-    else:
-        ref_hash_file.parent.mkdir(parents=True, exist_ok=True)
-        ref_hash_file.write_text(
-            _compute_combined_hash(hash_inputs) + "\n", encoding="utf-8"
-        )
 
     ensure_clean_dir(case_root / "strut")
-    strut_cmd = [
-        uv,
-        "run",
-        "python",
-        str(repo_root / "scripts" / "run_strut_case.py"),
-        "--output",
-        str(case_root / "strut"),
-    ]
-    if is_interactive_tcl:
-        strut_cmd += ["--interactive-tcl", str(runtime_entry_tcl)]
+    if is_tcl:
+        strut_cmd = [
+            str(find_solver(repo_root, verbose=verbose)),
+            "--interactive-tcl" if is_interactive_tcl else "--input-tcl",
+            str(runtime_entry_tcl),
+            "--output",
+            str(case_root / "strut"),
+        ]
         if replay_mode:
             strut_cmd += ["--replay-mode", replay_mode]
-    elif is_tcl and not use_generated_direct_tcl:
-        strut_cmd += ["--input-tcl", str(runtime_entry_tcl)]
+        if not is_interactive_tcl:
+            recorder_metadata = case_root / "generated" / "recorders.json"
+            strut_cmd += ["--dump-recorders", str(recorder_metadata)]
     else:
-        strut_cmd += ["--input", str(case_json)]
+        strut_cmd = [
+            uv,
+            "run",
+            "python",
+            str(repo_root / "scripts" / "run_strut_case.py"),
+            "--input",
+            str(case_json),
+            "--output",
+            str(case_root / "strut"),
+        ]
     run(strut_cmd, env=env, verbose=verbose)
 
-    replay_config = (case_data or {}).get("element_replay")
-    if is_interactive_tcl and manifest_path is not None:
-        replay_config = _load_direct_tcl_manifest(manifest_path).get("element_replay")
+    if is_tcl and not is_interactive_tcl:
+        case_data = _merge_direct_tcl_manifest_metadata(
+            json.loads(recorder_metadata.read_text()), manifest_path
+        )
+        _normalize_reference_outputs(
+            case_data, case_root / "reference", strut_dir=case_root / "strut"
+        )
+    ref_hash_file.write_text(
+        _compute_combined_hash(hash_inputs) + "\n", encoding="utf-8"
+    )
+
+    replay_config = (
+        manifest_data.get("element_replay")
+        if is_tcl
+        else case_data.get("element_replay")
+    )
     if replay_config is not None:
-        if case_data is None:
-            raise SystemExit("element_replay requires a canonical case model")
-        _run_element_replay(case_data, replay_config, case_root, uv, env, verbose)
+        replay_model = {**case_data, **replay_config.get("model", {})}
+        _run_element_replay(replay_model, replay_config, case_root, uv, env, verbose)
 
     run(
         [
@@ -1010,7 +806,7 @@ def main():
             str(case_root),
             *(
                 ["--input-tcl", str(runtime_entry_tcl)]
-                if is_tcl and not use_generated_direct_tcl
+                if is_tcl
                 else ["--case-json", str(case_json)]
             ),
         ],

@@ -7,7 +7,6 @@ import json
 import shutil
 import statistics
 import subprocess
-import tempfile
 from collections import defaultdict
 from pathlib import Path
 
@@ -15,7 +14,7 @@ from common import (
     DEFAULT_CASE,
     REPO_ROOT,
     build_mojo_binary,
-    prepare_case_json,
+    stage_case_input,
     resolve_case_input,
 )
 
@@ -53,62 +52,9 @@ def _parse_compare(raw: str | None) -> tuple[str, str] | None:
     return parts[0], parts[1]
 
 
-def _build_default_material_case() -> tuple[Path, list[Path]]:
-    temp_roots: list[Path] = []
-    prepared_cases: list[Path] = []
-    try:
-        for case in DEFAULT_MATERIAL_COVERAGE_CASES:
-            case_path = resolve_case_input(case)
-            case_json, case_temp_roots = prepare_case_json(case_path)
-            prepared_cases.append(case_json)
-            temp_roots.extend(case_temp_roots)
-
-        if not prepared_cases:
-            raise SystemExit("default material coverage cases are empty")
-
-        base_data = json.loads(prepared_cases[0].read_text(encoding="utf-8"))
-        seen: set[tuple[str, str]] = set()
-        merged_materials: list[dict] = []
-        next_id = 1
-        for case_json in prepared_cases:
-            case_data = json.loads(case_json.read_text(encoding="utf-8"))
-            for material in case_data.get("materials", []):
-                material_type = material.get("type")
-                if not isinstance(material_type, str):
-                    continue
-                params = material.get("params", {})
-                params_key = json.dumps(params, sort_keys=True)
-                key = (material_type, params_key)
-                if key in seen:
-                    continue
-                seen.add(key)
-                merged_materials.append(
-                    {
-                        "id": next_id,
-                        "type": material_type,
-                        "params": params,
-                    }
-                )
-                next_id += 1
-
-        if not merged_materials:
-            raise SystemExit("default material coverage cases produced no materials")
-
-        base_data["materials"] = merged_materials
-        mirror_root = Path(tempfile.mkdtemp(prefix="strut_material_compare_"))
-        temp_roots.append(mirror_root)
-        json_path = mirror_root / "case.json"
-        json_path.write_text(json.dumps(base_data, indent=2) + "\n", encoding="utf-8")
-        return json_path, temp_roots
-    except BaseException:
-        for root in temp_roots:
-            shutil.rmtree(root, ignore_errors=True)
-        raise
-
-
 def _run_binary(
     bin_path: Path,
-    case_json: Path,
+    inputs: list[Path],
     compare: tuple[str, str] | None,
     states: int,
     steps: int,
@@ -116,8 +62,6 @@ def _run_binary(
 ) -> list[dict]:
     cmd = [
         str(bin_path),
-        "--input",
-        str(case_json),
         "--states",
         str(states),
         "--steps",
@@ -125,6 +69,8 @@ def _run_binary(
         "--samples",
         str(samples),
     ]
+    for path in inputs:
+        cmd.extend(["--input", str(path)])
     if compare is not None:
         cmd.extend(["--left-impl", compare[0], "--right-impl", compare[1]])
     proc = subprocess.run(
@@ -284,17 +230,21 @@ def main() -> None:
         return
 
     compare = _parse_compare(args.compare)
-    if args.case == DEFAULT_CASE:
-        case_json, temp_roots = _build_default_material_case()
-    else:
-        case_path = resolve_case_input(args.case)
-        case_json, temp_roots = prepare_case_json(case_path)
+    cases = (
+        DEFAULT_MATERIAL_COVERAGE_CASES if args.case == DEFAULT_CASE else [args.case]
+    )
+    temp_roots: list[Path] = []
     try:
+        inputs = []
+        for case in cases:
+            path, staged_roots = stage_case_input(resolve_case_input(case))
+            inputs.append(path)
+            temp_roots.extend(staged_roots)
         bin_path = build_mojo_binary(
             "material_compare_micro.mojo", "material_compare_micro"
         )
         rows = _run_binary(
-            bin_path, case_json, compare, args.states, args.steps, args.samples
+            bin_path, inputs, compare, args.states, args.steps, args.samples
         )
         summary = _summarize(rows)
         _print_summary(summary)

@@ -1,0 +1,190 @@
+from std.pathlib import Path
+from solver.run_case.input_types import CaseInput
+from tag_types import AnalysisTypeTag, RecorderTypeTag
+
+
+struct RecorderSource(ImplicitlyCopyable, Movable):
+    var path: String
+    var include_time: Bool
+
+    def __init__(out self, var path: String, include_time: Bool):
+        self.path = path^
+        self.include_time = include_time
+
+
+def json_string(value: String) -> String:
+    var out = String('"')
+    var hex = "0123456789abcdef"
+    var start = 0
+    var bytes = value.as_bytes()
+    for i in range(len(bytes)):
+        var byte = bytes[i]
+        if byte == 34 or byte == 92:
+            out += String(value[byte=start:i]) + "\\" + String(value[byte = i : i + 1])
+            start = i + 1
+        elif byte < 32:
+            var hi = Int(byte) // 16
+            var lo = Int(byte) % 16
+            out += String(value[byte=start:i]) + "\\u00"
+            out += String(hex[byte = hi : hi + 1]) + String(hex[byte = lo : lo + 1])
+            start = i + 1
+    return out + String(value[byte=start:]) + '"'
+
+
+def recorder_category(tag: Int) -> String:
+    var names: List[String] = [
+        "",
+        "node_displacement",
+        "element_force",
+        "node_reaction",
+        "drift",
+        "envelope_element_force",
+        "modal_eigen",
+        "section_force",
+        "section_deformation",
+        "element_local_force",
+        "element_basic_force",
+        "element_deformation",
+        "envelope_element_local_force",
+        "envelope_node_displacement",
+        "envelope_node_acceleration",
+        "node_acceleration",
+        "node_velocity",
+        "quad_stress",
+        "quad_strain",
+        "quad_state",
+        "contact_secondary_force",
+        "contact_friction_force",
+        "contact_scalar_force",
+        "contact_primary_force",
+        "sfi_wall_response",
+        "continuum_response",
+        "asd_response",
+        "section_fiber_stress_strain",
+    ]
+    return names[tag]
+
+
+def json_ids(values: List[Int], start: Int, count: Int) -> String:
+    var out = String("[")
+    for i in range(count):
+        if i > 0:
+            out += ","
+        out += String(values[start + i])
+    return out + "]"
+
+
+def write_recorder_metadata(
+    path: String, input: CaseInput, sources: List[RecorderSource], tags: List[Int]
+) raises:
+    var transient = False
+    var transient_steps = 0
+    var dt = 0.0
+    for stage in input.stages:
+        if stage.analysis.type_tag in [
+            AnalysisTypeTag.TransientLinear,
+            AnalysisTypeTag.TransientNonlinear,
+        ]:
+            transient = True
+            transient_steps += stage.analysis.steps
+            dt = stage.analysis.dt
+    var analysis = "transient_nonlinear" if transient else "static_linear"
+    var out = '{"analysis":{"type":"' + analysis + '","steps":' + String(transient_steps)
+    out += ',"dt":' + String(dt) + "}"
+    out += ',"model":{"ndm":' + String(input.model.ndm) + ',"ndf":' + String(input.model.ndf) + "}"
+    out += ',"nodes":' + geometry_nodes(input)
+    out += ',"elements":[\n'
+    for i in range(len(input.elements)):
+        if i > 0:
+            out += ",\n"
+        ref element = input.elements[i]
+        var nodes: List[Int] = [element.node_1, element.node_2, element.node_3, element.node_4]
+        for j in range(4, element.node_count):
+            nodes.append(
+                element.solid_extra_nodes.value()[
+                    j - 4
+                ] if element.solid_extra_nodes else element.extra_nodes[j - 4]
+            )
+        out += '{"id":' + String(element.id) + ',"type":' + json_string(element.type)
+        out += ',"nodes":' + json_ids(nodes, 0, element.node_count) + "}"
+    out += '\n],"recorders":' + recorder_json(input, sources, tags)
+    Path(path).write_text(out + "}\n")
+
+
+def geometry_nodes(input: CaseInput) -> String:
+    var out = String("[\n")
+    for i in range(len(input.nodes)):
+        if i > 0:
+            out += ",\n"
+        ref node = input.nodes[i]
+        out += '{"id":' + String(node.id) + ',"x":' + String(node.x) + ',"y":' + String(node.y)
+        if node.has_z:
+            out += ',"z":' + String(node.z)
+        if node.ndf != input.model.ndf:
+            out += ',"ndf":' + String(node.ndf)
+        out += ',"constraints":'
+        var fixities: List[Int] = [
+            node.constraint_1,
+            node.constraint_2,
+            node.constraint_3,
+            node.constraint_4,
+            node.constraint_5,
+            node.constraint_6,
+        ]
+        out += json_ids(fixities, 0, min(node.constraint_count, len(fixities))) + "}"
+    return out + "\n]"
+
+
+def recorder_json(input: CaseInput, sources: List[RecorderSource], tags: List[Int]) -> String:
+    var out = String("[\n")
+    for i in range(len(input.recorders)):
+        if i > 0:
+            out += ",\n"
+        ref recorder = input.recorders[i]
+        ref source = sources[tags[i]]
+        out += '{"type":' + json_string(recorder_category(recorder.type_tag))
+        out += ',"output":' + json_string(recorder.output)
+        out += ',"raw_path":' + json_string(source.path)
+        if recorder.wall_response != "":
+            out += ',"response":' + json_string(recorder.wall_response)
+        if recorder.continuum_response != "":
+            out += ',"response":' + json_string(recorder.continuum_response)
+        if recorder.type_tag in [
+            RecorderTypeTag.QuadState,
+            RecorderTypeTag.QuadStrain,
+            RecorderTypeTag.QuadStress,
+        ]:
+            out += ',"integration_point":' + String(recorder.integration_point + 1)
+        if recorder.start_stage:
+            out += ',"start_stage":' + String(recorder.start_stage)
+        if recorder.end_stage != 2147483647:
+            out += ',"end_stage":' + String(recorder.end_stage)
+        if recorder.delta_t > 0.0:
+            out += ',"dT":' + String(recorder.delta_t)
+        out += ',"include_time":' + ("true" if source.include_time else "false")
+        if recorder.node_count > 0:
+            out += ',"nodes":' + json_ids(
+                input.recorder_nodes_pool, recorder.node_offset, recorder.node_count
+            )
+        if recorder.element_count > 0:
+            out += ',"elements":' + json_ids(
+                input.recorder_elements_pool, recorder.element_offset, recorder.element_count
+            )
+        if recorder.dof_count > 0:
+            out += ',"dofs":' + json_ids(
+                input.recorder_dofs_pool, recorder.dof_offset, recorder.dof_count
+            )
+        if recorder.section_count > 0:
+            out += ',"sections":' + json_ids(
+                input.recorder_sections_pool, recorder.section_offset, recorder.section_count
+            )
+        if recorder.type_tag == RecorderTypeTag.Drift:
+            out += ',"i_node":' + String(recorder.i_node) + ',"j_node":' + String(recorder.j_node)
+            out += (
+                ',"dof":'
+                + String(recorder.drift_dof)
+                + ',"perp_dirn":'
+                + String(recorder.perp_dirn)
+            )
+        out += "}"
+    return out + "\n]"

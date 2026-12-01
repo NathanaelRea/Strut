@@ -1,4 +1,6 @@
-from std.python import Python, PythonObject
+from std.os.path import dirname
+from std.pathlib import Path
+from strut_io import make_output_dir
 from std.sys import is_defined
 from tag_types import ElementTypeTag
 
@@ -163,7 +165,5 @@ def _write_speedscope(profile_path: String, frames: String, events: String, tota
     json += '"events":[' + events + "]"
     json += "}]}" + "\n"
 
-    var pathlib = Python.import_module("pathlib")
-    var out_path = pathlib.Path(profile_path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(PythonObject(json))
+    make_output_dir(dirname(profile_path))
+    Path(profile_path).write_text(json)

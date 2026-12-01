@@ -138,18 +138,12 @@ def _load_plot_case_data(
         return case_data
 
     import direct_tcl_support
-    import tcl_to_strut
+    from compare_case import _load_direct_tcl_case_data
 
     entry_tcl = direct_tcl_support.resolve_entry_tcl_from_manifest(case_json, repo_root)
-    parser_entry, _ = direct_tcl_support.prepare_direct_tcl_entry(
-        entry_tcl,
-        direct_tcl_support.resolve_direct_tcl_source_files(entry_tcl, case_json),
-        case_root / "generated" / "_direct_tcl_context",
-        manifest_path=case_json,
-        excluded_roots=[case_root],
-    )
     return _merge_direct_tcl_manifest_metadata(
-        tcl_to_strut.convert_tcl_to_solver_input(parser_entry, repo_root), case_data
+        _load_direct_tcl_case_data(entry_tcl, repo_root, case_root, case_json),
+        case_data,
     )
 
 
@@ -338,6 +332,60 @@ def _prepare_animation_outputs(
         return None
 
     return augmented_case, ref_dir, strut_dir
+
+
+def _prepare_tcl_animation_outputs(
+    repo_root: Path,
+    case_root: Path,
+    manifest_path: Path,
+    case_data: dict,
+    refresh_reference: bool,
+) -> tuple[dict, Path, Path] | None:
+    import direct_tcl_support
+
+    manifest = direct_tcl_support.load_direct_tcl_manifest(manifest_path)
+    if manifest.get("interactive_tcl") or manifest.get("replay_tcl"):
+        return None
+    if not _nodes_missing_animation_displacements(case_data):
+        return None
+    node_ids = _node_ids_with_xy(case_data)
+    if not node_ids or case_data.get("model", {}).get("ndf", 0) < 2:
+        return None
+
+    # Register after the model is built, before the first committed step.
+    # OpenSees and Strut both evaluate the same recorder declaration.
+    nodes = " ".join(map(str, node_ids))
+    prelude = [
+        "proc ::strut_plot_record {command operation} {",
+        "    trace remove execution analyze enter ::strut_plot_record",
+        f"    recorder Node -file __animation_disp.out -node {nodes} -dof 1 2 disp",
+        "}",
+        "trace add execution analyze enter ::strut_plot_record",
+    ]
+    source = direct_tcl_support.resolve_entry_tcl_from_manifest(
+        manifest_path, repo_root
+    )
+    manifest["entry_tcl"] = str(source)
+    manifest["source_files"] = [
+        str(path)
+        for path in direct_tcl_support.resolve_direct_tcl_source_files(
+            source, manifest_path
+        )
+    ]
+    manifest["tcl_prelude"] = [*manifest.get("tcl_prelude", []), *prelude]
+    manifest.pop("element_replay", None)
+    work_dir = case_root / "generated" / "_run_and_plot_animation"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    animation_manifest = work_dir / "direct_tcl_case.json"
+    animation_manifest.write_text(json.dumps(manifest, indent=2) + "\n")
+    _run_case(repo_root, animation_manifest, refresh_reference, True)
+    metadata = work_dir / "generated" / "recorders.json"
+    ref_dir = work_dir / "reference"
+    strut_dir = work_dir / "strut"
+    sample = f"__animation_disp_node{node_ids[0]}.out"
+    if not ((ref_dir / sample).is_file() and (strut_dir / sample).is_file()):
+        return None
+    return json.loads(metadata.read_text()), ref_dir, strut_dir
 
 
 def _build_node_xy(case_data: dict) -> dict[int, tuple[float, float]]:
@@ -807,7 +855,7 @@ def main():
     else:
         plot_dir = repo_root / "build" / "plots" / case_name
 
-    out_files = sorted(ref_dir.glob("*.out"))
+    out_files = sorted(ref_dir.rglob("*.out"))
     if not out_files:
         raise SystemExit(f"no .out files found in {ref_dir}")
 
@@ -823,9 +871,14 @@ def main():
     animation_ref_dir = ref_dir
     animation_strut_dir = strut_dir
     if not args.no_animation and not args.skip_run:
-        animation_outputs = _prepare_animation_outputs(
-            repo_root, case_root, case_name, case_data, args.refresh_reference
-        )
+        if _is_direct_tcl_manifest(tgt_json, case_data_input):
+            animation_outputs = _prepare_tcl_animation_outputs(
+                repo_root, case_root, tgt_json, case_data, args.refresh_reference
+            )
+        else:
+            animation_outputs = _prepare_animation_outputs(
+                repo_root, case_root, case_name, case_data, args.refresh_reference
+            )
         if animation_outputs is not None:
             animation_case_data, animation_ref_dir, animation_strut_dir = (
                 animation_outputs
@@ -849,7 +902,7 @@ def main():
             )
 
         for ref_file in out_files:
-            strut_file = strut_dir / ref_file.name
+            strut_file = strut_dir / ref_file.relative_to(ref_dir)
             if not strut_file.exists():
                 print(f"skip (missing strut): {strut_file}")
                 continue

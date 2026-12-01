@@ -195,30 +195,29 @@ def main():
         raise SystemExit(
             "exactly one of --input, --input-tcl, or --interactive-tcl is required"
         )
-    if args.input_tcl:
+    if args.interactive_tcl and args.output is None:
+        parser.error("--output is required with --interactive-tcl")
+    if args.replay_mode and not args.interactive_tcl:
+        parser.error("--replay-mode requires --interactive-tcl")
+    if args.input_tcl or args.interactive_tcl:
         from run_tcl import run_tcl_case
 
-        run_tcl_case(Path(args.input_tcl), args.output, compute_only=args.compute_only)
+        run_tcl_case(
+            Path(args.input_tcl or args.interactive_tcl),
+            args.output,
+            compute_only=args.compute_only,
+            interactive=bool(args.interactive_tcl),
+            replay_mode=args.replay_mode,
+            backend=args.backend,
+        )
         return
 
     if args.output is None:
-        parser.error("--output is required with --input or --interactive-tcl")
+        parser.error("--output is required with --input")
 
     repo_root = SCRIPT_DIR.parent
     verbose = os.getenv("STRUT_VERBOSE") == "1"
     solver_path = find_solver(repo_root, verbose=verbose, gpu=args.backend == "gpu")
-
-    if args.interactive_tcl:
-        import interactive_tcl_runner
-
-        interactive_tcl_runner.run_interactive_tcl_case(
-            Path(args.interactive_tcl).resolve(),
-            Path(args.output).resolve(),
-            repo_root=repo_root,
-            solver_path=solver_path,
-            replay_mode=args.replay_mode,
-        )
-        return
 
     input_path = Path(args.input).resolve()
     case_data = json.loads(input_path.read_text(encoding="utf-8"))

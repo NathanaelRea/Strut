@@ -41,7 +41,7 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies
-        run: uv sync --locked
+        run: uv sync --locked --managed-python
 
       - name: Check out base
         run: git worktree add --detach .bench-base "$BASE_SHA"
@@ -66,7 +66,7 @@ jobs:
       - name: Build base solver
         working-directory: .bench-base
         run: |
-          uv sync --locked
+          uv sync --locked --managed-python
           uv run python scripts/build_mojo_solver.py
 
       - name: Build PR solver

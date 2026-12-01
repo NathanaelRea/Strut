@@ -50,7 +50,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import ab_compare  # noqa: E402
 
-# The direct-Tcl converter only reads inside the repo, so the suite lives there.
+# Staged Tcl bundles must sit inside the repo, so the suite lives there.
 DEFAULT_SUITE_DIR = REPO_ROOT / ".tmp" / "ci_benchmark" / "suite"
 MANIFEST_NAME = "manifest.json"
 
@@ -411,12 +411,10 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     skipped = []
     validation_dir = suite_dir / "_validation"
     names = _validation_names()
-    # Capped subprocesses, as in ab_compare: converting some live-replay scripts
-    # statically needs more memory than a runner has.
     with ThreadPoolExecutor(max_workers=4) as pool:
         outcomes = list(
             pool.map(
-                lambda name: ab_compare._resolve_in_subprocess(
+                lambda name: ab_compare._try_resolve_input(
                     ab_compare._resolve_named_case(name), validation_dir
                 ),
                 names,
@@ -429,12 +427,16 @@ def cmd_prepare(args: argparse.Namespace) -> int:
             reason = re.sub(r'"[^"]*/([^"/]+)"', r'"\1"', reason).split(" at /")[0]
             skipped.append({"name": name, "reason": reason})
             continue
-        _, path = outcome
+        _, input_args = outcome
+        if input_args[0] == "--interactive-tcl":
+            # Live sessions write no analysis timing to compare.
+            skipped.append({"name": name, "reason": "interactive Tcl session"})
+            continue
         spec = timed.get(name)
         entries.append(
             _entry(
                 name,
-                path,
+                input_args,
                 spec.covers if spec else "",
                 spec.threads if spec else 1,
                 spec is not None,
@@ -453,10 +455,18 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     return 0
 
 
-def _entry(name: str, path: Path, covers: str, threads: int, timed: bool) -> dict:
+def _entry(
+    name: str, source: Path | list[str], covers: str, threads: int, timed: bool
+) -> dict:
+    """`source` is a case JSON path or the solver's input arguments.
+
+    Tcl cases run natively on both binaries; a baseline built before the native
+    Tcl front end fails them, which compare reports as new in the PR.
+    """
+    args = source if isinstance(source, list) else ["--input", str(source)]
     return {
         "name": name,
-        "input": str(path),
+        "args": args,
         "covers": covers,
         "threads": threads,
         "timed": timed,
@@ -502,7 +512,7 @@ def _run_once(
     env = dict(os.environ, STRUT_THREADS=str(entry["threads"]))
     try:
         proc = subprocess.run(
-            [str(binary), "--input", entry["input"], "--output", str(out_dir)],
+            [str(binary), *entry["args"], "--output", str(out_dir)],
             check=False,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,

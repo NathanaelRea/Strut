@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from scripts.mojo_target import mojo_include_args
-from scripts.tcl_to_strut import convert_tcl_to_solver_input
+from scripts.solver_runner import find_solver
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -24,27 +24,28 @@ def test_tension_only_nonlinear_material_history():
     )
 
 
-@pytest.mark.parametrize("options", ["", " -min -0.1"])
-def test_tension_only_tcl(tmp_path, options):
+def test_tension_only_tcl_rejects_extra_options(tmp_path):
     entry = tmp_path / "model.tcl"
     entry.write_text(
         "model basic -ndm 2 -ndf 2\n"
         "uniaxialMaterial Steel01 5 10 1000 0.02\n"
-        f"uniaxialMaterial TensionOnly 4 5{options}\n"
+        "uniaxialMaterial TensionOnly 4 5 -min -0.1\n"
         "integrator LoadControl 1.0\nanalysis Static\nanalyze 1\n"
     )
-    if options:
-        with pytest.raises(
-            RuntimeError, match="TensionOnly expects tag existingMaterial"
-        ):
-            convert_tcl_to_solver_input(entry, ROOT)
-    else:
-        case = convert_tcl_to_solver_input(entry, ROOT)
-        assert case["materials"][0] == {
-            "id": 4,
-            "type": "TensionOnly",
-            "params": {"material": 5},
-        }
+    proc = subprocess.run(
+        [
+            find_solver(ROOT),
+            "--input-tcl",
+            entry,
+            "--dump-case-input",
+            tmp_path / "typed.txt",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 1
+    assert "TensionOnly" in proc.stderr
 
 
 def test_tension_only_cyclic_truss(tmp_path):

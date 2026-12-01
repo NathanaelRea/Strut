@@ -14,7 +14,7 @@ from common import (
     DEFAULT_CASE,
     REPO_ROOT,
     build_mojo_binary,
-    prepare_case_json,
+    stage_case_input,
     resolve_case_input,
 )
 
@@ -467,8 +467,10 @@ def main() -> None:
         target_fibers = args.target_fibers or (fibers_per_section * args.instances)
     else:
         case_path = resolve_case_input(args.case)
-        case_json, temp_roots = prepare_case_json(case_path)
-        section_labels = _load_section_labels(case_json)
+        case_json, temp_roots = stage_case_input(case_path)
+        section_labels = (
+            _load_section_labels(case_json) if case_json.suffix == ".json" else {}
+        )
         target_fibers = args.target_fibers or 5000
 
     if target_fibers <= 0:

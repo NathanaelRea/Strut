@@ -66,8 +66,26 @@ The mega-tall baseline here already has the model-build fix from the first row o
 | 2026-11-27 | Solver core without Python: native timers, paths, JSON and file writes; Python initialised only if something needs it. | Solver start before reading input, basic truss: 37 ms → about 14 ms. `Py_Initialize` plus `import pathlib` had cost 35 ms per process. | kept |
 | 2026-11-27 | Send the model to the solver over stdin instead of a temporary file. | Part of basic truss end to end 80 ms → 58.5 ms. | kept |
 | 2026-11-27 | Lazy session for every `--input-tcl` script, so batch and interactive scripts share one path. | Not built: it would change when Tcl commands observe solver results. | rejected |
+| 2026-11-29 | Embed Tcl 9 and submit the static truss model as typed `CaseInput` in the solver process. | Median end to end, Python → native: basic truss 39.89 → 6.67 ms, legacy example 2 39.53 → 6.68 ms, planar elastic truss 39.87 → 6.92 ms. OpenSees measured 6.90, 5.63, and 5.73 ms in the native pass. Bounds-checked build, 20 repeats and 3 warmups per engine. | kept |
+| 2026-11-29 | Extend the native Tcl builder to mixed-DOF topology and elastic beams. | Median end-to-end times for native Strut / OpenSees were 7.120 / 6.065 ms on RCFrame3, 7.112 / 7.449 ms on regression RCFrame3, and 7.010 / 6.087 ms on the 2D corotational elastic beam. Bounds-checked build, 20 runs and 3 warmups, default Strut threads, OpenSees BLAS pinned to one thread. | kept |
+| 2026-11-29 | Extend native batch Tcl to reconfigured analyses, retry chains, modal queries, staged recorders and domain updates. | Median end-to-end results for ten newly native cases are listed below. Bounds-checked build, 20 timed runs and three warmups per engine, default Strut threads, OpenSees BLAS pinned to one thread. | kept |
 
-Open: basic truss end to end is 44 ms against 5.9 ms in OpenSees, and 221 of the 268 example scripts are slower end to end for the same reason. About 30 ms is CPython start-up and importing the Tcl front end (`tcl_to_strut.py`); the Tcl interpreter itself is under 1 ms.
+| Direct-Tcl case | Native Strut median (ms) | OpenSees median (ms) |
+| --- | ---: | ---: |
+| `strut_parity_analysis_algo_newton` | 10.895 | 10.060 |
+| `strut_parity_analysis_secant_newton_transient` | 7.531 | 5.796 |
+| `strut_parity_analysis_modal_damping_single_ratio` | 7.569 | 6.202 |
+| `strut_parity_geo_initial_state_wrapper` | 118.435 | 122.122 |
+| `strut_parity_geo_quadup_column` | 8.082 | 6.963 |
+| `strut_parity_geo_beam_contact2d_slide` | 8.091 | 6.222 |
+| `strut_shell_element_asdshellq4` | 7.582 | 7.132 |
+| `opensees_example_ex9_analyze_moment_curvature_2d` | 11.896 | 6.542 |
+| `opensees_source_verification_planar_truss_elastic_pp` | 7.561 | 5.994 |
+| `strut_parity_elem_flat_slider_2d_uniform` | 11.520 | 8.849 |
+
+The corpus check covers all 624 enabled direct-Tcl cases. It verifies typed
+input digests for the 515 batch cases and executes the 109 interactive and
+replay cases. OpenSees parity checks the recorder and query outputs.
 
 ### Interactive Tcl scripts (`analyze` in a loop, queries between analyses)
 
@@ -79,14 +97,19 @@ Open: basic truss end to end is 44 ms against 5.9 ms in OpenSees, and 221 of the
 | 2026-11-27 | Skip rebuilding unchanged Tcl stages; compact binary request and reply for one-step calls. | `sdof_transient` screens 11.6 s → 8.7 s → 6.3 s. | kept |
 | 2026-11-27 | One solver process for the whole script: `wipe` resets the domain in the running session; eigen-before-analyze sweeps use it too. | 72-model sweeps (`aisc25_3d`, `frame_0004_test_3d`) 2.9 s → 0.1 s (OpenSees 0.015 s). | kept |
 | 2026-11-27 | HSConstraint and adaptive DisplacementControl inside the session. | `opensees_source_arc_length_02` 14.3 s → 1.8 s (OpenSees 3.5 s). | kept |
+| 2026-11-29 | Run static Tcl loops through the typed in-process session. | Median wall time for standalone native Tcl / Python live runner / OpenSees was 6.929 / 46.539 / 5.906 ms for an elastic truss and 6.984 / 45.377 / 5.924 ms for an elastic beam. Each script ran three LoadControl steps with response queries. Bounds-checked binaries, 10 timed runs and 3 warmups. | standalone test driver |
+| 2026-11-29 | Route interactive Tcl manifests through the native in-process session. | Median end-to-end time for native Strut / OpenSees was 169.542 / 213.853 ms for Example 4.1, 17.111 / 10.875 ms for the AISC25 wipe sweep, and 16.999 / 10.911 ms for the frame 0004 wipe sweep. Three Newmark cases ran in 8.057–8.456 / 5.954–6.376 ms. All ten cases used the native driver. Bounds-checked build, 10 repetitions and 3 warmups, OpenSees BLAS pinned to one thread. | kept |
 | 2026-11-27 | In-process solver (shared library called from the Python front end) to remove the pipe. | Not built. Measured on `sdof_transient` (290,730 calls, 20 µs each): the solver request is 5 µs, of which pipe and scheduling are about 3 µs. Expected saving 3 to 4 µs per call. The rest is the Tcl script running through the Python handlers. | rejected |
 
 Open:
 
-- A fallback that changes the algorithm or test for one step ends the driver and starts a fresh one: about 35 ms per retry in Example 4.1, against 0.17 ms for an ordinary step.
-- Modal damping, prescribed support motion and `-vel0` excitation still fall back to replay.
-- `sdof_transient` is 4.97 s against 3.06 s in OpenSees. The remaining cost is per-call work in the Python front end, not the solver.
-- A script that builds many small models (`aisc25_3d`, `frame_0004_test_3d`) is 0.08 s against 0.011 s in OpenSees.
+- Re-measure `sdof_transient` on the native session against pinned OpenSees.
+- The native wipe sweeps (`aisc25_3d`, `frame_0004_test_3d`) measured about 17 ms against 11 ms in OpenSees.
+
+The five historical byte differences are covered by OpenSees parity. Four
+planar frame cases assemble beam mass for eigenanalysis. The rigid diaphragm
+example reads the committed beam force from the session.
+
 
 ### Element state determination
 
