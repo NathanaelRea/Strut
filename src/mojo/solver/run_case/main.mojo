@@ -1,3 +1,5 @@
+from solver.assembly.context import ActiveElementLoadState
+from elements import ForceBeamColumn2dScratch
 from elements.asd_absorbing_boundary import BoundaryVector
 from solver.assembly.frame3d_scratch import Frame3dAssemblyScratch
 from solver.run_case.analysis.transient_state import TransientState
@@ -10,38 +12,18 @@ from solver.assembly import assemble_internal_forces_typed_soa
 from solver.dof import node_dof_index, require_dof_in_range
 from strut_gpu import require_gpu_backend
 from solver.profile import (
+    AnalysisProfile,
+    PROFILE_BUILD,
     PROFILE_FRAME_ASSEMBLE,
-    PROFILE_FRAME_ASSEMBLE_FIBER,
-    PROFILE_FRAME_ASSEMBLE_FIBER_GEOMETRY,
-    PROFILE_FRAME_ASSEMBLE_FIBER_INTERNAL_FORCE,
-    PROFILE_FRAME_ASSEMBLE_FIBER_MATRIX_SCATTER,
-    PROFILE_FRAME_ASSEMBLE_FIBER_SECTION_RESPONSE,
-    PROFILE_FRAME_ASSEMBLE_STIFFNESS,
-    PROFILE_FRAME_ASSEMBLE_UNIAXIAL,
     PROFILE_FRAME_CASE_LOAD_PARSE,
-    PROFILE_FRAME_CONSTRAINTS,
-    PROFILE_FRAME_FACTORIZE,
-    PROFILE_FRAME_KFF_EXTRACT,
     PROFILE_FRAME_MODEL_BUILD_DOF_MAP,
-    PROFILE_FRAME_NONLINEAR_ITER,
-    PROFILE_FRAME_NONLINEAR_STEP,
     PROFILE_FRAME_OUTPUT,
-    PROFILE_FRAME_RECORDERS,
     PROFILE_FRAME_SOLVE,
-    PROFILE_FRAME_SOLVE_LINEAR,
-    PROFILE_FRAME_SOLVE_NONLINEAR,
-    PROFILE_FRAME_TIME_SERIES_EVAL,
     PROFILE_FRAME_TOTAL,
-    PROFILE_FRAME_TRANSIENT_STEP,
-    PROFILE_FRAME_UNIAXIAL_COMMIT_ALL,
-    PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-    PROFILE_FRAME_UNIAXIAL_REVERT_ALL,
-    PROFILE_FRAME_UNIAXIAL_TRIAL_UPDATE,
-    RuntimeProfileMetrics,
     _append_event,
     _append_frame,
-    _profile_metrics_element_type_name,
     _profile_enabled,
+    _profile_metrics_element_type_name,
     _write_speedscope,
 )
 
@@ -60,11 +42,11 @@ from solver.run_case.input_types import (
     uses_default_newmark,
     CaseInput,
     ElementLoadInput,
-    ElementInput,
     NodalLoadInput,
     PrescribedPressureInput,
     NodeInput,
     RecorderInput,
+    RayleighInput,
     StageInput,
     _json_get_string,
     parse_case_input_native_from_source,
@@ -89,7 +71,6 @@ from solver.run_case.helpers import (
 from strut_io import CaseSourceInfo, make_output_dir, output_file_path
 from json_native import JsonDocument
 from solver.run_case.load_state import (
-    ActiveElementLoadState,
     PlainPatternLoads,
     add_plain_pattern_nodal_loads,
     add_uniform_excitation_load,
@@ -121,6 +102,32 @@ from tag_types import (
     PatternTypeTag,
     RecorderTypeTag,
 )
+
+
+def _use_linear_transient_driver(
+    analysis_type_tag: Int,
+    analysis: AnalysisInput,
+    supports_linear_transient_fast_path: Bool,
+    has_boundary_dynamics: Bool,
+    has_lysmer_triangles: Bool,
+    rayleigh: RayleighInput,
+) -> Bool:
+    return (
+        (
+            analysis_type_tag == AnalysisTypeTag.TransientLinear
+            or (
+                analysis_type_tag == AnalysisTypeTag.TransientNonlinear
+                and supports_linear_transient_fast_path
+                and len(analysis.supplemental.support_motions) == 0
+                and analysis.constraints_tag != ConstraintHandlerTag.Penalty
+                and len(analysis.supplemental.modal_damping) == 0
+            )
+        )
+        and not has_boundary_dynamics
+        and not has_lysmer_triangles
+        and not rayleigh.has_regional_damping()
+        and uses_default_newmark(analysis)
+    )
 
 
 def _write_output_chunk_files(out_dir: Path, filenames: List[String], buffers: List[String]) raises:
@@ -226,9 +233,9 @@ def run_case_input(
     if safe_case_load_us < 0:
         safe_case_load_us = 0
     var t0 = t_start - safe_case_load_us * 1000
-    var do_profile = _profile_enabled(profile_path)
-    var runtime_metrics = RuntimeProfileMetrics()
-    runtime_metrics.enabled = do_profile
+    var profile = AnalysisProfile(_profile_enabled(profile_path), t0)
+    var do_profile = profile.enabled
+    ref runtime_metrics = profile.metrics
     _write_run_progress(progress_path, "loading", "case", 0, 0, 0, 0)
     var progress_last_ns = Int(perf_counter_ns())
     if replay != "" and replay != "1":
@@ -239,28 +246,13 @@ def run_case_input(
     var frame_assemble = PROFILE_FRAME_ASSEMBLE
     var frame_solve = PROFILE_FRAME_SOLVE
     var frame_output = PROFILE_FRAME_OUTPUT
-    var frame_assemble_stiffness = PROFILE_FRAME_ASSEMBLE_STIFFNESS
-    var frame_kff_extract = PROFILE_FRAME_KFF_EXTRACT
-    var frame_solve_linear = PROFILE_FRAME_SOLVE_LINEAR
-    var frame_solve_nonlinear = PROFILE_FRAME_SOLVE_NONLINEAR
-    var frame_nonlinear_step = PROFILE_FRAME_NONLINEAR_STEP
-    var frame_nonlinear_iter = PROFILE_FRAME_NONLINEAR_ITER
-    var frame_time_series_eval = PROFILE_FRAME_TIME_SERIES_EVAL
-    var frame_constraints = PROFILE_FRAME_CONSTRAINTS
-    var frame_recorders = PROFILE_FRAME_RECORDERS
-    var frame_factorize = PROFILE_FRAME_FACTORIZE
-    var frame_transient_step = PROFILE_FRAME_TRANSIENT_STEP
     var frame_case_load_parse = PROFILE_FRAME_CASE_LOAD_PARSE
     var frame_model_build_dof_map = PROFILE_FRAME_MODEL_BUILD_DOF_MAP
-    var frame_assemble_uniaxial = PROFILE_FRAME_ASSEMBLE_UNIAXIAL
-    var frame_assemble_fiber = PROFILE_FRAME_ASSEMBLE_FIBER
-    var frame_uniaxial_revert_all = PROFILE_FRAME_UNIAXIAL_REVERT_ALL
-    var frame_uniaxial_commit_all = PROFILE_FRAME_UNIAXIAL_COMMIT_ALL
 
     var frames = String()
-    var events = String()
+    ref events = profile.events
     var frames_need_comma = False
-    var events_need_comma = False
+    ref events_need_comma = profile.events_need_comma
     if do_profile:
         _append_frame(frames, frames_need_comma, "total")
         _append_frame(frames, frames_need_comma, "assemble")
@@ -304,27 +296,26 @@ def run_case_input(
     var root_sp_constraints = input.pattern.sp_constraints.copy()
     var state = load_case_state_from_input(input^, progress_path)
 
-    var ndm = state.ndm
-    var ndf = state.ndf
-    ref typed_nodes = state.typed_nodes
-    var node_count = state.node_count
-    ref typed_elements = state.typed_elements
-    var total_dofs = state.total_dofs
+    var ndm = state.model.assembly.ndm
+    var ndf = state.model.assembly.ndf
+    ref typed_nodes = state.model.assembly.typed_nodes
+    ref typed_elements = state.model.assembly.typed_elements
+    var total_dofs = state.model.total_dofs
     ref analysis = state.analysis
     ref analysis_type = state.analysis_type
     var analysis_type_tag = state.analysis_type_tag
     var steps = state.steps
     var modal_num_modes = state.modal_num_modes
-    var has_transformation_mpc = state.has_transformation_mpc
+    var has_transformation_mpc = state.model.has_transformation_mpc
     var supports_linear_transient_fast_path = state.supports_linear_transient_fast_path
     var has_boundary_dynamics = (
-        len(state.shell_cache.asd_boundaries) > 0 or len(state.shell_cache.pml_elements) > 0
+        len(state.domain.assembly.shell_cache.asd_boundaries) > 0
+        or len(state.domain.assembly.shell_cache.pml_elements) > 0
     )
-    var has_lysmer_triangles = len(state.shell_cache.lysmer_triangles) > 0
-    ref time_series = state.time_series
-    ref time_series_values = state.time_series_values
-    ref time_series_times = state.time_series_times
-    ref dampings = state.dampings
+    var has_lysmer_triangles = len(state.domain.assembly.shell_cache.lysmer_triangles) > 0
+    ref time_series = state.model.time_series
+    ref time_series_values = state.model.time_series_values
+    ref time_series_times = state.model.time_series_times
     var ts_index = state.ts_index
     ref pattern_type = state.pattern_type
     var pattern_type_tag = state.pattern_type_tag
@@ -334,82 +325,63 @@ def run_case_input(
     var rayleigh_beta_k_init = state.rayleigh_beta_k_init
     var rayleigh_beta_k_comm = state.rayleigh_beta_k_comm
     ref rayleigh = state.rayleigh
-    ref nodal_masses = state.nodal_masses
-    ref recorder_nodes_pool = state.recorder_nodes_pool
-    ref recorder_elements_pool = state.recorder_elements_pool
-    ref recorder_dofs_pool = state.recorder_dofs_pool
-    ref recorder_modes_pool = state.recorder_modes_pool
-    ref recorder_sections_pool = state.recorder_sections_pool
-    ref recorders = state.recorders
+    ref recorder_nodes_pool = state.model.recorder_nodes_pool
+    ref recorder_elements_pool = state.model.recorder_elements_pool
+    ref recorder_dofs_pool = state.model.recorder_dofs_pool
+    ref recorder_modes_pool = state.model.recorder_modes_pool
+    ref recorder_sections_pool = state.model.recorder_sections_pool
+    ref recorders = state.model.recorders
     ref stages = state.stages
 
-    ref id_to_index = state.id_to_index
-    ref typed_sections_by_id = state.typed_sections_by_id
-    ref typed_materials_by_id = state.typed_materials_by_id
-    ref uniaxial_defs = state.uniaxial_defs
-    ref uniaxial_state_defs = state.uniaxial_state_defs
-    ref uniaxial_states = state.uniaxial_states
-    ref fiber_section_defs = state.fiber_section_defs
-    ref fiber_section_cells = state.fiber_section_cells
-    ref fiber_section_index_by_id = state.fiber_section_index_by_id
-    ref fiber_section3d_defs = state.fiber_section3d_defs
-    ref fiber_section3d_cells = state.fiber_section3d_cells
-    ref fiber_section3d_index_by_id = state.fiber_section3d_index_by_id
-    ref layered_shell_section_defs = state.layered_shell_section_defs
-    ref shell_cache = state.shell_cache
-    var frame3d_scratch = Frame3dAssemblyScratch()
-    ref elem_id_to_index = state.elem_id_to_index
+    ref id_to_index = state.model.assembly.id_to_index
+    ref typed_sections_by_id = state.model.assembly.typed_sections_by_id
+    ref typed_materials_by_id = state.model.assembly.typed_materials_by_id
+    ref uniaxial_defs = state.model.assembly.uniaxial_defs
+    ref uniaxial_state_defs = state.model.assembly.uniaxial_state_defs
+    ref uniaxial_states = state.domain.assembly.uniaxial_states
+    ref fiber_section_defs = state.domain.assembly.fiber_section_defs
+    ref fiber_section_cells = state.model.assembly.fiber_section_cells
+    ref fiber_section_index_by_id = state.model.assembly.fiber_section_index_by_id
+    ref fiber_section3d_defs = state.domain.assembly.fiber_section3d_defs
+    ref fiber_section3d_cells = state.model.assembly.fiber_section3d_cells
+    ref fiber_section3d_index_by_id = state.model.assembly.fiber_section3d_index_by_id
+    ref layered_shell_section_defs = state.model.assembly.layered_shell_section_defs
+    ref shell_cache = state.domain.assembly.shell_cache
+    ref frame3d_scratch = state.domain.frame3d_scratch
+    ref elem_id_to_index = state.model.assembly.elem_id_to_index
     ref pattern_element_loads = state.element_loads
-    ref node_x = state.node_x
-    ref node_y = state.node_y
-    ref node_z = state.node_z
-    ref elem_dof_offsets = state.elem_dof_offsets
-    ref elem_dof_pool = state.elem_dof_pool
-    ref elem_free_offsets = state.elem_free_offsets
-    ref elem_free_pool = state.elem_free_pool
-    ref elem_node_offsets = state.elem_node_offsets
-    ref elem_node_pool = state.elem_node_pool
-    ref elem_primary_material_ids = state.elem_primary_material_ids
-    ref elem_type_tags = state.elem_type_tags
-    ref elem_geom_tags = state.elem_geom_tags
-    ref elem_section_ids = state.elem_section_ids
-    ref elem_integration_tags = state.elem_integration_tags
-    ref elem_num_int_pts = state.elem_num_int_pts
-    ref elem_area = state.elem_area
-    ref elem_thickness = state.elem_thickness
-    ref frame2d_elem_indices = state.frame2d_elem_indices
-    ref frame3d_elem_indices = state.frame3d_elem_indices
-    ref truss_elem_indices = state.truss_elem_indices
-    ref zero_length_elem_indices = state.zero_length_elem_indices
-    ref two_node_link_elem_indices = state.two_node_link_elem_indices
-    ref zero_length_section_elem_indices = state.zero_length_section_elem_indices
-    ref quad_elem_indices = state.quad_elem_indices
-    ref shell_elem_indices = state.shell_elem_indices
-    ref elem_uniaxial_offsets = state.elem_uniaxial_offsets
-    ref elem_uniaxial_counts = state.elem_uniaxial_counts
-    ref elem_uniaxial_state_ids = state.elem_uniaxial_state_ids
-    ref force_basic_offsets = state.force_basic_offsets
-    ref force_basic_counts = state.force_basic_counts
-    ref force_basic_q = state.force_basic_q
+    ref elem_dof_offsets = state.model.assembly.elem_dof_offsets
+    ref elem_dof_pool = state.model.assembly.elem_dof_pool
+    ref elem_node_offsets = state.model.assembly.elem_node_offsets
+    ref elem_node_pool = state.model.assembly.elem_node_pool
+    ref frame2d_elem_indices = state.model.assembly.frame2d_elem_indices
+    ref zero_length_elem_indices = state.model.assembly.zero_length_elem_indices
+    ref two_node_link_elem_indices = state.model.assembly.two_node_link_elem_indices
+    ref quad_elem_indices = state.model.assembly.quad_elem_indices
+    ref elem_uniaxial_offsets = state.model.assembly.elem_uniaxial_offsets
+    ref elem_uniaxial_counts = state.model.assembly.elem_uniaxial_counts
+    ref elem_uniaxial_state_ids = state.model.assembly.elem_uniaxial_state_ids
+    ref force_basic_offsets = state.model.assembly.force_basic_offsets
+    ref force_basic_counts = state.model.assembly.force_basic_counts
+    ref force_basic_q = state.domain.assembly.force_basic_q
     ref F_pattern = state.F_total
-    ref constrained = state.constrained
-    ref free = state.free
-    ref free_index = state.free_index
-    ref mpc_row_offsets = state.mpc_row_offsets
-    ref mpc_dof_pool = state.mpc_dof_pool
-    ref mpc_coeff_pool = state.mpc_coeff_pool
-    ref mpc_slave_dof = state.mpc_slave_dof
-    ref M_total = state.M_total
-    ref M_rayleigh_total = state.M_rayleigh_total
+    ref constrained = state.model.constrained
+    ref free = state.model.free
+    ref free_index = state.model.free_index
+    ref mpc_row_offsets = state.model.mpc_row_offsets
+    ref mpc_dof_pool = state.model.mpc_dof_pool
+    ref mpc_coeff_pool = state.model.mpc_coeff_pool
+    ref mpc_slave_dof = state.model.mpc_slave_dof
     ref analysis_integrator_targets_pool = state.analysis_integrator_targets_pool
     ref analysis_solver_chain_pool = state.analysis_solver_chain_pool
     var F_const: List[Float64] = []
     F_const.resize(total_dofs, 0.0)
     var const_element_loads: List[ElementLoadInput] = []
 
-    var u: List[Float64] = []
+    ref u = state.domain.u
     u.resize(total_dofs, 0.0)
-    var transient_state = TransientState(total_dofs, len(recorders))
+    state.domain.transient_state = TransientState(total_dofs, len(recorders))
+    ref transient_state = state.domain.transient_state
     var transient_output_files: List[String] = []
     var transient_output_buffers: List[String] = []
     var static_output_files: List[String] = []
@@ -441,86 +413,15 @@ def run_case_input(
         )
     if analysis_type_tag == AnalysisTypeTag.StaticLinear:
         run_static_linear(
-            typed_nodes,
-            typed_elements,
-            node_x,
-            node_y,
-            node_z,
-            elem_dof_offsets,
-            elem_dof_pool,
-            elem_free_offsets,
-            elem_free_pool,
-            elem_node_offsets,
-            elem_node_pool,
-            elem_primary_material_ids,
-            elem_type_tags,
-            elem_geom_tags,
-            elem_section_ids,
-            elem_integration_tags,
-            elem_num_int_pts,
-            elem_area,
-            elem_thickness,
-            frame2d_elem_indices,
-            frame3d_elem_indices,
-            truss_elem_indices,
-            zero_length_elem_indices,
-            two_node_link_elem_indices,
-            zero_length_section_elem_indices,
-            quad_elem_indices,
-            shell_elem_indices,
+            state.model,
+            state.domain,
+            profile,
             const_element_loads,
             pattern_element_loads,
-            typed_sections_by_id,
-            typed_materials_by_id,
-            id_to_index,
-            elem_id_to_index,
-            node_count,
-            ndf,
-            ndm,
-            u,
             F_const,
             F_pattern,
-            uniaxial_defs,
-            uniaxial_state_defs,
-            uniaxial_states,
-            elem_uniaxial_offsets,
-            elem_uniaxial_counts,
-            elem_uniaxial_state_ids,
-            force_basic_offsets,
-            force_basic_counts,
-            force_basic_q,
-            fiber_section_defs,
-            fiber_section_cells,
-            fiber_section_index_by_id,
-            fiber_section3d_defs,
-            fiber_section3d_cells,
-            fiber_section3d_index_by_id,
-            layered_shell_section_defs,
-            shell_cache,
             analysis,
-            free_index,
-            free,
             ts_index,
-            time_series,
-            time_series_values,
-            time_series_times,
-            do_profile,
-            t0,
-            events,
-            events_need_comma,
-            frame_assemble_stiffness,
-            frame_assemble_uniaxial,
-            frame_assemble_fiber,
-            frame_kff_extract,
-            frame_solve_linear,
-            total_dofs,
-            has_transformation_mpc,
-            mpc_slave_dof,
-            mpc_row_offsets,
-            mpc_dof_pool,
-            mpc_coeff_pool,
-            constrained,
-            runtime_metrics,
         )
     elif analysis_type_tag == AnalysisTypeTag.StaticNonlinear:
         var integrator_type = analysis.integrator_type
@@ -533,109 +434,32 @@ def run_case_input(
                 state.penalty_sp_dofs, root_sp_constraints, id_to_index, typed_nodes, ndf
             )
             _ = run_static_nonlinear_load_control(
+                state.model,
+                state.domain,
+                profile,
                 analysis,
                 steps,
                 ts_index,
-                time_series,
-                time_series_values,
-                time_series_times,
                 analysis_solver_chain_pool,
-                typed_nodes,
-                typed_elements,
-                node_x,
-                node_y,
-                node_z,
-                elem_dof_offsets,
-                elem_dof_pool,
-                elem_node_offsets,
-                elem_node_pool,
-                elem_primary_material_ids,
-                elem_type_tags,
-                elem_geom_tags,
-                elem_section_ids,
-                elem_integration_tags,
-                elem_num_int_pts,
-                elem_area,
-                elem_thickness,
                 frame2d_elem_indices,
-                frame3d_elem_indices,
-                truss_elem_indices,
-                zero_length_elem_indices,
-                two_node_link_elem_indices,
-                zero_length_section_elem_indices,
                 quad_elem_indices,
-                shell_elem_indices,
                 const_element_loads,
                 pattern_element_loads,
-                typed_sections_by_id,
-                typed_materials_by_id,
-                id_to_index,
-                node_count,
-                ndf,
-                ndm,
-                u,
-                uniaxial_defs,
-                uniaxial_state_defs,
-                uniaxial_states,
-                elem_uniaxial_offsets,
-                elem_uniaxial_counts,
-                elem_uniaxial_state_ids,
-                force_basic_offsets,
-                force_basic_counts,
-                force_basic_q,
-                fiber_section_defs,
-                fiber_section_cells,
-                fiber_section_index_by_id,
-                fiber_section3d_defs,
-                fiber_section3d_cells,
-                fiber_section3d_index_by_id,
-                layered_shell_section_defs,
-                shell_cache,
-                total_dofs,
                 F_const,
                 F_pattern,
-                state.prescribed_dofs,
-                state.prescribed_values,
                 penalty_sp[0],
-                state.penalty_mp_rows,
                 penalty_sp[1],
                 free,
                 free_index,
                 recorders,
-                recorder_nodes_pool,
-                recorder_elements_pool,
-                recorder_dofs_pool,
-                recorder_sections_pool,
-                elem_id_to_index,
                 static_output_files,
                 static_output_buffers,
                 progress_path,
                 1,
                 1,
                 progress_last_ns,
-                do_profile,
-                t0,
-                events,
-                events_need_comma,
-                frame_assemble_stiffness,
-                frame_assemble_uniaxial,
-                frame_assemble_fiber,
-                frame_kff_extract,
-                frame_solve_nonlinear,
-                frame_nonlinear_step,
-                frame_nonlinear_iter,
-                frame_uniaxial_revert_all,
-                frame_uniaxial_commit_all,
-                has_transformation_mpc,
-                mpc_slave_dof,
-                mpc_row_offsets,
-                mpc_dof_pool,
-                mpc_coeff_pool,
                 constrained,
-                frame3d_scratch,
-                runtime_metrics,
                 step_result,
-                transient_state,
                 committed_rayleigh=rayleigh_beta_k_comm != 0.0,
             )
         elif (
@@ -649,134 +473,47 @@ def run_case_input(
                 state.penalty_sp_dofs, root_sp_constraints, id_to_index, typed_nodes, ndf
             )
             _ = run_static_nonlinear_displacement_control(
+                state.model,
+                state.domain,
+                profile,
                 analysis,
                 steps,
                 ts_index,
-                time_series,
                 analysis_integrator_targets_pool,
                 analysis_solver_chain_pool,
-                typed_nodes,
-                typed_elements,
-                node_x,
-                node_y,
-                node_z,
-                elem_dof_offsets,
-                elem_dof_pool,
-                elem_node_offsets,
-                elem_node_pool,
-                elem_primary_material_ids,
-                elem_type_tags,
-                elem_geom_tags,
-                elem_section_ids,
-                elem_integration_tags,
-                elem_num_int_pts,
-                elem_area,
-                elem_thickness,
-                frame2d_elem_indices,
-                frame3d_elem_indices,
-                truss_elem_indices,
-                zero_length_elem_indices,
-                two_node_link_elem_indices,
-                zero_length_section_elem_indices,
-                quad_elem_indices,
-                shell_elem_indices,
                 const_element_loads,
                 pattern_element_loads,
-                typed_sections_by_id,
-                typed_materials_by_id,
-                id_to_index,
-                node_count,
-                ndf,
-                ndm,
-                u,
-                uniaxial_defs,
-                uniaxial_state_defs,
-                uniaxial_states,
-                elem_uniaxial_offsets,
-                elem_uniaxial_counts,
-                elem_uniaxial_state_ids,
-                force_basic_offsets,
-                force_basic_counts,
-                force_basic_q,
-                fiber_section_defs,
-                fiber_section_cells,
-                fiber_section_index_by_id,
-                fiber_section3d_defs,
-                fiber_section3d_cells,
-                fiber_section3d_index_by_id,
-                layered_shell_section_defs,
-                shell_cache,
-                total_dofs,
                 F_const,
                 F_pattern,
-                constrained,
                 penalty_sp[0],
-                state.penalty_mp_rows,
                 penalty_sp[1],
-                free,
                 recorders,
-                recorder_nodes_pool,
-                recorder_elements_pool,
-                recorder_dofs_pool,
-                recorder_sections_pool,
-                elem_id_to_index,
                 static_output_files,
                 static_output_buffers,
                 progress_path,
                 1,
                 1,
                 progress_last_ns,
-                do_profile,
-                t0,
-                events,
-                events_need_comma,
-                frame_assemble_stiffness,
-                frame_assemble_uniaxial,
-                frame_assemble_fiber,
-                frame_kff_extract,
-                frame_solve_nonlinear,
-                frame_nonlinear_step,
-                frame_nonlinear_iter,
-                frame_uniaxial_revert_all,
-                frame_uniaxial_commit_all,
-                has_transformation_mpc,
-                mpc_slave_dof,
-                mpc_row_offsets,
-                mpc_dof_pool,
-                mpc_coeff_pool,
-                frame3d_scratch,
-                runtime_metrics,
                 step_result,
-                transient_state,
                 committed_rayleigh=rayleigh_beta_k_comm != 0.0,
             )
         else:
             abort("unsupported static_nonlinear integrator: " + integrator_type)
-    elif (
-        (
-            analysis_type_tag == AnalysisTypeTag.TransientLinear
-            or (
-                analysis_type_tag == AnalysisTypeTag.TransientNonlinear
-                and supports_linear_transient_fast_path
-                and len(analysis.supplemental.support_motions) == 0
-                and analysis.constraints_tag != ConstraintHandlerTag.Penalty
-                and len(analysis.supplemental.modal_damping) == 0
-            )
-        )
-        and not has_boundary_dynamics
-        and not has_lysmer_triangles
-        and not rayleigh.has_regional_damping()
-        and uses_default_newmark(analysis)
+    elif _use_linear_transient_driver(
+        analysis_type_tag,
+        analysis,
+        supports_linear_transient_fast_path,
+        has_boundary_dynamics,
+        has_lysmer_triangles,
+        rayleigh,
     ):
-        run_transient_linear(
+        run_transient_linear[record_events=PROFILE_BUILD](
+            state.model,
+            state.domain,
+            profile,
             analysis,
-            transient_state,
             steps,
             ts_index,
-            time_series,
-            time_series_values,
-            time_series_times,
-            dampings,
             pattern_type,
             pattern_type_tag,
             uniform_excitations,
@@ -784,90 +521,12 @@ def run_case_input(
             rayleigh_beta_k,
             rayleigh_beta_k_init,
             rayleigh_beta_k_comm,
-            typed_nodes,
-            typed_elements,
-            node_x,
-            node_y,
-            node_z,
-            elem_dof_offsets,
-            elem_dof_pool,
-            elem_node_offsets,
-            elem_node_pool,
-            elem_primary_material_ids,
-            elem_type_tags,
-            elem_geom_tags,
-            elem_section_ids,
-            elem_integration_tags,
-            elem_num_int_pts,
-            elem_area,
-            elem_thickness,
-            frame2d_elem_indices,
-            frame3d_elem_indices,
-            truss_elem_indices,
-            zero_length_elem_indices,
-            two_node_link_elem_indices,
-            zero_length_section_elem_indices,
-            quad_elem_indices,
-            shell_elem_indices,
             const_element_loads,
             pattern_element_loads,
-            typed_sections_by_id,
-            typed_materials_by_id,
-            id_to_index,
-            node_count,
-            ndf,
-            ndm,
-            total_dofs,
-            u,
-            uniaxial_defs,
-            uniaxial_state_defs,
-            uniaxial_states,
-            elem_uniaxial_offsets,
-            elem_uniaxial_counts,
-            elem_uniaxial_state_ids,
-            force_basic_offsets,
-            force_basic_counts,
-            force_basic_q,
             F_const,
             F_pattern,
-            M_total,
-            M_rayleigh_total,
-            free,
-            recorders,
-            recorder_nodes_pool,
-            recorder_elements_pool,
-            recorder_dofs_pool,
-            recorder_sections_pool,
-            elem_id_to_index,
-            fiber_section_defs,
-            fiber_section_cells,
-            fiber_section_index_by_id,
-            fiber_section3d_defs,
-            fiber_section3d_cells,
-            fiber_section3d_index_by_id,
-            layered_shell_section_defs,
-            shell_cache,
             transient_output_files,
             transient_output_buffers,
-            has_transformation_mpc,
-            mpc_slave_dof,
-            mpc_row_offsets,
-            mpc_dof_pool,
-            mpc_coeff_pool,
-            constrained,
-            do_profile,
-            t0,
-            events,
-            events_need_comma,
-            frame_assemble_stiffness,
-            frame_solve_linear,
-            frame_time_series_eval,
-            frame_constraints,
-            frame_recorders,
-            frame_factorize,
-            frame_transient_step,
-            frame_uniaxial_commit_all,
-            runtime_metrics,
             step_result,
         )
     elif analysis_type_tag == AnalysisTypeTag.TransientNonlinear or (
@@ -883,21 +542,17 @@ def run_case_input(
             state.penalty_sp_dofs, root_sp_constraints, id_to_index, typed_nodes, ndf
         )
         run_transient_nonlinear(
+            state.model,
+            state.domain,
+            profile,
             analysis,
-            transient_state,
             List[PrescribedPressureInput](),
             penalty_sp[0],
-            state.penalty_mp_rows,
             penalty_sp[1],
             steps,
             ts_index,
-            time_series,
-            time_series_values,
-            time_series_times,
             analysis_solver_chain_pool,
             rayleigh,
-            nodal_masses,
-            dampings,
             pattern_type,
             pattern_type_tag,
             uniform_excitations,
@@ -905,100 +560,16 @@ def run_case_input(
             rayleigh_beta_k,
             rayleigh_beta_k_init,
             rayleigh_beta_k_comm,
-            typed_nodes,
-            typed_elements,
-            node_x,
-            node_y,
-            node_z,
-            elem_dof_offsets,
-            elem_dof_pool,
-            elem_node_offsets,
-            elem_node_pool,
-            elem_primary_material_ids,
-            elem_type_tags,
-            elem_geom_tags,
-            elem_section_ids,
-            elem_integration_tags,
-            elem_num_int_pts,
-            elem_area,
-            elem_thickness,
-            frame2d_elem_indices,
-            frame3d_elem_indices,
-            truss_elem_indices,
-            zero_length_elem_indices,
-            two_node_link_elem_indices,
-            zero_length_section_elem_indices,
-            quad_elem_indices,
-            shell_elem_indices,
             const_element_loads,
             pattern_element_loads,
-            typed_sections_by_id,
-            typed_materials_by_id,
-            id_to_index,
-            node_count,
-            ndf,
-            ndm,
-            total_dofs,
-            u,
-            uniaxial_defs,
-            uniaxial_state_defs,
-            uniaxial_states,
-            elem_uniaxial_offsets,
-            elem_uniaxial_counts,
-            elem_uniaxial_state_ids,
-            force_basic_offsets,
-            force_basic_counts,
-            force_basic_q,
             F_const,
             F_pattern,
-            M_total,
-            M_rayleigh_total,
-            free,
-            recorders,
-            recorder_nodes_pool,
-            recorder_elements_pool,
-            recorder_dofs_pool,
-            recorder_sections_pool,
-            elem_id_to_index,
-            fiber_section_defs,
-            fiber_section_cells,
-            fiber_section_index_by_id,
-            fiber_section3d_defs,
-            fiber_section3d_cells,
-            fiber_section3d_index_by_id,
-            layered_shell_section_defs,
-            shell_cache,
             transient_output_files,
             transient_output_buffers,
             progress_path,
             1,
             1,
             progress_last_ns,
-            has_transformation_mpc,
-            mpc_slave_dof,
-            mpc_row_offsets,
-            mpc_dof_pool,
-            mpc_coeff_pool,
-            constrained,
-            do_profile,
-            t0,
-            events,
-            events_need_comma,
-            frame_assemble_stiffness,
-            frame_assemble_uniaxial,
-            frame_assemble_fiber,
-            frame_solve_nonlinear,
-            frame_nonlinear_step,
-            frame_nonlinear_iter,
-            frame_time_series_eval,
-            frame_constraints,
-            frame_recorders,
-            frame_factorize,
-            frame_transient_step,
-            frame_uniaxial_revert_all,
-            frame_uniaxial_commit_all,
-            frame3d_scratch,
-            runtime_metrics,
             step_result,
         )
     elif analysis_type_tag == AnalysisTypeTag.Staged:
@@ -1032,7 +603,9 @@ def run_case_input(
         if session:
             step_result.source = source_info
             step_result.recorder_output_path = output_path
-            step_result.model = Pointer(to=state).as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
+            step_result.model = (
+                Pointer(to=state.model).as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
+            )
             step_result.acknowledge(opened=True)
         var stage_idx = -1
         var session_stage = StageInput()
@@ -1093,11 +666,7 @@ def run_case_input(
                     u,
                     transient_state.velocity,
                     transient_state.acceleration,
-                    uniaxial_states,
-                    force_basic_q,
-                    fiber_section_defs,
-                    fiber_section3d_defs,
-                    shell_cache,
+                    state.domain.assembly,
                     frame3d_scratch,
                 ):
                     continue
@@ -1692,86 +1261,15 @@ def run_case_input(
                     linear_const_element_loads,
                 )
                 run_static_linear(
-                    typed_nodes,
-                    typed_elements,
-                    node_x,
-                    node_y,
-                    node_z,
-                    elem_dof_offsets,
-                    elem_dof_pool,
-                    elem_free_offsets,
-                    elem_free_pool,
-                    elem_node_offsets,
-                    elem_node_pool,
-                    elem_primary_material_ids,
-                    elem_type_tags,
-                    elem_geom_tags,
-                    elem_section_ids,
-                    elem_integration_tags,
-                    elem_num_int_pts,
-                    elem_area,
-                    elem_thickness,
-                    frame2d_elem_indices,
-                    frame3d_elem_indices,
-                    truss_elem_indices,
-                    zero_length_elem_indices,
-                    two_node_link_elem_indices,
-                    zero_length_section_elem_indices,
-                    quad_elem_indices,
-                    shell_elem_indices,
+                    state.model,
+                    state.domain,
+                    profile,
                     linear_const_element_loads,
                     stage_element_loads,
-                    typed_sections_by_id,
-                    typed_materials_by_id,
-                    id_to_index,
-                    elem_id_to_index,
-                    node_count,
-                    ndf,
-                    ndm,
-                    u,
                     linear_const_F,
                     stage_F,
-                    uniaxial_defs,
-                    uniaxial_state_defs,
-                    uniaxial_states,
-                    elem_uniaxial_offsets,
-                    elem_uniaxial_counts,
-                    elem_uniaxial_state_ids,
-                    force_basic_offsets,
-                    force_basic_counts,
-                    force_basic_q,
-                    fiber_section_defs,
-                    fiber_section_cells,
-                    fiber_section_index_by_id,
-                    fiber_section3d_defs,
-                    fiber_section3d_cells,
-                    fiber_section3d_index_by_id,
-                    layered_shell_section_defs,
-                    shell_cache,
                     stage_analysis,
-                    free_index,
-                    free,
                     stage_ts_index,
-                    time_series,
-                    time_series_values,
-                    time_series_times,
-                    do_profile,
-                    t0,
-                    events,
-                    events_need_comma,
-                    frame_assemble_stiffness,
-                    frame_assemble_uniaxial,
-                    frame_assemble_fiber,
-                    frame_kff_extract,
-                    frame_solve_linear,
-                    total_dofs,
-                    has_transformation_mpc,
-                    mpc_slave_dof,
-                    mpc_row_offsets,
-                    mpc_dof_pool,
-                    mpc_coeff_pool,
-                    constrained,
-                    runtime_metrics,
                 )
                 stage_final_pattern_scale = 1.0
                 if stage_ts_index >= 0:
@@ -1810,109 +1308,32 @@ def run_case_input(
                         state.penalty_sp_dofs, stage_sp_constraints, id_to_index, typed_nodes, ndf
                     )
                     var completed = run_static_nonlinear_load_control(
+                        state.model,
+                        state.domain,
+                        profile,
                         stage_analysis,
                         stage_analysis.steps,
                         stage_ts_index,
-                        time_series,
-                        time_series_values,
-                        time_series_times,
                         stage_analysis_solver_chain_pool,
-                        typed_nodes,
-                        typed_elements,
-                        node_x,
-                        node_y,
-                        node_z,
-                        elem_dof_offsets,
-                        elem_dof_pool,
-                        elem_node_offsets,
-                        elem_node_pool,
-                        elem_primary_material_ids,
-                        elem_type_tags,
-                        elem_geom_tags,
-                        elem_section_ids,
-                        elem_integration_tags,
-                        elem_num_int_pts,
-                        elem_area,
-                        elem_thickness,
                         reduced_quad_domain.beams,
-                        frame3d_elem_indices,
-                        truss_elem_indices,
-                        zero_length_elem_indices,
-                        two_node_link_elem_indices,
-                        zero_length_section_elem_indices,
                         reduced_quad_domain.elements,
-                        shell_elem_indices,
                         stage_const_element_loads,
                         stage_element_loads,
-                        typed_sections_by_id,
-                        typed_materials_by_id,
-                        id_to_index,
-                        node_count,
-                        ndf,
-                        ndm,
-                        u,
-                        uniaxial_defs,
-                        uniaxial_state_defs,
-                        uniaxial_states,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_counts,
-                        elem_uniaxial_state_ids,
-                        force_basic_offsets,
-                        force_basic_counts,
-                        force_basic_q,
-                        fiber_section_defs,
-                        fiber_section_cells,
-                        fiber_section_index_by_id,
-                        fiber_section3d_defs,
-                        fiber_section3d_cells,
-                        fiber_section3d_index_by_id,
-                        layered_shell_section_defs,
-                        shell_cache,
-                        total_dofs,
                         stage_const_F,
                         stage_F,
-                        state.prescribed_dofs,
-                        state.prescribed_values,
                         penalty_sp[0],
-                        state.penalty_mp_rows,
                         penalty_sp[1],
                         reduced_quad_domain.free,
                         reduced_quad_domain.free_index,
                         stage_recorders,
-                        recorder_nodes_pool,
-                        recorder_elements_pool,
-                        recorder_dofs_pool,
-                        recorder_sections_pool,
-                        elem_id_to_index,
                         transient_output_files,
                         transient_output_buffers,
                         progress_path,
                         stage_idx + 1,
                         len(stages),
                         progress_last_ns,
-                        do_profile,
-                        t0,
-                        events,
-                        events_need_comma,
-                        frame_assemble_stiffness,
-                        frame_assemble_uniaxial,
-                        frame_assemble_fiber,
-                        frame_kff_extract,
-                        frame_solve_nonlinear,
-                        frame_nonlinear_step,
-                        frame_nonlinear_iter,
-                        frame_uniaxial_revert_all,
-                        frame_uniaxial_commit_all,
-                        has_transformation_mpc,
-                        mpc_slave_dof,
-                        mpc_row_offsets,
-                        mpc_dof_pool,
-                        mpc_coeff_pool,
                         reduced_quad_domain.constrained,
-                        frame3d_scratch,
-                        runtime_metrics,
                         step_result,
-                        transient_state,
                         load_control_step,
                         load_control_iterations,
                         stage_plain_loads,
@@ -1959,105 +1380,28 @@ def run_case_input(
                         state.penalty_sp_dofs, stage_sp_constraints, id_to_index, typed_nodes, ndf
                     )
                     stage_final_pattern_scale = run_static_nonlinear_displacement_control(
+                        state.model,
+                        state.domain,
+                        profile,
                         stage_analysis,
                         stage_disp_steps,
                         stage_ts_index,
-                        time_series,
                         stage_analysis_targets_pool,
                         stage_analysis_solver_chain_pool,
-                        typed_nodes,
-                        typed_elements,
-                        node_x,
-                        node_y,
-                        node_z,
-                        elem_dof_offsets,
-                        elem_dof_pool,
-                        elem_node_offsets,
-                        elem_node_pool,
-                        elem_primary_material_ids,
-                        elem_type_tags,
-                        elem_geom_tags,
-                        elem_section_ids,
-                        elem_integration_tags,
-                        elem_num_int_pts,
-                        elem_area,
-                        elem_thickness,
-                        frame2d_elem_indices,
-                        frame3d_elem_indices,
-                        truss_elem_indices,
-                        zero_length_elem_indices,
-                        two_node_link_elem_indices,
-                        zero_length_section_elem_indices,
-                        quad_elem_indices,
-                        shell_elem_indices,
                         stage_const_element_loads,
                         stage_element_loads,
-                        typed_sections_by_id,
-                        typed_materials_by_id,
-                        id_to_index,
-                        node_count,
-                        ndf,
-                        ndm,
-                        u,
-                        uniaxial_defs,
-                        uniaxial_state_defs,
-                        uniaxial_states,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_counts,
-                        elem_uniaxial_state_ids,
-                        force_basic_offsets,
-                        force_basic_counts,
-                        force_basic_q,
-                        fiber_section_defs,
-                        fiber_section_cells,
-                        fiber_section_index_by_id,
-                        fiber_section3d_defs,
-                        fiber_section3d_cells,
-                        fiber_section3d_index_by_id,
-                        layered_shell_section_defs,
-                        shell_cache,
-                        total_dofs,
                         stage_const_F,
                         stage_F,
-                        constrained,
                         penalty_sp[0],
-                        state.penalty_mp_rows,
                         penalty_sp[1],
-                        free,
                         stage_recorders,
-                        recorder_nodes_pool,
-                        recorder_elements_pool,
-                        recorder_dofs_pool,
-                        recorder_sections_pool,
-                        elem_id_to_index,
                         transient_output_files,
                         transient_output_buffers,
                         progress_path,
                         stage_idx + 1,
                         len(stages),
                         progress_last_ns,
-                        do_profile,
-                        t0,
-                        events,
-                        events_need_comma,
-                        frame_assemble_stiffness,
-                        frame_assemble_uniaxial,
-                        frame_assemble_fiber,
-                        frame_kff_extract,
-                        frame_solve_nonlinear,
-                        frame_nonlinear_step,
-                        frame_nonlinear_iter,
-                        frame_uniaxial_revert_all,
-                        frame_uniaxial_commit_all,
-                        has_transformation_mpc,
-                        mpc_slave_dof,
-                        mpc_row_offsets,
-                        mpc_dof_pool,
-                        mpc_coeff_pool,
-                        frame3d_scratch,
-                        runtime_metrics,
                         step_result,
-                        transient_state,
                         committed_rayleigh=stage_rayleigh_beta_k_comm != 0.0,
                         use_domain_reference=stage.has_resume_static_path,
                     )
@@ -2070,31 +1414,21 @@ def run_case_input(
                             replay_time /= factor
                 else:
                     abort("unsupported static_nonlinear integrator: " + stage_integrator_type)
-            elif (
-                (
-                    stage_type_tag == AnalysisTypeTag.TransientLinear
-                    or (
-                        stage_type_tag == AnalysisTypeTag.TransientNonlinear
-                        and supports_linear_transient_fast_path
-                        and len(stage_analysis.supplemental.support_motions) == 0
-                        and not stage_is_penalty
-                        and len(stage_analysis.supplemental.modal_damping) == 0
-                    )
-                )
-                and not has_boundary_dynamics
-                and not has_lysmer_triangles
-                and not stage_rayleigh.has_regional_damping()
-                and uses_default_newmark(stage_analysis)
+            elif _use_linear_transient_driver(
+                stage_type_tag,
+                stage_analysis,
+                supports_linear_transient_fast_path,
+                has_boundary_dynamics,
+                has_lysmer_triangles,
+                stage_rayleigh,
             ):
-                run_transient_linear(
+                run_transient_linear[record_events=PROFILE_BUILD](
+                    state.model,
+                    state.domain,
+                    profile,
                     stage_analysis,
-                    transient_state,
                     stage_analysis.steps,
                     stage_ts_index,
-                    time_series,
-                    time_series_values,
-                    time_series_times,
-                    dampings,
                     stage_pattern_type,
                     stage_pattern_type_tag,
                     stage_uniform_excitations,
@@ -2102,90 +1436,12 @@ def run_case_input(
                     stage_rayleigh_beta_k,
                     stage_rayleigh_beta_k_init,
                     stage_rayleigh_beta_k_comm,
-                    typed_nodes,
-                    typed_elements,
-                    node_x,
-                    node_y,
-                    node_z,
-                    elem_dof_offsets,
-                    elem_dof_pool,
-                    elem_node_offsets,
-                    elem_node_pool,
-                    elem_primary_material_ids,
-                    elem_type_tags,
-                    elem_geom_tags,
-                    elem_section_ids,
-                    elem_integration_tags,
-                    elem_num_int_pts,
-                    elem_area,
-                    elem_thickness,
-                    frame2d_elem_indices,
-                    frame3d_elem_indices,
-                    truss_elem_indices,
-                    zero_length_elem_indices,
-                    two_node_link_elem_indices,
-                    zero_length_section_elem_indices,
-                    quad_elem_indices,
-                    shell_elem_indices,
                     stage_const_element_loads,
                     stage_element_loads,
-                    typed_sections_by_id,
-                    typed_materials_by_id,
-                    id_to_index,
-                    node_count,
-                    ndf,
-                    ndm,
-                    total_dofs,
-                    u,
-                    uniaxial_defs,
-                    uniaxial_state_defs,
-                    uniaxial_states,
-                    elem_uniaxial_offsets,
-                    elem_uniaxial_counts,
-                    elem_uniaxial_state_ids,
-                    force_basic_offsets,
-                    force_basic_counts,
-                    force_basic_q,
                     stage_const_F,
                     stage_F,
-                    M_total,
-                    M_rayleigh_total,
-                    free,
-                    recorders,
-                    recorder_nodes_pool,
-                    recorder_elements_pool,
-                    recorder_dofs_pool,
-                    recorder_sections_pool,
-                    elem_id_to_index,
-                    fiber_section_defs,
-                    fiber_section_cells,
-                    fiber_section_index_by_id,
-                    fiber_section3d_defs,
-                    fiber_section3d_cells,
-                    fiber_section3d_index_by_id,
-                    layered_shell_section_defs,
-                    shell_cache,
                     transient_output_files,
                     transient_output_buffers,
-                    has_transformation_mpc,
-                    mpc_slave_dof,
-                    mpc_row_offsets,
-                    mpc_dof_pool,
-                    mpc_coeff_pool,
-                    constrained,
-                    do_profile,
-                    t0,
-                    events,
-                    events_need_comma,
-                    frame_assemble_stiffness,
-                    frame_solve_linear,
-                    frame_time_series_eval,
-                    frame_constraints,
-                    frame_recorders,
-                    frame_factorize,
-                    frame_transient_step,
-                    frame_uniaxial_commit_all,
-                    runtime_metrics,
                     step_result,
                     stage_plain_loads,
                 )
@@ -2214,21 +1470,17 @@ def run_case_input(
                     state.penalty_sp_dofs, stage_sp_constraints, id_to_index, typed_nodes, ndf
                 )
                 run_transient_nonlinear(
+                    state.model,
+                    state.domain,
+                    profile,
                     stage_analysis,
-                    transient_state,
                     stage.prescribed_pressures,
                     penalty_sp[0],
-                    state.penalty_mp_rows,
                     penalty_sp[1],
                     stage_analysis.steps,
                     stage_ts_index,
-                    time_series,
-                    time_series_values,
-                    time_series_times,
                     stage_analysis_solver_chain_pool,
                     stage_rayleigh,
-                    nodal_masses,
-                    dampings,
                     stage_pattern_type,
                     stage_pattern_type_tag,
                     stage_uniform_excitations,
@@ -2236,100 +1488,16 @@ def run_case_input(
                     stage_rayleigh_beta_k,
                     stage_rayleigh_beta_k_init,
                     stage_rayleigh_beta_k_comm,
-                    typed_nodes,
-                    typed_elements,
-                    node_x,
-                    node_y,
-                    node_z,
-                    elem_dof_offsets,
-                    elem_dof_pool,
-                    elem_node_offsets,
-                    elem_node_pool,
-                    elem_primary_material_ids,
-                    elem_type_tags,
-                    elem_geom_tags,
-                    elem_section_ids,
-                    elem_integration_tags,
-                    elem_num_int_pts,
-                    elem_area,
-                    elem_thickness,
-                    frame2d_elem_indices,
-                    frame3d_elem_indices,
-                    truss_elem_indices,
-                    zero_length_elem_indices,
-                    two_node_link_elem_indices,
-                    zero_length_section_elem_indices,
-                    quad_elem_indices,
-                    shell_elem_indices,
                     stage_const_element_loads,
                     stage_element_loads,
-                    typed_sections_by_id,
-                    typed_materials_by_id,
-                    id_to_index,
-                    node_count,
-                    ndf,
-                    ndm,
-                    total_dofs,
-                    u,
-                    uniaxial_defs,
-                    uniaxial_state_defs,
-                    uniaxial_states,
-                    elem_uniaxial_offsets,
-                    elem_uniaxial_counts,
-                    elem_uniaxial_state_ids,
-                    force_basic_offsets,
-                    force_basic_counts,
-                    force_basic_q,
                     stage_const_F,
                     stage_F,
-                    M_total,
-                    M_rayleigh_total,
-                    free,
-                    recorders,
-                    recorder_nodes_pool,
-                    recorder_elements_pool,
-                    recorder_dofs_pool,
-                    recorder_sections_pool,
-                    elem_id_to_index,
-                    fiber_section_defs,
-                    fiber_section_cells,
-                    fiber_section_index_by_id,
-                    fiber_section3d_defs,
-                    fiber_section3d_cells,
-                    fiber_section3d_index_by_id,
-                    layered_shell_section_defs,
-                    shell_cache,
                     transient_output_files,
                     transient_output_buffers,
                     progress_path,
                     stage_idx + 1,
                     len(stages),
                     progress_last_ns,
-                    has_transformation_mpc,
-                    mpc_slave_dof,
-                    mpc_row_offsets,
-                    mpc_dof_pool,
-                    mpc_coeff_pool,
-                    constrained,
-                    do_profile,
-                    t0,
-                    events,
-                    events_need_comma,
-                    frame_assemble_stiffness,
-                    frame_assemble_uniaxial,
-                    frame_assemble_fiber,
-                    frame_solve_nonlinear,
-                    frame_nonlinear_step,
-                    frame_nonlinear_iter,
-                    frame_time_series_eval,
-                    frame_constraints,
-                    frame_recorders,
-                    frame_factorize,
-                    frame_transient_step,
-                    frame_uniaxial_revert_all,
-                    frame_uniaxial_commit_all,
-                    frame3d_scratch,
-                    runtime_metrics,
                     step_result,
                     stage_plain_loads,
                 )
@@ -2366,47 +1534,11 @@ def run_case_input(
                     swap(transient_output_files, static_output_files)
                     swap(transient_output_buffers, static_output_buffers)
                 var modal_values = run_modal_eigen(
+                    state.model,
+                    state.domain,
                     stage_analysis.num_modes,
-                    typed_nodes,
-                    typed_elements,
-                    typed_sections_by_id,
-                    typed_materials_by_id,
-                    id_to_index,
-                    node_count,
-                    ndf,
-                    ndm,
-                    total_dofs,
-                    u,
-                    uniaxial_defs,
-                    uniaxial_state_defs,
-                    uniaxial_states,
-                    elem_uniaxial_offsets,
-                    elem_uniaxial_counts,
-                    elem_uniaxial_state_ids,
-                    force_basic_offsets,
-                    force_basic_counts,
-                    force_basic_q,
-                    fiber_section_defs,
-                    fiber_section_cells,
-                    fiber_section_index_by_id,
-                    fiber_section3d_defs,
-                    fiber_section3d_cells,
-                    fiber_section3d_index_by_id,
-                    layered_shell_section_defs,
-                    shell_cache,
                     active_element_loads,
-                    M_total,
-                    constrained,
-                    free,
-                    has_transformation_mpc,
-                    mpc_slave_dof,
-                    mpc_row_offsets,
-                    mpc_dof_pool,
-                    mpc_coeff_pool,
                     stage_recorders,
-                    recorder_nodes_pool,
-                    recorder_dofs_pool,
-                    recorder_modes_pool,
                     transient_output_files,
                     transient_output_buffers,
                     finite_modes=replay != "" or session or stage_idx > 0 or Bool(modal_query),
@@ -2496,47 +1628,11 @@ def run_case_input(
                 replay_time = stage.load_const_time
     elif analysis_type_tag == AnalysisTypeTag.ModalEigen:
         _ = run_modal_eigen(
+            state.model,
+            state.domain,
             modal_num_modes,
-            typed_nodes,
-            typed_elements,
-            typed_sections_by_id,
-            typed_materials_by_id,
-            id_to_index,
-            node_count,
-            ndf,
-            ndm,
-            total_dofs,
-            u,
-            uniaxial_defs,
-            uniaxial_state_defs,
-            uniaxial_states,
-            elem_uniaxial_offsets,
-            elem_uniaxial_counts,
-            elem_uniaxial_state_ids,
-            force_basic_offsets,
-            force_basic_counts,
-            force_basic_q,
-            fiber_section_defs,
-            fiber_section_cells,
-            fiber_section_index_by_id,
-            fiber_section3d_defs,
-            fiber_section3d_cells,
-            fiber_section3d_index_by_id,
-            layered_shell_section_defs,
-            shell_cache,
             ActiveElementLoadState(),
-            M_total,
-            constrained,
-            free,
-            has_transformation_mpc,
-            mpc_slave_dof,
-            mpc_row_offsets,
-            mpc_dof_pool,
-            mpc_coeff_pool,
             recorders,
-            recorder_nodes_pool,
-            recorder_dofs_pool,
-            recorder_modes_pool,
             static_output_files,
             static_output_buffers,
             standard=analysis.standard_eigen,
@@ -2610,60 +1706,18 @@ def run_case_input(
         var F_int_reaction: List[Float64] = []
         var F_ext_reaction: List[Float64] = []
         if has_reaction_recorder:
+            var force_beam_column2d_scratch = ForceBeamColumn2dScratch()
+            var force_beam_column3d_scratch = Frame3dAssemblyScratch()
             F_int_reaction = assemble_internal_forces_typed_soa(
-                typed_nodes,
-                typed_elements,
-                node_x,
-                node_y,
-                node_z,
-                elem_dof_offsets,
-                elem_dof_pool,
-                elem_node_offsets,
-                elem_node_pool,
-                elem_primary_material_ids,
-                elem_type_tags,
-                elem_geom_tags,
-                elem_section_ids,
-                elem_integration_tags,
-                elem_num_int_pts,
-                elem_area,
-                elem_thickness,
+                state.model.assembly,
+                state.domain.assembly,
+                final_element_load_state,
                 frame2d_elem_indices,
-                frame3d_elem_indices,
-                truss_elem_indices,
-                zero_length_elem_indices,
-                two_node_link_elem_indices,
-                zero_length_section_elem_indices,
                 quad_elem_indices,
-                shell_elem_indices,
-                final_element_load_state.element_loads,
-                final_element_load_state.elem_load_offsets,
-                final_element_load_state.elem_load_pool,
                 1.0,
-                typed_sections_by_id,
-                typed_materials_by_id,
-                id_to_index,
-                node_count,
-                ndf,
-                ndm,
                 u,
-                uniaxial_defs,
-                uniaxial_state_defs,
-                uniaxial_states,
-                elem_uniaxial_offsets,
-                elem_uniaxial_counts,
-                elem_uniaxial_state_ids,
-                force_basic_offsets,
-                force_basic_counts,
-                force_basic_q,
-                fiber_section_defs,
-                fiber_section_cells,
-                fiber_section_index_by_id,
-                fiber_section3d_defs,
-                fiber_section3d_cells,
-                fiber_section3d_index_by_id,
-                layered_shell_section_defs,
-                shell_cache,
+                force_beam_column2d_scratch,
+                force_beam_column3d_scratch,
             )
             F_ext_reaction = final_F.copy()
         var envelope_files: List[String] = []

@@ -1,10 +1,9 @@
+from solver.assembly.context import AssemblyState
+from elements import ForceBeamColumn2dScratch
 from solver.run_case.analysis.min_unbal_disp_norm import MinUnbalDispNormState
 from solver.assembly.frame3d_scratch import Frame3dAssemblyScratch
 from json_native import JsonDocument, parse_json_native
-from sections import FiberSection2dDef, FiberSection3dDef
-from materials import UniMaterialState
 from solver.assembly import assemble_internal_forces_typed_soa
-from solver.assembly.surface_cache import SurfaceAssemblyCache
 from solver.run_case.helpers import (
     _element_basic_force_for_recorder,
     _element_deformation_for_recorder,
@@ -25,7 +24,7 @@ from solver.run_case.input_types import (
     _json_get_int,
     _json_get_string,
 )
-from solver.run_case.loader import RunCaseState
+from solver.run_case.analysis_context import AnalysisModel
 from solver.run_case.load_state import (
     add_uniform_excitation_load,
     build_active_element_load_state,
@@ -275,7 +274,7 @@ struct SessionProgress(Movable):
 
     # The staged dispatcher binds these borrows only for the duration of a
     # command. These fields are dereferenced only once bound. Model fields the drivers mutate are supplied by the caller.
-    var model: SessionBorrow[RunCaseState]
+    var model: SessionBorrow[AnalysisModel]
     var const_F: SessionBorrow[List[Float64]]
     var pattern_F: SessionBorrow[List[Float64]]
     var const_element_loads: SessionBorrow[List[ElementLoadInput]]
@@ -312,7 +311,7 @@ struct SessionProgress(Movable):
         self.eq_path_step = []
         self.eq_path_predictor = []
         self.path_reference = []
-        self.model = SessionBorrow[RunCaseState].unsafe_dangling()
+        self.model = SessionBorrow[AnalysisModel].unsafe_dangling()
         self.const_F = SessionBorrow[List[Float64]].unsafe_dangling()
         self.pattern_F = SessionBorrow[List[Float64]].unsafe_dangling()
         self.const_element_loads = SessionBorrow[List[ElementLoadInput]].unsafe_dangling()
@@ -388,7 +387,7 @@ struct SessionProgress(Movable):
     def begin(mut self, tags: List[Int], steps: Int, start_step: Int = 0):
         self.begin_command(steps, start_step, False)
         self.observed_nodes.clear()
-        ref ids = self.model[].id_to_index
+        ref ids = self.model[].assembly.id_to_index
         for tag in tags:
             var node = -1
             if tag >= 0 and tag < len(ids):
@@ -431,7 +430,7 @@ struct SessionProgress(Movable):
                 ),
             )
             return
-        var ndf = self.model[].ndf
+        var ndf = self.model[].assembly.ndf
         if self.binary_reply:
             self.reply_words.resize(2 + len(self.observed_nodes) * 3 * ndf, 0.0)
             self.reply_words[0] = Float64(self.failure_status) if self.failed else 0.0
@@ -477,11 +476,7 @@ struct SessionProgress(Movable):
         u: List[Float64],
         v: List[Float64],
         a: List[Float64],
-        mut uniaxial_states: List[UniMaterialState],
-        mut force_basic_q: List[Float64],
-        mut fiber_section_defs: List[FiberSection2dDef],
-        mut fiber_section3d_defs: List[FiberSection3dDef],
-        mut shell_cache: SurfaceAssemblyCache,
+        mut assembly_state: AssemblyState,
         mut frame3d: Frame3dAssemblyScratch,
         recorder_files: List[String],
         recorder_buffers: List[String],
@@ -541,11 +536,7 @@ struct SessionProgress(Movable):
                 u,
                 v,
                 a,
-                uniaxial_states,
-                force_basic_q,
-                fiber_section_defs,
-                fiber_section3d_defs,
-                shell_cache,
+                assembly_state,
                 frame3d,
             ):
                 continue
@@ -560,11 +551,7 @@ struct SessionProgress(Movable):
         u: List[Float64],
         v: List[Float64],
         a: List[Float64],
-        mut uniaxial_states: List[UniMaterialState],
-        mut force_basic_q: List[Float64],
-        mut fiber_section_defs: List[FiberSection2dDef],
-        mut fiber_section3d_defs: List[FiberSection3dDef],
-        mut shell_cache: SurfaceAssemblyCache,
+        mut assembly_state: AssemblyState,
         mut frame3d: Frame3dAssemblyScratch,
     ) raises -> Bool:
         var response = self.query(
@@ -574,11 +561,7 @@ struct SessionProgress(Movable):
             u,
             v,
             a,
-            uniaxial_states,
-            force_basic_q,
-            fiber_section_defs,
-            fiber_section3d_defs,
-            shell_cache,
+            assembly_state,
             frame3d,
         )
         if not response:
@@ -616,48 +599,61 @@ struct SessionProgress(Movable):
         u: List[Float64],
         v: List[Float64],
         a: List[Float64],
-        mut uniaxial_states: List[UniMaterialState],
-        mut force_basic_q: List[Float64],
-        mut fiber_section_defs: List[FiberSection2dDef],
-        mut fiber_section3d_defs: List[FiberSection3dDef],
-        mut shell_cache: SurfaceAssemblyCache,
+        mut assembly_state: AssemblyState,
         mut frame3d: Frame3dAssemblyScratch,
     ) raises -> Optional[SessionResponse]:
+        ref uniaxial_states = assembly_state.uniaxial_states
+        ref force_basic_q = assembly_state.force_basic_q
+        ref fiber_section_defs = assembly_state.fiber_section_defs
+        ref fiber_section3d_defs = assembly_state.fiber_section3d_defs
+        ref shell_cache = assembly_state.shell_cache
         var op = request.operation
         if op == "time":
             return SessionResponse(time=replay_time)
         ref model = self.model[]
         if op == "nodeEigenvector":
             var tag = request.tag
-            if tag < 0 or tag >= len(model.id_to_index) or model.id_to_index[tag] < 0:
+            if (
+                tag < 0
+                or tag >= len(model.assembly.id_to_index)
+                or model.assembly.id_to_index[tag] < 0
+            ):
                 return SessionResponse(error="unknown node")
             if request.section < 1 or request.section > len(self.modes.mode_shapes):
                 return SessionResponse(error="unknown eigenmode")
             ref mode = self.modes.mode_shapes[request.section - 1]
-            var start = model.id_to_index[tag] * model.ndf
+            var start = model.assembly.id_to_index[tag] * model.assembly.ndf
             var values: List[Float64] = []
-            for i in range(model.ndf):
+            for i in range(model.assembly.ndf):
                 values.append(mode[start + i])
             return SessionResponse(values=values^)
         if op == "node":
             var node = request.tag
-            if node < 0 or node >= len(model.id_to_index) or model.id_to_index[node] < 0:
+            if (
+                node < 0
+                or node >= len(model.assembly.id_to_index)
+                or model.assembly.id_to_index[node] < 0
+            ):
                 return SessionResponse(error="unknown node")
-            var start = model.id_to_index[node] * model.ndf
+            var start = model.assembly.id_to_index[node] * model.assembly.ndf
             var values: List[Float64] = []
-            for component in range(model.ndf):
+            for component in range(model.assembly.ndf):
                 values.append(u[start + component])
-            for component in range(model.ndf):
+            for component in range(model.assembly.ndf):
                 values.append(v[start + component])
-            for component in range(model.ndf):
+            for component in range(model.assembly.ndf):
                 values.append(a[start + component])
-            return SessionResponse(values=values^, node_dofs=model.ndf)
+            return SessionResponse(values=values^, node_dofs=model.assembly.ndf)
         if op == "element":
             var tag = request.tag
-            if tag < 0 or tag >= len(model.elem_id_to_index) or model.elem_id_to_index[tag] < 0:
+            if (
+                tag < 0
+                or tag >= len(model.assembly.elem_id_to_index)
+                or model.assembly.elem_id_to_index[tag] < 0
+            ):
                 return SessionResponse(error="unknown element")
-            var elem_index = model.elem_id_to_index[tag]
-            ref elem = model.typed_elements[elem_index]
+            var elem_index = model.assembly.elem_id_to_index[tag]
+            ref elem = model.assembly.typed_elements[elem_index]
             var kind = request.element_response
             var material_stress = request.material_stress
             var sec_no = request.section
@@ -666,68 +662,68 @@ struct SessionProgress(Movable):
                 self.const_element_loads[],
                 self.pattern_element_loads[],
                 committed_pattern_scale,
-                model.typed_elements,
-                model.elem_id_to_index,
-                model.ndm,
-                model.ndf,
+                model.assembly.typed_elements,
+                model.assembly.elem_id_to_index,
+                model.assembly.ndm,
+                model.assembly.ndf,
             )
             var values: List[Float64]
             if kind == "element_force":
                 values = _element_force_global_for_recorder(
                     elem_index,
                     elem,
-                    model.ndf,
+                    model.assembly.ndf,
                     u,
                     active_loads.element_loads,
                     active_loads.elem_load_offsets,
                     active_loads.elem_load_pool,
                     1.0,
-                    model.typed_nodes,
-                    model.typed_sections_by_id,
+                    model.assembly.typed_nodes,
+                    model.assembly.typed_sections_by_id,
                     fiber_section_defs,
-                    model.fiber_section_cells,
-                    model.fiber_section_index_by_id,
+                    model.assembly.fiber_section_cells,
+                    model.assembly.fiber_section_index_by_id,
                     fiber_section3d_defs,
-                    model.fiber_section3d_cells,
-                    model.fiber_section3d_index_by_id,
-                    model.uniaxial_defs,
-                    model.uniaxial_state_defs,
+                    model.assembly.fiber_section3d_cells,
+                    model.assembly.fiber_section3d_index_by_id,
+                    model.assembly.uniaxial_defs,
+                    model.assembly.uniaxial_state_defs,
                     uniaxial_states,
-                    model.elem_uniaxial_offsets,
-                    model.elem_uniaxial_counts,
-                    model.elem_uniaxial_state_ids,
-                    model.force_basic_offsets,
-                    model.force_basic_counts,
+                    model.assembly.elem_uniaxial_offsets,
+                    model.assembly.elem_uniaxial_counts,
+                    model.assembly.elem_uniaxial_state_ids,
+                    model.assembly.force_basic_offsets,
+                    model.assembly.force_basic_counts,
                     force_basic_q,
                     shell_cache,
-                    model.layered_shell_section_defs,
+                    model.assembly.layered_shell_section_defs,
                     frame3d,
                 )
             elif kind == "element_local_force":
                 values = _element_local_force_for_recorder(
                     elem_index,
                     elem,
-                    model.ndf,
+                    model.assembly.ndf,
                     u,
                     active_loads.element_loads,
                     active_loads.elem_load_offsets,
                     active_loads.elem_load_pool,
-                    model.typed_nodes,
-                    model.typed_sections_by_id,
+                    model.assembly.typed_nodes,
+                    model.assembly.typed_sections_by_id,
                     fiber_section_defs,
-                    model.fiber_section_cells,
-                    model.fiber_section_index_by_id,
+                    model.assembly.fiber_section_cells,
+                    model.assembly.fiber_section_index_by_id,
                     fiber_section3d_defs,
-                    model.fiber_section3d_cells,
-                    model.fiber_section3d_index_by_id,
-                    model.uniaxial_defs,
-                    model.uniaxial_state_defs,
+                    model.assembly.fiber_section3d_cells,
+                    model.assembly.fiber_section3d_index_by_id,
+                    model.assembly.uniaxial_defs,
+                    model.assembly.uniaxial_state_defs,
                     uniaxial_states,
-                    model.elem_uniaxial_offsets,
-                    model.elem_uniaxial_counts,
-                    model.elem_uniaxial_state_ids,
-                    model.force_basic_offsets,
-                    model.force_basic_counts,
+                    model.assembly.elem_uniaxial_offsets,
+                    model.assembly.elem_uniaxial_counts,
+                    model.assembly.elem_uniaxial_state_ids,
+                    model.assembly.force_basic_offsets,
+                    model.assembly.force_basic_counts,
                     force_basic_q,
                     frame3d,
                     shell_cache,
@@ -736,56 +732,56 @@ struct SessionProgress(Movable):
                 values = _element_basic_force_for_recorder(
                     elem_index,
                     elem,
-                    model.ndf,
+                    model.assembly.ndf,
                     u,
-                    model.typed_nodes,
-                    model.uniaxial_defs,
-                    model.uniaxial_state_defs,
+                    model.assembly.typed_nodes,
+                    model.assembly.uniaxial_defs,
+                    model.assembly.uniaxial_state_defs,
                     uniaxial_states,
-                    model.elem_uniaxial_offsets,
-                    model.elem_uniaxial_counts,
-                    model.elem_uniaxial_state_ids,
+                    model.assembly.elem_uniaxial_offsets,
+                    model.assembly.elem_uniaxial_counts,
+                    model.assembly.elem_uniaxial_state_ids,
                     material_stress,
                 )
             elif kind == "element_deformation":
                 values = _element_deformation_for_recorder(
                     elem_index,
                     elem,
-                    model.ndf,
+                    model.assembly.ndf,
                     u,
-                    model.typed_nodes,
-                    model.uniaxial_defs,
-                    model.uniaxial_state_defs,
+                    model.assembly.typed_nodes,
+                    model.assembly.uniaxial_defs,
+                    model.assembly.uniaxial_state_defs,
                     uniaxial_states,
-                    model.elem_uniaxial_offsets,
-                    model.elem_uniaxial_state_ids,
+                    model.assembly.elem_uniaxial_offsets,
+                    model.assembly.elem_uniaxial_state_ids,
                 )
             elif kind == "section_force" or want_defo:
                 values = _section_response_for_recorder(
                     elem_index,
                     elem,
                     sec_no,
-                    model.ndf,
+                    model.assembly.ndf,
                     u,
                     active_loads.element_loads,
                     active_loads.elem_load_offsets,
                     active_loads.elem_load_pool,
                     1.0,
-                    model.typed_nodes,
-                    model.typed_sections_by_id,
+                    model.assembly.typed_nodes,
+                    model.assembly.typed_sections_by_id,
                     fiber_section_defs,
-                    model.fiber_section_cells,
-                    model.fiber_section_index_by_id,
+                    model.assembly.fiber_section_cells,
+                    model.assembly.fiber_section_index_by_id,
                     fiber_section3d_defs,
-                    model.fiber_section3d_cells,
-                    model.fiber_section3d_index_by_id,
-                    model.uniaxial_defs,
+                    model.assembly.fiber_section3d_cells,
+                    model.assembly.fiber_section3d_index_by_id,
+                    model.assembly.uniaxial_defs,
                     uniaxial_states,
-                    model.elem_uniaxial_offsets,
-                    model.elem_uniaxial_counts,
-                    model.elem_uniaxial_state_ids,
-                    model.force_basic_offsets,
-                    model.force_basic_counts,
+                    model.assembly.elem_uniaxial_offsets,
+                    model.assembly.elem_uniaxial_counts,
+                    model.assembly.elem_uniaxial_state_ids,
+                    model.assembly.force_basic_offsets,
+                    model.assembly.force_basic_counts,
                     force_basic_q,
                     want_defo,
                     shell_cache.coupled_sections,
@@ -798,10 +794,10 @@ struct SessionProgress(Movable):
                 self.const_element_loads[],
                 self.pattern_element_loads[],
                 committed_pattern_scale,
-                model.typed_elements,
-                model.elem_id_to_index,
-                model.ndm,
-                model.ndf,
+                model.assembly.typed_elements,
+                model.assembly.elem_id_to_index,
+                model.assembly.ndm,
+                model.assembly.ndf,
             )
             var external = build_active_nodal_load(
                 self.const_F[], self.pattern_F[], committed_pattern_scale
@@ -814,7 +810,7 @@ struct SessionProgress(Movable):
                     model.time_series_values,
                     model.time_series_times,
                     model.M_total,
-                    model.ndf,
+                    model.assembly.ndf,
                     model.has_transformation_mpc,
                     model.mpc_row_offsets,
                     model.mpc_dof_pool,
@@ -823,70 +819,32 @@ struct SessionProgress(Movable):
                     shell_cache.frame_masses,
                     frame_excitation_scale=1.0,
                 )
+            var force_beam_column2d_scratch = ForceBeamColumn2dScratch()
+            var force_beam_column3d_scratch = Frame3dAssemblyScratch()
             var forces = assemble_internal_forces_typed_soa(
-                model.typed_nodes,
-                model.typed_elements,
-                model.node_x,
-                model.node_y,
-                model.node_z,
-                model.elem_dof_offsets,
-                model.elem_dof_pool,
-                model.elem_node_offsets,
-                model.elem_node_pool,
-                model.elem_primary_material_ids,
-                model.elem_type_tags,
-                model.elem_geom_tags,
-                model.elem_section_ids,
-                model.elem_integration_tags,
-                model.elem_num_int_pts,
-                model.elem_area,
-                model.elem_thickness,
-                model.frame2d_elem_indices,
-                model.frame3d_elem_indices,
-                model.truss_elem_indices,
-                model.zero_length_elem_indices,
-                model.two_node_link_elem_indices,
-                model.zero_length_section_elem_indices,
-                model.quad_elem_indices,
-                model.shell_elem_indices,
-                active_loads.element_loads,
-                active_loads.elem_load_offsets,
-                active_loads.elem_load_pool,
+                model.assembly,
+                assembly_state,
+                active_loads,
+                model.assembly.frame2d_elem_indices,
+                model.assembly.quad_elem_indices,
                 1.0,
-                model.typed_sections_by_id,
-                model.typed_materials_by_id,
-                model.id_to_index,
-                model.node_count,
-                model.ndf,
-                model.ndm,
                 u,
-                model.uniaxial_defs,
-                model.uniaxial_state_defs,
-                uniaxial_states,
-                model.elem_uniaxial_offsets,
-                model.elem_uniaxial_counts,
-                model.elem_uniaxial_state_ids,
-                model.force_basic_offsets,
-                model.force_basic_counts,
-                force_basic_q,
-                fiber_section_defs,
-                model.fiber_section_cells,
-                model.fiber_section_index_by_id,
-                fiber_section3d_defs,
-                model.fiber_section3d_cells,
-                model.fiber_section3d_index_by_id,
-                model.layered_shell_section_defs,
-                shell_cache,
+                force_beam_column2d_scratch,
+                force_beam_column3d_scratch,
             )
             for i in range(len(forces)):
                 forces[i] -= external[i]
             if op == "nodeReaction":
                 var tag = request.tag
-                if tag < 0 or tag >= len(model.id_to_index) or model.id_to_index[tag] < 0:
+                if (
+                    tag < 0
+                    or tag >= len(model.assembly.id_to_index)
+                    or model.assembly.id_to_index[tag] < 0
+                ):
                     return SessionResponse(error="unknown node")
-                var start = model.id_to_index[tag] * model.ndf
+                var start = model.assembly.id_to_index[tag] * model.assembly.ndf
                 var values: List[Float64] = []
-                for i in range(model.ndf):
+                for i in range(model.assembly.ndf):
                     values.append(forces[start + i])
                 return SessionResponse(values=values^)
             return SessionResponse(values=forces^)

@@ -1,14 +1,16 @@
+from solver.assembly.context import (
+    ActiveElementLoadState,
+    AssemblyModel,
+    AssemblyScratch,
+    AssemblyState,
+)
 from materials.uniaxial.core import uni_mat_needs_trial_rate
 from std.collections import List
 from std.math import hypot, sqrt
 from std.os import abort
 from std.time import perf_counter_ns
 
-from elements import (
-    ForceBeamColumn2dScratch,
-    truss_global_stiffness,
-    truss3d_global_stiffness,
-)
+from elements import ForceBeamColumn2dScratch
 from elements.corot_truss import CorotTrussChord, TrussVector
 from materials import (
     UniMaterialDef,
@@ -20,7 +22,6 @@ from materials import (
 from solver.assembly.frame3d_scratch import (
     Frame3dAssemblyScratch,
 )
-from solver.assembly.surface_cache import SurfaceAssemblyCache
 from solver.assembly.stiffness_internal_frame2d import (
     _assemble_frame2d_element,
     _assemble_frame2d_native_soa_indices,
@@ -58,12 +59,14 @@ from solver.assembly.stiffness_internal_surface import (
 )
 from solver.dof import node_dof_index
 from solver.profile import (
+    AnalysisProfile,
+    PROFILE_FRAME_ASSEMBLE_FIBER,
     PROFILE_FRAME_ASSEMBLE_FIBER_GEOMETRY,
     PROFILE_FRAME_ASSEMBLE_FIBER_INTERNAL_FORCE,
     PROFILE_FRAME_ASSEMBLE_FIBER_MATRIX_SCATTER,
     PROFILE_FRAME_ASSEMBLE_FIBER_SECTION_RESPONSE,
+    PROFILE_FRAME_ASSEMBLE_UNIAXIAL,
     PROFILE_FRAME_UNIAXIAL_TRIAL_UPDATE,
-    RuntimeProfileMetrics,
     _profile_metrics_note_element_timing,
 )
 from solver.run_case.helpers import (
@@ -72,18 +75,8 @@ from solver.run_case.helpers import (
     eval_zero_length_section3d,
 )
 from solver.sparse_pattern import ElementMatrixSink, NullMatrixSink
-from solver.run_case.input_types import (
-    ElementInput,
-    ElementLoadInput,
-    MaterialInput,
-    NodeInput,
-    SectionInput,
-)
 from sections import (
     FiberCell,
-    FiberSection2dDef,
-    FiberSection3dDef,
-    LayeredShellSectionDef,
     fiber_section2d_set_trial_from_offset,
 )
 from tag_types import BeamIntegrationTag, ElementTypeTag, GeomTransfTag, UniMaterialTypeTag
@@ -120,102 +113,14 @@ def _initial_fiber_section_tangent(
 
 
 def assemble_global_stiffness_typed(
-    nodes: List[NodeInput],
-    elements: List[ElementInput],
-    sections_by_id: List[SectionInput],
-    materials_by_id: List[MaterialInput],
-    id_to_index: List[Int],
-    node_count: Int,
-    ndf: Int,
-    ndm: Int,
+    assembly_model: AssemblyModel,
+    mut assembly_state: AssemblyState,
     u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
-    mut fiber_section3d_defs: List[FiberSection3dDef],
-    fiber_section3d_cells: List[FiberCell],
-    fiber_section3d_index_by_id: List[Int],
-    layered_shell_section_defs: List[LayeredShellSectionDef],
-    mut shell_cache: SurfaceAssemblyCache,
+    active_loads: ActiveElementLoadState = ActiveElementLoadState(),
+    load_scale: Float64 = 0.0,
 ) raises -> List[List[Float64]]:
-    var empty_element_loads: List[ElementLoadInput] = []
-    var empty_elem_load_offsets: List[Int] = []
-    var empty_elem_load_pool: List[Int] = []
-    return assemble_global_stiffness_typed(
-        nodes,
-        elements,
-        empty_element_loads,
-        empty_elem_load_offsets,
-        empty_elem_load_pool,
-        0.0,
-        sections_by_id,
-        materials_by_id,
-        id_to_index,
-        node_count,
-        ndf,
-        ndm,
-        u,
-        uniaxial_defs,
-        uniaxial_state_defs,
-        uniaxial_states,
-        elem_uniaxial_offsets,
-        elem_uniaxial_counts,
-        elem_uniaxial_state_ids,
-        force_basic_offsets,
-        force_basic_counts,
-        force_basic_q,
-        fiber_section_defs,
-        fiber_section_cells,
-        fiber_section_index_by_id,
-        fiber_section3d_defs,
-        fiber_section3d_cells,
-        fiber_section3d_index_by_id,
-        layered_shell_section_defs,
-        shell_cache,
-    )
-
-
-def assemble_global_stiffness_typed(
-    nodes: List[NodeInput],
-    elements: List[ElementInput],
-    element_loads: List[ElementLoadInput],
-    elem_load_offsets: List[Int],
-    elem_load_pool: List[Int],
-    load_scale: Float64,
-    sections_by_id: List[SectionInput],
-    materials_by_id: List[MaterialInput],
-    id_to_index: List[Int],
-    node_count: Int,
-    ndf: Int,
-    ndm: Int,
-    u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
-    mut fiber_section3d_defs: List[FiberSection3dDef],
-    fiber_section3d_cells: List[FiberCell],
-    fiber_section3d_index_by_id: List[Int],
-    layered_shell_section_defs: List[LayeredShellSectionDef],
-    mut shell_cache: SurfaceAssemblyCache,
-) raises -> List[List[Float64]]:
+    var node_count = assembly_model.node_count
+    var ndf = assembly_model.ndf
     var total_dofs = node_count * ndf
     var K: List[List[Float64]] = []
     for _ in range(total_dofs):
@@ -225,36 +130,11 @@ def assemble_global_stiffness_typed(
     var F_int: List[Float64] = []
     F_int.resize(total_dofs, 0.0)
     assemble_global_stiffness_and_internal[use_cached_frame3d_tangent=True](
-        nodes,
-        elements,
-        element_loads,
-        elem_load_offsets,
-        elem_load_pool,
+        assembly_model,
+        assembly_state,
+        active_loads,
         load_scale,
-        sections_by_id,
-        materials_by_id,
-        id_to_index,
-        node_count,
-        ndf,
-        ndm,
         u,
-        uniaxial_defs,
-        uniaxial_state_defs,
-        uniaxial_states,
-        elem_uniaxial_offsets,
-        elem_uniaxial_counts,
-        elem_uniaxial_state_ids,
-        force_basic_offsets,
-        force_basic_counts,
-        force_basic_q,
-        fiber_section_defs,
-        fiber_section_cells,
-        fiber_section_index_by_id,
-        fiber_section3d_defs,
-        fiber_section3d_cells,
-        fiber_section3d_index_by_id,
-        layered_shell_section_defs,
-        shell_cache,
         K,
         F_int,
     )
@@ -262,85 +142,32 @@ def assemble_global_stiffness_typed(
 
 
 def assemble_link_stiffness_typed(
-    nodes: List[NodeInput],
-    elements: List[ElementInput],
-    sections_by_id: List[SectionInput],
-    materials_by_id: List[MaterialInput],
-    id_to_index: List[Int],
-    node_count: Int,
-    ndf: Int,
-    ndm: Int,
+    assembly_model: AssemblyModel,
+    mut assembly_state: AssemblyState,
     u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
-    mut fiber_section3d_defs: List[FiberSection3dDef],
-    fiber_section3d_cells: List[FiberCell],
-    fiber_section3d_index_by_id: List[Int],
-    layered_shell_section_defs: List[LayeredShellSectionDef],
-    mut shell_cache: SurfaceAssemblyCache,
     elem_dof_offsets: List[Int],
     elem_dof_pool: List[Int],
-    mut dof_map6: List[Int],
-    mut dof_map12: List[Int],
-    mut u_elem6: List[Float64],
+    mut assembly_scratch: AssemblyScratch,
     only_rayleigh_participating: Bool,
     mut K: List[List[Float64]],
 ) raises:
+    var node_count = assembly_model.node_count
+    var ndf = assembly_model.ndf
     var total_dofs = node_count * ndf
     var F_dummy: List[Float64] = []
     F_dummy.resize(total_dofs, 0.0)
-    var empty_element_loads: List[ElementLoadInput] = []
-    var empty_elem_load_offsets: List[Int] = []
-    var empty_elem_load_pool: List[Int] = []
     var filter_mode = 1
     if only_rayleigh_participating:
         filter_mode = 2
     _assemble_global_stiffness_and_internal_filtered(
-        nodes,
-        elements,
-        empty_element_loads,
-        empty_elem_load_offsets,
-        empty_elem_load_pool,
+        assembly_model,
+        assembly_state,
+        ActiveElementLoadState(),
         0.0,
-        sections_by_id,
-        materials_by_id,
-        id_to_index,
-        node_count,
-        ndf,
-        ndm,
         u,
-        uniaxial_defs,
-        uniaxial_state_defs,
-        uniaxial_states,
-        elem_uniaxial_offsets,
-        elem_uniaxial_counts,
-        elem_uniaxial_state_ids,
-        force_basic_offsets,
-        force_basic_counts,
-        force_basic_q,
-        fiber_section_defs,
-        fiber_section_cells,
-        fiber_section_index_by_id,
-        fiber_section3d_defs,
-        fiber_section3d_cells,
-        fiber_section3d_index_by_id,
-        layered_shell_section_defs,
-        shell_cache,
         elem_dof_offsets,
         elem_dof_pool,
-        dof_map6,
-        dof_map12,
-        u_elem6,
+        assembly_scratch,
         filter_mode,
         K,
         F_dummy,
@@ -348,286 +175,13 @@ def assemble_link_stiffness_typed(
 
 
 def assemble_internal_forces_typed_soa(
-    nodes: List[NodeInput],
-    elements: List[ElementInput],
-    node_x: List[Float64],
-    node_y: List[Float64],
-    node_z: List[Float64],
-    elem_dof_offsets: List[Int],
-    elem_dof_pool: List[Int],
-    elem_node_offsets: List[Int],
-    elem_node_pool: List[Int],
-    elem_primary_material_ids: List[Int],
-    elem_type_tags: List[Int],
-    elem_geom_tags: List[Int],
-    elem_section_ids: List[Int],
-    elem_integration_tags: List[Int],
-    elem_num_int_pts: List[Int],
-    elem_area: List[Float64],
-    elem_thickness: List[Float64],
+    assembly_model: AssemblyModel,
+    mut assembly_state: AssemblyState,
+    active_loads: ActiveElementLoadState,
     frame2d_elem_indices: List[Int],
-    frame3d_elem_indices: List[Int],
-    truss_elem_indices: List[Int],
-    zero_length_elem_indices: List[Int],
-    two_node_link_elem_indices: List[Int],
-    zero_length_section_elem_indices: List[Int],
     quad_elem_indices: List[Int],
-    shell_elem_indices: List[Int],
-    sections_by_id: List[SectionInput],
-    materials_by_id: List[MaterialInput],
-    id_to_index: List[Int],
-    node_count: Int,
-    ndf: Int,
-    ndm: Int,
-    u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
-    mut fiber_section3d_defs: List[FiberSection3dDef],
-    fiber_section3d_cells: List[FiberCell],
-    fiber_section3d_index_by_id: List[Int],
-    layered_shell_section_defs: List[LayeredShellSectionDef],
-    mut shell_cache: SurfaceAssemblyCache,
-) raises -> List[Float64]:
-    var empty_element_loads: List[ElementLoadInput] = []
-    var empty_elem_load_offsets: List[Int] = []
-    var empty_elem_load_pool: List[Int] = []
-    return assemble_internal_forces_typed_soa(
-        nodes,
-        elements,
-        node_x,
-        node_y,
-        node_z,
-        elem_dof_offsets,
-        elem_dof_pool,
-        elem_node_offsets,
-        elem_node_pool,
-        elem_primary_material_ids,
-        elem_type_tags,
-        elem_geom_tags,
-        elem_section_ids,
-        elem_integration_tags,
-        elem_num_int_pts,
-        elem_area,
-        elem_thickness,
-        frame2d_elem_indices,
-        frame3d_elem_indices,
-        truss_elem_indices,
-        zero_length_elem_indices,
-        two_node_link_elem_indices,
-        zero_length_section_elem_indices,
-        quad_elem_indices,
-        shell_elem_indices,
-        empty_element_loads,
-        empty_elem_load_offsets,
-        empty_elem_load_pool,
-        0.0,
-        sections_by_id,
-        materials_by_id,
-        id_to_index,
-        node_count,
-        ndf,
-        ndm,
-        u,
-        uniaxial_defs,
-        uniaxial_state_defs,
-        uniaxial_states,
-        elem_uniaxial_offsets,
-        elem_uniaxial_counts,
-        elem_uniaxial_state_ids,
-        force_basic_offsets,
-        force_basic_counts,
-        force_basic_q,
-        fiber_section_defs,
-        fiber_section_cells,
-        fiber_section_index_by_id,
-        fiber_section3d_defs,
-        fiber_section3d_cells,
-        fiber_section3d_index_by_id,
-        layered_shell_section_defs,
-        shell_cache,
-    )
-
-
-def assemble_internal_forces_typed_soa(
-    nodes: List[NodeInput],
-    elements: List[ElementInput],
-    node_x: List[Float64],
-    node_y: List[Float64],
-    node_z: List[Float64],
-    elem_dof_offsets: List[Int],
-    elem_dof_pool: List[Int],
-    elem_node_offsets: List[Int],
-    elem_node_pool: List[Int],
-    elem_primary_material_ids: List[Int],
-    elem_type_tags: List[Int],
-    elem_geom_tags: List[Int],
-    elem_section_ids: List[Int],
-    elem_integration_tags: List[Int],
-    elem_num_int_pts: List[Int],
-    elem_area: List[Float64],
-    elem_thickness: List[Float64],
-    frame2d_elem_indices: List[Int],
-    frame3d_elem_indices: List[Int],
-    truss_elem_indices: List[Int],
-    zero_length_elem_indices: List[Int],
-    two_node_link_elem_indices: List[Int],
-    zero_length_section_elem_indices: List[Int],
-    quad_elem_indices: List[Int],
-    shell_elem_indices: List[Int],
-    element_loads: List[ElementLoadInput],
-    elem_load_offsets: List[Int],
-    elem_load_pool: List[Int],
     load_scale: Float64,
-    sections_by_id: List[SectionInput],
-    materials_by_id: List[MaterialInput],
-    id_to_index: List[Int],
-    node_count: Int,
-    ndf: Int,
-    ndm: Int,
     u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
-    mut fiber_section3d_defs: List[FiberSection3dDef],
-    fiber_section3d_cells: List[FiberCell],
-    fiber_section3d_index_by_id: List[Int],
-    layered_shell_section_defs: List[LayeredShellSectionDef],
-    mut shell_cache: SurfaceAssemblyCache,
-) raises -> List[Float64]:
-    var force_beam_column2d_scratch = ForceBeamColumn2dScratch()
-    var force_beam_column3d_scratch = Frame3dAssemblyScratch()
-    return assemble_internal_forces_typed_soa(
-        nodes,
-        elements,
-        node_x,
-        node_y,
-        node_z,
-        elem_dof_offsets,
-        elem_dof_pool,
-        elem_node_offsets,
-        elem_node_pool,
-        elem_primary_material_ids,
-        elem_type_tags,
-        elem_geom_tags,
-        elem_section_ids,
-        elem_integration_tags,
-        elem_num_int_pts,
-        elem_area,
-        elem_thickness,
-        frame2d_elem_indices,
-        frame3d_elem_indices,
-        truss_elem_indices,
-        zero_length_elem_indices,
-        two_node_link_elem_indices,
-        zero_length_section_elem_indices,
-        quad_elem_indices,
-        shell_elem_indices,
-        element_loads,
-        elem_load_offsets,
-        elem_load_pool,
-        load_scale,
-        sections_by_id,
-        materials_by_id,
-        id_to_index,
-        node_count,
-        ndf,
-        ndm,
-        u,
-        uniaxial_defs,
-        uniaxial_state_defs,
-        uniaxial_states,
-        elem_uniaxial_offsets,
-        elem_uniaxial_counts,
-        elem_uniaxial_state_ids,
-        force_basic_offsets,
-        force_basic_counts,
-        force_basic_q,
-        fiber_section_defs,
-        fiber_section_cells,
-        fiber_section_index_by_id,
-        fiber_section3d_defs,
-        fiber_section3d_cells,
-        fiber_section3d_index_by_id,
-        layered_shell_section_defs,
-        shell_cache,
-        force_beam_column2d_scratch,
-        force_beam_column3d_scratch,
-    )
-
-
-def assemble_internal_forces_typed_soa(
-    nodes: List[NodeInput],
-    elements: List[ElementInput],
-    node_x: List[Float64],
-    node_y: List[Float64],
-    node_z: List[Float64],
-    elem_dof_offsets: List[Int],
-    elem_dof_pool: List[Int],
-    elem_node_offsets: List[Int],
-    elem_node_pool: List[Int],
-    elem_primary_material_ids: List[Int],
-    elem_type_tags: List[Int],
-    elem_geom_tags: List[Int],
-    elem_section_ids: List[Int],
-    elem_integration_tags: List[Int],
-    elem_num_int_pts: List[Int],
-    elem_area: List[Float64],
-    elem_thickness: List[Float64],
-    frame2d_elem_indices: List[Int],
-    frame3d_elem_indices: List[Int],
-    truss_elem_indices: List[Int],
-    zero_length_elem_indices: List[Int],
-    two_node_link_elem_indices: List[Int],
-    zero_length_section_elem_indices: List[Int],
-    quad_elem_indices: List[Int],
-    shell_elem_indices: List[Int],
-    element_loads: List[ElementLoadInput],
-    elem_load_offsets: List[Int],
-    elem_load_pool: List[Int],
-    load_scale: Float64,
-    sections_by_id: List[SectionInput],
-    materials_by_id: List[MaterialInput],
-    id_to_index: List[Int],
-    node_count: Int,
-    ndf: Int,
-    ndm: Int,
-    u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
-    mut fiber_section3d_defs: List[FiberSection3dDef],
-    fiber_section3d_cells: List[FiberCell],
-    fiber_section3d_index_by_id: List[Int],
-    layered_shell_section_defs: List[LayeredShellSectionDef],
-    mut shell_cache: SurfaceAssemblyCache,
     mut force_beam_column2d_scratch: ForceBeamColumn2dScratch,
     mut force_beam_column3d_scratch: Frame3dAssemblyScratch,
     v: List[Float64] = List[Float64](),
@@ -636,194 +190,53 @@ def assemble_internal_forces_typed_soa(
     material_domain_step: Optional[Float64] = None,
     update_bearing: Bool = True,
 ) raises -> List[Float64]:
+    ref elem_dof_offsets = assembly_model.elem_dof_offsets
+    ref elem_dof_pool = assembly_model.elem_dof_pool
+    var node_count = assembly_model.node_count
+    var ndf = assembly_model.ndf
     var total_dofs = node_count * ndf
     # No tangent is needed here, so element matrices go to a sink that drops
     # them. The sink ignores the free-equation map; the DOF map stands in for it.
     var matrix_sink = NullMatrixSink()
     var F_int: List[Float64] = []
     F_int.resize(total_dofs, 0.0)
-    var dof_map6: List[Int] = []
-    var dof_map12: List[Int] = []
-    var u_elem6: List[Float64] = []
-    var profile_events = String()
-    var profile_events_need_comma = False
-    var runtime_metrics = RuntimeProfileMetrics()
+    var assembly_scratch = AssemblyScratch()
+    var profile = AnalysisProfile()
     assemble_global_stiffness_and_internal_native_soa(
-        nodes,
-        elements,
-        node_x,
-        node_y,
-        node_z,
+        assembly_model,
+        assembly_state,
+        profile,
+        active_loads,
         elem_dof_offsets,
         elem_dof_pool,
-        elem_dof_offsets,
-        elem_dof_pool,
-        elem_node_offsets,
-        elem_node_pool,
-        elem_primary_material_ids,
-        elem_type_tags,
-        elem_geom_tags,
-        elem_section_ids,
-        elem_integration_tags,
-        elem_num_int_pts,
-        elem_area,
-        elem_thickness,
         frame2d_elem_indices,
-        frame3d_elem_indices,
-        truss_elem_indices,
-        zero_length_elem_indices,
-        two_node_link_elem_indices,
-        zero_length_section_elem_indices,
         quad_elem_indices,
-        shell_elem_indices,
-        element_loads,
-        elem_load_offsets,
-        elem_load_pool,
         load_scale,
-        sections_by_id,
-        materials_by_id,
-        id_to_index,
-        node_count,
-        ndf,
-        ndm,
         u,
-        uniaxial_defs,
-        uniaxial_state_defs,
-        uniaxial_states,
-        elem_uniaxial_offsets,
-        elem_uniaxial_counts,
-        elem_uniaxial_state_ids,
-        force_basic_offsets,
-        force_basic_counts,
-        force_basic_q,
-        fiber_section_defs,
-        fiber_section_cells,
-        fiber_section_index_by_id,
-        fiber_section3d_defs,
-        fiber_section3d_cells,
-        fiber_section3d_index_by_id,
-        layered_shell_section_defs,
-        shell_cache,
         force_beam_column2d_scratch,
         force_beam_column3d_scratch,
-        dof_map6,
-        dof_map12,
-        u_elem6,
+        assembly_scratch,
         matrix_sink,
         F_int,
-        False,
-        0,
-        profile_events,
-        profile_events_need_comma,
-        0,
-        0,
-        runtime_metrics,
         v,
         dt,
         domain_time=domain_time,
         material_domain_step=material_domain_step,
         update_bearing=update_bearing,
+        record_events=False,
     )
     return F_int^
 
 
 def assemble_internal_forces_typed(
-    nodes: List[NodeInput],
-    elements: List[ElementInput],
-    sections_by_id: List[SectionInput],
-    materials_by_id: List[MaterialInput],
-    id_to_index: List[Int],
-    node_count: Int,
-    ndf: Int,
-    ndm: Int,
+    assembly_model: AssemblyModel,
+    mut assembly_state: AssemblyState,
     u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
-    mut fiber_section3d_defs: List[FiberSection3dDef],
-    fiber_section3d_cells: List[FiberCell],
-    fiber_section3d_index_by_id: List[Int],
-    layered_shell_section_defs: List[LayeredShellSectionDef],
-    mut shell_cache: SurfaceAssemblyCache,
+    active_loads: ActiveElementLoadState = ActiveElementLoadState(),
+    load_scale: Float64 = 0.0,
 ) raises -> List[Float64]:
-    var empty_element_loads: List[ElementLoadInput] = []
-    var empty_elem_load_offsets: List[Int] = []
-    var empty_elem_load_pool: List[Int] = []
-    return assemble_internal_forces_typed(
-        nodes,
-        elements,
-        empty_element_loads,
-        empty_elem_load_offsets,
-        empty_elem_load_pool,
-        0.0,
-        sections_by_id,
-        materials_by_id,
-        id_to_index,
-        node_count,
-        ndf,
-        ndm,
-        u,
-        uniaxial_defs,
-        uniaxial_state_defs,
-        uniaxial_states,
-        elem_uniaxial_offsets,
-        elem_uniaxial_counts,
-        elem_uniaxial_state_ids,
-        force_basic_offsets,
-        force_basic_counts,
-        force_basic_q,
-        fiber_section_defs,
-        fiber_section_cells,
-        fiber_section_index_by_id,
-        fiber_section3d_defs,
-        fiber_section3d_cells,
-        fiber_section3d_index_by_id,
-        layered_shell_section_defs,
-        shell_cache,
-    )
-
-
-def assemble_internal_forces_typed(
-    nodes: List[NodeInput],
-    elements: List[ElementInput],
-    element_loads: List[ElementLoadInput],
-    elem_load_offsets: List[Int],
-    elem_load_pool: List[Int],
-    load_scale: Float64,
-    sections_by_id: List[SectionInput],
-    materials_by_id: List[MaterialInput],
-    id_to_index: List[Int],
-    node_count: Int,
-    ndf: Int,
-    ndm: Int,
-    u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
-    mut fiber_section3d_defs: List[FiberSection3dDef],
-    fiber_section3d_cells: List[FiberCell],
-    fiber_section3d_index_by_id: List[Int],
-    layered_shell_section_defs: List[LayeredShellSectionDef],
-    mut shell_cache: SurfaceAssemblyCache,
-) raises -> List[Float64]:
+    var node_count = assembly_model.node_count
+    var ndf = assembly_model.ndf
     var total_dofs = node_count * ndf
     var K_dummy: List[List[Float64]] = []
     for _ in range(total_dofs):
@@ -833,36 +246,11 @@ def assemble_internal_forces_typed(
     var F_int: List[Float64] = []
     F_int.resize(total_dofs, 0.0)
     assemble_global_stiffness_and_internal(
-        nodes,
-        elements,
-        element_loads,
-        elem_load_offsets,
-        elem_load_pool,
+        assembly_model,
+        assembly_state,
+        active_loads,
         load_scale,
-        sections_by_id,
-        materials_by_id,
-        id_to_index,
-        node_count,
-        ndf,
-        ndm,
         u,
-        uniaxial_defs,
-        uniaxial_state_defs,
-        uniaxial_states,
-        elem_uniaxial_offsets,
-        elem_uniaxial_counts,
-        elem_uniaxial_state_ids,
-        force_basic_offsets,
-        force_basic_counts,
-        force_basic_q,
-        fiber_section_defs,
-        fiber_section_cells,
-        fiber_section_index_by_id,
-        fiber_section3d_defs,
-        fiber_section3d_cells,
-        fiber_section3d_index_by_id,
-        layered_shell_section_defs,
-        shell_cache,
         K_dummy,
         F_int,
     )
@@ -870,181 +258,18 @@ def assemble_internal_forces_typed(
 
 
 def assemble_global_stiffness_typed_soa(
-    nodes: List[NodeInput],
-    elements: List[ElementInput],
-    node_x: List[Float64],
-    node_y: List[Float64],
-    node_z: List[Float64],
-    elem_dof_offsets: List[Int],
-    elem_dof_pool: List[Int],
-    elem_node_offsets: List[Int],
-    elem_node_pool: List[Int],
-    elem_primary_material_ids: List[Int],
-    elem_type_tags: List[Int],
-    elem_geom_tags: List[Int],
-    elem_section_ids: List[Int],
-    elem_integration_tags: List[Int],
-    elem_num_int_pts: List[Int],
-    elem_area: List[Float64],
-    elem_thickness: List[Float64],
+    assembly_model: AssemblyModel,
+    mut assembly_state: AssemblyState,
     frame2d_elem_indices: List[Int],
-    frame3d_elem_indices: List[Int],
-    truss_elem_indices: List[Int],
-    zero_length_elem_indices: List[Int],
-    two_node_link_elem_indices: List[Int],
-    zero_length_section_elem_indices: List[Int],
     quad_elem_indices: List[Int],
-    shell_elem_indices: List[Int],
-    element_loads: List[ElementLoadInput],
-    elem_load_offsets: List[Int],
-    elem_load_pool: List[Int],
-    load_scale: Float64,
-    sections_by_id: List[SectionInput],
-    materials_by_id: List[MaterialInput],
-    id_to_index: List[Int],
-    node_count: Int,
-    ndf: Int,
-    ndm: Int,
     u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
-    mut fiber_section3d_defs: List[FiberSection3dDef],
-    fiber_section3d_cells: List[FiberCell],
-    fiber_section3d_index_by_id: List[Int],
-    layered_shell_section_defs: List[LayeredShellSectionDef],
-    mut shell_cache: SurfaceAssemblyCache,
+    active_loads: ActiveElementLoadState = ActiveElementLoadState(),
+    load_scale: Float64 = 0.0,
 ) raises -> List[List[Float64]]:
+    var node_count = assembly_model.node_count
+    var ndf = assembly_model.ndf
     var force_beam_column2d_scratch = ForceBeamColumn2dScratch()
     var force_beam_column3d_scratch = Frame3dAssemblyScratch()
-    var runtime_metrics = RuntimeProfileMetrics()
-    return assemble_global_stiffness_typed_soa(
-        nodes,
-        elements,
-        node_x,
-        node_y,
-        node_z,
-        elem_dof_offsets,
-        elem_dof_pool,
-        elem_node_offsets,
-        elem_node_pool,
-        elem_primary_material_ids,
-        elem_type_tags,
-        elem_geom_tags,
-        elem_section_ids,
-        elem_integration_tags,
-        elem_num_int_pts,
-        elem_area,
-        elem_thickness,
-        frame2d_elem_indices,
-        frame3d_elem_indices,
-        truss_elem_indices,
-        zero_length_elem_indices,
-        two_node_link_elem_indices,
-        zero_length_section_elem_indices,
-        quad_elem_indices,
-        shell_elem_indices,
-        element_loads,
-        elem_load_offsets,
-        elem_load_pool,
-        load_scale,
-        sections_by_id,
-        materials_by_id,
-        id_to_index,
-        node_count,
-        ndf,
-        ndm,
-        u,
-        uniaxial_defs,
-        uniaxial_state_defs,
-        uniaxial_states,
-        elem_uniaxial_offsets,
-        elem_uniaxial_counts,
-        elem_uniaxial_state_ids,
-        force_basic_offsets,
-        force_basic_counts,
-        force_basic_q,
-        fiber_section_defs,
-        fiber_section_cells,
-        fiber_section_index_by_id,
-        fiber_section3d_defs,
-        fiber_section3d_cells,
-        fiber_section3d_index_by_id,
-        layered_shell_section_defs,
-        shell_cache,
-        force_beam_column2d_scratch,
-        force_beam_column3d_scratch,
-        runtime_metrics,
-    )
-
-
-def assemble_global_stiffness_typed_soa(
-    nodes: List[NodeInput],
-    elements: List[ElementInput],
-    node_x: List[Float64],
-    node_y: List[Float64],
-    node_z: List[Float64],
-    elem_dof_offsets: List[Int],
-    elem_dof_pool: List[Int],
-    elem_node_offsets: List[Int],
-    elem_node_pool: List[Int],
-    elem_primary_material_ids: List[Int],
-    elem_type_tags: List[Int],
-    elem_geom_tags: List[Int],
-    elem_section_ids: List[Int],
-    elem_integration_tags: List[Int],
-    elem_num_int_pts: List[Int],
-    elem_area: List[Float64],
-    elem_thickness: List[Float64],
-    frame2d_elem_indices: List[Int],
-    frame3d_elem_indices: List[Int],
-    truss_elem_indices: List[Int],
-    zero_length_elem_indices: List[Int],
-    two_node_link_elem_indices: List[Int],
-    zero_length_section_elem_indices: List[Int],
-    quad_elem_indices: List[Int],
-    shell_elem_indices: List[Int],
-    element_loads: List[ElementLoadInput],
-    elem_load_offsets: List[Int],
-    elem_load_pool: List[Int],
-    load_scale: Float64,
-    sections_by_id: List[SectionInput],
-    materials_by_id: List[MaterialInput],
-    id_to_index: List[Int],
-    node_count: Int,
-    ndf: Int,
-    ndm: Int,
-    u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
-    mut fiber_section3d_defs: List[FiberSection3dDef],
-    fiber_section3d_cells: List[FiberCell],
-    fiber_section3d_index_by_id: List[Int],
-    layered_shell_section_defs: List[LayeredShellSectionDef],
-    mut shell_cache: SurfaceAssemblyCache,
-    mut force_beam_column2d_scratch: ForceBeamColumn2dScratch,
-    mut force_beam_column3d_scratch: Frame3dAssemblyScratch,
-    mut runtime_metrics: RuntimeProfileMetrics,
-) raises -> List[List[Float64]]:
     var total_dofs = node_count * ndf
     var K: List[List[Float64]] = []
     for _ in range(total_dofs):
@@ -1053,387 +278,120 @@ def assemble_global_stiffness_typed_soa(
         K.append(row^)
     var F_int_dummy: List[Float64] = []
     F_int_dummy.resize(total_dofs, 0.0)
-    var dof_map6: List[Int] = []
-    var dof_map12: List[Int] = []
-    var u_elem6: List[Float64] = []
-    var profile_events = String()
-    var profile_events_need_comma = False
+    var assembly_scratch = AssemblyScratch()
+    var profile = AnalysisProfile()
     assemble_global_stiffness_and_internal_soa(
-        nodes,
-        elements,
-        node_x,
-        node_y,
-        node_z,
-        elem_dof_offsets,
-        elem_dof_pool,
-        elem_node_offsets,
-        elem_node_pool,
-        elem_primary_material_ids,
-        elem_type_tags,
-        elem_geom_tags,
-        elem_section_ids,
-        elem_integration_tags,
-        elem_num_int_pts,
-        elem_area,
-        elem_thickness,
+        assembly_model,
+        assembly_state,
+        profile,
+        active_loads,
         frame2d_elem_indices,
-        frame3d_elem_indices,
-        truss_elem_indices,
-        zero_length_elem_indices,
-        two_node_link_elem_indices,
-        zero_length_section_elem_indices,
         quad_elem_indices,
-        shell_elem_indices,
-        element_loads,
-        elem_load_offsets,
-        elem_load_pool,
         load_scale,
-        sections_by_id,
-        materials_by_id,
-        id_to_index,
-        node_count,
-        ndf,
-        ndm,
         u,
-        uniaxial_defs,
-        uniaxial_state_defs,
-        uniaxial_states,
-        elem_uniaxial_offsets,
-        elem_uniaxial_counts,
-        elem_uniaxial_state_ids,
-        force_basic_offsets,
-        force_basic_counts,
-        force_basic_q,
-        fiber_section_defs,
-        fiber_section_cells,
-        fiber_section_index_by_id,
-        fiber_section3d_defs,
-        fiber_section3d_cells,
-        fiber_section3d_index_by_id,
-        layered_shell_section_defs,
-        shell_cache,
         force_beam_column2d_scratch,
         force_beam_column3d_scratch,
-        dof_map6,
-        dof_map12,
-        u_elem6,
+        assembly_scratch,
         K,
         F_int_dummy,
-        False,
-        0,
-        profile_events,
-        profile_events_need_comma,
-        0,
-        0,
-        runtime_metrics,
+        record_events=False,
     )
     return K^
 
 
 def assemble_global_stiffness_and_internal_soa(
-    nodes: List[NodeInput],
-    elements: List[ElementInput],
-    node_x: List[Float64],
-    node_y: List[Float64],
-    node_z: List[Float64],
-    elem_dof_offsets: List[Int],
-    elem_dof_pool: List[Int],
-    elem_node_offsets: List[Int],
-    elem_node_pool: List[Int],
-    elem_primary_material_ids: List[Int],
-    elem_type_tags: List[Int],
-    elem_geom_tags: List[Int],
-    elem_section_ids: List[Int],
-    elem_integration_tags: List[Int],
-    elem_num_int_pts: List[Int],
-    elem_area: List[Float64],
-    elem_thickness: List[Float64],
+    assembly_model: AssemblyModel,
+    mut assembly_state: AssemblyState,
+    mut profile: AnalysisProfile,
+    active_loads: ActiveElementLoadState,
     frame2d_elem_indices: List[Int],
-    frame3d_elem_indices: List[Int],
-    truss_elem_indices: List[Int],
-    zero_length_elem_indices: List[Int],
-    two_node_link_elem_indices: List[Int],
-    zero_length_section_elem_indices: List[Int],
     quad_elem_indices: List[Int],
-    shell_elem_indices: List[Int],
-    element_loads: List[ElementLoadInput],
-    elem_load_offsets: List[Int],
-    elem_load_pool: List[Int],
     load_scale: Float64,
-    sections_by_id: List[SectionInput],
-    materials_by_id: List[MaterialInput],
-    id_to_index: List[Int],
-    node_count: Int,
-    ndf: Int,
-    ndm: Int,
     u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
-    mut fiber_section3d_defs: List[FiberSection3dDef],
-    fiber_section3d_cells: List[FiberCell],
-    fiber_section3d_index_by_id: List[Int],
-    layered_shell_section_defs: List[LayeredShellSectionDef],
-    mut shell_cache: SurfaceAssemblyCache,
-    mut dof_map6: List[Int],
-    mut dof_map12: List[Int],
-    mut u_elem6: List[Float64],
-    mut K: List[List[Float64]],
-    mut F_int: List[Float64],
-    do_profile: Bool,
-    t0: Int,
-    mut events: String,
-    mut events_need_comma: Bool,
-    frame_assemble_uniaxial: Int,
-    frame_assemble_fiber: Int,
-) raises:
-    var force_beam_column2d_scratch = ForceBeamColumn2dScratch()
-    var force_beam_column3d_scratch = Frame3dAssemblyScratch()
-    var runtime_metrics = RuntimeProfileMetrics()
-    assemble_global_stiffness_and_internal_soa(
-        nodes,
-        elements,
-        node_x,
-        node_y,
-        node_z,
-        elem_dof_offsets,
-        elem_dof_pool,
-        elem_node_offsets,
-        elem_node_pool,
-        elem_primary_material_ids,
-        elem_type_tags,
-        elem_geom_tags,
-        elem_section_ids,
-        elem_integration_tags,
-        elem_num_int_pts,
-        elem_area,
-        elem_thickness,
-        frame2d_elem_indices,
-        frame3d_elem_indices,
-        truss_elem_indices,
-        zero_length_elem_indices,
-        two_node_link_elem_indices,
-        zero_length_section_elem_indices,
-        quad_elem_indices,
-        shell_elem_indices,
-        element_loads,
-        elem_load_offsets,
-        elem_load_pool,
-        load_scale,
-        sections_by_id,
-        materials_by_id,
-        id_to_index,
-        node_count,
-        ndf,
-        ndm,
-        u,
-        uniaxial_defs,
-        uniaxial_state_defs,
-        uniaxial_states,
-        elem_uniaxial_offsets,
-        elem_uniaxial_counts,
-        elem_uniaxial_state_ids,
-        force_basic_offsets,
-        force_basic_counts,
-        force_basic_q,
-        fiber_section_defs,
-        fiber_section_cells,
-        fiber_section_index_by_id,
-        fiber_section3d_defs,
-        fiber_section3d_cells,
-        fiber_section3d_index_by_id,
-        layered_shell_section_defs,
-        shell_cache,
-        force_beam_column2d_scratch,
-        force_beam_column3d_scratch,
-        dof_map6,
-        dof_map12,
-        u_elem6,
-        K,
-        F_int,
-        do_profile,
-        t0,
-        events,
-        events_need_comma,
-        frame_assemble_uniaxial,
-        frame_assemble_fiber,
-        runtime_metrics,
-    )
-
-
-def assemble_global_stiffness_and_internal_soa(
-    nodes: List[NodeInput],
-    elements: List[ElementInput],
-    node_x: List[Float64],
-    node_y: List[Float64],
-    node_z: List[Float64],
-    elem_dof_offsets: List[Int],
-    elem_dof_pool: List[Int],
-    elem_node_offsets: List[Int],
-    elem_node_pool: List[Int],
-    elem_primary_material_ids: List[Int],
-    elem_type_tags: List[Int],
-    elem_geom_tags: List[Int],
-    elem_section_ids: List[Int],
-    elem_integration_tags: List[Int],
-    elem_num_int_pts: List[Int],
-    elem_area: List[Float64],
-    elem_thickness: List[Float64],
-    frame2d_elem_indices: List[Int],
-    frame3d_elem_indices: List[Int],
-    truss_elem_indices: List[Int],
-    zero_length_elem_indices: List[Int],
-    two_node_link_elem_indices: List[Int],
-    zero_length_section_elem_indices: List[Int],
-    quad_elem_indices: List[Int],
-    shell_elem_indices: List[Int],
-    element_loads: List[ElementLoadInput],
-    elem_load_offsets: List[Int],
-    elem_load_pool: List[Int],
-    load_scale: Float64,
-    sections_by_id: List[SectionInput],
-    materials_by_id: List[MaterialInput],
-    id_to_index: List[Int],
-    node_count: Int,
-    ndf: Int,
-    ndm: Int,
-    u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
-    mut fiber_section3d_defs: List[FiberSection3dDef],
-    fiber_section3d_cells: List[FiberCell],
-    fiber_section3d_index_by_id: List[Int],
-    layered_shell_section_defs: List[LayeredShellSectionDef],
-    mut shell_cache: SurfaceAssemblyCache,
     mut force_beam_column2d_scratch: ForceBeamColumn2dScratch,
     mut force_beam_column3d_scratch: Frame3dAssemblyScratch,
-    mut dof_map6: List[Int],
-    mut dof_map12: List[Int],
-    mut u_elem6: List[Float64],
+    mut assembly_scratch: AssemblyScratch,
     mut K: List[List[Float64]],
     mut F_int: List[Float64],
-    do_profile: Bool,
-    t0: Int,
-    mut events: String,
-    mut events_need_comma: Bool,
-    frame_assemble_uniaxial: Int,
-    frame_assemble_fiber: Int,
-    mut runtime_metrics: RuntimeProfileMetrics,
+    record_events: Bool = True,
 ) raises:
+    ref nodes = assembly_model.typed_nodes
+    ref elements = assembly_model.typed_elements
+    ref node_x = assembly_model.node_x
+    ref node_y = assembly_model.node_y
+    ref node_z = assembly_model.node_z
+    ref elem_dof_offsets = assembly_model.elem_dof_offsets
+    ref elem_dof_pool = assembly_model.elem_dof_pool
+    ref elem_node_offsets = assembly_model.elem_node_offsets
+    ref elem_node_pool = assembly_model.elem_node_pool
+    ref elem_section_ids = assembly_model.elem_section_ids
+    ref elem_area = assembly_model.elem_area
+    ref truss_elem_indices = assembly_model.truss_elem_indices
+    ref zero_length_elem_indices = assembly_model.zero_length_elem_indices
+    ref two_node_link_elem_indices = assembly_model.two_node_link_elem_indices
+    ref zero_length_section_elem_indices = assembly_model.zero_length_section_elem_indices
+    ref element_loads = active_loads.element_loads
+    ref elem_load_offsets = active_loads.elem_load_offsets
+    ref elem_load_pool = active_loads.elem_load_pool
+    ref sections_by_id = assembly_model.typed_sections_by_id
+    var ndf = assembly_model.ndf
+    var ndm = assembly_model.ndm
+    ref uniaxial_defs = assembly_model.uniaxial_defs
+    ref uniaxial_state_defs = assembly_model.uniaxial_state_defs
+    ref uniaxial_states = assembly_state.uniaxial_states
+    ref elem_uniaxial_offsets = assembly_model.elem_uniaxial_offsets
+    ref elem_uniaxial_counts = assembly_model.elem_uniaxial_counts
+    ref elem_uniaxial_state_ids = assembly_model.elem_uniaxial_state_ids
+    ref fiber_section_defs = assembly_state.fiber_section_defs
+    ref fiber_section_index_by_id = assembly_model.fiber_section_index_by_id
+    ref fiber_section3d_defs = assembly_state.fiber_section3d_defs
+    ref fiber_section3d_index_by_id = assembly_model.fiber_section3d_index_by_id
+    ref shell_cache = assembly_state.shell_cache
+    var do_profile = record_events and profile.enabled
+    var t0 = profile.t0
+    ref events = profile.events
+    ref events_need_comma = profile.events_need_comma
+    var frame_assemble_uniaxial = PROFILE_FRAME_ASSEMBLE_UNIAXIAL
+    var frame_assemble_fiber = PROFILE_FRAME_ASSEMBLE_FIBER
+    ref runtime_metrics = profile.metrics
     _zero_matrix(K)
     _zero_vector(F_int)
 
-    if len(dof_map6) != 6:
-        dof_map6.resize(6, 0)
-    if len(dof_map12) != 12:
-        dof_map12.resize(12, 0)
-    if len(u_elem6) != 6:
-        u_elem6.resize(6, 0.0)
+    if len(assembly_scratch.dof_map6) != 6:
+        assembly_scratch.dof_map6.resize(6, 0)
+    if len(assembly_scratch.dof_map12) != 12:
+        assembly_scratch.dof_map12.resize(12, 0)
+    if len(assembly_scratch.u_elem6) != 6:
+        assembly_scratch.u_elem6.resize(6, 0.0)
 
     _assemble_frame2d_soa_indices(
+        assembly_model,
+        assembly_state,
+        profile,
+        active_loads,
         frame2d_elem_indices,
-        node_x,
-        node_y,
-        elem_dof_offsets,
-        elem_dof_pool,
-        elem_node_offsets,
-        elem_node_pool,
-        elem_type_tags,
-        elem_geom_tags,
-        elem_section_ids,
-        elem_integration_tags,
-        elem_num_int_pts,
-        element_loads,
-        elem_load_offsets,
-        elem_load_pool,
         load_scale,
-        sections_by_id,
         u,
-        uniaxial_defs,
-        uniaxial_states,
-        elem_uniaxial_offsets,
-        elem_uniaxial_counts,
-        elem_uniaxial_state_ids,
-        force_basic_offsets,
-        force_basic_counts,
-        force_basic_q,
-        fiber_section_defs,
-        fiber_section_cells,
-        fiber_section_index_by_id,
         force_beam_column2d_scratch,
-        dof_map6,
-        u_elem6,
+        assembly_scratch.dof_map6,
+        assembly_scratch.u_elem6,
         K,
         F_int,
-        do_profile,
-        t0,
-        events,
-        events_need_comma,
-        frame_assemble_fiber,
-        runtime_metrics,
+        record_events=record_events,
     )
 
     _assemble_frame3d_soa_indices(
-        frame3d_elem_indices,
-        elements,
-        node_x,
-        node_y,
-        node_z,
-        elem_dof_offsets,
-        elem_dof_pool,
-        elem_node_offsets,
-        elem_node_pool,
-        elem_type_tags,
-        elem_geom_tags,
-        elem_section_ids,
-        elem_integration_tags,
-        elem_num_int_pts,
-        element_loads,
-        elem_load_offsets,
-        elem_load_pool,
+        assembly_model,
+        assembly_state,
+        profile,
+        active_loads,
         load_scale,
-        sections_by_id,
         u,
-        uniaxial_defs,
-        uniaxial_states,
-        elem_uniaxial_offsets,
-        elem_uniaxial_counts,
-        elem_uniaxial_state_ids,
-        force_basic_offsets,
-        force_basic_counts,
-        force_basic_q,
-        fiber_section3d_defs,
-        fiber_section3d_cells,
-        fiber_section3d_index_by_id,
         force_beam_column3d_scratch,
-        dof_map12,
+        assembly_scratch.dof_map12,
         K,
         F_int,
-        do_profile,
-        t0,
-        events,
-        events_need_comma,
-        frame_assemble_fiber,
-        runtime_metrics,
+        record_events=record_events,
     )
 
     for idx in range(len(truss_elem_indices)):
@@ -1995,26 +953,13 @@ def assemble_global_stiffness_and_internal_soa(
 
     shell_cache.apply_up_self_weight(element_loads, elem_load_offsets, elem_load_pool)
     _assemble_surface_soa_indices(
-        elements,
+        assembly_model,
+        assembly_state,
+        profile,
         quad_elem_indices,
-        shell_elem_indices,
-        node_x,
-        node_y,
-        elem_dof_offsets,
-        elem_dof_pool,
-        elem_node_offsets,
-        elem_node_pool,
-        elem_primary_material_ids,
-        shell_cache,
-        elem_thickness,
-        materials_by_id,
-        layered_shell_section_defs,
-        uniaxial_defs,
-        uniaxial_states,
         u,
         K,
         F_int,
-        runtime_metrics,
     )
 
 
@@ -2100,75 +1045,21 @@ def _assemble_corot_truss(
 def assemble_global_stiffness_and_internal_native_soa[
     S: ElementMatrixSink
 ](
-    nodes: List[NodeInput],
-    elements: List[ElementInput],
-    node_x: List[Float64],
-    node_y: List[Float64],
-    node_z: List[Float64],
-    elem_dof_offsets: List[Int],
-    elem_dof_pool: List[Int],
+    assembly_model: AssemblyModel,
+    mut assembly_state: AssemblyState,
+    mut profile: AnalysisProfile,
+    active_loads: ActiveElementLoadState,
     elem_free_offsets: List[Int],
     elem_free_pool: List[Int],
-    elem_node_offsets: List[Int],
-    elem_node_pool: List[Int],
-    elem_primary_material_ids: List[Int],
-    elem_type_tags: List[Int],
-    elem_geom_tags: List[Int],
-    elem_section_ids: List[Int],
-    elem_integration_tags: List[Int],
-    elem_num_int_pts: List[Int],
-    elem_area: List[Float64],
-    elem_thickness: List[Float64],
     frame2d_elem_indices: List[Int],
-    frame3d_elem_indices: List[Int],
-    truss_elem_indices: List[Int],
-    zero_length_elem_indices: List[Int],
-    two_node_link_elem_indices: List[Int],
-    zero_length_section_elem_indices: List[Int],
     quad_elem_indices: List[Int],
-    shell_elem_indices: List[Int],
-    element_loads: List[ElementLoadInput],
-    elem_load_offsets: List[Int],
-    elem_load_pool: List[Int],
     load_scale: Float64,
-    sections_by_id: List[SectionInput],
-    materials_by_id: List[MaterialInput],
-    id_to_index: List[Int],
-    node_count: Int,
-    ndf: Int,
-    ndm: Int,
     u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
-    mut fiber_section3d_defs: List[FiberSection3dDef],
-    fiber_section3d_cells: List[FiberCell],
-    fiber_section3d_index_by_id: List[Int],
-    layered_shell_section_defs: List[LayeredShellSectionDef],
-    mut shell_cache: SurfaceAssemblyCache,
     mut force_beam_column2d_scratch: ForceBeamColumn2dScratch,
     mut force_beam_column3d_scratch: Frame3dAssemblyScratch,
-    mut dof_map6: List[Int],
-    mut dof_map12: List[Int],
-    mut u_elem6: List[Float64],
+    mut assembly_scratch: AssemblyScratch,
     mut backend: S,
     mut F_int: List[Float64],
-    do_profile: Bool,
-    t0: Int,
-    mut events: String,
-    mut events_need_comma: Bool,
-    frame_assemble_uniaxial: Int,
-    frame_assemble_fiber: Int,
-    mut runtime_metrics: RuntimeProfileMetrics,
     v: List[Float64] = List[Float64](),
     dt: Float64 = 0.0,
     initial_wall_tangent: Bool = False,
@@ -2177,7 +1068,49 @@ def assemble_global_stiffness_and_internal_native_soa[
     material_domain_step: Optional[Float64] = None,
     update_bearing: Bool = True,
     reuse_sfi3d_trial: Bool = False,
+    record_events: Bool = True,
 ) raises:
+    ref nodes = assembly_model.typed_nodes
+    ref elements = assembly_model.typed_elements
+    ref node_x = assembly_model.node_x
+    ref node_y = assembly_model.node_y
+    ref node_z = assembly_model.node_z
+    ref elem_dof_offsets = assembly_model.elem_dof_offsets
+    ref elem_dof_pool = assembly_model.elem_dof_pool
+    ref elem_node_offsets = assembly_model.elem_node_offsets
+    ref elem_node_pool = assembly_model.elem_node_pool
+    ref elem_section_ids = assembly_model.elem_section_ids
+    ref elem_area = assembly_model.elem_area
+    ref truss_elem_indices = assembly_model.truss_elem_indices
+    ref zero_length_elem_indices = assembly_model.zero_length_elem_indices
+    ref two_node_link_elem_indices = assembly_model.two_node_link_elem_indices
+    ref zero_length_section_elem_indices = assembly_model.zero_length_section_elem_indices
+    ref element_loads = active_loads.element_loads
+    ref elem_load_offsets = active_loads.elem_load_offsets
+    ref elem_load_pool = active_loads.elem_load_pool
+    ref sections_by_id = assembly_model.typed_sections_by_id
+    var ndf = assembly_model.ndf
+    var ndm = assembly_model.ndm
+    ref uniaxial_defs = assembly_model.uniaxial_defs
+    ref uniaxial_state_defs = assembly_model.uniaxial_state_defs
+    ref uniaxial_states = assembly_state.uniaxial_states
+    ref elem_uniaxial_offsets = assembly_model.elem_uniaxial_offsets
+    ref elem_uniaxial_counts = assembly_model.elem_uniaxial_counts
+    ref elem_uniaxial_state_ids = assembly_model.elem_uniaxial_state_ids
+    ref fiber_section_defs = assembly_state.fiber_section_defs
+    ref fiber_section_cells = assembly_model.fiber_section_cells
+    ref fiber_section_index_by_id = assembly_model.fiber_section_index_by_id
+    ref fiber_section3d_defs = assembly_state.fiber_section3d_defs
+    ref fiber_section3d_cells = assembly_model.fiber_section3d_cells
+    ref fiber_section3d_index_by_id = assembly_model.fiber_section3d_index_by_id
+    ref shell_cache = assembly_state.shell_cache
+    var do_profile = record_events and profile.enabled
+    var t0 = profile.t0
+    ref events = profile.events
+    ref events_need_comma = profile.events_need_comma
+    var frame_assemble_uniaxial = PROFILE_FRAME_ASSEMBLE_UNIAXIAL
+    var frame_assemble_fiber = PROFILE_FRAME_ASSEMBLE_FIBER
+    ref runtime_metrics = profile.metrics
     if shell_cache.has_viscous_j2:
         shell_cache.update_j2_time(domain_time.value() if domain_time else load_scale, dt)
     _zero_vector(F_int)
@@ -2201,107 +1134,50 @@ def assemble_global_stiffness_and_internal_native_soa[
         abort("invalid elem_dof_pool size for native global assembly")
     if len(elem_free_pool) != elem_free_offsets[elem_count]:
         abort("invalid elem_free_pool size for native global assembly")
-    if len(dof_map6) != 6:
-        dof_map6.resize(6, 0)
-    if len(dof_map12) != 12:
-        dof_map12.resize(12, 0)
-    if len(u_elem6) != 6:
-        u_elem6.resize(6, 0.0)
+    if len(assembly_scratch.dof_map6) != 6:
+        assembly_scratch.dof_map6.resize(6, 0)
+    if len(assembly_scratch.dof_map12) != 12:
+        assembly_scratch.dof_map12.resize(12, 0)
+    if len(assembly_scratch.u_elem6) != 6:
+        assembly_scratch.u_elem6.resize(6, 0.0)
     # Flat element-matrix scratch reused by the truss and zeroLengthSection loops.
     var k_flat: List[Float64] = []
     k_flat.resize(144, 0.0)
 
     _assemble_frame2d_native_soa_indices(
+        assembly_model,
+        assembly_state,
+        profile,
+        active_loads,
         frame2d_elem_indices,
-        node_x,
-        node_y,
-        elem_dof_offsets,
-        elem_dof_pool,
         elem_free_offsets,
         elem_free_pool,
-        elem_node_offsets,
-        elem_node_pool,
-        elem_type_tags,
-        elem_geom_tags,
-        elem_section_ids,
-        elem_integration_tags,
-        elem_num_int_pts,
-        element_loads,
-        elem_load_offsets,
-        elem_load_pool,
         load_scale,
-        sections_by_id,
         u,
-        uniaxial_defs,
-        uniaxial_states,
-        elem_uniaxial_offsets,
-        elem_uniaxial_counts,
-        elem_uniaxial_state_ids,
-        force_basic_offsets,
-        force_basic_counts,
-        force_basic_q,
-        fiber_section_defs,
-        fiber_section_cells,
-        fiber_section_index_by_id,
         force_beam_column2d_scratch,
         force_beam_column3d_scratch.frame2d,
-        dof_map6,
-        u_elem6,
+        assembly_scratch.dof_map6,
+        assembly_scratch.u_elem6,
         k_flat,
         backend,
         F_int,
-        do_profile,
-        t0,
-        events,
-        events_need_comma,
-        frame_assemble_fiber,
-        runtime_metrics,
         initial_element_tangent,
+        record_events=record_events,
     )
 
     _assemble_frame3d_native_soa_indices(
-        frame3d_elem_indices,
-        elements,
-        node_x,
-        node_y,
-        node_z,
-        elem_dof_offsets,
-        elem_dof_pool,
+        assembly_model,
+        assembly_state,
+        profile,
+        active_loads,
         elem_free_offsets,
         elem_free_pool,
-        elem_node_offsets,
-        elem_node_pool,
-        elem_type_tags,
-        elem_geom_tags,
-        elem_section_ids,
-        elem_integration_tags,
-        elem_num_int_pts,
-        element_loads,
-        elem_load_offsets,
-        elem_load_pool,
         load_scale,
-        sections_by_id,
         u,
-        uniaxial_defs,
-        uniaxial_states,
-        elem_uniaxial_offsets,
-        elem_uniaxial_counts,
-        elem_uniaxial_state_ids,
-        force_basic_offsets,
-        force_basic_counts,
-        force_basic_q,
-        fiber_section3d_defs,
-        fiber_section3d_cells,
-        fiber_section3d_index_by_id,
         force_beam_column3d_scratch,
         backend,
         F_int,
-        do_profile,
-        t0,
-        events,
-        events_need_comma,
-        frame_assemble_fiber,
-        runtime_metrics,
+        record_events=record_events,
     )
 
     for idx in range(len(truss_elem_indices)):
@@ -2917,340 +1793,43 @@ def assemble_global_stiffness_and_internal_native_soa[
 
     shell_cache.apply_up_self_weight(element_loads, elem_load_offsets, elem_load_pool)
     _assemble_surface_native_soa_indices(
-        elements,
+        assembly_model,
+        assembly_state,
+        profile,
         quad_elem_indices,
-        shell_elem_indices,
-        node_x,
-        node_y,
-        elem_dof_offsets,
-        elem_dof_pool,
         elem_free_offsets,
         elem_free_pool,
-        elem_node_offsets,
-        elem_node_pool,
-        elem_primary_material_ids,
-        shell_cache,
-        elem_thickness,
-        materials_by_id,
-        layered_shell_section_defs,
-        uniaxial_defs,
-        uniaxial_states,
         u,
         backend,
         F_int,
-        runtime_metrics,
         initial_element_tangent,
-    )
-
-
-def assemble_global_stiffness_and_internal(
-    nodes: List[NodeInput],
-    elements: List[ElementInput],
-    sections_by_id: List[SectionInput],
-    materials_by_id: List[MaterialInput],
-    id_to_index: List[Int],
-    node_count: Int,
-    ndf: Int,
-    ndm: Int,
-    u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
-    mut fiber_section3d_defs: List[FiberSection3dDef],
-    fiber_section3d_cells: List[FiberCell],
-    fiber_section3d_index_by_id: List[Int],
-    layered_shell_section_defs: List[LayeredShellSectionDef],
-    mut shell_cache: SurfaceAssemblyCache,
-    mut K: List[List[Float64]],
-    mut F_int: List[Float64],
-) raises:
-    var empty_element_loads: List[ElementLoadInput] = []
-    var empty_elem_load_offsets: List[Int] = []
-    var empty_elem_load_pool: List[Int] = []
-    assemble_global_stiffness_and_internal(
-        nodes,
-        elements,
-        empty_element_loads,
-        empty_elem_load_offsets,
-        empty_elem_load_pool,
-        0.0,
-        sections_by_id,
-        materials_by_id,
-        id_to_index,
-        node_count,
-        ndf,
-        ndm,
-        u,
-        uniaxial_defs,
-        uniaxial_state_defs,
-        uniaxial_states,
-        elem_uniaxial_offsets,
-        elem_uniaxial_counts,
-        elem_uniaxial_state_ids,
-        force_basic_offsets,
-        force_basic_counts,
-        force_basic_q,
-        fiber_section_defs,
-        fiber_section_cells,
-        fiber_section_index_by_id,
-        fiber_section3d_defs,
-        fiber_section3d_cells,
-        fiber_section3d_index_by_id,
-        layered_shell_section_defs,
-        shell_cache,
-        K,
-        F_int,
     )
 
 
 def assemble_global_stiffness_and_internal[
     use_cached_frame3d_tangent: Bool = False
 ](
-    nodes: List[NodeInput],
-    elements: List[ElementInput],
-    element_loads: List[ElementLoadInput],
-    elem_load_offsets: List[Int],
-    elem_load_pool: List[Int],
+    assembly_model: AssemblyModel,
+    mut assembly_state: AssemblyState,
+    active_loads: ActiveElementLoadState,
     load_scale: Float64,
-    sections_by_id: List[SectionInput],
-    materials_by_id: List[MaterialInput],
-    id_to_index: List[Int],
-    node_count: Int,
-    ndf: Int,
-    ndm: Int,
     u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
-    mut fiber_section3d_defs: List[FiberSection3dDef],
-    fiber_section3d_cells: List[FiberCell],
-    fiber_section3d_index_by_id: List[Int],
-    layered_shell_section_defs: List[LayeredShellSectionDef],
-    mut shell_cache: SurfaceAssemblyCache,
     mut K: List[List[Float64]],
     mut F_int: List[Float64],
 ) raises:
     var elem_dof_offsets: List[Int] = []
     var elem_dof_pool: List[Int] = []
-    _build_elem_dof_soa(elements, elem_dof_offsets, elem_dof_pool)
-    var dof_map6: List[Int] = []
-    var dof_map12: List[Int] = []
-    var u_elem6: List[Float64] = []
-    assemble_global_stiffness_and_internal[use_cached_frame3d_tangent](
-        nodes,
-        elements,
-        element_loads,
-        elem_load_offsets,
-        elem_load_pool,
-        load_scale,
-        sections_by_id,
-        materials_by_id,
-        id_to_index,
-        node_count,
-        ndf,
-        ndm,
-        u,
-        uniaxial_defs,
-        uniaxial_state_defs,
-        uniaxial_states,
-        elem_uniaxial_offsets,
-        elem_uniaxial_counts,
-        elem_uniaxial_state_ids,
-        force_basic_offsets,
-        force_basic_counts,
-        force_basic_q,
-        fiber_section_defs,
-        fiber_section_cells,
-        fiber_section_index_by_id,
-        fiber_section3d_defs,
-        fiber_section3d_cells,
-        fiber_section3d_index_by_id,
-        layered_shell_section_defs,
-        shell_cache,
-        elem_dof_offsets,
-        elem_dof_pool,
-        dof_map6,
-        dof_map12,
-        u_elem6,
-        K,
-        F_int,
-    )
-
-
-def assemble_global_stiffness_and_internal(
-    nodes: List[NodeInput],
-    elements: List[ElementInput],
-    sections_by_id: List[SectionInput],
-    materials_by_id: List[MaterialInput],
-    id_to_index: List[Int],
-    node_count: Int,
-    ndf: Int,
-    ndm: Int,
-    u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
-    mut fiber_section3d_defs: List[FiberSection3dDef],
-    fiber_section3d_cells: List[FiberCell],
-    fiber_section3d_index_by_id: List[Int],
-    layered_shell_section_defs: List[LayeredShellSectionDef],
-    mut shell_cache: SurfaceAssemblyCache,
-    elem_dof_offsets: List[Int],
-    elem_dof_pool: List[Int],
-    mut dof_map6: List[Int],
-    mut dof_map12: List[Int],
-    mut u_elem6: List[Float64],
-    mut K: List[List[Float64]],
-    mut F_int: List[Float64],
-) raises:
-    var empty_element_loads: List[ElementLoadInput] = []
-    var empty_elem_load_offsets: List[Int] = []
-    var empty_elem_load_pool: List[Int] = []
-    assemble_global_stiffness_and_internal(
-        nodes,
-        elements,
-        empty_element_loads,
-        empty_elem_load_offsets,
-        empty_elem_load_pool,
-        0.0,
-        sections_by_id,
-        materials_by_id,
-        id_to_index,
-        node_count,
-        ndf,
-        ndm,
-        u,
-        uniaxial_defs,
-        uniaxial_state_defs,
-        uniaxial_states,
-        elem_uniaxial_offsets,
-        elem_uniaxial_counts,
-        elem_uniaxial_state_ids,
-        force_basic_offsets,
-        force_basic_counts,
-        force_basic_q,
-        fiber_section_defs,
-        fiber_section_cells,
-        fiber_section_index_by_id,
-        fiber_section3d_defs,
-        fiber_section3d_cells,
-        fiber_section3d_index_by_id,
-        layered_shell_section_defs,
-        shell_cache,
-        elem_dof_offsets,
-        elem_dof_pool,
-        dof_map6,
-        dof_map12,
-        u_elem6,
-        K,
-        F_int,
-    )
-
-
-def assemble_global_stiffness_and_internal[
-    use_cached_frame3d_tangent: Bool = False
-](
-    nodes: List[NodeInput],
-    elements: List[ElementInput],
-    element_loads: List[ElementLoadInput],
-    elem_load_offsets: List[Int],
-    elem_load_pool: List[Int],
-    load_scale: Float64,
-    sections_by_id: List[SectionInput],
-    materials_by_id: List[MaterialInput],
-    id_to_index: List[Int],
-    node_count: Int,
-    ndf: Int,
-    ndm: Int,
-    u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
-    mut fiber_section3d_defs: List[FiberSection3dDef],
-    fiber_section3d_cells: List[FiberCell],
-    fiber_section3d_index_by_id: List[Int],
-    layered_shell_section_defs: List[LayeredShellSectionDef],
-    mut shell_cache: SurfaceAssemblyCache,
-    elem_dof_offsets: List[Int],
-    elem_dof_pool: List[Int],
-    mut dof_map6: List[Int],
-    mut dof_map12: List[Int],
-    mut u_elem6: List[Float64],
-    mut K: List[List[Float64]],
-    mut F_int: List[Float64],
-) raises:
+    _build_elem_dof_soa(assembly_model.typed_elements, elem_dof_offsets, elem_dof_pool)
+    var assembly_scratch = AssemblyScratch()
     _assemble_global_stiffness_and_internal_filtered[use_cached_frame3d_tangent](
-        nodes,
-        elements,
-        element_loads,
-        elem_load_offsets,
-        elem_load_pool,
+        assembly_model,
+        assembly_state,
+        active_loads,
         load_scale,
-        sections_by_id,
-        materials_by_id,
-        id_to_index,
-        node_count,
-        ndf,
-        ndm,
         u,
-        uniaxial_defs,
-        uniaxial_state_defs,
-        uniaxial_states,
-        elem_uniaxial_offsets,
-        elem_uniaxial_counts,
-        elem_uniaxial_state_ids,
-        force_basic_offsets,
-        force_basic_counts,
-        force_basic_q,
-        fiber_section_defs,
-        fiber_section_cells,
-        fiber_section_index_by_id,
-        fiber_section3d_defs,
-        fiber_section3d_cells,
-        fiber_section3d_index_by_id,
-        layered_shell_section_defs,
-        shell_cache,
         elem_dof_offsets,
         elem_dof_pool,
-        dof_map6,
-        dof_map12,
-        u_elem6,
+        assembly_scratch,
         0,
         K,
         F_int,
@@ -3260,45 +1839,44 @@ def assemble_global_stiffness_and_internal[
 def _assemble_global_stiffness_and_internal_filtered[
     use_cached_frame3d_tangent: Bool = False
 ](
-    nodes: List[NodeInput],
-    elements: List[ElementInput],
-    element_loads: List[ElementLoadInput],
-    elem_load_offsets: List[Int],
-    elem_load_pool: List[Int],
+    assembly_model: AssemblyModel,
+    mut assembly_state: AssemblyState,
+    active_loads: ActiveElementLoadState,
     load_scale: Float64,
-    sections_by_id: List[SectionInput],
-    materials_by_id: List[MaterialInput],
-    id_to_index: List[Int],
-    node_count: Int,
-    ndf: Int,
-    ndm: Int,
     u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
-    mut fiber_section3d_defs: List[FiberSection3dDef],
-    fiber_section3d_cells: List[FiberCell],
-    fiber_section3d_index_by_id: List[Int],
-    layered_shell_section_defs: List[LayeredShellSectionDef],
-    mut shell_cache: SurfaceAssemblyCache,
     elem_dof_offsets: List[Int],
     elem_dof_pool: List[Int],
-    mut dof_map6: List[Int],
-    mut dof_map12: List[Int],
-    mut u_elem6: List[Float64],
+    mut assembly_scratch: AssemblyScratch,
     filter_mode: Int,
     mut K: List[List[Float64]],
     mut F_int: List[Float64],
 ) raises:
+    ref nodes = assembly_model.typed_nodes
+    ref elements = assembly_model.typed_elements
+    ref element_loads = active_loads.element_loads
+    ref elem_load_offsets = active_loads.elem_load_offsets
+    ref elem_load_pool = active_loads.elem_load_pool
+    ref sections_by_id = assembly_model.typed_sections_by_id
+    ref materials_by_id = assembly_model.typed_materials_by_id
+    var ndf = assembly_model.ndf
+    var ndm = assembly_model.ndm
+    ref uniaxial_defs = assembly_model.uniaxial_defs
+    ref uniaxial_state_defs = assembly_model.uniaxial_state_defs
+    ref uniaxial_states = assembly_state.uniaxial_states
+    ref elem_uniaxial_offsets = assembly_model.elem_uniaxial_offsets
+    ref elem_uniaxial_counts = assembly_model.elem_uniaxial_counts
+    ref elem_uniaxial_state_ids = assembly_model.elem_uniaxial_state_ids
+    ref force_basic_offsets = assembly_model.force_basic_offsets
+    ref force_basic_counts = assembly_model.force_basic_counts
+    ref force_basic_q = assembly_state.force_basic_q
+    ref fiber_section_defs = assembly_state.fiber_section_defs
+    ref fiber_section_cells = assembly_model.fiber_section_cells
+    ref fiber_section_index_by_id = assembly_model.fiber_section_index_by_id
+    ref fiber_section3d_defs = assembly_state.fiber_section3d_defs
+    ref fiber_section3d_cells = assembly_model.fiber_section3d_cells
+    ref fiber_section3d_index_by_id = assembly_model.fiber_section3d_index_by_id
+    ref layered_shell_section_defs = assembly_model.layered_shell_section_defs
+    ref shell_cache = assembly_state.shell_cache
     _zero_matrix(K)
     _zero_vector(F_int)
 
@@ -3307,12 +1885,12 @@ def _assemble_global_stiffness_and_internal_filtered[
         abort("invalid elem_dof_offsets size for global assembly")
     if len(elem_dof_pool) != elem_dof_offsets[elem_count]:
         abort("invalid elem_dof_pool size for global assembly")
-    if len(dof_map6) != 6:
-        dof_map6.resize(6, 0)
-    if len(dof_map12) != 12:
-        dof_map12.resize(12, 0)
-    if len(u_elem6) != 6:
-        u_elem6.resize(6, 0.0)
+    if len(assembly_scratch.dof_map6) != 6:
+        assembly_scratch.dof_map6.resize(6, 0)
+    if len(assembly_scratch.dof_map12) != 12:
+        assembly_scratch.dof_map12.resize(12, 0)
+    if len(assembly_scratch.u_elem6) != 6:
+        assembly_scratch.u_elem6.resize(6, 0.0)
     var force_beam_column2d_scratch = ForceBeamColumn2dScratch()
     var force_beam_column3d_scratch = Frame3dAssemblyScratch()
 
@@ -3350,8 +1928,8 @@ def _assemble_global_stiffness_and_internal_filtered[
                 fiber_section_cells,
                 fiber_section_index_by_id,
                 force_beam_column2d_scratch,
-                dof_map6,
-                u_elem6,
+                assembly_scratch.dof_map6,
+                assembly_scratch.u_elem6,
                 K,
                 F_int,
             )
@@ -3384,7 +1962,7 @@ def _assemble_global_stiffness_and_internal_filtered[
                 fiber_section3d_cells,
                 fiber_section3d_index_by_id,
                 force_beam_column3d_scratch,
-                dof_map12,
+                assembly_scratch.dof_map12,
                 K,
                 F_int,
             )
@@ -3703,19 +2281,9 @@ def _assemble_global_stiffness_and_internal_filtered[
 def assemble_link_stiffness_native[
     S: ElementMatrixSink
 ](
-    nodes: List[NodeInput],
-    elements: List[ElementInput],
-    zero_length_elem_indices: List[Int],
-    two_node_link_elem_indices: List[Int],
-    ndf: Int,
-    ndm: Int,
+    assembly_model: AssemblyModel,
+    mut assembly_state: AssemblyState,
     u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
     elem_free_offsets: List[Int],
     elem_free_pool: List[Int],
     only_rayleigh_participating: Bool,
@@ -3728,6 +2296,18 @@ def assemble_link_stiffness_native[
     (all links) or 2 (links with `do_rayleigh`). Internal forces go to
     `F_scratch`, which callers discard.
     """
+    ref nodes = assembly_model.typed_nodes
+    ref elements = assembly_model.typed_elements
+    ref zero_length_elem_indices = assembly_model.zero_length_elem_indices
+    ref two_node_link_elem_indices = assembly_model.two_node_link_elem_indices
+    var ndf = assembly_model.ndf
+    var ndm = assembly_model.ndm
+    ref uniaxial_defs = assembly_model.uniaxial_defs
+    ref uniaxial_state_defs = assembly_model.uniaxial_state_defs
+    ref uniaxial_states = assembly_state.uniaxial_states
+    ref elem_uniaxial_offsets = assembly_model.elem_uniaxial_offsets
+    ref elem_uniaxial_counts = assembly_model.elem_uniaxial_counts
+    ref elem_uniaxial_state_ids = assembly_model.elem_uniaxial_state_ids
     var filter_mode = 1
     if only_rayleigh_participating:
         filter_mode = 2
