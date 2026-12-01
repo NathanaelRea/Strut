@@ -189,16 +189,14 @@ def main() -> int:
             )
 
     if not args.skip_build:
-        run(
-            [
-                "uv",
-                "run",
-                "python",
-                str(repo_root / "scripts" / "build_mojo_solver.py"),
-            ],
-            env=env,
-            verbose=args.verbose,
-        )
+        build = [
+            "uv",
+            "run",
+            "python",
+            str(repo_root / "scripts" / "build_mojo_solver.py"),
+        ]
+        run(build, env=env, verbose=args.verbose)
+        run([*build, "--python"], env=env, verbose=args.verbose)
         env["STRUT_MOJO_BIN"] = str(_solver_binary_path(repo_root, env))
     elif "STRUT_MOJO_BIN" not in env:
         solver_path = _solver_binary_path(repo_root, env)

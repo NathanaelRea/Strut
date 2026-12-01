@@ -36,6 +36,7 @@ additional system packages or library path configuration. The wheel ships its
 BLAS, LAPACK, and Fortran runtime libraries.
 
 ```sh
+uv run python scripts/build_mojo_solver.py --python
 uv run python scripts/generate_openseespy_references.py
 uv run python scripts/generate_openseespy_references.py elastic_truss
 uv run python tests/validation/openseespy_oracle.py elastic_truss --backend strut.opensees --compare
@@ -55,9 +56,13 @@ The comparison checks call order, argument and result types, integer and string
 values, exception identity and text, and floating-point values. It uses the Tcl
 parity tolerances and numeric recorder table comparison. Direct eigenvector
 queries compare the returned components as captured. Stdout and stderr are
-available as failure diagnostics. The default `run_tests.py` runs this suite
-from the committed references. It skips Strut comparisons when
-`strut.opensees` cannot be imported.
+available as failure diagnostics. The default `run_tests.py` builds the
+extension and runs this suite from the committed references. Direct pytest
+runs skip Strut comparisons if the extension is unavailable.
+
+`modal_frame_3d` is a strict expected failure. ARPACK, fullGenLapack, and the
+Strut eigensolver choose different signs for several mode shapes. The
+comparison still checks the signed components in the committed reference.
 
 ## Canonical Model Format
 
