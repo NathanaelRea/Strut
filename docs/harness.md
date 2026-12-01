@@ -1025,8 +1025,9 @@ validation harness. The mega-tall builders use `--emit-case-json FILE` to
 export the supported 3D benchmark model before shortening it.
 
 OpenSees parity on the validation cases is the native Tcl front end's
-correctness check. Front-end unit tests cover only error reporting for
-unsupported or malformed forms.
+correctness check. Front-end unit tests check error reporting for unsupported
+or malformed forms and assert selected material, section, and element fields
+after dispatching typed commands directly to the builder.
 
 See [the engine API](engine-api.md) for the interfaces shared by the front ends.
 

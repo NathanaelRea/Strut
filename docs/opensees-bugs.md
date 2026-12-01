@@ -774,7 +774,7 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Source** `material/uniaxial/HystereticSMMaterial.cpp:144–172` and `:272–275`.
 - **Effect** `-negEnvXY` appends negative envelope pairs without setting the global XY ordering flag. Used alone, it reads force first and deformation second, the same order as `-negEnv`.
 - **Strut** Both Tcl front ends preserve the global ordering behavior. An explicit XY order flag or a positive XY envelope flag switches both envelopes to deformation first.
-- **Cases** The native uniaxial typed-input test exercises `-negEnvXY` with and without global XY ordering. No enabled recorder parity case using the alias was identified.
+- **Cases** `test_hysteretic_sm_negative_xy_alias` in `tests/mojo/test_opensees_builder.mojo` exercises `-negEnvXY` with and without global XY ordering. No enabled recorder parity case using the alias was identified.
 
 ## Planar singleFPBearing skips the shear distance option
 
@@ -1310,7 +1310,7 @@ nodal loading.
 - **Source** `material/uniaxial/SteelMP.cpp:38–86`.
 - **Effect** Supplying one or two of the five optional values leaves all defaults in effect. Supplying three or four values reaches the five-value read and fails.
 - **Strut** The native Tcl parser follows the same argument-count behavior.
-- **Tests** The native Tcl SteelMP typed-input test covers default, partial, and complete optional arguments. The enabled `strut_parity_material_steel_mp` case uses the complete form.
+- **Tests** `test_steel_mp_optional_arguments` in `tests/mojo/test_opensees_builder.mojo` covers omitted, ignored partial, and complete optional arguments. The enabled `strut_parity_material_steel_mp` case uses the complete form.
 ## The Tcl eigen command ignores linear-system options
 
 - **Source** `SRC/tcl/commands.cpp:5711` warns on unrecognized eigen options
