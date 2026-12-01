@@ -1,3 +1,5 @@
+from materials.uniaxial.catalogue import is_direct_uniaxial_kind
+from solver.run_case.steel02_input import lower_steel02_input
 from solver.run_case.analysis_context import AnalysisDomain, AnalysisModel
 from elements.mixed_beam_section import MixedPointFiber, MixedPointSection
 from elements.mixed_beam_column import mixed_beam_history_size
@@ -1373,80 +1375,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
             uniaxial_defs.append(mat_def)
         elif mat_type == "Steel02":
-            var Fy = mat.Fy
-            var E0 = mat.E0
-            var b = mat.b
-            if Fy < 0.0:
-                abort("Steel02 Fy must be >= 0")
-            if E0 <= 0.0:
-                abort("Steel02 E0 must be > 0")
-            if b < 0.0 or b >= 1.0:
-                abort("Steel02 b must be in [0, 1)")
-
-            var has_r0 = mat.has_r0
-            var has_cr1 = mat.has_cr1
-            var has_cr2 = mat.has_cr2
-            var has_a1 = mat.has_a1
-            var has_a2 = mat.has_a2
-            var has_a3 = mat.has_a3
-            var has_a4 = mat.has_a4
-            var has_siginit = mat.has_siginit
-
-            if has_r0 != has_cr1 or has_r0 != has_cr2:
-                abort("Steel02 requires R0, cR1, cR2 together")
-            if has_a1 != has_a2 or has_a1 != has_a3 or has_a1 != has_a4:
-                abort("Steel02 requires a1, a2, a3, a4 together")
-            if has_a1 and not has_r0:
-                abort("Steel02 a1-a4 require R0, cR1, cR2")
-            if has_siginit and not has_a1:
-                abort("Steel02 sigInit requires a1-a4 and R0/cR1/cR2")
-
-            var R0 = 15.0
-            var cR1 = 0.925
-            var cR2 = 0.15
-            if has_r0:
-                R0 = mat.R0
-                cR1 = mat.cR1
-                cR2 = mat.cR2
-            if R0 <= 0.0:
-                abort("Steel02 R0 must be > 0")
-            if cR2 <= 0.0:
-                abort("Steel02 cR2 must be > 0")
-
-            var a1 = 0.0
-            var a2 = 1.0
-            var a3 = 0.0
-            var a4 = 1.0
-            if has_a1:
-                a1 = mat.a1
-                a2 = mat.a2
-                a3 = mat.a3
-                a4 = mat.a4
-            if a2 <= 0.0:
-                abort("Steel02 a2 must be > 0")
-            if a4 <= 0.0:
-                abort("Steel02 a4 must be > 0")
-
-            var sig_init = 0.0
-            if has_siginit:
-                sig_init = mat.sigInit
-
-            var mat_def = UniMaterialDef(
-                UniMaterialTypeTag.Steel02,
-                Fy,
-                E0,
-                b,
-                R0,
-                cR1,
-                cR2,
-                a1,
-                a2,
-                a3,
-                a4,
-                sig_init,
-            )
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
-            uniaxial_defs.append(mat_def)
+            uniaxial_defs.append(lower_steel02_input[True, True](mat))
         elif mat_type == "Concrete02":
             var fpc = mat.fpc
             var epsc0 = mat.epsc0
@@ -1539,47 +1469,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             )
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
             uniaxial_defs.append(mat_def)
-        elif (
-            mat_type == "ConcreteCM"
-            or mat_type == "SteelMPF"
-            or mat_type == "ElasticPP"
-            or mat_type == "ElasticBilin"
-            or mat_type == "Ratchet"
-            or mat_type == "Hardening"
-            or mat_type == "ElasticMultiLinear"
-            or mat_type == "MultiLinear"
-            or mat_type == "ElasticPPGap"
-            or mat_type == "Pinching4"
-            or mat_type == "ReinforcingSteel"
-            or mat_type == "Concrete04"
-            or mat_type == "Concrete06"
-            or mat_type == "Steel4"
-            or mat_type == "ModIMKPinching"
-            or mat_type == "Bilin02"
-            or mat_type == "BilinearOilDamper"
-            or mat_type == "CoulombDamper"
-            or mat_type == "Hertzdamp"
-            or mat_type == "Maxwell"
-            or mat_type == "MaxwellMaterial"
-            or mat_type == "HertzDamp"
-            or mat_type == "ViscoelasticGap"
-            or mat_type == "BarSlip"
-            or mat_type == "Concrete07"
-            or mat_type == "ConfinedConcrete01"
-            or mat_type == "Steel02Fatigue"
-            or mat_type == "SteelBRB"
-            or mat_type == "SteelMP"
-            or mat_type == "BoucWen"
-            or mat_type == "PySimple3"
-            or mat_type == "PyLiq1"
-            or mat_type == "TzLiq1"
-            or mat_type == "QbSandCPT"
-            or mat_type == "TzSandCPT"
-            or mat_type == "SelfCentering"
-            or mat_type == "HystereticSM"
-            or mat_type == "IMKBilin"
-            or mat_type == "IMKPinching"
-        ):
+        elif is_direct_uniaxial_kind(mat_type):
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
             uniaxial_defs.append(mat.direct_uniaxial_def)
         elif (

@@ -1,3 +1,4 @@
+from solver.run_case.steel02_input import lower_steel02_input
 from std.collections import Set
 from std.collections import List
 from materials import UniMaterialDef, UniMaterialState, uniaxial_commit
@@ -214,42 +215,7 @@ def _material_input_to_def(mat: MaterialInput) -> UniMaterialDef:
             epscu = -epscu
         return UniMaterialDef(UniMaterialTypeTag.Concrete01, fpc, epsc0, fpcu, epscu)
     if mat.type == "Steel02":
-        var Fy = mat.Fy
-        var E0 = mat.E0
-        var b = mat.b
-        var R0 = 15.0
-        var cR1 = 0.925
-        var cR2 = 0.15
-        if mat.has_r0:
-            R0 = mat.R0
-            cR1 = mat.cR1
-            cR2 = mat.cR2
-        var a1 = 0.0
-        var a2 = 1.0
-        var a3 = 0.0
-        var a4 = 1.0
-        if mat.has_a1:
-            a1 = mat.a1
-            a2 = mat.a2
-            a3 = mat.a3
-            a4 = mat.a4
-        var sig_init = 0.0
-        if mat.has_siginit:
-            sig_init = mat.sigInit
-        return UniMaterialDef(
-            UniMaterialTypeTag.Steel02,
-            Fy,
-            E0,
-            b,
-            R0,
-            cR1,
-            cR2,
-            a1,
-            a2,
-            a3,
-            a4,
-            sig_init,
-        )
+        return lower_steel02_input[False, False](mat)
     if mat.type == "Concrete02":
         var fpc = mat.fpc
         var epsc0 = mat.epsc0

@@ -1,3 +1,8 @@
+from materials.uniaxial.catalogue import (
+    sand_cpt_arity,
+    steel02_fatigue_arity,
+    steel02_accepts_arity,
+)
 from ..reply import Reply
 from std.math import sqrt
 from materials.uniaxial.confined_concrete01 import (
@@ -102,7 +107,7 @@ def handle[A: CommandArgs](mut s: CaseBuilder, command: String, args: A) raises 
                 doubles(args, 6, n),
             )
         elif kind == "Steel02":
-            expect(n in [6, 9, 13, 14], kind + " has an invalid number of parameters")
+            expect(steel02_accepts_arity(n - 3), kind + " has an invalid number of parameters")
             add_steel02(
                 s,
                 tag,
@@ -150,7 +155,7 @@ def handle[A: CommandArgs](mut s: CaseBuilder, command: String, args: A) raises 
                 dashpot,
             )
         elif kind in ["QbSandCPT", "TzSandCPT"]:
-            expect(n == 7 if kind == "QbSandCPT" else n in [11, 12], kind + " parameter count")
+            expect(sand_cpt_arity(kind, n - 3), kind + " parameter count")
             add_sand_cpt(s, tag, kind, doubles(args, 3, n))
         elif kind in ["PyLiq1", "TzLiq1"]:
             liquefaction(s, n, args, tag, kind)
@@ -366,7 +371,10 @@ def handle[A: CommandArgs](mut s: CaseBuilder, command: String, args: A) raises 
                 args.number(11),
             )
         elif kind == "Steel02Fatigue":
-            expect(n - 3 in [9, 12, 16, 17], "Steel02Fatigue expects 9, 12, 16, or 17 parameters")
+            expect(
+                steel02_fatigue_arity(n - 3),
+                "Steel02Fatigue expects 9, 12, 16, or 17 parameters",
+            )
             add_steel02_fatigue(s, tag, doubles(args, 3, n))
         elif kind == "SteelBRB":
             expect(n in [13, 14], "SteelBRB expects 10 parameters and optional tolerance")

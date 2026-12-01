@@ -1,3 +1,4 @@
+from materials.uniaxial.catalogue import is_small_direct_uniaxial_kind
 from elements.joint2d_damage import Joint2DDamageDef
 from elements.beam_integration import BeamPointQuadrature
 from std.utils import StaticTuple
@@ -78,7 +79,11 @@ from materials.uniaxial.pinching4 import Pinching4History
 from materials.uniaxial.multilinear import StressStrainPoint, elastic_multilinear_response
 from strut_io import CaseSourceInfo, read_text_native
 from solver.time_series import TimeSeriesInput, find_time_series_input
-from materials.uniaxial.sand_cpt import qb_sand_cpt_points, tz_sand_cpt_points
+from materials.uniaxial.catalogue import (
+    lower_sand_cpt,
+    lower_steel02_fatigue,
+    steel02_fatigue_arity,
+)
 from tag_types import (
     AnalysisAlgorithmTag,
     AnalysisTypeTag,
@@ -2747,7 +2752,7 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
             0.0,
         )
     if kind == "TzSandCPT":
-        var points = tz_sand_cpt_points(
+        var values: List[Float64] = [
             _required_material_param(doc, params, "qc"),
             _required_material_param(doc, params, "sigma"),
             _required_material_param(doc, params, "D"),
@@ -2756,21 +2761,19 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
             _required_material_param(doc, params, "dz"),
             _required_material_param(doc, params, "dcpt"),
             _required_material_param(doc, params, "pa"),
-            _json_get_float(doc, params, "delta_f", 29.0),
-        )
-        var definition = UniMaterialDef(UniMaterialTypeTag.TzSandCPT, 0.0, 0.0, 0.0, 0.0)
-        definition.points = ArcPointer(points^)
-        return definition^
+        ]
+        var delta = _json_key(doc, params, "delta_f")
+        if delta >= 0:
+            values.append(_json_number_value(doc, delta, "delta_f"))
+        return lower_sand_cpt(kind, values)
     if kind == "QbSandCPT":
-        var points = qb_sand_cpt_points(
+        var values: List[Float64] = [
             _required_material_param(doc, params, "qp"),
             _required_material_param(doc, params, "D"),
             _required_material_param(doc, params, "t"),
             _required_material_param(doc, params, "dcpt"),
-        )
-        var definition = UniMaterialDef(UniMaterialTypeTag.QbSandCPT, 0.0, 0.0, 0.0, 0.0)
-        definition.points = ArcPointer(points^)
-        return definition^
+        ]
+        return lower_sand_cpt(kind, values)
     if kind == "PyLiq1" or kind == "TzLiq1":
         var is_py = kind == "PyLiq1"
         return UniMaterialDef(
@@ -2892,42 +2895,10 @@ def read_small_material_def(doc: JsonDocument, params: Int, kind: String) raises
     if kind == "Steel02Fatigue":
         var node = _json_require_key(doc, params, "values")
         var count = _json_expect_array_len(doc, node, "Steel02Fatigue values")
-        if count != 9 and count != 12 and count != 16 and count != 17:
+        if not steel02_fatigue_arity(count):
             raise Error("Steel02Fatigue expects 9, 12, 16 or 17 values")
         var values = _read_material_values(doc, params, kind, count)
-        var steel: List[Float64] = [15.0, 0.925, 0.15, 0.0, 1.0, 0.0, 1.0]
-        var fatigue_start = 3
-        if count >= 12:
-            for i in range(3):
-                steel[i] = values[3 + i]
-            fatigue_start = 6
-        if count >= 16:
-            for i in range(4):
-                steel[3 + i] = values[6 + i]
-            fatigue_start = 10
-        var definition = UniMaterialDef(
-            UniMaterialTypeTag.Steel02Fatigue,
-            values[0],
-            values[1],
-            values[2],
-            steel[0],
-            steel[1],
-            steel[2],
-            steel[3],
-            steel[4],
-            steel[5],
-            steel[6],
-            values[16] if count == 17 else 0.0,
-        )
-        var fatigue_values: List[Float64] = [
-            values[fatigue_start],
-            values[fatigue_start + 1],
-            values[fatigue_start + 2],
-            values[fatigue_start + 4],
-            values[fatigue_start + 5],
-        ]
-        definition.parameters = ArcPointer(fatigue_values^)
-        return definition^
+        return lower_steel02_fatigue(values)
     if kind == "SteelBRB":
         return UniMaterialDef(
             UniMaterialTypeTag.SteelBRB,
@@ -5241,45 +5212,7 @@ def parse_case_input_native_from_source(
                         )
                 case_input.materials.append(parsed^)
                 continue
-            if (
-                parsed.type == "ElasticPP"
-                or parsed.type == "ElasticBilin"
-                or parsed.type == "Ratchet"
-                or parsed.type == "Hardening"
-                or parsed.type == "ElasticMultiLinear"
-                or parsed.type == "MultiLinear"
-                or parsed.type == "ElasticPPGap"
-                or parsed.type == "Pinching4"
-                or parsed.type == "ReinforcingSteel"
-                or parsed.type == "Concrete04"
-                or parsed.type == "Concrete06"
-                or parsed.type == "Steel4"
-                or parsed.type == "ModIMKPinching"
-                or parsed.type == "Bilin02"
-                or parsed.type == "BilinearOilDamper"
-                or parsed.type == "CoulombDamper"
-                or parsed.type == "Hertzdamp"
-                or parsed.type == "Maxwell"
-                or parsed.type == "MaxwellMaterial"
-                or parsed.type == "HertzDamp"
-                or parsed.type == "ViscoelasticGap"
-                or parsed.type == "BarSlip"
-                or parsed.type == "Concrete07"
-                or parsed.type == "ConfinedConcrete01"
-                or parsed.type == "Steel02Fatigue"
-                or parsed.type == "SteelBRB"
-                or parsed.type == "SteelMP"
-                or parsed.type == "BoucWen"
-                or parsed.type == "PySimple3"
-                or parsed.type == "PyLiq1"
-                or parsed.type == "TzLiq1"
-                or parsed.type == "QbSandCPT"
-                or parsed.type == "TzSandCPT"
-                or parsed.type == "SelfCentering"
-                or parsed.type == "HystereticSM"
-                or parsed.type == "IMKBilin"
-                or parsed.type == "IMKPinching"
-            ):
+            if is_small_direct_uniaxial_kind(parsed.type):
                 parsed.direct_uniaxial_def = read_small_material_def(doc, params, parsed.type)
                 if parsed.type == "ElasticMultiLinear":
                     parsed.viscous_coefficient = parsed.direct_uniaxial_def.p1

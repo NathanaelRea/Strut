@@ -1,3 +1,4 @@
+from solver.run_case.steel02_input import lower_steel02_input
 from std.collections import List
 from std.os import abort
 from std.pathlib import Path
@@ -196,49 +197,7 @@ def make_uniaxial_def(material: MaterialInput) -> UniMaterialDef:
             epscu = -epscu
         return UniMaterialDef(UniMaterialTypeTag.Concrete01, fpc, epsc0, fpcu, epscu)
     if mat_type == "Steel02":
-        var Fy = material.Fy
-        var E0 = material.E0
-        var b = material.b
-        if Fy < 0.0:
-            abort("Steel02 Fy must be >= 0")
-        if E0 <= 0.0:
-            abort("Steel02 E0 must be > 0")
-        if b < 0.0 or b >= 1.0:
-            abort("Steel02 b must be in [0, 1)")
-
-        var R0 = 15.0
-        var cR1 = 0.925
-        var cR2 = 0.15
-        var a1 = 0.0
-        var a2 = 1.0
-        var a3 = 0.0
-        var a4 = 1.0
-        var sig_init = 0.0
-        if material.has_r0:
-            R0 = material.R0
-            cR1 = material.cR1
-            cR2 = material.cR2
-        if material.has_a1:
-            a1 = material.a1
-            a2 = material.a2
-            a3 = material.a3
-            a4 = material.a4
-        if material.has_siginit:
-            sig_init = material.sigInit
-        return UniMaterialDef(
-            UniMaterialTypeTag.Steel02,
-            Fy,
-            E0,
-            b,
-            R0,
-            cR1,
-            cR2,
-            a1,
-            a2,
-            a3,
-            a4,
-            sig_init,
-        )
+        return lower_steel02_input[True, False](material)
     if mat_type == "Concrete02":
         var fpc = material.fpc
         var epsc0 = material.epsc0

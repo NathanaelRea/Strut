@@ -3,7 +3,12 @@ from materials.uniaxial.confined_concrete01 import (
     ConfinedTransverseSteel,
     confined_concrete_envelope,
 )
-from materials.uniaxial.sand_cpt import qb_sand_cpt_points, tz_sand_cpt_points
+from materials.uniaxial.catalogue import (
+    lower_sand_cpt,
+    lower_steel02_fatigue,
+    sand_cpt_arity,
+    steel02_fatigue_arity,
+)
 from std.memory import ArcPointer
 from materials.uniaxial.pinching4 import Pinching4History
 from materials.uniaxial.bar_slip import bar_slip_backbone
@@ -863,66 +868,13 @@ def add_maxwell(
 
 
 def add_sand_cpt(mut self: CaseBuilder, tag: Int, kind: String, values: List[Float64]) raises:
-    var definition: UniMaterialDef
-    if kind == "QbSandCPT":
-        require_builder(len(values) == 4)
-        var points = qb_sand_cpt_points(values[0], values[1], values[2], values[3])
-        definition = UniMaterialDef(UniMaterialTypeTag.QbSandCPT, 0.0, 0.0, 0.0, 0.0)
-        definition.points = ArcPointer(points^)
-    else:
-        require_builder(kind == "TzSandCPT" and len(values) in [8, 9])
-        var points = tz_sand_cpt_points(
-            values[0],
-            values[1],
-            values[2],
-            values[3],
-            values[4],
-            values[5],
-            values[6],
-            values[7],
-            values[8] if len(values) == 9 else 29.0,
-        )
-        definition = UniMaterialDef(UniMaterialTypeTag.TzSandCPT, 0.0, 0.0, 0.0, 0.0)
-        definition.points = ArcPointer(points^)
-    add_direct_uniaxial(self, tag, kind, definition^)
+    require_builder(sand_cpt_arity(kind, len(values)))
+    add_direct_uniaxial(self, tag, kind, lower_sand_cpt(kind, values))
 
 
 def add_steel02_fatigue(mut self: CaseBuilder, tag: Int, values: List[Float64]) raises:
-    var count = len(values)
-    require_builder(count in [9, 12, 16, 17])
-    var steel: List[Float64] = [15.0, 0.925, 0.15, 0.0, 1.0, 0.0, 1.0]
-    var fatigue_start = 3
-    if count >= 12:
-        for i in range(3):
-            steel[i] = values[3 + i]
-        fatigue_start = 6
-    if count >= 16:
-        for i in range(4):
-            steel[3 + i] = values[6 + i]
-        fatigue_start = 10
-    var definition = UniMaterialDef(
-        UniMaterialTypeTag.Steel02Fatigue,
-        values[0],
-        values[1],
-        values[2],
-        steel[0],
-        steel[1],
-        steel[2],
-        steel[3],
-        steel[4],
-        steel[5],
-        steel[6],
-        values[16] if count == 17 else 0.0,
-    )
-    var fatigue_values: List[Float64] = [
-        values[fatigue_start],
-        values[fatigue_start + 1],
-        values[fatigue_start + 2],
-        values[fatigue_start + 4],
-        values[fatigue_start + 5],
-    ]
-    definition.parameters = ArcPointer(fatigue_values^)
-    add_direct_uniaxial(self, tag, "Steel02Fatigue", definition^)
+    require_builder(steel02_fatigue_arity(len(values)))
+    add_direct_uniaxial(self, tag, "Steel02Fatigue", lower_steel02_fatigue(values))
 
 
 def add_steel_mp(mut self: CaseBuilder, tag: Int, values: List[Float64]) raises:
