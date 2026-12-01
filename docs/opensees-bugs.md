@@ -347,7 +347,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 
 - **Source:** `element/mvlem/SFI_MVLEM_3D.cpp:3030–3053`.
 - **Effect:** The corner-force recorder reads the last evaluated force. A transient force recorded before a reaction recorder includes inertia and damping, while the same force after the reaction recorder reflects the recomputed ordinary resisting force. A material commit can also change the stresses used by the reaction calculation.
-- **Strut:** The recorder uses converged panel stresses until the reaction calculation refreshes them. A transient read before that refresh uses the reference's inertia projection and Rayleigh terms.
+- **Strut:** The recorder uses converged panel stresses until the reaction calculation refreshes them. A nonlinear transient read before that refresh uses the reference's inertia projection and Rayleigh terms. The first reaction recorder refreshes the wall response and invalidates the affected entries in the step's element-force cache, so later ordinary and envelope recorders see the refreshed response.
 - **Tests:** `strut_parity_elem_sfi_mvlem_3d_cyclic` records global force on both sides of the nodal reaction recorder.
 
 ## ASDShellT3 SecStif uses the time-series factor for force only

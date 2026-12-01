@@ -1,3 +1,5 @@
+from solver.run_case.recorder import RecorderTarget, recorder_filename
+from solver.run_case.analysis_context import AnalysisDomain, AnalysisModel
 from solver.assembly.frame_mass import add_frame_mass_reduced
 from solver.assembly.shell_mass import add_shell_mass_reduced
 from std.algorithm import vectorize
@@ -5,22 +7,13 @@ from std.collections import List
 from std.math import sqrt
 from std.os import abort
 
-from materials import UniMaterialDef, UniMaterialState
-from solver.assembly.surface_cache import SurfaceAssemblyCache
 from solver.assembly import assemble_global_stiffness_typed
 from solver.dof import node_dof_index, require_dof_in_range
 from solver.eigen import jacobi_symmetric_eigen
 from solver.parallel import unsafe_untrack
-from solver.run_case.input_types import (
-    ElementInput,
-    MaterialInput,
-    NodeInput,
-    RecorderInput,
-    SectionInput,
-)
-from solver.run_case.load_state import ActiveElementLoadState
+from solver.run_case.input_types import RecorderInput
+from solver.assembly.context import ActiveElementLoadState
 from solver.run_case.session import SessionModes
-from sections import FiberCell, FiberSection2dDef, FiberSection3dDef, LayeredShellSectionDef
 
 from solver.run_case.helpers import (
     _append_output,
@@ -245,84 +238,40 @@ def _multiply_dense_by_transpose(
 
 
 def run_modal_eigen(
+    model: AnalysisModel,
+    mut domain: AnalysisDomain,
     modal_num_modes: Int,
-    typed_nodes: List[NodeInput],
-    typed_elements: List[ElementInput],
-    typed_sections_by_id: List[SectionInput],
-    typed_materials_by_id: List[MaterialInput],
-    id_to_index: List[Int],
-    node_count: Int,
-    ndf: Int,
-    ndm: Int,
-    total_dofs: Int,
-    mut u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
-    mut fiber_section3d_defs: List[FiberSection3dDef],
-    fiber_section3d_cells: List[FiberCell],
-    fiber_section3d_index_by_id: List[Int],
-    layered_shell_section_defs: List[LayeredShellSectionDef],
-    mut shell_cache: SurfaceAssemblyCache,
     active_element_loads: ActiveElementLoadState,
-    M_total: List[Float64],
-    constrained: List[Bool],
-    free: List[Int],
-    has_transformation_mpc: Bool,
-    mpc_slave_dof: List[Bool],
-    mpc_row_offsets: List[Int],
-    mpc_dof_pool: List[Int],
-    mpc_coeff_pool: List[Float64],
     recorders: List[RecorderInput],
-    recorder_nodes_pool: List[Int],
-    recorder_dofs_pool: List[Int],
-    recorder_modes_pool: List[Int],
     mut static_output_files: List[String],
     mut static_output_buffers: List[String],
     finite_modes: Bool = False,
     standard: Bool = False,
     session_result: Optional[Pointer[SessionModes, MutUntrackedOrigin]] = None,
 ) raises -> List[Float64]:
+    ref id_to_index = model.assembly.id_to_index
+    var ndf = model.assembly.ndf
+    var ndm = model.assembly.ndm
+    var total_dofs = model.total_dofs
+    ref u = domain.u
+    ref shell_cache = domain.assembly.shell_cache
+    ref M_total = model.M_total
+    ref constrained = model.constrained
+    ref free = model.free
+    var has_transformation_mpc = model.has_transformation_mpc
+    ref mpc_slave_dof = model.mpc_slave_dof
+    ref mpc_row_offsets = model.mpc_row_offsets
+    ref mpc_dof_pool = model.mpc_dof_pool
+    ref mpc_coeff_pool = model.mpc_coeff_pool
+    ref recorder_nodes_pool = model.recorder_nodes_pool
+    ref recorder_dofs_pool = model.recorder_dofs_pool
+    ref recorder_modes_pool = model.recorder_modes_pool
     var K = assemble_global_stiffness_typed(
-        typed_nodes,
-        typed_elements,
-        active_element_loads.element_loads,
-        active_element_loads.elem_load_offsets,
-        active_element_loads.elem_load_pool,
-        1.0,
-        typed_sections_by_id,
-        typed_materials_by_id,
-        id_to_index,
-        node_count,
-        ndf,
-        ndm,
+        model.assembly,
+        domain.assembly,
         u,
-        uniaxial_defs,
-        uniaxial_state_defs,
-        uniaxial_states,
-        elem_uniaxial_offsets,
-        elem_uniaxial_counts,
-        elem_uniaxial_state_ids,
-        force_basic_offsets,
-        force_basic_counts,
-        force_basic_q,
-        fiber_section_defs,
-        fiber_section_cells,
-        fiber_section_index_by_id,
-        fiber_section3d_defs,
-        fiber_section3d_cells,
-        fiber_section3d_index_by_id,
-        layered_shell_section_defs,
-        shell_cache,
+        active_element_loads,
+        1.0,
     )
     if has_transformation_mpc:
         K = _collapse_matrix_by_mpc(K, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool)
@@ -498,7 +447,7 @@ def run_modal_eigen(
             _append_output(
                 static_output_files,
                 static_output_buffers,
-                output + "_eigenvalues.out",
+                recorder_filename[RecorderTarget.Eigenvalues](output),
                 eig_lines,
             )
             wrote_eigenvalues = True
@@ -522,9 +471,7 @@ def run_modal_eigen(
                     var dof = recorder_dofs_pool[rec.dof_offset + j]
                     require_dof_in_range(dof, ndf, "modal_eigen recorder")
                     values[j] = full_mode[node_dof_index(node_idx, dof, ndf)]
-                var filename = (
-                    output + "_mode" + String(mode_no) + "_node" + String(node_id) + ".out"
-                )
+                var filename = recorder_filename[RecorderTarget.ModeShape](output, mode_no, node_id)
                 _append_output(
                     static_output_files,
                     static_output_buffers,

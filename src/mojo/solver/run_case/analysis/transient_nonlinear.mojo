@@ -1,8 +1,16 @@
+from tag_types import GeomTransfTag
+from solver.run_case.recorder import RecorderMode, RecorderSampler
+from solver.assembly.context import (
+    ActiveElementLoadState,
+    AssemblyModel,
+    AssemblyScratch,
+    AssemblyState,
+)
+from solver.run_case.analysis_context import AnalysisDomain, AnalysisModel
 from materials.uniaxial.core import uni_mat_needs_trial_rate, uni_mat_has_trial_damping
 from solver.assembly.frame_mass import add_frame_mass_sparse, clear_frame_excitation
 from solver.run_case.analysis.wall3d_inertia import (
     add_sfi_wall_inertia_correction,
-    sfi_wall_record_transient_force,
 )
 from solver.run_case.analysis.wall3d_rayleigh import (
     capture_wall3d_committed_rayleigh,
@@ -36,8 +44,6 @@ from solver.assembly.shell_mass import (
     add_shell_mass_sparse,
     shell_excitation_mass,
 )
-from solver.run_case.recorder_text import append_selected_recorder_row
-from solver.run_case.analysis.transient_state import TransientRecorderPlan, TransientState
 from solver.run_case.analysis.transient_integrator import KRAlphaOperators, TransientIntegrator
 from std.algorithm import vectorize
 from std.collections import Dict, List
@@ -56,9 +62,6 @@ from materials import (
 from std.os import abort
 from std.time import perf_counter_ns
 from sections import (
-    FiberCell,
-    FiberSection2dDef,
-    FiberSection3dDef,
     LayeredShellSectionDef,
     fiber_section2d_commit_runtime_all,
     fiber_section2d_revert_trial_runtime_all,
@@ -113,8 +116,19 @@ from solver.run_case.analysis.regional_rayleigh import assemble_regional_rayleig
 from solver.dof import node_dof_index, require_dof_in_range
 from solver.reorder import opensees_rcm_node_order
 from solver.profile import (
+    AnalysisProfile,
+    PROFILE_FRAME_ASSEMBLE_STIFFNESS,
+    PROFILE_FRAME_CONSTRAINTS,
+    PROFILE_FRAME_FACTORIZE,
+    PROFILE_FRAME_NONLINEAR_ITER,
+    PROFILE_FRAME_NONLINEAR_STEP,
+    PROFILE_FRAME_RECORDERS,
+    PROFILE_FRAME_SOLVE_NONLINEAR,
+    PROFILE_FRAME_TIME_SERIES_EVAL,
+    PROFILE_FRAME_TRANSIENT_STEP,
+    PROFILE_FRAME_UNIAXIAL_COMMIT_ALL,
     PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-    RuntimeProfileMetrics,
+    PROFILE_FRAME_UNIAXIAL_REVERT_ALL,
     _append_event,
 )
 from solver.simd_contiguous import (
@@ -130,16 +144,9 @@ from solver.simd_indexed import (
 from solver.run_case.input_types import (
     AnalysisInput,
     uses_default_newmark,
-    DampingInput,
     ElementLoadInput,
     ElementInput,
-    MaterialInput,
-    MassInput,
-    NodalLoadInput,
-    NodeInput,
-    RecorderInput,
     RayleighInput,
-    SectionInput,
     UniformExcitationInput,
     SolverAttemptInput,
     PrescribedPressureInput,
@@ -165,28 +172,13 @@ from solver.run_case.helpers import (
     _copy_uniaxial_states,
     _copy_nonlinear_vector,
     _KrylovHistory,
-    _element_basic_force_for_recorder,
-    _element_deformation_for_recorder,
     _collapse_vector_by_mpc,
     _collapse_vector_by_mpc_reusing,
     _collapse_vector_by_mpc_into,
-    _element_force_global_for_recorder,
-    _force_beam_column2d_end_forces_from_basic_state,
-    _force_beam_column2d_section_response_from_basic_state,
-    _element_local_force_for_recorder,
     _enforce_mpc_values,
-    _flush_envelope_outputs,
-    _append_recorder_row,
-    _append_material_recorder_rows,
     _has_recorder_type,
-    _solid_response_for_recorder,
-    _refresh_sfi_reactions,
-    _output_buffer_index,
-    _section_response_for_recorder,
-    _select_element_recorder_dofs,
     _sync_force_beam_column2d_committed_basic_states,
     _write_run_progress_throttled,
-    _update_envelope,
 )
 from tag_types import (
     AnalysisSystemTag,
@@ -195,7 +187,6 @@ from tag_types import (
     NumbererTag,
     ElementTypeTag,
     AnalysisTypeTag,
-    GeomTransfTag,
     IntegratorTypeTag,
     NonlinearAlgorithmMode,
     NonlinearTestTypeTag,
@@ -320,40 +311,12 @@ def _broyden_update_direction(
 
 
 def _transient_residual(
-    typed_nodes: List[NodeInput],
-    typed_elements: List[ElementInput],
-    node_x: List[Float64],
-    node_y: List[Float64],
-    node_z: List[Float64],
-    elem_dof_offsets: List[Int],
-    elem_dof_pool: List[Int],
-    elem_node_offsets: List[Int],
-    elem_node_pool: List[Int],
-    elem_primary_material_ids: List[Int],
-    elem_type_tags: List[Int],
-    elem_geom_tags: List[Int],
-    elem_section_ids: List[Int],
-    elem_integration_tags: List[Int],
-    elem_num_int_pts: List[Int],
-    elem_area: List[Float64],
-    elem_thickness: List[Float64],
+    mut assembly_state: AssemblyState,
+    mut profile: AnalysisProfile,
+    active_loads: ActiveElementLoadState,
+    model: AnalysisModel,
     frame2d_elem_indices: List[Int],
-    frame3d_elem_indices: List[Int],
-    truss_elem_indices: List[Int],
-    zero_length_elem_indices: List[Int],
-    two_node_link_elem_indices: List[Int],
-    zero_length_section_elem_indices: List[Int],
     quad_elem_indices: List[Int],
-    shell_elem_indices: List[Int],
-    active_element_load_state_element_loads: List[ElementLoadInput],
-    active_element_load_state_elem_load_offsets: List[Int],
-    active_element_load_state_elem_load_pool: List[Int],
-    typed_sections_by_id: List[SectionInput],
-    typed_materials_by_id: List[MaterialInput],
-    id_to_index: List[Int],
-    node_count: Int,
-    ndf: Int,
-    ndm: Int,
     u: List[Float64],
     u_f: List[Float64],
     u_n: List[Float64],
@@ -368,37 +331,13 @@ def _transient_residual(
     mut mats: TransientSparseMatrices,
     elem_free_pool: List[Int],
     mut k_flat_scratch: List[Float64],
-    mut uniaxial_states: List[UniMaterialState],
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
-    mut fiber_section3d_defs: List[FiberSection3dDef],
-    fiber_section3d_cells: List[FiberCell],
-    fiber_section3d_index_by_id: List[Int],
-    layered_shell_section_defs: List[LayeredShellSectionDef],
-    mut shell_cache: SurfaceAssemblyCache,
     mut force_beam_column2d_scratch: ForceBeamColumn2dScratch,
     mut force_beam_column3d_scratch: Frame3dAssemblyScratch,
     has_transformation_mpc: Bool,
     constrained: List[Bool],
-    mpc_slave_dof: List[Bool],
-    mpc_row_offsets: List[Int],
-    mpc_dof_pool: List[Int],
     mpc_coeff_pool: List[Float64],
     free: List[Int],
     free_count: Int,
-    dampings: List[DampingInput],
-    time_series: List[TimeSeriesInput],
-    time_series_values: List[Float64],
-    time_series_times: List[Float64],
     t: Float64,
     has_zero_length_dampers: Bool,
     mut v_full: List[Float64],
@@ -408,14 +347,11 @@ def _transient_residual(
     mut F_zero_length_damp_f: List[Float64],
     use_incremental_newmark: Bool,
     assemble_tangent: Bool,
-    mut asm_dof_map6: List[Int],
-    mut asm_dof_map12: List[Int],
-    mut asm_u_elem6: List[Float64],
+    mut assembly_scratch: AssemblyScratch,
     mut F_int_full: List[Float64],
     mut F_int_probe: List[Float64],
     mut F_zero_length_damp: List[Float64],
     mut mpc_force_work: List[Float64],
-    mut runtime_metrics: RuntimeProfileMetrics,
 ) raises:
     """R_f at the current trial state.
 
@@ -424,6 +360,16 @@ def _transient_residual(
     iteration can use them instead of evaluating every element again at the
     same displacement.
     """
+    ref assembly_model = model.assembly
+    ref elem_dof_offsets = assembly_model.elem_dof_offsets
+    ref elem_dof_pool = assembly_model.elem_dof_pool
+    ref shell_elem_indices = assembly_model.shell_elem_indices
+    var node_count = assembly_model.node_count
+    var ndf = assembly_model.ndf
+    ref shell_cache = assembly_state.shell_cache
+    ref mpc_slave_dof = model.mpc_slave_dof
+    ref mpc_row_offsets = model.mpc_row_offsets
+    ref mpc_dof_pool = model.mpc_dof_pool
     if not use_incremental_newmark:
         _build_trial_state_newmark_simd(u_f, u_n, v_n, a_n, a0, a2, a3, gamma, dt, a_trial, v_trial)
     _scatter_free_vector_to_full(free, v_trial, v_full)
@@ -438,137 +384,36 @@ def _transient_residual(
             len(mats.supports.dofs) > 0,
         )
     if assemble_tangent:
-        var no_events = String()
-        var no_comma = False
         assemble_global_stiffness_and_internal_native_soa(
-            typed_nodes,
-            typed_elements,
-            node_x,
-            node_y,
-            node_z,
-            elem_dof_offsets,
-            elem_dof_pool,
+            assembly_model,
+            assembly_state,
+            profile,
+            active_loads,
             elem_dof_offsets,
             elem_free_pool,
-            elem_node_offsets,
-            elem_node_pool,
-            elem_primary_material_ids,
-            elem_type_tags,
-            elem_geom_tags,
-            elem_section_ids,
-            elem_integration_tags,
-            elem_num_int_pts,
-            elem_area,
-            elem_thickness,
             frame2d_elem_indices,
-            frame3d_elem_indices,
-            truss_elem_indices,
-            zero_length_elem_indices,
-            two_node_link_elem_indices,
-            zero_length_section_elem_indices,
             quad_elem_indices,
-            shell_elem_indices,
-            active_element_load_state_element_loads,
-            active_element_load_state_elem_load_offsets,
-            active_element_load_state_elem_load_pool,
             1.0,
-            typed_sections_by_id,
-            typed_materials_by_id,
-            id_to_index,
-            node_count,
-            ndf,
-            ndm,
             u,
-            uniaxial_defs,
-            uniaxial_state_defs,
-            uniaxial_states,
-            elem_uniaxial_offsets,
-            elem_uniaxial_counts,
-            elem_uniaxial_state_ids,
-            force_basic_offsets,
-            force_basic_counts,
-            force_basic_q,
-            fiber_section_defs,
-            fiber_section_cells,
-            fiber_section_index_by_id,
-            fiber_section3d_defs,
-            fiber_section3d_cells,
-            fiber_section3d_index_by_id,
-            layered_shell_section_defs,
-            shell_cache,
             force_beam_column2d_scratch,
             force_beam_column3d_scratch,
-            asm_dof_map6,
-            asm_dof_map12,
-            asm_u_elem6,
+            assembly_scratch,
             mats.assembler,
             F_int_full,
-            False,
-            0,
-            no_events,
-            no_comma,
-            0,
-            0,
-            runtime_metrics,
             v_full,
             dt,
             domain_time=t,
+            record_events=False,
         )
     else:
         F_int_probe = assemble_internal_forces_typed_soa(
-            typed_nodes,
-            typed_elements,
-            node_x,
-            node_y,
-            node_z,
-            elem_dof_offsets,
-            elem_dof_pool,
-            elem_node_offsets,
-            elem_node_pool,
-            elem_primary_material_ids,
-            elem_type_tags,
-            elem_geom_tags,
-            elem_section_ids,
-            elem_integration_tags,
-            elem_num_int_pts,
-            elem_area,
-            elem_thickness,
+            assembly_model,
+            assembly_state,
+            active_loads,
             frame2d_elem_indices,
-            frame3d_elem_indices,
-            truss_elem_indices,
-            zero_length_elem_indices,
-            two_node_link_elem_indices,
-            zero_length_section_elem_indices,
             quad_elem_indices,
-            shell_elem_indices,
-            active_element_load_state_element_loads,
-            active_element_load_state_elem_load_offsets,
-            active_element_load_state_elem_load_pool,
             1.0,
-            typed_sections_by_id,
-            typed_materials_by_id,
-            id_to_index,
-            node_count,
-            ndf,
-            ndm,
             u,
-            uniaxial_defs,
-            uniaxial_state_defs,
-            uniaxial_states,
-            elem_uniaxial_offsets,
-            elem_uniaxial_counts,
-            elem_uniaxial_state_ids,
-            force_basic_offsets,
-            force_basic_counts,
-            force_basic_q,
-            fiber_section_defs,
-            fiber_section_cells,
-            fiber_section_index_by_id,
-            fiber_section3d_defs,
-            fiber_section3d_cells,
-            fiber_section3d_index_by_id,
-            layered_shell_section_defs,
-            shell_cache,
             force_beam_column2d_scratch,
             force_beam_column3d_scratch,
             v_full,
@@ -579,21 +424,10 @@ def _transient_residual(
         F_zero_length_damp.resize(node_count * ndf, 0.0)
         # Only the force is needed here; the tangent is not assembled.
         assemble_zero_length_damping_secstif_sparse(
-            typed_nodes,
-            typed_elements,
-            dampings,
-            time_series,
-            time_series_values,
-            time_series_times,
-            ndf,
-            ndm,
+            model,
+            assembly_state,
             t,
             dt,
-            uniaxial_states,
-            elem_uniaxial_offsets,
-            elem_uniaxial_counts,
-            elem_uniaxial_state_ids,
-            elem_dof_offsets,
             elem_free_pool,
             True,
             False,
@@ -1288,43 +1122,24 @@ def _collect_transient_solver_chain(
 
 
 def _assemble_link_filter_pair(
+    assembly_model: AssemblyModel,
+    mut assembly_state: AssemblyState,
     mut mats: TransientSparseMatrices,
-    typed_nodes: List[NodeInput],
-    typed_elements: List[ElementInput],
-    mut shell_cache: SurfaceAssemblyCache,
-    zero_length_elem_indices: List[Int],
-    two_node_link_elem_indices: List[Int],
-    ndf: Int,
-    ndm: Int,
     u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    elem_dof_offsets: List[Int],
     elem_free_pool: List[Int],
     mut F_link_scratch: List[Float64],
 ):
     """Assemble all-link and Rayleigh-participating-link tangents into
     `mats.k_link_all` / `mats.k_link_rayleigh` (assembler target restored)."""
+    ref typed_elements = assembly_model.typed_elements
+    ref shell_cache = assembly_state.shell_cache
+    ref elem_dof_offsets = assembly_model.elem_dof_offsets
     var support_tangent = mats.assembler.support_values.copy()
     swap(mats.assembler.values, mats.k_link_all)
     assemble_link_stiffness_native(
-        typed_nodes,
-        typed_elements,
-        zero_length_elem_indices,
-        two_node_link_elem_indices,
-        ndf,
-        ndm,
+        assembly_model,
+        assembly_state,
         u,
-        uniaxial_defs,
-        uniaxial_state_defs,
-        uniaxial_states,
-        elem_uniaxial_offsets,
-        elem_uniaxial_counts,
-        elem_uniaxial_state_ids,
         elem_dof_offsets,
         elem_free_pool,
         False,
@@ -1371,19 +1186,9 @@ def _assemble_link_filter_pair(
     var support_link_all = mats.assembler.support_values.copy()
     swap(mats.assembler.values, mats.k_link_rayleigh)
     assemble_link_stiffness_native(
-        typed_nodes,
-        typed_elements,
-        zero_length_elem_indices,
-        two_node_link_elem_indices,
-        ndf,
-        ndm,
+        assembly_model,
+        assembly_state,
         u,
-        uniaxial_defs,
-        uniaxial_state_defs,
-        uniaxial_states,
-        elem_uniaxial_offsets,
-        elem_uniaxial_counts,
-        elem_uniaxial_state_ids,
         elem_dof_offsets,
         elem_free_pool,
         True,
@@ -1421,21 +1226,17 @@ def _set_asd_t3_damping_step(
 
 
 def run_transient_nonlinear(
+    model: AnalysisModel,
+    mut domain: AnalysisDomain,
+    mut profile: AnalysisProfile,
     analysis: AnalysisInput,
-    mut transient_state: TransientState,
     prescribed_pressures: List[PrescribedPressureInput],
     penalty_sp_dofs: List[Int],
-    penalty_mp_rows: PenaltyMPRows,
     penalty_sp_values: List[Float64],
     steps: Int,
     ts_index: Int,
-    time_series: List[TimeSeriesInput],
-    time_series_values: List[Float64],
-    time_series_times: List[Float64],
     analysis_solver_chain_pool: List[SolverAttemptInput],
     rayleigh: RayleighInput,
-    nodal_masses: List[MassInput],
-    dampings: List[DampingInput],
     pattern_type: String,
     pattern_type_tag: Int,
     uniform_excitations: List[UniformExcitationInput],
@@ -1443,103 +1244,94 @@ def run_transient_nonlinear(
     rayleigh_beta_k: Float64,
     rayleigh_beta_k_init: Float64,
     rayleigh_beta_k_comm: Float64,
-    typed_nodes: List[NodeInput],
-    typed_elements: List[ElementInput],
-    node_x: List[Float64],
-    node_y: List[Float64],
-    node_z: List[Float64],
-    elem_dof_offsets: List[Int],
-    elem_dof_pool: List[Int],
-    elem_node_offsets: List[Int],
-    elem_node_pool: List[Int],
-    elem_primary_material_ids: List[Int],
-    elem_type_tags: List[Int],
-    elem_geom_tags: List[Int],
-    elem_section_ids: List[Int],
-    elem_integration_tags: List[Int],
-    elem_num_int_pts: List[Int],
-    elem_area: List[Float64],
-    elem_thickness: List[Float64],
-    frame2d_elem_indices: List[Int],
-    frame3d_elem_indices: List[Int],
-    truss_elem_indices: List[Int],
-    zero_length_elem_indices: List[Int],
-    two_node_link_elem_indices: List[Int],
-    zero_length_section_elem_indices: List[Int],
-    quad_elem_indices: List[Int],
-    shell_elem_indices: List[Int],
     const_element_loads: List[ElementLoadInput],
     pattern_element_loads: List[ElementLoadInput],
-    typed_sections_by_id: List[SectionInput],
-    typed_materials_by_id: List[MaterialInput],
-    id_to_index: List[Int],
-    node_count: Int,
-    ndf: Int,
-    ndm: Int,
-    total_dofs: Int,
-    mut u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
     F_const: List[Float64],
     F_pattern: List[Float64],
-    M_total: List[Float64],
-    M_rayleigh_total: List[Float64],
-    base_free: List[Int],
-    recorders: List[RecorderInput],
-    recorder_nodes_pool: List[Int],
-    recorder_elements_pool: List[Int],
-    recorder_dofs_pool: List[Int],
-    recorder_sections_pool: List[Int],
-    elem_id_to_index: List[Int],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
-    mut fiber_section3d_defs: List[FiberSection3dDef],
-    fiber_section3d_cells: List[FiberCell],
-    fiber_section3d_index_by_id: List[Int],
-    layered_shell_section_defs: List[LayeredShellSectionDef],
-    mut shell_cache: SurfaceAssemblyCache,
     mut transient_output_files: List[String],
     mut transient_output_buffers: List[String],
     progress_path: String,
     progress_stage_number: Int,
     progress_stage_count: Int,
     mut progress_last_ns: Int,
-    base_has_transformation_mpc: Bool,
-    mpc_slave_dof: List[Bool],
-    mpc_row_offsets: List[Int],
-    mpc_dof_pool: List[Int],
-    mpc_coeff_pool: List[Float64],
-    constrained: List[Bool],
-    do_profile: Bool,
-    t0: Int,
-    mut events: String,
-    mut events_need_comma: Bool,
-    frame_assemble_stiffness: Int,
-    frame_assemble_uniaxial: Int,
-    frame_assemble_fiber: Int,
-    frame_solve_nonlinear: Int,
-    frame_nonlinear_step: Int,
-    frame_nonlinear_iter: Int,
-    frame_time_series_eval: Int,
-    frame_constraints: Int,
-    frame_recorders: Int,
-    frame_factorize: Int,
-    frame_transient_step: Int,
-    frame_uniaxial_revert_all: Int,
-    frame_uniaxial_commit_all: Int,
-    mut force_beam_column3d_scratch: Frame3dAssemblyScratch,
-    mut runtime_metrics: RuntimeProfileMetrics,
     mut session: SessionProgress,
     additional_plain_loads: List[PlainPatternLoads] = [],
 ) raises:
+    ref transient_state = domain.transient_state
+    ref penalty_mp_rows = model.penalty_mp_rows
+    ref time_series = model.time_series
+    ref time_series_values = model.time_series_values
+    ref time_series_times = model.time_series_times
+    ref nodal_masses = model.nodal_masses
+    ref typed_nodes = model.assembly.typed_nodes
+    ref typed_elements = model.assembly.typed_elements
+    ref node_x = model.assembly.node_x
+    ref node_y = model.assembly.node_y
+    ref elem_dof_offsets = model.assembly.elem_dof_offsets
+    ref elem_dof_pool = model.assembly.elem_dof_pool
+    ref elem_type_tags = model.assembly.elem_type_tags
+    ref elem_geom_tags = model.assembly.elem_geom_tags
+    ref frame2d_elem_indices = model.assembly.frame2d_elem_indices
+    ref zero_length_elem_indices = model.assembly.zero_length_elem_indices
+    ref two_node_link_elem_indices = model.assembly.two_node_link_elem_indices
+    ref quad_elem_indices = model.assembly.quad_elem_indices
+    ref shell_elem_indices = model.assembly.shell_elem_indices
+    ref typed_sections_by_id = model.assembly.typed_sections_by_id
+    ref id_to_index = model.assembly.id_to_index
+    var node_count = model.assembly.node_count
+    var ndf = model.assembly.ndf
+    var ndm = model.assembly.ndm
+    var total_dofs = model.total_dofs
+    ref u = domain.u
+    ref uniaxial_defs = model.assembly.uniaxial_defs
+    ref uniaxial_state_defs = model.assembly.uniaxial_state_defs
+    ref uniaxial_states = domain.assembly.uniaxial_states
+    ref elem_uniaxial_offsets = model.assembly.elem_uniaxial_offsets
+    ref elem_uniaxial_counts = model.assembly.elem_uniaxial_counts
+    ref elem_uniaxial_state_ids = model.assembly.elem_uniaxial_state_ids
+    ref force_basic_offsets = model.assembly.force_basic_offsets
+    ref force_basic_counts = model.assembly.force_basic_counts
+    ref force_basic_q = domain.assembly.force_basic_q
+    ref M_total = model.M_total
+    ref M_rayleigh_total = model.M_rayleigh_total
+    ref base_free = model.free
+    ref recorders = model.recorders
+    ref recorder_nodes_pool = model.recorder_nodes_pool
+    ref recorder_elements_pool = model.recorder_elements_pool
+    ref recorder_dofs_pool = model.recorder_dofs_pool
+    ref recorder_sections_pool = model.recorder_sections_pool
+    ref elem_id_to_index = model.assembly.elem_id_to_index
+    ref fiber_section_defs = domain.assembly.fiber_section_defs
+    ref fiber_section_cells = model.assembly.fiber_section_cells
+    ref fiber_section_index_by_id = model.assembly.fiber_section_index_by_id
+    ref fiber_section3d_defs = domain.assembly.fiber_section3d_defs
+    ref fiber_section3d_cells = model.assembly.fiber_section3d_cells
+    ref fiber_section3d_index_by_id = model.assembly.fiber_section3d_index_by_id
+    ref layered_shell_section_defs = model.assembly.layered_shell_section_defs
+    ref shell_cache = domain.assembly.shell_cache
+    var base_has_transformation_mpc = model.has_transformation_mpc
+    ref mpc_slave_dof = model.mpc_slave_dof
+    ref mpc_row_offsets = model.mpc_row_offsets
+    ref mpc_dof_pool = model.mpc_dof_pool
+    ref mpc_coeff_pool = model.mpc_coeff_pool
+    ref constrained = model.constrained
+    var do_profile = profile.enabled
+    var t0 = profile.t0
+    ref events = profile.events
+    ref events_need_comma = profile.events_need_comma
+    var frame_assemble_stiffness = PROFILE_FRAME_ASSEMBLE_STIFFNESS
+    var frame_solve_nonlinear = PROFILE_FRAME_SOLVE_NONLINEAR
+    var frame_nonlinear_step = PROFILE_FRAME_NONLINEAR_STEP
+    var frame_nonlinear_iter = PROFILE_FRAME_NONLINEAR_ITER
+    var frame_time_series_eval = PROFILE_FRAME_TIME_SERIES_EVAL
+    var frame_constraints = PROFILE_FRAME_CONSTRAINTS
+    var frame_recorders = PROFILE_FRAME_RECORDERS
+    var frame_factorize = PROFILE_FRAME_FACTORIZE
+    var frame_transient_step = PROFILE_FRAME_TRANSIENT_STEP
+    var frame_uniaxial_revert_all = PROFILE_FRAME_UNIAXIAL_REVERT_ALL
+    var frame_uniaxial_commit_all = PROFILE_FRAME_UNIAXIAL_COMMIT_ALL
+    ref force_beam_column3d_scratch = domain.frame3d_scratch
+    ref runtime_metrics = profile.metrics
     shell_cache.start_material_time(analysis.start_time)
     clear_frame_excitation(shell_cache.frame_masses)
     var bearing_state_ids = bearing_history_state_ids(
@@ -1555,9 +1347,7 @@ def run_transient_nonlinear(
         steps,
         progress_last_ns,
     )
-    var asm_dof_map6: List[Int] = []
-    var asm_dof_map12: List[Int] = []
-    var asm_u_elem6: List[Float64] = []
+    var assembly_scratch = AssemblyScratch()
     var force_beam_column2d_scratch = ForceBeamColumn2dScratch()
 
     var dt = analysis.dt
@@ -1723,10 +1513,10 @@ def run_transient_nonlinear(
                 if active[index]:
                     reordered_free.append(index)
     ref free = (
-        reordered_free if use_penalty
+        Pointer(to=reordered_free).as_imm() if use_penalty
         or use_opensees_numbering
-        or has_prescribed_pressures else base_free
-    )
+        or has_prescribed_pressures else Pointer(to=base_free).as_imm()
+    )[]
     var free_count = len(free)
     var free_index: List[Int] = []
     free_index.resize(total_dofs, -1)
@@ -1759,8 +1549,16 @@ def run_transient_nonlinear(
     var use_expanded_pattern = len(penalty_pool) > 0
     var pattern = SparsePattern()
     var assembler = build_sparse_assembler(
-        penalty_offsets if use_expanded_pattern else elem_dof_offsets,
-        penalty_pool if use_expanded_pattern else elem_dof_pool,
+        (
+            Pointer(to=penalty_offsets)
+            .as_imm() if use_expanded_pattern else Pointer(to=elem_dof_offsets)
+            .as_imm()
+        )[],
+        (
+            Pointer(to=penalty_pool)
+            .as_imm() if use_expanded_pattern else Pointer(to=elem_dof_pool)
+            .as_imm()
+        )[],
         free_index,
         free_count,
         has_transformation_mpc,
@@ -2195,75 +1993,21 @@ def run_transient_nonlinear(
     for tangent_pass in range(1 + Int(need_acceleration_initial)):
         var initial_tangent = need_acceleration_initial and tangent_pass == 0
         assemble_global_stiffness_and_internal_native_soa(
-            typed_nodes,
-            typed_elements,
-            node_x,
-            node_y,
-            node_z,
-            elem_dof_offsets,
-            elem_dof_pool,
+            model.assembly,
+            domain.assembly,
+            profile,
+            active_element_load_state,
             elem_dof_offsets,
             elem_free_pool,
-            elem_node_offsets,
-            elem_node_pool,
-            elem_primary_material_ids,
-            elem_type_tags,
-            elem_geom_tags,
-            elem_section_ids,
-            elem_integration_tags,
-            elem_num_int_pts,
-            elem_area,
-            elem_thickness,
             frame2d_elem_indices,
-            frame3d_elem_indices,
-            truss_elem_indices,
-            zero_length_elem_indices,
-            two_node_link_elem_indices,
-            zero_length_section_elem_indices,
             quad_elem_indices,
-            shell_elem_indices,
-            active_element_load_state.element_loads,
-            active_element_load_state.elem_load_offsets,
-            active_element_load_state.elem_load_pool,
             1.0,
-            typed_sections_by_id,
-            typed_materials_by_id,
-            id_to_index,
-            node_count,
-            ndf,
-            ndm,
             u,
-            uniaxial_defs,
-            uniaxial_state_defs,
-            uniaxial_states,
-            elem_uniaxial_offsets,
-            elem_uniaxial_counts,
-            elem_uniaxial_state_ids,
-            force_basic_offsets,
-            force_basic_counts,
-            force_basic_q,
-            fiber_section_defs,
-            fiber_section_cells,
-            fiber_section_index_by_id,
-            fiber_section3d_defs,
-            fiber_section3d_cells,
-            fiber_section3d_index_by_id,
-            layered_shell_section_defs,
-            shell_cache,
             force_beam_column2d_scratch,
             force_beam_column3d_scratch,
-            asm_dof_map6,
-            asm_dof_map12,
-            asm_u_elem6,
+            assembly_scratch,
             mats.assembler,
             F_int,
-            do_profile,
-            t0,
-            events,
-            events_need_comma,
-            frame_assemble_uniaxial,
-            frame_assemble_fiber,
-            runtime_metrics,
             initial_wall_tangent=initial_tangent,
             initial_element_tangent=initial_tangent,
             domain_time=analysis.start_time,
@@ -2294,12 +2038,8 @@ def run_transient_nonlinear(
         mats.support_c_material.resize(len(mats.assembler.support_values), 0.0)
         swap(mats.assembler.support_values, mats.support_c_material)
         assemble_zero_length_damping_sparse(
-            typed_nodes,
-            typed_elements,
-            typed_materials_by_id,
-            ndf,
-            ndm,
-            elem_dof_offsets,
+            model.assembly,
+            domain.assembly,
             elem_free_pool,
             k_flat_scratch,
             mats.assembler,
@@ -2349,22 +2089,10 @@ def run_transient_nonlinear(
         )
     if need_link_rayleigh_filter:
         _assemble_link_filter_pair(
+            model.assembly,
+            domain.assembly,
             mats,
-            typed_nodes,
-            typed_elements,
-            shell_cache,
-            zero_length_elem_indices,
-            two_node_link_elem_indices,
-            ndf,
-            ndm,
             u,
-            uniaxial_defs,
-            uniaxial_state_defs,
-            uniaxial_states,
-            elem_uniaxial_offsets,
-            elem_uniaxial_counts,
-            elem_uniaxial_state_ids,
-            elem_dof_offsets,
             elem_free_pool,
             F_link_scratch,
         )
@@ -2516,7 +2244,9 @@ def run_transient_nonlinear(
     var lu_rhs: List[Float64] = []
     lu_rhs.resize(free_count, 0.0)
 
-    var recorder_plan = TransientRecorderPlan(recorders, transient_state)
+    var sampler = RecorderSampler[RecorderMode.TransientNonlinear](
+        model, recorders, transient_state
+    )
     var record_reactions = _has_recorder_type(recorders, RecorderTypeTag.NodeReaction)
     var can_record_trial_reactions = (
         standard_newmark
@@ -2527,9 +2257,6 @@ def run_transient_nonlinear(
     var can_record_bilin_trial = can_record_trial_reactions and ndm == 2 and ndf == 3
     var bilin_trial_elements: List[Bool] = []
     var F_int_probe: List[Float64] = []
-    var record_any_element_force = _has_recorder_type(
-        recorders, RecorderTypeTag.ElementForce
-    ) or _has_recorder_type(recorders, RecorderTypeTag.EnvelopeElementForce)
     var elem_count = len(typed_elements)
     if can_record_bilin_trial:
         bilin_trial_elements.resize(elem_count, False)
@@ -2552,202 +2279,14 @@ def run_transient_nonlinear(
                     is_bilin = False
                     break
             bilin_trial_elements[e] = is_bilin
-    var elem_force_cached: List[Bool] = []
-    var elem_force_values: List[List[Float64]] = []
-    if record_any_element_force:
-        elem_force_cached.resize(elem_count, False)
-        for _ in range(elem_count):
-            var empty_force: List[Float64] = []
-            elem_force_values.append(empty_force^)
-    var envelope_files: List[String] = []
-    var envelope_min: List[List[Float64]] = []
-    var envelope_max: List[List[Float64]] = []
-    var envelope_abs: List[List[Float64]] = []
-
-    if len(transient_output_files) != len(transient_output_buffers):
-        abort("output files/buffers length mismatch")
-    var output_file_index: Dict[String, Int] = {}
-    for i in range(len(transient_output_files)):
-        output_file_index[transient_output_files[i]] = i
-
-    var recorder_count = len(recorders)
-    var recorder_node_dof_index_offsets: List[Int] = []
-    recorder_node_dof_index_offsets.resize(recorder_count, -1)
-    var recorder_node_file_index_offsets: List[Int] = []
-    recorder_node_file_index_offsets.resize(recorder_count, -1)
-    var recorder_node_time_series_index: List[Int] = []
-    recorder_node_time_series_index.resize(recorder_count, -1)
-    var recorder_element_index_offsets: List[Int] = []
-    recorder_element_index_offsets.resize(recorder_count, -1)
-    var recorder_element_file_index_offsets: List[Int] = []
-    recorder_element_file_index_offsets.resize(recorder_count, -1)
-    var recorder_section_file_index_offsets: List[Int] = []
-    recorder_section_file_index_offsets.resize(recorder_count, -1)
-    var recorder_drift_i_dof_index: List[Int] = []
-    recorder_drift_i_dof_index.resize(recorder_count, -1)
-    var recorder_drift_j_dof_index: List[Int] = []
-    recorder_drift_j_dof_index.resize(recorder_count, -1)
-    var recorder_drift_denominator: List[Float64] = []
-    recorder_drift_denominator.resize(recorder_count, 0.0)
-    var recorder_drift_file_index: List[Int] = []
-    recorder_drift_file_index.resize(recorder_count, -1)
-
-    var recorder_node_dof_indices: List[Int] = []
-    var recorder_node_file_indices: List[Int] = []
-    var recorder_element_indices: List[Int] = []
-    var recorder_element_file_indices: List[Int] = []
-    var recorder_section_file_indices: List[Int] = []
-
-    for r in range(recorder_count):
-        var rec = recorders[r]
-
-        if (
-            rec.type_tag == RecorderTypeTag.NodeDisplacement
-            or rec.type_tag == RecorderTypeTag.NodeVelocity
-            or rec.type_tag == RecorderTypeTag.NodeAcceleration
-            or rec.type_tag == RecorderTypeTag.EnvelopeNodeDisplacement
-            or rec.type_tag == RecorderTypeTag.EnvelopeNodeAcceleration
-            or rec.type_tag == RecorderTypeTag.NodeReaction
-        ):
-            recorder_node_dof_index_offsets[r] = len(recorder_node_dof_indices)
-            recorder_node_file_index_offsets[r] = len(recorder_node_file_indices)
-            if (
-                rec.type_tag == RecorderTypeTag.NodeAcceleration
-                or rec.type_tag == RecorderTypeTag.EnvelopeNodeAcceleration
-            ) and rec.time_series_tag >= 0:
-                var ts_index = find_time_series_input(time_series, rec.time_series_tag)
-                if ts_index < 0:
-                    abort("recorder time series not found")
-                recorder_node_time_series_index[r] = ts_index
-            for nidx in range(rec.node_count):
-                var node_id = recorder_nodes_pool[rec.node_offset + nidx]
-                if node_id >= len(id_to_index) or id_to_index[node_id] < 0:
-                    abort("recorder node not found")
-                var node_index = id_to_index[node_id]
-                var filename = rec.output + "_node" + String(node_id) + ".out"
-                var file_index = _output_buffer_index(
-                    transient_output_files,
-                    transient_output_buffers,
-                    output_file_index,
-                    filename,
-                )
-                recorder_node_file_indices.append(file_index)
-                for j in range(rec.dof_count):
-                    var dof = recorder_dofs_pool[rec.dof_offset + j]
-                    require_dof_in_range(dof, ndf, "recorder")
-                    recorder_node_dof_indices.append(node_dof_index(node_index, dof, ndf))
-
-        var section_recorder = (
-            rec.type_tag == RecorderTypeTag.SectionForce
-            or rec.type_tag == RecorderTypeTag.SectionDeformation
-            or rec.type_tag == RecorderTypeTag.SectionFiberStressStrain
-        )
-        if (
-            section_recorder
-            or rec.type_tag == RecorderTypeTag.ElementForce
-            or rec.type_tag == RecorderTypeTag.QuadStress
-            or rec.type_tag == RecorderTypeTag.QuadStrain
-            or rec.type_tag == RecorderTypeTag.QuadState
-            or rec.type_tag == RecorderTypeTag.SfiWallResponse
-            or rec.type_tag == RecorderTypeTag.ContinuumResponse
-            or rec.type_tag == RecorderTypeTag.ASDResponse
-            or rec.type_tag == RecorderTypeTag.ElementLocalForce
-            or rec.type_tag == RecorderTypeTag.ElementBasicForce
-            or rec.type_tag == RecorderTypeTag.ElementDeformation
-            or rec.type_tag == RecorderTypeTag.EnvelopeElementForce
-            or rec.type_tag == RecorderTypeTag.EnvelopeElementLocalForce
-        ):
-            recorder_element_index_offsets[r] = len(recorder_element_indices)
-            if not section_recorder:
-                recorder_element_file_index_offsets[r] = len(recorder_element_file_indices)
-            for eidx in range(rec.element_count):
-                var elem_id = recorder_elements_pool[rec.element_offset + eidx]
-                if elem_id >= len(elem_id_to_index) or elem_id_to_index[elem_id] < 0:
-                    abort("recorder element not found")
-                var elem_index = elem_id_to_index[elem_id]
-                recorder_element_indices.append(elem_index)
-                if (
-                    standard_newmark
-                    and ndm == 2
-                    and ndf == 3
-                    and rec.type_tag == RecorderTypeTag.ElementForce
-                    and transient_state.stage >= rec.start_stage
-                    and transient_state.stage < rec.end_stage
-                    and elem_type_tags[elem_index] == ElementTypeTag.ElasticBeamColumn2d
-                    and elem_geom_tags[elem_index] == GeomTransfTag.PDelta
-                    and elem_uniaxial_counts[elem_index] == 0
-                ):
-                    if len(force_beam_column2d_scratch.recorder_force_slots) == 0:
-                        force_beam_column2d_scratch.recorder_force_slots.resize(elem_count, -1)
-                    if force_beam_column2d_scratch.recorder_force_slots[elem_index] < 0:
-                        force_beam_column2d_scratch.recorder_force_slots[elem_index] = len(
-                            force_beam_column2d_scratch.recorder_forces
-                        )
-                        force_beam_column2d_scratch.recorder_forces.append(
-                            Array[Float64, 6](fill=0.0)
-                        )
-                if not section_recorder:
-                    var filename = rec.output + "_ele" + String(elem_id) + ".out"
-                    var file_index = _output_buffer_index(
-                        transient_output_files,
-                        transient_output_buffers,
-                        output_file_index,
-                        filename,
-                    )
-                    recorder_element_file_indices.append(file_index)
-
-        if section_recorder:
-            recorder_section_file_index_offsets[r] = len(recorder_section_file_indices)
-            for eidx in range(rec.element_count):
-                var elem_id = recorder_elements_pool[rec.element_offset + eidx]
-                for sidx in range(rec.section_count):
-                    var sec_no = recorder_sections_pool[rec.section_offset + sidx]
-                    var filename = (
-                        rec.output + "_ele" + String(elem_id) + "_sec" + String(sec_no) + ".out"
-                    )
-                    var file_index = _output_buffer_index(
-                        transient_output_files,
-                        transient_output_buffers,
-                        output_file_index,
-                        filename,
-                    )
-                    recorder_section_file_indices.append(file_index)
-
-        if rec.type_tag == RecorderTypeTag.Drift:
-            var i_node = rec.i_node
-            var j_node = rec.j_node
-            if i_node >= len(id_to_index) or id_to_index[i_node] < 0:
-                abort("drift i_node not found")
-            if j_node >= len(id_to_index) or id_to_index[j_node] < 0:
-                abort("drift j_node not found")
-            var dof = rec.drift_dof
-            var perp_dirn = rec.perp_dirn
-            require_dof_in_range(dof, ndf, "drift recorder dof")
-            if perp_dirn < 1 or perp_dirn > 3:
-                abort("drift perp_dirn must be in 1..3")
-            var i_idx = id_to_index[i_node]
-            var j_idx = id_to_index[j_node]
-            var node_i = typed_nodes[i_idx]
-            var node_j = typed_nodes[j_idx]
-            if perp_dirn == 3 and (not node_i.has_z or not node_j.has_z):
-                abort("drift perp_dirn=3 requires z coordinates")
-            var dx = node_j.z - node_i.z
-            if perp_dirn == 1:
-                dx = node_j.x - node_i.x
-            elif perp_dirn == 2:
-                dx = node_j.y - node_i.y
-            if dx == 0.0:
-                abort("drift denominator is zero")
-            recorder_drift_i_dof_index[r] = node_dof_index(i_idx, dof, ndf)
-            recorder_drift_j_dof_index[r] = node_dof_index(j_idx, dof, ndf)
-            recorder_drift_denominator[r] = dx
-            var filename = rec.output + "_i" + String(i_node) + "_j" + String(j_node) + ".out"
-            recorder_drift_file_index[r] = _output_buffer_index(
-                transient_output_files,
-                transient_output_buffers,
-                output_file_index,
-                filename,
-            )
+    sampler.output.prepare_indexed_outputs(
+        model,
+        transient_state,
+        standard_newmark,
+        force_beam_column2d_scratch,
+        transient_output_files,
+        transient_output_buffers,
+    )
 
     var force_basic_q_base = List[Float64]()
     var uniaxial_states_base = List[UniMaterialState]()
@@ -2767,7 +2306,6 @@ def run_transient_nonlinear(
     var krylov_qr_rhs: List[Float64] = []
     var linear_correction: List[Float64] = []
     var step_limit = steps
-    var recorder_node_values: List[Float64] = []
     var step = 0
     while step < step_limit:
         _write_run_progress_throttled(
@@ -2928,7 +2466,10 @@ def run_transient_nonlinear(
                 time_series,
                 time_series_values,
                 time_series_times,
-                excitation_mass if len(excitation_mass) > 0 else M_total,
+                (
+                    Pointer(to=excitation_mass).as_imm() if len(excitation_mass)
+                    > 0 else Pointer(to=M_total).as_imm()
+                )[],
                 ndf,
                 has_transformation_mpc,
                 mpc_row_offsets,
@@ -3160,75 +2701,21 @@ def run_transient_nonlinear(
                     assembled_at_trial = False
                 else:
                     assemble_global_stiffness_and_internal_native_soa(
-                        typed_nodes,
-                        typed_elements,
-                        node_x,
-                        node_y,
-                        node_z,
-                        elem_dof_offsets,
-                        elem_dof_pool,
+                        model.assembly,
+                        domain.assembly,
+                        profile,
+                        active_element_load_state,
                         elem_dof_offsets,
                         elem_free_pool,
-                        elem_node_offsets,
-                        elem_node_pool,
-                        elem_primary_material_ids,
-                        elem_type_tags,
-                        elem_geom_tags,
-                        elem_section_ids,
-                        elem_integration_tags,
-                        elem_num_int_pts,
-                        elem_area,
-                        elem_thickness,
                         frame2d_elem_indices,
-                        frame3d_elem_indices,
-                        truss_elem_indices,
-                        zero_length_elem_indices,
-                        two_node_link_elem_indices,
-                        zero_length_section_elem_indices,
                         quad_elem_indices,
-                        shell_elem_indices,
-                        active_element_load_state.element_loads,
-                        active_element_load_state.elem_load_offsets,
-                        active_element_load_state.elem_load_pool,
                         1.0,
-                        typed_sections_by_id,
-                        typed_materials_by_id,
-                        id_to_index,
-                        node_count,
-                        ndf,
-                        ndm,
                         u,
-                        uniaxial_defs,
-                        uniaxial_state_defs,
-                        uniaxial_states,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_counts,
-                        elem_uniaxial_state_ids,
-                        force_basic_offsets,
-                        force_basic_counts,
-                        force_basic_q,
-                        fiber_section_defs,
-                        fiber_section_cells,
-                        fiber_section_index_by_id,
-                        fiber_section3d_defs,
-                        fiber_section3d_cells,
-                        fiber_section3d_index_by_id,
-                        layered_shell_section_defs,
-                        shell_cache,
                         force_beam_column2d_scratch,
                         force_beam_column3d_scratch,
-                        asm_dof_map6,
-                        asm_dof_map12,
-                        asm_u_elem6,
+                        assembly_scratch,
                         mats.assembler,
                         F_int,
-                        do_profile,
-                        t0,
-                        events,
-                        events_need_comma,
-                        frame_assemble_uniaxial,
-                        frame_assemble_fiber,
-                        runtime_metrics,
                         v,
                         dt,
                         domain_time=t,
@@ -3312,22 +2799,10 @@ def run_transient_nonlinear(
                 reaction_internal_current = True
                 if need_link_rayleigh_filter:
                     _assemble_link_filter_pair(
+                        model.assembly,
+                        domain.assembly,
                         mats,
-                        typed_nodes,
-                        typed_elements,
-                        shell_cache,
-                        zero_length_elem_indices,
-                        two_node_link_elem_indices,
-                        ndf,
-                        ndm,
                         u,
-                        uniaxial_defs,
-                        uniaxial_state_defs,
-                        uniaxial_states,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_counts,
-                        elem_uniaxial_state_ids,
-                        elem_dof_offsets,
                         elem_free_pool,
                         F_link_scratch,
                     )
@@ -3397,18 +2872,11 @@ def run_transient_nonlinear(
                     mats.c_trial_material.resize(mats.nnz(), 0.0)
                     swap(mats.assembler.values, mats.c_trial_material)
                     assemble_zero_length_damping_sparse[trial_materials=True](
-                        typed_nodes,
-                        typed_elements,
-                        typed_materials_by_id,
-                        ndf,
-                        ndm,
-                        elem_dof_offsets,
+                        model.assembly,
+                        domain.assembly,
                         elem_free_pool,
                         k_flat_scratch,
                         mats.assembler,
-                        uniaxial_states,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_state_ids,
                         u,
                     )
                     swap(mats.assembler.values, mats.c_trial_material)
@@ -3419,21 +2887,10 @@ def run_transient_nonlinear(
                     F_zero_length_damp.resize(total_dofs, 0.0)
                     swap(mats.assembler.values, mats.k_zero_length_damp)
                     assemble_zero_length_damping_secstif_sparse(
-                        typed_nodes,
-                        typed_elements,
-                        dampings,
-                        time_series,
-                        time_series_values,
-                        time_series_times,
-                        ndf,
-                        ndm,
+                        model,
+                        domain.assembly,
                         t,
                         dt,
-                        uniaxial_states,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_counts,
-                        elem_uniaxial_state_ids,
-                        elem_dof_offsets,
                         elem_free_pool,
                         True,
                         True,
@@ -3824,40 +3281,12 @@ def run_transient_nonlinear(
                 if line_search or check_updated_residual or check_bfgs_residual:
                     var s0 = -dot_float64_contiguous(du_f, R_f, free_count)
                     _transient_residual(
-                        typed_nodes,
-                        typed_elements,
-                        node_x,
-                        node_y,
-                        node_z,
-                        elem_dof_offsets,
-                        elem_dof_pool,
-                        elem_node_offsets,
-                        elem_node_pool,
-                        elem_primary_material_ids,
-                        elem_type_tags,
-                        elem_geom_tags,
-                        elem_section_ids,
-                        elem_integration_tags,
-                        elem_num_int_pts,
-                        elem_area,
-                        elem_thickness,
+                        domain.assembly,
+                        profile,
+                        active_element_load_state,
+                        model,
                         frame2d_elem_indices,
-                        frame3d_elem_indices,
-                        truss_elem_indices,
-                        zero_length_elem_indices,
-                        two_node_link_elem_indices,
-                        zero_length_section_elem_indices,
                         quad_elem_indices,
-                        shell_elem_indices,
-                        active_element_load_state.element_loads,
-                        active_element_load_state.elem_load_offsets,
-                        active_element_load_state.elem_load_pool,
-                        typed_sections_by_id,
-                        typed_materials_by_id,
-                        id_to_index,
-                        node_count,
-                        ndf,
-                        ndm,
                         u,
                         u_f,
                         u_n,
@@ -3872,37 +3301,13 @@ def run_transient_nonlinear(
                         mats,
                         elem_free_pool,
                         k_flat_scratch,
-                        uniaxial_states,
-                        uniaxial_defs,
-                        uniaxial_state_defs,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_counts,
-                        elem_uniaxial_state_ids,
-                        force_basic_offsets,
-                        force_basic_counts,
-                        force_basic_q,
-                        fiber_section_defs,
-                        fiber_section_cells,
-                        fiber_section_index_by_id,
-                        fiber_section3d_defs,
-                        fiber_section3d_cells,
-                        fiber_section3d_index_by_id,
-                        layered_shell_section_defs,
-                        shell_cache,
                         force_beam_column2d_scratch,
                         force_beam_column3d_scratch,
                         has_transformation_mpc,
                         constrained,
-                        mpc_slave_dof,
-                        mpc_row_offsets,
-                        mpc_dof_pool,
                         mpc_coeff_pool,
                         free,
                         free_count,
-                        dampings,
-                        time_series,
-                        time_series_values,
-                        time_series_times,
                         t,
                         has_zero_length_dampers,
                         v,
@@ -3912,14 +3317,11 @@ def run_transient_nonlinear(
                         F_zero_length_damp_f,
                         incremental_newmark,
                         reuse_updated_assembly,
-                        asm_dof_map6,
-                        asm_dof_map12,
-                        asm_u_elem6,
+                        assembly_scratch,
                         F_int,
                         F_int_probe,
                         F_zero_length_damp,
                         mpc_force_work,
-                        runtime_metrics,
                     )
                     if (
                         bearing_update_failed(bearing_state_ids, uniaxial_states)
@@ -3963,40 +3365,12 @@ def run_transient_nonlinear(
                                 mpc_coeff_pool,
                             )
                         _transient_residual(
-                            typed_nodes,
-                            typed_elements,
-                            node_x,
-                            node_y,
-                            node_z,
-                            elem_dof_offsets,
-                            elem_dof_pool,
-                            elem_node_offsets,
-                            elem_node_pool,
-                            elem_primary_material_ids,
-                            elem_type_tags,
-                            elem_geom_tags,
-                            elem_section_ids,
-                            elem_integration_tags,
-                            elem_num_int_pts,
-                            elem_area,
-                            elem_thickness,
+                            domain.assembly,
+                            profile,
+                            active_element_load_state,
+                            model,
                             frame2d_elem_indices,
-                            frame3d_elem_indices,
-                            truss_elem_indices,
-                            zero_length_elem_indices,
-                            two_node_link_elem_indices,
-                            zero_length_section_elem_indices,
                             quad_elem_indices,
-                            shell_elem_indices,
-                            active_element_load_state.element_loads,
-                            active_element_load_state.elem_load_offsets,
-                            active_element_load_state.elem_load_pool,
-                            typed_sections_by_id,
-                            typed_materials_by_id,
-                            id_to_index,
-                            node_count,
-                            ndf,
-                            ndm,
                             u,
                             u_f,
                             u_n,
@@ -4011,37 +3385,13 @@ def run_transient_nonlinear(
                             mats,
                             elem_free_pool,
                             k_flat_scratch,
-                            uniaxial_states,
-                            uniaxial_defs,
-                            uniaxial_state_defs,
-                            elem_uniaxial_offsets,
-                            elem_uniaxial_counts,
-                            elem_uniaxial_state_ids,
-                            force_basic_offsets,
-                            force_basic_counts,
-                            force_basic_q,
-                            fiber_section_defs,
-                            fiber_section_cells,
-                            fiber_section_index_by_id,
-                            fiber_section3d_defs,
-                            fiber_section3d_cells,
-                            fiber_section3d_index_by_id,
-                            layered_shell_section_defs,
-                            shell_cache,
                             force_beam_column2d_scratch,
                             force_beam_column3d_scratch,
                             has_transformation_mpc,
                             constrained,
-                            mpc_slave_dof,
-                            mpc_row_offsets,
-                            mpc_dof_pool,
                             mpc_coeff_pool,
                             free,
                             free_count,
-                            dampings,
-                            time_series,
-                            time_series_values,
-                            time_series_times,
                             t,
                             has_zero_length_dampers,
                             v,
@@ -4051,14 +3401,11 @@ def run_transient_nonlinear(
                             F_zero_length_damp_f,
                             incremental_newmark,
                             False,
-                            asm_dof_map6,
-                            asm_dof_map12,
-                            asm_u_elem6,
+                            assembly_scratch,
                             F_int,
                             F_int_probe,
                             F_zero_length_damp,
                             mpc_force_work,
-                            runtime_metrics,
                         )
                         if (
                             bearing_update_failed(bearing_state_ids, uniaxial_states)
@@ -4234,95 +3581,35 @@ def run_transient_nonlinear(
                         asm_start_us,
                     )
 
+                ref assembly_state = domain.assembly
+
                 def assemble_accepted_state[
                     S: ElementMatrixSink
                 ](mut sink: S) raises {
                     imm,
-                    mut uniaxial_states,
-                    mut force_basic_q,
-                    mut fiber_section_defs,
-                    mut fiber_section3d_defs,
-                    mut shell_cache,
+                    mut assembly_state,
                     mut force_beam_column2d_scratch,
                     mut force_beam_column3d_scratch,
-                    mut asm_dof_map6,
-                    mut asm_dof_map12,
-                    mut asm_u_elem6,
+                    mut assembly_scratch,
                     mut F_int,
-                    mut events,
-                    mut events_need_comma,
-                    mut runtime_metrics,
+                    mut profile,
                 }:
                     assemble_global_stiffness_and_internal_native_soa(
-                        typed_nodes,
-                        typed_elements,
-                        node_x,
-                        node_y,
-                        node_z,
-                        elem_dof_offsets,
-                        elem_dof_pool,
+                        model.assembly,
+                        assembly_state,
+                        profile,
+                        active_element_load_state,
                         elem_dof_offsets,
                         elem_free_pool,
-                        elem_node_offsets,
-                        elem_node_pool,
-                        elem_primary_material_ids,
-                        elem_type_tags,
-                        elem_geom_tags,
-                        elem_section_ids,
-                        elem_integration_tags,
-                        elem_num_int_pts,
-                        elem_area,
-                        elem_thickness,
                         frame2d_elem_indices,
-                        frame3d_elem_indices,
-                        truss_elem_indices,
-                        zero_length_elem_indices,
-                        two_node_link_elem_indices,
-                        zero_length_section_elem_indices,
                         quad_elem_indices,
-                        shell_elem_indices,
-                        active_element_load_state.element_loads,
-                        active_element_load_state.elem_load_offsets,
-                        active_element_load_state.elem_load_pool,
                         1.0,
-                        typed_sections_by_id,
-                        typed_materials_by_id,
-                        id_to_index,
-                        node_count,
-                        ndf,
-                        ndm,
                         u,
-                        uniaxial_defs,
-                        uniaxial_state_defs,
-                        uniaxial_states,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_counts,
-                        elem_uniaxial_state_ids,
-                        force_basic_offsets,
-                        force_basic_counts,
-                        force_basic_q,
-                        fiber_section_defs,
-                        fiber_section_cells,
-                        fiber_section_index_by_id,
-                        fiber_section3d_defs,
-                        fiber_section3d_cells,
-                        fiber_section3d_index_by_id,
-                        layered_shell_section_defs,
-                        shell_cache,
                         force_beam_column2d_scratch,
                         force_beam_column3d_scratch,
-                        asm_dof_map6,
-                        asm_dof_map12,
-                        asm_u_elem6,
+                        assembly_scratch,
                         sink,
                         F_int,
-                        do_profile,
-                        t0,
-                        events,
-                        events_need_comma,
-                        frame_assemble_uniaxial,
-                        frame_assemble_fiber,
-                        runtime_metrics,
                         v,
                         dt,
                         domain_time=t,
@@ -4435,22 +3722,10 @@ def run_transient_nonlinear(
                 )
                 if need_link_rayleigh_filter:
                     _assemble_link_filter_pair(
+                        model.assembly,
+                        domain.assembly,
                         mats,
-                        typed_nodes,
-                        typed_elements,
-                        shell_cache,
-                        zero_length_elem_indices,
-                        two_node_link_elem_indices,
-                        ndf,
-                        ndm,
                         u,
-                        uniaxial_defs,
-                        uniaxial_state_defs,
-                        uniaxial_states,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_counts,
-                        elem_uniaxial_state_ids,
-                        elem_dof_offsets,
                         elem_free_pool,
                         F_link_scratch,
                     )
@@ -4550,59 +3825,13 @@ def run_transient_nonlinear(
         var use_probe_for_reaction = reaction_probe_current and not use_solver_internal_for_reaction
         if record_reactions and not use_solver_internal_for_reaction and not use_probe_for_reaction:
             F_int_reaction = assemble_internal_forces_typed_soa(
-                typed_nodes,
-                typed_elements,
-                node_x,
-                node_y,
-                node_z,
-                elem_dof_offsets,
-                elem_dof_pool,
-                elem_node_offsets,
-                elem_node_pool,
-                elem_primary_material_ids,
-                elem_type_tags,
-                elem_geom_tags,
-                elem_section_ids,
-                elem_integration_tags,
-                elem_num_int_pts,
-                elem_area,
-                elem_thickness,
+                model.assembly,
+                domain.assembly,
+                active_element_load_state,
                 frame2d_elem_indices,
-                frame3d_elem_indices,
-                truss_elem_indices,
-                zero_length_elem_indices,
-                two_node_link_elem_indices,
-                zero_length_section_elem_indices,
                 quad_elem_indices,
-                shell_elem_indices,
-                active_element_load_state.element_loads,
-                active_element_load_state.elem_load_offsets,
-                active_element_load_state.elem_load_pool,
                 1.0,
-                typed_sections_by_id,
-                typed_materials_by_id,
-                id_to_index,
-                node_count,
-                ndf,
-                ndm,
                 u,
-                uniaxial_defs,
-                uniaxial_state_defs,
-                uniaxial_states,
-                elem_uniaxial_offsets,
-                elem_uniaxial_counts,
-                elem_uniaxial_state_ids,
-                force_basic_offsets,
-                force_basic_counts,
-                force_basic_q,
-                fiber_section_defs,
-                fiber_section_cells,
-                fiber_section_index_by_id,
-                fiber_section3d_defs,
-                fiber_section3d_cells,
-                fiber_section3d_index_by_id,
-                layered_shell_section_defs,
-                shell_cache,
                 force_beam_column2d_scratch,
                 force_beam_column3d_scratch,
             )
@@ -4613,592 +3842,33 @@ def run_transient_nonlinear(
         )
         ref cached_beam_slots = force_beam_column2d_scratch.recorder_force_slots
         ref cached_beam_forces = force_beam_column2d_scratch.recorder_forces
-        if record_any_element_force:
-            for i in range(elem_count):
-                elem_force_cached[i] = False
-        var sfi_reactions_updated = False
-        for slot in range(len(recorder_plan.indices) if recorder_plan.begin_step(t) else 0):
-            var r = recorder_plan.indices[slot]
-            ref rec = recorders[r]
-            if not recorder_plan.should_sample(transient_state, rec.delta_t, r, t):
-                continue
-            if rec.type_tag == RecorderTypeTag.ElementMaterialStressStrain:
-                _append_material_recorder_rows(
-                    transient_output_files,
-                    transient_output_buffers,
-                    rec,
-                    recorder_elements_pool,
-                    elem_id_to_index,
-                    elem_uniaxial_offsets,
-                    elem_uniaxial_counts,
-                    elem_uniaxial_state_ids,
-                    uniaxial_states,
-                )
-                continue
-            if rec.type_tag == RecorderTypeTag.SessionTime:
-                _append_recorder_row(
-                    transient_output_files, transient_output_buffers, rec.output, [t]
-                )
-                continue
-            if (
-                rec.type_tag == RecorderTypeTag.NodeDisplacement
-                or rec.type_tag == RecorderTypeTag.NodeVelocity
-                or rec.type_tag == RecorderTypeTag.NodeAcceleration
-                or rec.type_tag == RecorderTypeTag.EnvelopeNodeDisplacement
-                or rec.type_tag == RecorderTypeTag.EnvelopeNodeAcceleration
-            ):
-                var node_dof_index_offset = recorder_node_dof_index_offsets[r]
-                var node_file_index_offset = recorder_node_file_index_offsets[r]
-                for nidx in range(rec.node_count):
-                    recorder_node_values.resize(rec.dof_count, 0.0)
-                    ref values = recorder_node_values
-                    var dof_index_base = node_dof_index_offset + nidx * rec.dof_count
-                    for j in range(rec.dof_count):
-                        var dof_index = recorder_node_dof_indices[dof_index_base + j]
-                        var value = node_displacement[
-                            dof_index
-                        ] if keep_element_displacement else u[dof_index]
-                        if rec.type_tag == RecorderTypeTag.NodeVelocity:
-                            value = v[dof_index]
-                        if (
-                            rec.type_tag == RecorderTypeTag.EnvelopeNodeAcceleration
-                            or rec.type_tag == RecorderTypeTag.NodeAcceleration
-                        ):
-                            value = a[dof_index]
-                            var ts_index = recorder_node_time_series_index[r]
-                            if ts_index >= 0:
-                                value += eval_time_series_input(
-                                    time_series[ts_index],
-                                    t,
-                                    time_series_values,
-                                    time_series_times,
-                                )
-                        values[j] = value
-                    var file_index = recorder_node_file_indices[node_file_index_offset + nidx]
-                    if (
-                        rec.type_tag != RecorderTypeTag.EnvelopeNodeDisplacement
-                        and rec.type_tag != RecorderTypeTag.EnvelopeNodeAcceleration
-                    ):
-                        _append_recorder_row(
-                            transient_output_buffers,
-                            file_index,
-                            values,
-                        )
-                    else:
-                        _update_envelope(
-                            transient_output_files[file_index],
-                            values,
-                            envelope_files,
-                            envelope_min,
-                            envelope_max,
-                            envelope_abs,
-                        )
-            elif (
-                rec.type_tag == RecorderTypeTag.QuadStress
-                or rec.type_tag == RecorderTypeTag.QuadStrain
-                or rec.type_tag == RecorderTypeTag.QuadState
-                or rec.type_tag == RecorderTypeTag.SfiWallResponse
-                or rec.type_tag == RecorderTypeTag.ContinuumResponse
-                or rec.type_tag == RecorderTypeTag.ASDResponse
-            ):
-                var elem_index_offset = recorder_element_index_offsets[r]
-                var elem_file_index_offset = recorder_element_file_index_offsets[r]
-                for eidx in range(rec.element_count):
-                    var elem_index = recorder_element_indices[elem_index_offset + eidx]
-                    var values = _solid_response_for_recorder(
-                        elem_index,
-                        typed_elements[elem_index],
-                        rec,
-                        elem_dof_offsets[elem_index],
-                        elem_dof_pool,
-                        u,
-                        shell_cache,
-                        typed_nodes,
-                        typed_sections_by_id,
-                        layered_shell_section_defs,
-                        uniaxial_defs,
-                        uniaxial_states,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_state_ids,
-                    )
-                    _append_recorder_row(
-                        transient_output_buffers,
-                        recorder_element_file_indices[elem_file_index_offset + eidx],
-                        values,
-                    )
-            elif rec.type_tag == RecorderTypeTag.ElementForce:
-                var elem_index_offset = recorder_element_index_offsets[r]
-                var elem_file_index_offset = recorder_element_file_index_offsets[r]
-                for eidx in range(rec.element_count):
-                    var elem_index = recorder_element_indices[elem_index_offset + eidx]
-                    if recorder_forces_current and len(cached_beam_slots) > 0:
-                        var beam_slot = cached_beam_slots[elem_index]
-                        if beam_slot >= 0:
-                            ref force = cached_beam_forces[beam_slot]
-                            append_selected_recorder_row(
-                                transient_output_buffers[
-                                    recorder_element_file_indices[elem_file_index_offset + eidx]
-                                ],
-                                Span(unsafe_ptr=force.unsafe_ptr(), length=6),
-                                recorder_dofs_pool,
-                                rec.dof_offset,
-                                rec.dof_count,
-                            )
-                            continue
-                    if not elem_force_cached[elem_index]:
-                        var elem = typed_elements[elem_index].copy()
-                        if elem.type_tag == ElementTypeTag.SFIMVLEM3D and not sfi_reactions_updated:
-                            elem_force_values[elem_index] = sfi_wall_record_transient_force(
-                                elem_index,
-                                elem,
-                                u,
-                                v,
-                                a,
-                                elem_uniaxial_offsets[elem_index],
-                                elem_uniaxial_state_ids,
-                                uniaxial_states,
-                                mats,
-                                shell_cache.shell,
-                            )
-                        elif elem.type_tag == ElementTypeTag.ForceBeamColumn2d and (
-                            typed_sections_by_id[elem.section].type == "FiberSection2d"
-                            or typed_sections_by_id[elem.section].hinge_radau.is_defined()
-                        ):
-                            elem_force_values[
-                                elem_index
-                            ] = _force_beam_column2d_end_forces_from_basic_state(
-                                elem_index,
-                                elem,
-                                typed_nodes,
-                                ndf,
-                                u,
-                                active_element_load_state.element_loads,
-                                active_element_load_state.elem_load_offsets,
-                                active_element_load_state.elem_load_pool,
-                                1.0,
-                                force_basic_offsets,
-                                force_basic_counts,
-                                force_basic_q,
-                            )
-                        else:
-                            elem_force_values[elem_index] = _element_force_global_for_recorder(
-                                elem_index,
-                                elem,
-                                ndf,
-                                u,
-                                active_element_load_state.element_loads,
-                                active_element_load_state.elem_load_offsets,
-                                active_element_load_state.elem_load_pool,
-                                1.0,
-                                typed_nodes,
-                                typed_sections_by_id,
-                                fiber_section_defs,
-                                fiber_section_cells,
-                                fiber_section_index_by_id,
-                                fiber_section3d_defs,
-                                fiber_section3d_cells,
-                                fiber_section3d_index_by_id,
-                                uniaxial_defs,
-                                uniaxial_state_defs,
-                                uniaxial_states,
-                                elem_uniaxial_offsets,
-                                elem_uniaxial_counts,
-                                elem_uniaxial_state_ids,
-                                force_basic_offsets,
-                                force_basic_counts,
-                                force_basic_q,
-                                shell_cache,
-                                layered_shell_section_defs,
-                                force_beam_column3d_scratch,
-                                velocity=v,
-                                use_bilin_trial=recorder_forces_current
-                                and can_record_bilin_trial
-                                and bilin_trial_elements[elem_index],
-                            )
-                        elem_force_cached[elem_index] = True
-                    _append_recorder_row(
-                        transient_output_buffers,
-                        recorder_element_file_indices[elem_file_index_offset + eidx],
-                        elem_force_values[elem_index],
-                        rec,
-                        recorder_dofs_pool,
-                    )
-            elif rec.type_tag == RecorderTypeTag.ElementLocalForce:
-                var elem_index_offset = recorder_element_index_offsets[r]
-                var elem_file_index_offset = recorder_element_file_index_offsets[r]
-                for eidx in range(rec.element_count):
-                    var elem_index = recorder_element_indices[elem_index_offset + eidx]
-                    var elem = typed_elements[elem_index].copy()
-                    var values = _element_local_force_for_recorder(
-                        elem_index,
-                        elem,
-                        ndf,
-                        u,
-                        active_element_load_state.element_loads,
-                        active_element_load_state.elem_load_offsets,
-                        active_element_load_state.elem_load_pool,
-                        typed_nodes,
-                        typed_sections_by_id,
-                        fiber_section_defs,
-                        fiber_section_cells,
-                        fiber_section_index_by_id,
-                        fiber_section3d_defs,
-                        fiber_section3d_cells,
-                        fiber_section3d_index_by_id,
-                        uniaxial_defs,
-                        uniaxial_state_defs,
-                        uniaxial_states,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_counts,
-                        elem_uniaxial_state_ids,
-                        force_basic_offsets,
-                        force_basic_counts,
-                        force_basic_q,
-                        force_beam_column3d_scratch,
-                        shell_cache,
-                        rec.local_element_response,
-                        velocity=v,
-                    )
-                    _append_recorder_row(
-                        transient_output_buffers,
-                        recorder_element_file_indices[elem_file_index_offset + eidx],
-                        values,
-                        rec,
-                        recorder_dofs_pool,
-                    )
-            elif rec.type_tag == RecorderTypeTag.ElementBasicForce:
-                var elem_index_offset = recorder_element_index_offsets[r]
-                var elem_file_index_offset = recorder_element_file_index_offsets[r]
-                for eidx in range(rec.element_count):
-                    var elem_index = recorder_element_indices[elem_index_offset + eidx]
-                    var elem = typed_elements[elem_index].copy()
-                    var values = _element_basic_force_for_recorder(
-                        elem_index,
-                        elem,
-                        ndf,
-                        u,
-                        typed_nodes,
-                        uniaxial_defs,
-                        uniaxial_state_defs,
-                        uniaxial_states,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_counts,
-                        elem_uniaxial_state_ids,
-                        rec.material_stress,
-                        velocity=v,
-                    )
-                    _append_recorder_row(
-                        transient_output_buffers,
-                        recorder_element_file_indices[elem_file_index_offset + eidx],
-                        values,
-                        rec,
-                        recorder_dofs_pool,
-                    )
-            elif rec.type_tag == RecorderTypeTag.ElementDeformation:
-                var elem_index_offset = recorder_element_index_offsets[r]
-                var elem_file_index_offset = recorder_element_file_index_offsets[r]
-                for eidx in range(rec.element_count):
-                    var elem_index = recorder_element_indices[elem_index_offset + eidx]
-                    var elem = typed_elements[elem_index].copy()
-                    var values: List[Float64]
-                    if (
-                        recorder_forces_current
-                        and can_record_bilin_trial
-                        and bilin_trial_elements[elem_index]
-                    ):
-                        var offset = elem_uniaxial_offsets[elem_index]
-                        values = List[Float64](capacity=elem.dir_count)
-                        for m in range(elem.dir_count):
-                            values.append(
-                                uniaxial_states[elem_uniaxial_state_ids[offset + m]].eps_t
-                            )
-                    else:
-                        values = _element_deformation_for_recorder(
-                            elem_index,
-                            elem,
-                            ndf,
-                            u,
-                            typed_nodes,
-                            uniaxial_defs,
-                            uniaxial_state_defs,
-                            uniaxial_states,
-                            elem_uniaxial_offsets,
-                            elem_uniaxial_state_ids,
-                        )
-                    _append_recorder_row(
-                        transient_output_buffers,
-                        recorder_element_file_indices[elem_file_index_offset + eidx],
-                        values,
-                        rec,
-                        recorder_dofs_pool,
-                    )
-            elif rec.type_tag == RecorderTypeTag.NodeReaction:
-                if not record_reactions:
-                    abort("internal error: reaction recorder flag mismatch")
-                if not sfi_reactions_updated and len(shell_cache.sfi_wall_indices) > 0:
-                    var reassembled_reactions = not use_solver_internal_for_reaction
-                    if use_solver_internal_for_reaction:
-                        F_int_reaction = F_int.copy()
-                        use_solver_internal_for_reaction = False
-                    _refresh_sfi_reactions(
-                        shell_cache.sfi_wall_indices,
-                        typed_elements,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_state_ids,
-                        uniaxial_states,
-                        F_int_reaction,
-                        reassembled_reactions,
-                    )
-                    if record_any_element_force:
-                        for e in shell_cache.sfi_wall_indices:
-                            elem_force_cached[e] = False
-                    sfi_reactions_updated = True
-                ref internal_forces = (
-                    Pointer(to=F_int) if use_solver_internal_for_reaction else (
-                        Pointer(to=F_int_probe) if use_probe_for_reaction else Pointer(
-                            to=F_int_reaction
-                        )
-                    )
-                )[]
-                var node_dof_index_offset = recorder_node_dof_index_offsets[r]
-                var node_file_index_offset = recorder_node_file_index_offsets[r]
-                for nidx in range(rec.node_count):
-                    recorder_node_values.resize(rec.dof_count, 0.0)
-                    ref values = recorder_node_values
-                    var dof_index_base = node_dof_index_offset + nidx * rec.dof_count
-                    for j in range(rec.dof_count):
-                        var dof_index = recorder_node_dof_indices[dof_index_base + j]
-                        var internal_force = internal_forces[dof_index]
-                        values[j] = internal_force - F_ext_step[dof_index]
-                    _append_recorder_row(
-                        transient_output_buffers,
-                        recorder_node_file_indices[node_file_index_offset + nidx],
-                        values,
-                    )
-            elif rec.type_tag == RecorderTypeTag.Drift:
-                ref displacement = node_displacement if keep_element_displacement else u
-                var value = (
-                    displacement[recorder_drift_j_dof_index[r]]
-                    - displacement[recorder_drift_i_dof_index[r]]
-                ) / recorder_drift_denominator[r]
-                _append_recorder_row(
-                    transient_output_buffers,
-                    recorder_drift_file_index[r],
-                    value,
-                )
-            elif rec.type_tag == RecorderTypeTag.EnvelopeElementForce:
-                var elem_index_offset = recorder_element_index_offsets[r]
-                var elem_file_index_offset = recorder_element_file_index_offsets[r]
-                for eidx in range(rec.element_count):
-                    var elem_index = recorder_element_indices[elem_index_offset + eidx]
-                    if not elem_force_cached[elem_index]:
-                        var elem = typed_elements[elem_index].copy()
-                        if elem.type_tag == ElementTypeTag.SFIMVLEM3D and not sfi_reactions_updated:
-                            elem_force_values[elem_index] = sfi_wall_record_transient_force(
-                                elem_index,
-                                elem,
-                                u,
-                                v,
-                                a,
-                                elem_uniaxial_offsets[elem_index],
-                                elem_uniaxial_state_ids,
-                                uniaxial_states,
-                                mats,
-                                shell_cache.shell,
-                            )
-                        elif elem.type_tag == ElementTypeTag.ForceBeamColumn2d and (
-                            typed_sections_by_id[elem.section].type == "FiberSection2d"
-                            or typed_sections_by_id[elem.section].hinge_radau.is_defined()
-                        ):
-                            elem_force_values[
-                                elem_index
-                            ] = _force_beam_column2d_end_forces_from_basic_state(
-                                elem_index,
-                                elem,
-                                typed_nodes,
-                                ndf,
-                                u,
-                                active_element_load_state.element_loads,
-                                active_element_load_state.elem_load_offsets,
-                                active_element_load_state.elem_load_pool,
-                                1.0,
-                                force_basic_offsets,
-                                force_basic_counts,
-                                force_basic_q,
-                            )
-                        else:
-                            elem_force_values[elem_index] = _element_force_global_for_recorder(
-                                elem_index,
-                                elem,
-                                ndf,
-                                u,
-                                active_element_load_state.element_loads,
-                                active_element_load_state.elem_load_offsets,
-                                active_element_load_state.elem_load_pool,
-                                1.0,
-                                typed_nodes,
-                                typed_sections_by_id,
-                                fiber_section_defs,
-                                fiber_section_cells,
-                                fiber_section_index_by_id,
-                                fiber_section3d_defs,
-                                fiber_section3d_cells,
-                                fiber_section3d_index_by_id,
-                                uniaxial_defs,
-                                uniaxial_state_defs,
-                                uniaxial_states,
-                                elem_uniaxial_offsets,
-                                elem_uniaxial_counts,
-                                elem_uniaxial_state_ids,
-                                force_basic_offsets,
-                                force_basic_counts,
-                                force_basic_q,
-                                shell_cache,
-                                layered_shell_section_defs,
-                                force_beam_column3d_scratch,
-                                velocity=v,
-                            )
-                        elem_force_cached[elem_index] = True
-                    var file_index = recorder_element_file_indices[elem_file_index_offset + eidx]
-                    var out_values = _select_element_recorder_dofs(
-                        elem_force_values[elem_index], rec, recorder_dofs_pool
-                    )
-                    _update_envelope(
-                        transient_output_files[file_index],
-                        out_values,
-                        envelope_files,
-                        envelope_min,
-                        envelope_max,
-                        envelope_abs,
-                    )
-            elif rec.type_tag == RecorderTypeTag.EnvelopeElementLocalForce:
-                var elem_index_offset = recorder_element_index_offsets[r]
-                var elem_file_index_offset = recorder_element_file_index_offsets[r]
-                for eidx in range(rec.element_count):
-                    var elem_index = recorder_element_indices[elem_index_offset + eidx]
-                    var elem = typed_elements[elem_index].copy()
-                    var values = _element_local_force_for_recorder(
-                        elem_index,
-                        elem,
-                        ndf,
-                        u,
-                        active_element_load_state.element_loads,
-                        active_element_load_state.elem_load_offsets,
-                        active_element_load_state.elem_load_pool,
-                        typed_nodes,
-                        typed_sections_by_id,
-                        fiber_section_defs,
-                        fiber_section_cells,
-                        fiber_section_index_by_id,
-                        fiber_section3d_defs,
-                        fiber_section3d_cells,
-                        fiber_section3d_index_by_id,
-                        uniaxial_defs,
-                        uniaxial_state_defs,
-                        uniaxial_states,
-                        elem_uniaxial_offsets,
-                        elem_uniaxial_counts,
-                        elem_uniaxial_state_ids,
-                        force_basic_offsets,
-                        force_basic_counts,
-                        force_basic_q,
-                        force_beam_column3d_scratch,
-                        shell_cache,
-                        rec.local_element_response,
-                        velocity=v,
-                    )
-                    var file_index = recorder_element_file_indices[elem_file_index_offset + eidx]
-                    _update_envelope(
-                        transient_output_files[file_index],
-                        values,
-                        envelope_files,
-                        envelope_min,
-                        envelope_max,
-                        envelope_abs,
-                    )
-            elif (
-                rec.type_tag == RecorderTypeTag.SectionForce
-                or rec.type_tag == RecorderTypeTag.SectionDeformation
-                or rec.type_tag == RecorderTypeTag.SectionFiberStressStrain
-            ):
-                var want_defo = rec.type_tag == RecorderTypeTag.SectionDeformation
-                var elem_index_offset = recorder_element_index_offsets[r]
-                var section_file_index_offset = recorder_section_file_index_offsets[r]
-                for eidx in range(rec.element_count):
-                    var elem_index = recorder_element_indices[elem_index_offset + eidx]
-                    var elem = typed_elements[elem_index].copy()
-                    for sidx in range(rec.section_count):
-                        var sec_no = recorder_sections_pool[rec.section_offset + sidx]
-                        var values: List[Float64]
-                        if (
-                            rec.fiber_material < 0
-                            and elem.type_tag == ElementTypeTag.ForceBeamColumn2d
-                            and (
-                                typed_sections_by_id[elem.section].type == "FiberSection2d"
-                                or typed_sections_by_id[elem.section].hinge_radau.is_defined()
-                            )
-                        ):
-                            values = _force_beam_column2d_section_response_from_basic_state(
-                                elem_index,
-                                elem,
-                                sec_no,
-                                active_element_load_state.element_loads,
-                                active_element_load_state.elem_load_offsets,
-                                active_element_load_state.elem_load_pool,
-                                1.0,
-                                typed_nodes,
-                                typed_sections_by_id,
-                                fiber_section_defs,
-                                fiber_section_index_by_id,
-                                elem_uniaxial_offsets,
-                                force_basic_offsets,
-                                force_basic_counts,
-                                force_basic_q,
-                                want_defo,
-                            )
-                        else:
-                            values = _section_response_for_recorder(
-                                elem_index,
-                                elem,
-                                sec_no,
-                                ndf,
-                                u,
-                                active_element_load_state.element_loads,
-                                active_element_load_state.elem_load_offsets,
-                                active_element_load_state.elem_load_pool,
-                                1.0,
-                                typed_nodes,
-                                typed_sections_by_id,
-                                fiber_section_defs,
-                                fiber_section_cells,
-                                fiber_section_index_by_id,
-                                fiber_section3d_defs,
-                                fiber_section3d_cells,
-                                fiber_section3d_index_by_id,
-                                uniaxial_defs,
-                                uniaxial_states,
-                                elem_uniaxial_offsets,
-                                elem_uniaxial_counts,
-                                elem_uniaxial_state_ids,
-                                force_basic_offsets,
-                                force_basic_counts,
-                                force_basic_q,
-                                want_defo,
-                                shell_cache.coupled_sections,
-                                rec.fiber_material,
-                                rec.fiber_y,
-                                rec.fiber_z,
-                            )
-                        var file_index = recorder_section_file_indices[
-                            section_file_index_offset + eidx * rec.section_count + sidx
-                        ]
-                        _append_recorder_row(
-                            transient_output_buffers,
-                            file_index,
-                            values,
-                        )
-            elif rec.type_tag != RecorderTypeTag.ModalEigen:
-                abort("unsupported recorder type")
+        sampler.sample(
+            model,
+            domain.assembly,
+            u,
+            transient_state,
+            force_beam_column3d_scratch,
+            active_element_load_state,
+            recorders,
+            t,
+            transient_output_files,
+            transient_output_buffers,
+            F_int_reaction,
+            F_ext_step,
+            node_displacement=node_displacement,
+            keep_element_displacement=keep_element_displacement,
+            F_int=F_int,
+            F_int_probe=F_int_probe,
+            use_solver_internal_for_reaction=use_solver_internal_for_reaction,
+            use_probe_for_reaction=use_probe_for_reaction,
+            recorder_forces_current=recorder_forces_current,
+            bilin_trial_elements=bilin_trial_elements,
+            cached_beam_slots=cached_beam_slots,
+            cached_beam_forces=cached_beam_forces,
+            wall_damping=SIMD[DType.float64, 4](
+                mats.alpha_m, mats.beta_k, mats.beta_k_init, mats.beta_k_comm
+            ),
+        )
         if do_profile:
             var t_rec_end = Int(perf_counter_ns())
             var rec_end_us = (t_rec_end - t0) // 1000
@@ -5224,33 +3894,21 @@ def run_transient_nonlinear(
                 u,
                 v,
                 a,
-                uniaxial_states,
-                force_basic_q,
-                fiber_section_defs,
-                fiber_section3d_defs,
-                shell_cache,
+                domain.assembly,
                 force_beam_column3d_scratch,
                 transient_output_files,
                 transient_output_buffers,
-                envelope_files,
-                envelope_min,
-                envelope_max,
-                envelope_abs,
+                sampler.output.envelope_files,
+                sampler.output.envelope_min,
+                sampler.output.envelope_max,
+                sampler.output.envelope_abs,
             )
             step_limit += more_steps
     _set_asd_t3_damping_step(
         shell_cache, t, 0.0, time_series, time_series_values, time_series_times
     )
     clear(backend)
-    _flush_envelope_outputs(
-        envelope_files,
-        envelope_min,
-        envelope_max,
-        envelope_abs,
-        transient_output_files,
-        transient_output_buffers,
-        output_file_index,
-    )
+    sampler.output.finish(transient_output_files, transient_output_buffers)
     _write_run_progress_throttled(
         progress_path,
         "stage_complete",

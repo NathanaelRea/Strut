@@ -1,3 +1,8 @@
+from solver.assembly.context import (
+    AssemblyModel,
+    AssemblyState,
+)
+from solver.run_case.analysis_context import AnalysisModel
 from elements.corot_truss import CorotTrussChord, TrussVector
 from std.collections import List
 from std.os import abort
@@ -319,21 +324,23 @@ def _zero_length_trial_damping(elem: ElementInput, state: UniMaterialState) -> F
 def assemble_zero_length_damping_sparse[
     S: ElementMatrixSink, trial_materials: Bool = False
 ](
-    nodes: List[NodeInput],
-    elements: List[ElementInput],
-    materials_by_id: List[MaterialInput],
-    ndf: Int,
-    ndm: Int,
-    elem_free_offsets: List[Int],
+    assembly_model: AssemblyModel,
+    assembly_state: AssemblyState,
     elem_free_pool: List[Int],
     mut k_flat: List[Float64],
     mut sink: S,
-    uniaxial_states: List[UniMaterialState] = List[UniMaterialState](),
-    elem_uniaxial_offsets: List[Int] = List[Int](),
-    elem_uniaxial_state_ids: List[Int] = List[Int](),
     u: List[Float64] = List[Float64](),
 ):
     """Constant uniaxial damping scattered into the transient matrix."""
+    ref nodes = assembly_model.typed_nodes
+    ref elements = assembly_model.typed_elements
+    ref materials_by_id = assembly_model.typed_materials_by_id
+    var ndf = assembly_model.ndf
+    var ndm = assembly_model.ndm
+    ref elem_free_offsets = assembly_model.elem_dof_offsets
+    ref uniaxial_states = assembly_state.uniaxial_states
+    ref elem_uniaxial_offsets = assembly_model.elem_uniaxial_offsets
+    ref elem_uniaxial_state_ids = assembly_model.elem_uniaxial_state_ids
     sink.zero_matrix()
     for e in range(len(elements)):
         var elem = elements[e].copy()
@@ -461,21 +468,10 @@ def _add_damping_row(row: _LinkVector, eta: Float64, n: Int, mut matrix: List[Fl
 def assemble_zero_length_damping_secstif_sparse[
     S: ElementMatrixSink
 ](
-    nodes: List[NodeInput],
-    elements: List[ElementInput],
-    dampings: List[DampingInput],
-    time_series: List[TimeSeriesInput],
-    time_series_values: List[Float64],
-    time_series_times: List[Float64],
-    ndf: Int,
-    ndm: Int,
+    model: AnalysisModel,
+    assembly_state: AssemblyState,
     time: Float64,
     dt: Float64,
-    uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    elem_free_offsets: List[Int],
     elem_free_pool: List[Int],
     use_trial_state: Bool,
     assemble_matrix: Bool,
@@ -490,6 +486,19 @@ def assemble_zero_length_damping_secstif_sparse[
     `assemble_zero_length_damping_trial_typed` (incremental trial force, trial
     tangent). The matrix goes to `sink` only when `assemble_matrix` is set.
     """
+    ref nodes = model.assembly.typed_nodes
+    ref elements = model.assembly.typed_elements
+    ref dampings = model.dampings
+    ref time_series = model.time_series
+    ref time_series_values = model.time_series_values
+    ref time_series_times = model.time_series_times
+    var ndf = model.assembly.ndf
+    var ndm = model.assembly.ndm
+    ref elem_free_offsets = model.assembly.elem_dof_offsets
+    ref elem_uniaxial_offsets = model.assembly.elem_uniaxial_offsets
+    ref elem_uniaxial_counts = model.assembly.elem_uniaxial_counts
+    ref elem_uniaxial_state_ids = model.assembly.elem_uniaxial_state_ids
+    ref uniaxial_states = assembly_state.uniaxial_states
     if assemble_matrix:
         sink.zero_matrix()
     _zero_vector(F_damp)
