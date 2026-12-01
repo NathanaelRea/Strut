@@ -2,6 +2,204 @@
 
 Tools for comparing native Linux OpenSees, OpenSeesMP, and Strut runtime performance.
 
+## Python OpenSeesPy drop-in
+
+```sh
+uv run scripts/setup_reference_data.py install --fixtures-only
+STRUT_MOJO_ASSERT=none uv run python scripts/build_mojo_solver.py --python
+uv run python scripts/run_python_benchmarks.py --warmup 1 --repeat 3
+```
+
+The runner uses the same script and inputs for both backends. Each warmup
+and measured sample starts a fresh process. The runner alternates backend
+order and compares every sample's calls, typed returns, and recorder files
+against the pinned OpenSeesPy oracle. The scaled models use a fresh OpenSeesPy
+reference from the same generated inputs. A failed comparison excludes the
+case from the timing results and makes the command exit nonzero.
+
+Wall time includes process startup, imports, model construction, solver calls,
+the Python recording proxy, and process teardown. The measurement excludes
+workspace staging, trace serialization, and parent-side comparison. Startup
+includes process launch through completion of the backend import. Import
+measures the backend import itself. The output directory
+`benchmark/results-python/` contains `summary.csv`, per-run samples and parity
+status in `summary.json`, and machine and thread settings in `metadata.json`.
+Use `--case` to repeat selected cases. Use `--threads default` for Strut's
+default worker count and `--engine openseespy` for reference-only timings
+through the oracle.
+
+The passing handwritten, Tcl-port and documentation cases run alongside four
+generated workloads. The documentation inventory records the upstream examples
+excluded from timings.
+[Documentation example inventory](../docs/openseespy-examples-inventory.md)
+
+| Generated workload | Model and analysis |
+| --- | --- |
+| `bench_fiber_frame` | 14 stories, five bays, 154 displacement-based fiber elements, 150 Newmark steps |
+| `bench_truss_grid` | 45 columns by 21 rows of nodes, 2,660 bars, 20 static load steps |
+| `bench_analyze_loop` | One elastic bar, 4,000 `analyze(1)` calls |
+| `bench_analyze_batch` | The same bar and step count in one `analyze(4000)` call |
+
+The loop and batch measurements include proxy overhead on each call. The
+models can run standalone under the pinned wheel with
+`uv run python scripts/python_benchmark_models.py CASE [DIMENSIONS ...]`.
+
+### Solver JSON as OpenSeesPy
+
+Generate a standalone script from a solver JSON case. Path time-series values
+are embedded during generation. Relative recorder paths resolve from the
+working directory when the script runs.
+
+```sh
+case_json=tests/validation/elastic_beam_cantilever/elastic_beam_cantilever.json
+uv run python scripts/json_to_py.py "$case_json" -o benchmark/.tmp/cantilever.py
+mkdir -p benchmark/.tmp/cantilever-openseespy benchmark/.tmp/cantilever-strut
+(cd benchmark/.tmp/cantilever-openseespy && uv run python ../cantilever.py)
+(cd benchmark/.tmp/cantilever-strut && uv run python -c 'import runpy; from strut import opensees as ops; runpy.run_path("../cantilever.py", init_globals={"ops": ops})')
+
+uv run python scripts/run_python_benchmarks.py --case "$case_json" --warmup 0 --repeat 1
+uv run python scripts/validate_json_to_py.py --report benchmark/.tmp/json-python-validation.json
+```
+
+Run the two backends in separate working directories to keep both sets of
+recorders. The validation command selects the enabled solver JSON cases from
+the Tcl benchmark inventory. Pass explicit JSON paths to check generated
+benchmark inputs or use `--include-disabled` to include disabled cases.
+
+For one sample per CPU configuration, the resource runner measures generated
+Tcl, Strut's JSON entry point, and both Python backends without the oracle's
+per-call recording proxy. It keeps the engine logs, recorder files, and
+phase timings in the output directory. The full megatall input is opt-in.
+
+```sh
+STRUT_MOJO_ASSERT=none uv run python scripts/build_mojo_solver.py
+STRUT_MOJO_ASSERT=none uv run python scripts/build_mojo_solver.py --python
+uv run scripts/build_megatall_benchmark_case.py
+uv run scripts/build_megatall_benchmark_case.py --tight
+uv run python -u scripts/measure_json_python.py \
+    benchmark/.tmp/megatall_model1_40steps/megatall_model1_40steps.json \
+    --output benchmark/.tmp/megatall-python
+uv run python -u scripts/measure_json_python.py \
+    benchmark/.tmp/megatall_model1_40steps_tight/megatall_model1_40steps_tight.json \
+    --output benchmark/.tmp/megatall-python \
+    --engine tcl --engine openseespy --engine strut-python-8
+```
+
+The megatall runs hold the machine-wide heavy benchmark lock. The OpenSeesPy
+runs can take over half an hour each. The generated drift recorder writes
+the two intermediate displacement columns to a companion `.disp` file.
+[OpenSeesPy Drift recorder behavior](../docs/openseespy-bugs.md#the-drift-recorder-misparses-its-node-and-direction-flags)
+
+The conversion sweep checked 51 enabled solver JSON validation cases and four
+generated frame benchmarks. OpenSeesPy matched OpenSees Tcl with the case
+tolerances on all 55. Strut's Python backend passed 41. The remaining 14
+differed in these ways.
+
+- Eleven linear static analyses returned `-3` from Strut's live session and
+  `0` from OpenSeesPy. Strut routes static `algorithm Linear` through Newton
+  convergence checks. These include the 3D fiber cantilevers, 3D portal
+  configurations, two-bay and two-story frames, and both 18-bay, 17-story
+  frame benchmarks.
+- The two `elastic_two_node_link_*_pdelta` cases completed. The same live
+  Newton path changed the PDelta responses compared with OpenSees's
+  single linear solve. The first node-2 displacement mismatch was about
+  1.4% in each case.
+- In `strut_shell_mitc4_modal`, the oracle's signed eigenvector query
+  differed at a component of magnitude 2.4401487. The mode-shape recorder
+  comparison accepts the opposite eigenvector sign.
+
+The Tcl output also passed a byte comparison against `00a2db8f` across
+62 successfully generated scripts, including validation, benchmark, and
+the staged and standalone static-retry fixtures. The input scan covered
+all 845 tracked JSON files and ten additional generated or test inputs.
+
+### CPU results, 2026-11-30
+
+AMD Ryzen 7 9800X3D on Fedora Linux x86-64, CPython 3.12.15, OpenSeesPy
+3.8.0.0, and Mojo 1.2.0 with assertions disabled. The run used one Strut
+worker and one BLAS/OpenMP thread. All 276 measured runs and 92 warmups
+matched their reference across 46 cases. Each wall-time cell gives the
+median [min, max] of three samples. Startup and import columns give the two
+medians.
+
+| Case | OpenSeesPy wall (ms) | Strut wall (ms) | OpenSeesPy startup / import (ms) | Strut startup / import (ms) | OpenSeesPy / Strut |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `concrete01_cycle` | 152.81 [113.86, 153.89] | 82.44 [76.96, 83.07] | 140.44 / 86.87 | 62.29 / 25.08 | 1.85× |
+| `corot_truss_cycle` | 127.79 [104.49, 130.21] | 92.78 [82.06, 128.81] | 115.90 / 79.74 | 69.60 / 24.39 | 1.38× |
+| `cyclic_retry` | 123.97 [123.88, 171.62] | 58.43 [57.47, 74.15] | 115.03 / 78.96 | 49.86 / 20.91 | 2.12× |
+| `disp_beam_circular_fibers` | 86.92 [86.50, 136.31] | 89.09 [71.03, 153.73] | 68.38 / 32.07 | 63.08 / 22.51 | 0.98× |
+| `disp_beam_lagrange_equaldof` | 151.81 [104.00, 152.22] | 100.12 [79.86, 106.92] | 118.59 / 80.91 | 77.56 / 34.19 | 1.52× |
+| `disp_beam_steel01_3d` | 126.34 [121.46, 131.16] | 66.16 [64.62, 91.76] | 109.12 / 79.26 | 50.62 / 21.28 | 1.91× |
+| `elastic_beam_corot` | 117.44 [81.05, 117.77] | 74.65 [74.62, 104.34] | 106.24 / 75.80 | 62.41 / 24.02 | 1.57× |
+| `elastic_beam_corot_3d` | 195.85 [167.76, 200.67] | 121.57 [93.39, 153.55] | 115.41 / 80.68 | 59.85 / 24.21 | 1.61× |
+| `elastic_beam_linear` | 115.36 [113.93, 115.57] | 58.38 [57.41, 61.17] | 106.25 / 76.24 | 50.36 / 19.70 | 1.98× |
+| `elastic_force_beam_3d` | 130.86 [82.09, 131.11] | 68.85 [63.06, 70.85] | 115.95 / 80.14 | 57.57 / 22.99 | 1.90× |
+| `elastic_planar_truss` | 139.61 [116.53, 141.35] | 58.33 [57.12, 70.15] | 130.20 / 77.52 | 49.33 / 20.47 | 2.39× |
+| `elastic_truss` | 126.60 [125.05, 127.44] | 64.92 [64.42, 65.83] | 114.98 / 82.07 | 54.49 / 22.17 | 1.95× |
+| `force_beam_steel01` | 121.84 [69.42, 127.67] | 77.93 [64.98, 83.76] | 109.26 / 79.06 | 59.25 / 24.03 | 1.56× |
+| `hysteretic_cycle` | 120.49 [105.97, 140.97] | 84.70 [76.17, 104.58] | 106.91 / 76.53 | 61.65 / 23.60 | 1.42× |
+| `malformed_calls` | 113.21 [112.73, 115.63] | 55.50 [54.65, 56.40] | 104.84 / 76.25 | 48.88 / 20.39 | 2.04× |
+| `modal_full_lapack` | 123.74 [116.24, 131.88] | 72.45 [61.22, 115.13] | 109.42 / 79.34 | 58.04 / 23.77 | 1.71× |
+| `multiple_plain_static` | 113.56 [113.19, 117.22] | 58.16 [56.31, 58.45] | 104.69 / 76.41 | 48.85 / 19.94 | 1.95× |
+| `multiple_plain_transient` | 117.95 [114.02, 124.35] | 59.18 [57.63, 59.86] | 106.13 / 77.50 | 49.58 / 20.27 | 1.99× |
+| `newmark_rayleigh_trig` | 129.98 [128.54, 133.99] | 82.95 [74.03, 83.40] | 116.96 / 80.17 | 66.92 / 28.98 | 1.57× |
+| `query_helpers` | 137.40 [136.62, 137.46] | 79.24 [77.35, 80.99] | 105.66 / 76.59 | 48.60 / 20.30 | 1.73× |
+| `recorder_lifecycle` | 124.48 [117.82, 128.31] | 69.30 [58.53, 105.74] | 111.72 / 79.90 | 56.34 / 23.15 | 1.80× |
+| `rigid_diaphragm` | 122.94 [122.93, 123.74] | 58.28 [57.63, 58.53] | 106.50 / 77.49 | 48.02 / 19.76 | 2.11× |
+| `steel01_truss_cycle` | 115.53 [111.75, 124.29] | 57.91 [57.21, 58.58] | 105.50 / 77.68 | 49.35 / 19.41 | 2.00× |
+| `steel02_iso_cycle` | 127.50 [117.76, 131.38] | 61.40 [60.33, 72.34] | 115.25 / 79.86 | 49.93 / 20.31 | 2.08× |
+| `transient_path_file` | 115.39 [113.88, 116.35] | 56.92 [55.28, 57.68] | 105.27 / 76.38 | 48.98 / 20.51 | 2.03× |
+| `transient_path_list` | 122.92 [76.17, 147.42] | 73.26 [61.40, 75.40] | 112.22 / 82.69 | 64.66 / 23.48 | 1.68× |
+| `doc_3dframe_rendering` | 162.78 [151.70, 175.74] | 1388.02 [986.69, 1392.93] | 114.74 / 79.69 | 48.64 / 19.55 | 0.12× |
+| `doc_canti2deq` | 124.42 [122.33, 124.79] | 59.84 [58.12, 61.17] | 106.53 / 77.35 | 49.24 / 20.04 | 2.08× |
+| `doc_demo_cantilever_3el_3d` | 302.39 [299.47, 364.32] | 244.61 [241.99, 264.52] | 108.06 / 77.46 | 49.65 / 20.17 | 1.24× |
+| `doc_demo_plot_fiber_section` | 298.62 [298.14, 376.70] | 243.79 [242.91, 271.83] | 106.65 / 77.74 | 49.39 / 20.93 | 1.22× |
+| `doc_demo_portal_frame_time_history_anim` | 361.49 [335.01, 365.65] | 348.90 [343.97, 400.50] | 80.61 / 51.11 | 49.22 / 20.56 | 1.04× |
+| `doc_eigenvalue_mass_units_bridge_example` | 102.80 [102.44, 131.52] | 72.15 [70.75, 87.01] | 89.26 / 55.37 | 57.79 / 23.34 | 1.42× |
+| `doc_elastictruss` | 294.92 [293.09, 307.27] | 295.24 [237.52, 304.57] | 106.38 / 78.07 | 56.83 / 23.91 | 1.00× |
+| `doc_example2a` | 121.59 [116.68, 132.21] | 66.76 [65.40, 90.15] | 105.89 / 76.93 | 50.45 / 20.28 | 1.82× |
+| `doc_hello` | 114.95 [113.62, 114.98] | 57.60 [55.24, 57.94] | 105.60 / 76.88 | 49.02 / 20.05 | 2.00× |
+| `doc_inelasticfibersection` | 125.84 [125.58, 137.30] | 70.58 [69.65, 156.24] | 112.71 / 79.72 | 60.80 / 23.70 | 1.78× |
+| `doc_inelasticfibersectionportal2dframe` | 119.92 [119.22, 240.59] | 62.47 [61.33, 71.77] | 106.27 / 77.29 | 51.69 / 22.50 | 1.92× |
+| `doc_momentcurvature` | 117.45 [116.32, 119.17] | 58.90 [57.95, 60.29] | 106.64 / 76.67 | 49.08 / 20.78 | 1.99× |
+| `doc_nonlineartruss` | 309.65 [304.74, 310.08] | 268.54 [253.07, 347.16] | 105.03 / 77.13 | 50.41 / 20.58 | 1.15× |
+| `doc_portalframe2d` | 128.80 [128.78, 136.21] | 72.76 [67.50, 76.40] | 115.82 / 80.67 | 58.71 / 22.88 | 1.77× |
+| `doc_rcframegravity` | 117.95 [117.90, 119.09] | 60.13 [58.21, 62.38] | 105.68 / 77.29 | 49.70 / 19.89 | 1.96× |
+| `doc_rcframepushover` | 818.70 [774.55, 886.47] | 191.83 [173.80, 199.87] | 106.25 / 78.03 | 61.31 / 24.96 | 4.27× |
+| `bench_fiber_frame` | 391.13 [385.55, 425.31] | 128.70 [127.87, 181.81] | 106.98 / 78.80 | 51.29 / 21.01 | 3.04× |
+| `bench_truss_grid` | 195.92 [194.57, 197.87] | 146.39 [145.39, 159.00] | 105.48 / 75.91 | 49.04 / 20.45 | 1.34× |
+| `bench_analyze_loop` | 112.63 [90.74, 137.95] | 106.01 [103.22, 127.59] | 92.18 / 34.61 | 63.76 / 23.61 | 1.06× |
+| `bench_analyze_batch` | 117.14 [116.14, 117.54] | 60.75 [60.48, 61.93] | 105.91 / 76.68 | 49.20 / 20.30 | 1.93× |
+
+### Tcl workload ports, CPU
+
+These runs use the same machine and versions as the table above. Each
+configuration uses one warmup and three measured subprocesses. Each pair
+gives the one-worker and default-worker medians in seconds. `--threads default`
+unsets `STRUT_THREADS`. The benchmark CSV and JSON include backend import,
+startup through import, and the time spent inside `analyze()` and `eigen()`.
+
+| Case | OpenSeesPy wall (s) | Strut wall (s) | OpenSeesPy / Strut |
+| --- | ---: | ---: | ---: |
+| `rc_frame3d_force_5x5x8` | 15.651 / 15.462 | 1.101 / 0.568 | 14.22× / 27.24× |
+| `rc_frame3d_disp_pdelta_5x5x8` | 15.821 / 15.765 | 1.063 / 0.680 | 14.89× / 23.17× |
+| `ex5_frame2d_analyze_static_push` | 7.591 / 7.566 | 0.249 / 0.172 | 30.53× / 44.03× |
+| `ex6_genericframe2d_analyze_static_push` | 5.879 / 5.906 | 0.159 / 0.103 | 36.91× / 57.20× |
+| `ex7_frame3d_analyze_dynamic_eq_uniform` | 10.278 | — | — |
+| `ex7_frame3d_analyze_dynamic_eq_bidirect` | 10.707 | — | — |
+| `ex8_genericframe3d_analyze_dynamic_eq_uniform` | 8.076 | — | — |
+| `ex8_genericframe3d_analyze_static_push` | 21.179 | 3.220 / 1.993 | 6.58× / 10.63× |
+| `total_stress_single` | 23.124 | — | — |
+| `doc_3dframe_rendering` with the pivot cache | 0.151 / 0.151 | 0.449 / 0.448 | 0.34× / 0.34× |
+
+Single OpenSeesPy values apply to both thread settings. The three
+earthquake ports require a change of constraint handler after gravity.
+The soil column adds sampled recorders to an active set. These four
+cases have OpenSeesPy-only timings.
+
+The [performance log](../docs/performance-log.md#same-model-tcl-and-python-cpu-benchmarks)
+includes the four-engine comparison and the status of the remaining ports.
+
 ## When the GPU helps
 
 The best GPU results here came from workloads with many parallel operations

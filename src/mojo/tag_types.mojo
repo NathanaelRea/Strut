@@ -200,6 +200,8 @@ struct RecorderTypeTag:
     comptime ContinuumResponse = 25
     comptime ASDResponse = 26
     comptime SectionFiberStressStrain = 27
+    comptime SessionTime = 28
+    comptime ElementMaterialStressStrain = 29
 
 
 struct TimeSeriesTypeTag:

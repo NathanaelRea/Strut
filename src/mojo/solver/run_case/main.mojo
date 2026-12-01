@@ -54,7 +54,7 @@ from solver.run_case.input_types import (
     parse_case_input_native_from_source,
 )
 from solver.run_case.helpers import (
-    _collapse_vector_by_mpc,
+    _collapse_load_keeping_restrained,
     _enforce_mpc_values,
     _has_recorder_type,
     _write_run_progress,
@@ -167,7 +167,9 @@ def _build_stage_nodal_force_vector(
         var idx = node_dof_index(id_to_index[node_id], dof, ndf)
         F_stage[idx] += load.value
     if has_transformation_mpc:
-        return _collapse_vector_by_mpc(F_stage, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool)
+        return _collapse_load_keeping_restrained(
+            F_stage, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
+        )
     return F_stage^
 
 

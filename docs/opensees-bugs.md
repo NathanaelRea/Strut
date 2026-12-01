@@ -1,6 +1,6 @@
 # Possible OpenSees bugs
 
-Strut matches the pinned OpenSees 3.8.0 behavior, including behavior that looks wrong, so step parity stays a usable check. This file is the one place to record that behavior. Line numbers refer to the source in `docs/agent-reference/OpenSees/SRC/`.
+Strut matches the pinned OpenSees 3.8.0 behavior, including behavior that looks wrong, so step parity stays a usable check. This file is the one place to record that behavior for OpenSees Tcl. Behavior that only the OpenSeesPy wheel or its Python interpreter shows goes in [openseespy-bugs.md](openseespy-bugs.md). Line numbers refer to the source in `docs/agent-reference/OpenSees/SRC/`.
 
 Each entry gives the source location, the effect, what Strut does, and where it shows up in tests. "Reproduced" means Strut copies the behavior. "Disabled" means the parity case is switched off and its `disabled_reason` has the measured difference.
 
@@ -923,7 +923,6 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Strut:** reproduces the quotient.
 - **Tests:** `strut_parity_material_maxwell` covers the regular stress relaxation and reversal path.
 
-
 - **J2Plasticity plastic multiplier perturbation.** In
   `SRC/material/nD/J2Plasticity.cpp`, `J2Plasticity::plastic_integrator`
   reduces the converged plastic multiplier by a factor of `1 - 1e-8`.
@@ -1111,7 +1110,6 @@ case compares the default stage.
 - **Effect:** An update to either `updateMaterialStage` or `materialState` writes the class-wide `me2p` variable after a matching tag accepts the parameter. Other PM4Sand tags then use the same stage. `wipe` destroys material objects but leaves the static flag in that OpenSees process.
 - **Strut:** reproduces stage sharing across PM4Sand tags in an analysis domain.
 - **Tests:** `strut_parity_geo_pm4sand_single_quad` switches a single tag. It does not cover cross-tag or post-`wipe` effects.
-
 
 ## PM4Sand keeps reversal pressure changes from rejected trials
 

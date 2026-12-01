@@ -1,0 +1,4 @@
+[
+  {"name": "getPID", "args": [], "return": 0},
+  {"name": "getNP", "args": [], "return": 1}
+]

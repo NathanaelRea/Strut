@@ -585,7 +585,8 @@ def test_json_to_tcl_staged_transient_fallback_does_not_emit_extra_analyze():
     assert "\nanalyze 2 0.1\n" not in text
 
 
-def test_json_to_tcl_staged_static_fallback_does_not_emit_extra_analyze():
+@pytest.mark.parametrize("staged", [True, False])
+def test_json_to_tcl_static_fallback_does_not_emit_extra_analyze(staged):
     case = _base_uniform_case()
     case["pattern"] = {"type": "Plain", "tag": 1, "time_series": 2}
     case["loads"] = [{"node": 2, "dof": 1, "value": 1.0}]
@@ -616,6 +617,9 @@ def test_json_to_tcl_staged_static_fallback_does_not_emit_extra_analyze():
             }
         ],
     }
+
+    if not staged:
+        case["analysis"] = case["analysis"]["stages"][0]["analysis"]
 
     text = _run_json_to_tcl(case)
 

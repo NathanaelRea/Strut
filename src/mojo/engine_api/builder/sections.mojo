@@ -229,3 +229,51 @@ def add_integrated_fibers(
         fiber.material = item.material
         fibers.fibers.append(fiber)
     add_section(builder, section^, fibers, integrated=True)
+
+
+def append_section_fibers(mut builder: CaseBuilder, tag: Int, fibers: FiberSectionState) raises:
+    """Insert additions into the pools of an active, body-free fiber section."""
+    var index = 0
+    while index < len(builder.input.sections) and builder.input.sections[index].id != tag:
+        index += 1
+    require_builder(index < len(builder.input.sections))
+    ref section = builder.input.sections[index]
+    require_builder(section.type in ["FiberSection2d", "FiberSection3d"])
+    var added_fibers = len(fibers.fibers)
+    if added_fibers != 0 and section.fiber_count == 0:
+        section.fiber_offset = len(builder.input.fibers)
+        for i in range(index + 1, len(builder.input.sections)):
+            if builder.input.sections[i].fiber_count != 0:
+                section.fiber_offset = builder.input.sections[i].fiber_offset
+                break
+    if added_fibers != 0:
+        insert_section_pool(
+            builder.input.fibers, fibers.fibers, section.fiber_offset + section.fiber_count
+        )
+    insert_section_pool(
+        builder.input.fiber_patches,
+        fibers.patches,
+        section.fiber_patch_offset + section.fiber_patch_count,
+    )
+    insert_section_pool(
+        builder.input.fiber_layers,
+        fibers.layers,
+        section.fiber_layer_offset + section.fiber_layer_count,
+    )
+    var added_patches = len(fibers.patches)
+    var added_layers = len(fibers.layers)
+    section.fiber_count += added_fibers
+    section.fiber_patch_count += added_patches
+    section.fiber_layer_count += added_layers
+    for i in range(index + 1, len(builder.input.sections)):
+        ref existing = builder.input.sections[i]
+        if existing.fiber_count:
+            existing.fiber_offset += added_fibers
+        if (
+            existing.type in ["FiberSection2d", "FiberSection3d"]
+            and existing.id not in builder.integrated_section_tags
+        ):
+            existing.fiber_patch_offset += added_patches
+            existing.fiber_layer_offset += added_layers
+    if tag in builder.elements_state.axial_section_materials:
+        _ = builder.elements_state.axial_section_materials.pop(tag)

@@ -3747,6 +3747,22 @@ def _element_local_force_for_recorder(
                     1.0,
                     True,
                 )
+            if response == "loadedLocalForce":
+                f_global = _beam2d_element_force_global(
+                    elem_index,
+                    elem,
+                    nodes,
+                    sections_by_id,
+                    ndf,
+                    u,
+                    element_loads,
+                    elem_load_offsets,
+                    elem_load_pool,
+                    1.0,
+                )
+                return _beam2d_force_global_to_local(
+                    nodes[elem.node_index_1], nodes[elem.node_index_2], f_global
+                )
             var empty_element_loads: List[ElementLoadInput] = []
             var empty_elem_load_offsets: List[Int] = []
             var empty_elem_load_pool: List[Int] = []

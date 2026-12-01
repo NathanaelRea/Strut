@@ -14,9 +14,14 @@ dependencies = [
 [dependency-groups]
 dev = [
     "beautifulsoup4>=4.14.3",
+    "eqsig>=1.2.17",
     "libarchive-c>=5.3",
     "matplotlib>=3.10.8",
+    "openseespy==3.8.0.0",
+    "opsvis==0.94.9",
+    "pandas>=2.3,<3",
     "pytest-xdist>=3.8.0",
+    "requests>=2.34.2",
     "ruff>=0.17.6",
 ]
 gpu = [
@@ -25,3 +30,14 @@ gpu = [
 
 [tool.ruff]
 extend-exclude = ["docs/agent-reference"]
+
+[build-system]
+requires = ["setuptools>=70.1"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src/python"]
+namespaces = false
+
+[tool.setuptools.package-data]
+strut = ["_native.so"]

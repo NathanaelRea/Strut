@@ -1,0 +1,7 @@
+[
+  {"name": "getPID", "args": [], "return": 0},
+  {"name": "getNP", "args": [], "return": 1},
+  {"name": "barrier", "args": [], "return": null},
+  {"name": "barrier", "args": [], "return": null},
+  {"name": "Bcast", "args": ["Hello from 0"], "return": null}
+]

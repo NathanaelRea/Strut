@@ -185,6 +185,23 @@ struct RecorderSampler[mode: Int](Movable):
                     if t - self.static_next_sample_times[r] < -rec.delta_t * 1.0e-5:
                         continue
                     self.static_next_sample_times[r] = t + rec.delta_t
+            comptime if Self.mode != RecorderMode.StaticFinal:
+                if rec.type_tag == RecorderTypeTag.ElementMaterialStressStrain:
+                    _append_material_recorder_rows(
+                        files,
+                        buffers,
+                        rec,
+                        recorder_elements_pool,
+                        model.assembly.elem_id_to_index,
+                        elem_uniaxial_offsets,
+                        elem_uniaxial_counts,
+                        elem_uniaxial_state_ids,
+                        uniaxial_states,
+                    )
+                    continue
+                if rec.type_tag == RecorderTypeTag.SessionTime:
+                    _append_recorder_row(files, buffers, rec.output, [t])
+                    continue
             if (
                 rec.type_tag == RecorderTypeTag.NodeDisplacement
                 or rec.type_tag == RecorderTypeTag.EnvelopeNodeDisplacement
@@ -747,6 +764,33 @@ struct RecorderSampler[mode: Int](Movable):
                         )
             elif rec.type_tag != RecorderTypeTag.ModalEigen:
                 abort("unsupported recorder type")
+
+
+def _append_material_recorder_rows(
+    mut filenames: List[String],
+    mut buffers: List[String],
+    recorder: RecorderInput,
+    recorder_elements: List[Int],
+    elem_id_to_index: List[Int],
+    elem_uniaxial_offsets: List[Int],
+    elem_uniaxial_counts: List[Int],
+    elem_uniaxial_state_ids: List[Int],
+    uniaxial_states: List[UniMaterialState],
+):
+    var point = recorder.integration_point
+    for i in range(recorder.element_count):
+        var tag = recorder_elements[recorder.element_offset + i]
+        var elem = elem_id_to_index[tag]
+        if point > elem_uniaxial_counts[elem]:
+            continue
+        var offset = elem_uniaxial_offsets[elem] + point - 1
+        ref state = uniaxial_states[elem_uniaxial_state_ids[offset]]
+        _append_recorder_row(
+            filenames,
+            buffers,
+            recorder_filename[RecorderTarget.Element](recorder.output, tag),
+            [state.sig_c, state.eps_c],
+        )
 
 
 struct TransientRecorderPlan(Movable):

@@ -270,6 +270,263 @@ The tower row uses the two accepted one-thread pairs. Foreground activity preven
 
 The six shorter workloads and the 40-step tower matched the baseline recorder bytes on both one and eight threads. The 40-step inputs wrote 371 matched files. The all-node variants matched 1,448 slice files and 27,591 tower files at one thread.
 
+## OpenSeesPy end-to-end baseline
+
+Measured 2026-11-30 on a Ryzen 7 9800X3D with one worker per engine,
+CPython 3.12.15, the OpenSeesPy 3.8.0.0 wheel, and the Mojo 1.2.0
+CPU extension with assertions disabled. Each backend had one warmup
+and three measured subprocess runs per case. All 276 measured runs
+matched the Python oracle.
+
+| Workload | OpenSeesPy median wall (ms) | Strut median wall (ms) | OpenSeesPy / Strut |
+| --- | ---: | ---: | ---: |
+| 14-story fiber frame, 150 Newmark steps | 391.13 | 128.70 | 3.04× |
+| 945-node truss grid, 20 static steps | 195.92 | 146.39 | 1.34× |
+| Elastic bar, 4,000 single-step calls | 112.63 | 106.01 | 1.06× |
+| Elastic bar, one 4,000-step call | 117.14 | 60.75 | 1.93× |
+
+The median of the case startup medians was 106.6 ms for OpenSeesPy and
+50.5 ms for Strut. The backend imports accounted for 77.5 ms and 21.0 ms,
+respectively. After subtracting startup per sample, the elastic bar's
+single-step loop took a median 20.4 ms with OpenSeesPy and 45.6 ms with
+Strut. Its batch took 10.6 ms and 11.7 ms, respectively. These intervals
+include the recording proxy and process teardown. The full table includes
+spread and import time for every case.
+[Python benchmark results](../benchmark/README.md#cpu-results-2026-11-30)
+
+## Same-model Tcl and Python CPU benchmarks
+
+Measured on the Ryzen 7 9800X3D with OpenSees Tcl 3.8.0, OpenSeesPy
+3.8.0.0, CPython 3.12.15 and Mojo 1.2.0 with `STRUT_MOJO_ASSERT=none`.
+Each median uses three fresh processes after one warmup. OpenSees uses
+one BLAS/OpenMP thread throughout. Strut runs with one worker and with
+`STRUT_THREADS` unset (eight performance cores). One-minute system load
+readings during the study ranged from roughly 1.7 to 4.0.
+
+### End-to-end comparison
+
+Times are seconds. Pairs give one Strut worker / the default worker count.
+OpenSees Tcl ran in a fresh process for each sample. The listed Strut Tcl
+path is the one selected by the benchmark runner. The Python port timings
+below use the branch head before the modal optimization. Single
+OpenSees values apply to both Strut thread settings.
+
+| Case | Strut Tcl path | OpenSees Tcl | Strut Tcl | OpenSeesPy | strut.opensees | Tcl speedup | Python speedup |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `rc_frame3d_force_5x5x8` | generated JSON | 6.053 | 1.011 / 0.545 | 15.651 / 15.462 | 1.101 / 0.568 | 5.99× / 11.10× | 14.22× / 27.24× |
+| `rc_frame3d_disp_pdelta_5x5x8` | generated JSON | 6.397 | 1.008 / 0.674 | 15.821 / 15.765 | 1.063 / 0.680 | 6.34× / 9.50× | 14.89× / 23.17× |
+| `ex5_frame2d_analyze_static_push` | live | 2.542 | 0.256 / 0.182 | 7.591 / 7.566 | 0.249 / 0.172 | 9.93× / 13.94× | 30.53× / 44.03× |
+| `ex6_genericframe2d_analyze_static_push` | live | 1.920 | 0.118 / 0.058 | 5.879 / 5.906 | 0.159 / 0.103 | 16.32× / 33.37× | 36.91× / 57.20× |
+| `ex7_frame3d_analyze_dynamic_eq_uniform` | batch | 3.446 | 0.492 / 0.209 | 10.278 | — | 7.01× / 16.45× | — |
+| `ex7_frame3d_analyze_dynamic_eq_bidirect` | batch | 3.633 | 0.512 / 0.218 | 10.707 | — | 7.10× / 16.66× | — |
+| `ex8_genericframe3d_analyze_dynamic_eq_uniform` | batch | 2.977 | 0.562 / 0.324 | 8.076 | — | 5.29× / 9.19× | — |
+| `ex8_genericframe3d_analyze_static_push` | batch | 7.150 | 3.170 / 1.912 | 21.179 | 3.220 / 1.993 | 2.26× / 3.74× | 6.58× / 10.63× |
+| `total_stress_single` | batch | 11.076 | 3.507 / 1.691 | 23.124 | — | 3.16× / 6.55× | — |
+
+The standalone RC cases also ran as native Tcl in both modes. Their
+50×3 roof displacement arrays were numerically identical between modes
+at both thread settings.
+
+| Strut Tcl mode | RC force, 1t / default (s) | RC disp/PDelta, 1t / default (s) |
+| --- | ---: | ---: |
+| Generated JSON, staged analysis | 1.011 / 0.545 | 1.008 / 0.674 |
+| Native Tcl, batch staged analysis | 1.018 / 0.587 | 0.998 / 0.594 |
+| Native Tcl, live session | 1.021 / 0.544 | 0.986 / 0.593 |
+
+Forced batch capture on Ex5 and Ex6 skipped the real retry path and
+wrote 1,010 and 110 rows. Both the live Tcl scripts and Python ports wrote
+1,011 and 111. The resulting forced-batch timings of 170 / 94 ms and
+105 / 48 ms describe those shorter histories.
+
+### Time inside the analysis calls
+
+OpenSees Tcl times `analyze` and `eigen` through the benchmark wrapper.
+Strut staged runs emit `analysis_time_us.txt`. The live Tcl runner lacks
+an analysis-only timer. Python timings surround individual backend calls
+and exclude the recording proxy's argument and return snapshots. Analysis
+calls can include solver initialization and recorder work.
+
+| Case | OpenSees Tcl | Strut Tcl, 1t / default | OpenSeesPy | strut.opensees, 1t / default |
+| --- | ---: | ---: | ---: | ---: |
+| `rc_frame3d_force_5x5x8` | 5.873 | 0.944 / 0.479 | 15.315 / 15.137 | 1.029 / 0.496 |
+| `rc_frame3d_disp_pdelta_5x5x8` | 6.197 | 0.943 / 0.607 | 15.450 / 15.399 | 0.991 / 0.607 |
+| `ex5_frame2d_analyze_static_push` | 2.517 | — / — | 7.460 / 7.439 | 0.171 / 0.094 |
+| `ex6_genericframe2d_analyze_static_push` | 1.905 | — / — | 5.755 / 5.782 | 0.098 / 0.040 |
+| `ex7_frame3d_analyze_dynamic_eq_uniform` | 3.424 | 0.465 / 0.186 | 10.148 | — |
+| `ex7_frame3d_analyze_dynamic_eq_bidirect` | 3.606 | 0.482 / 0.192 | 10.581 | — |
+| `ex8_genericframe3d_analyze_dynamic_eq_uniform` | 2.954 | 0.512 / 0.278 | 7.945 | — |
+| `ex8_genericframe3d_analyze_static_push` | 7.123 | 3.139 / 1.882 | 21.058 | 3.084 / 1.857 |
+| `total_stress_single` | 11.019 | 3.431 / 1.614 | 23.002 | — |
+
+OpenSeesPy startup through import took 104–110 ms and the import itself
+took 76–77 ms on the frame ports. Strut Python startup took 48–50 ms and
+its import took 19–20 ms. These costs are included in the wall table.
+An `exit` script took 5.3 ms in OpenSees Tcl, 6.7 ms in Strut batch Tcl,
+and 6.9 ms in Strut live Tcl. This screen isolates process and frontend
+startup.
+
+### Port parity
+
+The OpenSeesPy ports of the RC frames, Ex5, Ex6, and the total-stress
+column match the OpenSees Tcl retained file histories step by step. The
+two Ex7 ports pass the Tcl manifests' strict gravity prefix and response
+criteria. Worst normalized response error was 5.02e-08 for uniform
+excitation and 1.39e-08 for bidirectional excitation against a limit
+of 1e-3. Ex8 passed the same criteria with errors of 7.94e-06 for the
+earthquake and 2.01e-06 for the pushover. The source Ex8 model uses a
+12×12 core patch and eight subdivisions along the cover faces. Ex7
+uses 20 for both. Correcting an initial Ex8 port that used Ex7's grid
+reduced the OpenSeesPy earthquake wall time from 17.82 s to 8.08 s.
+
+The frame ports omit the plot and XML visualization outputs disabled
+by the Tcl harness. They also omit the Drift file because the 3.8.0.0
+recorder factory rejects its Tcl arguments. The two RC frames and the
+planar pushovers pass the Python oracle. The three earthquake ports
+switch from Penalty gravity to Transformation for the transient phase.
+The Strut session rejects the handler change with `constraints:
+unsupported constraints after the session opened`. The soil column
+adds transient recorders after a sampled set was active for gravity.
+Strut rejects that with `recorder: unsupported changed sampled recorder
+set`. The full 59 MiB OpenSeesPy soil histories are generated under
+`.tmp/openseespy-reference-recorders`. The repository holds the call
+trace and all 22 recorder SHA-256s.
+
+Ex8 static also passes the Python oracle. It compares all call arguments
+and return values and uses the Tcl manifest's recorder layout, strict
+gravity prefix, and response criteria. The largest normalized recorder
+error was 7.50e-05. The ordinary stepwise comparison reached a 1.06e-09
+cross-axis displacement difference at row 56. Forcing the original
+Ex7 and Ex8 Tcl scripts through the live session aborts in gravity
+with `BandGeneral matrix is singular or near-singular`. Forcing the soil
+script through live Tcl reaches the same sampled-recorder restriction
+as Python.
+
+Recreate the staged Tcl recording outputs with
+`scripts/run_benchmarks.py --e2e --no-batch --strut-single-thread` and the
+case manifests or generated JSON files. The two RC generators are listed
+in the benchmark README. Generate any missing local soil histories with
+`uv run scripts/generate_openseespy_references.py total_stress_single`.
+Then run `uv run scripts/compare_openseespy_ports.py RESULTS_ROOT`. The
+cross-check uses the recorder layouts and tolerances from the Tcl
+verifier, including its response mode for the diaphragm examples.
+Regenerating the Ex8 static reference also uses the CPU Tcl build to
+capture its recorder layout.
+
+### What accounts for the timing differences
+
+1. **Reference solver distribution.** The stock OpenSeesPy wheel spends
+   5.75 s inside `analyze()` on Ex6 and 15.32 s on RC force. The Tcl 3.8.0
+   binary spends 1.90 s and 5.87 s in its analysis calls. Preloading the
+   Tcl distribution's OpenBLAS in the wheel changed these times to
+   5.68 s and 15.12 s. The library switch explains about 1–2% of the
+   wheel time in this screen. On Ex6, about 96% of the additional
+   user-space cycle samples were in `Concrete02::setTrialStrain`
+   and its two envelope functions. The wheel's slower native material
+   update gives the paired Python comparison a much larger baseline.
+   All five matched workloads had higher end-to-end speedups on Python.
+2. **Session and startup.** The RC mode switch retained both analyze
+   stages and numerically identical results. Native live versus batch
+   at 1t differed by +3 ms on force and −12 ms on disp/PDelta. At default
+   threads it differed by −43 ms and −1 ms. Ex6 Python's 42–46 ms
+   wall gap over live Tcl is comparable to the 42 ms startup difference.
+   The forced batch pushover variant changes the committed history.
+   Its times cannot isolate the cost of analyze round trips.
+   The earlier elastic bar screen isolates this overhead on an
+   unchanged 4,000-step history. Calling once per step added about
+   34 ms to the Strut script after startup, or 8.5 μs per call.
+3. **Recorders and bridge.** Removing recorders in a timing diagnostic
+   cut Ex5 Strut script time from 191 to 167 ms at 1t
+   and 114 to 89 ms at default threads. At 1t, `analyze()` fell from
+   170 to 158 ms and the two `wipe()` calls from 12.2 to 0.2 ms.
+   Node queries took 4.6 ms total with recorders, and all other calls
+   including model setup took 0.6 ms. Ex6 saved 4.3 / 3.3 ms of
+   script time when recorders were omitted. Both RC recorder toggles
+   moved script time by at most 22 ms in either direction. On RC force
+   the Strut commands for setup and other calls totalled 3.4 ms at
+   1t, and `wipe()` totalled 4.6 ms.
+4. **Thread use.** The Strut Python RC force `analyze()` sum fell from
+   1,029 to 496 ms at default threads. Ex6 fell from 98 to 40 ms.
+   Native live Tcl shows comparable scaling. The single-threaded
+   modal phase in the rendering example took nearly the same time
+   at both settings.
+
+The `STRUT_PROFILE=1` Tcl compute-only profiles were collected separately
+from the wall samples. `profile_hotspots.py` puts 87% of Ex7 uniform in
+nonlinear iterations and fiber response assembly, 86% of Ex8 push
+in fiber response assembly, nonlinear solves and iterations, and
+89% of the soil column in stiffness assembly. RC force spends
+60% in nonlinear iterations and 9% in factorization. The repository's
+sampling profiler attributed 73% of RC force's user-space cycle samples
+to the 3D fiber section trial kernel.
+
+### Modal analysis in `doc_3dframe_rendering`
+
+The seven-mode query has 378 free DOFs. On one thread the baseline
+`eigen()` call took 918 ms of the 1,004 ms Strut median wall time.
+`analyze(10)` took 3.5 ms. The OpenSeesPy wheel took 3.5 ms for
+`eigen()` and 9.1 ms for `analyze(10)`. Linux user-space cycle sampling
+of the Strut extension attributed 91% of cycles to the dense
+maximum-pivot Jacobi eigensolver. In a separate three-run screen,
+substituting dummy eigenvalues for the period printout and headless
+visualization cut Strut's script time from 981 ms to 26 ms.
+
+| Change | Result | Status |
+| --- | --- | --- |
+| Cache the largest off-diagonal entry in each row. Rescan rows whose maximum changed and check the two updated columns in other rows. Keep the original row-major tie order and rotation arithmetic. | Strut eigen time fell from 918 to 361 ms at 1t. Wall time fell from 1,004 to 449 ms at 1t and 1,046 to 448 ms at default threads. The OpenSeesPy oracle passes. | kept |
+
+The rendering call trace is byte-identical to `688b1d31`. The 515 batch
+typed-input SHA-256s and the recorder and query output bytes for the
+109 interactive and replay Tcl cases also match that revision. The
+bounds-checked modal tests include a tied maximum after the first Jacobi
+rotation. The full `STRUT_MOJO_ASSERT=safe uv run run_tests.py` run passed
+690 unit and JSON tests plus 732 parity tests, with 21 skips and 18
+expected failures.
+
+The remaining 361 ms is the main opportunity on this case. OpenSeesPy
+uses ARPACK for this query. A partial generalized eigensolver could
+target the seven requested modes. Matching the wheel's 3.5 ms solve
+would save about 358 ms and bring Strut wall time to about 91 ms. Exact
+signed mode shapes and selection for clustered eigenvalues need their
+own parity checks before replacing the dense solver.
+
+### Next changes
+
+- Carry committed state across a Penalty to Transformation stage change.
+  The three blocked earthquake ports have default-thread batch Tcl
+  times of 0.21–0.32 s. Adding the measured Python startup puts the
+  corresponding end-to-end targets at 0.26–0.37 s, about 22–40× faster
+  than the pinned wheel if the live stage has comparable solve cost.
+- Keep each recorder's sample clock when appending a set to an active
+  session. The soil column's 1.69 s batch Tcl run plus Python startup
+  gives a target of roughly 1.74 s, about 13× faster than its wheel run.
+- Write compatible Python recorder formats directly during the solve.
+  Ex5's two `wipe()` calls spend about 12 ms on recording and
+  publication. That is an upper bound of about 7% of default-thread
+  wall time from removing that part of the work.
+
+### Generated Python megatall
+
+| Date | Change | Result | Status |
+| --- | --- | --- | --- |
+| 2026-11-30 | Emit flat OpenSeesPy calls from the same JSON model and analysis writer used by Tcl. Measure the generated Model1 script without the Python recording proxy. | Generation took about 1.0 s for 27,220 nodes and 50,350 elements. The 15.2 MiB source took 2.2–2.4 s to compile. Strut spent about 0.59 s executing commands up to the first analysis call. The original 40-step wall time was 91.22 s on one thread and 60.88 s on eight threads, with peak RSS of 6.10 and 6.13 GiB. | kept |
+
+With recorders enabled, the native JSON solve spent 54.88 s on one thread
+and 25.36 s on eight. The Python session spent 88.16 s and 57.82 s in its
+analysis calls. The shared retry loop restores the primary test and algorithm
+after each transient step. Those settings calls mark the Strut session dirty,
+so it enters a new analysis stage on its next call. The continuous JSON
+transient block can reuse its setup across steps. The timings use release
+builds on the Ryzen 7 9800X3D with desktop load.
+
+The tight comparison exposed a 0.455% peak-normalized reaction discrepancy.
+Preserving the nodal loads applied directly at fixed supports restored exact
+agreement in the printed reactions. The worst remaining group error was
+2.53e-6 in story drifts. After the reaction fix, all 515 batch typed-input
+SHA-256s and the output bytes for all 109 interactive or replay cases
+matched `00a2db8f`. The full bounds-checked suite passed 692 unit and JSON
+tests and 736 parity tests, with 21 skips and 18 expected failures.
+[Four-entry-point benchmark and tight parity](./benchmark-opensees-examples.md#solver-json-as-python)
+
 ## Earlier work
 
 These landed before this log existed and were not re-measured for it. Their pull requests and commits hold the numbers.

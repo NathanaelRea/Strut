@@ -13,7 +13,7 @@ What gets installed:
   sha256 of the wiki download (a single file or a zip) it came from. Each is
   copied into ``tests/fixtures/opensees/<path>``.
 * ``trees``: whole archives extracted into ``tests/fixtures/opensees/<path>``.
-  None are pinned today.
+  This includes the pinned OpenSeesPy documentation scripts and input data.
 * The mega-tall, centrifuge, and effective-stress slope models are generated from rules and
   compact tables under ``scripts/``.
 * ``git``: source trees cloned at a pinned commit into the cache and linked

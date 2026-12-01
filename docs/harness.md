@@ -14,6 +14,77 @@ Phase-0 parity contract artifacts:
 - Beam-column parity contract: `docs/beam_column_parity_contract.md`
 - Validation case matrix: `tests/validation/PHASE0_CASE_MATRIX.md`
 
+## OpenSeesPy drop-in parity
+
+The Python scripts in `tests/fixtures/openseespy/` cover static and cyclic
+analysis, fibers and beam integration, transient and modal analysis, constraints,
+queries, errors, and recorder lifecycle. Each file can run standalone with
+OpenSeesPy. It imports `openseespy.opensees as ops` only when `ops` is absent
+from its globals. The harness uses that hook to inject a recording proxy around
+the selected backend via `runpy.run_path`.
+
+Each case runs in a fresh Python subprocess in a temporary working directory.
+The harness copies the contents of `tests/fixtures/openseespy/data/<case>/`
+there before running the script. To run a standalone script with relative
+inputs, start it from a directory containing that input tree's contents. The
+oracle collects recorder files after the subprocess exits, including files left
+open at script completion.
+
+References come from the pinned dev dependency `openseespy==3.8.0.0` (engine
+3.8.0). The Linux wheel imported with CPython 3.12.15 on this machine without
+additional system packages or library path configuration. The wheel ships its
+BLAS, LAPACK, and Fortran runtime libraries.
+
+```sh
+uv run python scripts/build_mojo_solver.py --python
+uv run scripts/setup_reference_data.py install --fixtures-only
+uv run python scripts/generate_openseespy_references.py
+uv run python scripts/generate_openseespy_references.py elastic_truss
+uv run python tests/validation/openseespy_oracle.py elastic_truss --backend strut.opensees --compare
+uv run pytest -q -rs tests/validation/test_openseespy_parity.py
+```
+
+Use `--backend openseespy.opensees --compare` to check a regenerated case.
+Record behavior that only the wheel shows in
+[openseespy-bugs.md](openseespy-bugs.md).
+Add `--output <directory>` to retain the call trace and recorder files. The
+committed `references/<case>.json` holds an array with one object per call.
+Each object has `name`, `args`, and either `return` or `exception`.
+`kwargs` appears when supplied. Exceptions store their qualified `type`
+and `message`. JSON preserves Python scalar and list types, and explicit
+type tags preserve tuples, dictionaries, and NumPy scalars. Recorder files
+under `references/<case>/` retain the original relative paths. Git does not
+track the `.out` recorder files. Each case's `out-sha256.json` records their
+SHA-256 digests. When a file is missing or its digest differs, the oracle
+reruns the case under the pinned wheel and writes the file. The rerun fails
+unless its output matches the recorded digest.
+
+The comparison checks call order, argument and result types, integer and string
+values, exception identity and text, and floating-point values. It uses the Tcl
+parity tolerances and numeric recorder table comparison. Direct eigenvector
+queries compare the returned components as captured. Stdout and stderr are
+available as failure diagnostics. The default `run_tests.py` builds the
+extension and runs this suite from the committed references. Direct pytest
+runs skip Strut comparisons if the extension is unavailable.
+
+`modal_frame_3d` is a strict expected failure. ARPACK, fullGenLapack, and the
+Strut eigensolver choose different signs for several mode shapes. The
+comparison still checks the signed components in the committed reference.
+
+Reference setup also fetches the pinned OpenSeesPyDoc examples. The worker
+runs the published Python files in a temporary workspace with their sibling
+inputs. An import proxy keeps the source intact and records calls from both
+the driver and its helpers. The inventory lists every script, expected
+failure, and harness adaptation. [Documentation example inventory](openseespy-examples-inventory.md)
+
+The default regeneration command includes the documentation cases that run
+on the pinned wheel within the default suite budget. Run an opt-in case with
+`STRUT_RUN_ALL_CASES=1` and `pytest -k <case>`. It captures a native
+reference in the test workspace. `run_tests.py --all` passes the same
+switch. `scripts/run_python_benchmarks.py` runs the passing cases and scaled
+CPU models in fresh processes and checks each sample against the oracle.
+[Python benchmark method and results](../benchmark/README.md#python-openseespy-drop-in)
+
 ## Canonical Model Format
 
 The canonical model is JSON, versioned via `schema_version`.

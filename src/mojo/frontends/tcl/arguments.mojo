@@ -1,3 +1,4 @@
+from frontends.opensees.args import CommandArgs
 from std.ffi import external_call
 from std.os import getenv
 from std.sys.defines import get_defined_string
@@ -80,67 +81,6 @@ def number(interp: Raw, words: Words, i: Int) raises -> Float64:
     return value
 
 
-def require(supported: Bool, form: String = "arguments or command order") raises:
-    if not supported:
-        raise Error("unsupported " + form)
-
-
-def expect(valid: Bool, usage: String) raises:
-    if not valid:
-        raise Error(usage)
-
-
-def flag(words: Words, count: Int, index: Int, name: String) -> Bool:
-    return index < count and word(words, index) == name
-
-
-def doubles(interp: Raw, words: Words, start: Int, stop: Int) raises -> List[Float64]:
-    var values: List[Float64] = []
-    for index in range(start, stop):
-        values.append(number(interp, words, index))
-    return values^
-
-
-def integers(interp: Raw, words: Words, start: Int, stop: Int) raises -> List[Int]:
-    var values: List[Int] = []
-    for index in range(start, stop):
-        values.append(integer(interp, words, index))
-    return values^
-
-
-def list_words(interp: Raw, words: Words, index: Int) raises -> List[String]:
-    var count: Int = 0
-    var items = Words()
-    if (
-        external_call["Tcl_ListObjGetElements", Int32](
-            interp, words[unsafe_offset=index], Pointer(to=count), Pointer(to=items)
-        )
-        != 0
-    ):
-        raise Error(result_string(interp))
-    var values: List[String] = []
-    for i in range(count):
-        values.append(word(items, i))
-    return values^
-
-
-def optional_integer(interp: Raw, words: Words, count: Int, index: Int, default: Int) raises -> Int:
-    return integer(interp, words, index) if index < count else default
-
-
-def optional_number(
-    interp: Raw, words: Words, count: Int, index: Int, default: Float64
-) raises -> Float64:
-    return number(interp, words, index) if index < count else default
-
-
-def number_option(
-    interp: Raw, words: Words, count: Int, index: Int, name: String
-) raises -> Float64:
-    expect(flag(words, count, index, name) and index + 1 < count, name + " expects a numeric value")
-    return number(interp, words, index + 1)
-
-
 def list_items(interp: Raw, words: Words, index: Int) raises -> Tuple[Int, Words]:
     var count: Int = 0
     var items = words
@@ -152,3 +92,35 @@ def list_items(interp: Raw, words: Words, index: Int) raises -> Tuple[Int, Words
     ):
         raise Error(result_string(interp))
     return (count, items)
+
+
+@fieldwise_init
+struct TclArgs(CommandArgs, ImplicitlyCopyable):
+    var interp: Raw
+    var words: Words
+    var size: Int
+
+    def count(self) -> Int:
+        return self.size
+
+    def word(self, i: Int) -> String:
+        return word(self.words, i)
+
+    def token(self, i: Int) -> String:
+        return self.word(i)
+
+    def integer(self, i: Int) raises -> Int:
+        return integer(self.interp, self.words, i)
+
+    def number(self, i: Int) raises -> Float64:
+        return number(self.interp, self.words, i)
+
+    def list(self, i: Int) raises -> Self:
+        var (count, items) = list_items(self.interp, self.words, i)
+        return Self(self.interp, items, count)
+
+    def integer_token(self, i: Int) raises -> Int:
+        return Int(self.word(i))
+
+    def number_token(self, i: Int) raises -> Float64:
+        return Float64(self.word(i))

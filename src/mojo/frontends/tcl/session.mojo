@@ -1,699 +1,31 @@
-from engine_api.builder.modal import solve_eigen
-from std.collections import Set
 from std.ffi import external_call
 from std.memory.alloc import unsafe_alloc
-from std.math import isfinite
 from std.os import getenv
 from std.os.path import dirname, realpath
 from std.pathlib import Path
-from engine_api.builder.analysis import analyze as build_analysis, finish_static_analysis
-from engine_api.builder.model import finish
-from engine_api.case_builder import CaseBuilder
-from engine_api.session import CaseSession
 from solver.run_case.recorder.output import RecorderTarget, recorder_filename
 from strut_io import CaseSourceInfo, make_output_dir
-from solver.run_case.input_types import (
-    AnalysisInput,
-    CaseInput,
-    ElementLoadInput,
-    NodalLoadInput,
-    StageInput,
-    PatternInput,
-)
-from engine_api.builder.patterns import finish_series
-from engine_api.builder.analysis import (
-    set_time as set_builder_time,
-    promote_plain_constraints,
-    set_system,
-)
-from tag_types import (
-    AnalysisTypeTag,
-    ConstraintHandlerTag,
-    IntegratorTypeTag,
-    PatternTypeTag,
-    RecorderTypeTag,
-)
+from tag_types import RecorderTypeTag
+from frontends.opensees.args import expect, require
+from frontends.opensees.session import OpenSeesSession
 from .arguments import (
     Raw,
     Words,
     Command,
+    TclArgs,
     create_interpreter,
     eval,
-    expect,
     integer,
     number,
-    optional_integer,
     register,
-    require,
     result,
     result_string,
     tcl_string,
     word,
 )
-from .commands.damping import handle as damping
-from .commands.sections import handle as sections
-from .commands.nd_materials import handle as nd_materials
-from .commands.parameters import handle as parameters
-from .commands.friction import handle as friction
-from .commands.environment import handle as environment
-from .commands.analysis import handle as analysis
-from .commands.constraints import handle as constraints
-from .commands.elements import handle as elements
-from .commands.loads import handle as loads
-from .commands.mass import handle as mass
-from .commands.materials import handle as materials
-from .commands.model import handle as model
-from .commands.nodes import handle as nodes
-from .commands.patterns import handle as patterns
-from .commands.parameters import handle as parameters
-from .commands.recorders import handle as recorders
-from .commands.session_elements import prepare_truss_section, add_uniform_elastic_hinge_beam
-from .commands.transforms import handle as transforms
-from .commands.queries import node_response, element_response, value_list
-
-
-def recorder_snapshot(input: CaseInput) -> CaseInput:
-    var copy = CaseInput()
-    copy.recorders = input.recorders.copy()
-    copy.recorder_nodes_pool = input.recorder_nodes_pool.copy()
-    copy.recorder_elements_pool = input.recorder_elements_pool.copy()
-    copy.recorder_dofs_pool = input.recorder_dofs_pool.copy()
-    copy.recorder_modes_pool = input.recorder_modes_pool.copy()
-    copy.recorder_sections_pool = input.recorder_sections_pool.copy()
-    return copy^
-
-
-struct TclSession:
-    var solver: CaseSession
-    var source: CaseSourceInfo
-    var output: String
-    var opened: Bool
-    var open_constraints: String
-    var equivalent_plain_constraints: Bool
-    var modal_count: Int
-    var modal_standard: Bool
-    var modes_ready: Bool
-    var last_steps: Int
-    var time: Float64
-    var can_repeat: Bool
-    var repeat_dt: Optional[Float64]
-    var reported_transient_time: Optional[Float64]
-    var integrator_changed: Bool
-    var pattern_changed: Bool
-    var frozen_loads: Bool
-    var recorder_changed: Bool
-    var known_series: Set[Int]
-    var failed_increment: Optional[Float64]
-    var failed_iterations: Int
-    var settings_changed: Bool
-    var live: Bool
-    var compute_only: Bool
-    var elements: Dict[Int, String]
-    var reactions: Dict[Int, List[Float64]]
-
-    def __init__(
-        out self, var source: CaseSourceInfo, var output: String, live: Bool, compute_only: Bool
-    ):
-        self.solver = CaseSession()
-        self.source = source^
-        self.output = output^
-        self.opened = False
-        self.open_constraints = ""
-        self.equivalent_plain_constraints = False
-        self.modal_count = 0
-        self.modal_standard = False
-        self.modes_ready = False
-        self.last_steps = 0
-        self.time = 0.0
-        self.can_repeat = False
-        self.repeat_dt = None
-        self.reported_transient_time = None
-        self.integrator_changed = True
-        self.pattern_changed = False
-        self.frozen_loads = False
-        self.recorder_changed = False
-        self.known_series = Set[Int]()
-        self.failed_increment = None
-        self.failed_iterations = 0
-        self.settings_changed = True
-        self.live = live
-        self.compute_only = compute_only
-        self.elements = {}
-        self.reactions = {}
-
-    def advance_time(mut self, committed: Float64, steps: Int, dt: Optional[Float64]):
-        if not dt:
-            self.reported_transient_time = None
-        elif steps > 0:
-            var reported = self.reported_transient_time.or_else(self.time)
-            for _ in range(steps):
-                reported += dt.unsafe_value()
-            self.reported_transient_time = reported
-        self.time = committed
-
-    def analyze(
-        mut self, mut builder: CaseBuilder, steps: Int, dt: Optional[Float64]
-    ) raises -> Int:
-        expect(
-            builder.analysis_state.static_analysis or builder.analysis_state.transient_analysis,
-            "analysis type must be set before analyze",
-        )
-        expect(Bool(builder.analysis_state.integrator), "analysis requires an integrator")
-        var integrator = builder.analysis_state.integrator.value()
-        var tag = integrator.integrator_tag
-        var transient = builder.analysis_state.transient_analysis
-        var path = tag in [
-            IntegratorTypeTag.DisplacementControl,
-            IntegratorTypeTag.HSConstraint,
-            IntegratorTypeTag.ArcLength,
-            IntegratorTypeTag.ArcLength1,
-            IntegratorTypeTag.MinUnbalDispNorm,
-            IntegratorTypeTag.EQPath,
-        ]
-        require(
-            (transient and Bool(dt) and not builder.analysis_state.static_integrator)
-            or (not transient and not dt and (tag == IntegratorTypeTag.LoadControl or path)),
-            "session integrator " + integrator.integrator_type,
-        )
-        self.last_steps = 0
-        if self.live and steps == 0:
-            return 0
-        require(steps > 0, "analyze requires a positive step count")
-        if self.opened and self.can_repeat and not self.settings_changed and self.repeat_dt == dt:
-            var response = self.solver.repeat(steps)
-            self.last_steps = response.steps
-            self.advance_time(response.time.or_else(self.time), response.steps, dt)
-            builder.analysis_state.current_time = self.time
-            self.can_repeat = response.status == 0
-            if (
-                not self.can_repeat
-                and tag == IntegratorTypeTag.LoadControl
-                and response.increment != 0.0
-            ):
-                self.failed_increment = response.increment
-                self.failed_iterations = response.iterations
-            return response.status
-        builder.analysis_state.current_time = self.time
-        var current_pattern = builder.input.pattern
-        var current_loads = builder.input.loads.copy()
-        var current_element_loads = builder.input.element_loads.copy()
-        if self.frozen_loads and not current_pattern.has_pattern:
-            builder.patterns_state.removed_pattern = True
-        var path_has_run = builder.analysis_state.static_path_has_run
-        build_analysis(builder, steps, dt)
-        if not self.opened:
-            finish_static_analysis(builder)
-        var stage = builder.input.stages[0]
-        builder.input.stages.clear()
-        if (
-            tag == IntegratorTypeTag.DisplacementControl
-            and stage.pattern.type_tag == PatternTypeTag.Plain
-            and stage.pattern.has_pattern
-            and len(stage.loads) == 0
-            and len(stage.element_loads) == 0
-            and len(stage.additional_plain_patterns) == 0
-        ):
-            builder.analysis_state.static_path_has_run = path_has_run
-            builder.analysis_state.current_time = self.time
-            builder.analysis_state.steps = 0
-            return -2
-        require(len(stage.pattern.sp_constraints) == 0, "session prescribed displacements")
-        if self.opened:
-            if (
-                stage.analysis.constraints != self.open_constraints
-                and self.can_use_open_constraints(stage.analysis.constraints)
-                and len(stage.analysis.supplemental.support_motions) == 0
-                and len(stage.prescribed_pressures) == 0
-            ):
-                stage.analysis.constraints = self.open_constraints
-                stage.analysis.constraints_tag = (
-                    ConstraintHandlerTag.Plain if self.open_constraints
-                    == "Plain" else ConstraintHandlerTag.Transformation
-                )
-            require(
-                stage.analysis.constraints == self.open_constraints
-                or stage.analysis.constraints_tag == ConstraintHandlerTag.Penalty,
-                "changed session constraint handler",
-            )
-            for excitation in stage.pattern.excitations:
-                require(excitation.initial_velocity == 0.0, "reconfigured UniformExcitation -vel0")
-        var recorder_input: Optional[CaseInput] = None
-        if not self.opened:
-            if len(stage.analysis.supplemental.support_motions) > 0:
-                builder.input.stages.append(stage)
-            self.open_domain(builder, current_pattern, current_loads^, current_element_loads^)
-        else:
-            if not self.pattern_changed:
-                stage.pattern.has_pattern = False
-                stage.additional_plain_patterns.clear()
-                stage.loads.clear()
-                stage.element_loads.clear()
-            if len(builder.patterns_state.tags) != len(self.known_series):
-                finish_series(builder)
-                for series in builder.input.time_series:
-                    if series.tag not in self.known_series:
-                        stage.time_series.append(series)
-                        self.known_series.add(series.tag)
-                swap(stage.time_series_values, builder.input.time_series_values)
-                swap(stage.time_series_times, builder.input.time_series_times)
-                builder.input.time_series.clear()
-            if self.recorder_changed and not self.compute_only:
-                recorder_input = recorder_snapshot(builder.input)
-        builder.analysis_state.steps = 0
-        stage.analysis.has_start_time = True
-        stage.analysis.start_time = self.time
-        stage.analysis.has_solver_chain_override = True
-        if (
-            self.failed_increment
-            and not self.integrator_changed
-            and tag == IntegratorTypeTag.LoadControl
-        ):
-            var increment = self.failed_increment.unsafe_value()
-            if self.failed_iterations == 0:
-                increment = (
-                    integrator.integrator_min_step if increment
-                    < 0.0 else integrator.integrator_max_step
-                )
-            else:
-                var target = max(integrator.integrator_num_iter, 1)
-                increment *= Float64(target) / Float64(self.failed_iterations)
-            stage.analysis.integrator_step = increment
-            stage.resume_load_control = False
-        self.failed_increment = None
-        var response = self.solver.analyze(
-            stage^,
-            resume_integrator=path and not self.integrator_changed,
-            refresh_static_reference=self.pattern_changed,
-            recorders=recorder_input^,
-        )
-        self.last_steps = response.steps
-        self.advance_time(response.time.or_else(self.time), response.steps, dt)
-        self.can_repeat = response.status == 0
-        self.repeat_dt = dt
-        if (
-            not self.can_repeat
-            and tag == IntegratorTypeTag.LoadControl
-            and response.increment != 0.0
-        ):
-            self.failed_increment = response.increment
-            self.failed_iterations = response.iterations
-        builder.analysis_state.current_time = self.time
-        builder.analysis_state.load_control_has_run = tag == IntegratorTypeTag.LoadControl and (
-            response.status == 0 or response.steps > 0
-        )
-        self.settings_changed = False
-        self.integrator_changed = False
-        self.pattern_changed = False
-        self.recorder_changed = False
-        return response.status
-
-    def open_domain(
-        mut self,
-        mut builder: CaseBuilder,
-        var current_pattern: PatternInput,
-        var current_loads: List[NodalLoadInput],
-        var current_element_loads: List[ElementLoadInput],
-    ) raises:
-        var analysis_settings = builder.input.analysis
-        for element in builder.input.elements:
-            self.elements[element.id] = element.type
-        var recorders = recorder_snapshot(builder.input)
-        var input = finish(builder, self.compute_only)
-        for series in input.time_series:
-            self.known_series.add(series.tag)
-        builder.input.elements = input.elements.copy()
-        builder.input.materials = input.materials.copy()
-        builder.input.analysis = analysis_settings
-        builder.input.pattern = current_pattern^
-        builder.input.loads = current_loads^
-        builder.input.element_loads = current_element_loads^
-        builder.input.recorders = recorders.recorders.copy()
-        builder.input.recorder_nodes_pool = recorders.recorder_nodes_pool.copy()
-        builder.input.recorder_elements_pool = recorders.recorder_elements_pool.copy()
-        builder.input.recorder_dofs_pool = recorders.recorder_dofs_pool.copy()
-        builder.input.recorder_modes_pool = recorders.recorder_modes_pool.copy()
-        builder.input.recorder_sections_pool = recorders.recorder_sections_pool.copy()
-        if (
-            not self.live
-            and builder.analysis_state.static_analysis
-            and builder.analysis_state.linear_algorithm
-        ):
-            builder.input.mp_constraints = input.mp_constraints.copy()
-        self.open_constraints = input.analysis.constraints
-        self.equivalent_plain_constraints = (
-            len(input.mp_constraints) == 0 and len(input.analysis.supplemental.support_motions) == 0
-        )
-        self.solver.open(input^, self.source, self.output.copy())
-        self.opened = True
-
-    def can_use_open_constraints(self, requested: String) -> Bool:
-        return requested == self.open_constraints or (
-            self.equivalent_plain_constraints
-            and requested in ["Plain", "Transformation"]
-            and self.open_constraints in ["Plain", "Transformation"]
-        )
-
-    def set_time(mut self, time: Float64) raises:
-        self.reported_transient_time = None
-        self.failed_increment = None
-        self.time = time
-        self.settings_changed = True
-        if self.opened:
-            self.solver.set_time(time)
-
-    def load_const(mut self, time: Optional[Float64]) raises:
-        require(self.opened, "loadConst before analyze")
-        self.solver.load_const(time)
-        self.frozen_loads = True
-        self.reported_transient_time = None
-        self.time = time.or_else(self.time)
-        self.settings_changed = True
-
-    def wipe(mut self) raises:
-        self.solver.wipe()
-        self.elements.clear()
-        self.reactions.clear()
-        self.modal_count = 0
-        self.modal_standard = False
-        self.modes_ready = False
-        self.last_steps = 0
-        self.opened = False
-        self.open_constraints = ""
-        self.equivalent_plain_constraints = False
-        self.can_repeat = False
-        self.repeat_dt = None
-        self.reported_transient_time = None
-        self.failed_increment = None
-        self.integrator_changed = True
-        self.pattern_changed = False
-        self.frozen_loads = False
-        self.recorder_changed = False
-        self.known_series.clear()
-        self.settings_changed = True
-        self.time = 0.0
-
-    def eigen(mut self, mut builder: CaseBuilder, interp: Raw, n: Int, words: Words) raises:
-        require(self.live, "eigen outside replay mode")
-        expect(n >= 2, "eigen expects a mode count")
-        var standard = False
-        var largest = False
-        var sorts_ascending = False
-        for i in range(1, n - 1):
-            var option = word(words, i).lower()
-            require(
-                option
-                in [
-                    "-standard",
-                    "-frequency",
-                    "-generalized",
-                    "-findlargest",
-                    "-findsmallest",
-                    "-fullgenlapack",
-                    "-fullgenlapackeigen",
-                    "-symmbandlapack",
-                    "-symmbandlapackeigen",
-                    "-genbandarpack",
-                    "-umfpack",
-                    "-superlu",
-                    "-profilespd",
-                ],
-                "eigen option " + option,
-            )
-            if option in ["-standard", "-frequency", "-generalized"]:
-                standard = option == "-standard"
-            largest = largest or option == "-findlargest"
-            sorts_ascending = sorts_ascending or option in [
-                "-fullgenlapack",
-                "-fullgenlapackeigen",
-                "-symmbandlapack",
-                "-symmbandlapackeigen",
-            ]
-        var count = integer(interp, words, n - 1)
-        expect(count > 0, "eigen requires a positive mode count")
-        var eigenvalues: List[Float64]
-        if not self.opened:
-            eigenvalues = solve_eigen(builder, count, standard, largest and not sorts_ascending)
-            self.modes_ready = False
-        else:
-            require(
-                standard or not largest or sorts_ascending,
-                "largest generalized eigenvalues after analyze",
-            )
-            eigenvalues = self.solve_session_modes(builder, count, standard)
-        self.modal_count = len(eigenvalues)
-        self.modal_standard = standard
-        self.can_repeat = False
-        var values: List[String] = []
-        for value in eigenvalues:
-            values.append(String(value))
-        result(interp, String(" ").join(values))
-
-    def solve_session_modes(
-        mut self, builder: CaseBuilder, count: Int, standard: Bool
-    ) raises -> List[Float64]:
-        var stage = StageInput()
-        stage.analysis.type = "modal_eigen"
-        stage.analysis.type_tag = AnalysisTypeTag.ModalEigen
-        stage.analysis.steps = 1
-        stage.analysis.num_modes = count
-        stage.analysis.standard_eigen = standard
-        stage.analysis.constraints = builder.input.analysis.constraints
-        stage.analysis.constraints_tag = builder.input.analysis.constraints_tag
-        var values = self.solver.eigen(stage^)
-        self.modes_ready = True
-        return values^
-
-    def ensure_mode_shapes(mut self, mut builder: CaseBuilder) raises:
-        if self.modes_ready or self.modal_count == 0:
-            return
-        if not self.opened:
-            if not builder.analysis_state.has_constraints:
-                builder.input.analysis.constraints = "Transformation"
-                builder.input.analysis.constraints_tag = ConstraintHandlerTag.Transformation
-            promote_plain_constraints(builder)
-            finish_series(builder)
-            var current_pattern = builder.input.pattern
-            var current_loads = builder.input.loads.copy()
-            var current_element_loads = builder.input.element_loads.copy()
-            self.open_domain(builder, current_pattern, current_loads^, current_element_loads^)
-            self.pattern_changed = True
-        _ = self.solve_session_modes(builder, self.modal_count, self.modal_standard)
-        self.can_repeat = False
-
-    def set_truss_parameter(
-        mut self, mut builder: CaseBuilder, interp: Raw, n: Int, words: Words
-    ) raises:
-        require(
-            not self.live
-            and builder.analysis_state.static_analysis
-            and builder.analysis_state.linear_algorithm
-            and not self.frozen_loads
-            and len(builder.input.recorders) == 0
-            and len(builder.input.mp_constraints) == 0,
-            "setParameter outside a linear static truss re-solve",
-        )
-        require(
-            n >= 5 and word(words, 1) == "-value" and word(words, 3) == "-ele",
-            "setParameter selection",
-        )
-        var name = word(words, n - 1)
-        require(name in ["A", "rho"], "setParameter " + name)
-        var value = number(interp, words, 2)
-        require(
-            isfinite(value) and (value > 0.0 if name == "A" else value >= 0.0),
-            "setParameter nonpositive area or negative density",
-        )
-        var selected: List[Int] = []
-        for i in range(4, n - 1):
-            selected.append(integer(interp, words, i))
-        var updated = 0
-        for i in range(len(builder.input.elements)):
-            ref element = builder.input.elements[i]
-            require(element.type in ["truss", "corotTruss"], "setParameter non-truss model")
-            if len(selected) == 0 or element.id in selected:
-                if name == "A":
-                    element.area = value
-                else:
-                    element.rho = value
-                updated += 1
-        expect(updated > 0, "setParameter matched no truss elements")
-        if self.opened:
-            self.wipe()
-        builder.analysis_state.current_time = 0.0
-        builder.analysis_state.load_control_has_run = False
-
-    def handle(
-        mut self, mut builder: CaseBuilder, interp: Raw, command: String, n: Int, words: Words
-    ) raises:
-        if command == "analyze":
-            if (
-                builder.analysis_state.eigen_initialized_transient
-                and not builder.analysis_state.transient_analysis
-            ):
-                require(n == 3, "analyze arguments after eigen")
-                builder.analysis_state.transient_analysis = True
-                if not builder.analysis_state.integrator:
-                    var integrator = AnalysisInput()
-                    integrator.integrator_type = "Newmark"
-                    integrator.integrator_tag = IntegratorTypeTag.Newmark
-                    integrator.integrator_gamma = 0.5
-                    integrator.integrator_beta = 0.25
-                    builder.analysis_state.integrator = integrator
-                if not builder.analysis_state.has_constraints:
-                    builder.input.analysis.constraints = "Transformation"
-                    builder.input.analysis.constraints_tag = ConstraintHandlerTag.Transformation
-                if builder.analysis_state.numberer == "":
-                    builder.analysis_state.numberer = "RCM"
-                if not builder.analysis_state.has_system:
-                    set_system(builder, "ProfileSPD", [])
-            require(n in [2, 3], "analyze expects steps and optional time step")
-            var dt: Optional[Float64] = None
-            if n == 3:
-                dt = number(interp, words, 2)
-            result(interp, String(self.analyze(builder, integer(interp, words, 1), dt)))
-        elif command == "eigen":
-            self.eigen(builder, interp, n, words)
-        elif command == "setParameter":
-            var name = word(words, n - 1)
-            var truss = len(builder.input.elements) > 0
-            for element in builder.input.elements:
-                truss = truss and element.type in ["truss", "corotTruss"]
-            if name == "A" or (name == "rho" and truss):
-                self.set_truss_parameter(builder, interp, n, words)
-            else:
-                var in_pattern = False
-                parameters(builder, in_pattern, interp, command, n, words)
-                self.settings_changed = True
-        elif command == "exit":
-            expect(n == 1, "exit takes no arguments")
-            result(interp, "")
-        elif command in ["nodeDisp", "nodeVel", "nodeAccel", "nodeReaction"]:
-            expect(n >= 2, "node query requires an existing node")
-            var tag = integer(interp, words, 1)
-            expect(tag in builder.nodes, "unknown node " + String(tag))
-            var dofs = builder.nodes[tag].ndf
-            if command == "nodeReaction":
-                expect(2 <= n <= 3, "nodeReaction expects an optional DOF")
-                var dof = optional_integer(interp, words, n, 2, 0)
-                expect(dof <= dofs, "nodeReaction DOF out of range")
-                var values: List[Float64] = []
-                if tag in self.reactions:
-                    values = self.reactions[tag].copy()
-                else:
-                    values.resize(dofs, 0.0)
-                result(
-                    interp,
-                    value_list(
-                        interp, values, dof - 1 if dof > 0 else 0, 1 if dof > 0 else dofs, "%.17g"
-                    ),
-                )
-            else:
-                result(
-                    interp,
-                    node_response(
-                        self.solver, interp, command, n, words, dofs, self.opened, self.live
-                    ),
-                )
-        elif command == "reactions":
-            require(n == 1, "reactions with inertia or Rayleigh damping")
-            self.reactions.clear()
-            if self.opened:
-                var forces = self.solver.reactions()
-                var tags: List[Int] = []
-                for tag in builder.nodes.keys():
-                    tags.append(tag)
-                sort(tags)
-                var width = len(forces) // len(tags)
-                for i in range(len(tags)):
-                    var values: List[Float64] = []
-                    for j in range(builder.nodes[tags[i]].ndf):
-                        values.append(forces[i * width + j])
-                    self.reactions[tags[i]] = values^
-        elif command in ["eleForce", "eleResponse"]:
-            require(self.opened, command + " before analyze")
-            expect(n >= 2, command + " expects an element")
-            var tag = integer(interp, words, 1)
-            expect(tag in self.elements, "unknown element " + String(tag))
-            result(
-                interp,
-                element_response(
-                    self.solver,
-                    interp,
-                    command,
-                    n,
-                    words,
-                    builder.dimension,
-                    self.elements[tag],
-                    self.live,
-                ),
-            )
-        elif command == "getTime":
-            require(n <= 2, "getTime argument count")
-            var spec = "%f" if n == 1 else word(words, 1)
-            require(spec in ["%f", "%g", "%.17g", "%.15g"], "getTime format " + spec)
-            var clock = self.reported_transient_time.or_else(self.time)
-            result(interp, value_list(interp, [clock], 0, 1, spec))
-        elif command in [
-            "prp",
-            "vup",
-            "vpn",
-            "vrp",
-            "projection",
-            "plane",
-            "port",
-            "fill",
-            "viewWindow",
-            "display",
-            "viewPort",
-        ]:
-            result(interp, "")
-        elif command in ["getPID", "getNP"]:
-            expect(n == 1, command + " takes no arguments")
-            result(interp, "0" if command == "getPID" else "1")
-        elif command == "setTime":
-            expect(n == 2, "setTime expects one argument")
-            self.set_time(number(interp, words, 1))
-            set_builder_time(builder, self.time)
-        elif command == "loadConst":
-            require(n == 1 or (n == 3 and word(words, 1) == "-time"), "loadConst arguments")
-            var time: Optional[Float64] = None
-            if n == 3:
-                time = number(interp, words, 2)
-            self.load_const(time)
-            builder.input.pattern = PatternInput()
-            builder.input.loads.clear()
-            builder.input.element_loads.clear()
-            builder.patterns_state.earlier_plain.clear()
-            builder.patterns_state.active_plain_tag = -1
-            set_builder_time(builder, self.time)
-        elif command == "remove":
-            require(n >= 2, "remove arguments")
-            var kind = word(words, 1)
-            if kind == "recorders":
-                require(n == 2, "remove recorders argument count")
-                if self.opened:
-                    for recorder in builder.input.recorders:
-                        require(recorder.delta_t == 0.0, "changed sampled recorder set")
-                    self.solver.remove_recorders()
-                builder.input.recorders.clear()
-                builder.input.recorder_nodes_pool.clear()
-                builder.input.recorder_elements_pool.clear()
-                builder.input.recorder_dofs_pool.clear()
-                builder.input.recorder_modes_pool.clear()
-                builder.input.recorder_sections_pool.clear()
-            elif kind in ["node", "element", "ele"]:
-                require(False, "remove " + kind + " requires a new domain after analyze")
-            elif kind == "loadPattern":
-                require(n == 3, "remove loadPattern expects a tag")
-                require(not self.frozen_loads, "remove loadPattern with committed constant loads")
-                var in_pattern = False
-                patterns(builder, in_pattern, interp, command, n, words)
-                self.pattern_changed = True
-                self.settings_changed = True
-            else:
-                require(False, "remove " + kind)
-        else:
-            raise Error("unsupported command")
+from .fiber_body import handle_fiber_body_command
+from .host import TclHost
+from .reply import render_reply, value_list
 
 
 struct _RecorderGroup(Movable):
@@ -756,10 +88,7 @@ struct _ModalRecorder(Movable):
 
 
 struct _TclSessionScript:
-    var builder: CaseBuilder
-    var session: TclSession
-    var in_pattern: Bool
-    var recorder_tag: Int
+    var session: OpenSeesSession
     var next_recorder_output: Int
     var unsupported: String
     var analyzed: Bool
@@ -770,7 +99,6 @@ struct _TclSessionScript:
     var domain: Int
     var recorder_groups: List[_RecorderGroup]
     var modal_recorders: List[_ModalRecorder]
-    var uniform_hinge_elements: Set[Int]
     var queries: Dict[String, String]
     var metadata: List[String]
     var registrations: List[Raw]
@@ -784,21 +112,19 @@ struct _TclSessionScript:
         compute_only: Bool,
         var scratch: String,
     ):
-        self.builder = CaseBuilder()
         self.output = output^
         self.scratch = scratch^
         self.domain = 1
         self.recorder_groups = []
         self.modal_recorders = []
-        self.uniform_hinge_elements = Set[Int]()
         self.queries = {}
         self.metadata = []
         self.registrations = []
         self.written_paths = []
-        self.session = TclSession(source^, self.scratch + "/1", replay_mode != "", compute_only)
+        self.session = OpenSeesSession(
+            source^, self.scratch + "/1", replay_mode != "", compute_only, scoped_patterns=True
+        )
         self.domain_replay = replay_mode == "domains"
-        self.in_pattern = False
-        self.recorder_tag = 0
         self.next_recorder_output = 0
         self.unsupported = ""
         self.analyzed = False
@@ -858,7 +184,7 @@ struct _TclSessionScript:
         check_recorder_path(name)
         expect(mode >= 0, "Node eigen recorder mode must be nonnegative")
         if len(nodes) == 0:
-            for tag in self.builder.nodes.keys():
+            for tag in self.session.builder.nodes.keys():
                 nodes.append(tag)
             sort(nodes)
         if not self.session.compute_only:
@@ -877,7 +203,7 @@ struct _TclSessionScript:
             for mode in range(first, last + 1):
                 var row: List[Float64] = []
                 for tag in recorder.nodes:
-                    if tag in self.builder.nodes:
+                    if tag in self.session.builder.nodes:
                         var values = self.session.solver.node_eigenvector(tag, mode)
                         for dof in recorder.dofs:
                             expect(1 <= dof <= len(values), "Node eigen recorder DOF out of range")
@@ -887,7 +213,7 @@ struct _TclSessionScript:
                 recorder.text += text
 
     def track_recorder(mut self, words: Words, count: Int, start: Int) raises:
-        if self.session.compute_only or start == len(self.builder.input.recorders):
+        if self.session.compute_only or start == len(self.session.builder.input.recorders):
             return
         var name = String()
         var include_time = False
@@ -904,8 +230,8 @@ struct _TclSessionScript:
         for i in range(len(self.recorder_groups)):
             require(self.recorder_groups[i].name != name, "reused interactive recorder filename")
         var group = _RecorderGroup(name^, include_time, self.committed_steps)
-        for i in range(start, len(self.builder.input.recorders)):
-            ref rec = self.builder.input.recorders[i]
+        for i in range(start, len(self.session.builder.input.recorders)):
+            ref rec = self.session.builder.input.recorders[i]
             if self.session.live and series >= 0:
                 rec.time_series_tag = series
             var stem = "__tcl_recorder_" + String(self.next_recorder_output)
@@ -919,7 +245,7 @@ struct _TclSessionScript:
                 RecorderTypeTag.EnvelopeNodeDisplacement,
                 RecorderTypeTag.EnvelopeNodeAcceleration,
             ]:
-                var tag = self.builder.input.recorder_nodes_pool[rec.node_offset]
+                var tag = self.session.builder.input.recorder_nodes_pool[rec.node_offset]
                 group.files.append(recorder_filename[RecorderTarget.Node](stem, tag))
                 if rec.type_tag == RecorderTypeTag.NodeDisplacement:
                     group.category = "node_displacement"
@@ -940,7 +266,7 @@ struct _TclSessionScript:
                 group.category = "drift"
             else:
                 require(rec.element_count == 1, "interactive recorder " + word(words, count - 1))
-                var tag = self.builder.input.recorder_elements_pool[rec.element_offset]
+                var tag = self.session.builder.input.recorder_elements_pool[rec.element_offset]
                 var section_response = rec.type_tag in [
                     RecorderTypeTag.SectionForce,
                     RecorderTypeTag.SectionDeformation,
@@ -949,7 +275,7 @@ struct _TclSessionScript:
                 var section = 0
                 if section_response:
                     require(rec.section_count == 1, "interactive multi-section recorder")
-                    section = self.builder.input.recorder_sections_pool[rec.section_offset]
+                    section = self.session.builder.input.recorder_sections_pool[rec.section_offset]
                     if rec.type_tag == RecorderTypeTag.SectionForce:
                         group.category = "section_force"
                     elif rec.type_tag == RecorderTypeTag.SectionDeformation:
@@ -974,7 +300,7 @@ struct _TclSessionScript:
                     group.category = "quad_state"
                 elif rec.type_tag == RecorderTypeTag.ElementForce:
                     group.category = "element_force"
-                    group.lower_force = self.builder.dimension == 1
+                    group.lower_force = self.session.builder.dimension == 1
                 else:
                     require(False, "interactive recorder " + word(words, count - 1))
                 group.files.append(
@@ -989,13 +315,13 @@ struct _TclSessionScript:
             ref group = self.recorder_groups[index]
             var row: List[Float64] = []
             var active = False
-            for rec in self.builder.input.recorders:
+            for rec in self.session.builder.input.recorders:
                 var file = String()
                 if rec.type_tag == RecorderTypeTag.NodeDisplacement:
-                    var tag = self.builder.input.recorder_nodes_pool[rec.node_offset]
+                    var tag = self.session.builder.input.recorder_nodes_pool[rec.node_offset]
                     file = recorder_filename[RecorderTarget.Node](rec.output, tag)
                 elif rec.type_tag == RecorderTypeTag.ElementForce:
-                    var tag = self.builder.input.recorder_elements_pool[rec.element_offset]
+                    var tag = self.session.builder.input.recorder_elements_pool[rec.element_offset]
                     file = recorder_filename[RecorderTarget.Element](rec.output, tag)
                 else:
                     require(False, "explicit static record response")
@@ -1004,18 +330,18 @@ struct _TclSessionScript:
                 active = True
                 require(rec.delta_t == 0.0, "explicit static record with -dT")
                 if rec.type_tag == RecorderTypeTag.NodeDisplacement:
-                    var tag = self.builder.input.recorder_nodes_pool[rec.node_offset]
+                    var tag = self.session.builder.input.recorder_nodes_pool[rec.node_offset]
                     var values: List[Float64] = []
                     if self.session.opened:
                         var response = self.session.solver.node_state(tag)
                         swap(values, response.values)
                     else:
-                        values.resize(self.builder.nodes[tag].ndf, 0.0)
+                        values.resize(self.session.builder.nodes[tag].ndf, 0.0)
                     for i in range(rec.dof_count):
-                        var dof = self.builder.input.recorder_dofs_pool[rec.dof_offset + i]
+                        var dof = self.session.builder.input.recorder_dofs_pool[rec.dof_offset + i]
                         row.append(values[dof - 1])
                 else:
-                    var tag = self.builder.input.recorder_elements_pool[rec.element_offset]
+                    var tag = self.session.builder.input.recorder_elements_pool[rec.element_offset]
                     var values: List[Float64] = []
                     if self.session.opened:
                         values = self.session.solver.element_response(tag, "element_force")
@@ -1023,7 +349,7 @@ struct _TclSessionScript:
                             if not group.lower_force or i % 2 == 0:
                                 row.append(values[i])
                     else:
-                        values.resize(2 * self.builder.dofs, 0.0)
+                        values.resize(2 * self.session.builder.dofs, 0.0)
                         for value in values:
                             row.append(value)
             if active:
@@ -1106,7 +432,7 @@ struct _TclSessionScript:
         return self.session.source.case_dir + "/" + name
 
     def finish_domain(mut self, interp: Raw) raises:
-        self.session.wipe()
+        self.session.close_domain()
         for group_index in range(len(self.recorder_groups)):
             ref group = self.recorder_groups[group_index]
             var buffer = self.recorder_text(interp, group)
@@ -1140,7 +466,6 @@ struct _TclSessionScript:
                 + "}"
             )
         self.modal_recorders.clear()
-        self.uniform_hinge_elements.clear()
         self.recorder_groups.clear()
         self.committed_steps = 0
         self.domain += 1
@@ -1186,93 +511,47 @@ def _release_command(context: Raw):
     registration.unsafe_free()
 
 
-comptime BuilderCommand = def(mut CaseBuilder, mut Bool, Raw, String, Int, Words) thin raises
-
-
-def _builder_callback[
-    handle: BuilderCommand, controls: Bool = False
-](context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
+def _builder_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
     var registration = context.unsafe_bitcast[_RegisteredCommand]()
     var state = registration[].state.unsafe_bitcast[_TclSessionScript]()
     var command = registration[].name.copy()
-    if command == "strut_begin_pattern" or command == "::strut_begin_pattern":
+    if command == "strut_begin_pattern":
         command = "pattern"
-    elif command == "strut_end_pattern":
-        command = "::strut_end_pattern"
     elif command == "strut_session_time_series":
         command = "timeSeries"
     elif command.startswith("::"):
         var unqualified = String(command[byte=2:])
         command = unqualified^
     try:
+        var args = TclArgs(interp, words, Int(count))
+        if command == "strut_end_pattern":
+            state[].session.end_pattern()
+            return 0
         if command == "wipe":
             expect(
                 count == 1 or (count == 2 and word(words, 1).lower() == "all"),
                 "expected wipe ?all?",
             )
             state[].finish_domain(interp)
-            state[].recorder_tag = 0
             state[].next_recorder_output = 0
-        elif state[].session.opened and command not in ["print", "getNDM"]:
-            require(
-                (
-                    controls
-                    and (
-                        command != "constraints"
-                        or (count >= 2 and state[].session.can_use_open_constraints(word(words, 1)))
-                    )
-                )
-                or command in ["recorder", "pattern", "timeSeries", "::strut_end_pattern"]
-                or (
-                    state[].in_pattern
-                    and command
-                    in ["load", "eleLoad", "groundMotion", "imposedMotion", "imposedSupportMotion"]
-                ),
-                command + " after the session opened",
-            )
-            if command == "recorder":
-                for recorder in state[].builder.input.recorders:
-                    require(recorder.delta_t == 0.0, "changed sampled recorder set")
-            if command == "timeSeries" and count > 2:
-                var tag = integer(interp, words, 2)
-                require(tag not in state[].session.known_series, "time-series tag reassigned")
-        if command == "recorder" and state[].track_modal(interp, words, Int(count)):
-            result(interp, String(state[].recorder_tag))
-            state[].recorder_tag += 1
+        if command in ["patch", "layer", "fiber"]:
+            state[].session.check_builder_command(command, args)
+            handle_fiber_body_command(args, command)
             return 0
-        if command == "element" and count >= 2:
-            var kind = word(words, 1)
-            if kind == "beamWithHinges" and state[].builder.dimension == 3:
-                var tag = add_uniform_elastic_hinge_beam(state[].builder, interp, Int(count), words)
-                state[].uniform_hinge_elements.add(tag)
+        var recorder_start = len(state[].session.builder.input.recorders)
+        if command == "recorder":
+            state[].session.check_builder_command(command, args)
+            if state[].track_modal(interp, words, Int(count)):
+                result(interp, String(state[].session.next_recorder_tag()))
                 return 0
-            if count == 6 and kind.lower() in ["truss", "corottruss"]:
-                prepare_truss_section(state[].builder, integer(interp, words, 5))
-        if len(state[].uniform_hinge_elements) > 0:
-            if command == "eleLoad":
-                require(False, "eleLoad with a lowered 3D beamWithHinges")
-            if command == "recorder" and count > 3 and word(words, 1) == "Element":
-                for i in range(2, Int(count)):
-                    require(
-                        word(words, i) != "section",
-                        "section recorder with a lowered 3D beamWithHinges",
-                    )
-        var recorder_start = len(state[].builder.input.recorders)
-        handle(state[].builder, state[].in_pattern, interp, command, Int(count), words)
-        if controls:
-            state[].session.settings_changed = True
-            if command == "integrator" or command == "wipeAnalysis":
-                state[].session.integrator_changed = True
-                state[].session.failed_increment = None
-        elif command == "recorder":
+        var reply = state[].session.dispatch(command, args, TclHost(args))
+        if command == "recorder":
             state[].track_recorder(words, Int(count), recorder_start)
-            state[].session.recorder_changed = True
-            state[].session.settings_changed = True
-            result(interp, String(state[].recorder_tag))
-            state[].recorder_tag += 1
-        if command in ["pattern", "timeSeries", "::strut_end_pattern"]:
-            state[].session.pattern_changed = True
-            state[].session.settings_changed = True
+        render_reply(
+            interp,
+            reply,
+            "%g" if command == "nodeBounds" and len(state[].session.builder.nodes) == 0 else "",
+        )
         return 0
     except error:
         return state[].fail(interp, command, error)
@@ -1286,15 +565,22 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
         var unqualified = String(command[byte=2:])
         command = unqualified^
     try:
+        var args = TclArgs(interp, words, Int(count))
+        var format_spec = String()
+        if command == "getTime":
+            require(count <= 2, "getTime argument count")
+            format_spec = "%f" if count == 1 else word(words, 1)
+            require(format_spec in ["%f", "%g", "%.17g", "%.15g"], "getTime format " + format_spec)
+            args.size = 1
+        elif command in ["nodeDisp", "nodeVel", "nodeAccel", "eleForce", "eleResponse"]:
+            format_spec = "%.17g" if state[].session.live else "%.15g"
+        elif command in ["nodeReaction", "nodeEigenvector"]:
+            format_spec = "%.17g"
         if command == "initialize" or command == "record":
-            expect(count == 1, command + " takes no arguments")
-            require(
-                state[].session.live and not state[].builder.analysis_state.transient_analysis,
-                command + " outside static live analysis",
-            )
+            _ = state[].session.dispatch(command, args, TclHost(args))
             state[].record_static(interp)
             if len(state[].modal_recorders) > 0:
-                state[].session.ensure_mode_shapes(state[].builder)
+                state[].session.ensure_mode_shapes()
             state[].sample_modes(interp, 1)
             result(interp, "")
             return 0
@@ -1302,34 +588,21 @@ def _session_callback(context: Raw, interp: Raw, count: Int32, words: Words) -> 
             expect(
                 count == 3 or count == 4, "nodeEigenvector expects a node, mode and optional DOF"
             )
-            var tag = integer(interp, words, 1)
-            var mode = integer(interp, words, 2)
-            if state[].session.modal_count > 0 and len(state[].modal_recorders) > 0:
-                state[].session.ensure_mode_shapes(state[].builder)
-                var values = state[].session.solver.node_eigenvector(tag, mode)
-                var dof = optional_integer(interp, words, Int(count), 3, 0)
-                expect(0 <= dof <= len(values), "nodeEigenvector DOF out of range")
-                result(
-                    interp,
-                    value_list(
-                        interp,
-                        values,
-                        dof - 1 if dof > 0 else 0,
-                        1 if dof > 0 else len(values),
-                        "%.17g",
-                    ),
-                )
-            else:
+            if state[].session.modal_count == 0 or len(state[].modal_recorders) == 0:
+                # Preserve the Tcl replay stub when no modal recorder is present.
+                _ = args.integer(1)
+                _ = args.integer(2)
                 var values: List[String] = []
-                for _ in range(1 if count == 4 else state[].builder.dofs):
+                for _ in range(1 if count == 4 else state[].session.builder.dofs):
                     values.append("1.0")
                 result(interp, String(" ").join(values))
-            return 0
+                return 0
         if command == "remove":
             require(len(state[].modal_recorders) == 0, "remove with modal recorders")
         if command == "analyze" and len(state[].modal_recorders) > 0:
-            state[].session.ensure_mode_shapes(state[].builder)
-        state[].session.handle(state[].builder, interp, command, Int(count), words)
+            state[].session.ensure_mode_shapes()
+        var reply = state[].session.dispatch(command, args, TclHost(args))
+        render_reply(interp, reply, format_spec)
         if command == "eigen":
             state[].analyzed = True
         if command == "analyze":
@@ -1642,13 +915,13 @@ def _run_tcl_session_script(
                 "strut_session_delete_path",
             ],
         )
-        _register(interp, context, _builder_callback[model], ["model", "wipe", "getNDM", "print"])
-        _register(interp, context, _builder_callback[nodes], ["node"])
-        _register(interp, context, _builder_callback[mass], ["mass"])
+        _register(interp, context, _builder_callback, ["model", "wipe", "getNDM", "print"])
+        _register(interp, context, _builder_callback, ["node"])
+        _register(interp, context, _builder_callback, ["mass"])
         _register(
             interp,
             context,
-            _builder_callback[constraints],
+            _builder_callback,
             [
                 "fix",
                 "fixX",
@@ -1659,28 +932,24 @@ def _run_tcl_session_script(
                 "rigidDiaphragm",
             ],
         )
-        _register(interp, context, _builder_callback[transforms], ["geomTransf"])
-        _register(interp, context, _builder_callback[materials], ["uniaxialMaterial"])
-        _register(interp, context, _builder_callback[nd_materials], ["nDMaterial"])
-        _register(interp, context, _builder_callback[parameters, True], ["updateMaterialStage"])
-        _register(
-            interp, context, _builder_callback[sections], ["section", "patch", "layer", "fiber"]
-        )
-        _register(interp, context, _builder_callback[friction], ["frictionModel"])
+        _register(interp, context, _builder_callback, ["geomTransf"])
+        _register(interp, context, _builder_callback, ["uniaxialMaterial"])
+        _register(interp, context, _builder_callback, ["nDMaterial"])
+        _register(interp, context, _builder_callback, ["updateMaterialStage"])
+        _register(interp, context, _builder_callback, ["section", "patch", "layer", "fiber"])
+        _register(interp, context, _builder_callback, ["frictionModel"])
         _register(
             interp,
             context,
-            _builder_callback[elements],
+            _builder_callback,
             ["element", "beamIntegration", "block2D", "block3D", "damageModel"],
         )
-        _register(interp, context, _builder_callback[damping, True], ["rayleigh", "region"])
-        _register(
-            interp, context, _builder_callback[environment, True], ["getNodeTags", "nodeBounds"]
-        )
+        _register(interp, context, _builder_callback, ["rayleigh", "region"])
+        _register(interp, context, _builder_callback, ["getNodeTags", "nodeBounds"])
         _register(
             interp,
             context,
-            _builder_callback[patterns],
+            _builder_callback,
             [
                 "strut_session_time_series",
                 "strut_begin_pattern",
@@ -1690,18 +959,18 @@ def _run_tcl_session_script(
                 "imposedSupportMotion",
             ],
         )
-        _register(interp, context, _builder_callback[loads], ["load", "eleLoad", "sp"])
+        _register(interp, context, _builder_callback, ["load", "eleLoad", "sp"])
         _register(
             interp,
             context,
-            _builder_callback[parameters, True],
+            _builder_callback,
             ["parameter", "updateParameter"],
         )
-        _register(interp, context, _builder_callback[recorders], ["recorder"])
+        _register(interp, context, _builder_callback, ["recorder"])
         _register(
             interp,
             context,
-            _builder_callback[analysis, True],
+            _builder_callback,
             [
                 "analysis",
                 "constraints",

@@ -31,6 +31,31 @@ build/strut/strut Example_1.tcl
 
 Recorder outputs go to `Example_1/`. Use `--output` to choose another directory.
 
+## Python (OpenSeesPy drop-in)
+
+Build the CPython 3.12 extension from the checkout.
+
+```sh
+uv run python scripts/build_mojo_solver.py --python
+```
+
+Replace `import openseespy.opensees as ops` with this import in your script.
+
+```python
+import strut.opensees as ops
+```
+
+Run it with `uv run python your_model.py`. From a different working directory,
+use `uv run --project /path/to/strut python your_model.py`. Relative input and
+recorder paths resolve from the working directory. Strut flushes recorder files
+on removal, `wipe()`, and normal process exit.
+
+The Python extension runs on the CPU and requires the Mojo runtime. It
+exposes the OpenSeesPy 3.8.0.0 command names. Unsupported commands write a
+diagnostic to stderr and raise `ops.OpenSeesError`. Strut omits OpenSeesPy's
+routine `Process 0 Terminating` stderr message at exit. See the
+[Python parity harness](docs/harness.md#openseespy-drop-in-parity).
+
 ## Why Strut
 
 - **Bring your OpenSees models.** Strut embeds Tcl 9 and builds the model in the solver process. For scripts that call `analyze` in a loop and query results between steps, use `build/strut/strut --interactive-tcl model.tcl --output results`. Strut also accepts JSON model inputs.

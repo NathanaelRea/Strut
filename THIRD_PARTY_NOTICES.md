@@ -50,3 +50,19 @@ and P. Ibanez and J. A. Abell wrote CatenaryCable.
 The elastic shear section, CBDI, and thermal steel and beam implementations
 adapt the corresponding OpenSees 3.7.1 C++ formulations to Mojo under the
 same terms.
+
+## OpenSeesPy documentation examples
+
+Reference setup downloads the OpenSeesPyDoc archive at
+`ce0d8f1ded3c722119c44d5b3a2073c9dce47828` and checks its SHA-256 before
+extracting it. The scripts, data, author attributions, and upstream license
+remain in that archive. Strut commits the test harness and captured outputs.
+The upstream terms allow research, education, and internal use and specify
+separate terms for commercial redistribution.
+[Pinned source](https://github.com/zhuminjie/OpenSeesPyDoc/tree/ce0d8f1ded3c722119c44d5b3a2073c9dce47828) ·
+[Upstream license](https://github.com/zhuminjie/OpenSeesPyDoc/blob/ce0d8f1ded3c722119c44d5b3a2073c9dce47828/LICENSE)
+
+The quad plotting example uses Seweryn Kokot's opsvis 0.94.9 for the original
+stress postprocessing and interpolation functions. The dev environment
+installs opsvis separately under GPL-3.0.
+[opsvis source](https://github.com/sewkokot/opsvis/tree/0.94.9)

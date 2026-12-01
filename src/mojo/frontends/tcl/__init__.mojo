@@ -1,8 +1,12 @@
+from frontends.opensees.dispatch import dispatch_builder
+from frontends.opensees.state import CommandState
+from .host import TclHost
+from .fiber_body import handle_fiber_body_command
+from .reply import render_reply
 from .case_json_export import write_case_json
 from .recorder_metadata import RecorderSource, write_recorder_metadata
 from .files import FILE_ALIASES, FILE_COMMANDS, set_file_context
 from engine_api.builder.recorders import register_recorder_group
-from .commands.parameters import handle as parameters
 from std.ffi import external_call
 from std.os.path import realpath
 from solver.run_case.input_types import CaseInput
@@ -13,6 +17,7 @@ from engine_api.builder.model import finish
 from .arguments import (
     Raw,
     Words,
+    TclArgs,
     Command,
     word,
     result,
@@ -21,28 +26,12 @@ from .arguments import (
     register,
     create_interpreter,
 )
-from .commands.model import handle as model
-from .commands.mass import handle as mass
-from .commands.nodes import handle as nodes
-from .commands.transforms import handle as transforms
-from .commands.constraints import handle as constraints
-from .commands.materials import handle as materials
-from .commands.nd_materials import handle as nd_materials
-from .commands.sections import handle as sections
-from .commands.elements import handle as elements
-from .commands.friction import handle as friction
-from .commands.patterns import handle as patterns
-from .commands.loads import handle as loads
-from .commands.analysis import handle as analysis
-from .commands.damping import handle as damping
-from .commands.recorders import handle as recorders
-from .commands.environment import handle as environment
 
 
 struct TclState:
     var builder: CaseBuilder
     var reason: String
-    var in_pattern: Bool
+    var commands: CommandState
     var next_recorder_tag: Int
     var recorder_sources: List[RecorderSource]
     var capture_recorders: Bool
@@ -50,16 +39,13 @@ struct TclState:
     def __init__(out self, capture_recorders: Bool):
         self.builder = CaseBuilder()
         self.reason = ""
-        self.in_pattern = False
+        self.commands = CommandState(scoped_patterns=True)
         self.next_recorder_tag = 0
         self.capture_recorders = capture_recorders
         self.recorder_sources = []
 
 
-comptime Handler = def(mut CaseBuilder, mut Bool, Raw, String, Int, Words) thin raises
-
-
-def callback[handler: Handler](context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
+def callback[registered_as: String](context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
     var state = context.unsafe_bitcast[TclState]()
     var command = word(words, 0)
     if command == "::strut_begin_pattern" or command == "strut_begin_pattern":
@@ -75,7 +61,21 @@ def callback[handler: Handler](context: Raw, interp: Raw, count: Int32, words: W
             if word(words, i).startswith("#"):
                 end = i
                 break
-        handler(state[].builder, state[].in_pattern, interp, command, end, words)
+        if registered_as == "pattern" and command == "::strut_end_pattern":
+            state[].commands.end_pattern(state[].builder)
+            return 0
+        var args = TclArgs(interp, words, end)
+        if registered_as == "section" and command != "section":
+            handle_fiber_body_command(args, command)
+            return 0
+        var reply = dispatch_builder(
+            state[].builder, state[].commands, command, args, TclHost(args), registered_as
+        )
+        render_reply(
+            interp,
+            reply,
+            "%g" if command == "nodeBounds" and len(state[].builder.nodes) == 0 else "",
+        )
         if (
             command == "recorder"
             and end > 1
@@ -111,14 +111,25 @@ def register_family(interp: Raw, context: Raw, callback: Command, names: List[St
         register(interp, name, callback, context)
 
 
-def unsupported(
-    mut s: CaseBuilder, mut in_pattern: Bool, interp: Raw, command: String, n: Int, w: Words
-) raises:
+def unsupported(context: Raw, interp: Raw, count: Int32, words: Words) -> Int32:
+    var state = context.unsafe_bitcast[TclState]()
+    var command = word(words, 0)
+    if command.startswith("::"):
+        var unqualified = String(command[byte=2:])
+        command = unqualified^
+    var message = "unsupported command"
     if command == "strut_unsupported_io":
-        raise Error("unsupported " + word(w, 2))
-    if command == "strut_unsupported_file":
-        raise Error("unsupported subcommand " + word(w, 1))
-    raise Error("unsupported command")
+        message = "unsupported " + word(words, 2)
+    elif command == "strut_unsupported_file":
+        message = "unsupported subcommand " + word(words, 1)
+    var label = "file" if command == "strut_unsupported_file" else command
+    if command in ["strut_unsupported_io", "strut_unsupported_query"]:
+        label = word(words, 1)
+    message = label + ": " + message
+    if state[].reason == "":
+        state[].reason = message
+    result(interp, message)
+    return 1
 
 
 def load_tcl_case(
@@ -138,7 +149,7 @@ def load_tcl_case(
     register_family(
         interp,
         context,
-        callback[unsupported],
+        unsupported,
         [
             "::strut_unsupported_file",
             "::strut_unsupported_io",
@@ -230,30 +241,32 @@ def load_tcl_case(
             "wipeAnalysis",
         ],
     )
-    register_family(interp, context, callback[model], ["model", "getNDM", "wipe", "puts", "print"])
-    register_family(interp, context, callback[mass], ["mass"])
-    register_family(interp, context, callback[nodes], ["node"])
-    register_family(interp, context, callback[transforms], ["geomTransf"])
+    register_family(
+        interp, context, callback["model"], ["model", "getNDM", "wipe", "puts", "print"]
+    )
+    register_family(interp, context, callback["mass"], ["mass"])
+    register_family(interp, context, callback["node"], ["node"])
+    register_family(interp, context, callback["geomTransf"], ["geomTransf"])
     register_family(
         interp,
         context,
-        callback[constraints],
+        callback["fix"],
         ["fix", "fixX", "fixY", "fixZ", "equalDOF", "rigidDiaphragm", "rigidLink"],
     )
-    register_family(interp, context, callback[materials], ["uniaxialMaterial"])
-    register_family(interp, context, callback[nd_materials], ["nDMaterial"])
-    register_family(interp, context, callback[sections], ["section", "patch", "layer", "fiber"])
+    register_family(interp, context, callback["uniaxialMaterial"], ["uniaxialMaterial"])
+    register_family(interp, context, callback["nDMaterial"], ["nDMaterial"])
+    register_family(interp, context, callback["section"], ["section", "patch", "layer", "fiber"])
     register_family(
         interp,
         context,
-        callback[elements],
+        callback["element"],
         ["element", "beamIntegration", "block2D", "block3D", "damageModel"],
     )
-    register_family(interp, context, callback[friction], ["frictionModel"])
+    register_family(interp, context, callback["frictionModel"], ["frictionModel"])
     register_family(
         interp,
         context,
-        callback[patterns],
+        callback["pattern"],
         [
             "::strut_begin_pattern",
             "::strut_end_pattern",
@@ -264,11 +277,11 @@ def load_tcl_case(
             "imposedSupportMotion",
         ],
     )
-    register_family(interp, context, callback[loads], ["load", "eleLoad", "sp"])
+    register_family(interp, context, callback["load"], ["load", "eleLoad", "sp"])
     register_family(
         interp,
         context,
-        callback[analysis],
+        callback["system"],
         [
             "system",
             "numberer",
@@ -291,15 +304,15 @@ def load_tcl_case(
     register_family(
         interp,
         context,
-        callback[parameters],
+        callback["updateMaterialStage"],
         ["updateMaterialStage", "parameter", "updateParameter", "setParameter"],
     )
-    register_family(interp, context, callback[damping], ["damping", "rayleigh", "region"])
-    register_family(interp, context, callback[recorders], ["recorder", "record"])
+    register_family(interp, context, callback["damping"], ["damping", "rayleigh", "region"])
+    register_family(interp, context, callback["recorder"], ["recorder", "record"])
     register_family(
         interp,
         context,
-        callback[environment],
+        callback["getTime"],
         [
             "getTime",
             "getNodeTags",
@@ -323,7 +336,7 @@ def load_tcl_case(
             "database",
         ],
     )
-    register_family(interp, context, callback[unsupported], ["eleForce", "nodeAccel", "nodeVel"])
+    register_family(interp, context, unsupported, ["eleForce", "nodeAccel", "nodeVel"])
     var setup = """
         proc unknown {name args} {
             if {$name in {eleResponse ::eleResponse}} {

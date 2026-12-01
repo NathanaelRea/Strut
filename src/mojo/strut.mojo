@@ -9,7 +9,7 @@ from std.time import perf_counter_ns
 
 from json_native import JsonValueTag
 from frontends.tcl import check_tcl, load_tcl_case
-from frontends.tcl.commands.recorders import output_stem
+from frontends.opensees.commands.recorders import output_stem
 from frontends.tcl.session import run_tcl_session_script
 from std.ffi import external_call
 from strut_gpu import require_gpu_backend

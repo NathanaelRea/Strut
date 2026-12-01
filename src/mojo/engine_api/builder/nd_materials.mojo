@@ -334,7 +334,7 @@ def set_soil_parameter(
     tag: Optional[Int],
     name: String,
     value: Float64,
-) raises -> String:
+) raises -> Optional[Int]:
     var kinds: Dict[Int, String] = {}
     var bases: Dict[Int, Int] = {}
     for material in builder.input.materials:
@@ -370,7 +370,7 @@ def set_soil_parameter(
         or (target_kind == "PressureDependMultiYield03" and not pdmy_parameter)
         or (nd_kind and target_kind != "PressureDependMultiYield03" and pdmy_parameter)
     ):
-        return "0"
+        return Optional(0)
 
     ref updates = builder.analysis_state.nd_material_stages
     for element in builder.input.elements:
@@ -427,5 +427,5 @@ def set_soil_parameter(
                 break
 
     if soil_parameter or (name == "materialState" and target_kind == "J2CyclicBoundingSurface"):
-        return ""
-    return "0"
+        return None
+    return Optional(0)
