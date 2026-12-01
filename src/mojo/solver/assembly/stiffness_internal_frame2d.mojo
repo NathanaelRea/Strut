@@ -1,3 +1,8 @@
+from solver.assembly.context import (
+    ActiveElementLoadState,
+    AssemblyModel,
+    AssemblyState,
+)
 from elements.elastic_timoshenko import add_timoshenko_uniform_load
 from elements.elastic_timoshenko import elastic_timoshenko_2d
 from elements.beam2d import beam2d_pdelta_global_internal_force_array
@@ -41,11 +46,12 @@ from solver.assembly.stiffness_internal_shared import (
     _scatter_add_row,
 )
 from solver.profile import (
+    AnalysisProfile,
+    PROFILE_FRAME_ASSEMBLE_FIBER,
     PROFILE_FRAME_ASSEMBLE_FIBER_GEOMETRY,
     PROFILE_FRAME_ASSEMBLE_FIBER_INTERNAL_FORCE,
     PROFILE_FRAME_ASSEMBLE_FIBER_MATRIX_SCATTER,
     PROFILE_FRAME_ASSEMBLE_FIBER_SECTION_RESPONSE,
-    RuntimeProfileMetrics,
     _profile_metrics_note_element_timing,
 )
 from solver.sparse_pattern import ElementMatrixSink
@@ -214,37 +220,15 @@ def _compute_frame2d_fiber(
 def _assemble_frame2d_native_soa_indices[
     S: ElementMatrixSink
 ](
+    assembly_model: AssemblyModel,
+    mut assembly_state: AssemblyState,
+    mut profile: AnalysisProfile,
+    active_loads: ActiveElementLoadState,
     frame2d_elem_indices: List[Int],
-    node_x: List[Float64],
-    node_y: List[Float64],
-    elem_dof_offsets: List[Int],
-    elem_dof_pool: List[Int],
     elem_free_offsets: List[Int],
     elem_free_pool: List[Int],
-    elem_node_offsets: List[Int],
-    elem_node_pool: List[Int],
-    elem_type_tags: List[Int],
-    elem_geom_tags: List[Int],
-    elem_section_ids: List[Int],
-    elem_integration_tags: List[Int],
-    elem_num_int_pts: List[Int],
-    element_loads: List[ElementLoadInput],
-    elem_load_offsets: List[Int],
-    elem_load_pool: List[Int],
     load_scale: Float64,
-    sections_by_id: List[SectionInput],
     u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
     mut force_beam_column2d_scratch: ForceBeamColumn2dScratch,
     mut sweep: Frame2dAssemblyScratch,
     mut dof_map6: List[Int],
@@ -252,14 +236,41 @@ def _assemble_frame2d_native_soa_indices[
     mut k_flat: List[Float64],
     mut backend: S,
     mut F_int: List[Float64],
-    do_profile: Bool,
-    t0: Int,
-    mut events: String,
-    mut events_need_comma: Bool,
-    frame_assemble_fiber: Int,
-    mut runtime_metrics: RuntimeProfileMetrics,
     initial_tangent: Bool = False,
+    record_events: Bool = True,
 ) raises:
+    ref node_x = assembly_model.node_x
+    ref node_y = assembly_model.node_y
+    ref elem_dof_offsets = assembly_model.elem_dof_offsets
+    ref elem_dof_pool = assembly_model.elem_dof_pool
+    ref elem_node_offsets = assembly_model.elem_node_offsets
+    ref elem_node_pool = assembly_model.elem_node_pool
+    ref elem_type_tags = assembly_model.elem_type_tags
+    ref elem_geom_tags = assembly_model.elem_geom_tags
+    ref elem_section_ids = assembly_model.elem_section_ids
+    ref elem_integration_tags = assembly_model.elem_integration_tags
+    ref elem_num_int_pts = assembly_model.elem_num_int_pts
+    ref element_loads = active_loads.element_loads
+    ref elem_load_offsets = active_loads.elem_load_offsets
+    ref elem_load_pool = active_loads.elem_load_pool
+    ref sections_by_id = assembly_model.typed_sections_by_id
+    ref uniaxial_defs = assembly_model.uniaxial_defs
+    ref uniaxial_states = assembly_state.uniaxial_states
+    ref elem_uniaxial_offsets = assembly_model.elem_uniaxial_offsets
+    ref elem_uniaxial_counts = assembly_model.elem_uniaxial_counts
+    ref elem_uniaxial_state_ids = assembly_model.elem_uniaxial_state_ids
+    ref force_basic_offsets = assembly_model.force_basic_offsets
+    ref force_basic_counts = assembly_model.force_basic_counts
+    ref force_basic_q = assembly_state.force_basic_q
+    ref fiber_section_defs = assembly_state.fiber_section_defs
+    ref fiber_section_cells = assembly_model.fiber_section_cells
+    ref fiber_section_index_by_id = assembly_model.fiber_section_index_by_id
+    var do_profile = record_events and profile.enabled
+    var t0 = profile.t0
+    ref events = profile.events
+    ref events_need_comma = profile.events_need_comma
+    var frame_assemble_fiber = PROFILE_FRAME_ASSEMBLE_FIBER
+    ref runtime_metrics = profile.metrics
     var count = len(frame2d_elem_indices)
     if count == 0:
         return
@@ -682,47 +693,52 @@ def _assemble_frame2d_native_soa_indices[
 
 
 def _assemble_frame2d_soa_indices(
+    assembly_model: AssemblyModel,
+    mut assembly_state: AssemblyState,
+    mut profile: AnalysisProfile,
+    active_loads: ActiveElementLoadState,
     frame2d_elem_indices: List[Int],
-    node_x: List[Float64],
-    node_y: List[Float64],
-    elem_dof_offsets: List[Int],
-    elem_dof_pool: List[Int],
-    elem_node_offsets: List[Int],
-    elem_node_pool: List[Int],
-    elem_type_tags: List[Int],
-    elem_geom_tags: List[Int],
-    elem_section_ids: List[Int],
-    elem_integration_tags: List[Int],
-    elem_num_int_pts: List[Int],
-    element_loads: List[ElementLoadInput],
-    elem_load_offsets: List[Int],
-    elem_load_pool: List[Int],
     load_scale: Float64,
-    sections_by_id: List[SectionInput],
     u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
     mut force_beam_column2d_scratch: ForceBeamColumn2dScratch,
     mut dof_map6: List[Int],
     mut u_elem6: List[Float64],
     mut K: List[List[Float64]],
     mut F_int: List[Float64],
-    do_profile: Bool,
-    t0: Int,
-    mut events: String,
-    mut events_need_comma: Bool,
-    frame_assemble_fiber: Int,
-    mut runtime_metrics: RuntimeProfileMetrics,
+    record_events: Bool = True,
 ) raises:
+    ref node_x = assembly_model.node_x
+    ref node_y = assembly_model.node_y
+    ref elem_dof_offsets = assembly_model.elem_dof_offsets
+    ref elem_dof_pool = assembly_model.elem_dof_pool
+    ref elem_node_offsets = assembly_model.elem_node_offsets
+    ref elem_node_pool = assembly_model.elem_node_pool
+    ref elem_type_tags = assembly_model.elem_type_tags
+    ref elem_geom_tags = assembly_model.elem_geom_tags
+    ref elem_section_ids = assembly_model.elem_section_ids
+    ref elem_integration_tags = assembly_model.elem_integration_tags
+    ref elem_num_int_pts = assembly_model.elem_num_int_pts
+    ref element_loads = active_loads.element_loads
+    ref elem_load_offsets = active_loads.elem_load_offsets
+    ref elem_load_pool = active_loads.elem_load_pool
+    ref sections_by_id = assembly_model.typed_sections_by_id
+    ref uniaxial_defs = assembly_model.uniaxial_defs
+    ref uniaxial_states = assembly_state.uniaxial_states
+    ref elem_uniaxial_offsets = assembly_model.elem_uniaxial_offsets
+    ref elem_uniaxial_counts = assembly_model.elem_uniaxial_counts
+    ref elem_uniaxial_state_ids = assembly_model.elem_uniaxial_state_ids
+    ref force_basic_offsets = assembly_model.force_basic_offsets
+    ref force_basic_counts = assembly_model.force_basic_counts
+    ref force_basic_q = assembly_state.force_basic_q
+    ref fiber_section_defs = assembly_state.fiber_section_defs
+    ref fiber_section_cells = assembly_model.fiber_section_cells
+    ref fiber_section_index_by_id = assembly_model.fiber_section_index_by_id
+    var do_profile = record_events and profile.enabled
+    var t0 = profile.t0
+    ref events = profile.events
+    ref events_need_comma = profile.events_need_comma
+    var frame_assemble_fiber = PROFILE_FRAME_ASSEMBLE_FIBER
+    ref runtime_metrics = profile.metrics
     for idx in range(len(frame2d_elem_indices)):
         var e = frame2d_elem_indices[idx]
         var t_elem_start = 0

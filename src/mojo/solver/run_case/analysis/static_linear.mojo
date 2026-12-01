@@ -1,3 +1,5 @@
+from solver.assembly.context import AssemblyScratch
+from solver.run_case.analysis_context import AnalysisDomain, AnalysisModel
 from solver.assembly.frame_mass import clear_frame_excitation
 from std.collections import List
 from elements import (
@@ -8,9 +10,7 @@ from solver.assembly.frame3d_scratch import (
     Frame3dAssemblyScratch,
     reset_frame3d_assembly_scratch,
 )
-from solver.assembly.surface_cache import SurfaceAssemblyCache
 from solver.run_case.input_types import ElementLoadInput
-from materials import UniMaterialDef, UniMaterialState
 from std.time import perf_counter_ns
 
 from solver.assembly import (
@@ -20,17 +20,14 @@ from solver.assembly import (
 )
 from solver.banded import banded_gaussian_elimination, estimate_bandwidth_typed
 from solver.profile import (
+    AnalysisProfile,
+    PROFILE_FRAME_ASSEMBLE_STIFFNESS,
+    PROFILE_FRAME_KFF_EXTRACT,
+    PROFILE_FRAME_SOLVE_LINEAR,
     PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-    RuntimeProfileMetrics,
     _append_event,
 )
-from solver.run_case.input_types import (
-    AnalysisInput,
-    ElementInput,
-    MaterialInput,
-    NodeInput,
-    SectionInput,
-)
+from solver.run_case.input_types import AnalysisInput
 from solver.run_case.linear_solver_backend import (
     LinearSolverBackend,
     clear,
@@ -49,98 +46,56 @@ from solver.run_case.load_state import (
     build_active_element_load_state,
     build_active_nodal_load,
 )
-from solver.time_series import TimeSeriesInput, eval_time_series_input
-from sections import FiberCell, FiberSection2dDef, FiberSection3dDef, LayeredShellSectionDef
+from solver.time_series import eval_time_series_input
 from tag_types import AnalysisSystemTag, ElementTypeTag
 
 
 def run_static_linear(
-    typed_nodes: List[NodeInput],
-    typed_elements: List[ElementInput],
-    node_x: List[Float64],
-    node_y: List[Float64],
-    node_z: List[Float64],
-    elem_dof_offsets: List[Int],
-    elem_dof_pool: List[Int],
-    elem_free_offsets: List[Int],
-    elem_free_pool: List[Int],
-    elem_node_offsets: List[Int],
-    elem_node_pool: List[Int],
-    elem_primary_material_ids: List[Int],
-    elem_type_tags: List[Int],
-    elem_geom_tags: List[Int],
-    elem_section_ids: List[Int],
-    elem_integration_tags: List[Int],
-    elem_num_int_pts: List[Int],
-    elem_area: List[Float64],
-    elem_thickness: List[Float64],
-    frame2d_elem_indices: List[Int],
-    frame3d_elem_indices: List[Int],
-    truss_elem_indices: List[Int],
-    zero_length_elem_indices: List[Int],
-    two_node_link_elem_indices: List[Int],
-    zero_length_section_elem_indices: List[Int],
-    quad_elem_indices: List[Int],
-    shell_elem_indices: List[Int],
+    model: AnalysisModel,
+    mut domain: AnalysisDomain,
+    mut profile: AnalysisProfile,
     const_element_loads: List[ElementLoadInput],
     pattern_element_loads: List[ElementLoadInput],
-    typed_sections_by_id: List[SectionInput],
-    typed_materials_by_id: List[MaterialInput],
-    id_to_index: List[Int],
-    elem_id_to_index: List[Int],
-    node_count: Int,
-    ndf: Int,
-    ndm: Int,
-    mut u: List[Float64],
     F_const: List[Float64],
     F_pattern: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    uniaxial_state_defs: List[Int],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
-    mut fiber_section3d_defs: List[FiberSection3dDef],
-    fiber_section3d_cells: List[FiberCell],
-    fiber_section3d_index_by_id: List[Int],
-    layered_shell_section_defs: List[LayeredShellSectionDef],
-    mut shell_cache: SurfaceAssemblyCache,
     analysis: AnalysisInput,
-    free_index: List[Int],
-    free: List[Int],
     ts_index: Int,
-    time_series: List[TimeSeriesInput],
-    time_series_values: List[Float64],
-    time_series_times: List[Float64],
-    do_profile: Bool,
-    t0: Int,
-    mut events: String,
-    mut events_need_comma: Bool,
-    frame_assemble_stiffness: Int,
-    frame_assemble_uniaxial: Int,
-    frame_assemble_fiber: Int,
-    frame_kff_extract: Int,
-    frame_solve_linear: Int,
-    total_dofs: Int,
-    has_transformation_mpc: Bool,
-    mpc_slave_dof: List[Bool],
-    mpc_row_offsets: List[Int],
-    mpc_dof_pool: List[Int],
-    mpc_coeff_pool: List[Float64],
-    constrained: List[Bool],
-    mut runtime_metrics: RuntimeProfileMetrics,
 ) raises:
+    ref typed_elements = model.assembly.typed_elements
+    ref elem_dof_offsets = model.assembly.elem_dof_offsets
+    ref elem_dof_pool = model.assembly.elem_dof_pool
+    ref elem_free_offsets = model.elem_free_offsets
+    ref elem_free_pool = model.elem_free_pool
+    ref frame2d_elem_indices = model.assembly.frame2d_elem_indices
+    ref quad_elem_indices = model.assembly.quad_elem_indices
+    ref elem_id_to_index = model.assembly.elem_id_to_index
+    var ndf = model.assembly.ndf
+    var ndm = model.assembly.ndm
+    ref u = domain.u
+    ref shell_cache = domain.assembly.shell_cache
+    ref free_index = model.free_index
+    ref free = model.free
+    ref time_series = model.time_series
+    ref time_series_values = model.time_series_values
+    ref time_series_times = model.time_series_times
+    var do_profile = profile.enabled
+    var t0 = profile.t0
+    ref events = profile.events
+    ref events_need_comma = profile.events_need_comma
+    var frame_assemble_stiffness = PROFILE_FRAME_ASSEMBLE_STIFFNESS
+    var frame_kff_extract = PROFILE_FRAME_KFF_EXTRACT
+    var frame_solve_linear = PROFILE_FRAME_SOLVE_LINEAR
+    var total_dofs = model.total_dofs
+    var has_transformation_mpc = model.has_transformation_mpc
+    ref mpc_slave_dof = model.mpc_slave_dof
+    ref mpc_row_offsets = model.mpc_row_offsets
+    ref mpc_dof_pool = model.mpc_dof_pool
+    ref mpc_coeff_pool = model.mpc_coeff_pool
+    ref constrained = model.constrained
+    ref runtime_metrics = profile.metrics
     clear_frame_excitation(shell_cache.frame_masses)
     var free_count = len(free)
-    var asm_dof_map6: List[Int] = []
-    var asm_dof_map12: List[Int] = []
-    var asm_u_elem6: List[Float64] = []
+    var assembly_scratch = AssemblyScratch()
     var force_beam_column2d_scratch = ForceBeamColumn2dScratch()
     var force_beam_column3d_scratch = Frame3dAssemblyScratch()
     var asm_free_map6: List[Int] = []
@@ -227,39 +182,17 @@ def run_static_linear(
                 use_typed_banded = False
         if use_typed_banded:
             K_ff_banded = assemble_global_stiffness_banded_frame2d_soa(
-                node_x,
-                node_y,
-                elem_type_tags,
-                elem_geom_tags,
-                elem_node_offsets,
-                elem_node_pool,
-                elem_section_ids,
-                elem_integration_tags,
-                elem_num_int_pts,
-                active_element_load_state.element_loads,
-                active_element_load_state.elem_load_offsets,
-                active_element_load_state.elem_load_pool,
+                model.assembly,
+                domain.assembly,
+                active_element_load_state,
                 1.0,
-                typed_sections_by_id,
                 u,
-                uniaxial_defs,
-                uniaxial_states,
-                elem_uniaxial_offsets,
-                elem_uniaxial_counts,
-                elem_uniaxial_state_ids,
-                force_basic_offsets,
-                force_basic_counts,
-                force_basic_q,
-                fiber_section_defs,
-                fiber_section_cells,
-                fiber_section_index_by_id,
                 free_count,
                 bw,
-                elem_dof_pool,
                 elem_free_offsets,
                 elem_free_pool,
                 asm_free_map6,
-                asm_u_elem6,
+                assembly_scratch.u_elem6,
                 asm_f_dummy,
             )
     if use_bandgeneral_banded and use_typed_banded:
@@ -268,75 +201,21 @@ def run_static_linear(
         initialize_structure(backend, analysis, free_count)
         initialize_symbolic_from_element_free_map(backend, elem_free_offsets, elem_free_pool)
         assemble_global_stiffness_and_internal_native_soa(
-            typed_nodes,
-            typed_elements,
-            node_x,
-            node_y,
-            node_z,
-            elem_dof_offsets,
-            elem_dof_pool,
+            model.assembly,
+            domain.assembly,
+            profile,
+            active_element_load_state,
             elem_free_offsets,
             elem_free_pool,
-            elem_node_offsets,
-            elem_node_pool,
-            elem_primary_material_ids,
-            elem_type_tags,
-            elem_geom_tags,
-            elem_section_ids,
-            elem_integration_tags,
-            elem_num_int_pts,
-            elem_area,
-            elem_thickness,
             frame2d_elem_indices,
-            frame3d_elem_indices,
-            truss_elem_indices,
-            zero_length_elem_indices,
-            two_node_link_elem_indices,
-            zero_length_section_elem_indices,
             quad_elem_indices,
-            shell_elem_indices,
-            active_element_load_state.element_loads,
-            active_element_load_state.elem_load_offsets,
-            active_element_load_state.elem_load_pool,
             1.0,
-            typed_sections_by_id,
-            typed_materials_by_id,
-            id_to_index,
-            node_count,
-            ndf,
-            ndm,
             u,
-            uniaxial_defs,
-            uniaxial_state_defs,
-            uniaxial_states,
-            elem_uniaxial_offsets,
-            elem_uniaxial_counts,
-            elem_uniaxial_state_ids,
-            force_basic_offsets,
-            force_basic_counts,
-            force_basic_q,
-            fiber_section_defs,
-            fiber_section_cells,
-            fiber_section_index_by_id,
-            fiber_section3d_defs,
-            fiber_section3d_cells,
-            fiber_section3d_index_by_id,
-            layered_shell_section_defs,
-            shell_cache,
             force_beam_column2d_scratch,
             force_beam_column3d_scratch,
-            asm_dof_map6,
-            asm_dof_map12,
-            asm_u_elem6,
+            assembly_scratch,
             backend,
             F_int_dummy,
-            do_profile,
-            t0,
-            events,
-            events_need_comma,
-            frame_assemble_uniaxial,
-            frame_assemble_fiber,
-            runtime_metrics,
         )
         use_native_backend_solver = True
     elif not (use_bandgeneral_banded and use_typed_banded):
@@ -345,73 +224,19 @@ def run_static_linear(
             row.resize(total_dofs, 0.0)
             K.append(row^)
         assemble_global_stiffness_and_internal_soa(
-            typed_nodes,
-            typed_elements,
-            node_x,
-            node_y,
-            node_z,
-            elem_dof_offsets,
-            elem_dof_pool,
-            elem_node_offsets,
-            elem_node_pool,
-            elem_primary_material_ids,
-            elem_type_tags,
-            elem_geom_tags,
-            elem_section_ids,
-            elem_integration_tags,
-            elem_num_int_pts,
-            elem_area,
-            elem_thickness,
+            model.assembly,
+            domain.assembly,
+            profile,
+            active_element_load_state,
             frame2d_elem_indices,
-            frame3d_elem_indices,
-            truss_elem_indices,
-            zero_length_elem_indices,
-            two_node_link_elem_indices,
-            zero_length_section_elem_indices,
             quad_elem_indices,
-            shell_elem_indices,
-            active_element_load_state.element_loads,
-            active_element_load_state.elem_load_offsets,
-            active_element_load_state.elem_load_pool,
             1.0,
-            typed_sections_by_id,
-            typed_materials_by_id,
-            id_to_index,
-            node_count,
-            ndf,
-            ndm,
             u,
-            uniaxial_defs,
-            uniaxial_state_defs,
-            uniaxial_states,
-            elem_uniaxial_offsets,
-            elem_uniaxial_counts,
-            elem_uniaxial_state_ids,
-            force_basic_offsets,
-            force_basic_counts,
-            force_basic_q,
-            fiber_section_defs,
-            fiber_section_cells,
-            fiber_section_index_by_id,
-            fiber_section3d_defs,
-            fiber_section3d_cells,
-            fiber_section3d_index_by_id,
-            layered_shell_section_defs,
-            shell_cache,
             force_beam_column2d_scratch,
             force_beam_column3d_scratch,
-            asm_dof_map6,
-            asm_dof_map12,
-            asm_u_elem6,
+            assembly_scratch,
             K,
             F_int_dummy,
-            do_profile,
-            t0,
-            events,
-            events_need_comma,
-            frame_assemble_uniaxial,
-            frame_assemble_fiber,
-            runtime_metrics,
         )
         if has_transformation_mpc:
             K = _collapse_matrix_by_mpc(K, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool)

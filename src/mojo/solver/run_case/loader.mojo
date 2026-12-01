@@ -1,3 +1,4 @@
+from solver.run_case.analysis_context import AnalysisDomain, AnalysisModel
 from elements.mixed_beam_section import MixedPointFiber, MixedPointSection
 from elements.mixed_beam_column import mixed_beam_history_size
 from solver.run_case.joint2d_input import expand_joint2d_center_nodes
@@ -67,7 +68,6 @@ from solver.run_case.input_types import (
     DampingInput,
     ElementLoadInput,
     ElementInput,
-    MassInput,
     MaterialInput,
     MPConstraintInput,
     NodeInput,
@@ -113,78 +113,22 @@ from tag_types import (
 
 
 struct RunCaseState(Movable):
-    var ndm: Int
-    var ndf: Int
+    var model: AnalysisModel
+    var domain: AnalysisDomain
 
-    var typed_nodes: List[NodeInput]
-    var node_count: Int
-    var id_to_index: List[Int]
-    var node_x: List[Float64]
-    var node_y: List[Float64]
-    var node_z: List[Float64]
     var node_has_z: List[Bool]
     var node_constraint_offsets: List[Int]
     var node_constraint_pool: List[Int]
 
-    var typed_sections_by_id: List[SectionInput]
-    var typed_materials_by_id: List[MaterialInput]
-
-    var uniaxial_defs: List[UniMaterialDef]
-    var uniaxial_state_defs: List[Int]
-    var uniaxial_states: List[UniMaterialState]
-
-    var fiber_section_defs: List[FiberSection2dDef]
-    var fiber_section_cells: List[FiberCell]
-    var fiber_section_index_by_id: List[Int]
-    var fiber_section3d_defs: List[FiberSection3dDef]
-    var fiber_section3d_cells: List[FiberCell]
-    var fiber_section3d_index_by_id: List[Int]
-    var layered_shell_section_defs: List[LayeredShellSectionDef]
-
-    var typed_elements: List[ElementInput]
     var elem_count: Int
-    var elem_id_to_index: List[Int]
     var element_loads: List[ElementLoadInput]
     var elem_load_offsets: List[Int]
     var elem_load_pool: List[Int]
-    var elem_dof_offsets: List[Int]
-    var elem_dof_pool: List[Int]
-    var elem_free_offsets: List[Int]
-    var elem_free_pool: List[Int]
-    var elem_node_offsets: List[Int]
-    var elem_node_pool: List[Int]
     var elem_material_offsets: List[Int]
     var elem_material_pool: List[Int]
-    var elem_primary_material_ids: List[Int]
-    var elem_type_tags: List[Int]
-    var elem_geom_tags: List[Int]
-    var elem_section_ids: List[Int]
-    var shell_cache: SurfaceAssemblyCache
-    var elem_integration_tags: List[Int]
-    var elem_num_int_pts: List[Int]
     var elem_dof_counts: List[Int]
-    var elem_area: List[Float64]
-    var elem_thickness: List[Float64]
-    var frame2d_elem_indices: List[Int]
-    var frame3d_elem_indices: List[Int]
-    var truss_elem_indices: List[Int]
-    var zero_length_elem_indices: List[Int]
-    var two_node_link_elem_indices: List[Int]
-    var zero_length_section_elem_indices: List[Int]
-    var quad_elem_indices: List[Int]
-    var shell_elem_indices: List[Int]
-    var elem_uniaxial_offsets: List[Int]
-    var elem_uniaxial_counts: List[Int]
-    var elem_uniaxial_state_ids: List[Int]
-    var force_basic_offsets: List[Int]
-    var force_basic_counts: List[Int]
-    var force_basic_q: List[Float64]
 
-    var total_dofs: Int
     var F_total: List[Float64]
-    var constrained: List[Bool]
-    var prescribed_dofs: List[Int]
-    var prescribed_values: List[Float64]
 
     var analysis: AnalysisInput
     var analysis_type: String
@@ -195,30 +139,15 @@ struct RunCaseState(Movable):
     var constraints_handler_tag: Int
     var use_banded_linear: Bool
     var use_banded_nonlinear: Bool
-    var has_transformation_mpc: Bool
     var penalty_sp_dofs: List[Int]
-    var penalty_mp_rows: PenaltyMPRows
     var supports_linear_transient_fast_path: Bool
 
-    var free: List[Int]
-    var free_index: List[Int]
     var rep_dof: List[Int]
-    var mpc_row_offsets: List[Int]
-    var mpc_dof_pool: List[Int]
-    var mpc_coeff_pool: List[Float64]
-    var mpc_slave_dof: List[Bool]
     var active_index_by_dof: List[Int]
 
-    var M_total: List[Float64]
-    var M_rayleigh_total: List[Float64]
-    var nodal_masses: List[MassInput]
     var rayleigh: RayleighInput
     var analysis_integrator_targets_pool: List[Float64]
     var analysis_solver_chain_pool: List[SolverAttemptInput]
-    var time_series: List[TimeSeriesInput]
-    var time_series_values: List[Float64]
-    var time_series_times: List[Float64]
-    var dampings: List[DampingInput]
     var stages: List[StageInput]
     var ts_index: Int
     var pattern_type: String
@@ -228,82 +157,23 @@ struct RunCaseState(Movable):
     var rayleigh_beta_k: Float64
     var rayleigh_beta_k_init: Float64
     var rayleigh_beta_k_comm: Float64
-    var recorder_nodes_pool: List[Int]
-    var recorder_elements_pool: List[Int]
-    var recorder_dofs_pool: List[Int]
-    var recorder_modes_pool: List[Int]
-    var recorder_sections_pool: List[Int]
     var recorder_material_by_id: List[Int]
     var material_index_by_raw_id: List[Int]
-    var recorders: List[RecorderInput]
 
     def __init__(out self):
-        self.ndm = 0
-        self.ndf = 0
-        self.typed_nodes = []
-        self.node_count = 0
-        self.id_to_index = []
-        self.node_x = []
-        self.node_y = []
-        self.node_z = []
+        self.model = AnalysisModel()
+        self.domain = AnalysisDomain()
         self.node_has_z = []
         self.node_constraint_offsets = []
         self.node_constraint_pool = []
-        self.typed_sections_by_id = []
-        self.typed_materials_by_id = []
-        self.uniaxial_defs = []
-        self.uniaxial_state_defs = []
-        self.uniaxial_states = []
-        self.fiber_section_defs = []
-        self.fiber_section_cells = []
-        self.fiber_section_index_by_id = []
-        self.fiber_section3d_defs = []
-        self.fiber_section3d_cells = []
-        self.fiber_section3d_index_by_id = []
-        self.layered_shell_section_defs = []
-        self.typed_elements = []
         self.elem_count = 0
-        self.elem_id_to_index = []
         self.element_loads = []
         self.elem_load_offsets = []
         self.elem_load_pool = []
-        self.elem_dof_offsets = []
-        self.elem_dof_pool = []
-        self.elem_free_offsets = []
-        self.elem_free_pool = []
-        self.elem_node_offsets = []
-        self.elem_node_pool = []
         self.elem_material_offsets = []
         self.elem_material_pool = []
-        self.elem_primary_material_ids = []
-        self.elem_type_tags = []
-        self.elem_geom_tags = []
-        self.elem_section_ids = []
-        self.shell_cache = SurfaceAssemblyCache()
-        self.elem_integration_tags = []
-        self.elem_num_int_pts = []
         self.elem_dof_counts = []
-        self.elem_area = []
-        self.elem_thickness = []
-        self.frame2d_elem_indices = []
-        self.frame3d_elem_indices = []
-        self.truss_elem_indices = []
-        self.zero_length_elem_indices = []
-        self.two_node_link_elem_indices = []
-        self.zero_length_section_elem_indices = []
-        self.quad_elem_indices = []
-        self.shell_elem_indices = []
-        self.elem_uniaxial_offsets = []
-        self.elem_uniaxial_counts = []
-        self.elem_uniaxial_state_ids = []
-        self.force_basic_offsets = []
-        self.force_basic_counts = []
-        self.force_basic_q = []
-        self.total_dofs = 0
         self.F_total = []
-        self.constrained = []
-        self.prescribed_dofs = []
-        self.prescribed_values = []
         self.analysis = AnalysisInput()
         self.analysis_type = ""
         self.analysis_type_tag = AnalysisTypeTag.Unknown
@@ -313,28 +183,13 @@ struct RunCaseState(Movable):
         self.constraints_handler_tag = ConstraintHandlerTag.Plain
         self.use_banded_linear = False
         self.use_banded_nonlinear = False
-        self.has_transformation_mpc = False
         self.penalty_sp_dofs = []
-        self.penalty_mp_rows = PenaltyMPRows()
         self.supports_linear_transient_fast_path = False
-        self.free = []
-        self.free_index = []
         self.rep_dof = []
-        self.mpc_row_offsets = []
-        self.mpc_dof_pool = []
-        self.mpc_coeff_pool = []
-        self.mpc_slave_dof = []
         self.active_index_by_dof = []
-        self.M_total = []
-        self.M_rayleigh_total = []
-        self.nodal_masses = []
         self.rayleigh = RayleighInput()
         self.analysis_integrator_targets_pool = []
         self.analysis_solver_chain_pool = []
-        self.time_series = []
-        self.time_series_values = []
-        self.time_series_times = []
-        self.dampings = []
         self.stages = []
         self.ts_index = -1
         self.pattern_type = "Plain"
@@ -344,14 +199,8 @@ struct RunCaseState(Movable):
         self.rayleigh_beta_k = 0.0
         self.rayleigh_beta_k_init = 0.0
         self.rayleigh_beta_k_comm = 0.0
-        self.recorder_nodes_pool = []
-        self.recorder_elements_pool = []
-        self.recorder_dofs_pool = []
-        self.recorder_modes_pool = []
-        self.recorder_sections_pool = []
         self.recorder_material_by_id = []
         self.material_index_by_raw_id = []
-        self.recorders = []
 
 
 def _set_elem_dof(mut elem: ElementInput, idx: Int, value: Int):
@@ -4345,8 +4194,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             require_dof_in_range(sp.dof, typed_nodes[node_index].ndf, "sp constraint")
             var dof_index = node_dof_index(node_index, sp.dof, ndf)
             constrained[dof_index] = True
-            state.prescribed_dofs.append(dof_index)
-            state.prescribed_values.append(sp.value)
+            state.model.prescribed_dofs.append(dof_index)
+            state.model.prescribed_values.append(sp.value)
     if constraints_handler_tag == ConstraintHandlerTag.Unknown:
         abort("unsupported constraints handler: " + constraints_handler)
     var numberer_tag = analysis_input.numberer_tag
@@ -4494,11 +4343,13 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                 if uses_penalty:
                     require_dof_in_range(dof, typed_nodes[retained_idx].ndf, "equalDOF")
                     require_dof_in_range(dof, typed_nodes[constrained_idx].ndf, "equalDOF")
-                    state.penalty_mp_rows.dofs.append(retained_dof)
-                    state.penalty_mp_rows.coefficients.append(-1.0)
-                    state.penalty_mp_rows.dofs.append(constrained_dof)
-                    state.penalty_mp_rows.coefficients.append(1.0)
-                    state.penalty_mp_rows.offsets.append(len(state.penalty_mp_rows.dofs))
+                    state.model.penalty_mp_rows.dofs.append(retained_dof)
+                    state.model.penalty_mp_rows.coefficients.append(-1.0)
+                    state.model.penalty_mp_rows.dofs.append(constrained_dof)
+                    state.model.penalty_mp_rows.coefficients.append(1.0)
+                    state.model.penalty_mp_rows.offsets.append(
+                        len(state.model.penalty_mp_rows.dofs)
+                    )
                 if root_uses_penalty:
                     continue
                 if mpc_slave_dof[constrained_dof]:
@@ -4533,8 +4384,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                     require_dof_in_range(
                         constrained_dof_no, typed_nodes[constrained_idx].ndf, "rigidDiaphragm"
                     )
-                    state.penalty_mp_rows.dofs.append(constrained_dof)
-                    state.penalty_mp_rows.coefficients.append(-1.0)
+                    state.model.penalty_mp_rows.dofs.append(constrained_dof)
+                    state.model.penalty_mp_rows.coefficients.append(-1.0)
                 if mpc_slave_dof[constrained_dof]:
                     abort("[load-fail] rigidDiaphragm constrained dof already controlled")
                 mpc_row_count[constrained_dof] = mpc.rigid_retained_dof_count
@@ -4554,8 +4405,8 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                         require_dof_in_range(
                             retained_dof_no, typed_nodes[master].ndf, "rigidDiaphragm"
                         )
-                        state.penalty_mp_rows.dofs.append(retained_dof)
-                        state.penalty_mp_rows.coefficients.append(coeff)
+                        state.model.penalty_mp_rows.dofs.append(retained_dof)
+                        state.model.penalty_mp_rows.coefficients.append(coeff)
                     if col == 0:
                         mpc_row_dof_1[constrained_dof] = retained_dof
                         mpc_row_coeff_1[constrained_dof] = coeff
@@ -4567,7 +4418,9 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
                         mpc_row_dof_3[constrained_dof] = retained_dof
                         mpc_row_coeff_3[constrained_dof] = coeff
                 if uses_penalty:
-                    state.penalty_mp_rows.offsets.append(len(state.penalty_mp_rows.dofs))
+                    state.model.penalty_mp_rows.offsets.append(
+                        len(state.model.penalty_mp_rows.dofs)
+                    )
                 if not root_uses_penalty:
                     mpc_slave_dof[constrained_dof] = True
                     constrained[constrained_dof] = True
@@ -4609,7 +4462,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         if mpc_slave_dof[retained]:
             abort("[load-fail] equalDOF retained dof cannot also be constrained")
         mpc_row_dof_1[i] = retained
-    for dof in state.prescribed_dofs:
+    for dof in state.model.prescribed_dofs:
         if mpc_slave_dof[dof]:
             abort("sp constraint cannot prescribe an MPC slave DOF")
 
@@ -4811,70 +4664,70 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
 
     _write_run_progress(progress_path, "loading", "case", 0, 0, 5, load_step_count)
 
-    state.ndm = ndm
-    state.ndf = ndf
-    swap(state.typed_nodes, input.nodes)
-    state.node_count = node_count
-    state.id_to_index = id_to_index^
-    state.node_x = node_x^
-    state.node_y = node_y^
-    state.node_z = node_z^
+    state.model.assembly.ndm = ndm
+    state.model.assembly.ndf = ndf
+    swap(state.model.assembly.typed_nodes, input.nodes)
+    state.model.assembly.node_count = node_count
+    state.model.assembly.id_to_index = id_to_index^
+    state.model.assembly.node_x = node_x^
+    state.model.assembly.node_y = node_y^
+    state.model.assembly.node_z = node_z^
     state.node_has_z = node_has_z^
     state.node_constraint_offsets = node_constraint_offsets^
     state.node_constraint_pool = node_constraint_pool^
-    state.typed_sections_by_id = typed_sections_by_id^
-    state.typed_materials_by_id = typed_materials_by_id^
-    state.uniaxial_defs = uniaxial_defs^
-    state.uniaxial_state_defs = uniaxial_state_defs^
-    state.uniaxial_states = uniaxial_states^
-    state.fiber_section_defs = fiber_section_defs^
-    state.fiber_section_cells = fiber_section_cells^
-    state.fiber_section_index_by_id = fiber_section_index_by_id^
-    state.fiber_section3d_defs = fiber_section3d_defs^
-    state.fiber_section3d_cells = fiber_section3d_cells^
-    state.fiber_section3d_index_by_id = fiber_section3d_index_by_id^
-    state.layered_shell_section_defs = layered_shell_section_defs^
-    swap(state.typed_elements, input.elements)
+    state.model.assembly.typed_sections_by_id = typed_sections_by_id^
+    state.model.assembly.typed_materials_by_id = typed_materials_by_id^
+    state.model.assembly.uniaxial_defs = uniaxial_defs^
+    state.model.assembly.uniaxial_state_defs = uniaxial_state_defs^
+    state.domain.assembly.uniaxial_states = uniaxial_states^
+    state.domain.assembly.fiber_section_defs = fiber_section_defs^
+    state.model.assembly.fiber_section_cells = fiber_section_cells^
+    state.model.assembly.fiber_section_index_by_id = fiber_section_index_by_id^
+    state.domain.assembly.fiber_section3d_defs = fiber_section3d_defs^
+    state.model.assembly.fiber_section3d_cells = fiber_section3d_cells^
+    state.model.assembly.fiber_section3d_index_by_id = fiber_section3d_index_by_id^
+    state.model.assembly.layered_shell_section_defs = layered_shell_section_defs^
+    swap(state.model.assembly.typed_elements, input.elements)
     state.elem_count = elem_count
     swap(state.element_loads, input.element_loads)
-    state.elem_id_to_index = elem_id_to_index^
+    state.model.assembly.elem_id_to_index = elem_id_to_index^
     state.elem_load_offsets = elem_load_offsets^
     state.elem_load_pool = elem_load_pool^
-    state.elem_dof_offsets = elem_dof_offsets^
-    state.elem_dof_pool = elem_dof_pool^
-    state.elem_free_offsets = elem_free_offsets^
-    state.elem_free_pool = elem_free_pool^
-    state.elem_node_offsets = elem_node_offsets^
-    state.elem_node_pool = elem_node_pool^
+    state.model.assembly.elem_dof_offsets = elem_dof_offsets^
+    state.model.assembly.elem_dof_pool = elem_dof_pool^
+    state.model.elem_free_offsets = elem_free_offsets^
+    state.model.elem_free_pool = elem_free_pool^
+    state.model.assembly.elem_node_offsets = elem_node_offsets^
+    state.model.assembly.elem_node_pool = elem_node_pool^
     state.elem_material_offsets = elem_material_offsets^
     state.elem_material_pool = elem_material_pool^
-    state.elem_primary_material_ids = elem_primary_material_ids^
-    state.elem_type_tags = elem_type_tags^
-    state.elem_geom_tags = elem_geom_tags^
-    state.elem_section_ids = elem_section_ids^
-    state.shell_cache = shell_cache^
-    state.elem_integration_tags = elem_integration_tags^
-    state.elem_num_int_pts = elem_num_int_pts^
+    state.model.assembly.elem_primary_material_ids = elem_primary_material_ids^
+    state.model.assembly.elem_type_tags = elem_type_tags^
+    state.model.assembly.elem_geom_tags = elem_geom_tags^
+    state.model.assembly.elem_section_ids = elem_section_ids^
+    state.domain.assembly.shell_cache = shell_cache^
+    state.model.assembly.elem_integration_tags = elem_integration_tags^
+    state.model.assembly.elem_num_int_pts = elem_num_int_pts^
     state.elem_dof_counts = elem_dof_counts^
-    state.elem_area = elem_area^
-    state.elem_thickness = elem_thickness^
-    state.frame2d_elem_indices = frame2d_elem_indices^
-    state.frame3d_elem_indices = frame3d_elem_indices^
-    state.truss_elem_indices = truss_elem_indices^
-    state.zero_length_elem_indices = zero_length_elem_indices^
-    state.two_node_link_elem_indices = two_node_link_elem_indices^
-    state.zero_length_section_elem_indices = zero_length_section_elem_indices^
-    state.quad_elem_indices = quad_elem_indices^
-    state.shell_elem_indices = shell_elem_indices^
-    state.elem_uniaxial_offsets = elem_uniaxial_offsets^
-    state.elem_uniaxial_counts = elem_uniaxial_counts^
-    state.elem_uniaxial_state_ids = elem_uniaxial_state_ids^
-    state.force_basic_offsets = force_basic_offsets^
-    state.force_basic_counts = force_basic_counts^
-    state.force_basic_q = force_basic_q^
-    state.total_dofs = total_dofs
+    state.model.assembly.elem_area = elem_area^
+    state.model.assembly.elem_thickness = elem_thickness^
+    state.model.assembly.frame2d_elem_indices = frame2d_elem_indices^
+    state.model.assembly.frame3d_elem_indices = frame3d_elem_indices^
+    state.model.assembly.truss_elem_indices = truss_elem_indices^
+    state.model.assembly.zero_length_elem_indices = zero_length_elem_indices^
+    state.model.assembly.two_node_link_elem_indices = two_node_link_elem_indices^
+    state.model.assembly.zero_length_section_elem_indices = zero_length_section_elem_indices^
+    state.model.assembly.quad_elem_indices = quad_elem_indices^
+    state.model.assembly.shell_elem_indices = shell_elem_indices^
+    state.model.assembly.elem_uniaxial_offsets = elem_uniaxial_offsets^
+    state.model.assembly.elem_uniaxial_counts = elem_uniaxial_counts^
+    state.model.assembly.elem_uniaxial_state_ids = elem_uniaxial_state_ids^
+    state.model.assembly.force_basic_offsets = force_basic_offsets^
+    state.model.assembly.force_basic_counts = force_basic_counts^
+    state.domain.assembly.force_basic_q = force_basic_q^
+    state.model.total_dofs = total_dofs
     state.F_total = F_total^
-    state.constrained = constrained^
+    state.model.constrained = constrained^
     state.analysis = analysis_input
     state.analysis_type = analysis_type
     state.analysis_type_tag = analysis_type_tag
@@ -4884,29 +4737,29 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
     state.constraints_handler_tag = constraints_handler_tag
     state.use_banded_linear = use_banded_linear
     state.use_banded_nonlinear = use_banded_nonlinear
-    state.has_transformation_mpc = has_transformation_mpc
+    state.model.has_transformation_mpc = has_transformation_mpc
     state.supports_linear_transient_fast_path = supports_linear_transient_fast_path
-    state.free = free^
-    state.free_index = free_index^
+    state.model.free = free^
+    state.model.free_index = free_index^
     state.rep_dof = rep_dof^
-    state.mpc_row_offsets = mpc_row_offsets^
-    state.mpc_dof_pool = mpc_dof_pool^
-    state.mpc_coeff_pool = mpc_coeff_pool^
-    state.mpc_slave_dof = mpc_slave_dof^
+    state.model.mpc_row_offsets = mpc_row_offsets^
+    state.model.mpc_dof_pool = mpc_dof_pool^
+    state.model.mpc_coeff_pool = mpc_coeff_pool^
+    state.model.mpc_slave_dof = mpc_slave_dof^
     state.active_index_by_dof = active_index_by_dof^
-    state.M_total = M_total^
-    state.M_rayleigh_total = M_rayleigh_total^
-    state.nodal_masses = masses.copy()
+    state.model.M_total = M_total^
+    state.model.M_rayleigh_total = M_rayleigh_total^
+    state.model.nodal_masses = masses.copy()
     state.rayleigh = rayleigh_input
     swap(
         state.analysis_integrator_targets_pool,
         input.analysis_integrator_targets_pool,
     )
     swap(state.analysis_solver_chain_pool, input.analysis_solver_chain_pool)
-    swap(state.time_series, input.time_series)
-    swap(state.time_series_values, input.time_series_values)
-    swap(state.time_series_times, input.time_series_times)
-    swap(state.dampings, input.dampings)
+    swap(state.model.time_series, input.time_series)
+    swap(state.model.time_series_values, input.time_series_values)
+    swap(state.model.time_series_times, input.time_series_times)
+    swap(state.model.dampings, input.dampings)
     swap(state.stages, input.stages)
     state.ts_index = ts_index
     state.pattern_type = pattern_type
@@ -4916,11 +4769,11 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
     state.rayleigh_beta_k = rayleigh_beta_k
     state.rayleigh_beta_k_init = rayleigh_beta_k_init
     state.rayleigh_beta_k_comm = rayleigh_beta_k_comm
-    swap(state.recorder_nodes_pool, input.recorder_nodes_pool)
-    swap(state.recorder_elements_pool, input.recorder_elements_pool)
-    swap(state.recorder_dofs_pool, input.recorder_dofs_pool)
-    swap(state.recorder_modes_pool, input.recorder_modes_pool)
-    swap(state.recorder_sections_pool, input.recorder_sections_pool)
+    swap(state.model.recorder_nodes_pool, input.recorder_nodes_pool)
+    swap(state.model.recorder_elements_pool, input.recorder_elements_pool)
+    swap(state.model.recorder_dofs_pool, input.recorder_dofs_pool)
+    swap(state.model.recorder_modes_pool, input.recorder_modes_pool)
+    swap(state.model.recorder_sections_pool, input.recorder_sections_pool)
     state.recorder_material_by_id.resize(len(material_index_by_raw_id), -1)
     for raw_id in range(len(material_index_by_raw_id)):
         var compact = material_index_by_raw_id[raw_id]
@@ -4928,7 +4781,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             state.recorder_material_by_id[raw_id] = uniaxial_def_by_id[compact]
     state.material_index_by_raw_id = material_index_by_raw_id^
     remap_fiber_recorder_materials(input.recorders, state.recorder_material_by_id)
-    swap(state.recorders, input.recorders)
+    swap(state.model.recorders, input.recorders)
     _write_run_progress(progress_path, "loading", analysis_type, 0, 0, 6, load_step_count)
 
     return state^

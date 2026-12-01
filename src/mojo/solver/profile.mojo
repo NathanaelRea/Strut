@@ -4,6 +4,8 @@ from strut_io import make_output_dir
 from std.sys import is_defined
 from tag_types import ElementTypeTag
 
+comptime PROFILE_BUILD = is_defined["STRUT_PROFILE"]()
+
 comptime PROFILE_FRAME_TOTAL: Int = 0
 comptime PROFILE_FRAME_ASSEMBLE: Int = 1
 comptime PROFILE_FRAME_SOLVE: Int = 2
@@ -78,6 +80,22 @@ struct RuntimeProfileMetrics(Movable):
         self.element_type_total_ns = Array[Int, PROFILE_ELEMENT_TYPE_CAPACITY](fill=0)
 
 
+struct AnalysisProfile(Movable):
+    var enabled: Bool
+    var t0: Int
+    var events: String
+    var events_need_comma: Bool
+    var metrics: RuntimeProfileMetrics
+
+    def __init__(out self, enabled: Bool = False, t0: Int = 0):
+        self.enabled = enabled
+        self.t0 = t0
+        self.events = String()
+        self.events_need_comma = False
+        self.metrics = RuntimeProfileMetrics()
+        self.metrics.enabled = enabled
+
+
 @always_inline
 def _profile_metrics_note_element_timing(
     mut metrics: RuntimeProfileMetrics, element_type: Int, elapsed_ns: Int
@@ -127,7 +145,7 @@ def _profile_metrics_element_type_name(element_type: Int) -> String:
 
 
 def _profile_enabled(profile_path: String) -> Bool:
-    comptime if is_defined["STRUT_PROFILE"]():
+    comptime if PROFILE_BUILD:
         return profile_path != ""
     else:
         return False

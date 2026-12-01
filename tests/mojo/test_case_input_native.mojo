@@ -2,8 +2,11 @@ from std.testing import assert_equal
 from std.testing import TestSuite
 
 from json_native import parse_json_native
+from solver.profile import AnalysisProfile
+from solver.run_case.analysis.static_linear import run_static_linear
 from solver.run_case.input_types import parse_case_input_native
 from solver.run_case.input_types import parse_case_input_native_from_source
+from solver.run_case.loader import load_case_state_from_input
 from solver.run_case.precheck import precheck_case_input_native
 from strut_io import case_source_from_path, load_json_native
 
@@ -113,6 +116,44 @@ def test_native_decode_preserves_2d_rigid_diaphragm_single_dof_payload() raises:
     assert_equal(rigid.rigid_dx, 3.0)
     assert_equal(rigid.rigid_dy, 0.0)
     assert_equal(rigid.rigid_dz, 0.0)
+
+
+def test_static_linear_context_solves_axial_truss() raises:
+    var doc = parse_json_native(
+        """{
+            "model": {"ndm": 2, "ndf": 2},
+            "nodes": [
+                {"id": 1, "x": 0.0, "y": 0.0, "constraints": [1, 2]},
+                {"id": 2, "x": 2.0, "y": 0.0, "constraints": [2]}
+            ],
+            "materials": [{"id": 1, "type": "Elastic", "params": {"E": 20.0}}],
+            "elements": [{"id": 1, "type": "truss", "nodes": [1, 2], "area": 2.0, "material": 1}],
+            "loads": [{"node": 2, "dof": 1, "value": 5.0}],
+            "analysis": {"type": "static_linear", "steps": 1, "system": "BandGeneral"}
+        }"""
+    )
+    var state = load_case_state_from_input(parse_case_input_native(doc), "")
+    var profile = AnalysisProfile()
+    var constant_load: List[Float64] = []
+    constant_load.resize(state.model.total_dofs, 0.0)
+    state.domain.u.resize(state.model.total_dofs, 0.0)
+    run_static_linear(
+        state.model,
+        state.domain,
+        profile,
+        [],
+        state.element_loads,
+        constant_load,
+        state.F_total,
+        state.analysis,
+        state.ts_index,
+    )
+
+    # The free axial DOF has stiffness EA/L = 20 and a load of 5.
+    assert_equal(state.domain.u[0], 0.0)
+    assert_equal(state.domain.u[1], 0.0)
+    assert_equal(state.domain.u[2], 0.25)
+    assert_equal(state.domain.u[3], 0.0)
 
 
 def main() raises:

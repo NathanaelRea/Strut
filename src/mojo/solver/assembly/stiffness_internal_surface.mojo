@@ -1,3 +1,7 @@
+from solver.assembly.context import (
+    AssemblyModel,
+    AssemblyState,
+)
 from elements.shell_asd_t3 import ASDShellT3State
 from elements.shell_mitc9 import SHELL9_DOFS, shell9_response
 from std.collections import Array, List
@@ -28,7 +32,10 @@ from solver.assembly.stiffness_internal_shared import (
     _scatter_add_and_dot_row_simd,
     _elem_dof,
 )
-from solver.profile import RuntimeProfileMetrics, _profile_metrics_note_element_timing
+from solver.profile import (
+    AnalysisProfile,
+    _profile_metrics_note_element_timing,
+)
 from solver.run_case.input_types import ElementInput, MaterialInput, NodeInput
 from solver.sparse_pattern import ElementMatrixSink, NullMatrixSink
 from tag_types import ElementTypeTag
@@ -370,21 +377,24 @@ def _scatter_shell[
 def _assemble_shell_soa[
     S: ElementMatrixSink, dense: Bool
 ](
+    assembly_model: AssemblyModel,
+    mut assembly_state: AssemblyState,
+    mut profile: AnalysisProfile,
     shell_indices: List[Int],
-    elem_dof_offsets: List[Int],
-    elem_dof_pool: List[Int],
     elem_free_offsets: List[Int],
     elem_free_pool: List[Int],
-    mut cache: ShellAssemblyCache,
-    section_defs: List[LayeredShellSectionDef],
-    definitions: List[UniMaterialDef],
-    mut states: List[UniMaterialState],
     u: List[Float64],
     mut backend: S,
     mut K: List[List[Float64]],
     mut F_int: List[Float64],
-    mut runtime_metrics: RuntimeProfileMetrics,
 ):
+    ref elem_dof_offsets = assembly_model.elem_dof_offsets
+    ref elem_dof_pool = assembly_model.elem_dof_pool
+    ref cache = assembly_state.shell_cache.shell
+    ref section_defs = assembly_model.layered_shell_section_defs
+    ref definitions = assembly_model.uniaxial_defs
+    ref states = assembly_state.uniaxial_states
+    ref runtime_metrics = profile.metrics
     var length = len(shell_indices)
     if length == 0:
         return
@@ -617,27 +627,30 @@ def _compute_surface_element(
 def _assemble_quad_family[
     S: ElementMatrixSink, dense: Bool
 ](
-    elements: List[ElementInput],
+    assembly_model: AssemblyModel,
+    mut assembly_state: AssemblyState,
+    mut profile: AnalysisProfile,
     indices: List[Int],
-    node_x: List[Float64],
-    node_y: List[Float64],
-    elem_dof_offsets: List[Int],
-    elem_dof_pool: List[Int],
     elem_free_offsets: List[Int],
     elem_free_pool: List[Int],
-    elem_node_offsets: List[Int],
-    elem_node_pool: List[Int],
-    elem_primary_material_ids: List[Int],
-    mut cache: SurfaceAssemblyCache,
-    elem_thickness: List[Float64],
-    materials_by_id: List[MaterialInput],
     u: List[Float64],
     mut backend: S,
     mut K: List[List[Float64]],
     mut F_int: List[Float64],
-    mut runtime_metrics: RuntimeProfileMetrics,
     initial: Bool = False,
 ):
+    ref elements = assembly_model.typed_elements
+    ref node_x = assembly_model.node_x
+    ref node_y = assembly_model.node_y
+    ref elem_dof_offsets = assembly_model.elem_dof_offsets
+    ref elem_dof_pool = assembly_model.elem_dof_pool
+    ref elem_node_offsets = assembly_model.elem_node_offsets
+    ref elem_node_pool = assembly_model.elem_node_pool
+    ref elem_primary_material_ids = assembly_model.elem_primary_material_ids
+    ref cache = assembly_state.shell_cache
+    ref elem_thickness = assembly_model.elem_thickness
+    ref materials_by_id = assembly_model.typed_materials_by_id
+    ref runtime_metrics = profile.metrics
     var length = len(indices)
     if length == 0:
         return
@@ -705,135 +718,87 @@ def _assemble_quad_family[
 def _assemble_surface_native_soa_indices[
     S: ElementMatrixSink
 ](
-    elements: List[ElementInput],
+    assembly_model: AssemblyModel,
+    mut assembly_state: AssemblyState,
+    mut profile: AnalysisProfile,
     quad_elem_indices: List[Int],
-    shell_elem_indices: List[Int],
-    node_x: List[Float64],
-    node_y: List[Float64],
-    elem_dof_offsets: List[Int],
-    elem_dof_pool: List[Int],
     elem_free_offsets: List[Int],
     elem_free_pool: List[Int],
-    elem_node_offsets: List[Int],
-    elem_node_pool: List[Int],
-    elem_primary_material_ids: List[Int],
-    mut shell_cache: SurfaceAssemblyCache,
-    elem_thickness: List[Float64],
-    materials_by_id: List[MaterialInput],
-    layered_shell_section_defs: List[LayeredShellSectionDef],
-    uniaxial_defs: List[UniMaterialDef],
-    mut uniaxial_states: List[UniMaterialState],
     u: List[Float64],
     mut backend: S,
     mut F_int: List[Float64],
-    mut runtime_metrics: RuntimeProfileMetrics,
     initial: Bool = False,
 ) raises:
+    ref shell_elem_indices = assembly_model.shell_elem_indices
+    ref shell_cache = assembly_state.shell_cache
     var K: List[List[Float64]] = []
     _assemble_quad_family[S, False](
-        elements,
+        assembly_model,
+        assembly_state,
+        profile,
         quad_elem_indices,
-        node_x,
-        node_y,
-        elem_dof_offsets,
-        elem_dof_pool,
         elem_free_offsets,
         elem_free_pool,
-        elem_node_offsets,
-        elem_node_pool,
-        elem_primary_material_ids,
-        shell_cache,
-        elem_thickness,
-        materials_by_id,
         u,
         backend,
         K,
         F_int,
-        runtime_metrics,
         initial,
     )
 
     shell_cache.continuum.assemble_native[S](elem_free_offsets, elem_free_pool, u, backend, F_int)
     _assemble_shell_soa[S, False](
+        assembly_model,
+        assembly_state,
+        profile,
         shell_elem_indices,
-        elem_dof_offsets,
-        elem_dof_pool,
         elem_free_offsets,
         elem_free_pool,
-        shell_cache.shell,
-        layered_shell_section_defs,
-        uniaxial_defs,
-        uniaxial_states,
         u,
         backend,
         K,
         F_int,
-        runtime_metrics,
     )
 
 
 def _assemble_surface_soa_indices(
-    elements: List[ElementInput],
+    assembly_model: AssemblyModel,
+    mut assembly_state: AssemblyState,
+    mut profile: AnalysisProfile,
     quad_elem_indices: List[Int],
-    shell_elem_indices: List[Int],
-    node_x: List[Float64],
-    node_y: List[Float64],
-    elem_dof_offsets: List[Int],
-    elem_dof_pool: List[Int],
-    elem_node_offsets: List[Int],
-    elem_node_pool: List[Int],
-    elem_primary_material_ids: List[Int],
-    mut shell_cache: SurfaceAssemblyCache,
-    elem_thickness: List[Float64],
-    materials_by_id: List[MaterialInput],
-    layered_shell_section_defs: List[LayeredShellSectionDef],
-    uniaxial_defs: List[UniMaterialDef],
-    mut uniaxial_states: List[UniMaterialState],
     u: List[Float64],
     mut K: List[List[Float64]],
     mut F_int: List[Float64],
-    mut runtime_metrics: RuntimeProfileMetrics,
 ) raises:
+    ref shell_elem_indices = assembly_model.shell_elem_indices
+    ref shell_cache = assembly_state.shell_cache
     var unused_sink = NullMatrixSink()
     var unused_free: List[Int] = []
     _assemble_quad_family[NullMatrixSink, True](
-        elements,
+        assembly_model,
+        assembly_state,
+        profile,
         quad_elem_indices,
-        node_x,
-        node_y,
-        elem_dof_offsets,
-        elem_dof_pool,
         unused_free,
         unused_free,
-        elem_node_offsets,
-        elem_node_pool,
-        elem_primary_material_ids,
-        shell_cache,
-        elem_thickness,
-        materials_by_id,
         u,
         unused_sink,
         K,
         F_int,
-        runtime_metrics,
     )
 
     shell_cache.continuum.assemble_dense(u, K, F_int)
     _assemble_shell_soa[NullMatrixSink, True](
+        assembly_model,
+        assembly_state,
+        profile,
         shell_elem_indices,
-        elem_dof_offsets,
-        elem_dof_pool,
         unused_free,
         unused_free,
-        shell_cache.shell,
-        layered_shell_section_defs,
-        uniaxial_defs,
-        uniaxial_states,
         u,
         unused_sink,
         K,
         F_int,
-        runtime_metrics,
     )
 
 

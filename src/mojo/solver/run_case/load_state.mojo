@@ -1,3 +1,4 @@
+from solver.assembly.context import ActiveElementLoadState
 from solver.assembly.frame_mass import FrameMass, add_frame_excitation, clear_frame_excitation
 from tag_types import ElementLoadTypeTag
 from std.collections import List
@@ -7,17 +8,6 @@ from solver.run_case.helpers import _collapse_load_keeping_restrained
 from solver.run_case.input_types import ElementInput, ElementLoadInput, UniformExcitationInput
 from solver.run_case.loader import _build_element_load_index
 from solver.time_series import TimeSeriesInput, eval_time_series_input
-
-
-struct ActiveElementLoadState(Movable):
-    var element_loads: List[ElementLoadInput]
-    var elem_load_offsets: List[Int]
-    var elem_load_pool: List[Int]
-
-    def __init__(out self):
-        self.element_loads = []
-        self.elem_load_offsets = []
-        self.elem_load_pool = []
 
 
 @fieldwise_init

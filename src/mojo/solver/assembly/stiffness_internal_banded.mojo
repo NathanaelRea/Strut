@@ -1,3 +1,8 @@
+from solver.assembly.context import (
+    ActiveElementLoadState,
+    AssemblyModel,
+    AssemblyState,
+)
 from elements.elastic_timoshenko import elastic_timoshenko_2d
 from elements.force_beam_column2d import elastic_beam_column2d_global_tangent_and_internal
 from std.collections import List
@@ -485,41 +490,44 @@ def assemble_global_stiffness_banded_frame2d_typed(
 
 
 def assemble_global_stiffness_banded_frame2d_soa(
-    node_x: List[Float64],
-    node_y: List[Float64],
-    elem_type_tags: List[Int],
-    elem_geom_tags: List[Int],
-    elem_node_offsets: List[Int],
-    elem_node_pool: List[Int],
-    elem_section_ids: List[Int],
-    elem_integration_tags: List[Int],
-    elem_num_int_pts: List[Int],
-    element_loads: List[ElementLoadInput],
-    elem_load_offsets: List[Int],
-    elem_load_pool: List[Int],
+    assembly_model: AssemblyModel,
+    mut assembly_state: AssemblyState,
+    active_loads: ActiveElementLoadState,
     load_scale: Float64,
-    sections_by_id: List[SectionInput],
     u: List[Float64],
-    uniaxial_defs: List[UniMaterialDef],
-    mut uniaxial_states: List[UniMaterialState],
-    elem_uniaxial_offsets: List[Int],
-    elem_uniaxial_counts: List[Int],
-    elem_uniaxial_state_ids: List[Int],
-    force_basic_offsets: List[Int],
-    force_basic_counts: List[Int],
-    mut force_basic_q: List[Float64],
-    mut fiber_section_defs: List[FiberSection2dDef],
-    fiber_section_cells: List[FiberCell],
-    fiber_section_index_by_id: List[Int],
     free_count: Int,
     bw: Int,
-    elem_dof_pool: List[Int],
     elem_free_offsets: List[Int],
     elem_free_pool: List[Int],
     mut free_map: List[Int],
     mut u_elem: List[Float64],
     mut f_dummy: List[Float64],
 ) raises -> List[List[Float64]]:
+    ref node_x = assembly_model.node_x
+    ref node_y = assembly_model.node_y
+    ref elem_type_tags = assembly_model.elem_type_tags
+    ref elem_geom_tags = assembly_model.elem_geom_tags
+    ref elem_node_offsets = assembly_model.elem_node_offsets
+    ref elem_node_pool = assembly_model.elem_node_pool
+    ref elem_section_ids = assembly_model.elem_section_ids
+    ref elem_integration_tags = assembly_model.elem_integration_tags
+    ref elem_num_int_pts = assembly_model.elem_num_int_pts
+    ref element_loads = active_loads.element_loads
+    ref elem_load_offsets = active_loads.elem_load_offsets
+    ref elem_load_pool = active_loads.elem_load_pool
+    ref sections_by_id = assembly_model.typed_sections_by_id
+    ref uniaxial_defs = assembly_model.uniaxial_defs
+    ref uniaxial_states = assembly_state.uniaxial_states
+    ref elem_uniaxial_offsets = assembly_model.elem_uniaxial_offsets
+    ref elem_uniaxial_counts = assembly_model.elem_uniaxial_counts
+    ref elem_uniaxial_state_ids = assembly_model.elem_uniaxial_state_ids
+    ref force_basic_offsets = assembly_model.force_basic_offsets
+    ref force_basic_counts = assembly_model.force_basic_counts
+    ref force_basic_q = assembly_state.force_basic_q
+    ref fiber_section_defs = assembly_state.fiber_section_defs
+    ref fiber_section_cells = assembly_model.fiber_section_cells
+    ref fiber_section_index_by_id = assembly_model.fiber_section_index_by_id
+    ref elem_dof_pool = assembly_model.elem_dof_pool
     var elem_count = len(elem_type_tags)
     var K = banded_matrix(free_count, bw)
     if len(elem_geom_tags) != elem_count:
