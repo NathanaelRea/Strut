@@ -307,7 +307,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 
 - **Source:** `damping/SecStifDamping.cpp:112–156` and `domain/domain/Domain.cpp:2154–2178`.
 - **Effect:** The optional time-series factor scales the secant damping force. It has no effect on the stiffness multiplier. The strict time window applies to both calculations. The domain resets its step size to zero before recording reactions, and the damping force remains whatever the last positive-step evaluation computed.
-- **Strut:** Each section point keeps separate trial and committed force histories. The damping force uses the optional time-series factor, and the section tangent uses the unscaled stiffness multiplier. Postcommit reactions use the retained force.
+- **Strut:** Each section point keeps separate trial and committed force histories. The damping force uses the optional time-series factor, and the section tangent uses the unscaled stiffness multiplier. The transient domain commit resets the damping step after the surface commit while retaining the force for postcommit reactions.
 - **Tests:** `strut_parity_elem_shell_asdshellt3_secstif` covers activation and deactivation. `tests/mojo/asd_t3_secstif_response.mojo` checks time-series scaling and independent point histories.
 
 ## FSAM revert and the SFI_MVLEM_3D predictor retain the last response
