@@ -29,7 +29,7 @@ from elements.shell4 import SHELL4_DOFS, SHELL4_MATRIX_SIZE, SHELL4_SCRATCH_SIZE
 from solver.assembly.stiffness_internal_surface import _ShellComputeData
 from solver.parallel import unsafe_untrack
 from std.collections import Array
-from solver.run_case.session import SessionProgress, transient_pattern_scale
+from solver.run_case.session import SessionProgress
 from solver.run_case.nonlinear_convergence import (
     ConvergenceTestState,
     line_search_required,
@@ -135,21 +135,12 @@ from solver.simd_indexed import (
 from solver.run_case.input_types import (
     AnalysisInput,
     uses_default_newmark,
-    ElementLoadInput,
     ElementInput,
     RayleighInput,
-    UniformExcitationInput,
     SolverAttemptInput,
     PrescribedPressureInput,
 )
-from solver.run_case.load_state import (
-    add_uniform_excitation_load,
-    set_uniform_excitation_initial_velocity,
-    build_active_element_load_state,
-    PlainPatternLoads,
-    add_plain_pattern_nodal_loads,
-    has_plain_pattern_element_loads,
-)
+from solver.run_case.load_state import StageLoads
 from solver.run_case.nonlinear_bfgs import BFGSHistory, bfgs_update_count, is_bfgs
 from solver.run_case.nonlinear_broyden import BroydenHistory, default_broyden_count
 from solver.run_case.nonlinear_solver_chain import resolve_solver_chain
@@ -157,10 +148,7 @@ from solver.run_case.nonlinear_krylov import (
     default_krylov_max_dim,
     KrylovHistory,
 )
-from solver.time_series import eval_time_series_input, find_time_series_input
-
 from solver.run_case.helpers import (
-    _update_active_nodal_load,
     _copy_nonlinear_vector,
     _collapse_vector_by_mpc,
     _collapse_vector_by_mpc_reusing,
@@ -179,7 +167,6 @@ from tag_types import (
     IntegratorTypeTag,
     NonlinearAlgorithmMode,
     NonlinearTestTypeTag,
-    PatternTypeTag,
     RecorderTypeTag,
     UniMaterialTypeTag,
 )
@@ -935,20 +922,13 @@ def run_transient_nonlinear(
     penalty_sp_dofs: List[Int],
     penalty_sp_values: List[Float64],
     steps: Int,
-    ts_index: Int,
+    loads: StageLoads[_],
     analysis_solver_chain_pool: List[SolverAttemptInput],
     rayleigh: RayleighInput,
-    pattern_type: String,
-    pattern_type_tag: Int,
-    uniform_excitations: List[UniformExcitationInput],
     rayleigh_alpha_m: Float64,
     rayleigh_beta_k: Float64,
     rayleigh_beta_k_init: Float64,
     rayleigh_beta_k_comm: Float64,
-    const_element_loads: List[ElementLoadInput],
-    pattern_element_loads: List[ElementLoadInput],
-    F_const: List[Float64],
-    F_pattern: List[Float64],
     mut transient_output_files: List[String],
     mut transient_output_buffers: List[String],
     progress_path: String,
@@ -956,7 +936,6 @@ def run_transient_nonlinear(
     progress_stage_count: Int,
     mut progress_last_ns: Int,
     mut session: SessionProgress,
-    additional_plain_loads: List[PlainPatternLoads] = [],
 ) raises:
     ref transient_state = domain.transient_state
     ref penalty_mp_rows = model.penalty_mp_rows
@@ -1051,11 +1030,7 @@ def run_transient_nonlinear(
     var dt = analysis.dt
     if dt <= 0.0:
         abort("transient_nonlinear requires dt > 0")
-    if (
-        pattern_type_tag != PatternTypeTag.Plain
-        and pattern_type_tag != PatternTypeTag.UniformExcitation
-    ):
-        abort("unsupported pattern type: " + pattern_type)
+    loads.validate_transient()
 
     var attempts = resolve_solver_chain(analysis, analysis_solver_chain_pool, True)
     var retry_attempt_count = len(attempts)
@@ -1385,7 +1360,7 @@ def run_transient_nonlinear(
     add_sfi_wall_inertia_correction(
         mats, typed_elements, two_node_link_elem_indices, elem_dof_offsets, elem_free_pool
     )
-    if len(uniform_excitations) > 0 and len(shell_cache.shell.masses) > 0:
+    if len(loads.excitations) > 0 and len(shell_cache.shell.masses) > 0:
         if len(excitation_mass) > 0:
             excitation_mass = shell_excitation_mass(shell_cache.shell.masses, excitation_mass)
         else:
@@ -1611,33 +1586,10 @@ def run_transient_nonlinear(
         var t_asm_start = Int(perf_counter_ns())
         var asm_start_us = (t_asm_start - t0) // 1000
         _append_event(events, events_need_comma, "O", frame_assemble_stiffness, asm_start_us)
-    var initial_pattern_scale = 0.0
-    if pattern_type_tag == PatternTypeTag.Plain:
-        if ts_index >= 0:
-            initial_pattern_scale = eval_time_series_input(
-                time_series[ts_index], 0.0, time_series_values, time_series_times
-            )
-        else:
-            initial_pattern_scale = 1.0
-    var has_element_loads = len(pattern_element_loads) > 0 or has_plain_pattern_element_loads(
-        additional_plain_loads
-    )
-    var active_element_load_state = build_active_element_load_state(
-        const_element_loads,
-        pattern_element_loads,
-        initial_pattern_scale,
-        typed_elements,
-        elem_id_to_index,
-        ndm,
-        ndf,
-        additional_plain_loads,
-        0.0,
-        time_series,
-        time_series_values,
-        time_series_times,
-    )
+    var has_element_loads = loads.has_pattern_elements()
+    var active_element_load_state = loads.elements_at(0.0, loads.plain_factor(0.0))
     var refresh_step_element_load_cache = (
-        pattern_type_tag == PatternTypeTag.Plain and ts_index >= 0 and has_element_loads
+        not loads.has_uniform_excitation() and loads.has_reference_series() and has_element_loads
     )
     if do_profile:
         var t_reset_start = Int(perf_counter_ns())
@@ -1887,7 +1839,7 @@ def run_transient_nonlinear(
     _gather_from_free_simd(free, u, u_f)
     _gather_from_free_simd(free, v, v_f)
     _gather_from_free_simd(free, a, a_f)
-    set_uniform_excitation_initial_velocity(uniform_excitations, free, ndf, v_f)
+    loads.set_initial_velocity(free, ndf, v_f)
 
     var u_n: List[Float64] = []
     u_n.resize(free_count, 0.0)
@@ -2093,22 +2045,15 @@ def run_transient_nonlinear(
             if not use_penalty:
                 mats.supports.apply(v, a)
         if use_penalty:
-            var factor = 1.0
-            if ts_index >= 0:
-                factor = eval_time_series_input(
-                    time_series[ts_index], t, time_series_values, time_series_times
-                )
+            var factor = loads.reference_factor(t)
             mats.penalty.update_targets(
                 t, factor, time_series, time_series_values, time_series_times
             )
-        if pattern_type_tag == PatternTypeTag.UniformExcitation:
+        if loads.has_uniform_excitation():
             if len(fixed_excitation_mass) > 0:
                 copy_values(excitation_mass, fixed_excitation_mass)
                 add_shell_excitation_mass(mats.updating_shell_masses, excitation_mass, 1.0)
-            if has_coupled_elements:
-                _update_active_nodal_load[True](F_const, F_pattern, 1.0, F_ext_step)
-            else:
-                copy_float64_contiguous(F_ext_step, F_const, len(F_ext_step))
+            loads.prepare_excitation(has_coupled_elements, F_ext_step)
             if do_profile:
                 var t_ts_start = Int(perf_counter_ns())
                 var ts_start_us = (t_ts_start - t0) // 1000
@@ -2119,12 +2064,8 @@ def run_transient_nonlinear(
                     frame_time_series_eval,
                     ts_start_us,
                 )
-            add_uniform_excitation_load(
-                uniform_excitations,
+            loads.add_excitation_at(
                 t,
-                time_series,
-                time_series_values,
-                time_series_times,
                 (
                     Pointer(to=excitation_mass).as_imm() if len(excitation_mass)
                     > 0 else Pointer(to=M_total).as_imm()
@@ -2148,7 +2089,7 @@ def run_transient_nonlinear(
                     ts_end_us,
                 )
         else:
-            if ts_index >= 0:
+            if loads.has_reference_series():
                 if do_profile:
                     var t_ts_start = Int(perf_counter_ns())
                     var ts_start_us = (t_ts_start - t0) // 1000
@@ -2159,12 +2100,7 @@ def run_transient_nonlinear(
                         frame_time_series_eval,
                         ts_start_us,
                     )
-                var factor = eval_time_series_input(
-                    time_series[ts_index],
-                    t,
-                    time_series_values,
-                    time_series_times,
-                )
+                var factor = loads.reference_factor(t)
                 if do_profile:
                     var t_ts_end = Int(perf_counter_ns())
                     var ts_end_us = (t_ts_end - t0) // 1000
@@ -2175,33 +2111,11 @@ def run_transient_nonlinear(
                         frame_time_series_eval,
                         ts_end_us,
                     )
-                _update_active_nodal_load[True](F_const, F_pattern, factor, F_ext_step)
-                if len(additional_plain_loads) > 0:
-                    add_plain_pattern_nodal_loads(
-                        additional_plain_loads,
-                        t,
-                        time_series,
-                        time_series_values,
-                        time_series_times,
-                        F_ext_step,
-                    )
+                loads.plain_nodal_at(t, factor, F_ext_step)
                 if has_element_loads:
-                    active_element_load_state = build_active_element_load_state(
-                        const_element_loads,
-                        pattern_element_loads,
-                        factor,
-                        typed_elements,
-                        elem_id_to_index,
-                        ndm,
-                        ndf,
-                        additional_plain_loads,
-                        t,
-                        time_series,
-                        time_series_values,
-                        time_series_times,
-                    )
+                    active_element_load_state = loads.elements_at(t, factor)
             else:
-                _update_active_nodal_load[True](F_const, F_pattern, 1.0, F_ext_step)
+                loads.reference_nodal(1.0, F_ext_step)
         if refresh_step_element_load_cache:
             invalidate_force_beam_column2d_load_cache(force_beam_column2d_scratch)
             invalidate_frame3d_assembly_load_cache(force_beam_column3d_scratch)
@@ -3475,14 +3389,7 @@ def run_transient_nonlinear(
             var more_steps = session.continue_steps(
                 step,
                 t,
-                transient_pattern_scale(
-                    pattern_type_tag,
-                    ts_index,
-                    t,
-                    time_series,
-                    time_series_values,
-                    time_series_times,
-                ),
+                loads.plain_factor(t),
                 u,
                 v,
                 a,

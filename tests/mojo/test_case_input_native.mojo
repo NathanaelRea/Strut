@@ -1,3 +1,5 @@
+from std.memory import Pointer
+from solver.run_case.load_state import StageLoads
 from std.testing import assert_equal
 from std.testing import TestSuite
 
@@ -137,17 +139,19 @@ def test_static_linear_context_solves_axial_truss() raises:
     var constant_load: List[Float64] = []
     constant_load.resize(state.model.total_dofs, 0.0)
     state.domain.u.resize(state.model.total_dofs, 0.0)
-    run_static_linear(
-        state.model,
-        state.domain,
-        profile,
-        [],
-        state.element_loads,
-        constant_load,
-        state.F_total,
-        state.analysis,
+    var loads = StageLoads(
+        Pointer(to=state.model).as_imm(),
+        state.pattern_type,
+        state.pattern_type_tag,
         state.ts_index,
+        [],
+        [],
+        state.element_loads.copy(),
+        constant_load^,
+        state.F_total.copy(),
+        [],
     )
+    run_static_linear(state.model, state.domain, profile, loads, state.analysis)
 
     # The free axial DOF has stiffness EA/L = 20 and a load of 5.
     assert_equal(state.domain.u[0], 0.0)
