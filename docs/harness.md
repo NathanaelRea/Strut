@@ -1025,8 +1025,12 @@ validation harness. The mega-tall builders use `--emit-case-json FILE` to
 export the supported 3D benchmark model before shortening it.
 
 OpenSees parity on the validation cases is the native Tcl front end's
-correctness check. Front-end unit tests cover only error reporting for
-unsupported or malformed forms.
+correctness check. Front-end unit tests check error reporting for unsupported
+or malformed forms. The Mojo builder suite passes `ValueArgs` directly to
+`dispatch_builder` and asserts fields across the command families, including
+defaults, optional arguments, and documented construction quirks. It also
+checks model queries and selected Python behavior through the shared sessions
+without Tcl or CPython.
 
 See [the engine API](engine-api.md) for the interfaces shared by the front ends.
 

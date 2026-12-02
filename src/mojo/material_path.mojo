@@ -1,3 +1,11 @@
+from materials.uniaxial.catalogue import (
+    is_direct_uniaxial_kind,
+    is_small_direct_uniaxial_kind,
+    lower_concrete,
+    lower_elastic,
+)
+from solver.run_case.uniaxial_input import lower_concrete02_input, lower_steel01_input
+from solver.run_case.steel02_input import lower_steel02_input
 from std.os import abort
 from std.pathlib import Path
 from std.sys.arg import argv
@@ -15,7 +23,6 @@ from solver.run_case.input_types import (
     read_wall_material_def,
 )
 from strut_io import load_json_native
-from tag_types import UniMaterialTypeTag
 
 
 def arg_value(args: Span[StaticString, ImmStaticOrigin], name: String) -> String:
@@ -81,41 +88,7 @@ def _parse_material_input(doc: JsonDocument, material_index: Int) raises -> Mate
     var params_index = _json_key(doc, material_index, "params")
     parsed.id = _json_get_int(doc, material_index, "id", -1)
     parsed.type = _json_get_string(doc, material_index, "type", "")
-    if (
-        parsed.type == "ElasticPP"
-        or parsed.type == "ElasticBilin"
-        or parsed.type == "Ratchet"
-        or parsed.type == "Hardening"
-        or parsed.type == "ElasticMultiLinear"
-        or parsed.type == "MultiLinear"
-        or parsed.type == "ElasticPPGap"
-        or parsed.type == "Pinching4"
-        or parsed.type == "ReinforcingSteel"
-        or parsed.type == "Concrete04"
-        or parsed.type == "Concrete06"
-        or parsed.type == "Steel4"
-        or parsed.type == "ModIMKPinching"
-        or parsed.type == "Bilin02"
-        or parsed.type == "BilinearOilDamper"
-        or parsed.type == "CoulombDamper"
-        or parsed.type == "Hertzdamp"
-        or parsed.type == "Maxwell"
-        or parsed.type == "MaxwellMaterial"
-        or parsed.type == "HertzDamp"
-        or parsed.type == "ViscousDamper"
-        or parsed.type == "ViscoelasticGap"
-        or parsed.type == "BarSlip"
-        or parsed.type == "Concrete07"
-        or parsed.type == "ConfinedConcrete01"
-        or parsed.type == "Steel02Fatigue"
-        or parsed.type == "SteelBRB"
-        or parsed.type == "SteelMP"
-        or parsed.type == "BoucWen"
-        or parsed.type == "SelfCentering"
-        or parsed.type == "HystereticSM"
-        or parsed.type == "IMKBilin"
-        or parsed.type == "IMKPinching"
-    ):
+    if is_small_direct_uniaxial_kind(parsed.type) or parsed.type == "ViscousDamper":
         parsed.direct_uniaxial_def = read_small_material_def(doc, params_index, parsed.type)
         return parsed^
     if parsed.type == "ConcreteCM" or parsed.type == "SteelMPF":
@@ -168,137 +141,19 @@ def _parse_material_input(doc: JsonDocument, material_index: Int) raises -> Mate
 def make_uniaxial_def(material: MaterialInput) raises -> UniMaterialDef:
     var mat_type = material.type
     if mat_type == "Elastic":
-        return UniMaterialDef(UniMaterialTypeTag.Elastic, material.E, 0.0, 0.0, 0.0)
+        return lower_elastic(material.E, 0.0, 0.0, False)
     if mat_type == "Steel01":
-        var mat_def = UniMaterialDef(
-            UniMaterialTypeTag.Steel01, material.Fy, material.E0, material.b, material.a1
-        )
-        mat_def.p4 = material.a2 if material.has_a2 else 1.0
-        mat_def.p5 = material.a3
-        mat_def.p6 = material.a4 if material.has_a4 else 1.0
-        return mat_def
+        return lower_steel01_input[False](material)
     if mat_type == "Concrete01":
-        var fpc = material.fpc
-        var epsc0 = material.epsc0
-        var fpcu = material.fpcu
-        var epscu = material.epscu
-        if fpc > 0.0:
-            fpc = -fpc
-        if epsc0 > 0.0:
-            epsc0 = -epsc0
-        if fpcu > 0.0:
-            fpcu = -fpcu
-        if epscu > 0.0:
-            epscu = -epscu
-        return UniMaterialDef(UniMaterialTypeTag.Concrete01, fpc, epsc0, fpcu, epscu)
-    if (
-        mat_type == "ConcreteCM"
-        or mat_type == "SteelMPF"
-        or mat_type == "ElasticPP"
-        or mat_type == "ElasticBilin"
-        or mat_type == "Ratchet"
-        or mat_type == "Hardening"
-        or mat_type == "ElasticMultiLinear"
-        or mat_type == "MultiLinear"
-        or mat_type == "ElasticPPGap"
-        or mat_type == "Pinching4"
-        or mat_type == "ReinforcingSteel"
-        or mat_type == "Concrete04"
-        or mat_type == "Concrete06"
-        or mat_type == "Steel4"
-        or mat_type == "ModIMKPinching"
-        or mat_type == "Bilin02"
-        or mat_type == "BilinearOilDamper"
-        or mat_type == "CoulombDamper"
-        or mat_type == "Hertzdamp"
-        or mat_type == "Maxwell"
-        or mat_type == "MaxwellMaterial"
-        or mat_type == "HertzDamp"
-        or mat_type == "ViscousDamper"
-        or mat_type == "ViscoelasticGap"
-        or mat_type == "BarSlip"
-        or mat_type == "Concrete07"
-        or mat_type == "ConfinedConcrete01"
-        or mat_type == "Steel02Fatigue"
-        or mat_type == "SteelBRB"
-        or mat_type == "SteelMP"
-        or mat_type == "BoucWen"
-        or mat_type == "SelfCentering"
-        or mat_type == "HystereticSM"
-        or mat_type == "IMKBilin"
-        or mat_type == "IMKPinching"
-    ):
+        return lower_concrete[False, False](
+            material.fpc, material.epsc0, material.fpcu, material.epscu
+        )
+    if is_direct_uniaxial_kind(mat_type) or mat_type == "ViscousDamper":
         return material.direct_uniaxial_def
     if mat_type == "Steel02":
-        var R0 = 15.0
-        var cR1 = 0.925
-        var cR2 = 0.15
-        var a1 = 0.0
-        var a2 = 1.0
-        var a3 = 0.0
-        var a4 = 1.0
-        var sig_init = 0.0
-        if material.has_r0:
-            R0 = material.R0
-            cR1 = material.cR1
-            cR2 = material.cR2
-        if material.has_a1:
-            a1 = material.a1
-            a2 = material.a2
-            a3 = material.a3
-            a4 = material.a4
-        if material.has_siginit:
-            sig_init = material.sigInit
-        return UniMaterialDef(
-            UniMaterialTypeTag.Steel02,
-            material.Fy,
-            material.E0,
-            material.b,
-            R0,
-            cR1,
-            cR2,
-            a1,
-            a2,
-            a3,
-            a4,
-            sig_init,
-        )
+        return lower_steel02_input[False, False](material)
     if mat_type == "Concrete02":
-        var fpc = material.fpc
-        var epsc0 = material.epsc0
-        var fpcu = material.fpcu
-        var epscu = material.epscu
-        if fpc > 0.0:
-            fpc = -fpc
-        if epsc0 > 0.0:
-            epsc0 = -epsc0
-        if fpcu > 0.0:
-            fpcu = -fpcu
-        if epscu > 0.0:
-            epscu = -epscu
-        var rat = 0.1
-        var ft = 0.1 * fpc
-        if ft < 0.0:
-            ft = -ft
-        var Ets = 0.1 * fpc / epsc0
-        if material.has_rat:
-            rat = material.rat
-            ft = material.ft
-            Ets = material.Ets
-        return UniMaterialDef(
-            UniMaterialTypeTag.Concrete02,
-            fpc,
-            epsc0,
-            fpcu,
-            epscu,
-            rat,
-            ft,
-            Ets,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-        )
+        return lower_concrete02_input[False, False](material)
     abort("unsupported material type for material path: " + mat_type)
 
 
