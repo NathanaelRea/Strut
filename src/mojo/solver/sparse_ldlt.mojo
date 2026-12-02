@@ -30,6 +30,7 @@ from std.memory.alloc import unsafe_alloc
 from std.atomic import Atomic, Ordering
 from std.os import abort, getenv
 from solver.cholmod_order import nested_dissection_order
+from solver.sparse_nd import nested_dissection_regions
 from solver.linear_trace import LinearTrace
 from solver.panel_update import PanelUpdate
 from solver.simd_contiguous import FLOAT64_REDUCTION_WIDTH, FLOAT64_SIMD_WIDTH
@@ -46,6 +47,7 @@ struct SparseOrdering:
     comptime RCM = 1
     comptime Auto = 2
     comptime NestedDissection = 3
+    comptime MultilevelDissection = 4
 
 
 struct SparseFactorMode:
@@ -824,6 +826,7 @@ def _validate_symbolic_input(
         and ordering != SparseOrdering.RCM
         and ordering != SparseOrdering.Auto
         and ordering != SparseOrdering.NestedDissection
+        and ordering != SparseOrdering.MultilevelDissection
     ):
         raise Error("unknown sparse LDLT ordering")
     if n < 0 or n > 2_147_483_647:
@@ -850,6 +853,12 @@ def _nested_symbolic(graph: _Graph, amd_order: List[Int]) -> _SymbolicOrder:
     return _SymbolicOrder(graph, SparseOrdering.NestedDissection, order)
 
 
+def _multilevel_symbolic(graph: _Graph) -> _SymbolicOrder:
+    var partition = nested_dissection_regions(graph.ptr, graph.rows)
+    var order = _amd[True](graph, 64, partition[0], partition[1])
+    return _SymbolicOrder(graph, SparseOrdering.MultilevelDissection, order)
+
+
 def _reduces_factor_work(current: _SymbolicOrder, trial: _SymbolicOrder) -> Bool:
     return trial.nnz <= current.nnz and trial.flops <= current.flops - (current.flops // 100 * 15)
 
@@ -864,6 +873,8 @@ def _choose_symbolic(
     var custom_order = len(permutation) > 0
     if not custom_order and ordering == SparseOrdering.NestedDissection:
         return _nested_symbolic(graph, _amd(graph, dense_multiplier))
+    if not custom_order and ordering == SparseOrdering.MultilevelDissection:
+        return _multilevel_symbolic(graph)
     var kind = SparseOrdering.RCM
     if not custom_order and ordering == SparseOrdering.AMD:
         kind = SparseOrdering.AMD
@@ -876,6 +887,7 @@ def _choose_symbolic(
             symbolic = amd^
     # High-degree hubs can benefit from the looser, sqrt(n)-limited AMD
     # cutoff. Test it only for larger Auto patterns with degree outliers.
+    var has_hubs = False
     if not custom_order and ordering == SparseOrdering.Auto and dense_multiplier == 8:
         var n = len(graph.ptr) - 1
         if n >= 8192 and symbolic.nnz > matrix_nnz:
@@ -883,7 +895,8 @@ def _choose_symbolic(
             var max_degree = 0
             for j in range(n):
                 max_degree = max(max_degree, graph.ptr[j + 1] - graph.ptr[j])
-            if max_degree > threshold:
+            has_hubs = max_degree > threshold
+            if has_hubs:
                 var alternate = _SymbolicOrder(graph, SparseOrdering.AMD, dense_multiplier=64)
                 if alternate.nnz < symbolic.nnz and alternate.flops < symbolic.flops:
                     symbolic = alternate^
@@ -906,6 +919,12 @@ def _choose_symbolic(
         and len(graph.ptr) - 1 >= 8192
         and symbolic.flops >= 50_000_000
     ):
+        # Degree outliers can spoil the breadth-first layers. Try the
+        # multilevel cut first on those graphs to avoid two ND analyses.
+        if has_hubs:
+            var multilevel = _multilevel_symbolic(graph)
+            if _reduces_factor_work(symbolic, multilevel):
+                return multilevel^
         var nd = _nested_symbolic(graph, symbolic.order)
         if _reduces_factor_work(symbolic, nd):
             symbolic = nd^
@@ -924,11 +943,15 @@ def estimate_sparse_ldlt_ordering(
     row_idx: List[Int],
     ordering: Int = SparseOrdering.Auto,
     dense_multiplier: Int = 8,
+    order_library: String = "",
 ) raises -> SparseOrderingEstimate:
     """Count structural factor entries and operations with no panel or factor allocation."""
     _validate_symbolic_input(n, col_ptr, row_idx, ordering, dense_multiplier)
     var graph = _adjacency(n, col_ptr, row_idx)
-    var symbolic = _choose_symbolic(graph, len(row_idx), ordering, [], dense_multiplier)
+    var permutation: List[Int] = []
+    if order_library != "" and n >= 256:
+        permutation = nested_dissection_order(order_library, n, col_ptr, row_idx)
+    var symbolic = _choose_symbolic(graph, len(row_idx), ordering, permutation, dense_multiplier)
     return SparseOrderingEstimate(symbolic.nnz, symbolic.flops)
 
 
