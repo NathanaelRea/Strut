@@ -139,7 +139,7 @@ The end rotation reaches 4π. At M and at 2M the free end returns to the clamped
   <img alt="Wireframe of the 606 m mega-tall building model and a bar chart of published analysis times: OpenSees 4.89 hours, Strut 17.8 minutes on one thread and 8.4 minutes on eight threads." src="images/examples/megatall.png">
 </picture>
 
-Source: the mega-tall building benchmark Model 1, [dynamiccpu.tcl](../tests/fixtures/opensees/OpenSeesExamples/MegaTallBuildingBenchmark/Model1/dynamiccpu.tcl). The model has 27,220 nodes, 50,350 elements and 162,624 free DOFs.
+Source: Model 1 of the [OpenSees mega-tall building benchmark](https://opensees.berkeley.edu/wiki/index.php/Mega-Tall_Building_Benchmark_Models). Strut rebuilds it locally with the [mega-tall model generator](../scripts/megatall_recon/README.md). The model has 27,220 nodes, 50,350 elements and 162,624 free DOFs.
 
 This example was not rerun here. A full OpenSees run takes hours. The times are from [`megatall_model1_510steps`](benchmark-opensees-examples.md#megatall_model1_510steps): 10 gravity and 500 earthquake steps, analysis time only, recorders removed, one run per configuration, Strut revision `86cfbe4`. OpenSees took 17,620.5 s. Strut took 1,066.1 s on one thread and 502.3 s on eight threads. The agreement check is in [Do the large models match OpenSees?](../benchmark/README.md#do-the-large-models-match-opensees). In a 30-step run at a tight tolerance, the worst story-displacement, drift and reaction difference is 4 × 10⁻⁶ of the peak.
 
