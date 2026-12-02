@@ -55,6 +55,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** Reads and emits the executable's `Iy Iz` order.
 - **Tests:** `strut_parity_elem_elastic_timoshenko_3d` uses unequal inertias
   and transverse loading in both bending planes.
+- **Builder test** `test_timoshenko_beam_3d_uses_factory_inertia_order`.
 
 ## ElasticTimoshenkoBeam counts uniform excitation twice
 
@@ -140,6 +141,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
   default.
 - **Strut:** Accepts both spellings and uses lumped mass.
 - **Tests:** `strut_parity_elem_elastic_force_beam_column_mass`.
+- **Builder test** `test_elastic_force_beam_ignores_consistent_mass`.
 
 ## Tcl spells Newton–Cotes beam integration `NewtoCotes`
 
@@ -150,6 +152,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Strut:** The Tcl converter maps `NewtoCotes` to the canonical JSON
   rule `NewtonCotes`. The Tcl exporter emits `NewtoCotes`.
 - **Tests:** `strut_parity_elem_mixed_beam_column_newton_cotes`.
+- **Builder test** `test_tcl_newto_cotes_integration_alias` checks the accepted Tcl spelling.
 
 ## CompositeSimpson uses an inconsistent interval count
 
@@ -167,7 +170,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Source:** `element/forceBeamColumn/MidDistanceBeamIntegration.cpp:102–112`.
 - **Effect:** The constructor allocates an empty midpoint vector and then indexes it when assigning the two end weights. The pinned Tcl binary exits with SIGSEGV on `beamIntegration MidDistance 1 1 1 .5`.
 - **Strut:** Both Tcl front ends assign a single point weight of 1.0.
-- **Tests:** The native Tcl tagged integration oracle checks the one-point form. The enabled `strut_parity_elem_mixed_beam_column_mid_distance` case uses multiple points.
+- **Tests:** The enabled `strut_parity_elem_mixed_beam_column_mid_distance` case uses multiple points.
 
 ## MixedBeamColumn3d uses different sections for torsion force and stiffness
 
@@ -257,9 +260,10 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 ## SixNodeTri uses node four's coordinates on the final pressure segment
 
 - **Source:** `element/fourNodeQuad/SixNodeTri.cpp:1428–1438` computes the segment from node six to node one using node four as the geometric endpoint. Lines 1471–1475 still assign the endpoint force to node one.
-- **Effect:** nonzero boundary pressure may produce a nonzero resultant on the closed triangle. The Tcl factory also ignores incomplete optional load groups at `runtime/commands/modeling/element/plane.cpp:1231–1253`.
+- **Effect:** nonzero boundary pressure may produce a nonzero resultant on the closed triangle. The Tcl factory accepts incomplete optional load groups at `runtime/commands/modeling/element/plane.cpp:1231–1253`. Strut accepts the default and complete groups.
 - **Strut:** reproduces the closing segment and the Tcl argument handling.
 - **Tests:** `strut_parity_elem_tri6n_cyclic` uses nonzero pressure on a curved triangle.
+- **Builder test** `test_six_node_triangle_load_forms` checks the default and full load groups.
 
 ## MVLEM_3D inertia-resisting force and uniform ground input
 
@@ -351,6 +355,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Effect** The factory accepts and stores the argument labeled `k_in`. The hardening function uses only `h` and `m`.
 - **Strut** Accepts the argument as `h0` for Tcl and JSON interchange and follows the reference hardening function.
 - **Tests** `strut_parity_geo_j2_cyclic_bounding_surface_quad`.
+- **Builder test** `test_j2_cyclic_bounding_surface_retains_initial_hardening` checks that the argument reaches the built material.
 
 ## PressureDependentElastic3D recorders can recompute the last stress
 
@@ -414,6 +419,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Effect** Tcl `setParameter` supplies a double even though the material reads the integer slot. In the pinned release, passing `1` with `setParameter` selects elastic stage 0. The dedicated `updateMaterialStage` command passes an integer.
 - **Strut** Selects stage 0 for the double-valued parameter path when an element registers the cyclic material.
 - **Tests** `strut_parity_geo_cyc_liq_cpsp_brick` exercises the double-valued update between stages 2 and 1.
+- **Builder test** `test_cyclic_liquefaction_double_and_integer_stage_updates` checks both parameter routes before analysis.
 
 ## Transformation constraints update affected elements twice
 
@@ -428,6 +434,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Effect** The last wrapper declaration sets the atmospheric pressure used by every wrapper's excess pressure cap. The tangent still includes the full combined bulk modulus at the cap.
 - **Strut** Uses the last declared atmospheric pressure and retains the reference tangent.
 - **Tests** `strut_parity_geo_fluid_solid_porous_sspbrickup` verifies the combined bulk modulus and pressure response below the cap.
+- **Builder test** `test_fluid_solid_porous_shared_atmospheric_pressure`.
 
 ## PySimple2 factory gives the material the PySimple1 class tag
 
@@ -483,7 +490,8 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Source:** `element/UWelements/SSPquadUP.cpp:75–89,112–130`.
 - **Effect:** The factory reads optional data only when exactly two or six tokens follow the required parameters. A lone token, even a nonnumeric token, leaves the body accelerations and side pressures at zero.
 - **Strut:** Both Tcl front ends use the same argument-count rule.
-- **Tests:** The native Tcl connectivity oracle covers a lone trailing token. The enabled `strut_parity_geo_sspquadup_cyclic` case supplies all six optional values.
+- **Tests:** The enabled `strut_parity_geo_sspquadup_cyclic` case supplies all six optional values.
+- **Builder test** `test_ssp_quad_up_optional_groups`.
 
 ## SSPquadUP lower-side pressure is applied to a pore-pressure DOF
 
@@ -526,6 +534,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Effect:** both `zPerm` and `yPerm` register parameter ID 102, which updates Y alone. The legacy `hPerm` and `vPerm` names update X alone and Y plus Z, respectively.
 - **Strut:** reproduced. Stage JSON stores the affected axis, so a converted `zPerm` update appears as `axis: "y"`.
 - **Tests:** `strut_parity_geo_brickup_drucker_prager_cyclic` and `strut_parity_geo_brickup_lumped_cyclic` update `zPerm` with unequal initial permeabilities and lateral pore flow.
+- **Builder test** `test_brickup_permeability_parameter_axes`.
 
 ## brickUP and bbarBrickUP do not serialize the lumped-mass setting
 
@@ -575,6 +584,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Effect:** the pinned command returns successfully while leaving the element's ground velocity zero. An otherwise unloaded transient probe with this command recorded zero motion.
 - **Strut:** accepts the spelling in direct Tcl and reproduces the no-op.
 - **Tests:** `strut_parity_geo_lysmertriangle_drucker_prager_cyclic` supplies the command alongside explicit nodal loading.
+- **Builder test** `test_lysmer_triangle_defaults_and_velocity_load_noop`.
 
 ## ASD absorbing boundaries select one stiffness Rayleigh coefficient for the free field
 
@@ -631,6 +641,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Effect:** `PML` and `PMLVISCOUS` call the same 3D factory. The explicit `PML3D` and `PML3DVISCOUS` spellings are absent from the pinned Tcl registry. The unused legacy `OPS_PML3D` passes twelve properties to code that reads sixteen, and overwrites two of the supplied properties before the call.
 - **Strut:** maps both native names to the pinned viscous formulation and emits the Tcl command `PML`.
 - **Tests:** the pinned command probe and `strut_parity_geo_pml3d_drucker_prager_cyclic`.
+- **Builder test** `test_pml_3d_alias_and_zero_center_box`.
 
 ## The 3D viscous PML has inconsistent geometry and history calculations
 
@@ -638,6 +649,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Effect:** Box classification uses a zero element center. The second-integral trial coefficient truncates to an integer, while the tangent uses the original coefficient. Commit stores the first displacement integral and leaves the committed second integral zero. The Fortran routine initializes a 27-point quadrature rule and reads additional unwritten slots when the exponent is at least three.
 - **Strut:** uses the zero center for Box, reproduces the truncated history coefficient and the missing second-integral commit, and uses the 27 initialized points.
 - **Tests:** `strut_parity_geo_pml3d_drucker_prager_cyclic` uses all three stretch directions at exponent two and activates both integral terms.
+- **Builder test** `test_pml_3d_alias_and_zero_center_box` checks the zero-center Box classification.
 
 ## The sand CPT springs omit their discretized curves from channel serialization
 
@@ -687,6 +699,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Effect:** The 2D option checks for at least two remaining arguments, then requests three floating-point values. The pinned executable rejects a two-component orientation.
 - **Strut:** Requires a three-component vector for explicit orientation in both dimensions.
 - **Tests:** The implicit and IMPL-EX cyclic fixtures use the accepted three-component planar input.
+- **Builder test** `test_contact_3d_origins_and_planar_implex_orientation`.
 
 ## zeroLengthContactASDimplex returns a padded planar IMPL-EX force
 
@@ -760,7 +773,7 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Source** `runtime/commands/domain/rigid_links.cpp:301–307`.
 - **Effect** The loop checks the retained node's dimensions and DOF count where it says it checks the constrained node. A constrained node with shorter coordinates can reach the three-coordinate read.
 - **Strut** Both batch front ends use zero for an absent coordinate when constructing the typed diaphragm matrix, following the Python converter.
-- **Cases** The mixed-model topology unit test uses three-coordinate, six-DOF diaphragm nodes. No enabled off-dimension diaphragm parity case was identified.
+- **Cases** `test_spatial_rigid_constraints` uses three-coordinate, six-DOF diaphragm nodes. No enabled off-dimension diaphragm parity case was identified.
 
 ## Rigid link lookup can dereference a missing constrained node
 
@@ -774,35 +787,37 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Source** `material/uniaxial/HystereticSMMaterial.cpp:144–172` and `:272–275`.
 - **Effect** `-negEnvXY` appends negative envelope pairs without setting the global XY ordering flag. Used alone, it reads force first and deformation second, the same order as `-negEnv`.
 - **Strut** Both Tcl front ends preserve the global ordering behavior. An explicit XY order flag or a positive XY envelope flag switches both envelopes to deformation first.
-- **Cases** The native uniaxial typed-input test exercises `-negEnvXY` with and without global XY ordering. No enabled recorder parity case using the alias was identified.
+- **Cases** `test_hysteretic_sm_negative_xy_alias` in `tests/mojo/test_opensees_builder.mojo` exercises `-negEnvXY` with and without global XY ordering. No enabled recorder parity case using the alias was identified.
 
 ## Planar singleFPBearing skips the shear distance option
 
 - **Source** `element/frictionBearing/SingleFPSimple2d.cpp:123,131–155`.
 - **Effect** The factory compares the option pointer to the `"-shearDist"` literal by address. The parsed option does not match and the bearing keeps its default shear distance of zero.
 - **Strut** Both Tcl front ends reject the planar option. Omitting it preserves the OpenSees default.
-- **Cases** `strut_parity_elem_single_fp_2d` uses the default. `test_planar_single_fp_bearing_reports_unsupported_shear_distance` checks rejection.
+- **Cases** `strut_parity_elem_single_fp_2d` uses the default.
+- **Builder test** `test_planar_single_fp_bearing_defaults_to_zero_shear_distance` checks the default shared by both front ends.
 
 ## The legacy spatial forceBeamColumnCBDI selects the regular force element
 
 - **Source** `element/forceBeamColumn/TclForceBeamColumnCommand.cpp:497–528,1507–1526`.
 - **Effect** Both legacy Tcl parsing paths select CBDI in two dimensions and use the regular force beam-column for the same spelling in three dimensions.
 - **Strut** Both Tcl front ends apply CBDI settings in two dimensions and lower the spatial spelling to `forceBeamColumn3d`.
-- **Cases** `strut_parity_elem_force_beam_cbdi` exercises the planar branch. The native element dump test compares both dimensions.
+- **Cases** `strut_parity_elem_force_beam_cbdi` exercises the planar branch.
+- **Builder test** `test_force_beam_cbdi_dimension_selects_formulation`.
 
 ## FullGenEigenSolver returns the smallest modes with `-findLargest`
 
 - **Source** `system_of_eqn/eigenSOE/FullGenEigenSolver.cpp:83,252–258,370–390`.
 - **Effect** The solver accepts `findSmallest` but always sorts eigenvalues in ascending order and selects from the beginning of that order.
 - **Strut** The batch Tcl front ends ignore `-findLargest` when a FullGenLapack alias selects this solver.
-- **Cases** The native batch eigen test exercises the flag combination. `strut_parity_analysis_modal_damping_single_ratio` uses FullGenLapack with its default ordering.
+- **Cases** `opensees_source_verification_small_eigen` exercises `-findLargest`. `strut_parity_analysis_modal_damping_single_ratio` uses FullGenLapack with its default ordering.
 
 ## Legacy modalDamping can index past the available modes
 
 - **Source** `tcl/commands.cpp:8748–8759,8774–8783`.
 - **Effect** The command warns that it ignores excess factors but its assignment loop uses the argument count to index a vector sized to the mode count.
 - **Strut** Both batch Tcl front ends truncate excess factors to the available mode count.
-- **Cases** The native batch eigen test covers excess factors. No enabled recorder parity case using excess factors was identified.
+- **Cases** `strut_parity_analysis_modal_eigen_3d` supplies one factor for each of its 18 modes. No enabled recorder parity case using excess factors was identified.
 
 ## SecantNewton ignores the bare `-initial` flag
 
@@ -810,6 +825,7 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect** The option loop accepts `-initial` by skipping it. Both tangents keep their current settings unless changed through `-iterate` or `-increment`.
 - **Strut** Both batch Tcl front ends preserve the tangent settings when they encounter the bare flag.
 - **Cases** `strut_parity_analysis_secant_newton_static` and `strut_parity_analysis_secant_newton_transient` exercise the bare flag.
+- **Builder test** `test_secant_newton_ignores_bare_initial_flag`.
 
 ## A BeamContact2D friction update applies to all ContactMaterial2D instances
 
@@ -817,13 +833,15 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect** Updating the friction flag on a selected element changes a static material flag. Other instances observe the same switch.
 - **Strut** Both batch Tcl front ends stage one domain-wide flag when the element selection intersects BeamContact2D.
 - **Cases** `strut_parity_geo_beam_contact2d_slide` and `strut_parity_geo_beam_contact2d_slide_displacement` exercise the staged update.
+- **Builder test** `test_beam_contact_friction_update_is_domain_wide`.
 
 ## LoadControl ignores an incomplete adaptive argument list
 
 - **Source** `analysis/integrator/LoadControl.cpp:58–87`.
 - **Effect** The factory reads the iteration count and increment bounds only when all three arguments follow the initial increment. One or two trailing arguments leave the defaults in effect.
 - **Strut** Both batch Tcl front ends preserve the fixed increment for an incomplete list of positional adaptive arguments.
-- **Cases** `opensees_source_example_8_1` and the focused native batch analysis test exercise the partial form.
+- **Cases** `opensees_source_example_8_1` exercises the partial form.
+- **Builder test** `test_load_control_ignores_incomplete_adaptive_group`.
 
 ## SteelMP retains the previous trial response at the committed strain
 
@@ -831,6 +849,7 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect:** When the strain increment is at most machine epsilon, the trial call restores committed history but leaves stress and tangent from the previous trial. The Tcl factory at lines 68–78 also ignores one or two trailing optional arguments before switching to a five-number read.
 - **Strut:** reproduces both behaviors.
 - **Tests:** `strut_parity_material_steel_mp` covers the cyclic constitutive path.
+- **Builder test** `test_steel_mp_optional_arguments` checks the factory's optional argument counts.
 
 ## ModIMKPinching treats zero capping capacity as exhausted
 
@@ -894,6 +913,7 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Effect:** Envelope initialization replaces the constructor's strength damage limit with a bond-dependent value even in the no-damage mode. When energy capacity is reached, the update can apply that replacement limit.
 - **Strut:** reproduces the limit overwrite for all modes.
 - **Tests:** `strut_parity_material_bar_slip` covers the cyclic envelope and linear strength damage.
+- **Builder test** `test_bar_slip_overwrites_strength_damage_limit`.
 
 ## ViscoelasticGap can pull while the gap is still closed
 
@@ -1084,6 +1104,8 @@ recoverable energy when subtraction produces a negative roundoff remainder.
 Strut retains these comparisons. The hysteretic energy case crosses zero
 between committed steps and yields both springs on the first step.
 
+Builder test `test_joint2d_short_damage_is_dropped` checks short- and long-form damage assignment in the typed model.
+
 ### zeroLengthND soil material copy and stage selection
 
 The 2D constructor in `SRC/element/zeroLength/ZeroLengthND.cpp:142,175`
@@ -1201,6 +1223,7 @@ case compares the default stage.
 - **Effect:** With four optional values the specified yield tolerance is skipped. With five optional values it reads the yield tolerance and leaves the residual tolerance unchanged.
 - **Strut:** Matches those argument counts in Tcl and JSON.
 - **Tests:** The cyclic cases use the default tolerances.
+- **Builder test** `test_sanisand_ms_tolerance_argument_counts`.
 
 ## SAniSandMS composes the consistent tangent at the old substep position
 
@@ -1267,6 +1290,9 @@ length. The `strut_parity_elem_catenary_cable_transient_mass` case checks
 the effect on displacement, reaction and resisting force during transient
 nodal loading.
 
+Builder test `test_catenary_cable_preserves_mass_request` checks that the mass
+selection reaches the built element.
+
 ## Viscous material stress ignores the minimum-velocity floor
 
 - **Source:** `material/uniaxial/ViscousMaterial.cpp`, `getStress()` computes a floor-limited magnitude, then overwrites it with `C*pow(absRate, Alpha)`. The separate damping tangent still uses the floor.
@@ -1304,13 +1330,14 @@ nodal loading.
 - **Effect** The factory reads six values and supplies defaults for friction angle, reference pressure, pressure dependence and yield-surface count regardless of the optional argument text.
 - **Strut** Native Tcl accepts omitted options and explicit defaults. Other forms fall back while the Python converter still interprets the optional values.
 - **Tests** `strut_parity_geo_multi_yield_surface_clay_quad` supplies explicit defaults.
+- **Builder test** `test_multi_yield_surface_clay_defaults` checks omitted and explicit default options.
 
 ## SteelMP silently ignores partial optional argument lists
 
 - **Source** `material/uniaxial/SteelMP.cpp:38–86`.
 - **Effect** Supplying one or two of the five optional values leaves all defaults in effect. Supplying three or four values reaches the five-value read and fails.
 - **Strut** The native Tcl parser follows the same argument-count behavior.
-- **Tests** The native Tcl SteelMP typed-input test covers default, partial, and complete optional arguments. The enabled `strut_parity_material_steel_mp` case uses the complete form.
+- **Tests** `test_steel_mp_optional_arguments` in `tests/mojo/test_opensees_builder.mojo` covers omitted, ignored partial, and complete optional arguments. The enabled `strut_parity_material_steel_mp` case uses the complete form.
 ## The Tcl eigen command ignores linear-system options
 
 - **Source** `SRC/tcl/commands.cpp:5711` warns on unrecognized eigen options
