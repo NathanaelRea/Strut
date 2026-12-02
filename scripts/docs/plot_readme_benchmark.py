@@ -4,7 +4,7 @@
 The numbers come from the first row of the README's benchmark table, so the
 chart and the table cannot disagree. Edit the table, then run:
 
-    uv run scripts/plot_readme_benchmark.py
+    uv run scripts/docs/plot_readme_benchmark.py
 
 This writes a light and a dark SVG to docs/images/. The README shows the one
 that matches the reader's GitHub theme.
@@ -20,7 +20,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib import font_manager
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[2]
 SUBTITLE = "Analysis time for 10 gravity + 500 earthquake steps. Shorter is faster."
 
 # Series colors per theme, checked for color-vision-deficient separation and

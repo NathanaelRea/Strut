@@ -10,8 +10,8 @@ own OpenSees process, and a family counts when the binary recognizes any of its
 names. A family is supported when the native Strut Tcl front end recognizes any of its
 names.
 
-Prints the README Mermaid chart. ``--update-readme`` rewrites the chart in
-README.md in place, and ``--json PATH`` writes the per-family results.
+Prints the coverage Mermaid chart. ``--update-doc`` rewrites the chart in
+docs/supported-commands.md in place, and ``--json PATH`` writes the per-family results.
 """
 
 from __future__ import annotations
@@ -59,7 +59,7 @@ LABELS = {
 # Factories that the binary recognizes but that only print a notice and fail.
 WITHDRAWN_MARKERS = ("temporarily removed", "NOT DEFINED IN THIS VERSION")
 WITHDRAWN_NAMES = {("nDMaterial", "PlaneStressUserMaterial")}
-README_CHART = re.compile(r"```mermaid\nxychart-beta\n.*?```", re.DOTALL)
+COVERAGE_CHART = re.compile(r"```mermaid\nxychart-beta\n.*?```", re.DOTALL)
 
 
 def dispatch_groups(text: str) -> list[list[str]]:
@@ -215,7 +215,7 @@ def mermaid_chart(results: dict[str, list[dict]]) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--update-readme", action="store_true")
+    parser.add_argument("--update-doc", action="store_true")
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
     source_root = REPO_ROOT / "docs" / "agent-reference" / "OpenSees" / "SRC"
@@ -228,12 +228,14 @@ def main() -> int:
     print(chart)
     if args.json:
         args.json.write_text(json.dumps(results, indent=1) + "\n")
-    if args.update_readme:
-        readme = REPO_ROOT / "README.md"
-        text = readme.read_text()
-        if not README_CHART.search(text):
-            raise SystemExit("README.md has no xychart-beta block to replace")
-        readme.write_text(README_CHART.sub(lambda _: chart, text, count=1))
+    if args.update_doc:
+        doc = REPO_ROOT / "docs/supported-commands.md"
+        text = doc.read_text()
+        if not COVERAGE_CHART.search(text):
+            raise SystemExit(
+                "docs/supported-commands.md has no xychart-beta block to replace"
+            )
+        doc.write_text(COVERAGE_CHART.sub(lambda _: chart, text, count=1))
     return 0
 
 

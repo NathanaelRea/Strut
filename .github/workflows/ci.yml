@@ -1,9 +1,20 @@
 name: CI
 
+# Docs, images and the scripts that generate them (scripts/docs/) do not
+# affect the solver, so changes limited to them skip this workflow. lint.yml
+# still checks formatting on every PR.
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "scripts/docs/**"
   pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+      - "scripts/docs/**"
   workflow_dispatch:
 
 concurrency:
@@ -44,12 +55,11 @@ jobs:
         run: uv run pytest -q -n 4 tests/validation/test_parity_cases.py --durations=15
 
   python:
-    name: Python extension, session and format
+    name: Python extension, session and Mojo format
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-ci
-      - run: uv run ruff format --check .
       - run: |
           uv run mojo format -q -l 100 src/mojo tests/mojo
           git diff --exit-code -- '*.mojo'
