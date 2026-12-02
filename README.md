@@ -56,6 +56,12 @@ diagnostic to stderr and raise `ops.OpenSeesError`. Strut omits OpenSeesPy's
 routine `Process 0 Terminating` stderr message at exit. See the
 [Python parity harness](docs/harness.md#openseespy-drop-in-parity).
 
+## Engineering examples
+
+[Compare three published models on Strut and OpenSees](docs/engine-comparisons.md). Follow a steel frame through the Northridge record, locate the peak bending moment in a laterally loaded pile, and trace a reinforced-concrete wall through 16 load cycles. Each example includes the model geometry, both engines’ recorder histories, engineering demands, and end-to-end timings.
+
+[![RW2 wall geometry, force–drift loops from both engines, and their pointwise force difference.](docs/images/examples/wall.png)](docs/engine-comparisons.md#rw2-concrete-wall)
+
 ## Why Strut
 
 - **Bring your OpenSees models.** Strut embeds Tcl 9 and builds the model in the solver process. For scripts that call `analyze` in a loop and query results between steps, use `build/strut/strut --interactive-tcl model.tcl --output results`. Strut also accepts JSON model inputs.
