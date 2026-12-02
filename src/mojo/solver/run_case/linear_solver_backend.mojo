@@ -3365,6 +3365,72 @@ def initialize_symbolic_from_pattern(mut backend: LinearSolverBackend, pattern: 
     abort("unsupported analysis system tag")
 
 
+def _load_sparse_symmetric_pattern(
+    mut backend: LinearSolverBackend,
+    pattern: SparsePattern,
+    values: List[Float64],
+    scale: Float64,
+):
+    # Upper CSR rows enumerate the lower CSC columns in storage order. For
+    # each entry use its lower value, as in add_pattern_values.
+    var n = pattern.n
+    var row_start = pattern.row_start.unsafe_ptr()
+    var diag_slot = pattern.diag_slot.unsafe_ptr()
+    var columns = pattern.col_index.unsafe_ptr()
+    var transpose = backend.pattern_transpose.unsafe_ptr()
+    var csc_start = backend.sparse_col_start.unsafe_ptr()
+    var src = values.unsafe_ptr()
+    var dst = backend.sparse_values.unsafe_ptr()
+
+    for i in range(n):
+        var diag = diag_slot[unsafe_offset=i]
+        var end = row_start[unsafe_offset=i + 1]
+        var out_slot = csc_start[unsafe_offset=i]
+        var diagonal = src[unsafe_offset=diag]
+        dst[unsafe_offset=out_slot] = 0.0 + scale * diagonal
+        for s in range(diag + 1, end):
+            var lower = src[unsafe_offset=transpose[unsafe_offset=s]]
+            var upper = src[unsafe_offset=s]
+            var col = columns[unsafe_offset=s]
+            var mirror_diagonal = src[unsafe_offset=diag_slot[unsafe_offset=col]]
+            if _entries_asymmetric(lower, upper, diagonal, mirror_diagonal):
+                abort(
+                    _pattern_asymmetry_detail(
+                        "SparseSYM", i, col, upper, lower, diagonal, mirror_diagonal
+                    )
+                )
+            out_slot += 1
+            dst[unsafe_offset=out_slot] = 0.0 + scale * lower
+    backend.factorized = False
+
+
+def _pattern_asymmetry_detail(
+    system: String,
+    row: Int,
+    col: Int,
+    upper: Float64,
+    lower: Float64,
+    diag_row: Float64,
+    diag_col: Float64,
+) -> String:
+    return (
+        system
+        + " matrix is not symmetric: entry ("
+        + String(row)
+        + ", "
+        + String(col)
+        + ") = "
+        + String(upper)
+        + " but its mirror = "
+        + String(lower)
+        + " (diagonals "
+        + String(diag_row)
+        + ", "
+        + String(diag_col)
+        + ")"
+    )
+
+
 def load_pattern_values(
     mut backend: LinearSolverBackend,
     pattern: SparsePattern,
@@ -3372,6 +3438,16 @@ def load_pattern_values(
     scale: Float64 = 1.0,
 ):
     """Replace the loaded matrix with `scale * values` (values over `pattern`)."""
+    if (
+        backend.system_tag == AnalysisSystemTag.SparseSYM
+        and backend.initialized
+        and backend.pattern_nnz == pattern.nnz()
+        and len(values) == pattern.nnz()
+        and len(values) >= 262144
+        and scale != 0.0
+    ):
+        _load_sparse_symmetric_pattern(backend, pattern, values, scale)
+        return
     zero_loaded_matrix(backend)
     add_pattern_values(backend, pattern, values, scale)
 
@@ -3401,27 +3477,22 @@ def add_pattern_values(
                         values[pattern.diag_slot[i]],
                         values[pattern.diag_slot[col_s]],
                     ):
-                        var pivot_detail = (
-                            " matrix is not symmetric: entry ("
-                            + String(i)
-                            + ", "
-                            + String(col_s)
-                            + ") = "
-                            + String(values[s])
-                            + " but its mirror = "
-                            + String(values[backend.pattern_transpose[s]])
-                            + " (diagonals "
-                            + String(values[pattern.diag_slot[i]])
-                            + ", "
-                            + String(values[pattern.diag_slot[col_s]])
-                            + ")"
-                        )
+                        var system = "SparseSYM"
                         if tag == AnalysisSystemTag.BandSPD:
-                            abort("BandSPD" + pivot_detail)
+                            system = "BandSPD"
                         elif tag == AnalysisSystemTag.ProfileSPD:
-                            abort("ProfileSPD" + pivot_detail)
-                        else:
-                            abort("SparseSYM" + pivot_detail)
+                            system = "ProfileSPD"
+                        abort(
+                            _pattern_asymmetry_detail(
+                                system,
+                                i,
+                                col_s,
+                                values[s],
+                                values[backend.pattern_transpose[s]],
+                                values[pattern.diag_slot[i]],
+                                values[pattern.diag_slot[col_s]],
+                            )
+                        )
                     continue
                 var idx = backend.pattern_slot_map[s]
                 if idx < 0:
