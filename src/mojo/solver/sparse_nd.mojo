@@ -419,9 +419,9 @@ def _layer_cut(
     return best.copy()
 
 
-def _multilevel[legacy: Bool](graph: _Graph, total: Int) -> List[Int]:
+def _multilevel(graph: _Graph, total: Int) -> List[Int]:
     var n = len(graph.weight)
-    if n <= (1000 if legacy else 160):
+    if n <= 160:
         return _bisect(graph, total)
     var matching = _match(graph, max(2, total // 40))
     if matching[1] * 5 >= n * 4:
@@ -429,23 +429,19 @@ def _multilevel[legacy: Bool](graph: _Graph, total: Int) -> List[Int]:
     var coarse = _contract(
         graph.ptr, graph.rows, graph.weight, graph.edges, matching[0], matching[1]
     )
-    var cut = _multilevel[legacy](coarse, total)
+    var cut = _multilevel(coarse, total)
     var side = _ints(n)
     for i in range(n):
         side[i] = cut[matching[0][i]]
-    comptime if not legacy:
-        _ = _fm_pass(graph, side, total, 0)
-        _ = _fm_pass(graph, side, total, 1)
+    _ = _fm_pass(graph, side, total, 0)
+    _ = _fm_pass(graph, side, total, 1)
     var cost = _refine(graph, side, total)
-    comptime if not legacy:
-        if n < 1024:
-            return _layer_cut(graph, total, side, cost, 4)
+    if n < 1024:
+        return _layer_cut(graph, total, side, cost, 4)
     return side^
 
 
-def _partition[
-    legacy: Bool
-](
+def _partition(
     graph: _Graph,
     vertices: List[Int],
     mut regions: List[Int],
@@ -454,17 +450,16 @@ def _partition[
 ):
     var n = len(vertices)
     var start = len(parents)
-    if n >= (1024 if legacy else 128):
+    if n >= 128:
         var total = 0
         for i in range(n):
             total += graph.weight[i]
-        var side = _multilevel[legacy](graph, total)
-        comptime if not legacy:
-            var cost = 0
-            for i in range(n):
-                if side[i] == 2:
-                    cost += graph.weight[i]
-            side = _layer_cut(graph, total, side, cost, 4)
+        var side = _multilevel(graph, total)
+        var cost = 0
+        for i in range(n):
+            if side[i] == 2:
+                cost += graph.weight[i]
+        side = _layer_cut(graph, total, side, cost, 4)
         var size = _ints(3)
         for i in range(n):
             size[side[i]] += 1
@@ -480,7 +475,7 @@ def _partition[
                 var child = _contract(
                     graph.ptr, graph.rows, graph.weight, graph.edges, labels, len(interior)
                 )
-                _partition[legacy](child, interior, regions, parents, starts)
+                _partition(child, interior, regions, parents, starts)
                 children.append(len(parents) - 1)
             var region = len(parents)
             for child in children:
@@ -497,12 +492,10 @@ def _partition[
     starts.append(start)
 
 
-def nested_dissection_regions[
-    legacy: Bool = False
-](ptr: List[Int], rows: List[Int32]) -> Tuple[List[Int], List[Int]]:
+def nested_dissection_regions(ptr: List[Int], rows: List[Int32]) -> Tuple[List[Int], List[Int]]:
     var n = len(ptr) - 1
     # Keep high-degree hubs out of matching and breadth-first walks.
-    var limit = max(64, (32 if legacy else 8) * (len(rows) // max(1, n)))
+    var limit = max(64, 8 * (len(rows) // max(1, n)))
     var compressed = _compress(ptr, rows, limit)
     var count = compressed[1]
     var graph = _contract(ptr, rows, [], [], compressed[0], count)
@@ -512,14 +505,14 @@ def nested_dissection_regions[
     var groups = _ints(count)
     var parents = List[Int]()
     var starts = List[Int]()
-    _partition[legacy](graph, vertices, groups, parents, starts)
+    _partition(graph, vertices, groups, parents, starts)
     var top = len(parents)
     var offsets = _ints(top + 1)
     var regions = _ints(n, top)
     for i in range(n):
         if compressed[0][i] >= 0:
             regions[i] = groups[compressed[0][i]]
-        elif not legacy:
+        else:
             # Place the hub at the lowest region containing its mesh neighbors.
             var first = top
             var last = -1

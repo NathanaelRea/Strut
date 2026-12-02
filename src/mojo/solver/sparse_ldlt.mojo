@@ -853,8 +853,8 @@ def _nested_symbolic(graph: _Graph, amd_order: List[Int]) -> _SymbolicOrder:
     return _SymbolicOrder(graph, SparseOrdering.NestedDissection, order)
 
 
-def _multilevel_symbolic[legacy: Bool = False](graph: _Graph) -> _SymbolicOrder:
-    var partition = nested_dissection_regions[legacy](graph.ptr, graph.rows)
+def _multilevel_symbolic(graph: _Graph) -> _SymbolicOrder:
+    var partition = nested_dissection_regions(graph.ptr, graph.rows)
     var order = _amd[True](graph, 64, partition[0], partition[1])
     return _SymbolicOrder(graph, SparseOrdering.MultilevelDissection, order)
 
@@ -887,7 +887,6 @@ def _choose_symbolic(
             symbolic = amd^
     # High-degree hubs can benefit from the looser, sqrt(n)-limited AMD
     # cutoff. Test it only for larger Auto patterns with degree outliers.
-    var has_hubs = False
     if not custom_order and ordering == SparseOrdering.Auto and dense_multiplier == 8:
         var n = len(graph.ptr) - 1
         if n >= 8192 and symbolic.nnz > matrix_nnz:
@@ -895,8 +894,7 @@ def _choose_symbolic(
             var max_degree = 0
             for j in range(n):
                 max_degree = max(max_degree, graph.ptr[j + 1] - graph.ptr[j])
-            has_hubs = max_degree > threshold
-            if has_hubs:
+            if max_degree > threshold:
                 var alternate = _SymbolicOrder(graph, SparseOrdering.AMD, dense_multiplier=64)
                 if alternate.nnz < symbolic.nnz and alternate.flops < symbolic.flops:
                     symbolic = alternate^
@@ -919,24 +917,14 @@ def _choose_symbolic(
         and len(graph.ptr) - 1 >= 8192
         and symbolic.flops >= 50_000_000
     ):
-        var required_flops = symbolic.flops - (symbolic.flops // 100 * 15)
-        # Reproduce the existing Auto choice before comparing the new cut.
-        # For hubs this can be the old multilevel cut instead of the BFS cut.
-        if has_hubs:
-            var previous = _multilevel_symbolic[True](graph)
-            if _reduces_factor_work(symbolic, previous):
-                symbolic = previous^
-        if symbolic.kind == SparseOrdering.AMD:
-            var nd = _nested_symbolic(graph, symbolic.order)
-            if _reduces_factor_work(symbolic, nd):
-                symbolic = nd^
+        # The multilevel cut beat the breadth-first one on every measured
+        # pattern. Try it first and keep the layered cut as the fallback.
         var multilevel = _multilevel_symbolic(graph)
-        if (
-            multilevel.nnz <= symbolic.nnz
-            and multilevel.flops <= required_flops
-            and multilevel.flops < symbolic.flops
-        ):
-            symbolic = multilevel^
+        if _reduces_factor_work(symbolic, multilevel):
+            return multilevel^
+        var nd = _nested_symbolic(graph, symbolic.order)
+        if _reduces_factor_work(symbolic, nd):
+            symbolic = nd^
     return symbolic^
 
 
