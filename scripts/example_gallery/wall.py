@@ -1,25 +1,18 @@
 """Run the full eight-level RW2 wall protocol on both CPU engines."""
 
 import argparse
-import json
-import os
 import shutil
-import subprocess
 import sys
-import tempfile
-import time
 from pathlib import Path
 
 import numpy as np
 
-SCRIPTS = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from example_gallery import engines
 from heavy_lock import heavy_job
-from solver_runner import find_solver
 
-ROOT = SCRIPTS.parent
-SOURCE = ROOT / "tests/fixtures/opensees/OpenSeesWallExamples/MVLEM_RW2"
-RESULTS = ROOT / "build/example-gallery/rw2"
+SOURCE = engines.ROOT / "tests/fixtures/opensees/OpenSeesWallExamples/MVLEM_RW2"
+RESULTS = engines.GALLERY / "rw2"
 HEIGHT_IN = 144.0
 FIBER_WIDTHS_IN = (7.5, 1.5, 7.5, 7.5, 7.5, 7.5, 1.5, 7.5)
 NODE_Y_IN = (
@@ -70,77 +63,18 @@ def stage(directory: Path) -> Path:
     return driver
 
 
-def run(repeat: int, warmup: int):
-    reference_bin = subprocess.check_output(
-        [sys.executable, SCRIPTS / "setup_opensees.py", "path"], text=True
-    ).strip()
-    strut_bin = find_solver(ROOT)
-    env = {
-        **os.environ,
-        "OPENBLAS_NUM_THREADS": "1",
-        "OPENBLAS_CORETYPE": "Haswell",
-        "OMP_NUM_THREADS": "1",
-        "STRUT_THREADS": "1",
-    }
-    RESULTS.mkdir(parents=True, exist_ok=True)
-    timings = {"reference": [], "strut": []}
-    for sample in range(warmup + repeat):
-        order = list(timings) if sample % 2 == 0 else list(reversed(timings))
-        for engine in order:
-            with tempfile.TemporaryDirectory(dir=RESULTS) as scratch:
-                work = Path(scratch)
-                driver = stage(work)
-                cmd = (
-                    [reference_bin, driver.name]
-                    if engine == "reference"
-                    else [strut_bin, "--input-tcl", driver, "--output", work / "out"]
-                )
-                with (work / "run.log").open("w") as log:
-                    start = time.perf_counter()
-                    result = subprocess.run(
-                        cmd,
-                        check=False,
-                        cwd=work,
-                        env=env,
-                        stdout=log,
-                        stderr=subprocess.STDOUT,
-                    )
-                    elapsed = time.perf_counter() - start
-                if result.returncode:
-                    raise RuntimeError(
-                        f"{engine} exited {result.returncode}\n{(work / 'run.log').read_text()[-2400:]}"
-                    )
-                if engine == "reference":
-                    files = (
-                        work / "MVLEM_RW2/MVLEM_Dtop.out",
-                        work / "MVLEM_RW2/MVLEM_Fgl.out",
-                    )
-                    disp = np.loadtxt(files[0], usecols=1)
-                    shear = -np.loadtxt(files[1], usecols=1)
-                    complete = "DONE Cyclic analysis" in (work / "run.log").read_text()
-                else:
-                    disp = np.loadtxt(work / "out/MVLEM_Dtop_node17.out")
-                    shear = -np.loadtxt(work / "out/MVLEM_Fgl_ele1.out", usecols=0)
-                    complete = (
-                        json.loads((work / "out/run_progress.json").read_text())[
-                            "status"
-                        ]
-                        == "completed"
-                    )
-                if not complete or disp.shape != (70258,) or shear.shape != disp.shape:
-                    raise ValueError(f"{engine} did not finish the full RW2 protocol")
-                if not np.isfinite(disp).all() or not np.isfinite(shear).all():
-                    raise ValueError(f"{engine} returned non-finite recorder data")
-                if sample >= warmup:
-                    timings[engine].append(elapsed)
-                if sample + 1 == warmup + repeat:
-                    np.savez(
-                        RESULTS / f"{engine}.npz",
-                        drift_pct=disp * 100 / HEIGHT_IN,
-                        base_shear_kip=shear,
-                    )
-    (RESULTS / "times.json").write_text(json.dumps(timings, indent=2) + "\n")
-    print(RESULTS)
+def collect(engine: str, work: Path) -> dict[str, np.ndarray]:
+    if engine == "reference":
+        disp = np.loadtxt(work / "MVLEM_RW2/MVLEM_Dtop.out", usecols=1)
+        shear = -np.loadtxt(work / "MVLEM_RW2/MVLEM_Fgl.out", usecols=1)
+        complete = "DONE Cyclic analysis" in (work / "run.log").read_text()
+    else:
+        disp = np.loadtxt(work / "out/MVLEM_Dtop_node17.out")
+        shear = -np.loadtxt(work / "out/MVLEM_Fgl_ele1.out", usecols=0)
+        complete = engines.strut_completed(work / "out")
+    if not complete or disp.shape != (70258,) or shear.shape != disp.shape:
+        raise ValueError(f"{engine} did not finish the full RW2 protocol")
+    return {"drift_pct": disp * 100 / HEIGHT_IN, "base_shear_kip": shear}
 
 
 if __name__ == "__main__":
@@ -151,4 +85,4 @@ if __name__ == "__main__":
     if args.repeat < 1 or args.warmup < 0:
         parser.error("repeat must be positive and warmup nonnegative")
     with heavy_job("RW2 wall comparison"):
-        run(args.repeat, args.warmup)
+        engines.run(RESULTS, stage, collect, args.repeat, args.warmup)

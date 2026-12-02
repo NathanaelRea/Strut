@@ -56,12 +56,6 @@ diagnostic to stderr and raise `ops.OpenSeesError`. Strut omits OpenSeesPy's
 routine `Process 0 Terminating` stderr message at exit. See the
 [Python parity harness](docs/harness.md#openseespy-drop-in-parity).
 
-## Engineering examples
-
-[Compare three published models on Strut and OpenSees](docs/engine-comparisons.md). Follow a steel frame through the Northridge record, locate the peak bending moment in a laterally loaded pile, and trace a reinforced-concrete wall through 16 load cycles. Each example includes the model geometry, both engines’ recorder histories, engineering demands, and end-to-end timings.
-
-[![RW2 wall geometry, force–drift loops from both engines, and their pointwise force difference.](docs/images/examples/wall.png)](docs/engine-comparisons.md#rw2-concrete-wall)
-
 ## Why Strut
 
 - **Bring your OpenSees models.** Strut embeds Tcl 9 and builds the model in the solver process. For scripts that call `analyze` in a loop and query results between steps, use `build/strut/strut --interactive-tcl model.tcl --output results`. Strut also accepts JSON model inputs.
@@ -136,3 +130,22 @@ If the GPU also drives your display, run GPU jobs through `scripts/gpu_guard.py`
 With recorders enabled and one CPU thread, the combined element sweep and recorder changes reduced median analysis time from 4.226 s to 3.064 s on Ex8 pushover and from 5.584 s to 3.316 s on the soil column. Recorder output matched the previous solver byte for byte. See the [paired results against `5c6fc05`](./docs/performance-log.md#element-sweeps-and-recorders-on-5c6fc05).
 
 [docs/performance-log.md](./docs/performance-log.md) records what has been tried to make Strut faster, what it measured, and whether it was kept. Read it before starting performance work, and add an entry for every experiment, including the ones that fail.
+
+## Examples
+
+[Engine comparisons](docs/engine-comparisons.md) runs six models on OpenSees and Strut, from a two-story steel frame to a 3D fiber frame, a saturated soil column and a shell strip. Each has recorder overlays, demand tables and timings.
+
+<table>
+  <tr>
+    <td width="25%"><a href="docs/engine-comparisons.md#3d-rc-frame"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/examples/teaser-frame3d-dark.png"><img alt="3D RC fiber frame" src="docs/images/examples/teaser-frame3d.png"></picture></a></td>
+    <td width="25%"><a href="docs/engine-comparisons.md#rw2-concrete-wall"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/examples/teaser-wall-dark.png"><img alt="RW2 wall force-drift loops" src="docs/images/examples/teaser-wall.png"></picture></a></td>
+    <td width="25%"><a href="docs/engine-comparisons.md#shell-strip-rolled-into-a-ring"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/examples/teaser-shell-dark.png"><img alt="Shell strip rolled into a ring" src="docs/images/examples/teaser-shell.png"></picture></a></td>
+    <td width="25%"><a href="docs/engine-comparisons.md#one-dimensional-consolidation"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/examples/teaser-consolidation-dark.png"><img alt="Pore pressure isochrones in a consolidating clay column" src="docs/images/examples/teaser-consolidation.png"></picture></a></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="docs/engine-comparisons.md#3d-rc-frame">3D RC frame</a></td>
+    <td align="center"><a href="docs/engine-comparisons.md#rw2-concrete-wall">RC wall, cyclic</a></td>
+    <td align="center"><a href="docs/engine-comparisons.md#shell-strip-rolled-into-a-ring">Shell, large rotation</a></td>
+    <td align="center"><a href="docs/engine-comparisons.md#one-dimensional-consolidation">Soil consolidation</a></td>
+  </tr>
+</table>

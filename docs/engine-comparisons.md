@@ -1,76 +1,166 @@
-# Three models, two engines
+# Engine comparisons
 
-How much does a steel frame drift during an earthquake? Where does a laterally loaded pile develop its largest bending moment? Do both engines trace the same force–drift loop through repeated load reversals? Each example below runs a published OpenSees Tcl model on OpenSees 3.8.0 and Strut CPU. Solid blue and dashed orange trace the respective recorder outputs.
+Each example runs one input on OpenSees 3.8.0 and on Strut's CPU solver and compares the recorder output. In the plots, OpenSees is the line and Strut is the open circles. The circles are spaced evenly along Strut's own curve. The tables use every recorded value.
 
-| Model | Load history completed by both engines | Quantity to inspect |
+| Example | Model | Covers |
 | --- | --- | --- |
-| [Steel moment frame](#steel-moment-frame) | 34.95 s at a 1 ms analysis step | Peak and remaining story drift, beam hinge rotation |
-| [Pile in sand](#pile-in-sand) | 201 static increments, 21 recorded states | Head deflection, bending demand below grade |
-| [RW2 concrete wall](#rw2-concrete-wall) | Gravity and 16 cycles, 70,258 recorded states | Force–drift loops, accumulated work, largest force difference |
+| [Steel moment frame](#steel-moment-frame) | 2D frame, 35 s earthquake record | Concentrated plastic hinges, transient analysis |
+| [Pile in sand](#pile-in-sand) | Beam on nonlinear springs | p-y, t-z and q-z soil springs, static load ramp |
+| [RW2 concrete wall](#rw2-concrete-wall) | MVLEM wall, 16 load cycles | Cyclic concrete and steel fibers, displacement control |
+| [3D RC frame](#3d-rc-frame) | 5 × 5 bays, 8 stories | 3D fiber beam-columns, 1,728 DOFs |
+| [Consolidation](#one-dimensional-consolidation) | Saturated clay column | u-p elements, pore pressure, multi-yield soil |
+| [Shell strip](#shell-strip-rolled-into-a-ring) | Cantilever strip under end moment | Corotational shells, large rotation |
+| [Mega-tall building](#mega-tall-building) | 162,624 DOFs | Published timings only |
+
+Runtimes are in [Runtime](#runtime).
 
 ## Steel moment frame
 
-![Frame and leaning column, first-story drift through shaking and free decay, and moment–rotation loops for the left end of the lower beam.](images/examples/frame.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/examples/frame-dark.png">
+  <img alt="Two-story steel frame with a leaning column, first-story drift over 35 seconds, and moment against rotation at the left end of the lower beam. Strut's points lie on the OpenSees lines." src="images/examples/frame.png">
+</picture>
 
-The 1994 Northridge earthquake's Canoga Park record drives a 30 ft steel bay. A leaning column carries gravity load and follows the frame laterally. Rotational springs at the beam and column ends concentrate the inelastic deformation. The shaded interval shows the ten seconds of free vibration following the nominal record duration. [Laura Eads's OpenSees example](https://opensees.berkeley.edu/wiki/index.php/Dynamic_Analysis_of_2-Story_Moment_Frame) · [Model and input record](../tests/fixtures/opensees/OpenSeesExamplesPractical/dynamic_analysis_of_2_story_moment_frame)
+Source: [Laura Eads's OpenSees example](https://opensees.berkeley.edu/wiki/index.php/Dynamic_Analysis_of_2-Story_Moment_Frame). Inputs: [model and record](../tests/fixtures/opensees/OpenSeesExamplesPractical/dynamic_analysis_of_2_story_moment_frame).
 
-| Demand | OpenSees | Strut | Largest absolute difference anywhere in the history |
+The frame is one 30 ft bay, two stories tall. A leaning column carries gravity load. Rotational springs at the beam and column ends hold the inelastic deformation. The input is the 1994 Northridge Canoga Park record, followed by 10 s of free vibration. The analysis step is 1 ms.
+
+| Demand | OpenSees | Strut | Largest difference in the history |
 | --- | ---: | ---: | ---: |
-| Peak absolute first-story drift | 1.39536% | 1.39536% | 1.12 × 10⁻¹² percentage points |
-| Peak absolute second-story drift | 1.36688% | 1.36688% | 1.39 × 10⁻¹² percentage points |
-| Peak absolute roof displacement | 4.46148 in | 4.46148 in | 3.37 × 10⁻¹² in |
-| Peak absolute horizontal base reaction | 338.990 kip | 338.990 kip | 5.48 × 10⁻¹⁰ kip |
+| Peak first-story drift | 1.39536% | 1.39536% | 1.12 × 10⁻¹² % |
+| Peak second-story drift | 1.36688% | 1.36688% | 1.39 × 10⁻¹² % |
+| Peak roof displacement | 4.46148 in | 4.46148 in | 3.37 × 10⁻¹² in |
+| Peak base shear | 338.990 kip | 338.990 kip | 5.48 × 10⁻¹⁰ kip |
+| Peak hinge moment | 930.181 kip·ft | 930.181 kip·ft | 1.55 × 10⁻⁹ kip·ft |
 
-The first story reached its largest drift at **9.042 s**. At the last recorded step it still had **0.513% drift**, with the roof displaced **1.518 in**. The hinge loop shows why a comparison of peak roof displacement alone would miss something important. The lower beam repeatedly changes rotation while its end moment remains near the positive or negative yield plateau.
+First-story drift peaks at 9.042 s. At the end of the record the first story keeps 0.513% residual drift and the roof is displaced 1.518 in. The lower-beam hinge reaches its yield plateau in both directions.
 
-Both engines ran the same staged fixture. It disables the display, increases recorder precision and selects a pivoting system before the eigenvalue calculation used for damping. Base reaction sums the three recorded horizontal support reactions. [Case manifest](../tests/validation/opensees_example_mrf_dynamic_concentrated/direct_tcl_case.json) · [Fixture preparation](../scripts/direct_tcl_support.py)
+Both engines run the same staged fixture. It turns off the display, raises recorder precision, and selects a pivoting solver for the eigenvalue analysis used for damping. Base shear is the sum of the three horizontal support reactions. Case: [manifest](../tests/validation/opensees_example_mrf_dynamic_concentrated/direct_tcl_case.json), [fixture preparation](../scripts/direct_tcl_support.py).
 
 ## Pile in sand
 
-![Pile and its deflected centerline at eight times horizontal scale, applied head load versus head displacement, and signed bending moment down the pile at full load.](images/examples/pile.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/examples/pile-dark.png">
+  <img alt="Pile with soil springs and its deflected shape, head load against head displacement, and bending moment against depth at full load." src="images/examples/pile.png">
+</picture>
 
-A 1 m diameter pile extends 20 m below grade and 1 m above it. The model uses 84 beam elements and nonlinear soil springs. The head load increases to 3.5 MN. Both engines recorded the same 21 sampled states across the load ramp. [University of Washington example](https://opensees.berkeley.edu/wiki/index.php?title=Laterally-Loaded_Pile_Foundation) · [Model and soil parameters](../tests/fixtures/opensees/OpenSeesExamplesPractical/laterally_loaded_pile_foundation)
+Source: [University of Washington example](https://opensees.berkeley.edu/wiki/index.php?title=Laterally-Loaded_Pile_Foundation). Inputs: [model and soil parameters](../tests/fixtures/opensees/OpenSeesExamplesPractical/laterally_loaded_pile_foundation).
 
-| Demand | OpenSees | Strut | Largest absolute difference over sampled states |
+The pile is 1 m in diameter, with 20 m embedded and 1 m above grade. It has 84 beam elements on nonlinear soil springs. The head load rises to 3.5 MN. Both engines record 21 states along the ramp.
+
+| Demand | OpenSees | Strut | Largest difference over the recorded states |
 | --- | ---: | ---: | ---: |
-| Head deflection at full load | 468.616 mm | 468.616 mm | 9.44 × 10⁻¹³ mm |
-| Largest absolute i-end moment | 15.9540 MN·m | 15.9540 MN·m | 1.08 × 10⁻¹¹ MN·m |
-| Depth of that moment at full load | 5.25 m | 5.25 m | — |
+| Head displacement at full load | 468.616 mm | 468.616 mm | 9.44 × 10⁻¹³ mm |
+| Largest bending moment | 15.9540 MN·m | 15.9540 MN·m | 1.07 × 10⁻¹¹ MN·m |
+| Depth of that moment | 5.25 m | 5.25 m | — |
 
-The head load divided by head displacement falls from **67.5 MN/m** at the first recorded load to **7.47 MN/m** at full load. The moment profile places the largest demand **5.25 m below grade**. The profile uses the signed global-y moment at each element's lower end. [Case manifest](../tests/validation/opensees_example_laterally_loaded_pile_foundation/direct_tcl_case.json)
+The secant stiffness of the head falls from 67.5 MN/m at the first recorded load to 7.47 MN/m at full load. The moment profile uses the moment about global y at each element's lower end. Case: [manifest](../tests/validation/opensees_example_laterally_loaded_pile_foundation/direct_tcl_case.json).
 
 ## RW2 concrete wall
 
-![Elevation and vertical fibers of the RW2 wall, base shear versus top drift for sixteen cycles, and a separate plot of the signed force difference at every committed state.](images/examples/wall.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/examples/wall-dark.png">
+  <img alt="RW2 wall elevation with its fiber strips, base shear against top drift for 16 cycles, and Strut minus OpenSees base shear at every recorder row." src="images/examples/wall.png">
+</picture>
 
-This 48 in wide, 4 in thick wall represents the RW2 specimen tested by Thomsen and Wallace. Sixteen MVLEM elements divide its 144 in height. After applying 85 kip of compression, the driver reverses top displacement twice at each of eight drift levels. The plot covers the full sequence through **±2.830 in**, or **±1.9653% drift**. The curves here are numerical predictions. The original study also compares its model to measured specimen response. [RW2 model and experimental comparison](https://opensees.ist.berkeley.edu/wiki/index.php?title=MVLEM_-_Multiple-Vertical-Line-Element-Model_for_RC_Walls) · [Published Tcl inputs](../tests/fixtures/opensees/OpenSeesWallExamples/MVLEM_RW2)
+Source: [MVLEM model of the RW2 specimen](https://opensees.ist.berkeley.edu/wiki/index.php?title=MVLEM_-_Multiple-Vertical-Line-Element-Model_for_RC_Walls), tested by Thomsen and Wallace. Inputs: [published Tcl](../tests/fixtures/opensees/OpenSeesWallExamples/MVLEM_RW2).
+
+The wall is 48 in wide, 4 in thick and 144 in tall, split into 16 MVLEM elements. It carries 85 kip of axial load. The top is then pushed through two cycles at each of eight drift levels, up to ±2.830 in (±1.9653% drift). The curves are model predictions, not test data.
 
 | Quantity over the full protocol | OpenSees | Strut |
 | --- | ---: | ---: |
-| Maximum positive lateral resistance | 34.3132 kip | 34.3121 kip |
-| Most negative lateral resistance | −34.2377 kip | −34.2331 kip |
-| Net lateral work over the loading path | 594.734 kip·in | 594.729 kip·in |
-| Recorder rows including gravity | 70,258 | 70,258 |
+| Largest positive base shear | 34.3132 kip | 34.3121 kip |
+| Largest negative base shear | −34.2377 kip | −34.2331 kip |
+| Lateral work | 594.734 kip·in | 594.729 kip·in |
+| Recorder rows, gravity included | 70,258 | 70,258 |
 
-Peak strength alone understates the difference. The largest same-step shear difference is **0.05986 kip**, or **0.174%** of the OpenSees absolute peak. It occurs on recorder row **59,699** at **+0.5285% drift**, while the peak strengths differ by about 0.0012 kip. The right-hand plot makes that difference visible. Lateral work is the signed trapezoidal integral of resisting force against top displacement along the recorded path.
+This is the only example where the engines differ by more than rounding. The largest difference at a single step is 0.0599 kip, 0.174% of the OpenSees peak, at row 59,699 and +0.528% drift. Before row 34,000 the difference stays below 0.0031 kip. Lateral work is the trapezoidal integral of base shear over top displacement along the whole path.
 
-The full run uses the published convergence tolerance, skips duplicate zero-increment targets, and records top displacement and global element forces at 17-digit precision on both engines. Applying the short validation fixture's tighter tolerance to all eight levels is a different test. In that trial OpenSees exhausted its retry sequence at a top displacement of −0.030 in and Strut's batch displacement-control analysis aborted on nonconvergence. The short fixture checks both cycles at the first level under the tighter tolerance. [Full-run preparation](../scripts/example_gallery/wall.py) · [Short validation case](../tests/validation/opensees_wall_mvlem_rw2/direct_tcl_case.json)
+The run uses the published convergence tolerance, skips the driver's zero-length steps, and records top displacement and global element forces at 17 digits on both engines. The short validation case checks the first drift level at a tighter tolerance. At that tolerance across all eight levels, OpenSees ran out of retries at −0.030 in and Strut stopped on nonconvergence. Runner: [wall.py](../scripts/example_gallery/wall.py). Case: [short validation manifest](../tests/validation/opensees_wall_mvlem_rw2/direct_tcl_case.json).
 
-## Runtime with recorders enabled
+## 3D RC frame
 
-Wall times below cover process launch, Tcl interpretation, analysis and recorder output. Each entry is the median of three measured runs after one warmup, with the observed range in brackets. Fixture preparation, compilation and plotting are outside the clock. The runs used one CPU thread per engine on a Ryzen 7 9800X3D under Linux, with OpenSees 3.8.0 and Strut revision `c7a3df51`.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/examples/frame3d-dark.png">
+  <img alt="Wireframe of a 5 by 5 bay, 8-story frame with the recorded corner column highlighted, roof displacement at that corner over 4 seconds, and peak story drift by story." src="images/examples/frame3d.png">
+</picture>
 
-| Model | OpenSees, seconds | Strut, seconds |
+Source: the synthetic `rc_frame3d` family from [gen_synthetic_case.py](../scripts/gen_synthetic_case.py), the same generator as the `rc_frame3d_force_5x5x8` [benchmark](../benchmark/README.md). Runner: [frame3d.py](../scripts/example_gallery/frame3d.py).
+
+The frame has 5 × 5 bays at 24 ft and 8 stories at 12 ft: 324 nodes, 768 `forceBeamColumn3d` elements and 1,728 free DOFs. Every member has a reinforced-concrete fiber section with `Concrete02` and `Steel02`. Gravity is applied in 10 static steps. A synthetic ground motion then shakes the frame along x for 400 steps of 0.01 s. The motion sums 1.1 Hz and 3.7 Hz sine waves under a smooth envelope, with a 0.4 g amplitude factor. The generator fits the motion to the step count, so the 40-step benchmark case shakes for 0.4 s and this run shakes for 4 s. The case is converted to Tcl once and both engines run that Tcl.
+
+| Response | OpenSees | Strut | Largest difference in the history |
+| --- | ---: | ---: | ---: |
+| Peak corner roof displacement | 1.80316 in | 1.80316 in | 1.81 × 10⁻⁷ in |
+| Peak base shear | 1,582.64 kip | 1,582.64 kip | 9.61 × 10⁻⁴ kip |
+
+The corner roof displacement peaks at 2.08 s. The largest story drift at the corner column line is 0.232%, in the third story.
+
+## One-dimensional consolidation
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/examples/consolidation-dark.png">
+  <img alt="Saturated soil column under a surface load, pore pressure against depth at 1, 20, 50 and 200 seconds, and surface settlement against time on a log scale." src="images/examples/consolidation.png">
+</picture>
+
+Source: [One-dimensional Consolidation](https://opensees.berkeley.edu/wiki/index.php/One-dimensional_Consolidation), Christopher McGann and Pedro Arduino. Inputs: [model](../tests/fixtures/opensees/OpenSeesExamplesPractical/one_dimensional_consolidation).
+
+A 10 m column of saturated clay is modeled with ten 1 m `9_4_QuadUP` elements, which carry displacement and pore pressure. The soil is `PressureIndependMultiYield`. Water drains only at the surface. After gravity, a 1,000 kN load is applied to the 1 m wide surface and held for 200 s in 800 transient steps.
+
+| Response | OpenSees | Strut | Largest difference in the history |
+| --- | ---: | ---: | ---: |
+| Peak pore pressure | 613.964 kPa | 613.964 kPa | 1.21 × 10⁻⁴ kPa |
+| Final surface settlement | 16.6851 mm | 16.6851 mm | 2.65 × 10⁻⁷ mm |
+
+Excess pore pressure at the base peaks at 516 kPa at 0.5 s and falls to 0.25 kPa by 200 s. The surface settles 9.80 mm in the first second, 12.3 mm by 10 s and 15.8 mm by 50 s. The plotted pore pressure includes the hydrostatic part. Case: [manifest](../tests/validation/opensees_example_one_dimensional_consolidation/direct_tcl_case.json).
+
+## Shell strip rolled into a ring
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/examples/shell-dark.png">
+  <img alt="A flat shell strip curling into a closed ring under increasing end moment, and the free-end displacement against moment compared with the closed-form solution." src="images/examples/shell.png">
+</picture>
+
+Source: [STAIRlab gallery ShellCircle](https://github.com/peer-open-source/opensees-gallery/blob/fd3958fde8a3d0a350321b3fbdd3f415ee16e2a2/content/en/examples/ShellCircle/circle.tcl). Runner: [shell.py](../scripts/example_gallery/shell.py).
+
+A cantilever strip, 20 long, 1 wide and 1 thick, is meshed with 20 corotational `ASDShellQ4` elements. A moment at the free end grows in 40 load steps. The moment M = 2πEI/L bends the strip into a closed ring. The script applies twice that, so the strip wraps around twice. The published script has no recorders. The runner adds one that records every node at every step, in both engines.
+
+| Response | OpenSees | Strut | Largest difference in the history |
+| --- | ---: | ---: | ---: |
+| Free-end rotation at full load | 12.5664 rad | 12.5664 rad | 6.24 × 10⁻¹¹ rad |
+| Largest nodal displacement | 24.3335 | 24.3335 | 2.78 × 10⁻¹⁰ |
+
+The end rotation reaches 4π. At M and at 2M the free end returns to the clamped edge, as the closed-form solution predicts. The dashed curves in the right panel are that solution, u/L = sin θ/θ − 1 and w/L = (1 − cos θ)/θ with θ = ML/EI.
+
+## Mega-tall building
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/examples/megatall-dark.png">
+  <img alt="Wireframe of the 606 m mega-tall building model and a bar chart of published analysis times: OpenSees 4.89 hours, Strut 17.8 minutes on one thread and 8.4 minutes on eight threads." src="images/examples/megatall.png">
+</picture>
+
+Source: the mega-tall building benchmark Model 1, [dynamiccpu.tcl](../tests/fixtures/opensees/OpenSeesExamples/MegaTallBuildingBenchmark/Model1/dynamiccpu.tcl). The model has 27,220 nodes, 50,350 elements and 162,624 free DOFs.
+
+This example was not rerun here. A full OpenSees run takes hours. The times are from [`megatall_model1_510steps`](benchmark-opensees-examples.md#megatall_model1_510steps): 10 gravity and 500 earthquake steps, analysis time only, recorders removed, one run per configuration, Strut revision `86cfbe4`. OpenSees took 17,620.5 s. Strut took 1,066.1 s on one thread and 502.3 s on eight threads. The agreement check is in [Do the large models match OpenSees?](../benchmark/README.md#do-the-large-models-match-opensees). In a 30-step run at a tight tolerance, the worst story-displacement, drift and reaction difference is 4 × 10⁻⁶ of the peak.
+
+## Runtime
+
+Each time is the median of three runs after one warmup, with the range in brackets. The clock covers process launch, Tcl interpretation, analysis and recorder output. Each engine uses one CPU thread. Fixture preparation, compilation and plotting are not timed. The runs used OpenSees 3.8.0 and Strut at `02498094` on a Ryzen 7 9800X3D under Linux.
+
+| Model | OpenSees (s) | Strut (s) |
 | --- | ---: | ---: |
-| Steel frame, full transient | 2.427 [2.418–2.455] | 1.017 [1.009–1.038] |
-| Pile, full static ramp | 0.302 [0.299–0.303] | 0.159 [0.158–0.160] |
-| RW2 wall, full cyclic protocol | 14.438 [14.383–14.508] | 19.989 [19.747–20.047] |
+| Steel frame, full record | 2.450 [2.449–2.455] | 1.038 [1.033–1.040] |
+| Pile, full load ramp | 0.300 [0.299–0.301] | 0.158 [0.158–0.159] |
+| RW2 wall, full cyclic protocol | 15.089 [14.353–18.350] | 19.873 [19.793–19.900] |
+| 3D RC frame, 400 steps | 44.546 [43.852–46.690] | 7.043 [6.862–7.103] |
+| Consolidation, 800 steps | 0.652 [0.652–0.657] | 0.276 [0.275–0.277] |
+| Shell strip, 40 steps | 0.147 [0.147–0.147] | 0.061 [0.061–0.061] |
 
-Strut finished the frame and pile sooner. OpenSees finished the full cyclic wall about 5.55 s sooner. The frame and pile keep their fixture recorders enabled. The wall retains two recorder commands for the global responses compared here. The host reported foreground activity during the frame and pile benchmark batch. These are observed workstation timings; the commands below let you repeat them on your hardware.
+Strut was faster on five models. OpenSees was faster on the RW2 wall, by 4.8 s. The frame, pile and consolidation keep their fixture recorders and were timed with `run_benchmarks.py --e2e`. The wall, 3D frame and shell record only the responses plotted here and were timed by their runners. Other jobs were running on the workstation during the measurements.
 
-## Reproduce the comparisons
+## Reproduce
 
-From the repository root on Linux, install the pinned reference binary and inputs, then build Strut. The commands below use one CPU thread per engine.
+From the repository root on Linux:
 
 ```sh
 uv sync --locked --managed-python
@@ -81,13 +171,16 @@ export STRUT_THREADS=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 OPENBLAS_CORETYP
 
 frame=opensees_example_mrf_dynamic_concentrated
 pile=opensees_example_laterally_loaded_pile_foundation
-for model in "$frame" "$pile"; do
+soil=opensees_example_one_dimensional_consolidation
+for model in "$frame" "$pile" "$soil"; do
     STRUT_REFRESH_REFERENCE=1 uv run scripts/run_case.py "tests/validation/$model/direct_tcl_case.json"
 done
-uv run scripts/example_gallery/wall.py --warmup 1 --repeat 3
+for runner in wall frame3d shell; do
+    uv run "scripts/example_gallery/$runner.py" --warmup 1 --repeat 3
+done
 uv run scripts/plot_engine_examples.py
 uv run scripts/run_benchmarks.py --engine both --e2e --cases "$frame" --cases "$pile" \
-    --warmup 1 --repeat 3 --output-root build/gallery-times
+    --cases "$soil" --warmup 1 --repeat 3 --output-root build/gallery-times
 ```
 
-The parity runner checks the frame and pile recorder histories before returning. The wall runner verifies completion and row counts and writes the two full-resolution displacement and shear histories under `build/example-gallery/rw2`. The plotting script prints the peak magnitudes and maximum pointwise differences used above. [Plot generation](../scripts/plot_engine_examples.py) · [Benchmark methodology](../benchmark/README.md)
+`run_case.py` checks the frame, pile and consolidation histories against tolerance. The runners in `scripts/example_gallery/` check completion and row counts, time both engines, and save the histories under `build/example-gallery/`. The plotting script writes every figure in light and dark versions, plus the README teasers, and prints the statistics quoted above. The first plot also builds the mega-tall geometry, which needs the compiled solver.
