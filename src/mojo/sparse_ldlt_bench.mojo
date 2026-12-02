@@ -453,6 +453,7 @@ struct _SparseTiming(ImplicitlyCopyable):
     var solve_ms: Float64
     var residual: Float64
     var tree: _PanelTreeShape
+    var solution_fingerprint: UInt64
 
 
 def _time_sparse(
@@ -494,6 +495,11 @@ def _time_sparse(
     var residual = relative_residual(matrix, x, rhs)
     if not (residual <= 1.0e-10):
         raise Error("sparse LDLT residual too large for " + name + ": " + String(residual))
+    # Fingerprint the raw solution words outside the timing loop.
+    var bits = x.unsafe_ptr().unsafe_bitcast[UInt64]()
+    var fingerprint = UInt64(14695981039346656037)
+    for i in range(matrix.n):
+        fingerprint = (fingerprint ^ bits[unsafe_offset=i]) * UInt64(1099511628211)
     return _SparseTiming(
         solver.factor_nnz(),
         solver.supernode_count(),
@@ -505,6 +511,7 @@ def _time_sparse(
         Float64(solve_ns) * 1.0e-6,
         residual,
         _panel_tree_shape(solver),
+        fingerprint,
     )
 
 
@@ -658,16 +665,33 @@ def _run_ordering(
         )
         return
     print(
-        "case,ordering,threads,n,nnz(A),nnz(L),supernodes,max_panel,max_front,flops,tree_height,tree_leaves,tree_roots,analyze_ms,factor_ms,solve_ms,gflops,residual"
+        "case,ordering,threads,n,nnz(A),nnz(L),supernodes,max_panel,max_front,flops,tree_height,tree_leaves,tree_roots,analyze_ms,factor_ms,solve_ms,gflops,residual,solution_fingerprint"
     )
     for scaled in [False, True]:
         if scaled:
             _set_pattern_values(matrix, True)
         var name = "pattern-scaled" if scaled else "pattern"
+        var reference = List[Float64]()
         for threads in [1, 2, 4, 8]:
             if threads_filter != 0 and threads_filter != threads:
                 continue
             var timing = _time_sparse(name, matrix, rhs, x, kind, threads, [], dense_multiplier)
+            if threads_filter == 0:
+                if threads == 1:
+                    reference = x.copy()
+                else:
+                    var expected = reference.unsafe_ptr().unsafe_bitcast[UInt64]()
+                    var actual = x.unsafe_ptr().unsafe_bitcast[UInt64]()
+                    for i in range(matrix.n):
+                        if expected[unsafe_offset=i] != actual[unsafe_offset=i]:
+                            raise Error(
+                                name
+                                + " solution differs at equation "
+                                + String(i)
+                                + " with "
+                                + String(threads)
+                                + " threads"
+                            )
             print(
                 name,
                 method,
@@ -687,6 +711,7 @@ def _run_ordering(
                 timing.solve_ms,
                 Float64(timing.flops) * 1.0e-6 / timing.factor_ms,
                 timing.residual,
+                timing.solution_fingerprint,
                 sep=",",
             )
 

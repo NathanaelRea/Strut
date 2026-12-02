@@ -1866,6 +1866,8 @@ struct _NumericPanels(ImplicitlyCopyable):
                 min(update.split, row_end) - first,
                 row_begin - first,
                 row_end - first,
+                update.split - first,
+                limit - first,
                 local,
                 mapped,
                 runs,
@@ -1880,6 +1882,8 @@ struct _NumericPanels(ImplicitlyCopyable):
         overlap: Int,
         row_begin: Int,
         row_end: Int,
+        full_overlap: Int,
+        full_height: Int,
         local: Pointer[Int, MutUntrackedOrigin],
         mapped: Pointer[Int, MutUntrackedOrigin],
         runs: Pointer[Int, MutUntrackedOrigin],
@@ -1892,7 +1896,9 @@ struct _NumericPanels(ImplicitlyCopyable):
         var end = self.panels[unsafe_offset=source + 1]
         var external = end + first - self.row_ptr[unsafe_offset=source]
         var rank = end - start
-        if rank >= 6 and overlap >= _TILE_COLS and row_end - row_begin >= 48:
+        # Choose the kernel for the full update. A worker can own a thin
+        # slice of a large update and still benefit from the packed microtiles.
+        if rank >= 6 and full_overlap >= _TILE_COLS and full_height >= 48:
             for p in range(row_begin, row_end):
                 mapped[unsafe_offset=p] = local[unsafe_offset=Int(rows[unsafe_offset=first + p])]
             _blocked_update[True](
