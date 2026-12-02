@@ -853,8 +853,8 @@ def _nested_symbolic(graph: _Graph, amd_order: List[Int]) -> _SymbolicOrder:
     return _SymbolicOrder(graph, SparseOrdering.NestedDissection, order)
 
 
-def _multilevel_symbolic(graph: _Graph) -> _SymbolicOrder:
-    var partition = nested_dissection_regions(graph.ptr, graph.rows)
+def _multilevel_symbolic[legacy: Bool = False](graph: _Graph) -> _SymbolicOrder:
+    var partition = nested_dissection_regions[legacy](graph.ptr, graph.rows)
     var order = _amd[True](graph, 64, partition[0], partition[1])
     return _SymbolicOrder(graph, SparseOrdering.MultilevelDissection, order)
 
@@ -919,15 +919,24 @@ def _choose_symbolic(
         and len(graph.ptr) - 1 >= 8192
         and symbolic.flops >= 50_000_000
     ):
-        # Degree outliers can spoil the breadth-first layers. Try the
-        # multilevel cut first on those graphs to avoid two ND analyses.
+        var required_flops = symbolic.flops - (symbolic.flops // 100 * 15)
+        # Reproduce the existing Auto choice before comparing the new cut.
+        # For hubs this can be the old multilevel cut instead of the BFS cut.
         if has_hubs:
-            var multilevel = _multilevel_symbolic(graph)
-            if _reduces_factor_work(symbolic, multilevel):
-                return multilevel^
-        var nd = _nested_symbolic(graph, symbolic.order)
-        if _reduces_factor_work(symbolic, nd):
-            symbolic = nd^
+            var previous = _multilevel_symbolic[True](graph)
+            if _reduces_factor_work(symbolic, previous):
+                symbolic = previous^
+        if symbolic.kind == SparseOrdering.AMD:
+            var nd = _nested_symbolic(graph, symbolic.order)
+            if _reduces_factor_work(symbolic, nd):
+                symbolic = nd^
+        var multilevel = _multilevel_symbolic(graph)
+        if (
+            multilevel.nnz <= symbolic.nnz
+            and multilevel.flops <= required_flops
+            and multilevel.flops < symbolic.flops
+        ):
+            symbolic = multilevel^
     return symbolic^
 
 

@@ -204,6 +204,114 @@ def _refine(graph: _Graph, mut side: List[Int], total: Int) -> Int:
     return total - size[0] - size[1]
 
 
+def _fm_pass(graph: _Graph, mut side: List[Int], total: Int, dest: Int) -> Bool:
+    # Sweep the boundary toward one interior. A vertex can be promoted and
+    # then moved across the separator, but cannot cross back in this pass.
+    var n = len(side)
+    var other = 1 - dest
+    var size = _ints(3)
+    var max_weight = 0
+    var max_cost = 0
+    for i in range(n):
+        size[side[i]] += graph.weight[i]
+        max_weight = max(max_weight, graph.weight[i])
+        var cost = 0
+        for p in range(graph.ptr[i], graph.ptr[i + 1]):
+            cost += graph.weight[Int(graph.rows[p])]
+        max_cost = max(max_cost, cost)
+    var buckets = _ints(max_cost + max_weight + 1, -1)
+    var next = _ints(n, -1)
+    var previous = _ints(n, -1)
+    var gain = _ints(n)
+    var top = 0
+    for i in range(n):
+        if side[i] == 2:
+            var key = max_cost + graph.weight[i]
+            for p in range(graph.ptr[i], graph.ptr[i + 1]):
+                var j = Int(graph.rows[p])
+                if side[j] == other:
+                    key -= graph.weight[j]
+            gain[i] = key
+            var head = buckets[key]
+            next[i] = head
+            if head >= 0:
+                previous[head] = i
+            buckets[key] = i
+            top = max(top, key)
+    var limit = max(size[dest], total * 3 // 5)
+    var initial = size[2]
+    var best = initial
+    var best_prefix = 0
+    var journal = List[Int]()
+    var since_best = 0
+    while top >= 0 and since_best < 128:
+        var i = buckets[top]
+        if i < 0:
+            top -= 1
+            continue
+        buckets[top] = next[i]
+        if next[i] >= 0:
+            previous[next[i]] = -1
+        if size[dest] + graph.weight[i] > limit:
+            # The destination only grows, so this vertex cannot move later.
+            gain[i] = -1
+            continue
+        side[i] = dest
+        size[dest] += graph.weight[i]
+        size[2] -= top - max_cost
+        journal.append(i)
+        for p in range(graph.ptr[i], graph.ptr[i + 1]):
+            var j = Int(graph.rows[p])
+            if side[j] != other:
+                continue
+            side[j] = 2
+            journal.append(~j)
+            var key = max_cost + graph.weight[j]
+            for q in range(graph.ptr[j], graph.ptr[j + 1]):
+                var k = Int(graph.rows[q])
+                if side[k] == other:
+                    key -= graph.weight[k]
+                elif k != j and side[k] == 2 and gain[k] >= 0:
+                    var old = gain[k]
+                    var before = previous[k]
+                    var after = next[k]
+                    if before < 0:
+                        buckets[old] = after
+                    else:
+                        next[before] = after
+                    if after >= 0:
+                        previous[after] = before
+                    var updated = old + graph.weight[j]
+                    gain[k] = updated
+                    var head = buckets[updated]
+                    previous[k] = -1
+                    next[k] = head
+                    if head >= 0:
+                        previous[head] = k
+                    buckets[updated] = k
+                    top = max(top, updated)
+            gain[j] = key
+            var head = buckets[key]
+            previous[j] = -1
+            next[j] = head
+            if head >= 0:
+                previous[head] = j
+            buckets[key] = j
+            top = max(top, key)
+        since_best += 1
+        if size[2] < best:
+            best = size[2]
+            best_prefix = len(journal)
+            since_best = 0
+    for p in range(len(journal) - 1, best_prefix - 1, -1):
+        var j = journal[p]
+        if j < 0:
+            side[~j] = other
+        else:
+            side[j] = 2
+    return best < initial
+
+
 def _bisect(graph: _Graph, total: Int) -> List[Int]:
     var n = len(graph.weight)
     var best = _ints(n, 2)
@@ -256,9 +364,64 @@ def _bisect(graph: _Graph, total: Int) -> List[Int]:
     return best^
 
 
-def _multilevel(graph: _Graph, total: Int) -> List[Int]:
+def _layer_cut(
+    graph: _Graph, total: Int, mut best: List[Int], best_cost: Int, trials: Int
+) -> List[Int]:
+    # Try actual BFS layers as well as the projected multilevel separator.
     var n = len(graph.weight)
-    if n <= 1000:
+    var cost = best_cost
+    var minimum = total * 2 // 5
+    var distance = _ints(n)
+    var queue = List[Int](capacity=n)
+    var seed = 0
+    for trial in range(trials):
+        for i in range(n):
+            distance[i] = -1
+        queue.clear()
+        queue.append(seed)
+        distance[seed] = 0
+        var head = 0
+        var left = 0
+        var level = 0
+        var level_end = 1
+        var cutoff = -1
+        var lightest = cost
+        while head < len(queue):
+            var weight = 0
+            while head < level_end:
+                var i = queue[head]
+                head += 1
+                weight += graph.weight[i]
+                for p in range(graph.ptr[i], graph.ptr[i + 1]):
+                    var j = Int(graph.rows[p])
+                    if distance[j] < 0:
+                        distance[j] = level + 1
+                        queue.append(j)
+            if min(left, total - left - weight) >= minimum and weight < lightest:
+                cutoff = level
+                lightest = weight
+            left += weight
+            level += 1
+            level_end = len(queue)
+        if cutoff >= 0 or (left >= total * 2 // 5 and left <= total * 3 // 5):
+            var side = _ints(n, 1)
+            for i in range(n):
+                if distance[i] >= 0:
+                    if cutoff < 0 or distance[i] < cutoff:
+                        side[i] = 0
+                    elif distance[i] == cutoff:
+                        side[i] = 2
+            var refined = _refine(graph, side, total)
+            if refined < cost:
+                best = side^
+                cost = refined
+        seed = queue[len(queue) - 1] if trial % 2 == 0 else Int(_mix(trial) % UInt64(n))
+    return best.copy()
+
+
+def _multilevel[legacy: Bool](graph: _Graph, total: Int) -> List[Int]:
+    var n = len(graph.weight)
+    if n <= (1000 if legacy else 160):
         return _bisect(graph, total)
     var matching = _match(graph, max(2, total // 40))
     if matching[1] * 5 >= n * 4:
@@ -266,25 +429,47 @@ def _multilevel(graph: _Graph, total: Int) -> List[Int]:
     var coarse = _contract(
         graph.ptr, graph.rows, graph.weight, graph.edges, matching[0], matching[1]
     )
-    var cut = _multilevel(coarse, total)
+    var cut = _multilevel[legacy](coarse, total)
     var side = _ints(n)
     for i in range(n):
         side[i] = cut[matching[0][i]]
-    _ = _refine(graph, side, total)
+    comptime if not legacy:
+        _ = _fm_pass(graph, side, total, 0)
+        _ = _fm_pass(graph, side, total, 1)
+    var cost = _refine(graph, side, total)
+    comptime if not legacy:
+        if n < 1024:
+            return _layer_cut(graph, total, side, cost, 4)
     return side^
 
 
-def _partition(graph: _Graph, vertices: List[Int], mut regions: List[Int], mut region: Int):
+def _partition[
+    legacy: Bool
+](
+    graph: _Graph,
+    vertices: List[Int],
+    mut regions: List[Int],
+    mut parents: List[Int],
+    mut starts: List[Int],
+):
     var n = len(vertices)
-    if n >= 1024:
+    var start = len(parents)
+    if n >= (1024 if legacy else 128):
         var total = 0
         for i in range(n):
             total += graph.weight[i]
-        var side = _multilevel(graph, total)
+        var side = _multilevel[legacy](graph, total)
+        comptime if not legacy:
+            var cost = 0
+            for i in range(n):
+                if side[i] == 2:
+                    cost += graph.weight[i]
+            side = _layer_cut(graph, total, side, cost, 4)
         var size = _ints(3)
         for i in range(n):
             size[side[i]] += 1
         if min(size[0], size[1]) > 0:
+            var children = List[Int](capacity=2)
             for part in range(2):
                 var labels = _ints(n, -1)
                 var interior = List[Int](capacity=size[part])
@@ -295,22 +480,29 @@ def _partition(graph: _Graph, vertices: List[Int], mut regions: List[Int], mut r
                 var child = _contract(
                     graph.ptr, graph.rows, graph.weight, graph.edges, labels, len(interior)
                 )
-                _partition(child, interior, regions, region)
+                _partition[legacy](child, interior, regions, parents, starts)
+                children.append(len(parents) - 1)
+            var region = len(parents)
+            for child in children:
+                parents[child] = region
             for i in range(n):
                 if side[i] == 2:
                     regions[vertices[i]] = region
-            region += 1
+            parents.append(-1)
+            starts.append(start)
             return
     for i in range(n):
-        regions[vertices[i]] = region
-    region += 1
+        regions[vertices[i]] = start
+    parents.append(-1)
+    starts.append(start)
 
 
-def nested_dissection_regions(ptr: List[Int], rows: List[Int32]) -> Tuple[List[Int], List[Int]]:
+def nested_dissection_regions[
+    legacy: Bool = False
+](ptr: List[Int], rows: List[Int32]) -> Tuple[List[Int], List[Int]]:
     var n = len(ptr) - 1
-    # Defer the highest-degree hubs to a common root separator, so matching
-    # and growing parts work on the underlying mesh.
-    var limit = max(64, 32 * (len(rows) // max(1, n)))
+    # Keep high-degree hubs out of matching and breadth-first walks.
+    var limit = max(64, (32 if legacy else 8) * (len(rows) // max(1, n)))
     var compressed = _compress(ptr, rows, limit)
     var count = compressed[1]
     var graph = _contract(ptr, rows, [], [], compressed[0], count)
@@ -318,13 +510,28 @@ def nested_dissection_regions(ptr: List[Int], rows: List[Int32]) -> Tuple[List[I
     for i in range(count):
         vertices[i] = i
     var groups = _ints(count)
-    var top = 0
-    _partition(graph, vertices, groups, top)
+    var parents = List[Int]()
+    var starts = List[Int]()
+    _partition[legacy](graph, vertices, groups, parents, starts)
+    var top = len(parents)
     var offsets = _ints(top + 1)
     var regions = _ints(n, top)
     for i in range(n):
         if compressed[0][i] >= 0:
             regions[i] = groups[compressed[0][i]]
+        elif not legacy:
+            # Place the hub at the lowest region containing its mesh neighbors.
+            var first = top
+            var last = -1
+            for p in range(ptr[i], ptr[i + 1]):
+                var j = compressed[0][Int(rows[p])]
+                if j >= 0:
+                    first = min(first, groups[j])
+                    last = max(last, groups[j])
+            if last >= 0:
+                while starts[last] > first:
+                    last = parents[last]
+                regions[i] = last
         offsets[regions[i]] += 1
     var position = 0
     for j in range(len(offsets)):
