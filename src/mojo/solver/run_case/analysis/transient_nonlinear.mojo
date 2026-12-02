@@ -17,14 +17,13 @@ from solver.run_case.analysis.wall3d_rayleigh import (
     replace_wall3d_rayleigh,
 )
 from solver.run_case.nonlinear_acceleration import (
-    AccelerationOptions,
     apply_tangent_weights,
     is_accelerated_newton,
     is_weighted_newton,
     NewtonTangent,
     SecantHistory,
 )
-from solver.run_case.nonlinear_line_search import LineSearch, LineSearchKind, LineSearchOptions
+from solver.run_case.nonlinear_line_search import LineSearch
 from elements.shell_asd_transform import asd_corotational_response
 from elements.shell4 import SHELL4_DOFS, SHELL4_MATRIX_SIZE, SHELL4_SCRATCH_SIZE
 from solver.assembly.stiffness_internal_surface import _ShellComputeData
@@ -32,10 +31,8 @@ from solver.parallel import unsafe_untrack
 from std.collections import Array
 from solver.run_case.session import SessionProgress
 from solver.run_case.nonlinear_convergence import (
-    ConvergenceTestOptions,
     ConvergenceTestState,
     line_search_required,
-    nonlinear_test_mode,
     test_needs_updated_residual,
 )
 from elements.shell_mass import ShellMass
@@ -142,15 +139,15 @@ from solver.run_case.input_types import (
     PrescribedPressureInput,
 )
 from solver.run_case.load_state import StageLoads
-from solver.run_case.nonlinear_krylov_qr import krylov_apply_qr_acceleration
 from solver.run_case.nonlinear_bfgs import BFGSHistory, bfgs_update_count, is_bfgs
+from solver.run_case.nonlinear_broyden import BroydenHistory, default_broyden_count
+from solver.run_case.nonlinear_solver_chain import resolve_solver_chain
 from solver.run_case.nonlinear_krylov import (
     default_krylov_max_dim,
-    krylov_apply_acceleration,
+    KrylovHistory,
 )
 from solver.run_case.helpers import (
     _copy_nonlinear_vector,
-    _KrylovHistory,
     _collapse_vector_by_mpc,
     _collapse_vector_by_mpc_reusing,
     _collapse_vector_by_mpc_into,
@@ -241,50 +238,6 @@ def _has_zero_length_dampers(elements: List[ElementInput]) -> Bool:
         if elem.type_tag == ElementTypeTag.ZeroLength and elem.damping_tag >= 0:
             return True
     return False
-
-
-@always_inline
-def _default_broyden_count(count: Int) -> Int:
-    if count < 1:
-        return 10
-    return count
-
-
-def _copy_vector(src: List[Float64], count: Int) -> List[Float64]:
-    var dst: List[Float64] = []
-    dst.resize(count, 0.0)
-    for i in range(count):
-        dst[i] = src[i]
-    return dst^
-
-
-def _broyden_update_direction(
-    mut du: List[Float64],
-    history_s: List[List[Float64]],
-    history_z: List[List[Float64]],
-    mut current_z: List[Float64],
-    count: Int,
-):
-    var eps = 1.0e-16
-    for i in range(count):
-        var p = -dot_float64_contiguous(history_s[i], history_z[i], len(du))
-        if abs(p) < eps:
-            break
-        var scale = (1.0 / p) * dot_float64_contiguous(history_s[i], current_z, len(du))
-        for j in range(len(du)):
-            current_z[j] += (history_s[i][j] + history_z[i][j]) * scale
-    for i in range(count):
-        var p = -dot_float64_contiguous(history_s[i], history_z[i], len(du))
-        if abs(p) < eps:
-            return
-        var scale = (1.0 / p) * dot_float64_contiguous(history_s[i], du, len(du))
-        for j in range(len(du)):
-            du[j] += (history_s[i][j] + history_z[i][j]) * scale
-    var current_p = -dot_float64_contiguous(history_s[count], current_z, len(du))
-    if abs(current_p) >= eps:
-        var scale = (1.0 / current_p) * dot_float64_contiguous(history_s[count], du, len(du))
-        for j in range(len(du)):
-            du[j] += (history_s[count][j] + current_z[j]) * scale
 
 
 def _transient_residual(
@@ -878,200 +831,6 @@ def _update_post_step_newmark_simd(
     )
 
 
-def _transient_nonlinear_algorithm_mode(
-    algorithm_tag: Int, algorithm: String, label: String
-) -> Int:
-    if algorithm_tag == AnalysisAlgorithmTag.Newton or algorithm == "Linear":
-        return NonlinearAlgorithmMode.Newton
-    if algorithm_tag == AnalysisAlgorithmTag.ModifiedNewton:
-        return NonlinearAlgorithmMode.ModifiedNewton
-    if (
-        algorithm_tag == AnalysisAlgorithmTag.ModifiedNewtonInitial
-        or algorithm_tag == AnalysisAlgorithmTag.BFGSInitial
-    ):
-        return NonlinearAlgorithmMode.ModifiedNewtonInitial
-    if (
-        algorithm_tag == AnalysisAlgorithmTag.Broyden
-        or is_bfgs(algorithm_tag)
-        or algorithm_tag == AnalysisAlgorithmTag.NewtonLineSearch
-        or algorithm_tag == AnalysisAlgorithmTag.KrylovNewton
-        or is_accelerated_newton(algorithm_tag)
-        or is_weighted_newton(algorithm_tag)
-    ):
-        # These algorithms still use Newton tangents, but add their own
-        # per-iteration correction logic below.
-        return NonlinearAlgorithmMode.Newton
-    abort("unsupported " + label + " algorithm: " + algorithm)
-
-
-def _append_transient_solver_attempt(
-    algorithm: String,
-    algorithm_tag: Int,
-    broyden_count: Int,
-    line_search_options: LineSearchOptions,
-    acceleration_options: AccelerationOptions,
-    krylov_max_dim: Int,
-    test_type: String,
-    test_type_tag: Int,
-    test_options: ConvergenceTestOptions,
-    max_iters: Int,
-    tol: Float64,
-    label: String,
-    mut retry_algorithm_tags: List[Int],
-    mut retry_algorithm_modes: List[Int],
-    mut retry_test_modes: List[Int],
-    mut retry_test_optionss: List[ConvergenceTestOptions],
-    mut retry_max_iters: List[Int],
-    mut retry_tols: List[Float64],
-    mut retry_broyden_counts: List[Int],
-    mut retry_line_search_options: List[LineSearchOptions],
-    mut retry_acceleration_options: List[AccelerationOptions],
-    mut retry_krylov_max_dims: List[Int],
-):
-    if algorithm.byte_length() == 0:
-        return
-    retry_algorithm_tags.append(algorithm_tag)
-    retry_algorithm_modes.append(
-        _transient_nonlinear_algorithm_mode(algorithm_tag, algorithm, label)
-    )
-    retry_test_modes.append(nonlinear_test_mode(test_type_tag, test_type, label))
-    retry_test_optionss.append(test_options)
-    if max_iters < 1:
-        abort(label + "_max_iters must be >= 1")
-    retry_max_iters.append(max_iters)
-    retry_tols.append(tol)
-    retry_broyden_counts.append(broyden_count)
-    retry_line_search_options.append(line_search_options)
-    retry_acceleration_options.append(acceleration_options)
-    retry_krylov_max_dims.append(krylov_max_dim)
-
-
-def _append_transient_solver_attempt_from_input(
-    attempt: SolverAttemptInput,
-    label: String,
-    mut retry_algorithm_tags: List[Int],
-    mut retry_algorithm_modes: List[Int],
-    mut retry_test_modes: List[Int],
-    mut retry_test_optionss: List[ConvergenceTestOptions],
-    mut retry_max_iters: List[Int],
-    mut retry_tols: List[Float64],
-    mut retry_broyden_counts: List[Int],
-    mut retry_line_search_options: List[LineSearchOptions],
-    mut retry_acceleration_options: List[AccelerationOptions],
-    mut retry_krylov_max_dims: List[Int],
-):
-    _append_transient_solver_attempt(
-        attempt.algorithm,
-        attempt.algorithm_tag,
-        attempt.broyden_count,
-        attempt.line_search,
-        attempt.acceleration,
-        attempt.krylov_max_dim,
-        attempt.test_type,
-        attempt.test_type_tag,
-        attempt.test_options,
-        attempt.max_iters,
-        attempt.tol,
-        label,
-        retry_algorithm_tags,
-        retry_algorithm_modes,
-        retry_test_modes,
-        retry_test_optionss,
-        retry_max_iters,
-        retry_tols,
-        retry_broyden_counts,
-        retry_line_search_options,
-        retry_acceleration_options,
-        retry_krylov_max_dims,
-    )
-
-
-def _collect_transient_solver_chain(
-    analysis: AnalysisInput,
-    analysis_solver_chain_pool: List[SolverAttemptInput],
-    mut retry_algorithm_tags: List[Int],
-    mut retry_algorithm_modes: List[Int],
-    mut retry_test_modes: List[Int],
-    mut retry_test_optionss: List[ConvergenceTestOptions],
-    mut retry_max_iters: List[Int],
-    mut retry_tols: List[Float64],
-    mut retry_broyden_counts: List[Int],
-    mut retry_line_search_options: List[LineSearchOptions],
-    mut retry_acceleration_options: List[AccelerationOptions],
-    mut retry_krylov_max_dims: List[Int],
-):
-    for i in range(analysis.solver_chain_count):
-        _append_transient_solver_attempt_from_input(
-            analysis_solver_chain_pool[analysis.solver_chain_offset + i],
-            "transient_nonlinear solver_chain",
-            retry_algorithm_tags,
-            retry_algorithm_modes,
-            retry_test_modes,
-            retry_test_optionss,
-            retry_max_iters,
-            retry_tols,
-            retry_broyden_counts,
-            retry_line_search_options,
-            retry_acceleration_options,
-            retry_krylov_max_dims,
-        )
-    if len(retry_algorithm_modes) == 0:
-        _append_transient_solver_attempt(
-            analysis.algorithm,
-            analysis.algorithm_tag,
-            0,
-            LineSearchOptions(LineSearchKind.InitialInterpolated, 0.8, 10, 0.1, 10.0, 1),
-            AccelerationOptions(),
-            0,
-            analysis.test_type,
-            analysis.test_type_tag,
-            analysis.test_options,
-            analysis.max_iters,
-            analysis.tol,
-            "transient_nonlinear primary",
-            retry_algorithm_tags,
-            retry_algorithm_modes,
-            retry_test_modes,
-            retry_test_optionss,
-            retry_max_iters,
-            retry_tols,
-            retry_broyden_counts,
-            retry_line_search_options,
-            retry_acceleration_options,
-            retry_krylov_max_dims,
-        )
-    if analysis.has_solver_chain_override or len(retry_algorithm_modes) != 1:
-        return
-    if retry_algorithm_modes[0] == NonlinearAlgorithmMode.Newton or is_bfgs(
-        retry_algorithm_tags[0]
-    ):
-        return
-    _append_transient_solver_attempt(
-        "Newton",
-        AnalysisAlgorithmTag.Newton,
-        0,
-        LineSearchOptions(LineSearchKind.InitialInterpolated, 0.8, 10, 0.1, 10.0, 1),
-        AccelerationOptions(),
-        0,
-        analysis.test_type,
-        analysis.test_type_tag,
-        analysis.test_options,
-        retry_max_iters[0],
-        retry_tols[0],
-        "transient_nonlinear auto_fallback",
-        retry_algorithm_tags,
-        retry_algorithm_modes,
-        retry_test_modes,
-        retry_test_optionss,
-        retry_max_iters,
-        retry_tols,
-        retry_broyden_counts,
-        retry_line_search_options,
-        retry_acceleration_options,
-        retry_krylov_max_dims,
-    )
-
-
 def _assemble_link_filter_pair(
     assembly_model: AssemblyModel,
     mut assembly_state: AssemblyState,
@@ -1256,43 +1015,18 @@ def run_transient_nonlinear(
         abort("transient_nonlinear requires dt > 0")
     loads.validate_transient()
 
-    var retry_algorithm_tags: List[Int] = []
-    var retry_algorithm_modes: List[Int] = []
-    var retry_test_modes: List[Int] = []
-    var retry_test_optionss: List[ConvergenceTestOptions] = []
-    var retry_max_iters: List[Int] = []
-    var retry_tols: List[Float64] = []
-    var retry_broyden_counts: List[Int] = []
-    var retry_line_search_options: List[LineSearchOptions] = []
-    var retry_acceleration_options: List[AccelerationOptions] = []
-    var retry_krylov_max_dims: List[Int] = []
-    _collect_transient_solver_chain(
-        analysis,
-        analysis_solver_chain_pool,
-        retry_algorithm_tags,
-        retry_algorithm_modes,
-        retry_test_modes,
-        retry_test_optionss,
-        retry_max_iters,
-        retry_tols,
-        retry_broyden_counts,
-        retry_line_search_options,
-        retry_acceleration_options,
-        retry_krylov_max_dims,
-    )
-    if len(retry_algorithm_modes) == 0:
-        abort("transient_nonlinear solver_chain must contain at least one attempt")
-    var retry_attempt_count = len(retry_algorithm_modes)
+    var attempts = resolve_solver_chain(analysis, analysis_solver_chain_pool, True)
+    var retry_attempt_count = len(attempts)
     var express_tangent_formed: List[Bool] = []
     express_tangent_formed.resize(retry_attempt_count, False)
-    var primary_algorithm_tag = retry_algorithm_tags[0]
-    var primary_algorithm_mode = retry_algorithm_modes[0]
-    var primary_test_mode = retry_test_modes[0]
-    var max_iters = retry_max_iters[0]
-    var tol = retry_tols[0]
-    var primary_broyden_count = retry_broyden_counts[0]
-    var primary_line_search = retry_line_search_options[0]
-    var primary_krylov_max_dim = default_krylov_max_dim(retry_krylov_max_dims[0])
+    var primary_algorithm_tag = attempts[0].algorithm_tag
+    var primary_algorithm_mode = attempts[0].algorithm_mode
+    var primary_test_mode = attempts[0].test_mode
+    var max_iters = attempts[0].max_iters
+    var tol = attempts[0].tol
+    var primary_broyden_count = attempts[0].broyden_count
+    var primary_line_search = attempts[0].line_search
+    var primary_krylov_max_dim = default_krylov_max_dim(attempts[0].krylov_max_dim)
 
     var standard_newmark = uses_default_newmark(analysis)
     var one_correction = not standard_newmark and (
@@ -1507,8 +1241,8 @@ def run_transient_nonlinear(
     var secant_mass: List[Float64] = []
     for i in range(retry_attempt_count):
         if (
-            retry_algorithm_tags[i] == AnalysisAlgorithmTag.BFGSSecant
-            or retry_acceleration_options[i].increment == NewtonTangent.NoTangent
+            attempts[i].algorithm_tag == AnalysisAlgorithmTag.BFGSSecant
+            or attempts[i].acceleration.increment == NewtonTangent.NoTangent
         ):
             var nodal_mass: List[Float64] = []
             nodal_mass.resize(total_dofs, 0.0)
@@ -1759,8 +1493,8 @@ def run_transient_nonlinear(
         or has_modal_damping
     )
     var has_weighted_newton = False
-    for tag in retry_algorithm_tags:
-        if is_weighted_newton(tag):
+    for i in range(retry_attempt_count):
+        if is_weighted_newton(attempts[i].algorithm_tag):
             has_weighted_newton = True
             break
     var need_current_damp_tangent = (
@@ -1770,15 +1504,15 @@ def run_transient_nonlinear(
         or has_weighted_newton
     ) and rayleigh_beta_k != 0.0
     var need_acceleration_initial = False
-    for options in retry_acceleration_options:
-        if options.uses_initial():
+    for i in range(retry_attempt_count):
+        if attempts[i].acceleration.uses_initial():
             need_acceleration_initial = True
             break
     var acceleration_initial: List[Float64] = []
     var no_tangent_constraints: List[Float64] = []
     var need_initial_tangent = rayleigh_beta_k_init != 0.0 or is_kr_alpha
     for i in range(retry_attempt_count):
-        if retry_algorithm_modes[i] == NonlinearAlgorithmMode.ModifiedNewtonInitial:
+        if attempts[i].algorithm_mode == NonlinearAlgorithmMode.ModifiedNewtonInitial:
             need_initial_tangent = True
             break
     var need_initial_damp_tangent = need_link_rayleigh_filter and (
@@ -2125,15 +1859,8 @@ def run_transient_nonlinear(
     var predictor_v = List[Float64]()
     var predictor_a = List[Float64]()
     var t = analysis.start_time
-    var krylov_history = _KrylovHistory()
+    var krylov_history = KrylovHistory()
     var bfgs_history = BFGSHistory()
-    var krylov_normal_matrix_flat: List[Float64] = []
-    var krylov_normal_rhs: List[Float64] = []
-    var krylov_coeffs: List[Float64] = []
-    var krylov_factor_work: List[Float64] = []
-    var krylov_rhs_work: List[Float64] = []
-    var krylov_qr_columns: List[List[Float64]] = []
-    var krylov_qr_rhs: List[Float64] = []
     var linear_correction: List[Float64] = []
     var step_limit = steps
     var step = 0
@@ -2291,21 +2018,21 @@ def run_transient_nonlinear(
                     )
                 domain.restore_element_step_base(step_base)
                 domain.revert_fibers()
-                attempt_algorithm_tag = retry_algorithm_tags[attempt]
-                attempt_algorithm_mode = retry_algorithm_modes[attempt]
-                attempt_line_search = retry_line_search_options[attempt]
-                attempt_test_mode = retry_test_modes[attempt]
-                attempt_max_iters = retry_max_iters[attempt]
-                attempt_tol = retry_tols[attempt]
-                attempt_broyden_count = retry_broyden_counts[attempt]
-                attempt_krylov_max_dim = default_krylov_max_dim(retry_krylov_max_dims[attempt])
+                attempt_algorithm_tag = attempts[attempt].algorithm_tag
+                attempt_algorithm_mode = attempts[attempt].algorithm_mode
+                attempt_line_search = attempts[attempt].line_search
+                attempt_test_mode = attempts[attempt].test_mode
+                attempt_max_iters = attempts[attempt].max_iters
+                attempt_tol = attempts[attempt].tol
+                attempt_broyden_count = attempts[attempt].broyden_count
+                attempt_krylov_max_dim = default_krylov_max_dim(attempts[attempt].krylov_max_dim)
                 reaction_internal_current = False
                 reaction_probe_current = False
 
-            var test_options = retry_test_optionss[attempt]
+            var test_options = attempts[attempt].test_options
             var test_state = ConvergenceTestState()
             var accelerated = is_accelerated_newton(attempt_algorithm_tag)
-            var acceleration_options = retry_acceleration_options[attempt]
+            var acceleration_options = attempts[attempt].acceleration
             var express = attempt_algorithm_tag == AnalysisAlgorithmTag.ExpressNewton
             var reuse_express_tangent = (
                 express and acceleration_options.factor_once and express_tangent_formed[attempt]
@@ -2318,10 +2045,7 @@ def run_transient_nonlinear(
             var use_mass_tangent = attempt_algorithm_tag == AnalysisAlgorithmTag.BFGSSecant
             var k_eff_initialized = reuse_express_tangent
             var k_eff_factored = reuse_express_tangent
-            var broyden_history_s: List[List[Float64]] = []
-            var broyden_history_z: List[List[Float64]] = []
-            var broyden_prev_residual: List[Float64] = []
-            var has_broyden_prev_residual = False
+            var broyden_history = BroydenHistory()
             krylov_history.reset()
             if not standard_newmark:
                 if attempt > 0:
@@ -2337,7 +2061,7 @@ def run_transient_nonlinear(
             var bfgs_count = bfgs_update_count(attempt_broyden_count) if bfgs else 0
             if bfgs:
                 bfgs_history.reset_attempt()
-            var broyden_count = _default_broyden_count(attempt_broyden_count)
+            var broyden_count = default_broyden_count(attempt_broyden_count)
             var max_updates = (
                 acceleration_options.fixed_iterations if express else attempt_max_iters
                 * (1 + bfgs_count) if bfgs else attempt_max_iters
@@ -2434,7 +2158,7 @@ def run_transient_nonlinear(
                 elif attempt_algorithm_mode == NonlinearAlgorithmMode.Newton:
                     if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                         need_tangent_matrix = (
-                            not tangent_initialized or len(broyden_history_z) == broyden_count
+                            not tangent_initialized or broyden_history.updates == broyden_count
                         )
                     elif attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
                         need_tangent_matrix = (
@@ -2622,7 +2346,7 @@ def run_transient_nonlinear(
                     and iteration > 0
                     and not bfgs
                     and not express
-                    and (not broyden or len(broyden_history_z) > 0)
+                    and (not broyden or broyden_history.updates > 0)
                 ):
                     var test_result = test_state.residual_result(
                         test_options,
@@ -2725,54 +2449,23 @@ def run_transient_nonlinear(
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
                     _copy_nonlinear_vector(linear_correction, du_f, free_count)
                     if has_coupled_elements:
-                        krylov_apply_qr_acceleration(
-                            du_f,
-                            krylov_history.updates,
-                            krylov_history.directions,
-                            krylov_qr_columns,
-                            krylov_qr_rhs,
-                        )
+                        krylov_history.accelerate_qr(du_f)
                     else:
-                        _ = krylov_apply_acceleration(
-                            du_f,
-                            krylov_history.updates,
-                            krylov_history.directions,
-                            free_count,
-                            krylov_normal_matrix_flat,
-                            krylov_normal_rhs,
-                            krylov_coeffs,
-                            krylov_factor_work,
-                            krylov_rhs_work,
-                        )
+                        _ = krylov_history.accelerate(du_f, free_count)
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
                     if need_tangent_matrix:
-                        broyden_history_s = []
-                        broyden_history_z = []
-                        broyden_prev_residual = []
-                        has_broyden_prev_residual = False
-                    elif has_broyden_prev_residual and len(broyden_history_s) > len(
-                        broyden_history_z
-                    ):
-                        var delta_residual: List[Float64] = []
-                        delta_residual.resize(free_count, 0.0)
+                        broyden_history.begin_cycle()
+                    elif broyden_history.has_step:
+                        broyden_history.form_residual_difference(R_f, free_count)
                         for i in range(free_count):
-                            delta_residual[i] = R_f[i] - broyden_prev_residual[i]
-                        var current_z: List[Float64] = []
-                        current_z.resize(free_count, 0.0)
-                        for i in range(free_count):
-                            lu_rhs[i] = delta_residual[i]
-                        solve(backend, lu_rhs, current_z)
+                            lu_rhs[i] = broyden_history.residual_difference[i]
+                        solve(backend, lu_rhs, broyden_history.secant)
                         # Newmark::update leaves X at the auxiliary SOE
                         # solve for the residual difference.
-                        _copy_nonlinear_vector(linear_correction, current_z, free_count)
-                        _broyden_update_direction(
-                            du_f,
-                            broyden_history_s,
-                            broyden_history_z,
-                            current_z,
-                            len(broyden_history_z),
+                        _copy_nonlinear_vector(
+                            linear_correction, broyden_history.secant, free_count
                         )
-                        broyden_history_z.append(current_z^)
+                        broyden_history.update(du_f)
                 elif bfgs:
                     if need_tangent_matrix:
                         bfgs_history.begin_cycle()
@@ -2840,8 +2533,7 @@ def run_transient_nonlinear(
                     and not has_zero_length_dampers
                 )
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
-                    broyden_prev_residual = _copy_vector(R_f, free_count)
-                    has_broyden_prev_residual = True
+                    broyden_history.record_residual(R_f, free_count)
                 if line_search or check_updated_residual or check_bfgs_residual:
                     var s0 = -dot_float64_contiguous(du_f, R_f, free_count)
                     _transient_residual(
@@ -2986,7 +2678,7 @@ def run_transient_nonlinear(
                 ):
                     break
                 if attempt_algorithm_tag == AnalysisAlgorithmTag.Broyden:
-                    broyden_history_s.append(_copy_vector(du_f, free_count))
+                    broyden_history.record_step(du_f, free_count)
                 elif attempt_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
                     krylov_history.push(linear_correction, du_f, free_count)
                 reaction_internal_current = assembled_at_trial

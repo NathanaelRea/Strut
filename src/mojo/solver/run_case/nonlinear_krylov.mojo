@@ -1,4 +1,6 @@
 from std.collections import List
+from solver.run_case.helpers import _copy_nonlinear_vector
+from solver.run_case.nonlinear_krylov_qr import krylov_apply_qr_acceleration
 
 from solver.simd_contiguous import dot_float64_contiguous
 
@@ -8,14 +10,6 @@ def default_krylov_max_dim(max_dim: Int) -> Int:
     if max_dim < 1:
         return 3
     return max_dim
-
-
-def copy_krylov_vector(src: List[Float64], count: Int) -> List[Float64]:
-    var dst: List[Float64] = []
-    dst.resize(count, 0.0)
-    for i in range(count):
-        dst[i] = src[i]
-    return dst^
 
 
 @always_inline
@@ -92,77 +86,105 @@ def _solve_dense_flat_system(
     return True
 
 
-def krylov_apply_acceleration(
-    mut update: List[Float64],
-    history_v: List[List[Float64]],
-    mut history_av: List[List[Float64]],
-    count: Int,
-    mut normal_matrix_flat: List[Float64],
-    mut normal_rhs: List[Float64],
-    mut coeffs: List[Float64],
-    mut factor_work: List[Float64],
-    mut rhs_work: List[Float64],
-) -> Bool:
-    var k = len(history_v)
-    if k == 0:
-        return True
-    if len(history_av) != k:
-        return False
+struct KrylovHistory(Movable):
+    var updates: List[List[Float64]]
+    var directions: List[List[Float64]]
+    var recycled: List[List[Float64]]
 
-    var latest = k - 1
-    for i in range(count):
-        history_av[latest][i] -= update[i]
+    var normal_matrix_flat: List[Float64]
+    var normal_rhs: List[Float64]
+    var coeffs: List[Float64]
+    var factor_work: List[Float64]
+    var rhs_work: List[Float64]
+    var qr_columns: List[List[Float64]]
+    var qr_rhs: List[Float64]
 
-    _ensure_dense_flat_storage(normal_matrix_flat, k)
-    normal_rhs.resize(k, 0.0)
-    coeffs.resize(k, 0.0)
-    for i in range(k * k):
-        normal_matrix_flat[i] = 0.0
+    def __init__(out self):
+        self.updates = []
+        self.directions = []
+        self.recycled = []
+        self.normal_matrix_flat = []
+        self.normal_rhs = []
+        self.coeffs = []
+        self.factor_work = []
+        self.rhs_work = []
+        self.qr_columns = []
+        self.qr_rhs = []
 
-    var max_diag = 0.0
-    for i in range(k):
-        var rhs_value = dot_float64_contiguous(history_av[i], update, count)
-        normal_rhs[i] = rhs_value
-        for j in range(i, k):
-            var value = dot_float64_contiguous(history_av[i], history_av[j], count)
-            normal_matrix_flat[_dense_flat_index(k, i, j)] = value
-            normal_matrix_flat[_dense_flat_index(k, j, i)] = value
-            if i == j and value > max_diag:
-                max_diag = value
-        if max_diag < normal_matrix_flat[_dense_flat_index(k, i, i)]:
-            max_diag = normal_matrix_flat[_dense_flat_index(k, i, i)]
-    var regularization = 1.0e-18
-    if max_diag > 0.0:
-        regularization = max_diag * 1.0e-12
-        if regularization < 1.0e-18:
-            regularization = 1.0e-18
-    for i in range(k):
-        normal_matrix_flat[_dense_flat_index(k, i, i)] += regularization
+    def reset(mut self):
+        while len(self.updates) > 0:
+            self.recycled.append(self.updates.pop())
+        while len(self.directions) > 0:
+            self.recycled.append(self.directions.pop())
 
-    if not _solve_dense_flat_system(
-        normal_matrix_flat,
-        normal_rhs,
-        coeffs,
-        factor_work,
-        rhs_work,
-    ):
-        return False
+    def _save(mut self, source: List[Float64], count: Int) -> List[Float64]:
+        var row = List[Float64]()
+        if len(self.recycled) > 0:
+            row = self.recycled.pop()
+        _copy_nonlinear_vector(row, source, count)
+        return row^
 
-    for j in range(k):
-        var coeff = coeffs[j]
-        if coeff == 0.0:
-            continue
+    def push(mut self, direction: List[Float64], update: List[Float64], count: Int):
+        var saved_update = self._save(update, count)
+        var saved_direction = self._save(direction, count)
+        self.updates.append(saved_update^)
+        self.directions.append(saved_direction^)
+
+    def accelerate(mut self, mut update: List[Float64], count: Int) -> Bool:
+        var k = len(self.updates)
+        if k == 0:
+            return True
+        if len(self.directions) != k:
+            return False
+
+        var latest = k - 1
         for i in range(count):
-            update[i] += coeff * (history_v[j][i] - history_av[j][i])
-    return True
+            self.directions[latest][i] -= update[i]
 
+        _ensure_dense_flat_storage(self.normal_matrix_flat, k)
+        self.normal_rhs.resize(k, 0.0)
+        self.coeffs.resize(k, 0.0)
+        for i in range(k * k):
+            self.normal_matrix_flat[i] = 0.0
 
-def krylov_push_iteration_state(
-    base_direction: List[Float64],
-    applied_update: List[Float64],
-    count: Int,
-    mut history_v: List[List[Float64]],
-    mut history_av: List[List[Float64]],
-):
-    history_v.append(copy_krylov_vector(applied_update, count))
-    history_av.append(copy_krylov_vector(base_direction, count))
+        var max_diag = 0.0
+        for i in range(k):
+            var rhs_value = dot_float64_contiguous(self.directions[i], update, count)
+            self.normal_rhs[i] = rhs_value
+            for j in range(i, k):
+                var value = dot_float64_contiguous(self.directions[i], self.directions[j], count)
+                self.normal_matrix_flat[_dense_flat_index(k, i, j)] = value
+                self.normal_matrix_flat[_dense_flat_index(k, j, i)] = value
+                if i == j and value > max_diag:
+                    max_diag = value
+            if max_diag < self.normal_matrix_flat[_dense_flat_index(k, i, i)]:
+                max_diag = self.normal_matrix_flat[_dense_flat_index(k, i, i)]
+        var regularization = 1.0e-18
+        if max_diag > 0.0:
+            regularization = max_diag * 1.0e-12
+            if regularization < 1.0e-18:
+                regularization = 1.0e-18
+        for i in range(k):
+            self.normal_matrix_flat[_dense_flat_index(k, i, i)] += regularization
+
+        if not _solve_dense_flat_system(
+            self.normal_matrix_flat,
+            self.normal_rhs,
+            self.coeffs,
+            self.factor_work,
+            self.rhs_work,
+        ):
+            return False
+
+        for j in range(k):
+            var coeff = self.coeffs[j]
+            if coeff == 0.0:
+                continue
+            for i in range(count):
+                update[i] += coeff * (self.updates[j][i] - self.directions[j][i])
+        return True
+
+    def accelerate_qr(mut self, mut update: List[Float64]):
+        krylov_apply_qr_acceleration(
+            update, self.updates, self.directions, self.qr_columns, self.qr_rhs
+        )
