@@ -164,6 +164,44 @@ def test_repeated_eigenvalues_beyond_the_block() raises:
         assert_true(abs(modes.eigenvalues[mode] - expected) <= 1.0e-10 * expected)
 
 
+def test_repeated_eigenvalue_at_the_cutoff_keeps_the_search_narrow() raises:
+    # Four hundred copies of the lowest eigenvalue and twenty wanted. The
+    # copies left over are not missing modes, so one pass is enough.
+    var matrix = _chains(400, 6, 1.0)
+    var modes = matrix.solve(20)
+    assert_true(modes.usable())
+    assert_equal(modes.count, 20)
+    var expected = _chain_eigenvalue(6, 1)
+    for mode in range(20):
+        assert_true(abs(modes.eigenvalues[mode] - expected) <= 1.0e-10 * expected)
+    _check_pairs(matrix, modes, 1.0e-9)
+    # Reaching all four hundred copies takes at least one solve for each.
+    assert_true(modes.solves < 400)
+
+
+def test_request_above_the_size_returns_every_mode() raises:
+    var length = 20
+    var matrix = _chains(1, length, 1.0)
+    var modes = matrix.solve(length + 1)
+    assert_true(modes.usable())
+    assert_equal(modes.count, length)
+    for mode in range(length):
+        var expected = _chain_eigenvalue(length, mode + 1)
+        assert_true(abs(modes.eigenvalues[mode] - expected) <= 1.0e-10 * expected)
+    _check_pairs(matrix, modes, 1.0e-9)
+
+    # Every mode of the identity pair is a copy of one eigenvalue.
+    var identity = _Lower(length)
+    for _ in range(length):
+        identity.add(len(identity.row_idx), 1.0, 1.0)
+        identity.end_column()
+    modes = identity.solve(length + 1)
+    assert_true(modes.usable())
+    assert_equal(modes.count, length)
+    for mode in range(length):
+        assert_true(abs(modes.eigenvalues[mode] - 1.0) <= 1.0e-12)
+
+
 def test_massless_dofs_limit_the_mode_count() raises:
     var length = 120
     var matrix = _chains(1, length, 0.0)

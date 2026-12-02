@@ -28,7 +28,9 @@ def _modal_damping_from_modes(
     var n = pattern.n
     try:
         var modes = sparse_pattern_eigen(pattern, stiffness, mass, mode_count)
-        if not modes.usable():
+        # The dense path below decides which modes are finite, so a short
+        # count goes to it.
+        if not modes.usable() or modes.count < mode_count:
             return False
         var broadcast = len(ratios) == 1
         var mass_mode: List[Float64] = []

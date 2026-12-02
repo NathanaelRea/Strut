@@ -8,7 +8,9 @@ wanted modes converge first and massless DOFs need no artificial mass.
 
 A block of `b` start vectors resolves an eigenvalue of multiplicity up to `b`.
 When more modes are wanted than the block holds, the inertia of
-`K - sigma M` just above the last mode confirms that none was skipped.
+`K - sigma M` just below the last mode confirms that no lower one was
+skipped. Eigenvalues within the inertia margin of the last one count as
+copies of it.
 """
 
 from std.collections import List
@@ -562,35 +564,41 @@ def sparse_generalized_eigen(
     result.positive_definite = True
     var mass_operator = _SymmetricOperator(n, col_ptr, row_idx, mass)
 
-    var target = min(num_modes, n)
+    var wanted = min(num_modes, n)
+    var target = wanted
     var seed: UInt64 = 0x5DEECE66D
     for _ in range(3):
         _lanczos_modes(factor, mass_operator, n, target, seed, result)
-        if not result.converged or result.count < target or num_modes <= _BLOCK_MAX:
+        if not result.converged or result.count < target or wanted <= _BLOCK_MAX:
             break
         # More modes than the block holds: count the eigenvalues below a
-        # shift just above the last one.
-        var sigma = result.eigenvalues[num_modes - 1] * (1.0 + _INERTIA_MARGIN)
+        # shift just under the last one. The shift sits below rather than
+        # above so that further copies of the last eigenvalue, which are not
+        # wanted, do not count as missing.
+        var last = result.eigenvalues[wanted - 1]
+        var sigma = last * (1.0 - _INERTIA_MARGIN)
         var below = _count_below(n, col_ptr, row_idx, stiffness, mass, sigma, threads)
         if below < 0:
-            sigma *= 1.0 + _INERTIA_MARGIN
+            sigma = last * (1.0 - 0.5 * _INERTIA_MARGIN)
             below = _count_below(n, col_ptr, row_idx, stiffness, mass, sigma, threads)
+        if below < 0:
+            # Without an inertia count nothing confirms the modes.
+            result.converged = False
+            break
         var computed = 0
         for i in range(result.count):
             if result.eigenvalues[i] < sigma:
                 computed += 1
         if below <= computed:
             break
-        # Some mode is missing. Ask for every one below the shift.
+        # Some lower mode is missing. Ask for that many more.
         result.converged = False
-        if below > n:
-            break
-        target = below
+        target = min(n, target + below - computed)
         seed += 0x2545F4914F6CDD1D
-    if result.converged and result.count > num_modes:
-        result.count = num_modes
-        result.eigenvalues.resize(num_modes, 0.0)
-        result.vectors.resize(n * num_modes, 0.0)
+    if result.converged and result.count > wanted:
+        result.count = wanted
+        result.eigenvalues.resize(wanted, 0.0)
+        result.vectors.resize(n * wanted, 0.0)
     return result^
 
 
