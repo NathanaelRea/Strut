@@ -4,100 +4,74 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
+env:
+  STRUT_MOJO_ARCH: x86-64-v3
+  STRUT_MOJO_ASSERT: safe
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+  STRUT_FAIL_ON_SKIP: "1"
+
 jobs:
-  check:
-    name: ${{ matrix.suite }}
+  solver:
+    name: CLI, JSON and OpenSees parity
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [check, parity]
     env:
-      # Target AVX2 without requiring AVX-512 on the runner.
-      STRUT_MOJO_ARCH: x86-64-v3
-      STRUT_MOJO_ASSERT: safe
-      OPENBLAS_NUM_THREADS: "1"
-      OMP_NUM_THREADS: "1"
-      STRUT_FAIL_ON_SKIP: "1"
+      STRUT_MOJO_BIN: ${{ github.workspace }}/build/strut/strut
     steps:
       - uses: actions/checkout@v7
-
-      - uses: astral-sh/setup-uv@v10.4.0
+      - uses: ./.github/actions/setup-ci
         with:
-          enable-cache: true
-
-      - name: Install dependencies
-        run: uv sync --locked --managed-python
-
-      - name: Python format
-        if: matrix.suite == 'check'
-        run: uv run ruff format --check .
-
-      - name: Mojo format
-        if: matrix.suite == 'check'
-        run: |
-          uv run mojo format -q -l 100 src/mojo tests/mojo
-          git diff --exit-code -- '*.mojo'
-
-      - name: Cache Mojo build
-        uses: actions/cache@v6
+          reference: "true"
+      - uses: actions/cache@v6
         with:
           path: |
             build/strut/strut
             build/strut/strut.src-sha256
-            src/python/strut/_native.so
-            build/strut/_native.so.src-sha256
-          key: mojo-build-${{ matrix.suite }}-${{ runner.os }}-${{ env.STRUT_MOJO_ARCH }}-${{ env.STRUT_MOJO_ASSERT }}-${{ hashFiles('uv.lock', 'scripts/build_mojo_solver.py', 'scripts/mojo_target.py', 'src/mojo/**/*.mojo') }}
-
-      # Compiles the solver (type-checks Mojo) and fails on any compiler warning.
-      - name: Build Mojo solver
-        run: uv run python scripts/build_mojo_solver.py
-
-      - name: Build Python extension
-        if: matrix.suite == 'check'
-        run: uv run python scripts/build_mojo_solver.py --python
-
-      - name: Restore OpenSees and fixture cache
-        id: strut-cache
-        uses: actions/cache/restore@v6
-        with:
-          # Keep the installed prefix and fixture blobs, without the conda package cache.
-          path: |
-            ~/.cache/strut/opensees
-            ~/.cache/strut/reference/blobs
-            ~/.cache/strut/tools
-          key: strut-reference-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/opensees/opensees-linux-64.lock', 'tests/fixtures/opensees/reference-data.lock.json') }}
-
-      - name: Install OpenSees and fixtures
-        run: |
-          uv run python scripts/setup_reference_data.py install --fixtures-only
-          uv run python scripts/setup_opensees.py install
-
-      - name: Save OpenSees and fixture cache
-        if: matrix.suite == 'check' && steps.strut-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: |
-            ~/.cache/strut/opensees
-            ~/.cache/strut/reference/blobs
-            ~/.cache/strut/tools
-          key: ${{ steps.strut-cache.outputs.cache-primary-key }}
-
-      - name: Unit tests
-        if: matrix.suite == 'check'
-        run: |
-          opensees_prefix=$(uv run python scripts/setup_opensees.py path --prefix)
-          export PATH="$PATH:$opensees_prefix/bin"
-          uv run pytest -q -n 4 tests/unit tests/validation/test_json_cases.py
-
-      - name: OpenSees parity tests
-        if: matrix.suite == 'parity'
+          key: solver-${{ runner.os }}-${{ runner.arch }}-${{ env.STRUT_MOJO_ARCH }}-${{ env.STRUT_MOJO_ASSERT }}-${{ hashFiles('.python-version', 'uv.lock', 'scripts/build_mojo_solver.py', 'scripts/mojo_target.py', 'src/mojo/**/*.mojo') }}
+      - run: uv run python scripts/build_mojo_solver.py
+      - name: CLI units and JSON
+        run: uv run python .github/unit_tests.py cli
+      - name: OpenSees parity
         env:
           STRUT_REFRESH_REFERENCE: "1"
-        # The mega-tall slices and benchmark targets run outside this suite.
+          STRUT_PARITY_PROFILE: ${{ github.event_name == 'pull_request' && 'pr' || 'full' }}
         run: uv run pytest -q -n 4 tests/validation/test_parity_cases.py --durations=15
+
+  python:
+    name: Python extension, session and format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-ci
+      - run: uv run ruff format --check .
+      - run: |
+          uv run mojo format -q -l 100 src/mojo tests/mojo
+          git diff --exit-code -- '*.mojo'
+      - uses: actions/cache@v6
+        with:
+          path: |
+            src/python/strut/_native.so
+            build/strut/_native.so.src-sha256
+          key: python-extension-${{ runner.os }}-${{ runner.arch }}-${{ env.STRUT_MOJO_ARCH }}-${{ env.STRUT_MOJO_ASSERT }}-${{ hashFiles('.python-version', 'uv.lock', 'scripts/build_mojo_solver.py', 'scripts/mojo_target.py', 'src/mojo/**/*.mojo') }}
+      - run: uv run python scripts/build_mojo_solver.py --python
+      - run: uv run python .github/unit_tests.py python
+
+  mojo:
+    name: Mojo units (${{ matrix.suite }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [core, materials]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-ci
+        with:
+          reference: ${{ matrix.suite == 'materials' }}
+      - run: uv run python .github/unit_tests.py "${{ matrix.suite }}"
