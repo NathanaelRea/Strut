@@ -4,7 +4,7 @@
 
 Strut is a finite element engine for static, transient and modal analysis of frames, walls, shells and soil, written in [Mojo](https://www.modular.com/mojo). It runs OpenSees Tcl scripts unchanged and is a drop-in replacement for OpenSeesPy. A 162,624-DOF tall building under earthquake loading takes 4.9 hours in OpenSees and 8.4 minutes in Strut on eight threads.
 
-<!-- Regenerate after editing the table below: uv run scripts/plot_readme_benchmark.py -->
+<!-- Regenerate after editing the table below: uv run scripts/docs/plot_readme_benchmark.py -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-benchmark-dark.svg">
   <img alt="Mega-tall building, 162,624 DOFs: OpenSees 17,620.5 s, Strut on 1 thread 1,066.1 s (16.5x faster), Strut on 8 threads 502.3 s (35.1x faster)" src="docs/images/readme-benchmark-light.svg">

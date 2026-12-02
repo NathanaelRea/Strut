@@ -1,0 +1,22 @@
+name: Lint
+
+# Runs on every PR, including docs-only changes that skip ci.yml.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ruff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: ruff format (version from uv.lock)
+        run: |
+          version=$(grep -A1 '^name = "ruff"$' uv.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          uvx "ruff@$version" format --check .

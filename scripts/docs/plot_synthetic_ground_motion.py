@@ -9,7 +9,7 @@ falling dominant frequency of the real and RDK records, and the stationary
 spectrum of the Clough-Penzien record, are visible side by side.
 
 Example (after ``uv run scripts/setup_reference_data.py``):
-    uv run scripts/plot_synthetic_ground_motion.py .tmp/gm_compare.svg \\
+    uv run scripts/docs/plot_synthetic_ground_motion.py .tmp/gm_compare.svg \\
         --real tests/fixtures/opensees/OpenSeesExamplesAdvanced/H-E12140.AT2
 """
 
@@ -21,7 +21,7 @@ import math
 import sys
 from pathlib import Path
 
-SCRIPT_DIR = Path(__file__).resolve().parent
+SCRIPT_DIR = Path(__file__).resolve().parents[1]
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 

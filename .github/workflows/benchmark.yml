@@ -9,6 +9,7 @@ on:
     paths:
       - "src/mojo/**"
       - "scripts/**"
+      - "!scripts/docs/**"
       - "tests/validation/**"
       - "tests/fixtures/opensees/**"
       - "pyproject.toml"

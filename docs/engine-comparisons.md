@@ -76,7 +76,7 @@ The wall is 48 in wide, 4 in thick and 144 in tall, split into 16 MVLEM elements
 
 This is the only example where the engines differ by more than rounding. The largest difference at a single step is 0.0599 kip, 0.174% of the OpenSees peak, at row 59,699 and +0.528% drift. Before row 34,000 the difference stays below 0.0031 kip. Lateral work is the trapezoidal integral of base shear over top displacement along the whole path.
 
-The run uses the published convergence tolerance, skips the driver's zero-length steps, and records top displacement and global element forces at 17 digits on both engines. The short validation case checks the first drift level at a tighter tolerance. At that tolerance across all eight levels, OpenSees ran out of retries at −0.030 in and Strut stopped on nonconvergence. Runner: [wall.py](../scripts/example_gallery/wall.py). Case: [short validation manifest](../tests/validation/opensees_wall_mvlem_rw2/direct_tcl_case.json).
+The run uses the published convergence tolerance, skips the driver's zero-length steps, and records top displacement and global element forces at 17 digits on both engines. The short validation case checks the first drift level at a tighter tolerance. At that tolerance across all eight levels, OpenSees ran out of retries at −0.030 in and Strut stopped on nonconvergence. Runner: [wall.py](../scripts/docs/example_gallery/wall.py). Case: [short validation manifest](../tests/validation/opensees_wall_mvlem_rw2/direct_tcl_case.json).
 
 ## 3D RC frame
 
@@ -85,7 +85,7 @@ The run uses the published convergence tolerance, skips the driver's zero-length
   <img alt="Wireframe of a 5 by 5 bay, 8-story frame with the recorded corner column highlighted, roof displacement at that corner over 4 seconds, and peak story drift by story." src="images/examples/frame3d.png">
 </picture>
 
-Source: the synthetic `rc_frame3d` family from [gen_synthetic_case.py](../scripts/gen_synthetic_case.py), the same generator as the `rc_frame3d_force_5x5x8` [benchmark](../benchmark/README.md). Runner: [frame3d.py](../scripts/example_gallery/frame3d.py).
+Source: the synthetic `rc_frame3d` family from [gen_synthetic_case.py](../scripts/gen_synthetic_case.py), the same generator as the `rc_frame3d_force_5x5x8` [benchmark](../benchmark/README.md). Runner: [frame3d.py](../scripts/docs/example_gallery/frame3d.py).
 
 The frame has 5 × 5 bays at 24 ft and 8 stories at 12 ft: 324 nodes, 768 `forceBeamColumn3d` elements and 1,728 free DOFs. Every member has a reinforced-concrete fiber section with `Concrete02` and `Steel02`. Gravity is applied in 10 static steps. A synthetic ground motion then shakes the frame along x for 400 steps of 0.01 s. The motion sums 1.1 Hz and 3.7 Hz sine waves under a smooth envelope, with a 0.4 g amplitude factor. The generator fits the motion to the step count, so the 40-step benchmark case shakes for 0.4 s and this run shakes for 4 s. The case is converted to Tcl once and both engines run that Tcl.
 
@@ -121,7 +121,7 @@ Excess pore pressure at the base peaks at 516 kPa at 0.5 s and falls to 0.25 kPa
   <img alt="A flat shell strip curling into a closed ring under increasing end moment, and the free-end displacement against moment compared with the closed-form solution." src="images/examples/shell.png">
 </picture>
 
-Source: [STAIRlab gallery ShellCircle](https://github.com/peer-open-source/opensees-gallery/blob/fd3958fde8a3d0a350321b3fbdd3f415ee16e2a2/content/en/examples/ShellCircle/circle.tcl). Runner: [shell.py](../scripts/example_gallery/shell.py).
+Source: [STAIRlab gallery ShellCircle](https://github.com/peer-open-source/opensees-gallery/blob/fd3958fde8a3d0a350321b3fbdd3f415ee16e2a2/content/en/examples/ShellCircle/circle.tcl). Runner: [shell.py](../scripts/docs/example_gallery/shell.py).
 
 A cantilever strip, 20 long, 1 wide and 1 thick, is meshed with 20 corotational `ASDShellQ4` elements. A moment at the free end grows in 40 load steps. The moment M = 2πEI/L bends the strip into a closed ring. The script applies twice that, so the strip wraps around twice. The published script has no recorders. The runner adds one that records every node at every step, in both engines.
 
@@ -176,11 +176,11 @@ for model in "$frame" "$pile" "$soil"; do
     STRUT_REFRESH_REFERENCE=1 uv run scripts/run_case.py "tests/validation/$model/direct_tcl_case.json"
 done
 for runner in wall frame3d shell; do
-    uv run "scripts/example_gallery/$runner.py" --warmup 1 --repeat 3
+    uv run "scripts/docs/example_gallery/$runner.py" --warmup 1 --repeat 3
 done
-uv run scripts/plot_engine_examples.py
+uv run scripts/docs/plot_engine_examples.py
 uv run scripts/run_benchmarks.py --engine both --e2e --cases "$frame" --cases "$pile" \
     --cases "$soil" --warmup 1 --repeat 3 --output-root build/gallery-times
 ```
 
-`run_case.py` checks the frame, pile and consolidation histories against tolerance. The runners in `scripts/example_gallery/` check completion and row counts, time both engines, and save the histories under `build/example-gallery/`. The plotting script writes every figure in light and dark versions, plus the README teasers, and prints the statistics quoted above. The first plot also builds the mega-tall geometry, which needs the compiled solver.
+`run_case.py` checks the frame, pile and consolidation histories against tolerance. The runners in `scripts/docs/example_gallery/` check completion and row counts, time both engines, and save the histories under `build/example-gallery/`. The plotting script writes every figure in light and dark versions, plus the README teasers, and prints the statistics quoted above. The first plot also builds the mega-tall geometry, which needs the compiled solver.
