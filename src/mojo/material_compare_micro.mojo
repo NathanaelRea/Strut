@@ -1,3 +1,6 @@
+from materials.uniaxial.catalogue import lower_concrete, lower_elastic, lower_steel01
+from solver.run_case.uniaxial_input import lower_concrete02_input
+from solver.run_case.steel02_input import lower_steel02_input
 from std.collections import Set
 from std.collections import List
 from materials import UniMaterialDef, UniMaterialState, uniaxial_commit
@@ -196,94 +199,17 @@ def _material_type_name(material_type: Int) -> String:
 
 def _material_input_to_def(mat: MaterialInput) -> UniMaterialDef:
     if mat.type == "Elastic":
-        return UniMaterialDef(UniMaterialTypeTag.Elastic, mat.E, 0.0, 0.0, 0.0)
+        return lower_elastic(mat.E, 0.0, 0.0, False)
     if mat.type == "Steel01":
-        return UniMaterialDef(UniMaterialTypeTag.Steel01, mat.Fy, mat.E0, mat.b, 0.0)
+        return lower_steel01[False](
+            False, mat.Fy, mat.E0, mat.b, 0.0, Optional(Float64(0.0)), 0.0, Optional(Float64(0.0))
+        )
     if mat.type == "Concrete01":
-        var fpc = mat.fpc
-        var epsc0 = mat.epsc0
-        var fpcu = mat.fpcu
-        var epscu = mat.epscu
-        if fpc > 0.0:
-            fpc = -fpc
-        if epsc0 > 0.0:
-            epsc0 = -epsc0
-        if fpcu > 0.0:
-            fpcu = -fpcu
-        if epscu > 0.0:
-            epscu = -epscu
-        return UniMaterialDef(UniMaterialTypeTag.Concrete01, fpc, epsc0, fpcu, epscu)
+        return lower_concrete[False, False](mat.fpc, mat.epsc0, mat.fpcu, mat.epscu)
     if mat.type == "Steel02":
-        var Fy = mat.Fy
-        var E0 = mat.E0
-        var b = mat.b
-        var R0 = 15.0
-        var cR1 = 0.925
-        var cR2 = 0.15
-        if mat.has_r0:
-            R0 = mat.R0
-            cR1 = mat.cR1
-            cR2 = mat.cR2
-        var a1 = 0.0
-        var a2 = 1.0
-        var a3 = 0.0
-        var a4 = 1.0
-        if mat.has_a1:
-            a1 = mat.a1
-            a2 = mat.a2
-            a3 = mat.a3
-            a4 = mat.a4
-        var sig_init = 0.0
-        if mat.has_siginit:
-            sig_init = mat.sigInit
-        return UniMaterialDef(
-            UniMaterialTypeTag.Steel02,
-            Fy,
-            E0,
-            b,
-            R0,
-            cR1,
-            cR2,
-            a1,
-            a2,
-            a3,
-            a4,
-            sig_init,
-        )
+        return lower_steel02_input[False, False](mat)
     if mat.type == "Concrete02":
-        var fpc = mat.fpc
-        var epsc0 = mat.epsc0
-        var fpcu = mat.fpcu
-        var epscu = mat.epscu
-        if fpc > 0.0:
-            fpc = -fpc
-        if epsc0 > 0.0:
-            epsc0 = -epsc0
-        if fpcu > 0.0:
-            fpcu = -fpcu
-        if epscu > 0.0:
-            epscu = -epscu
-        var rat = 0.1
-        var ft = -0.1 * fpc
-        var ets = 0.1 * fpc / epsc0
-        if mat.has_rat:
-            rat = mat.rat
-            ft = mat.ft
-            ets = mat.Ets
-        return UniMaterialDef(
-            UniMaterialTypeTag.Concrete02,
-            fpc,
-            epsc0,
-            fpcu,
-            epscu,
-            rat,
-            ft,
-            ets,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-        )
+        return lower_concrete02_input[False, True](mat)
     abort("unsupported material type for compare harness")
 
 

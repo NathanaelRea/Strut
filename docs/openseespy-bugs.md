@@ -17,27 +17,29 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Effect:** A fresh process reports `[0]` for both dimensions and rejects `node()` before `model()`. After `wipe()`, the dimensions from the last model are still visible, and `node()` can use them to create a node in the newly empty domain. Domain time resets to zero.
 - **Strut:** The Python front end restores the previous dimensions after clearing the domain.
 - **Tests:** `query_helpers` captures creation after a wipe. `malformed_calls` captures the fresh-process error.
+- **Builder test** `test_python_wipe_keeps_model_dimensions`.
 
 ## Whitespace trimming can return a dangling pointer
 
 - **Source:** `interpreter/PythonModule.cpp:108–128` takes the UTF-8 pointer from a temporary Unicode substring and decrements its reference count before returning the pointer.
 - **Effect:** A command with surrounding whitespace can read freed storage while matching the trimmed name or option.
 - **Strut:** The Python front end copies strings into owned values and trims the copies when the command reads them.
-- **Tests:** The Python argument-conversion test accepts a whitespace-padded `Path` time-series type. The parity corpus uses unpadded type names.
+- **Tests:** `test_path_series_arguments` accepts a whitespace-padded `Path` time-series type. The parity corpus uses unpadded type names.
+- **Builder test** `test_typed_argument_words_trim_owned_strings` checks trimming of owned strings.
 
 ## The integer reader admits floats at its type check
 
 - **Source:** `interpreter/PythonModule.cpp:137–155` calls `PyLong_AsLong` on objects that pass a type check for integers, floats, or booleans, then stores the result in a C `int`.
 - **Effect:** A Python float fails the conversion even when it represents an integer. A Python integer that fits in C `long` is narrowed to C `int` without a separate range check.
 - **Strut:** `ValueArgs.integer` rejects floats and narrows boxed integers through `Int32` on the supported target.
-- **Tests:** The Tcl-free argument smoke check exercises float rejection and integer narrowing.
+- **Builder test** `test_typed_argument_integer_conversion` checks float rejection and integer narrowing.
 
 ## eleForce accepts a component one past the end of the force vector
 
 - **Source:** `interpreter/OpenSeesOutputCommands.cpp:1170–1183` compares the zero-based component to the vector size using a strict inequality.
 - **Effect:** Asking for the one-based component `size + 1` can read past the vector.
 - **Strut:** The session rejects components greater than the vector size.
-- **Tests:** The Python query unit test checks the rejection. The `elastic_truss` parity case queries the full vector.
+- **Tests:** `test_node_and_element_query_types` checks the rejection. The `elastic_truss` parity case queries the full vector.
 
 ## The elastic 2D beam `deformations` recorder writes time alone
 
@@ -45,6 +47,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Effect:** The published elastic portal and cantilever earthquake examples request `deformations`. With `-time`, the recorder writes time alone.
 - **Strut:** The Python front end suppresses those elastic 2D beam response columns and keeps the time column.
 - **Tests:** `doc_example1b` and `doc_example2a` capture the time-only files.
+- **Builder test** `test_python_elastic_beam_deformations_recorder_keeps_time_only`.
 
 ## KrylovNewton silently ignores a standalone `-initial`
 
@@ -52,6 +55,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Effect:** `algorithm('KrylovNewton', '-initial')` keeps the default current tangents. The recognized options are `-iterate initial` and `-increment initial`.
 - **Strut:** The Python front end ignores the standalone `-initial` token and keeps the other arguments.
 - **Tests:** `doc_example3b` exercises the standalone flag on its pushover retry.
+- **Builder test** `test_python_krylov_newton_ignores_bare_initial_flag`.
 
 ## NewtonLineSearch dereferences a null option for a bare number
 
