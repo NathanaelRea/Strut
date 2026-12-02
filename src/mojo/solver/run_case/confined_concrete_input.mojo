@@ -1,13 +1,14 @@
+from materials.uniaxial.catalogue import (
+    default_confined_concrete_parameters,
+    lower_confined_concrete,
+)
 from std.math import sqrt
 
 from json_native import JsonDocument, JsonValueTag
 from materials.uniaxial.confined_concrete01 import (
-    ConfinedConcreteParameters,
     ConfinedTransverseSteel,
-    confined_concrete_envelope,
 )
 from materials.uniaxial.core import UniMaterialDef
-from tag_types import UniMaterialTypeTag
 
 
 @fieldwise_init
@@ -74,11 +75,9 @@ def read_confined_concrete(doc: JsonDocument, node: Int) raises -> UniMaterialDe
     else:
         raise Error("Unknown ConfinedConcrete01 section " + shape)
 
-    var strength = abs(inputs.number(doc))
+    var strength = inputs.number(doc)
     var modulus = inputs.number(doc)
-    var params = ConfinedConcreteParameters(
-        section, strength, 1.0, modulus, 0, 0.0, 0.05, 0, 0.0, 0.0, False, False, 1.0e-6, 500
-    )
+    var params = default_confined_concrete_parameters(section, strength, modulus)
     var ultimate = inputs.word(doc)
     if ultimate == "-scott" or ultimate == "-Scott":
         params.ultimate_mode = 1
@@ -166,9 +165,4 @@ def read_confined_concrete(doc: JsonDocument, node: Int) raises -> UniMaterialDe
         else:
             raise Error("Unknown ConfinedConcrete01 option " + option)
 
-    var envelope, tangent, peak_strain, ultimate_strain = confined_concrete_envelope(params, steel)
-    var definition = UniMaterialDef(
-        UniMaterialTypeTag.ConfinedConcrete01, tangent, peak_strain, ultimate_strain, 0.0
-    )
-    definition.parameters = envelope
-    return definition^
+    return lower_confined_concrete(params, steel)
