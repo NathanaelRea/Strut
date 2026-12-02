@@ -170,7 +170,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Source:** `element/forceBeamColumn/MidDistanceBeamIntegration.cpp:102–112`.
 - **Effect:** The constructor allocates an empty midpoint vector and then indexes it when assigning the two end weights. The pinned Tcl binary exits with SIGSEGV on `beamIntegration MidDistance 1 1 1 .5`.
 - **Strut:** Both Tcl front ends assign a single point weight of 1.0.
-- **Tests:** The native Tcl tagged integration oracle checks the one-point form. The enabled `strut_parity_elem_mixed_beam_column_mid_distance` case uses multiple points.
+- **Tests:** The enabled `strut_parity_elem_mixed_beam_column_mid_distance` case uses multiple points.
 
 ## MixedBeamColumn3d uses different sections for torsion force and stiffness
 
@@ -794,7 +794,7 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Source** `element/frictionBearing/SingleFPSimple2d.cpp:123,131–155`.
 - **Effect** The factory compares the option pointer to the `"-shearDist"` literal by address. The parsed option does not match and the bearing keeps its default shear distance of zero.
 - **Strut** Both Tcl front ends reject the planar option. Omitting it preserves the OpenSees default.
-- **Cases** `strut_parity_elem_single_fp_2d` uses the default. `test_planar_single_fp_bearing_reports_unsupported_shear_distance` checks rejection.
+- **Cases** `strut_parity_elem_single_fp_2d` uses the default.
 - **Builder test** `test_planar_single_fp_bearing_defaults_to_zero_shear_distance` checks the default shared by both front ends.
 
 ## The legacy spatial forceBeamColumnCBDI selects the regular force element
@@ -810,14 +810,14 @@ When parity work turns up OpenSees behavior that looks wrong, match it in Strut 
 - **Source** `system_of_eqn/eigenSOE/FullGenEigenSolver.cpp:83,252–258,370–390`.
 - **Effect** The solver accepts `findSmallest` but always sorts eigenvalues in ascending order and selects from the beginning of that order.
 - **Strut** The batch Tcl front ends ignore `-findLargest` when a FullGenLapack alias selects this solver.
-- **Cases** The native batch eigen test exercises the flag combination. `strut_parity_analysis_modal_damping_single_ratio` uses FullGenLapack with its default ordering.
+- **Cases** `opensees_source_verification_small_eigen` exercises `-findLargest`. `strut_parity_analysis_modal_damping_single_ratio` uses FullGenLapack with its default ordering.
 
 ## Legacy modalDamping can index past the available modes
 
 - **Source** `tcl/commands.cpp:8748–8759,8774–8783`.
 - **Effect** The command warns that it ignores excess factors but its assignment loop uses the argument count to index a vector sized to the mode count.
 - **Strut** Both batch Tcl front ends truncate excess factors to the available mode count.
-- **Cases** The native batch eigen test covers excess factors. No enabled recorder parity case using excess factors was identified.
+- **Cases** `strut_parity_analysis_modal_eigen_3d` supplies one factor for each of its 18 modes. No enabled recorder parity case using excess factors was identified.
 
 ## SecantNewton ignores the bare `-initial` flag
 

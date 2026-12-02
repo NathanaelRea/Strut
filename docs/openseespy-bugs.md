@@ -24,7 +24,7 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Source:** `interpreter/PythonModule.cpp:108–128` takes the UTF-8 pointer from a temporary Unicode substring and decrements its reference count before returning the pointer.
 - **Effect:** A command with surrounding whitespace can read freed storage while matching the trimmed name or option.
 - **Strut:** The Python front end copies strings into owned values and trims the copies when the command reads them.
-- **Tests:** The Python argument-conversion test accepts a whitespace-padded `Path` time-series type. The parity corpus uses unpadded type names.
+- **Tests:** `test_path_series_arguments` accepts a whitespace-padded `Path` time-series type. The parity corpus uses unpadded type names.
 - **Builder test** `test_typed_argument_words_trim_owned_strings` checks trimming of owned strings.
 
 ## The integer reader admits floats at its type check
@@ -32,15 +32,14 @@ Each entry gives the source location, the effect, what Strut does, and where it 
 - **Source:** `interpreter/PythonModule.cpp:137–155` calls `PyLong_AsLong` on objects that pass a type check for integers, floats, or booleans, then stores the result in a C `int`.
 - **Effect:** A Python float fails the conversion even when it represents an integer. A Python integer that fits in C `long` is narrowed to C `int` without a separate range check.
 - **Strut:** `ValueArgs.integer` rejects floats and narrows boxed integers through `Int32` on the supported target.
-- **Tests:** The Tcl-free argument smoke check exercises float rejection and integer narrowing.
-- **Builder test** `test_typed_argument_integer_conversion`.
+- **Builder test** `test_typed_argument_integer_conversion` checks float rejection and integer narrowing.
 
 ## eleForce accepts a component one past the end of the force vector
 
 - **Source:** `interpreter/OpenSeesOutputCommands.cpp:1170–1183` compares the zero-based component to the vector size using a strict inequality.
 - **Effect:** Asking for the one-based component `size + 1` can read past the vector.
 - **Strut:** The session rejects components greater than the vector size.
-- **Tests:** The Python query unit test checks the rejection. The `elastic_truss` parity case queries the full vector.
+- **Tests:** `test_node_and_element_query_types` checks the rejection. The `elastic_truss` parity case queries the full vector.
 
 ## The elastic 2D beam `deformations` recorder writes time alone
 
