@@ -112,8 +112,8 @@ def titles(ax, title, x, y):
 def legend(ax, theory=None, inside=None):
     """Engine key on the title line of the first chart, or inside at ``inside``."""
     handles = [
-        Line2D([], [], color=T.opensees, lw=1.4, label="OpenSees"),
-        Line2D([], [], **strut_marker(), ls="none", label="Strut"),
+        Line2D([], [], **ref_line(), label="OpenSees"),
+        Line2D([], [], **strut_line(), label="Strut"),
     ]
     if theory:
         handles.append(
@@ -142,30 +142,31 @@ def note(ax, x, y, s, color=None, **kwargs):
     ax.text(x, y, s, color=color or T.muted, **kwargs)
 
 
-def strut_marker(size=3.6):
+def ref_line(lw=1.2):
+    """OpenSees as a wide translucent band that Strut's line runs inside."""
     return {
-        "marker": "o",
-        "ms": size,
-        "mfc": T.surface,
-        "mec": T.strut,
-        "mew": 1.0,
+        "color": T.opensees,
+        "lw": max(2.4, 3.0 * lw),
+        "alpha": 0.38,
+        "solid_capstyle": "round",
+        "solid_joinstyle": "round",
     }
 
 
-def spaced(x, y, count, logx=False):
-    """Indices spread evenly along the drawn curve, not along the record."""
-    x = np.log10(x) if logx else x
-    dx = np.diff(x) / (np.ptp(x) or 1)
-    dy = np.diff(y) / (np.ptp(y) or 1)
-    length = np.concatenate([[0], np.cumsum(np.hypot(dx, dy))])
-    return np.unique(np.searchsorted(length, np.linspace(0, length[-1], count)))
+def strut_line(lw=1.2):
+    return {
+        "color": T.strut,
+        "lw": max(0.7, 0.75 * lw),
+        "solid_capstyle": "round",
+        "solid_joinstyle": "round",
+        "zorder": 3,
+    }
 
 
-def compare(ax, xa, ya, xb, yb, markers=90, lw=1.1, logx=False):
-    """OpenSees as a thin line, Strut as open markers placed along its own curve."""
-    ax.plot(xa, ya, color=T.opensees, lw=lw, solid_joinstyle="round")
-    pick = spaced(xb, yb, markers, logx)
-    ax.plot(xb[pick], yb[pick], ls="none", zorder=3, **strut_marker())
+def compare(ax, xa, ya, xb, yb, lw=1.1):
+    """OpenSees as a translucent band, Strut as a thin line drawn inside it."""
+    ax.plot(xa, ya, **ref_line(lw))
+    ax.plot(xb, yb, **strut_line(lw))
 
 
 def fixed_base(ax, x, y, half_width, ticks=7):
@@ -255,9 +256,7 @@ def draw_frame(a, b):
         va="top",
         transform=drift.get_xaxis_transform(),
     )
-    compare(
-        drift, a["time_s"], a["story1_pct"], b["time_s"], b["story1_pct"], 80, lw=0.9
-    )
+    compare(drift, a["time_s"], a["story1_pct"], b["time_s"], b["story1_pct"], lw=0.9)
     worst = np.argmax(np.abs(a["story1_pct"]))
     drift.annotate(
         f"{a['story1_pct'][worst]:.2f}% at {a['time_s'][worst]:.2f} s",
@@ -287,7 +286,6 @@ def draw_frame(a, b):
         a["hinge_kip_ft"],
         b["hinge_rad"] * 1000,
         b["hinge_kip_ft"],
-        60,
         lw=0.9,
     )
     hinge.axhline(0, lw=0.7, color=T.axis)
@@ -332,14 +330,8 @@ def draw_pile(a, b):
     )
     arrow(model, (-4.3, 1.0), (-0.55, 1.0))
     note(model, -4.3, 1.8, "3.5 MN", color=T.ink)
-    model.plot(8 * a["final_disp_m"], -a["node_depth_m"], color=T.opensees, lw=1.4)
-    pick = np.arange(0, b["node_depth_m"].size, 6)
-    model.plot(
-        8 * b["final_disp_m"][pick],
-        -b["node_depth_m"][pick],
-        ls="none",
-        **strut_marker(3.2),
-    )
+    model.plot(8 * a["final_disp_m"], -a["node_depth_m"], **ref_line(1.4))
+    model.plot(8 * b["final_disp_m"], -b["node_depth_m"], **strut_line(1.4))
     note(model, 2.2, -2.2, "Deflected\nshape ×8", va="top")
     note(model, 0.8, -12.5, "1 m dia.", va="center")
     note(model, 0.8, -17, "20 m\nembedded", va="center")
@@ -354,7 +346,6 @@ def draw_pile(a, b):
         a["head_load_kn"] / 1000,
         b["head_disp_m"] * 1000,
         b["head_load_kn"] / 1000,
-        b["head_disp_m"].size,
         lw=1.3,
     )
     curve.set_ylim(0, None)
@@ -367,7 +358,6 @@ def draw_pile(a, b):
         a["element_i_depth_m"],
         b["element_i_moment_kn_m"][-1] / 1000,
         b["element_i_depth_m"],
-        30,
         lw=1.3,
     )
     profile.axvline(0, lw=0.7, color=T.axis)
@@ -430,7 +420,6 @@ def draw_wall(a, b):
         a["base_shear_kip"],
         b["drift_pct"],
         b["base_shear_kip"],
-        170,
         lw=0.75,
     )
     loops.axhline(0, lw=0.7, color=T.axis)
@@ -582,15 +571,14 @@ def draw_frame3d(a, b):
         a["floor_disp_in"][:, -1],
         b["time_s"],
         b["floor_disp_in"][:, -1],
-        60,
     )
     roof.axhline(0, lw=0.7, color=T.axis)
     roof.set_xlim(0, a["time_s"][-1])
 
     titles(drift, "Peak story drift", "Drift (%)", "Story")
     stories = np.arange(1, frame3d.STORIES + 1)
-    drift.plot(peak_story_drift(a), stories, color=T.opensees, lw=1.3)
-    drift.plot(peak_story_drift(b), stories, ls="none", **strut_marker(4.4))
+    drift.plot(peak_story_drift(a), stories, **ref_line(1.3))
+    drift.plot(peak_story_drift(b), stories, **strut_line(1.3))
     drift.set_yticks(stories)
     drift.set_xlim(0, None)
     drift.set_ylim(0.5, frame3d.STORIES + 0.5)
@@ -638,8 +626,8 @@ def draw_consolidation(a, b):
     depth = h - a["elevation_m"]
     for t in ISOCHRONES_S:
         k = consolidation.step(t)
-        profile.plot(a["pore_kpa"][k], depth, color=T.opensees, lw=1.2)
-        profile.plot(b["pore_kpa"][k], depth, ls="none", **strut_marker(3.4))
+        profile.plot(a["pore_kpa"][k], depth, **ref_line(1.2))
+        profile.plot(b["pore_kpa"][k], depth, **strut_line(1.2))
         profile.annotate(
             f"{t:g} s",
             xy=(a["pore_kpa"][k, 0], depth[0]),
@@ -661,9 +649,7 @@ def draw_consolidation(a, b):
         a["settlement_mm"],
         b["time_s"],
         b["settlement_mm"],
-        36,
         lw=1.3,
-        logx=True,
     )
     settle.set_xscale("log")
     settle.xaxis.set_major_formatter(
@@ -727,10 +713,10 @@ def draw_shell_model(ax, a, b, states=SHELL_STATES, view=SHELL_VIEW):
             linewidths=0.5,
         )
     )
-    edge = np.arange(0, 21, 2)
+    edge = np.arange(0, 21)
     for k in states:
         sx, sy, _ = project(base[edge] + b["displacement"][k][edge], *view)
-        ax.plot(sx, sy, ls="none", zorder=4, **strut_marker(3.0))
+        ax.plot(sx, sy, **{**strut_line(1.3), "zorder": 4})
     sx, sy, _ = project(base[[0, 21]], *view)
     ax.plot(sx, sy, color=T.ink, lw=3.2, solid_capstyle="butt", zorder=5)
     ax.autoscale_view()
@@ -793,9 +779,9 @@ def draw_shell(a, b):
     ):
         ya = a["displacement"][:, 20, column] / shell.LENGTH
         yb = b["displacement"][:, 20, column] / shell.LENGTH
-        tip.plot(np.r_[0, ring], np.r_[0, ya], color=T.opensees, lw=1.4)
-        tip.plot(s, exact, color=T.ink, lw=0.8, ls=(0, (2, 2)), zorder=2.5)
-        tip.plot(ring, yb, ls="none", zorder=3, **strut_marker(3.6))
+        tip.plot(np.r_[0, ring], np.r_[0, ya], **ref_line(1.4))
+        tip.plot(s, exact, color=T.ink, lw=0.8, ls=(0, (2, 2)), zorder=4)
+        tip.plot(np.r_[0, ring], np.r_[0, yb], **strut_line(1.4))
     note(tip, 0.06, 0.82, "Out of plane", color=T.ink)
     note(tip, 0.45, -0.42, "Along the strip", color=T.ink)
     tip.axhline(0, lw=0.7, color=T.axis)
@@ -921,7 +907,6 @@ def teaser_wall(ax, a, b):
         a["base_shear_kip"],
         b["drift_pct"],
         b["base_shear_kip"],
-        70,
         lw=0.8,
     )
     ax.axhline(0, lw=0.6, color=T.axis)
@@ -937,8 +922,8 @@ def teaser_consolidation(ax, a, b):
     depth = consolidation.HEIGHT_M - a["elevation_m"]
     for t in (0.5, 2.0, 5.0, 10.0, 20.0, 50.0, 200.0):
         k = consolidation.step(t)
-        ax.plot(a["pore_kpa"][k], depth, color=T.opensees, lw=1.3)
-        ax.plot(b["pore_kpa"][k], depth, ls="none", **strut_marker(3.4))
+        ax.plot(a["pore_kpa"][k], depth, **ref_line(1.3))
+        ax.plot(b["pore_kpa"][k], depth, **strut_line(1.3))
     ax.invert_yaxis()
 
 

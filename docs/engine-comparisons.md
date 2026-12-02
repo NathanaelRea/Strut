@@ -1,6 +1,6 @@
 # Engine comparisons
 
-Each example runs one input on OpenSees 3.8.0 and on Strut's CPU solver and compares the recorder output. In the plots, OpenSees is the line and Strut is the open circles. The circles are spaced evenly along Strut's own curve. The tables use every recorded value.
+Each example runs one input on OpenSees 3.8.0 and on Strut's CPU solver and compares the recorder output. In the plots, OpenSees is the wide pale band and Strut is the thin line drawn inside it. The tables use every recorded value.
 
 | Example | Model | Covers |
 | --- | --- | --- |
@@ -18,7 +18,7 @@ Runtimes are in [Runtime](#runtime).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/examples/frame-dark.png">
-  <img alt="Two-story steel frame with a leaning column, first-story drift over 35 seconds, and moment against rotation at the left end of the lower beam. Strut's points lie on the OpenSees lines." src="images/examples/frame.png">
+  <img alt="Two-story steel frame with a leaning column, first-story drift over 35 seconds, and moment against rotation at the left end of the lower beam. Strut's line runs inside the OpenSees band." src="images/examples/frame.png">
 </picture>
 
 Source: [Laura Eads's OpenSees example](https://opensees.berkeley.edu/wiki/index.php/Dynamic_Analysis_of_2-Story_Moment_Frame). Inputs: [model and record](../tests/fixtures/opensees/OpenSeesExamplesPractical/dynamic_analysis_of_2_story_moment_frame).
