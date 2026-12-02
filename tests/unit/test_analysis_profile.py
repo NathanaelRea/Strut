@@ -1,0 +1,44 @@
+import json
+import os
+import subprocess
+from pathlib import Path
+
+
+def test_analysis_profile_events(tmp_path):
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run(
+        [
+            "uv",
+            "run",
+            "mojo",
+            "-D",
+            f"ASSERT={os.environ.get('STRUT_MOJO_ASSERT', 'none')}",
+            "-I",
+            "src/mojo",
+            "tests/mojo/test_analysis_profile.mojo",
+        ],
+        cwd=root,
+        env={**os.environ, "STRUT_TEST_PROFILE_DIR": str(tmp_path)},
+        check=True,
+    )
+
+    document = json.loads((tmp_path / "enabled.json").read_text())
+    assert document["$schema"] == "https://www.speedscope.app/file-format-schema.json"
+    (profile,) = document["profiles"]
+    assert profile["type"] == "evented"
+    frames = document["shared"]["frames"]
+    events = profile["events"]
+    assert [(event["type"], frames[event["frame"]]["name"]) for event in events] == [
+        ("O", "total"),
+        ("O", "solve"),
+        ("O", "recorders"),
+        ("C", "recorders"),
+        ("C", "solve"),
+        ("C", "total"),
+    ]
+    times = [event["at"] for event in events]
+    assert times == sorted(times)
+    assert profile["startValue"] <= times[0] == times[1]
+    assert profile["endValue"] >= times[-1] == times[-2]
+    disabled = json.loads((tmp_path / "disabled.json").read_text())
+    assert disabled["profiles"][0]["events"] == []

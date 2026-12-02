@@ -39,7 +39,6 @@ from elements import (
     invalidate_force_beam_column2d_load_cache,
 )
 from std.os import abort, getenv
-from std.time import perf_counter_ns
 
 from solver.assembly.frame3d_scratch import (
     Frame3dAssemblyScratch,
@@ -85,7 +84,6 @@ from solver.profile import (
     PROFILE_FRAME_UNIAXIAL_COMMIT_ALL,
     PROFILE_FRAME_UNIAXIAL_COPY_RESET,
     PROFILE_FRAME_UNIAXIAL_REVERT_ALL,
-    _append_event,
 )
 from solver.simd_contiguous import dot_float64_contiguous, sum_sq_float64_contiguous
 from solver.run_case.input_types import (
@@ -608,17 +606,6 @@ def run_static_nonlinear_load_control(
     ref recorder_elements_pool = model.recorder_elements_pool
     ref recorder_dofs_pool = model.recorder_dofs_pool
     ref recorder_sections_pool = model.recorder_sections_pool
-    var do_profile = profile.enabled
-    var t0 = profile.t0
-    ref events = profile.events
-    ref events_need_comma = profile.events_need_comma
-    var frame_assemble_stiffness = PROFILE_FRAME_ASSEMBLE_STIFFNESS
-    var frame_kff_extract = PROFILE_FRAME_KFF_EXTRACT
-    var frame_solve_nonlinear = PROFILE_FRAME_SOLVE_NONLINEAR
-    var frame_nonlinear_step = PROFILE_FRAME_NONLINEAR_STEP
-    var frame_nonlinear_iter = PROFILE_FRAME_NONLINEAR_ITER
-    var frame_uniaxial_revert_all = PROFILE_FRAME_UNIAXIAL_REVERT_ALL
-    var frame_uniaxial_commit_all = PROFILE_FRAME_UNIAXIAL_COMMIT_ALL
     var base_has_transformation_mpc = model.has_transformation_mpc
     ref mpc_slave_dof = model.mpc_slave_dof
     ref mpc_row_offsets = model.mpc_row_offsets
@@ -861,26 +848,10 @@ def run_static_nonlinear_load_control(
         banded_rhs.resize(free_count, 0.0)
     if chain_has_modified_newton_initial:
         var initial_element_load_state = loads.reference_elements(0.0)
-        if do_profile:
-            var t_reset_start = Int(perf_counter_ns())
-            _append_event(
-                events,
-                events_need_comma,
-                "O",
-                PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-                (t_reset_start - t0) // 1000,
-            )
+        profile.open(PROFILE_FRAME_UNIAXIAL_COPY_RESET)
         reset_force_beam_column2d_scratch(force_beam_column2d_scratch)
         reset_frame3d_assembly_scratch(force_beam_column3d_scratch)
-        if do_profile:
-            var t_reset_end = Int(perf_counter_ns())
-            _append_event(
-                events,
-                events_need_comma,
-                "C",
-                PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-                (t_reset_end - t0) // 1000,
-            )
+        profile.close(PROFILE_FRAME_UNIAXIAL_COPY_RESET)
         assemble_global_stiffness_and_internal_native_soa(
             model.assembly,
             domain.assembly,
@@ -905,27 +876,9 @@ def run_static_nonlinear_load_control(
             copy_values(K_init_values, sparse_assembler.values)
             for slot in range(len(penalty.stiffness)):
                 K_init_values[slot] += penalty.stiffness[slot]
-        if do_profile:
-            var t_revert_start = Int(perf_counter_ns())
-            var revert_start_us = (t_revert_start - t0) // 1000
-            _append_event(
-                events,
-                events_need_comma,
-                "O",
-                frame_uniaxial_revert_all,
-                revert_start_us,
-            )
+        profile.open(PROFILE_FRAME_UNIAXIAL_REVERT_ALL)
         domain.revert_initial_tangent[load_control=True](elem_uniaxial_state_ids)
-        if do_profile:
-            var t_revert_end = Int(perf_counter_ns())
-            var revert_end_us = (t_revert_end - t0) // 1000
-            _append_event(
-                events,
-                events_need_comma,
-                "C",
-                frame_uniaxial_revert_all,
-                revert_end_us,
-            )
+        profile.close(PROFILE_FRAME_UNIAXIAL_REVERT_ALL)
     var F_f: List[Float64] = []
     F_f.resize(free_count, 0.0)
     var sampler = RecorderSampler[RecorderMode.LoadControl](model, recorders, committed_motion)
@@ -985,10 +938,7 @@ def run_static_nonlinear_load_control(
             steps,
             progress_last_ns,
         )
-        if do_profile:
-            var t_step_start = Int(perf_counter_ns())
-            var step_start_us = (t_step_start - t0) // 1000
-            _append_event(events, events_need_comma, "O", frame_nonlinear_step, step_start_us)
+        profile.open(PROFILE_FRAME_NONLINEAR_STEP)
         if use_joint_constraint:
             joint_step.begin(
                 joint_arms, u, constrained, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
@@ -1042,27 +992,11 @@ def run_static_nonlinear_load_control(
             )
             for row in free:
                 F_step[row] = collapsed[row]
-        if do_profile:
-            var t_reset_start = Int(perf_counter_ns())
-            _append_event(
-                events,
-                events_need_comma,
-                "O",
-                PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-                (t_reset_start - t0) // 1000,
-            )
+        profile.open(PROFILE_FRAME_UNIAXIAL_COPY_RESET)
         if has_pattern_element_loads:
             invalidate_force_beam_column2d_load_cache(force_beam_column2d_scratch)
             invalidate_frame3d_assembly_load_cache(force_beam_column3d_scratch)
-        if do_profile:
-            var t_reset_end = Int(perf_counter_ns())
-            _append_event(
-                events,
-                events_need_comma,
-                "C",
-                PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-                (t_reset_end - t0) // 1000,
-            )
+        profile.close(PROFILE_FRAME_UNIAXIAL_COPY_RESET)
         if retry_attempt_count > 1 or session.enabled:
             domain.save_step_base(step_base)
         var converged = False
@@ -1134,16 +1068,7 @@ def run_static_nonlinear_load_control(
             for iter_idx in range(max_updates + Int(checks_residual)):
                 if runtime_metrics.enabled:
                     runtime_metrics.global_nonlinear_iterations += 1
-                if do_profile:
-                    var t_iter_start = Int(perf_counter_ns())
-                    var iter_start_us = (t_iter_start - t0) // 1000
-                    _append_event(
-                        events,
-                        events_need_comma,
-                        "O",
-                        frame_nonlinear_iter,
-                        iter_start_us,
-                    )
+                profile.open(PROFILE_FRAME_NONLINEAR_ITER)
                 var krylov_max_dim = attempt_krylov_max_dim
                 if krylov_max_dim > free_count:
                     krylov_max_dim = free_count
@@ -1188,16 +1113,7 @@ def run_static_nonlinear_load_control(
                 var use_native_internal_force_only = (
                     use_native_direct_solve and not use_native_tangent_assembly
                 )
-                if do_profile:
-                    var t_asm_start = Int(perf_counter_ns())
-                    var asm_start_us = (t_asm_start - t0) // 1000
-                    _append_event(
-                        events,
-                        events_need_comma,
-                        "O",
-                        frame_assemble_stiffness,
-                        asm_start_us,
-                    )
+                profile.open(PROFILE_FRAME_ASSEMBLE_STIFFNESS)
                 # LoadControl::newStep changes the load without updating elements.
                 # EnergyIncr assembles the trial state after each correction.
                 var reuse_trial_state = (
@@ -1290,20 +1206,8 @@ def run_static_nonlinear_load_control(
                 if use_penalty and refresh_tangent:
                     for slot in range(len(penalty.stiffness)):
                         sparse_assembler.values[slot] += penalty.stiffness[slot]
-                if do_profile:
-                    var t_asm_end = Int(perf_counter_ns())
-                    var asm_end_us = (t_asm_end - t0) // 1000
-                    _append_event(
-                        events,
-                        events_need_comma,
-                        "C",
-                        frame_assemble_stiffness,
-                        asm_end_us,
-                    )
-                if do_profile:
-                    var t_kff_start = Int(perf_counter_ns())
-                    var kff_start_us = (t_kff_start - t0) // 1000
-                    _append_event(events, events_need_comma, "O", frame_kff_extract, kff_start_us)
+                profile.close(PROFILE_FRAME_ASSEMBLE_STIFFNESS)
+                profile.open(PROFILE_FRAME_KFF_EXTRACT)
                 if use_banded_loadcontrol:
                     if refresh_tangent:
                         var width = bw_nl * 2 + 1
@@ -1373,10 +1277,7 @@ def run_static_nonlinear_load_control(
                             F_f[i] = F_step[free[i]] - F_int[free[i]]
                 if use_penalty:
                     penalty.subtract_force(u, F_f, free)
-                if do_profile:
-                    var t_kff_end = Int(perf_counter_ns())
-                    var kff_end_us = (t_kff_end - t0) // 1000
-                    _append_event(events, events_need_comma, "C", frame_kff_extract, kff_end_us)
+                profile.close(PROFILE_FRAME_KFF_EXTRACT)
 
                 if attempt_test_mode == NonlinearTestTypeTag.RelativeNormUnbalance:
                     if iter_idx == 0:
@@ -1398,29 +1299,11 @@ def run_static_nonlinear_load_control(
                     )
                     converged = test_result > 0
                     if test_result != -1:
-                        if do_profile:
-                            var t_iter_end = Int(perf_counter_ns())
-                            var iter_end_us = (t_iter_end - t0) // 1000
-                            _append_event(
-                                events,
-                                events_need_comma,
-                                "C",
-                                frame_nonlinear_iter,
-                                iter_end_us,
-                            )
+                        profile.close(PROFILE_FRAME_NONLINEAR_ITER)
                         step_converged_iters = max(1, iter_idx)
                         break
 
-                if do_profile:
-                    var t_solve_nl_start = Int(perf_counter_ns())
-                    var solve_nl_start_us = (t_solve_nl_start - t0) // 1000
-                    _append_event(
-                        events,
-                        events_need_comma,
-                        "O",
-                        frame_solve_nonlinear,
-                        solve_nl_start_us,
-                    )
+                profile.open(PROFILE_FRAME_SOLVE_NONLINEAR)
                 if use_banded_loadcontrol:
                     var width = bw_nl * 2 + 1
                     for i in range(free_count):
@@ -1530,16 +1413,7 @@ def run_static_nonlinear_load_control(
                             solve(backend, bfgs_history.residual_difference, bfgs_aux)
                         bfgs_history.update(u_f, F_f, bfgs_aux, free_count)
                     bfgs_history.record(u_f, F_f, free_count)
-                if do_profile:
-                    var t_solve_nl_end = Int(perf_counter_ns())
-                    var solve_nl_end_us = (t_solve_nl_end - t0) // 1000
-                    _append_event(
-                        events,
-                        events_need_comma,
-                        "C",
-                        frame_solve_nonlinear,
-                        solve_nl_end_us,
-                    )
+                profile.close(PROFILE_FRAME_SOLVE_NONLINEAR)
                 for i in range(free_count):
                     var idx = free[i]
                     var du = u_f[i]
@@ -1672,16 +1546,7 @@ def run_static_nonlinear_load_control(
                     krylov_base_direction if attempt_algorithm_tag
                     == AnalysisAlgorithmTag.KrylovNewton else u_f
                 )
-                if do_profile:
-                    var t_iter_end = Int(perf_counter_ns())
-                    var iter_end_us = (t_iter_end - t0) // 1000
-                    _append_event(
-                        events,
-                        events_need_comma,
-                        "C",
-                        frame_nonlinear_iter,
-                        iter_end_us,
-                    )
+                profile.close(PROFILE_FRAME_NONLINEAR_ITER)
                 if express:
                     if completed_updates == max_updates:
                         step_converged_iters = completed_updates
@@ -1720,10 +1585,7 @@ def run_static_nonlinear_load_control(
                         break
             if converged:
                 break
-        if do_profile:
-            var t_step_end = Int(perf_counter_ns())
-            var step_end_us = (t_step_end - t0) // 1000
-            _append_event(events, events_need_comma, "C", frame_nonlinear_step, step_end_us)
+        profile.close(PROFILE_FRAME_NONLINEAR_STEP)
         # Reaction recorders read the updated shell geometry, drilling state, and ASDConcrete3D stress.
         var evaluations = 2 if record_updated_shell_reactions else 1
         for evaluation in range(evaluations if converged else 0):
@@ -1750,16 +1612,7 @@ def run_static_nonlinear_load_control(
             ):
                 converged = False
                 break
-            if do_profile:
-                var t_commit_start = Int(perf_counter_ns())
-                var commit_start_us = (t_commit_start - t0) // 1000
-                _append_event(
-                    events,
-                    events_need_comma,
-                    "O",
-                    frame_uniaxial_commit_all,
-                    commit_start_us,
-                )
+            profile.open(PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
             if committed_rayleigh:
                 shell_cache.shell.refresh_nldkgt_commit_sections(
                     shell_elem_indices,
@@ -1771,16 +1624,7 @@ def run_static_nonlinear_load_control(
                     uniaxial_states,
                 )
             domain.commit_static(elem_uniaxial_state_ids)
-            if do_profile:
-                var t_commit_end = Int(perf_counter_ns())
-                var commit_end_us = (t_commit_end - t0) // 1000
-                _append_event(
-                    events,
-                    events_need_comma,
-                    "C",
-                    frame_uniaxial_commit_all,
-                    commit_end_us,
-                )
+            profile.close(PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
         if not converged:
             if session.enabled:
                 domain.restore_step_base(step_base)
@@ -1915,17 +1759,6 @@ def run_static_nonlinear_displacement_control(
     ref recorder_elements_pool = model.recorder_elements_pool
     ref recorder_dofs_pool = model.recorder_dofs_pool
     ref recorder_sections_pool = model.recorder_sections_pool
-    var do_profile = profile.enabled
-    var t0 = profile.t0
-    ref events = profile.events
-    ref events_need_comma = profile.events_need_comma
-    var frame_assemble_stiffness = PROFILE_FRAME_ASSEMBLE_STIFFNESS
-    var frame_kff_extract = PROFILE_FRAME_KFF_EXTRACT
-    var frame_solve_nonlinear = PROFILE_FRAME_SOLVE_NONLINEAR
-    var frame_nonlinear_step = PROFILE_FRAME_NONLINEAR_STEP
-    var frame_nonlinear_iter = PROFILE_FRAME_NONLINEAR_ITER
-    var frame_uniaxial_revert_all = PROFILE_FRAME_UNIAXIAL_REVERT_ALL
-    var frame_uniaxial_commit_all = PROFILE_FRAME_UNIAXIAL_COMMIT_ALL
     var base_has_transformation_mpc = model.has_transformation_mpc
     ref mpc_slave_dof = model.mpc_slave_dof
     ref mpc_row_offsets = model.mpc_row_offsets
@@ -2348,26 +2181,10 @@ def run_static_nonlinear_displacement_control(
     )
     if needs_initial_tangent:
         var initial_element_load_state = loads.reference_elements(0.0)
-        if do_profile:
-            var t_reset_start = Int(perf_counter_ns())
-            _append_event(
-                events,
-                events_need_comma,
-                "O",
-                PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-                (t_reset_start - t0) // 1000,
-            )
+        profile.open(PROFILE_FRAME_UNIAXIAL_COPY_RESET)
         reset_force_beam_column2d_scratch(force_beam_column2d_scratch)
         reset_frame3d_assembly_scratch(force_beam_column3d_scratch)
-        if do_profile:
-            var t_reset_end = Int(perf_counter_ns())
-            _append_event(
-                events,
-                events_need_comma,
-                "C",
-                PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-                (t_reset_end - t0) // 1000,
-            )
+        profile.close(PROFILE_FRAME_UNIAXIAL_COPY_RESET)
         assemble_global_stiffness_and_internal_native_soa(
             model.assembly,
             domain.assembly,
@@ -2391,27 +2208,9 @@ def run_static_nonlinear_displacement_control(
         copy_values(K_init_values, sparse_assembler.values)
         for slot in range(len(penalty.stiffness)):
             K_init_values[slot] += penalty.stiffness[slot]
-        if do_profile:
-            var t_revert_start = Int(perf_counter_ns())
-            var revert_start_us = (t_revert_start - t0) // 1000
-            _append_event(
-                events,
-                events_need_comma,
-                "O",
-                frame_uniaxial_revert_all,
-                revert_start_us,
-            )
+        profile.open(PROFILE_FRAME_UNIAXIAL_REVERT_ALL)
         domain.revert_initial_tangent[displacement_control=True](elem_uniaxial_state_ids)
-        if do_profile:
-            var t_revert_end = Int(perf_counter_ns())
-            var revert_end_us = (t_revert_end - t0) // 1000
-            _append_event(
-                events,
-                events_need_comma,
-                "C",
-                frame_uniaxial_revert_all,
-                revert_end_us,
-            )
+        profile.close(PROFILE_FRAME_UNIAXIAL_REVERT_ALL)
 
     var bulk_steps = steps
     var continuation_steps = steps
@@ -2463,10 +2262,7 @@ def run_static_nonlinear_displacement_control(
             steps,
             progress_last_ns,
         )
-        if do_profile:
-            var t_step_start = Int(perf_counter_ns())
-            var step_start_us = (t_step_start - t0) // 1000
-            _append_event(events, events_need_comma, "O", frame_nonlinear_step, step_start_us)
+        profile.open(PROFILE_FRAME_NONLINEAR_STEP)
         if use_joint_constraint:
             joint_step.begin(
                 joint_arms, u, constrained, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
@@ -2630,16 +2426,7 @@ def run_static_nonlinear_displacement_control(
                             iteration_algorithm_tag = AnalysisAlgorithmTag.Newton
                         if runtime_metrics.enabled:
                             runtime_metrics.global_nonlinear_iterations += 1
-                        if do_profile:
-                            var t_iter_start = Int(perf_counter_ns())
-                            var iter_start_us = (t_iter_start - t0) // 1000
-                            _append_event(
-                                events,
-                                events_need_comma,
-                                "O",
-                                frame_nonlinear_iter,
-                                iter_start_us,
-                            )
+                        profile.open(PROFILE_FRAME_NONLINEAR_ITER)
                         var krylov_max_dim = attempt_krylov_max_dim
                         if krylov_max_dim > free_count + 1:
                             krylov_max_dim = free_count + 1
@@ -2693,40 +2480,15 @@ def run_static_nonlinear_displacement_control(
                         var use_native_internal_force_only = (
                             use_native_direct_solve and not use_native_tangent_assembly
                         )
-                        if do_profile:
-                            var t_asm_start = Int(perf_counter_ns())
-                            var asm_start_us = (t_asm_start - t0) // 1000
-                            _append_event(
-                                events,
-                                events_need_comma,
-                                "O",
-                                frame_assemble_stiffness,
-                                asm_start_us,
-                            )
+                        profile.open(PROFILE_FRAME_ASSEMBLE_STIFFNESS)
                         var load_scale = load_scale_derivative * load_factor
                         if has_pattern_element_loads:
                             active_element_load_state = loads.reference_elements(load_scale)
-                        if do_profile:
-                            var t_reset_start = Int(perf_counter_ns())
-                            _append_event(
-                                events,
-                                events_need_comma,
-                                "O",
-                                PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-                                (t_reset_start - t0) // 1000,
-                            )
+                        profile.open(PROFILE_FRAME_UNIAXIAL_COPY_RESET)
                         if has_pattern_element_loads:
                             invalidate_force_beam_column2d_load_cache(force_beam_column2d_scratch)
                             invalidate_frame3d_assembly_load_cache(force_beam_column3d_scratch)
-                        if do_profile:
-                            var t_reset_end = Int(perf_counter_ns())
-                            _append_event(
-                                events,
-                                events_need_comma,
-                                "C",
-                                PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-                                (t_reset_end - t0) // 1000,
-                            )
+                        profile.close(PROFILE_FRAME_UNIAXIAL_COPY_RESET)
                         force_beam_column2d_scratch.compatibility_failed = False
                         if reuse_loaded_beam_state:
                             # The predictor takes the committed tangent. EnergyIncr
@@ -2817,27 +2579,9 @@ def run_static_nonlinear_displacement_control(
                                 )
                         if is_predictor:
                             shell_cache.set_cyclic_soil_trial_mode(False, False)
-                        if do_profile:
-                            var t_asm_end = Int(perf_counter_ns())
-                            var asm_end_us = (t_asm_end - t0) // 1000
-                            _append_event(
-                                events,
-                                events_need_comma,
-                                "C",
-                                frame_assemble_stiffness,
-                                asm_end_us,
-                            )
+                        profile.close(PROFILE_FRAME_ASSEMBLE_STIFFNESS)
 
-                        if do_profile:
-                            var t_kff_start = Int(perf_counter_ns())
-                            var kff_start_us = (t_kff_start - t0) // 1000
-                            _append_event(
-                                events,
-                                events_need_comma,
-                                "O",
-                                frame_kff_extract,
-                                kff_start_us,
-                            )
+                        profile.open(PROFILE_FRAME_KFF_EXTRACT)
                         if reuse_loaded_beam_state:
                             force_beam_column2d_scratch.reuse_trial_state = False
                             force_beam_column3d_scratch.set_reuse_trial_state(False)
@@ -2933,16 +2677,7 @@ def run_static_nonlinear_displacement_control(
                                 load_factor, load_scale, time_series, no_series_data, no_series_data
                             )
                             penalty.subtract_force(u, R_f, free)
-                        if do_profile:
-                            var t_kff_end = Int(perf_counter_ns())
-                            var kff_end_us = (t_kff_end - t0) // 1000
-                            _append_event(
-                                events,
-                                events_need_comma,
-                                "C",
-                                frame_kff_extract,
-                                kff_end_us,
-                            )
+                        profile.close(PROFILE_FRAME_KFF_EXTRACT)
 
                         if attempt_test_mode == NonlinearTestTypeTag.RelativeNormUnbalance:
                             if iter_idx == 1:
@@ -2968,15 +2703,7 @@ def run_static_nonlinear_displacement_control(
                                 attempt_tol,
                             )
                             if test_result != -1:
-                                if do_profile:
-                                    var t_iter_end = Int(perf_counter_ns())
-                                    _append_event(
-                                        events,
-                                        events_need_comma,
-                                        "C",
-                                        frame_nonlinear_iter,
-                                        (t_iter_end - t0) // 1000,
-                                    )
+                                profile.close(PROFILE_FRAME_NONLINEAR_ITER)
                                 converged_iters = iter_idx - 1
                                 converged = test_result > 0
                                 break
@@ -2987,16 +2714,7 @@ def run_static_nonlinear_displacement_control(
                             0.0 if path_active else attempt_target - u[control_idx]
                         )
 
-                        if do_profile:
-                            var t_solve_nl_start = Int(perf_counter_ns())
-                            var solve_nl_start_us = (t_solve_nl_start - t0) // 1000
-                            _append_event(
-                                events,
-                                events_need_comma,
-                                "O",
-                                frame_solve_nonlinear,
-                                solve_nl_start_us,
-                            )
+                        profile.open(PROFILE_FRAME_SOLVE_NONLINEAR)
                         var solved: Bool
                         if iteration_algorithm_mode == NonlinearAlgorithmMode.ModifiedNewtonInitial:
                             _ = refactor_from_pattern_if_needed(
@@ -3191,16 +2909,7 @@ def run_static_nonlinear_displacement_control(
                                         aug_load_solve,
                                     )
                                 )
-                        if do_profile:
-                            var t_solve_nl_end = Int(perf_counter_ns())
-                            var solve_nl_end_us = (t_solve_nl_end - t0) // 1000
-                            _append_event(
-                                events,
-                                events_need_comma,
-                                "C",
-                                frame_solve_nonlinear,
-                                solve_nl_end_us,
-                            )
+                        profile.close(PROFILE_FRAME_SOLVE_NONLINEAR)
                         if not solved:
                             if is_predictor:
                                 failure_status = -2
@@ -3525,16 +3234,7 @@ def run_static_nonlinear_displacement_control(
                             min_unbal_state.updates += 1
                         if iteration_algorithm_tag == AnalysisAlgorithmTag.KrylovNewton:
                             krylov_history.push(krylov_base_sol_aug, sol_aug, free_count + 1)
-                        if do_profile:
-                            var t_iter_end = Int(perf_counter_ns())
-                            var iter_end_us = (t_iter_end - t0) // 1000
-                            _append_event(
-                                events,
-                                events_need_comma,
-                                "C",
-                                frame_nonlinear_iter,
-                                iter_end_us,
-                            )
+                        profile.close(PROFILE_FRAME_NONLINEAR_ITER)
                         if is_predictor:
                             tangent_initialized = False
                             if express and max_updates == 0:
@@ -3653,16 +3353,7 @@ def run_static_nonlinear_displacement_control(
                     abort("static_nonlinear did not converge (DisplacementControl predictor)")
                 abort("static_nonlinear did not converge (DisplacementControl)")
 
-            if do_profile:
-                var t_commit_start = Int(perf_counter_ns())
-                var commit_start_us = (t_commit_start - t0) // 1000
-                _append_event(
-                    events,
-                    events_need_comma,
-                    "O",
-                    frame_uniaxial_commit_all,
-                    commit_start_us,
-                )
+            profile.open(PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
             if committed_rayleigh:
                 shell_cache.shell.refresh_nldkgt_commit_sections(
                     shell_elem_indices,
@@ -3674,16 +3365,7 @@ def run_static_nonlinear_displacement_control(
                     uniaxial_states,
                 )
             domain.commit_static(elem_uniaxial_state_ids)
-            if do_profile:
-                var t_commit_end = Int(perf_counter_ns())
-                var commit_end_us = (t_commit_end - t0) // 1000
-                _append_event(
-                    events,
-                    events_need_comma,
-                    "C",
-                    frame_uniaxial_commit_all,
-                    commit_end_us,
-                )
+            profile.close(PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
             domain.sync_committed_2d_beam_displacements(
                 model.assembly, force_beam_column2d_scratch.u_local
             )
@@ -3702,10 +3384,7 @@ def run_static_nonlinear_displacement_control(
                 step_converged_iters = du_target_iters
             du_last_iters = max(step_converged_iters, displacement_updates)
 
-        if do_profile:
-            var t_step_end = Int(perf_counter_ns())
-            var step_end_us = (t_step_end - t0) // 1000
-            _append_event(events, events_need_comma, "C", frame_nonlinear_step, step_end_us)
+        profile.close(PROFILE_FRAME_NONLINEAR_STEP)
 
         if write_hs_window_times:
             _append_output(
@@ -3720,27 +3399,11 @@ def run_static_nonlinear_displacement_control(
             loads.reference_nodal[False](final_load_scale, F_step)
         if has_pattern_element_loads:
             active_element_load_state = loads.reference_elements(final_load_scale)
-        if do_profile:
-            var t_reset_start = Int(perf_counter_ns())
-            _append_event(
-                events,
-                events_need_comma,
-                "O",
-                PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-                (t_reset_start - t0) // 1000,
-            )
+        profile.open(PROFILE_FRAME_UNIAXIAL_COPY_RESET)
         if has_pattern_element_loads:
             invalidate_force_beam_column2d_load_cache(force_beam_column2d_scratch)
             invalidate_frame3d_assembly_load_cache(force_beam_column3d_scratch)
-        if do_profile:
-            var t_reset_end = Int(perf_counter_ns())
-            _append_event(
-                events,
-                events_need_comma,
-                "C",
-                PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-                (t_reset_end - t0) // 1000,
-            )
+        profile.close(PROFILE_FRAME_UNIAXIAL_COPY_RESET)
         var F_int_reaction: List[Float64] = []
         var reassemble_reactions = (
             len(committed_F_int) != total_dofs
