@@ -10,7 +10,7 @@ from solver.assembly.frame3d_scratch import (
     Frame3dAssemblyScratch,
     reset_frame3d_assembly_scratch,
 )
-from solver.run_case.input_types import ElementLoadInput
+from std.time import perf_counter_ns
 
 from solver.assembly import (
     assemble_global_stiffness_banded_frame2d_soa,
@@ -40,11 +40,7 @@ from solver.run_case.helpers import (
     _collapse_vector_by_mpc,
     _enforce_mpc_values,
 )
-from solver.run_case.load_state import (
-    build_active_element_load_state,
-    build_active_nodal_load,
-)
-from solver.time_series import eval_time_series_input
+from solver.run_case.load_state import StageLoads
 from tag_types import AnalysisSystemTag, ElementTypeTag
 
 
@@ -52,12 +48,8 @@ def run_static_linear(
     model: AnalysisModel,
     mut domain: AnalysisDomain,
     mut profile: AnalysisProfile,
-    const_element_loads: List[ElementLoadInput],
-    pattern_element_loads: List[ElementLoadInput],
-    F_const: List[Float64],
-    F_pattern: List[Float64],
+    loads: StageLoads[_],
     analysis: AnalysisInput,
-    ts_index: Int,
 ) raises:
     ref typed_elements = model.assembly.typed_elements
     ref elem_dof_offsets = model.assembly.elem_dof_offsets
@@ -66,16 +58,10 @@ def run_static_linear(
     ref elem_free_pool = model.elem_free_pool
     ref frame2d_elem_indices = model.assembly.frame2d_elem_indices
     ref quad_elem_indices = model.assembly.quad_elem_indices
-    ref elem_id_to_index = model.assembly.elem_id_to_index
-    var ndf = model.assembly.ndf
-    var ndm = model.assembly.ndm
     ref u = domain.u
     ref shell_cache = domain.assembly.shell_cache
     ref free_index = model.free_index
     ref free = model.free
-    ref time_series = model.time_series
-    ref time_series_values = model.time_series_values
-    ref time_series_times = model.time_series_times
     var total_dofs = model.total_dofs
     var has_transformation_mpc = model.has_transformation_mpc
     ref mpc_slave_dof = model.mpc_slave_dof
@@ -91,21 +77,9 @@ def run_static_linear(
     var force_beam_column3d_scratch = Frame3dAssemblyScratch()
     var asm_free_map6: List[Int] = []
     var asm_f_dummy: List[Float64] = []
-    var load_scale = 1.0
-    if ts_index >= 0:
-        load_scale = eval_time_series_input(
-            time_series[ts_index], 1.0, time_series_values, time_series_times
-        )
-    var F_active = build_active_nodal_load(F_const, F_pattern, load_scale)
-    var active_element_load_state = build_active_element_load_state(
-        const_element_loads,
-        pattern_element_loads,
-        load_scale,
-        typed_elements,
-        elem_id_to_index,
-        ndm,
-        ndf,
-    )
+    var evaluated = loads.static_linear_loads()
+    ref F_active = evaluated[0]
+    ref active_element_load_state = evaluated[1]
     profile.open(PROFILE_FRAME_UNIAXIAL_COPY_RESET)
     reset_force_beam_column2d_scratch(force_beam_column2d_scratch)
     reset_frame3d_assembly_scratch(force_beam_column3d_scratch)

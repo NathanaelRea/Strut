@@ -89,11 +89,9 @@ from solver.simd_contiguous import dot_float64_contiguous, sum_sq_float64_contig
 from solver.run_case.input_types import (
     AnalysisInput,
     is_arc_length_integrator,
-    ElementLoadInput,
     RecorderInput,
     SolverAttemptInput,
 )
-from solver.time_series import eval_time_series_input, find_time_series_input
 from tag_types import (
     AnalysisAlgorithmTag,
     AnalysisSystemTag,
@@ -102,11 +100,9 @@ from tag_types import (
     NonlinearAlgorithmMode,
     NonlinearTestTypeTag,
     RecorderTypeTag,
-    TimeSeriesTypeTag,
 )
 
 from solver.run_case.helpers import (
-    _update_active_nodal_load,
     _copy_nonlinear_vector,
     _KrylovHistory,
     _append_output,
@@ -116,12 +112,7 @@ from solver.run_case.helpers import (
     _has_recorder_type,
     _write_run_progress_throttled,
 )
-from solver.run_case.load_state import (
-    build_active_element_load_state,
-    PlainPatternLoads,
-    add_plain_pattern_nodal_loads,
-    has_plain_pattern_element_loads,
-)
+from solver.run_case.load_state import StageLoads
 from solver.run_case.nonlinear_bfgs import BFGSHistory, bfgs_update_count, is_bfgs
 from solver.run_case.nonlinear_krylov import (
     default_krylov_max_dim,
@@ -306,8 +297,7 @@ def _static_displacement_control_residual(
     model: AnalysisModel,
     frame2d_elem_indices: List[Int],
     quad_elem_indices: List[Int],
-    const_element_loads: List[ElementLoadInput],
-    pattern_element_loads: List[ElementLoadInput],
+    loads: StageLoads[_],
     u: List[Float64],
     mut force_beam_column2d_scratch: ForceBeamColumn2dScratch,
     mut force_beam_column3d_scratch: Frame3dAssemblyScratch,
@@ -324,21 +314,9 @@ def _static_displacement_control_residual(
     domain_time: Float64,
     domain_step: Float64,
 ) raises:
-    ref typed_elements = assembly_model.typed_elements
-    ref elem_id_to_index = assembly_model.elem_id_to_index
-    var ndf = assembly_model.ndf
-    var ndm = assembly_model.ndm
     ref mpc_row_offsets = model.mpc_row_offsets
     ref mpc_dof_pool = model.mpc_dof_pool
-    var active_element_load_state = build_active_element_load_state(
-        const_element_loads,
-        pattern_element_loads,
-        load_scale,
-        typed_elements,
-        elem_id_to_index,
-        ndm,
-        ndf,
-    )
+    var active_element_load_state = loads.reference_elements(load_scale)
     var F_int = assemble_internal_forces_typed_soa(
         assembly_model,
         assembly_state,
@@ -569,14 +547,10 @@ def run_static_nonlinear_load_control(
     mut profile: AnalysisProfile,
     analysis: AnalysisInput,
     steps: Int,
-    ts_index: Int,
+    loads: StageLoads[_],
     analysis_solver_chain_pool: List[SolverAttemptInput],
     frame2d_elem_indices: List[Int],
     quad_elem_indices: List[Int],
-    const_element_loads: List[ElementLoadInput],
-    pattern_element_loads: List[ElementLoadInput],
-    F_const: List[Float64],
-    F_pattern: List[Float64],
     penalty_sp_dofs: List[Int],
     penalty_sp_values: List[Float64],
     base_free: List[Int],
@@ -592,7 +566,6 @@ def run_static_nonlinear_load_control(
     mut session: SessionProgress,
     previous_step_size: Float64 = 0.0,
     previous_iterations: Int = -1,
-    additional_plain_loads: List[PlainPatternLoads] = [],
     committed_rayleigh: Bool = False,
 ) raises -> Tuple[Float64, Float64, Int]:
     ref time_series = model.time_series
@@ -633,7 +606,6 @@ def run_static_nonlinear_load_control(
     ref recorder_elements_pool = model.recorder_elements_pool
     ref recorder_dofs_pool = model.recorder_dofs_pool
     ref recorder_sections_pool = model.recorder_sections_pool
-    ref elem_id_to_index = model.assembly.elem_id_to_index
     var base_has_transformation_mpc = model.has_transformation_mpc
     ref mpc_slave_dof = model.mpc_slave_dof
     ref mpc_row_offsets = model.mpc_row_offsets
@@ -750,8 +722,8 @@ def run_static_nonlinear_load_control(
     var F_pattern_free: List[Float64] = []
     F_pattern_free.resize(free_count, 0.0)
     for i in range(free_count):
-        F_const_free[i] = F_const[free[i]]
-        F_pattern_free[i] = F_pattern[free[i]]
+        F_const_free[i] = loads.constant_nodal[free[i]]
+        F_pattern_free[i] = loads.pattern_nodal[free[i]]
 
     var F_int: List[Float64] = []
     F_int.resize(total_dofs, 0.0)
@@ -875,15 +847,7 @@ def run_static_nonlinear_load_control(
         K_ff_banded_step = banded_matrix(free_count, bw_nl)
         banded_rhs.resize(free_count, 0.0)
     if chain_has_modified_newton_initial:
-        var initial_element_load_state = build_active_element_load_state(
-            const_element_loads,
-            pattern_element_loads,
-            0.0,
-            typed_elements,
-            elem_id_to_index,
-            ndm,
-            ndf,
-        )
+        var initial_element_load_state = loads.reference_elements(0.0)
         profile.open(PROFILE_FRAME_UNIAXIAL_COPY_RESET)
         reset_force_beam_column2d_scratch(force_beam_column2d_scratch)
         reset_frame3d_assembly_scratch(force_beam_column3d_scratch)
@@ -939,15 +903,11 @@ def run_static_nonlinear_load_control(
         max_step_size = analysis.integrator_max_step
     var current_step_size = previous_step_size if previous_iterations >= 0 else base_step_size
     var load_control_time = analysis.start_time
-    var active_element_load_state = build_active_element_load_state(
-        const_element_loads, pattern_element_loads, 0.0, typed_elements, elem_id_to_index, ndm, ndf
-    )
+    var active_element_load_state = loads.reference_elements(0.0)
     reset_force_beam_column2d_scratch(force_beam_column2d_scratch)
     reset_frame3d_assembly_scratch(force_beam_column3d_scratch)
-    var has_pattern_element_loads = len(
-        pattern_element_loads
-    ) > 0 or has_plain_pattern_element_loads(additional_plain_loads)
-    var reuse_loaded_beam_state = len(const_element_loads) > 0 or has_pattern_element_loads
+    var has_pattern_element_loads = loads.has_pattern_elements()
+    var reuse_loaded_beam_state = len(loads.constant_elements) > 0 or has_pattern_element_loads
     var F_step = List[Float64]()
     var mpc_force_work = List[Float64]()
     var step_base = AnalysisStepBase()
@@ -1003,11 +963,7 @@ def run_static_nonlinear_load_control(
         shell_cache.update_asd_base_motion(
             load_control_time, time_series, time_series_values, time_series_times
         )
-        var scale = load_control_time
-        if ts_index >= 0:
-            scale = eval_time_series_input(
-                time_series[ts_index], scale, time_series_values, time_series_times
-            )
+        var scale = loads.load_control_factor(load_control_time)
         if use_penalty:
             penalty.update_targets(
                 load_control_time, scale, time_series, time_series_values, time_series_times
@@ -1027,31 +983,9 @@ def run_static_nonlinear_load_control(
             )
             if use_joint_constraint:
                 joint_step.restore(joint_arms, u)
-        _update_active_nodal_load(F_const, F_pattern, scale, F_step)
-        if len(additional_plain_loads) > 0:
-            add_plain_pattern_nodal_loads(
-                additional_plain_loads,
-                load_control_time,
-                time_series,
-                time_series_values,
-                time_series_times,
-                F_step,
-            )
+        loads.plain_nodal_at[False](load_control_time, scale, F_step)
         if has_pattern_element_loads:
-            active_element_load_state = build_active_element_load_state(
-                const_element_loads,
-                pattern_element_loads,
-                scale,
-                typed_elements,
-                elem_id_to_index,
-                ndm,
-                ndf,
-                additional_plain_loads,
-                load_control_time,
-                time_series,
-                time_series_values,
-                time_series_times,
-            )
+            active_element_load_state = loads.elements_at(load_control_time, scale)
         if use_joint_constraint:
             var collapsed = _collapse_vector_by_mpc(
                 F_step, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
@@ -1771,13 +1705,9 @@ def run_static_nonlinear_displacement_control(
     mut profile: AnalysisProfile,
     analysis: AnalysisInput,
     mut steps: Int,
-    ts_index: Int,
+    loads: StageLoads[_],
     analysis_integrator_targets_pool: List[Float64],
     analysis_solver_chain_pool: List[SolverAttemptInput],
-    const_element_loads: List[ElementLoadInput],
-    pattern_element_loads: List[ElementLoadInput],
-    F_const: List[Float64],
-    F_pattern: List[Float64],
     penalty_sp_dofs: List[Int],
     penalty_sp_values: List[Float64],
     recorders: List[RecorderInput],
@@ -1829,7 +1759,6 @@ def run_static_nonlinear_displacement_control(
     ref recorder_elements_pool = model.recorder_elements_pool
     ref recorder_dofs_pool = model.recorder_dofs_pool
     ref recorder_sections_pool = model.recorder_sections_pool
-    ref elem_id_to_index = model.assembly.elem_id_to_index
     var base_has_transformation_mpc = model.has_transformation_mpc
     ref mpc_slave_dof = model.mpc_slave_dof
     ref mpc_row_offsets = model.mpc_row_offsets
@@ -1952,8 +1881,8 @@ def run_static_nonlinear_displacement_control(
     var F_pattern_free: List[Float64] = []
     F_pattern_free.resize(free_count, 0.0)
     for i in range(free_count):
-        F_const_free[i] = F_const[free[i]]
-        F_pattern_free[i] = F_pattern[free[i]]
+        F_const_free[i] = loads.constant_nodal[free[i]]
+        F_pattern_free[i] = loads.pattern_nodal[free[i]]
 
     var F_int: List[Float64] = []
     F_int.resize(total_dofs, 0.0)
@@ -2078,14 +2007,9 @@ def run_static_nonlinear_displacement_control(
         or (hs.force_weight == 0.0 and hs.displacement_weight == 0.0)
     ):
         abort("HSConstraint requires a positive arc length and valid weights")
-    if path_active and len(pattern_element_loads) != 0:
+    if path_active and len(loads.pattern_elements) != 0:
         abort(integrator_name + " currently requires a nodal reference load")
-    var load_scale_derivative = 1.0
-    if ts_index >= 0:
-        var ts = time_series[ts_index]
-        if ts.type_tag != TimeSeriesTypeTag.Linear:
-            abort(integrator_name + " requires a Linear reference time series")
-        load_scale_derivative = ts.factor
+    var load_scale_derivative = loads.linear_reference_derivative(integrator_name)
     var control_idx = 0
     var control_free = -1
     var control_row: List[Float64] = []
@@ -2185,7 +2109,7 @@ def run_static_nonlinear_displacement_control(
     var has_pattern_reference_load = False
     if use_joint_constraint:
         var initial_pattern = _collapse_vector_by_mpc(
-            F_pattern, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
+            loads.pattern_nodal, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
         )
         for i in range(free_count):
             F_pattern_free[i] = initial_pattern[free[i]]
@@ -2197,7 +2121,7 @@ def run_static_nonlinear_displacement_control(
         abort(integrator_name + " reference load is zero")
     if (
         not has_pattern_reference_load
-        and len(pattern_element_loads) == 0
+        and len(loads.pattern_elements) == 0
         and not has_fiber_beam_column2d
     ):
         return load_factor
@@ -2223,7 +2147,7 @@ def run_static_nonlinear_displacement_control(
             or initial_predictor
             or getenv("STRUT_TCL_REPLAY") != ""
         )
-        and len(pattern_element_loads) == 0
+        and len(loads.pattern_elements) == 0
         and len(session.displacement_reference) != free_count
     )
     if not path_active and len(session.displacement_reference) == free_count:
@@ -2256,15 +2180,7 @@ def run_static_nonlinear_displacement_control(
         model, recorders, committed_motion
     )
     if needs_initial_tangent:
-        var initial_element_load_state = build_active_element_load_state(
-            const_element_loads,
-            pattern_element_loads,
-            0.0,
-            typed_elements,
-            elem_id_to_index,
-            ndm,
-            ndf,
-        )
+        var initial_element_load_state = loads.reference_elements(0.0)
         profile.open(PROFILE_FRAME_UNIAXIAL_COPY_RESET)
         reset_force_beam_column2d_scratch(force_beam_column2d_scratch)
         reset_frame3d_assembly_scratch(force_beam_column3d_scratch)
@@ -2300,13 +2216,11 @@ def run_static_nonlinear_displacement_control(
     var continuation_steps = steps
     if analysis.step_retry_continue_after_failure and not has_explicit_targets:
         continuation_steps = max(steps, analysis.step_retry_continue_max_steps)
-    var active_element_load_state = build_active_element_load_state(
-        const_element_loads, pattern_element_loads, 0.0, typed_elements, elem_id_to_index, ndm, ndf
-    )
+    var active_element_load_state = loads.reference_elements(0.0)
     reset_force_beam_column2d_scratch(force_beam_column2d_scratch)
     reset_frame3d_assembly_scratch(force_beam_column3d_scratch)
-    var has_pattern_element_loads = len(pattern_element_loads) > 0
-    var reuse_loaded_beam_state = len(const_element_loads) > 0 or has_pattern_element_loads
+    var has_pattern_element_loads = len(loads.pattern_elements) > 0
+    var reuse_loaded_beam_state = len(loads.constant_elements) > 0 or has_pattern_element_loads
     var F_step = List[Float64]()
     var mpc_force_work = List[Float64]()
     var step_base = AnalysisStepBase()
@@ -2363,10 +2277,10 @@ def run_static_nonlinear_displacement_control(
                     mpc_coeff_pool,
                 )
             var pattern = _collapse_vector_by_mpc(
-                F_pattern, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
+                loads.pattern_nodal, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
             )
             var held = _collapse_vector_by_mpc(
-                F_const, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
+                loads.constant_nodal, mpc_row_offsets, mpc_dof_pool, mpc_coeff_pool
             )
             for i in range(free_count):
                 F_const_free[i] = held[free[i]]
@@ -2569,15 +2483,7 @@ def run_static_nonlinear_displacement_control(
                         profile.open(PROFILE_FRAME_ASSEMBLE_STIFFNESS)
                         var load_scale = load_scale_derivative * load_factor
                         if has_pattern_element_loads:
-                            active_element_load_state = build_active_element_load_state(
-                                const_element_loads,
-                                pattern_element_loads,
-                                load_scale,
-                                typed_elements,
-                                elem_id_to_index,
-                                ndm,
-                                ndf,
-                            )
+                            active_element_load_state = loads.reference_elements(load_scale)
                         profile.open(PROFILE_FRAME_UNIAXIAL_COPY_RESET)
                         if has_pattern_element_loads:
                             invalidate_force_beam_column2d_load_cache(force_beam_column2d_scratch)
@@ -3149,8 +3055,7 @@ def run_static_nonlinear_displacement_control(
                                 model,
                                 frame2d_elem_indices,
                                 quad_elem_indices,
-                                const_element_loads,
-                                pattern_element_loads,
+                                loads,
                                 u,
                                 force_beam_column2d_scratch,
                                 force_beam_column3d_scratch,
@@ -3273,8 +3178,7 @@ def run_static_nonlinear_displacement_control(
                                         model,
                                         frame2d_elem_indices,
                                         quad_elem_indices,
-                                        const_element_loads,
-                                        pattern_element_loads,
+                                        loads,
                                         u,
                                         force_beam_column2d_scratch,
                                         force_beam_column3d_scratch,
@@ -3388,15 +3292,7 @@ def run_static_nonlinear_displacement_control(
             if attempt_ok:
                 var committed_load_scale = load_scale_derivative * load_factor
                 if has_pattern_element_loads:
-                    active_element_load_state = build_active_element_load_state(
-                        const_element_loads,
-                        pattern_element_loads,
-                        committed_load_scale,
-                        typed_elements,
-                        elem_id_to_index,
-                        ndm,
-                        ndf,
-                    )
+                    active_element_load_state = loads.reference_elements(committed_load_scale)
                 if reuse_loaded_beam_state:
                     var accepted_test = retry_test_modes[step_accepted_attempt]
                     var reuse_trial_state = (
@@ -3500,17 +3396,9 @@ def run_static_nonlinear_displacement_control(
 
         var final_load_scale = load_scale_derivative * load_factor
         if has_reaction_recorder:
-            _update_active_nodal_load(F_const, F_pattern, final_load_scale, F_step)
+            loads.reference_nodal[False](final_load_scale, F_step)
         if has_pattern_element_loads:
-            active_element_load_state = build_active_element_load_state(
-                const_element_loads,
-                pattern_element_loads,
-                final_load_scale,
-                typed_elements,
-                elem_id_to_index,
-                ndm,
-                ndf,
-            )
+            active_element_load_state = loads.reference_elements(final_load_scale)
         profile.open(PROFILE_FRAME_UNIAXIAL_COPY_RESET)
         if has_pattern_element_loads:
             invalidate_force_beam_column2d_load_cache(force_beam_column2d_scratch)
