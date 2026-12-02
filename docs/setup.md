@@ -27,3 +27,18 @@
   - `verify` re-runs the OpenSees smoke test. `verify --mp` (or `install --with-mp`) also runs `OpenSeesMP` on two MPI ranks. Only the opt-in OpenSeesMP benchmarks need MPI, so the default install skips that check.
   - `lock` re-resolves the spec in the script and rewrites the lockfile. To upgrade OpenSees, edit `CONDA_SPECS` and then run `lock`.
 - **Cleanup:** delete stale prefixes under `~/.cache/strut/opensees/` once no branch uses their lock.
+
+## Pull request tests
+
+The CI workflow runs all unit and JSON checks on every PR. The Python extension,
+standalone Mojo tests and CLI solver build start on separate runners. CLI and
+parity jobs reuse that solver binary. To reproduce a unit job after building its
+dependencies, run `uv run python .github/unit_tests.py --help` for the group names.
+
+PR parity covers every enabled case except reviewed upstream variants with an
+enabled representative in `tests/validation/test_parity_cases.py`. New cases
+run by default. Three jobs divide the selected cases by estimated duration.
+For example, run the first PR shard with
+`STRUT_PARITY_PROFILE=pr STRUT_PARITY_SHARD=1/3 STRUT_REFRESH_REFERENCE=1 uv run pytest -q -n 4 tests/validation/test_parity_cases.py`.
+Pushes to main, manual CI runs and the default local test command exercise the
+full enabled parity set.
