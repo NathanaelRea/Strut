@@ -14,7 +14,6 @@ from elements import (
     invalidate_force_beam_column2d_load_cache,
 )
 from std.os import abort
-from std.time import perf_counter_ns
 from std.sys import simd_width_of
 
 from solver.assembly.frame3d_scratch import (
@@ -60,7 +59,6 @@ from solver.profile import (
     PROFILE_FRAME_TRANSIENT_STEP,
     PROFILE_FRAME_UNIAXIAL_COMMIT_ALL,
     PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-    _append_event,
 )
 from solver.simd_contiguous import (
     copy_float64_contiguous,
@@ -405,18 +403,6 @@ def run_transient_linear[
     ref mpc_dof_pool = model.mpc_dof_pool
     ref mpc_coeff_pool = model.mpc_coeff_pool
     ref constrained = model.constrained
-    var do_profile = record_events and profile.enabled
-    var t0 = profile.t0
-    ref events = profile.events
-    ref events_need_comma = profile.events_need_comma
-    var frame_assemble_stiffness = PROFILE_FRAME_ASSEMBLE_STIFFNESS
-    var frame_solve_linear = PROFILE_FRAME_SOLVE_LINEAR
-    var frame_time_series_eval = PROFILE_FRAME_TIME_SERIES_EVAL
-    var frame_constraints = PROFILE_FRAME_CONSTRAINTS
-    var frame_recorders = PROFILE_FRAME_RECORDERS
-    var frame_factorize = PROFILE_FRAME_FACTORIZE
-    var frame_transient_step = PROFILE_FRAME_TRANSIENT_STEP
-    var frame_uniaxial_commit_all = PROFILE_FRAME_UNIAXIAL_COMMIT_ALL
     ref runtime_metrics = profile.metrics
     clear_frame_excitation(shell_cache.frame_masses)
     var dt = analysis.dt
@@ -501,32 +487,13 @@ def run_transient_linear[
     var force_beam_column2d_scratch = ForceBeamColumn2dScratch()
     var force_beam_column3d_scratch = Frame3dAssemblyScratch()
 
-    if do_profile:
-        var t_asm_start = Int(perf_counter_ns())
-        var asm_start_us = (t_asm_start - t0) // 1000
-        _append_event(events, events_need_comma, "O", frame_assemble_stiffness, asm_start_us)
+    profile.open[record_events](PROFILE_FRAME_ASSEMBLE_STIFFNESS)
     var has_element_loads = loads.has_pattern_elements()
     var active_element_load_state = loads.elements_at(0.0, loads.plain_factor(0.0))
-    if do_profile:
-        var t_reset_start = Int(perf_counter_ns())
-        _append_event(
-            events,
-            events_need_comma,
-            "O",
-            PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-            (t_reset_start - t0) // 1000,
-        )
+    profile.open[record_events](PROFILE_FRAME_UNIAXIAL_COPY_RESET)
     reset_force_beam_column2d_scratch(force_beam_column2d_scratch)
     reset_frame3d_assembly_scratch(force_beam_column3d_scratch)
-    if do_profile:
-        var t_reset_end = Int(perf_counter_ns())
-        _append_event(
-            events,
-            events_need_comma,
-            "C",
-            PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-            (t_reset_end - t0) // 1000,
-        )
+    profile.close[record_events](PROFILE_FRAME_UNIAXIAL_COPY_RESET)
     var assembly_scratch = AssemblyScratch()
     var F_int_assembly: List[Float64] = []
     F_int_assembly.resize(total_dofs, 0.0)
@@ -548,10 +515,7 @@ def run_transient_linear[
         F_int_assembly,
         record_events=False,
     )
-    if do_profile:
-        var t_asm_end = Int(perf_counter_ns())
-        var asm_end_us = (t_asm_end - t0) // 1000
-        _append_event(events, events_need_comma, "C", frame_assemble_stiffness, asm_end_us)
+    profile.close[record_events](PROFILE_FRAME_ASSEMBLE_STIFFNESS)
     # The assembled (MPC-reduced) stiffness is the constant tangent.
     copy_values(mats.k_tangent, mats.assembler.values)
 
@@ -646,16 +610,10 @@ def run_transient_linear[
     var F_zero_length_damp_committed_f: List[Float64] = []
     F_zero_length_damp_committed_f.resize(free_count, 0.0)
     if not has_zero_length_dampers:
-        if do_profile:
-            var t_fac_start = Int(perf_counter_ns())
-            var fac_start_us = (t_fac_start - t0) // 1000
-            _append_event(events, events_need_comma, "O", frame_factorize, fac_start_us)
+        profile.open[record_events](PROFILE_FRAME_FACTORIZE)
         mats.load_effective(backend, a0, a1, False)
         factorize_loaded(backend, runtime_metrics)
-        if do_profile:
-            var t_fac_end = Int(perf_counter_ns())
-            var fac_end_us = (t_fac_end - t0) // 1000
-            _append_event(events, events_need_comma, "C", frame_factorize, fac_end_us)
+        profile.close[record_events](PROFILE_FRAME_FACTORIZE)
 
     ref v = transient_state.velocity
     ref a = transient_state.acceleration
@@ -694,21 +652,9 @@ def run_transient_linear[
     var step_limit = steps
     var step = 0
     while step < step_limit:
-        if do_profile:
-            var t_step_start = Int(perf_counter_ns())
-            var step_start_us = (t_step_start - t0) // 1000
-            _append_event(events, events_need_comma, "O", frame_transient_step, step_start_us)
+        profile.open[record_events](PROFILE_FRAME_TRANSIENT_STEP)
         if has_transformation_mpc:
-            if do_profile:
-                var t_constraints_start = Int(perf_counter_ns())
-                var constraints_start_us = (t_constraints_start - t0) // 1000
-                _append_event(
-                    events,
-                    events_need_comma,
-                    "O",
-                    frame_constraints,
-                    constraints_start_us,
-                )
+            profile.open[record_events](PROFILE_FRAME_CONSTRAINTS)
             _enforce_mpc_values(
                 u,
                 constrained,
@@ -733,47 +679,13 @@ def run_transient_linear[
                 mpc_dof_pool,
                 mpc_coeff_pool,
             )
-            if do_profile:
-                var t_constraints_end = Int(perf_counter_ns())
-                var constraints_end_us = (t_constraints_end - t0) // 1000
-                _append_event(
-                    events,
-                    events_need_comma,
-                    "C",
-                    frame_constraints,
-                    constraints_end_us,
-                )
+            profile.close[record_events](PROFILE_FRAME_CONSTRAINTS)
         t += dt
         if loads.has_uniform_excitation():
             loads.prepare_excitation(False, F_ext_step)
-            if do_profile:
-                var t_reset_start = Int(perf_counter_ns())
-                _append_event(
-                    events,
-                    events_need_comma,
-                    "O",
-                    PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-                    (t_reset_start - t0) // 1000,
-                )
-            if do_profile:
-                var t_reset_end = Int(perf_counter_ns())
-                _append_event(
-                    events,
-                    events_need_comma,
-                    "C",
-                    PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-                    (t_reset_end - t0) // 1000,
-                )
-            if do_profile:
-                var t_ts_start = Int(perf_counter_ns())
-                var ts_start_us = (t_ts_start - t0) // 1000
-                _append_event(
-                    events,
-                    events_need_comma,
-                    "O",
-                    frame_time_series_eval,
-                    ts_start_us,
-                )
+            profile.open[record_events](PROFILE_FRAME_UNIAXIAL_COPY_RESET)
+            profile.close[record_events](PROFILE_FRAME_UNIAXIAL_COPY_RESET)
+            profile.open[record_events](PROFILE_FRAME_TIME_SERIES_EVAL)
             loads.add_excitation_at(
                 t,
                 excitation_mass,
@@ -785,83 +697,24 @@ def run_transient_linear[
                 F_ext_step,
                 shell_cache.frame_masses,
             )
-            if do_profile:
-                var t_ts_end = Int(perf_counter_ns())
-                var ts_end_us = (t_ts_end - t0) // 1000
-                _append_event(
-                    events,
-                    events_need_comma,
-                    "C",
-                    frame_time_series_eval,
-                    ts_end_us,
-                )
+            profile.close[record_events](PROFILE_FRAME_TIME_SERIES_EVAL)
         else:
             if loads.has_reference_series():
-                if do_profile:
-                    var t_ts_start = Int(perf_counter_ns())
-                    var ts_start_us = (t_ts_start - t0) // 1000
-                    _append_event(
-                        events,
-                        events_need_comma,
-                        "O",
-                        frame_time_series_eval,
-                        ts_start_us,
-                    )
+                profile.open[record_events](PROFILE_FRAME_TIME_SERIES_EVAL)
                 var factor = loads.reference_factor(t)
-                if do_profile:
-                    var t_ts_end = Int(perf_counter_ns())
-                    var ts_end_us = (t_ts_end - t0) // 1000
-                    _append_event(
-                        events,
-                        events_need_comma,
-                        "C",
-                        frame_time_series_eval,
-                        ts_end_us,
-                    )
+                profile.close[record_events](PROFILE_FRAME_TIME_SERIES_EVAL)
                 loads.plain_nodal_at(t, factor, F_ext_step)
                 if has_element_loads:
                     active_element_load_state = loads.elements_at(t, factor)
-                if do_profile:
-                    var t_reset_start = Int(perf_counter_ns())
-                    _append_event(
-                        events,
-                        events_need_comma,
-                        "O",
-                        PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-                        (t_reset_start - t0) // 1000,
-                    )
+                profile.open[record_events](PROFILE_FRAME_UNIAXIAL_COPY_RESET)
                 if has_element_loads:
                     invalidate_force_beam_column2d_load_cache(force_beam_column2d_scratch)
                     invalidate_frame3d_assembly_load_cache(force_beam_column3d_scratch)
-                if do_profile:
-                    var t_reset_end = Int(perf_counter_ns())
-                    _append_event(
-                        events,
-                        events_need_comma,
-                        "C",
-                        PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-                        (t_reset_end - t0) // 1000,
-                    )
+                profile.close[record_events](PROFILE_FRAME_UNIAXIAL_COPY_RESET)
             else:
                 loads.reference_nodal(1.0, F_ext_step)
-                if do_profile:
-                    var t_reset_start = Int(perf_counter_ns())
-                    _append_event(
-                        events,
-                        events_need_comma,
-                        "O",
-                        PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-                        (t_reset_start - t0) // 1000,
-                    )
-                if do_profile:
-                    var t_reset_end = Int(perf_counter_ns())
-                    _append_event(
-                        events,
-                        events_need_comma,
-                        "C",
-                        PROFILE_FRAME_UNIAXIAL_COPY_RESET,
-                        (t_reset_end - t0) // 1000,
-                    )
+                profile.open[record_events](PROFILE_FRAME_UNIAXIAL_COPY_RESET)
+                profile.close[record_events](PROFILE_FRAME_UNIAXIAL_COPY_RESET)
         _build_solver_load_vector_with_element_loads(
             typed_nodes,
             typed_elements,
@@ -915,16 +768,10 @@ def run_transient_linear[
                 )
             for i in range(free_count):
                 F_zero_length_damp_committed_f[i] = F_zero_length_damp_committed[free[i]]
-            if do_profile:
-                var t_fac_start = Int(perf_counter_ns())
-                var fac_start_us = (t_fac_start - t0) // 1000
-                _append_event(events, events_need_comma, "O", frame_factorize, fac_start_us)
+            profile.open[record_events](PROFILE_FRAME_FACTORIZE)
             mats.load_effective(backend, a0, a1, True)
             factorize_loaded(backend, runtime_metrics)
-            if do_profile:
-                var t_fac_end = Int(perf_counter_ns())
-                var fac_end_us = (t_fac_end - t0) // 1000
-                _append_event(events, events_need_comma, "C", frame_factorize, fac_end_us)
+            profile.close[record_events](PROFILE_FRAME_FACTORIZE)
         if has_zero_length_dampers:
             for i in range(free_count):
                 # The affine damper force is K_d * u - F_d,committed.
@@ -932,15 +779,9 @@ def run_transient_linear[
                 for slot in range(mats.pattern.row_start[i], mats.pattern.row_start[i + 1]):
                     damp_force += mats.k_zero_length_damp[slot] * u_f[mats.pattern.col_index[slot]]
                 lu_rhs[i] += F_zero_length_damp_committed_f[i] - damp_force
-        if do_profile:
-            var t_solve_start = Int(perf_counter_ns())
-            var solve_start_us = (t_solve_start - t0) // 1000
-            _append_event(events, events_need_comma, "O", frame_solve_linear, solve_start_us)
+        profile.open[record_events](PROFILE_FRAME_SOLVE_LINEAR)
         solve(backend, lu_rhs, delta_u_f)
-        if do_profile:
-            var t_solve_end = Int(perf_counter_ns())
-            var solve_end_us = (t_solve_end - t0) // 1000
-            _append_event(events, events_need_comma, "C", frame_solve_linear, solve_end_us)
+        profile.close[record_events](PROFILE_FRAME_SOLVE_LINEAR)
         for i in range(free_count):
             u_f[i] += delta_u_f[i]
             v_f[i] = v_predict[i] + a1 * delta_u_f[i]
@@ -956,16 +797,7 @@ def run_transient_linear[
             _scatter_free_vector_to_full(free, v_f, v)
             _scatter_free_vector_to_full(free, a_f, a)
         if has_transformation_mpc:
-            if do_profile:
-                var t_constraints_start = Int(perf_counter_ns())
-                var constraints_start_us = (t_constraints_start - t0) // 1000
-                _append_event(
-                    events,
-                    events_need_comma,
-                    "O",
-                    frame_constraints,
-                    constraints_start_us,
-                )
+            profile.open[record_events](PROFILE_FRAME_CONSTRAINTS)
             _enforce_mpc_values(
                 u,
                 constrained,
@@ -990,22 +822,10 @@ def run_transient_linear[
                 mpc_dof_pool,
                 mpc_coeff_pool,
             )
-            if do_profile:
-                var t_constraints_end = Int(perf_counter_ns())
-                var constraints_end_us = (t_constraints_end - t0) // 1000
-                _append_event(
-                    events,
-                    events_need_comma,
-                    "C",
-                    frame_constraints,
-                    constraints_end_us,
-                )
+            profile.close[record_events](PROFILE_FRAME_CONSTRAINTS)
 
         var F_int_reaction: List[Float64] = []
-        if do_profile:
-            var t_rec_start = Int(perf_counter_ns())
-            var rec_start_us = (t_rec_start - t0) // 1000
-            _append_event(events, events_need_comma, "O", frame_recorders, rec_start_us)
+        profile.open[record_events](PROFILE_FRAME_RECORDERS)
         if record_reactions:
             F_int_reaction = assemble_internal_forces_typed_soa(
                 model.assembly,
@@ -1044,33 +864,11 @@ def run_transient_linear[
             F_int_reaction,
             F_ext_step,
         )
-        if do_profile:
-            var t_rec_end = Int(perf_counter_ns())
-            var rec_end_us = (t_rec_end - t0) // 1000
-            _append_event(events, events_need_comma, "C", frame_recorders, rec_end_us)
-            _append_event(events, events_need_comma, "C", frame_transient_step, rec_end_us)
+        profile.close_together[record_events](PROFILE_FRAME_RECORDERS, PROFILE_FRAME_TRANSIENT_STEP)
         if has_zero_length_dampers:
-            if do_profile:
-                var t_commit_start = Int(perf_counter_ns())
-                var commit_start_us = (t_commit_start - t0) // 1000
-                _append_event(
-                    events,
-                    events_need_comma,
-                    "O",
-                    frame_uniaxial_commit_all,
-                    commit_start_us,
-                )
+            profile.open[record_events](PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
             domain.commit_linear_transient()
-            if do_profile:
-                var t_commit_end = Int(perf_counter_ns())
-                var commit_end_us = (t_commit_end - t0) // 1000
-                _append_event(
-                    events,
-                    events_need_comma,
-                    "C",
-                    frame_uniaxial_commit_all,
-                    commit_end_us,
-                )
+            profile.close[record_events](PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
         step += 1
         if session.enabled and step == step_limit:
             var more_steps = session.continue_steps(
