@@ -1,3 +1,17 @@
+from materials.uniaxial.catalogue import (
+    is_direct_uniaxial_kind,
+    is_simple_soil_kind,
+    lower_concrete,
+    lower_elastic,
+    lower_ent,
+    lower_envelope_material,
+    lower_simple_soil,
+    lower_smooth_hysteretic,
+    lower_viscous,
+    lower_viscous_damper,
+)
+from solver.run_case.uniaxial_input import lower_concrete02_input, lower_steel01_input
+from solver.run_case.steel02_input import lower_steel02_input
 from solver.run_case.analysis_context import AnalysisDomain, AnalysisModel
 from elements.mixed_beam_section import MixedPointFiber, MixedPointSection
 from elements.mixed_beam_column import mixed_beam_history_size
@@ -424,9 +438,9 @@ def _hinge_end_materials(
         abort("unsupported beamWithHinges end section")
 
     var axial = len(uniaxial_defs)
-    uniaxial_defs.append(UniMaterialDef(UniMaterialTypeTag.Elastic, ea, 0.0, 0.0, 0.0))
+    uniaxial_defs.append(lower_elastic(ea, 0.0, 0.0, False))
     var flexural = len(uniaxial_defs)
-    uniaxial_defs.append(UniMaterialDef(UniMaterialTypeTag.Elastic, ei, 0.0, 0.0, 0.0))
+    uniaxial_defs.append(lower_elastic(ei, 0.0, 0.0, False))
     return (axial, flexural)
 
 
@@ -1252,51 +1266,28 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         _ensure_id_slot(uniaxial_def_by_id, mid)
         var mat_type = mat.type
         if mat_type == "Elastic":
-            var negative_modulus = mat.E
-            if mat.elastic_negative_modulus:
-                negative_modulus = mat.elastic_negative_modulus.value()
-            var mat_def = UniMaterialDef(
-                UniMaterialTypeTag.Elastic,
-                mat.E,
-                mat.viscous_coefficient,
-                negative_modulus,
-                1.0 if negative_modulus != mat.E else 0.0,
-            )
-            uniaxial_def_by_id[mid] = len(uniaxial_defs)
-            uniaxial_defs.append(mat_def)
-        elif mat_type in ("PySimple1", "PySimple2", "TzSimple1", "QzSimple1"):
-            var tag = UniMaterialTypeTag.PySimple1
-            var p3 = mat.soil_drag_or_suction
-            var p4 = mat.soil_dashpot
-            if mat_type == "PySimple2":
-                tag = UniMaterialTypeTag.PySimple2
-            elif mat_type == "TzSimple1":
-                tag = UniMaterialTypeTag.TzSimple1
-                p3 = mat.soil_dashpot
-                p4 = 0.0
-            elif mat_type == "QzSimple1":
-                tag = UniMaterialTypeTag.QzSimple1
+            var negative_modulus = mat.elastic_negative_modulus.or_else(mat.E)
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
             uniaxial_defs.append(
-                UniMaterialDef(
-                    tag,
-                    Float64(mat.soil_type),
+                lower_elastic(
+                    mat.E, mat.viscous_coefficient, negative_modulus, negative_modulus != mat.E
+                )
+            )
+        elif is_simple_soil_kind(mat_type):
+            uniaxial_def_by_id[mid] = len(uniaxial_defs)
+            uniaxial_defs.append(
+                lower_simple_soil(
+                    mat_type,
+                    mat.soil_type,
                     mat.soil_ultimate,
                     mat.soil_disp50,
-                    p3,
-                    p4,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
+                    mat.soil_drag_or_suction,
+                    mat.soil_dashpot,
                 )
             )
         elif mat_type == "ENT":
-            var mat_def = UniMaterialDef(UniMaterialTypeTag.ENT, mat.E, mat.ent_a, mat.ent_b, 0.0)
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
-            uniaxial_defs.append(mat_def)
+            uniaxial_defs.append(lower_ent(mat.E, mat.ent_a, mat.ent_b))
         elif (
             mat_type == "Parallel"
             or mat_type == "MinMax"
@@ -1309,277 +1300,58 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
         ):
             continue
         elif mat_type == "Viscous":
-            if mat.viscous_exponent != 1.0:
-                abort("Viscous currently requires alpha = 1")
+            uniaxial_def_by_id[mid] = len(uniaxial_defs)
+            uniaxial_defs.append(lower_viscous(mat.viscous_coefficient, mat.viscous_exponent))
+        elif mat_type == "Steel01" or mat_type == "Steel01Thermal":
+            uniaxial_def_by_id[mid] = len(uniaxial_defs)
+            uniaxial_defs.append(lower_steel01_input[True](mat))
+        elif mat_type == "HystereticSmooth" or mat_type == "HystereticAsym":
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
             uniaxial_defs.append(
-                UniMaterialDef(UniMaterialTypeTag.Viscous, mat.viscous_coefficient, 0.0, 0.0, 0.0)
+                lower_smooth_hysteretic(
+                    mat_type, mat.ka, mat.kb, mat.fbar, mat.beta1, mat.beta2, mat.gamma
+                )
             )
-        elif mat_type == "Steel01" or mat_type == "Steel01Thermal":
-            var Fy = mat.Fy
-            var E0 = mat.E0
-            var b = mat.b
-            if Fy <= 0.0:
-                abort("Steel01 Fy must be > 0")
-            if E0 <= 0.0:
-                abort("Steel01 E0 must be > 0")
-            if b < 0.0 or b >= 1.0:
-                abort("Steel01 b must be in [0, 1)")
-            var tag = (
-                UniMaterialTypeTag.Steel01Thermal if mat_type
-                == "Steel01Thermal" else UniMaterialTypeTag.Steel01
-            )
-            var mat_def = UniMaterialDef(tag, Fy, E0, b, mat.a1)
-            mat_def.p4 = mat.a2 if mat.has_a2 else 1.0
-            mat_def.p5 = mat.a3
-            mat_def.p6 = mat.a4 if mat.has_a4 else 1.0
-            uniaxial_def_by_id[mid] = len(uniaxial_defs)
-            uniaxial_defs.append(mat_def)
-        elif mat_type == "HystereticSmooth" or mat_type == "HystereticAsym":
-            if mat.ka <= 0.0 or mat.kb >= mat.ka or mat.fbar <= 0.0:
-                abort(mat_type + " requires ka > 0, kb < ka, and fbar > 0")
-            var material_tag = UniMaterialTypeTag.HystereticSmooth
-            if mat_type == "HystereticAsym":
-                material_tag = UniMaterialTypeTag.HystereticAsym
-            var mat_def = UniMaterialDef(material_tag, mat.ka, mat.kb, mat.fbar, mat.beta1)
-            mat_def.p4 = mat.beta2
-            mat_def.p5 = mat.gamma
-            uniaxial_def_by_id[mid] = len(uniaxial_defs)
-            uniaxial_defs.append(mat_def)
         elif mat_type == "Concrete01":
-            var fpc = mat.fpc
-            var epsc0 = mat.epsc0
-            var fpcu = mat.fpcu
-            var epscu = mat.epscu
-            if fpc > 0.0:
-                fpc = -fpc
-            if epsc0 > 0.0:
-                epsc0 = -epsc0
-            if fpcu > 0.0:
-                fpcu = -fpcu
-            if epscu > 0.0:
-                epscu = -epscu
-            if fpc >= 0.0:
-                abort("Concrete01 fpc must be < 0")
-            if epsc0 >= 0.0:
-                abort("Concrete01 epsc0 must be < 0")
-            if epscu >= 0.0:
-                abort("Concrete01 epscu must be < 0")
-            if epscu >= epsc0:
-                abort("Concrete01 epscu must be < epsc0")
-            if fpcu > 0.0 or fpcu < fpc:
-                abort("Concrete01 fpcu must be between fpc and 0")
-            var mat_def = UniMaterialDef(UniMaterialTypeTag.Concrete01, fpc, epsc0, fpcu, epscu)
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
-            uniaxial_defs.append(mat_def)
+            uniaxial_defs.append(
+                lower_concrete[False, True](mat.fpc, mat.epsc0, mat.fpcu, mat.epscu)
+            )
         elif mat_type == "Steel02":
-            var Fy = mat.Fy
-            var E0 = mat.E0
-            var b = mat.b
-            if Fy < 0.0:
-                abort("Steel02 Fy must be >= 0")
-            if E0 <= 0.0:
-                abort("Steel02 E0 must be > 0")
-            if b < 0.0 or b >= 1.0:
-                abort("Steel02 b must be in [0, 1)")
-
-            var has_r0 = mat.has_r0
-            var has_cr1 = mat.has_cr1
-            var has_cr2 = mat.has_cr2
-            var has_a1 = mat.has_a1
-            var has_a2 = mat.has_a2
-            var has_a3 = mat.has_a3
-            var has_a4 = mat.has_a4
-            var has_siginit = mat.has_siginit
-
-            if has_r0 != has_cr1 or has_r0 != has_cr2:
-                abort("Steel02 requires R0, cR1, cR2 together")
-            if has_a1 != has_a2 or has_a1 != has_a3 or has_a1 != has_a4:
-                abort("Steel02 requires a1, a2, a3, a4 together")
-            if has_a1 and not has_r0:
-                abort("Steel02 a1-a4 require R0, cR1, cR2")
-            if has_siginit and not has_a1:
-                abort("Steel02 sigInit requires a1-a4 and R0/cR1/cR2")
-
-            var R0 = 15.0
-            var cR1 = 0.925
-            var cR2 = 0.15
-            if has_r0:
-                R0 = mat.R0
-                cR1 = mat.cR1
-                cR2 = mat.cR2
-            if R0 <= 0.0:
-                abort("Steel02 R0 must be > 0")
-            if cR2 <= 0.0:
-                abort("Steel02 cR2 must be > 0")
-
-            var a1 = 0.0
-            var a2 = 1.0
-            var a3 = 0.0
-            var a4 = 1.0
-            if has_a1:
-                a1 = mat.a1
-                a2 = mat.a2
-                a3 = mat.a3
-                a4 = mat.a4
-            if a2 <= 0.0:
-                abort("Steel02 a2 must be > 0")
-            if a4 <= 0.0:
-                abort("Steel02 a4 must be > 0")
-
-            var sig_init = 0.0
-            if has_siginit:
-                sig_init = mat.sigInit
-
-            var mat_def = UniMaterialDef(
-                UniMaterialTypeTag.Steel02,
-                Fy,
-                E0,
-                b,
-                R0,
-                cR1,
-                cR2,
-                a1,
-                a2,
-                a3,
-                a4,
-                sig_init,
-            )
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
-            uniaxial_defs.append(mat_def)
+            uniaxial_defs.append(lower_steel02_input[True, True](mat))
         elif mat_type == "Concrete02":
-            var fpc = mat.fpc
-            var epsc0 = mat.epsc0
-            var fpcu = mat.fpcu
-            var epscu = mat.epscu
-            if fpc > 0.0:
-                fpc = -fpc
-            if epsc0 > 0.0:
-                epsc0 = -epsc0
-            if fpcu > 0.0:
-                fpcu = -fpcu
-            if epscu > 0.0:
-                epscu = -epscu
-            if fpc >= 0.0:
-                abort("Concrete02 fpc must be < 0")
-            if epsc0 >= 0.0:
-                abort("Concrete02 epsc0 must be < 0")
-            if epscu >= 0.0:
-                abort("Concrete02 epscu must be < 0")
-            if epscu >= epsc0:
-                abort("Concrete02 epscu must be < epsc0")
-            if fpcu > 0.0 or fpcu < fpc:
-                abort("Concrete02 fpcu must be between fpc and 0")
-
-            var has_rat = mat.has_rat
-            var has_ft = mat.has_ft
-            var has_ets = mat.has_ets
-            if has_rat != has_ft or has_rat != has_ets:
-                abort("Concrete02 requires rat, ft, Ets together")
-
-            var rat = 0.1
-            var ft = 0.1 * fpc
-            if ft < 0.0:
-                ft = -ft
-            var Ets = 0.1 * fpc / epsc0
-            if has_rat:
-                rat = mat.rat
-                ft = mat.ft
-                Ets = mat.Ets
-
-            if rat == 1.0:
-                abort("Concrete02 rat must not be 1")
-            if Ets <= 0.0:
-                abort("Concrete02 Ets must be > 0")
-
-            var mat_def = UniMaterialDef(
-                UniMaterialTypeTag.Concrete02,
-                fpc,
-                epsc0,
-                fpcu,
-                epscu,
-                rat,
-                ft,
-                Ets,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-            )
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
-            uniaxial_defs.append(mat_def)
+            uniaxial_defs.append(lower_concrete02_input[True](mat))
         elif mat_type == "ModIMKPeakOriented":
-            var mat_def = UniMaterialDef(UniMaterialTypeTag.ModIMKPeakOriented, mat.uniaxial_values)
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
-            uniaxial_defs.append(mat_def)
-        elif mat_type == "Bilin" or mat_type == "Hysteretic":
-            var tag = (
-                UniMaterialTypeTag.Bilin if mat_type == "Bilin" else UniMaterialTypeTag.Hysteretic
+            uniaxial_defs.append(
+                lower_envelope_material[UniMaterialTypeTag.ModIMKPeakOriented](mat.uniaxial_values)
             )
-            var mat_def = UniMaterialDef(tag, mat.uniaxial_values)
+        elif mat_type == "Bilin":
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
-            uniaxial_defs.append(mat_def)
+            uniaxial_defs.append(
+                lower_envelope_material[UniMaterialTypeTag.Bilin](mat.uniaxial_values)
+            )
+        elif mat_type == "Hysteretic":
+            uniaxial_def_by_id[mid] = len(uniaxial_defs)
+            uniaxial_defs.append(
+                lower_envelope_material[UniMaterialTypeTag.Hysteretic](mat.uniaxial_values)
+            )
         elif mat_type == "ViscousDamper":
-            var alpha = mat.alpha
-            if alpha < 0.0:
-                alpha = 1.0
-            var mat_def = UniMaterialDef(
-                UniMaterialTypeTag.ViscousDamper,
+            var mat_def = lower_viscous_damper(
                 mat.K,
                 mat.C,
-                alpha,
+                mat.alpha,
                 mat.LGap,
                 mat.NM,
                 mat.RelTol,
                 mat.AbsTol,
                 mat.MaxHalf,
-                0.0,
-                0.0,
-                0.0,
             )
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
             uniaxial_defs.append(mat_def)
-        elif (
-            mat_type == "ConcreteCM"
-            or mat_type == "SteelMPF"
-            or mat_type == "ElasticPP"
-            or mat_type == "ElasticBilin"
-            or mat_type == "Ratchet"
-            or mat_type == "Hardening"
-            or mat_type == "ElasticMultiLinear"
-            or mat_type == "MultiLinear"
-            or mat_type == "ElasticPPGap"
-            or mat_type == "Pinching4"
-            or mat_type == "ReinforcingSteel"
-            or mat_type == "Concrete04"
-            or mat_type == "Concrete06"
-            or mat_type == "Steel4"
-            or mat_type == "ModIMKPinching"
-            or mat_type == "Bilin02"
-            or mat_type == "BilinearOilDamper"
-            or mat_type == "CoulombDamper"
-            or mat_type == "Hertzdamp"
-            or mat_type == "Maxwell"
-            or mat_type == "MaxwellMaterial"
-            or mat_type == "HertzDamp"
-            or mat_type == "ViscoelasticGap"
-            or mat_type == "BarSlip"
-            or mat_type == "Concrete07"
-            or mat_type == "ConfinedConcrete01"
-            or mat_type == "Steel02Fatigue"
-            or mat_type == "SteelBRB"
-            or mat_type == "SteelMP"
-            or mat_type == "BoucWen"
-            or mat_type == "PySimple3"
-            or mat_type == "PyLiq1"
-            or mat_type == "TzLiq1"
-            or mat_type == "QbSandCPT"
-            or mat_type == "TzSandCPT"
-            or mat_type == "SelfCentering"
-            or mat_type == "HystereticSM"
-            or mat_type == "IMKBilin"
-            or mat_type == "IMKPinching"
-        ):
+        elif is_direct_uniaxial_kind(mat_type):
             uniaxial_def_by_id[mid] = len(uniaxial_defs)
             uniaxial_defs.append(mat.direct_uniaxial_def)
         elif (
@@ -3436,7 +3208,7 @@ def load_case_state_from_input(var input: CaseInput, progress_path: String) rais
             uniaxial_states.append(lateral^)
             uniaxial_state_defs.append(-1)
             var stiffness = elem.multi_fp[0].vertical_stiffness
-            var vertical = UniMaterialDef(UniMaterialTypeTag.ENT, stiffness, 0.0, 0.0, 0.0)
+            var vertical = lower_ent(stiffness, 0.0, 0.0)
             elem_uniaxial_state_ids.append(len(uniaxial_states))
             uniaxial_states.append(UniMaterialState(vertical))
             uniaxial_state_defs.append(len(uniaxial_defs))

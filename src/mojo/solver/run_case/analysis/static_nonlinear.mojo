@@ -5,7 +5,7 @@ from solver.assembly.context import (
     AssemblyScratch,
     AssemblyState,
 )
-from solver.run_case.analysis_context import AnalysisDomain, AnalysisModel
+from solver.run_case.analysis_context import AnalysisDomain, AnalysisModel, AnalysisStepBase
 from tag_types import ConstraintHandlerTag
 from solver.run_case.joint2d_transform import (
     Joint2DStep,
@@ -38,7 +38,6 @@ from elements import (
     reset_force_beam_column2d_scratch,
     invalidate_force_beam_column2d_load_cache,
 )
-from materials import UniMaterialState, uniaxial_commit, uniaxial_revert_trial
 from std.os import abort, getenv
 
 from solver.assembly.frame3d_scratch import (
@@ -95,12 +94,6 @@ from solver.run_case.input_types import (
     SolverAttemptInput,
 )
 from solver.time_series import eval_time_series_input, find_time_series_input
-from sections import (
-    fiber_section2d_commit_runtime_all,
-    fiber_section2d_revert_trial_runtime_all,
-    fiber_section3d_commit_runtime_all,
-    fiber_section3d_revert_trial_runtime_all,
-)
 from tag_types import (
     AnalysisAlgorithmTag,
     AnalysisSystemTag,
@@ -114,7 +107,6 @@ from tag_types import (
 
 from solver.run_case.helpers import (
     _update_active_nodal_load,
-    _copy_uniaxial_states,
     _copy_nonlinear_vector,
     _KrylovHistory,
     _append_output,
@@ -122,7 +114,6 @@ from solver.run_case.helpers import (
     _collapse_vector_by_mpc_reusing,
     _enforce_mpc_values,
     _has_recorder_type,
-    _sync_force_beam_column2d_committed_basic_states,
     _write_run_progress_throttled,
 )
 from solver.run_case.load_state import (
@@ -572,32 +563,6 @@ def _collect_static_solver_chain(
     )
 
 
-def _uniaxial_revert_trial_active_states(
-    mut uniaxial_states: List[UniMaterialState], elem_uniaxial_state_ids: List[Int]
-):
-    for i in range(len(elem_uniaxial_state_ids)):
-        var state_id = elem_uniaxial_state_ids[i]
-        if state_id < 0:
-            continue
-        if state_id >= len(uniaxial_states):
-            abort("active uniaxial state id out of range")
-        ref state = uniaxial_states[state_id]
-        uniaxial_revert_trial(state)
-
-
-def _uniaxial_commit_active_states(
-    mut uniaxial_states: List[UniMaterialState], elem_uniaxial_state_ids: List[Int]
-):
-    for i in range(len(elem_uniaxial_state_ids)):
-        var state_id = elem_uniaxial_state_ids[i]
-        if state_id < 0:
-            continue
-        if state_id >= len(uniaxial_states):
-            abort("active uniaxial state id out of range")
-        ref state = uniaxial_states[state_id]
-        uniaxial_commit(state)
-
-
 def run_static_nonlinear_load_control(
     model: AnalysisModel,
     mut domain: AnalysisDomain,
@@ -652,9 +617,6 @@ def run_static_nonlinear_load_control(
     ref elem_uniaxial_offsets = model.assembly.elem_uniaxial_offsets
     ref elem_uniaxial_counts = model.assembly.elem_uniaxial_counts
     ref elem_uniaxial_state_ids = model.assembly.elem_uniaxial_state_ids
-    ref force_basic_offsets = model.assembly.force_basic_offsets
-    ref force_basic_counts = model.assembly.force_basic_counts
-    ref force_basic_q = domain.assembly.force_basic_q
     ref fiber_section_defs = domain.assembly.fiber_section_defs
     ref fiber_section_cells = model.assembly.fiber_section_cells
     ref fiber_section_index_by_id = model.assembly.fiber_section_index_by_id
@@ -951,11 +913,7 @@ def run_static_nonlinear_load_control(
             for slot in range(len(penalty.stiffness)):
                 K_init_values[slot] += penalty.stiffness[slot]
         profile.open(PROFILE_FRAME_UNIAXIAL_REVERT_ALL)
-        _uniaxial_revert_trial_active_states(uniaxial_states, elem_uniaxial_state_ids)
-        shell_cache.revert_trial()
-        force_beam_column3d_scratch.revert_corotational()
-        fiber_section2d_revert_trial_runtime_all(fiber_section_defs)
-        fiber_section3d_revert_trial_runtime_all(fiber_section3d_defs)
+        domain.revert_initial_tangent[load_control=True](elem_uniaxial_state_ids)
         profile.close(PROFILE_FRAME_UNIAXIAL_REVERT_ALL)
     var F_f: List[Float64] = []
     F_f.resize(free_count, 0.0)
@@ -992,9 +950,7 @@ def run_static_nonlinear_load_control(
     var reuse_loaded_beam_state = len(const_element_loads) > 0 or has_pattern_element_loads
     var F_step = List[Float64]()
     var mpc_force_work = List[Float64]()
-    var u_base = List[Float64]()
-    var force_basic_q_base = List[Float64]()
-    var uniaxial_states_base = List[UniMaterialState]()
+    var step_base = AnalysisStepBase()
     var krylov_history = _KrylovHistory()
     var bfgs_history = BFGSHistory()
     var bfgs_aux: List[Float64] = []
@@ -1108,9 +1064,7 @@ def run_static_nonlinear_load_control(
             invalidate_frame3d_assembly_load_cache(force_beam_column3d_scratch)
         profile.close(PROFILE_FRAME_UNIAXIAL_COPY_RESET)
         if retry_attempt_count > 1 or session.enabled:
-            _copy_nonlinear_vector(u_base, u)
-            _copy_nonlinear_vector(force_basic_q_base, force_basic_q)
-            _copy_uniaxial_states(uniaxial_states_base, uniaxial_states)
+            domain.save_step_base(step_base)
         var converged = False
         var attempt_algorithm_tag = primary_algorithm_tag
         var attempt_algorithm_mode = primary_algorithm_mode
@@ -1126,14 +1080,8 @@ def run_static_nonlinear_load_control(
         for attempt in range(retry_attempt_count):
             F_int_reaction.clear()
             if attempt > 0:
-                for i in range(total_dofs):
-                    u[i] = u_base[i]
-                _copy_nonlinear_vector(force_basic_q, force_basic_q_base)
-                _copy_uniaxial_states(uniaxial_states, uniaxial_states_base)
-                shell_cache.revert_trial()
-                force_beam_column3d_scratch.revert_corotational()
-                fiber_section2d_revert_trial_runtime_all(fiber_section_defs)
-                fiber_section3d_revert_trial_runtime_all(fiber_section3d_defs)
+                domain.restore_step_base_in_place(step_base, total_dofs)
+                domain.revert_element_trials()
                 attempt_algorithm_tag = retry_algorithm_tags[attempt]
                 attempt_algorithm_mode = retry_algorithm_modes[attempt]
                 attempt_line_search = retry_line_search_options[attempt]
@@ -1741,22 +1689,12 @@ def run_static_nonlinear_load_control(
                     uniaxial_defs,
                     uniaxial_states,
                 )
-            _uniaxial_commit_active_states(uniaxial_states, elem_uniaxial_state_ids)
-            shell_cache.commit_zero_length_contacts(u)
-            shell_cache.commit()
-            force_beam_column3d_scratch.commit_corotational()
-            fiber_section2d_commit_runtime_all(fiber_section_defs)
-            fiber_section3d_commit_runtime_all(fiber_section3d_defs)
+            domain.commit_static(elem_uniaxial_state_ids)
             profile.close(PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
         if not converged:
             if session.enabled:
-                _copy_nonlinear_vector(u, u_base)
-                _copy_nonlinear_vector(force_basic_q, force_basic_q_base)
-                _copy_uniaxial_states(uniaxial_states, uniaxial_states_base)
-                shell_cache.revert_trial()
-                force_beam_column3d_scratch.revert_corotational()
-                fiber_section2d_revert_trial_runtime_all(fiber_section_defs)
-                fiber_section3d_revert_trial_runtime_all(fiber_section3d_defs)
+                domain.restore_step_base(step_base)
+                domain.revert_element_trials()
                 load_control_time = committed_time
                 if adaptive_step:
                     last_step_iters = completed_updates
@@ -1773,15 +1711,8 @@ def run_static_nonlinear_load_control(
             abort("static_nonlinear did not converge")
         if adaptive_step:
             last_step_iters = max(step_converged_iters, completed_updates)
-        _sync_force_beam_column2d_committed_basic_states(
-            typed_nodes,
-            typed_elements,
-            ndf,
-            u,
-            force_basic_offsets,
-            force_basic_counts,
-            force_basic_q,
-            force_beam_column2d_scratch.u_local,
+        domain.sync_committed_2d_beam_displacements(
+            model.assembly, force_beam_column2d_scratch.u_local
         )
         if use_joint_constraint:
             project_joint2d_arms(joint_arms, u)
@@ -1882,9 +1813,6 @@ def run_static_nonlinear_displacement_control(
     ref elem_uniaxial_offsets = model.assembly.elem_uniaxial_offsets
     ref elem_uniaxial_counts = model.assembly.elem_uniaxial_counts
     ref elem_uniaxial_state_ids = model.assembly.elem_uniaxial_state_ids
-    ref force_basic_offsets = model.assembly.force_basic_offsets
-    ref force_basic_counts = model.assembly.force_basic_counts
-    ref force_basic_q = domain.assembly.force_basic_q
     ref fiber_section_defs = domain.assembly.fiber_section_defs
     ref fiber_section_cells = model.assembly.fiber_section_cells
     ref fiber_section_index_by_id = model.assembly.fiber_section_index_by_id
@@ -2365,10 +2293,7 @@ def run_static_nonlinear_displacement_control(
         for slot in range(len(penalty.stiffness)):
             K_init_values[slot] += penalty.stiffness[slot]
         profile.open(PROFILE_FRAME_UNIAXIAL_REVERT_ALL)
-        _uniaxial_revert_trial_active_states(uniaxial_states, elem_uniaxial_state_ids)
-        fiber_section2d_revert_trial_runtime_all(fiber_section_defs)
-        force_beam_column3d_scratch.revert_corotational()
-        fiber_section3d_revert_trial_runtime_all(fiber_section3d_defs)
+        domain.revert_initial_tangent[displacement_control=True](elem_uniaxial_state_ids)
         profile.close(PROFILE_FRAME_UNIAXIAL_REVERT_ALL)
 
     var bulk_steps = steps
@@ -2384,9 +2309,7 @@ def run_static_nonlinear_displacement_control(
     var reuse_loaded_beam_state = len(const_element_loads) > 0 or has_pattern_element_loads
     var F_step = List[Float64]()
     var mpc_force_work = List[Float64]()
-    var u_base = List[Float64]()
-    var force_basic_q_base = List[Float64]()
-    var uniaxial_states_base = List[UniMaterialState]()
+    var step_base = AnalysisStepBase()
     var krylov_history = _KrylovHistory()
     var bfgs_history = BFGSHistory()
     var bfgs_aux: List[Float64] = []
@@ -2500,10 +2423,9 @@ def run_static_nonlinear_displacement_control(
             if not project_line_search and abs(remaining) <= target_tol and not zero_increment:
                 break
 
-            _copy_nonlinear_vector(u_base, u)
+            domain.save_step_displacement(step_base)
             if retry_attempt_count > 1 or max_cutbacks > 0 or session.enabled:
-                _copy_nonlinear_vector(force_basic_q_base, force_basic_q)
-                _copy_uniaxial_states(uniaxial_states_base, uniaxial_states)
+                domain.save_element_step_base(step_base)
             var lambda_base = load_factor
             var attempt_du = remaining
             var attempt_ok = False
@@ -2511,7 +2433,7 @@ def run_static_nonlinear_displacement_control(
             for cutback_idx in range(max_cutbacks + 1):
                 var attempt_target = target
                 if cutback_idx > 0:
-                    attempt_target = u_base[control_idx] + attempt_du
+                    attempt_target = step_base.u[control_idx] + attempt_du
                 var converged = False
                 var converged_iters = 0
                 var attempt_algorithm_tag = primary_algorithm_tag
@@ -2528,13 +2450,8 @@ def run_static_nonlinear_displacement_control(
                 for attempt in range(current_retry_attempt_count):
                     failure_status = -3
                     if attempt > 0 or cutback_idx > 0:
-                        _copy_nonlinear_vector(u, u_base)
-                        _copy_nonlinear_vector(force_basic_q, force_basic_q_base)
-                        _copy_uniaxial_states(uniaxial_states, uniaxial_states_base)
-                    shell_cache.revert_trial()
-                    force_beam_column3d_scratch.revert_corotational()
-                    fiber_section2d_revert_trial_runtime_all(fiber_section_defs)
-                    fiber_section3d_revert_trial_runtime_all(fiber_section3d_defs)
+                        domain.restore_step_base(step_base)
+                    domain.revert_element_trials()
                     load_factor = lambda_base
                     if attempt > 0:
                         attempt_algorithm_tag = retry_algorithm_tags[attempt]
@@ -2984,7 +2901,7 @@ def run_static_nonlinear_displacement_control(
                                 solve(backend, R_f, aug_rhs_solve)
                                 if hs_active:
                                     for i in range(free_count):
-                                        path_displacement[i] = u[free[i]] - u_base[free[i]]
+                                        path_displacement[i] = u[free[i]] - step_base.u[free[i]]
                                     delta_lambda = hs.correct(
                                         aug_load_solve,
                                         aug_rhs_solve,
@@ -3520,24 +3437,13 @@ def run_static_nonlinear_displacement_control(
                     and retry_attempt_count > bulk_retry_attempt_count
                 ):
                     continuation_active = True
-                    for i in range(total_dofs):
-                        u[i] = u_base[i]
-                    _copy_nonlinear_vector(force_basic_q, force_basic_q_base)
-                    _copy_uniaxial_states(uniaxial_states, uniaxial_states_base)
-                    shell_cache.revert_trial()
-                    force_beam_column3d_scratch.revert_corotational()
-                    fiber_section2d_revert_trial_runtime_all(fiber_section_defs)
-                    fiber_section3d_revert_trial_runtime_all(fiber_section3d_defs)
+                    domain.restore_step_base_in_place(step_base, total_dofs)
+                    domain.revert_element_trials()
                     load_factor = lambda_base
                     continue
                 if session.enabled:
-                    _copy_nonlinear_vector(u, u_base)
-                    _copy_nonlinear_vector(force_basic_q, force_basic_q_base)
-                    _copy_uniaxial_states(uniaxial_states, uniaxial_states_base)
-                    shell_cache.revert_trial()
-                    force_beam_column3d_scratch.revert_corotational()
-                    fiber_section2d_revert_trial_runtime_all(fiber_section_defs)
-                    fiber_section3d_revert_trial_runtime_all(fiber_section3d_defs)
+                    domain.restore_step_base(step_base)
+                    domain.revert_element_trials()
                     if hs_active:
                         path_previous_increment = load_factor - lambda_base
                     elif adaptive_du:
@@ -3562,22 +3468,10 @@ def run_static_nonlinear_displacement_control(
                     uniaxial_defs,
                     uniaxial_states,
                 )
-            _uniaxial_commit_active_states(uniaxial_states, elem_uniaxial_state_ids)
-            shell_cache.commit_zero_length_contacts(u)
-            shell_cache.commit()
-            force_beam_column3d_scratch.commit_corotational()
-            fiber_section2d_commit_runtime_all(fiber_section_defs)
-            fiber_section3d_commit_runtime_all(fiber_section3d_defs)
+            domain.commit_static(elem_uniaxial_state_ids)
             profile.close(PROFILE_FRAME_UNIAXIAL_COMMIT_ALL)
-            _sync_force_beam_column2d_committed_basic_states(
-                typed_nodes,
-                typed_elements,
-                ndf,
-                u,
-                force_basic_offsets,
-                force_basic_counts,
-                force_basic_q,
-                force_beam_column2d_scratch.u_local,
+            domain.sync_committed_2d_beam_displacements(
+                model.assembly, force_beam_column2d_scratch.u_local
             )
 
             if path_active:
