@@ -30,15 +30,17 @@
 
 ## Pull request tests
 
-The CI workflow runs all unit and JSON checks on every PR. The Python extension,
-standalone Mojo tests and CLI solver build start on separate runners. CLI and
-parity jobs reuse that solver binary. To reproduce a unit job after building its
-dependencies, run `uv run python .github/unit_tests.py --help` for the group names.
+Four CI jobs run in parallel. One builds the CLI solver and uses it for the CLI,
+JSON and OpenSees parity tests. Another checks formatting, builds the Python
+extension and tests the extension and typed sessions. The two Mojo jobs cover
+the builder and numerical routines in one group, and materials and elements in
+the other. To reproduce a unit group after building its dependencies, run
+`uv run python .github/unit_tests.py` with `cli`, `python`, `core` or `materials`.
 
-PR parity covers every enabled case except reviewed upstream variants with an
-enabled representative in `tests/validation/test_parity_cases.py`. New cases
-run by default. Three jobs divide the selected cases by estimated duration.
-For example, run the first PR shard with
-`STRUT_PARITY_PROFILE=pr STRUT_PARITY_SHARD=1/3 STRUT_REFRESH_REFERENCE=1 uv run pytest -q -n 4 tests/validation/test_parity_cases.py`.
+Every PR runs all unit and JSON checks. PR parity covers every enabled case
+except reviewed upstream variants with an enabled representative in
+`tests/validation/test_parity_cases.py`. New cases run by default. To reproduce
+PR parity, run
+`STRUT_PARITY_PROFILE=pr STRUT_REFRESH_REFERENCE=1 uv run pytest -q -n 4 tests/validation/test_parity_cases.py`.
 Pushes to main, manual CI runs and the default local test command exercise the
 full enabled parity set.

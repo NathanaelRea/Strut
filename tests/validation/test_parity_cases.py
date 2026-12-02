@@ -70,26 +70,6 @@ _PR_REPRESENTATIVES = {
     },
 }
 
-# Rounded pytest call times from CI run 46929439026. These weights affect
-# shard placement only. Every unmeasured case is assigned a default weight.
-_SLOW_CASE_SECONDS = {
-    "gallery_validation_basic_test_sdof": 76,
-    "opensees_source_verification_sdof_transient": 75,
-    "opensees_example_total_stress_single": 74,
-    "opensees_example_total_stress_independ": 72,
-    "opensees_source_dynamic_shell": 60,
-    "opensees_example_ex8_genericframe3d_analyze_static_push": 57,
-    "opensees_example_ex8_genericframe3d_analyze_dynamic_sine_uniform": 45,
-    "opensees_example_mrf_dynamic_concentrated": 31,
-    "opensees_source_arc_length_02": 23,
-    "opensees_example_ex7_frame3d_analyze_dynamic_eq_bidirect": 19,
-    "opensees_example_ex7_frame3d_analyze_dynamic_eq_uniform": 18,
-    "opensees_example_ex8_genericframe3d_analyze_dynamic_eq_bidirect": 17,
-    "opensees_example_ex8_genericframe3d_analyze_dynamic_eq_uniform": 16,
-    "opensees_example_ex7_frame3d_analyze_dynamic_eq_multiplesupport": 14,
-    "opensees_example_ex7_frame3d_analyze_dynamic_sine_multiplesupport": 14,
-}
-
 
 def _repo_root():
     return Path(__file__).resolve().parents[2]
@@ -171,30 +151,6 @@ def _pr_case_paths(paths: list[Path]) -> list[Path]:
     ]
 
 
-def _case_weight(path: Path) -> int:
-    return _SLOW_CASE_SECONDS.get(path.parent.name, 1)
-
-
-def _shard_case_paths(paths: list[Path], shard: str) -> list[Path]:
-    try:
-        index, count = map(int, shard.split("/"))
-    except ValueError as exc:
-        raise ValueError("STRUT_PARITY_SHARD must be a one-based index/count") from exc
-    if not 1 <= index <= count <= len(paths):
-        raise ValueError("STRUT_PARITY_SHARD must satisfy 1 <= index <= count <= cases")
-
-    # Assign the longest cases first. Break equal totals by shard number and
-    # equal weights by original collection order.
-    totals = [0] * count
-    selected = []
-    for path in sorted(paths, key=_case_weight, reverse=True):
-        lightest = min(range(count), key=totals.__getitem__)
-        totals[lightest] += _case_weight(path)
-        if lightest == index - 1:
-            selected.append(path)
-    return selected
-
-
 def _selected_case_paths():
     raw = os.getenv("STRUT_PARITY_CASES")
     if not raw:
@@ -204,8 +160,7 @@ def _selected_case_paths():
             raise ValueError("STRUT_PARITY_PROFILE must be 'full' or 'pr'")
         if profile == "pr" and os.getenv("STRUT_RUN_ALL_CASES") != "1":
             paths = _pr_case_paths(paths)
-        shard = os.getenv("STRUT_PARITY_SHARD")
-        return _shard_case_paths(paths, shard) if shard else paths
+        return paths
     repo_root = _repo_root()
     items = [item.strip() for item in raw.split(",") if item.strip()]
     selected = []
