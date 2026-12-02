@@ -191,6 +191,7 @@ startup through import, and the time spent inside `analyze()` and `eigen()`.
 | `ex8_genericframe3d_analyze_static_push` | 21.179 | 3.220 / 1.993 | 6.58× / 10.63× |
 | `total_stress_single` | 23.124 | — | — |
 | `doc_3dframe_rendering` with the pivot cache | 0.151 / 0.151 | 0.449 / 0.448 | 0.34× / 0.34× |
+| `doc_3dframe_rendering` with the partial eigensolver (2026-12-01) | 0.146 / 0.117 | 0.082 / 0.081 | 1.78× / 1.45× |
 
 Single OpenSeesPy values apply to both thread settings. The three
 earthquake ports require a change of constraint handler after gravity.
@@ -732,6 +733,7 @@ uv run scripts/plot_benchmarks.py --group-by config --group-config benchmark/gro
 | Variable | Effect |
 | --- | --- |
 | `STRUT_THREADS=N` | Worker threads for element state determination (fiber beam-columns in 2D and 3D, layered shells, quads, u-p elements, bricks) and sparse factorization. A sweep threads when its estimated work (integration points times fibers or layers) is large enough, so a few expensive elements thread and many cheap ones do not. Default: performance cores. `1` runs the whole solve on one thread. |
+| `STRUT_EIGEN_SOLVER=dense` or `sparse` | Force the dense or the partial sparse eigensolver for `eigen` and modal damping. By default the sparse one runs from 64 free DOFs up when at most a quarter of the modes are requested. `sparse` drops the size limit only. |
 | `STRUT_VERBOSE=1` | Print sparse LDLT statistics (ordering, factor size, flops) or why the solver fell back. |
 | `STRUT_DUMP_SPARSE_PATTERN=path` | Write the lower-triangular CSC pattern of the first sparse system, for `build/strut/sparse_ldlt_bench --pattern path`. |
 

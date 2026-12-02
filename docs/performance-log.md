@@ -203,6 +203,43 @@ Open, in the order they should be done:
 
 Not tried: reusing a factorization when the assembled matrix is bitwise unchanged; mixed-precision factorization with refinement; a GPU backend (in progress in a separate pull request).
 
+### Eigenvalue analysis
+
+`eigen` used to assemble a dense stiffness over every DOF, factor it densely and run Jacobi on the full reduced matrix, whatever number of modes was asked for. That is cubic in the number of free DOFs: `eigen 10` on a 3D elastic frame took 69 s at 1,350 free DOFs and 475 s at 2,592, and ran out of memory near 20,000.
+
+| Date | Change | Result | Status |
+| --- | --- | --- | --- |
+| 2026-12-01 | Partial eigensolver for `eigen` and for modal damping (`solver/sparse_eigen.mojo`): block Lanczos on `K^-1 M` with the sparse LDLT factor, full reorthogonalization, thick restart, and a count of the eigenvalues below the last one (negative pivots of `K - sigma M`) when more than 16 modes are asked for. Used from 64 free DOFs up when at most a quarter of the modes are requested. | Table below. `eigen()` in `doc_3dframe_rendering` (378 free DOFs, 7 modes) 346 → 2.5 ms at 1t, OpenSeesPy 3.4 ms; its wall time 425 → 82 ms against 146 ms. E2E at 1t: `opensees_source_verification_eigen_frame_extra` 1.91 → 0.107 s (OpenSees 0.146 s), `gallery_validation_frame_legacy_eigenframe_extra` 1.18 → 0.099 s (OpenSees 0.096 s). | kept |
+| 2026-12-01 | Assemble the reduced stiffness and mass for `eigen` over the sparse pattern, with the assembler the static and transient analyses use, instead of dense matrices over all DOFs. | 9,720 free DOFs: 3.0 s (under load) → 0.57 s. 21,780 free DOFs: killed for memory → 1.57 s inside an 8 GB limit. | kept |
+
+Wall time of the whole process for a generated 3D elastic frame (lumped mass, `eigen 10`, a recorder for all ten mode shapes), at 1t with the 1-minute load between 1 and 2, best of 3. "Before" is the same binary with `STRUT_EIGEN_SOLVER=dense`, run once. Eight threads change the new times by less than 3%.
+
+| Free DOFs | Before | Now | OpenSees | Before / now |
+| ---: | ---: | ---: | ---: | ---: |
+| 216 | 0.137 s | 0.019 s | not run | 7x |
+| 576 | 1.85 s | 0.035 s | 0.010 s | 53x |
+| 1,350 | 68.9 s | 0.069 s | 0.019 s | 998x |
+| 2,592 | 475 s | 0.13 s | 0.038 s | 3,500x |
+| 4,704 | not run | 0.24 s | 0.091 s | |
+| 9,720 | not run | 0.57 s | 0.39 s | |
+| 21,780 | out of memory | 1.57 s | 2.03 s | |
+
+Eigenvalues agree with the dense solver to 6.4e-13 relative and mode shapes to 4.4e-13 once signs are aligned. Against OpenSees the eigenvalues agree to between 1.6e-13 (2,592 DOFs) and 2.2e-11 (21,780 DOFs), and the mode shapes to 1.9e-7, which is the six digits its recorder prints. The sign of each mode differs between the dense solver, the new one and ARPACK, as it already did between the first and the last.
+
+How it was checked: a temporary build compared the sparse-assembled matrices with the dense ones entry by entry on every `eigen` call in the test suite (76 calls, 27 model configurations, 21 with transformation constraints) and on nonlinear fiber frames with rigid diaphragms after a gravity analysis. Stiffness differed by at most 2.7e-15 of its largest entry and mass not at all. `STRUT_MOJO_ASSERT=safe uv run run_tests.py` passes (694 unit and JSON tests, 736 parity tests, 21 skips, 18 expected failures). With `STRUT_EIGEN_SOLVER=sparse` forced on every model with at least four times as many free DOFs as modes, the only change is that the strict expected failure `doc_example1b` passes.
+
+Limits:
+
+- Models below 64 free DOFs keep the dense solver, so results captured with its mode-shape signs do not move. So do requests for more than a quarter of the modes, `eigen -standard`, and 2D models where the small mass given to massless DOFs puts a requested mode more than 1e9 above the first.
+- The sparse assembly is used only when every element is one of the types compared above: elastic, force-based and displacement-based beam-columns in 2D and 3D, truss, zeroLength, FourNodeQuad and shells. Any other element type keeps the dense assembly and the dense solver. Extending the list needs the same entry-by-entry comparison for the new type.
+- The dense assembly for `eigen` reads the last converged tangent of a force-based 3D fiber beam-column instead of updating the element. The native assembly now takes the same option, and `eigen` sets it.
+
+Open:
+
+- Below about 5,000 DOFs OpenSees is still 2.5 to 3.5 times faster on the whole process. Not profiled; process start and model build are part of both numbers.
+- `run_static_linear` with transformation constraints still assembles and collapses a dense stiffness over all DOFs.
+- Not fixed, found while testing, and the same with the dense solver: a `dispBeamColumn` 3D fiber frame with `eleLoad -beamUniform` fails its static gravity analysis in Strut (`analyze` returns -3 and the displacements stay zero) where OpenSees converges. A strongly cracked `forceBeamColumn` 3D frame aborts the Strut process with "element compatibility did not converge" where OpenSees reports the same failure, returns -3 from `analyze` and carries on.
+
 ### Mojo 1.2 follow-ups
 
 Measured 2026-11-28 against the Mojo 1.2.0 build of d6b1cf5. Every speed claim held at code shifts of 0, 16, 32 and 48 bytes (see "Code placement" above). "Bit-identical" means every recorder file compared byte for byte.
@@ -482,12 +519,9 @@ rotation. The full `STRUT_MOJO_ASSERT=safe uv run run_tests.py` run passed
 690 unit and JSON tests plus 732 parity tests, with 21 skips and 18
 expected failures.
 
-The remaining 361 ms is the main opportunity on this case. OpenSeesPy
-uses ARPACK for this query. A partial generalized eigensolver could
-target the seven requested modes. Matching the wheel's 3.5 ms solve
-would save about 358 ms and bring Strut wall time to about 91 ms. Exact
-signed mode shapes and selection for clustered eigenvalues need their
-own parity checks before replacing the dense solver.
+The remaining 361 ms was the main opportunity on this case. The partial
+eigensolver of 2026-12-01 ([Eigenvalue analysis](#eigenvalue-analysis))
+took the call to 2.5 ms and the wall time to 82 ms.
 
 ### Next changes
 
